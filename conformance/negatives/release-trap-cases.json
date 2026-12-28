@@ -84,7 +84,7 @@
     {
       "name": "raw-output-via-helper",
       "contract": "RtRawHelper",
-      "src": "import { StatefulSmartContract, SmartContract, assert, ByteString, PubKey, Sig, checkSig, cat, toByteString } from 'runar-lang';\n\nclass RtRawHelper extends StatefulSmartContract {\n  count: bigint;\n\n  constructor(count: bigint) {\n    super(count);\n    this.count = count;\n  }\n\n  public increment() {\n    this.count = this.count + 1n;\n  }\n\n  public pay(script: ByteString, sats: bigint) {\n    this.emit(script, sats);\n  }\n\n  private emit(script: ByteString, sats: bigint): void {\n    this.addRawOutput(sats, script);\n  }\n}\n",
+      "src": "import { StatefulSmartContract, SmartContract, assert, ByteString, PubKey, Sig, checkSig, cat, toByteString } from 'runar-lang';\n\nclass RtRawHelper extends StatefulSmartContract {\n  count: bigint;\n\n  constructor(count: bigint) {\n    super(count);\n    this.count = count;\n  }\n\n  public pay(script: ByteString, sats: bigint) {\n    this.emit(script, sats);\n  }\n\n  private emit(script: ByteString, sats: bigint): void {\n    this.addRawOutput(sats, script);\n  }\n}\n",
       "file": "Rt.runar.ts",
       "warning_absent": "contract 'RtRawHelper' has no terminal method and no public method that calls addOutput/addRawOutput; its satoshis can never leave instances of 'RtRawHelper'"
     },

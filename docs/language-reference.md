@@ -726,7 +726,9 @@ continuation to the input that made it, per contract:
   contract (default or `addOutput`) carries `sha256(extractOutpoint(txPreimage))`
   in a hidden last state field, `_spentOutpointHash` (`Sha256`, 32 zero bytes at
   deploy, not a constructor parameter; the name is reserved). Two inputs can
-  then never rebuild the same output list. Cost: about 54 bytes of script and 32
+  then never rebuild the same output list. Raw and data outputs carry no such
+  hash, so a path in an `addOutput` / `addRawOutput` method that declares only
+  those is a compile error (F-0163, below). Cost: about 54 bytes of script and 32
   bytes of state on every UTXO. The SDKs fill the field themselves; a caller
   that builds a continuation script by hand must set it to the sha256 of the
   spent outpoint (32-byte txid in wire order, then the 4-byte little-endian
@@ -791,9 +793,11 @@ method 'm' writes contract state on a path that reaches no addOutput(): a method
 
 Refused shapes include a write with only raw outputs, a write on a raw-output
 branch beside an `addOutput` branch, and a write before an `addOutput` that only
-one branch reaches. A path that writes nothing ends the contract by design and
-is accepted (for example `if (c) { this.addRawOutput(...) } else {
-this.addOutput(sats, this.count + 1n) }`); `addDataOutput` keeps the default
+one branch reaches. This rule does not refuse a path that writes nothing (for
+example `if (c) { this.addRawOutput(...) } else {
+this.addOutput(sats, this.count + 1n) }`): it ends the contract by design. When the
+contract also has a default continuation, F-0163 (below) refuses it.
+`addDataOutput` keeps the default
 continuation and is no trigger.
 
 #### A state write after the last addOutput (error, D27)
@@ -811,6 +815,32 @@ method 'm' writes contract state after the last addOutput() on a path: a method 
 
 Pass the new value to `addOutput(...)` instead. A write between two
 `addOutput` calls is observed by the second one and is accepted.
+
+#### An output list that names no input (error, F-0163)
+
+This rule applies to a contract that carries the hidden `_spentOutpointHash`
+field (see "One continuation per input" above): one that has a method with a
+default continuation next to a method that calls `addOutput` or `addRawOutput`.
+Only `addOutput` carries the hash. In a method that calls `addOutput` or
+`addRawOutput`, a path that declares a raw or data output and reaches no
+`addOutput` rebuilds an output list that does not depend on the input it spends.
+Two UTXOs of the contract spent in one transaction would both be satisfied by
+one such list, and the second input's value would leave as anyone's change.
+Every compiler refuses the path (on the `--ir` path too):
+
+```
+method 'm' declares a raw or data output on a path that reaches no addOutput(): in a contract that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). Call this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs and checks a signature
+```
+
+No `@sighash` mode and no signature check exempts the path. To fix it, call
+`addOutput` on the path as well. To end the contract, use a method that declares
+no outputs and checks a signature, so the signer commits to the whole
+transaction. A method whose only output calls are `addDataOutput` keeps the
+default continuation, which carries the hash, and is not affected.
+
+A contract in which every continuation method sizes its own outputs has no
+hidden field and is not covered: a path with only raw outputs still compiles
+there, and conserving its value across inputs is the author's job.
 
 #### A locktime gate without a domain pin (error, D26)
 

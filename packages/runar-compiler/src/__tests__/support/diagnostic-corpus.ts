@@ -978,6 +978,18 @@ export class Neg extends SmartContract {
     ),
   },
   {
+    target: 'declares a raw or data output on a path that reaches no addOutput()',
+    name: 'f0163-raw-output-beside-auto-continuation',
+    source: stateful(
+      `    if (x > 0n) { this.addOutput(1000n, this.count); } else { this.addRawOutput(1000n, toByteString('51')); }
+  }
+
+  public bump() {
+    this.count = this.count + 1n;`,
+      { imports: 'StatefulSmartContract, assert, toByteString' },
+    ),
+  },
+  {
     target: 'compares extractLocktime against a lower bound without pinning the locktime domain',
     name: 'd26-unpinned-height-gate',
     source: stateful(

@@ -123,7 +123,8 @@ first statement of a public method (stateful: the helper writes a mutable
 bigint property; stateless: it asserts) = ANF `method_call`; for stateful
 contracts `this.addDataOutput(sats, payloadBs)` and `this.addRawOutput(sats,
 scriptBs)` reading a `ByteString` parameter appended to a public method and
-placed after any `addOutput` = `add_data_output` / `add_raw_output`; for
+placed after any `addOutput` = `add_data_output` / `add_raw_output` (a raw
+output in a method with no `addOutput` gets one appended: D18, F-0163); for
 stateless contracts a switch to `UnsafeSmartContract` with a terminal
 `asm({ body, in_arity: 0, out_arity: 1 })` = `raw_script`. Off by default, so no
 CI gate's fixed-seed corpus changed and no CI step runs it; run it by hand,

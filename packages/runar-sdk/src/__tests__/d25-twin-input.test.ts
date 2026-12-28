@@ -343,3 +343,71 @@ describe('D25 class 2: mixed auto-continuation + addOutput contract (MixedPot)',
     expect(r.continuations[0]!.state[BINDING_FIELD]).toBe(sha256hex(wireOutpoint(spent4.txid, spent4.outputIndex)));
   });
 });
+
+/**
+ * F-0163: only addOutput carries the class-2 binding. A path whose outputs are
+ * all raw rebuilds a list that names no outpoint, so two UTXOs of one contract
+ * could be spent into ONE raw output list. The compiler refuses such a path.
+ */
+describe('F-0163: a path that declares raw or data outputs and no addOutput, in a class 2 contract (RawPot)', () => {
+  const OWNER = '33'.repeat(20);
+  const PAY = "extractAmount(this.txPreimage), cat(cat(toByteString('76a914'), this.owner), toByteString('88ac'))";
+  const potSrc = (payout: string) => `
+import { StatefulSmartContract, assert, extractAmount, cat, toByteString } from 'runar-lang';
+import type { Addr } from 'runar-lang';
+
+class RawPot extends StatefulSmartContract {
+  count: bigint;
+  readonly owner: Addr;
+
+  constructor(count: bigint, owner: Addr) {
+    super(count, owner);
+    this.count = count;
+    this.owner = owner;
+  }
+
+  public increment() {
+    this.count++;
+  }
+
+  ${payout}
+}
+`;
+  const PAYOUTS: Record<string, string> = {
+    'raw only': `public payout() { this.addRawOutput(${PAY}); }`,
+    'raw on the arm that runs': `public payout() {
+    if (this.count > 0n) { this.addOutput(extractAmount(this.txPreimage), this.count); }
+    else { this.addRawOutput(${PAY}); }
+  }`,
+    'data on the arm that runs': `public payout() {
+    if (this.count > 0n) { this.addOutput(extractAmount(this.txPreimage), this.count); }
+    else { this.addDataOutput(${PAY}); }
+  }`,
+  };
+
+  for (const [shape, payout] of Object.entries(PAYOUTS)) {
+    it(`${shape}: refused at compile time, or at most one of two twin inputs verifies`, async () => {
+      const r = compile(potSrc(payout), { fileName: 'RawPot.runar.ts' });
+      if (!r.success) {
+        const errs = r.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message);
+        expect(errs).toHaveLength(1);
+        expect(errs[0]).toContain("method 'payout' declares a raw or data output on a path that reaches no addOutput()");
+        return;
+      }
+      const art = r.artifact!;
+      const inputs = [0, 1].map((k): MultiContractCallInput => {
+        const contract = new RunarContract(art, [0n, OWNER]);
+        return {
+          contract, method: 'payout', args: [],
+          utxo: { txid: (0xc0 + k).toString(16).repeat(32), outputIndex: k, satoshis: 10_000, script: contract.getLockingScript() },
+          changePKH: ATTACKER, changeAmount: 9_000n,
+        };
+      });
+      // 20,000 sat go in; the owner gets one payout and the attacker the other's value.
+      const v = await verdicts(inputs, [
+        { satoshis: 10_000, script: p2pkh(OWNER) }, { satoshis: 9_000, script: p2pkh(ATTACKER) },
+      ]);
+      expectAtMostOne(v);
+    });
+  }
+});

@@ -1302,6 +1302,20 @@ class TypeChecker {
           method.sourceLocation,
         ));
       }
+      // F-0163: an output list that names no input (see continuation-rules.ts).
+      // Same text as unboundOutputMessage, spelled out here for the extractor.
+      if (continuation === 'unbound-output') {
+        this.errors.push(makeDiagnostic(
+          `method '${method.name}' declares a raw or data output on a path that reaches no addOutput(): in a contract ` +
+            `that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it ` +
+            `spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output ` +
+            `and the other input's value would leave as anyone's change (twin-input theft). Call ` +
+            `this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs ` +
+            `and checks a signature`,
+          'error',
+          method.sourceLocation,
+        ));
+      }
     }
 
     // D26: a lower-bound locktime gate needs an asserted domain pin on its path

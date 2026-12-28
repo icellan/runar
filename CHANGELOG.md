@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SDK ANF interpreters of those languages now throw for such operands. The Rust and Zig ones take 64-bit operands only and
   are not affected.
 
+### Compilers (all seven tiers): an output list must name the input it spends (F-0163)
+
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** in a stateful contract that has both a method with a
+  compiler-made continuation and a method that calls `addOutput` or `addRawOutput`, a path through the second kind of
+  method that declares a raw or data output and reaches no `addOutput` is a compile error, on `--source` and `--ir`.
+  Such a path committed to an output list that did not depend on the input. Anyone who may call the method could spend
+  two UTXOs of the contract in one transaction with one set of outputs and take the second UTXO's value as change. The
+  documentation said the hidden `_spentOutpointHash` field prevented this, but only `addOutput` carries it.
+- `@sighash` modes and signature checks do not exempt a path. Call `addOutput` on it too, or end the contract in a
+  method that declares no outputs and checks a signature. Contracts that still compile keep the same bytes. Check
+  outputs already locked by a contract that is now refused: spend them one per transaction, before anyone pairs them.
+- Not covered: contracts in which every continuation method sizes its own outputs. Their authors conserve value
+  themselves, as before.
+
 ### Compilers (all seven tiers): `super(...)` only in a constructor
 
 - **TS, Go, Rust, Python, Zig, Ruby, Java:** `super(...)` in a method is a compile error on every source format

@@ -1879,8 +1879,8 @@ function ensureEveryMutablePropertyIsWritten(
  *     `this.addRawOutput(sats, scriptBs)`, each reading a `ByteString`
  *     parameter appended to a drawn public method and placed LAST (after any
  *     explicit `addOutput`, so declaration order is the draw order). A raw
- *     output on a state-writing method with no `addOutput` gets one appended
- *     after it, carrying every mutable property (D18).
+ *     output on a method with no `addOutput` gets one appended after it,
+ *     carrying every mutable property (D18, F-0163).
  * Stateless contracts get no output intrinsic: both are stateful-only.
  */
 export function withExtraKinds(
@@ -1985,8 +1985,10 @@ export function withExtraKinds(
             // D18: a raw output removes the auto-continuation, so a method that
             // writes state must carry it in an explicit addOutput (each mutable
             // property's own post-mutation value, as arbAddOutputStmt does).
+            // F-0163: beside an auto-continuation method, one that writes nothing
+            // needs it too.
             const mutableProps = contract.properties.filter((p) => !p.readonly);
-            if (m.mutatesState && mutableProps.length > 0 && !m.body.some((st) => st.kind === 'add_output')) {
+            if (mutableProps.length > 0 && !m.body.some((st) => st.kind === 'add_output')) {
               m.body.push({
                 kind: 'add_output',
                 satoshis: rawSats,

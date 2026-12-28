@@ -256,7 +256,8 @@ func uncheckedIR(t *testing.T, src, file string) ([]byte, bool) {
 	if parsed.Contract == nil {
 		t.Fatalf("parse: %v", parsed.ErrorStrings())
 	}
-	expanded := frontend.ExpandFixedArrays(parsed.Contract)
+	// As the pipeline does: a mixed contract carries the hidden outpoint field.
+	expanded := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parsed.Contract))
 	if len(expanded.Errors) > 0 {
 		t.Fatalf("expand-fixed-arrays: %v", expanded.Errors)
 	}
@@ -332,6 +333,17 @@ func TestDeadStateWriteD27(t *testing.T) {
 		}
 	}
 	refuseAndAccept(t, corpus["refuse_after_last"], corpus["accept"])
+}
+
+// F-0163: in a contract that carries the hidden spent-outpoint field, a path
+// that declares a raw or data output and reaches no addOutput binds no input.
+// Source and --ir paths.
+func TestUnboundOutputF0163(t *testing.T) {
+	corpus := continuationCorpus(t, "dropped-continuation-cases.json")
+	if len(corpus["refuse_unbound_output"]) < 8 {
+		t.Fatalf("corpus too small: %d refuse_unbound_output", len(corpus["refuse_unbound_output"]))
+	}
+	refuseAndAccept(t, corpus["refuse_unbound_output"], corpus["accept"])
 }
 
 // D26: a lower-bound compare on extractLocktime needs an asserted locktime

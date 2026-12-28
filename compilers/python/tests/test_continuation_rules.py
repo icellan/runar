@@ -29,6 +29,7 @@ from runar_compiler.compiler import (
     compile_source_to_ir,
 )
 from runar_compiler.frontend.anf_lower import lower_to_anf
+from runar_compiler.frontend.continuation_binding import inject_continuation_binding
 from runar_compiler.frontend.expand_fixed_arrays import expand_fixed_arrays
 from runar_compiler.frontend.parser_dispatch import parse_source
 
@@ -139,7 +140,8 @@ _D27 = _D18["refuse_after_last"]
 def _unchecked_ir(case) -> bytes:
     parsed = parse_source(case["src"], case["file"])
     assert parsed.contract is not None, parsed.errors
-    expanded = expand_fixed_arrays(parsed.contract)
+    # As the pipeline does: a mixed contract carries the hidden outpoint field.
+    expanded = expand_fixed_arrays(inject_continuation_binding(parsed.contract))
     assert not expanded.errors, expanded.errors
     return _ir_bytes(lower_to_anf(expanded.contract))
 
@@ -153,6 +155,28 @@ def test_d27_source_refuses(case, tmp_path):
 
 @pytest.mark.parametrize("case", _D27, ids=[c["name"] for c in _D27])
 def test_d27_ir_refuses(case):
+    with pytest.raises(Exception) as exc:
+        compile_from_ir_bytes(_unchecked_ir(case))
+    assert case["error"] in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# F-0163: in a contract that carries the hidden spent-outpoint field, a path that
+# declares a raw or data output and reaches no addOutput binds no input.
+# ---------------------------------------------------------------------------
+
+_F0163 = _D18["refuse_unbound_output"]
+
+
+@pytest.mark.parametrize("case", _F0163, ids=[c["name"] for c in _F0163])
+def test_f0163_source_refuses(case, tmp_path):
+    with pytest.raises(CompilationError) as exc:
+        compile_from_source(_write(tmp_path, case))
+    assert case["error"] in str(exc.value)
+
+
+@pytest.mark.parametrize("case", _F0163, ids=[c["name"] for c in _F0163])
+def test_f0163_ir_refuses(case):
     with pytest.raises(Exception) as exc:
         compile_from_ir_bytes(_unchecked_ir(case))
     assert case["error"] in str(exc.value)

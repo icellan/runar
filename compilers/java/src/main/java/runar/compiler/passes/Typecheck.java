@@ -919,6 +919,10 @@ public final class Typecheck {
                 if (continuation == ContinuationRules.Verdict.DEAD_WRITE) {
                     errors.add(format(ContinuationRules.deadStateWriteMessage(m.name()), m.sourceLocation()));
                 }
+                if (continuation == ContinuationRules.Verdict.UNBOUND_OUTPUT) {
+                    // F-0163: an output list that names no input.
+                    errors.add(format(ContinuationRules.unboundOutputMessage(m.name()), m.sourceLocation()));
+                }
             }
 
             // D26: a lower-bound locktime gate needs an asserted domain pin on

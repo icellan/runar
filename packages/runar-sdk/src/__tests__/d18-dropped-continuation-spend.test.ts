@@ -77,11 +77,8 @@ ${RAW}    this.n = this.n + 1n;
   }
 }
 `;
+// No auto-continuation method: beside one, F-0163 refuses the raw-only path.
 const LOCK_TERMINAL = `${HEADER}
-  public bump() {
-    this.n = this.n + 1n;
-  }
-
   public lock(p: Point) {
 ${RAW}  }
 }

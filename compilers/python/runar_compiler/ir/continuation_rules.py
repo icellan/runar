@@ -11,7 +11,9 @@ StatefulSmartContract programs after the N-101 scaffolding check.
 
 D27 rides the same walk: a path whose last ``add_output`` is followed by an
 ``update_prop`` is refused with D18's sibling text (D18 wins in a method that
-has both).
+has both). F-0163 is a second walk, for programs that carry the hidden
+spent-outpoint field: a path that reaches an ``add_raw_output`` /
+``add_data_output`` and no ``add_output`` is refused.
 """
 
 from __future__ import annotations
@@ -21,9 +23,12 @@ from runar_compiler.frontend.continuation_rules import (
     compose,
     dead_state_write_message,
     dropped_continuation_message,
+    paths_dropped,
+    unbound_output_message,
     verdict,
     write,
 )
+from runar_compiler.ir.stateful_scaffold import TWIN_BINDING_FIELD
 from runar_compiler.ir.types import ANFBinding, ANFMethod, ANFProgram
 
 
@@ -31,18 +36,21 @@ def dropped_continuation_error(program: ANFProgram) -> str | None:
     privates = {
         m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
     }
+    binds = any(p.name == TWIN_BINDING_FIELD for p in program.properties)
     for m in program.methods:
         if not m.is_public or m.name == "constructor":
             continue
-        v = _verdict(m, privates)
+        v = _verdict(m, privates, binds)
         if v == "dropped":
             return dropped_continuation_message(m.name)
         if v == "dead-write":
             return dead_state_write_message(m.name)
+        if v == "unbound-output":
+            return unbound_output_message(m.name)
     return None
 
 
-def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
+def _verdict(method: ANFMethod, privates: dict[str, ANFMethod], binds: bool) -> str | None:
     """The per-path rule on ANF: update_prop = state write, add_output =
     addOutput, add_raw_output / add_output = a declared output (suppresses the
     auto-continuation). ``if`` unions its arms, a loop body unions with
@@ -67,6 +75,7 @@ def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
     if not declares(method.body, set()):
         return None
 
+    unbound = False
     exits_of: dict[str, frozenset[int]] = {}
     in_progress: set[str] = set()
 
@@ -75,7 +84,9 @@ def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
         for b in bindings or []:
             v = b.value
             if v.kind == "update_prop":
-                s = write(s)
+                s = s if unbound else write(s)
+            elif v.kind in ("add_raw_output", "add_data_output"):
+                s = write(s) if unbound else s
             elif v.kind == "add_output":
                 s = add_output(s)
             elif v.kind == "method_call":
@@ -99,4 +110,9 @@ def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
                 s = s | run(v.body, s)
         return s
 
-    return verdict(run(method.body, frozenset({0})))
+    found = verdict(run(method.body, frozenset({0})))
+    if found is not None or not binds:
+        return found
+    unbound = True
+    exits_of.clear()
+    return "unbound-output" if paths_dropped(run(method.body, frozenset({0}))) else None

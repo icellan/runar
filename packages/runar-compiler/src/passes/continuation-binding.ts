@@ -29,7 +29,9 @@
  *               cannot run under SINGLE). Every continuation of the contract
  *               carries `sha256(extractOutpoint(txPreimage))` in a hidden last
  *               state field, so two inputs can never rebuild the same output
- *               list. +32 bytes of state on every UTXO.
+ *               list. +32 bytes of state on every UTXO. Raw and data outputs
+ *               carry no such field, so a path that declares only those is
+ *               refused (F-0163, continuation-rules.ts).
  *   'explicit'  every continuation-producing method sizes its own outputs
  *               (addOutput / addRawOutput). The author owns conservation there
  *               (as `FungibleToken.merge`'s deliberate many-to-one shows); the

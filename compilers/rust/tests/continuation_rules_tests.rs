@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use runar_compiler_rust::frontend::anf_lower::try_lower_to_anf;
+use runar_compiler_rust::frontend::continuation_binding::inject_continuation_binding;
 use runar_compiler_rust::frontend::diagnostic::Severity;
 use runar_compiler_rust::frontend::expand_fixed_arrays::expand_fixed_arrays;
 use runar_compiler_rust::frontend::parser::parse_source;
@@ -147,7 +148,8 @@ fn d18_ir_path_refuses_dropped_continuation() {
 fn unchecked_ir(src: &str, file: &str, name: &str) -> Option<String> {
     let parsed = parse_source(src, Some(file));
     let contract = parsed.contract.unwrap_or_else(|| panic!("{name} parse failed"));
-    let expanded = expand_fixed_arrays(&contract);
+    // As the pipeline does: a mixed contract carries the hidden outpoint field.
+    let expanded = expand_fixed_arrays(&inject_continuation_binding(&contract));
     assert!(expanded.errors.is_empty(), "{name} expand failed");
     match try_lower_to_anf(&expanded.contract) {
         Ok(p) => Some(serde_json::to_string(&p).unwrap()),
@@ -186,6 +188,16 @@ fn d27_refuses_a_write_after_the_last_add_output() {
     for case in refuse {
         assert!(s(case, "error").contains("writes contract state after the last addOutput()"), "{}", s(case, "name"));
     }
+    refuse_and_accept(refuse, cases(&c, "accept"));
+}
+
+/// F-0163: in a contract that carries the hidden spent-outpoint field, a path
+/// that declares a raw or data output and reaches no addOutput binds no input.
+#[test]
+fn f0163_refuses_a_path_whose_outputs_bind_no_input() {
+    let c = corpus("dropped-continuation-cases.json");
+    let refuse = cases(&c, "refuse_unbound_output");
+    assert!(refuse.len() >= 8);
     refuse_and_accept(refuse, cases(&c, "accept"));
 }
 

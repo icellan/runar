@@ -569,7 +569,7 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
         };
         // D18: IR input skips typecheck's dropped-continuation rule (shared
         // rule and diagnostic, 7 tiers; see continuation_rules.zig).
-        continuation_rules.check(allocator, method_list.items) catch |err| switch (err) {
+        continuation_rules.check(allocator, properties, method_list.items) catch |err| switch (err) {
             error.DroppedContinuation => return ParseError.DroppedContinuation,
             error.OutOfMemory => return error.OutOfMemory,
         };

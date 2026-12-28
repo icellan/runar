@@ -238,6 +238,31 @@ test "D27: the IR loader refuses a write after the last add_output" {
     try irRefusedWith("src/tests/d27_write_after_add_output.ir.json", want);
 }
 
+test "F-0163: every refuse_unbound_output shape is refused with the shared text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = try corpus(a, "dropped-continuation-cases.json");
+    const cases = c.object.get("refuse_unbound_output").?.array.items;
+    try std.testing.expect(cases.len >= 8);
+    var failed: usize = 0;
+    for (cases) |case| {
+        const fe = try frontend(a, str(case, "src"), str(case, "file"));
+        if (!contains(fe.errors, str(case, "error"))) {
+            std.debug.print("{s}: not refused\n", .{str(case, "name")});
+            failed += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "F-0163: the IR loader refuses a raw arm beside an add_output arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const want = try corpusText(arena.allocator(), "dropped-continuation-cases.json", "refuse_unbound_output", "raw-arm-beside-add-output-arm");
+    try irRefusedWith("src/tests/f0163_raw_arm_beside_add_output_arm.ir.json", want);
+}
+
 test "D26: every locktime refuse shape is refused with the shared text" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

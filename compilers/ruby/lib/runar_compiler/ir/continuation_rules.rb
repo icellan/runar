@@ -16,6 +16,9 @@ require_relative "../frontend/continuation_rules"
 # D27 rides the same walk (bit D = update_prop since the last add_output): a
 # path whose last add_output is followed by an update_prop is refused with
 # D18's sibling text; D18 wins when a method has both.
+# F-0163 is a second walk (+unbound+), for programs that carry the hidden
+# spent-outpoint field: W marks an add_raw_output / add_data_output instead of an
+# update_prop, so a path with one and no add_output is refused.
 module RunarCompiler
   module IR
     module ContinuationRules
@@ -24,12 +27,14 @@ module RunarCompiler
         (program.methods || []).each do |m|
           privates[m.name] = m if !m.is_public && m.name != "constructor"
         end
+        binds = (program.properties || []).any? { |p| p.name == StatefulScaffold::TWIN_BINDING_FIELD }
         (program.methods || []).each do |m|
           next if !m.is_public || m.name == "constructor"
 
-          case verdict(m, privates)
+          case verdict(m, privates, binds)
           when :dropped then return Frontend::ContinuationRules.dropped_continuation_message(m.name)
           when :dead_write then return Frontend::ContinuationRules.dead_state_write_message(m.name)
+          when :unbound_output then return Frontend::ContinuationRules.unbound_output_message(m.name)
           end
         end
         nil
@@ -37,12 +42,18 @@ module RunarCompiler
 
       ZERO = Frontend::ContinuationRules::ZERO
 
-      # :dropped (D18), :dead_write (D27) or nil.
-      def self.verdict(method, privates)
+      # :dropped (D18), :dead_write (D27), :unbound_output (F-0163) or nil.
+      def self.verdict(method, privates, binds)
         return nil unless declares_output?(method, privates)
 
-        exits = helper_exits(method, privates)
-        Frontend::ContinuationRules.verdict(run(method.body || [], ZERO, privates, exits))
+        found = Frontend::ContinuationRules.verdict(method_exits(method, privates, false))
+        return found if found || !binds
+
+        :unbound_output if Frontend::ContinuationRules.dropped_state?(method_exits(method, privates, true))
+      end
+
+      def self.method_exits(method, privates, unbound)
+        run(method.body || [], ZERO, privates, helper_exits(method, privates, unbound), unbound)
       end
 
       # Any add_output / add_raw_output, at any depth, through method_calls.
@@ -85,7 +96,7 @@ module RunarCompiler
       # Exit states of every private method reachable from +method+, computed
       # bottom-up by an explicit post-order (N-264: no host recursion across
       # helper chains). A cyclic helper stays unresolved and contributes {0}.
-      def self.helper_exits(method, privates)
+      def self.helper_exits(method, privates, unbound)
         exits = {}
         open = Set.new
         stack = [[nil, callees(method.body || [], privates)]]
@@ -99,31 +110,32 @@ module RunarCompiler
             stack.pop
             next if helper.nil?
 
-            exits[helper.name] = run(helper.body || [], ZERO, privates, exits)
+            exits[helper.name] = run(helper.body || [], ZERO, privates, exits, unbound)
             open.delete(helper.name)
           end
         end
         exits
       end
 
-      def self.run(bindings, states, privates, exits)
+      def self.run(bindings, states, privates, exits, unbound)
         s = states
         bindings.each do |b|
           v = b.value
           next if v.nil?
 
           case v.kind
-          when "update_prop" then s = Frontend::ContinuationRules.write(s)
+          when "update_prop" then s = Frontend::ContinuationRules.write(s) unless unbound
+          when "add_raw_output", "add_data_output" then s = Frontend::ContinuationRules.write(s) if unbound
           when "add_output" then s = Frontend::ContinuationRules.add_output(s)
           when "method_call"
             s = Frontend::ContinuationRules.compose(s, exits[v.method] || ZERO) if privates[v.method]
           else
             if v.then.is_a?(Array) || v.else_.is_a?(Array)
-              t = v.then.is_a?(Array) ? run(v.then, s, privates, exits) : s
-              e = v.else_.is_a?(Array) ? run(v.else_, s, privates, exits) : s
+              t = v.then.is_a?(Array) ? run(v.then, s, privates, exits, unbound) : s
+              e = v.else_.is_a?(Array) ? run(v.else_, s, privates, exits, unbound) : s
               s = t | e
             elsif v.body.is_a?(Array)
-              s |= run(v.body, s, privates, exits)
+              s |= run(v.body, s, privates, exits, unbound)
             end
           end
         end

@@ -33,6 +33,15 @@
  * addOutput calls carry. An SDK that builds the continuation from the final
  * state is then refused on every honest call. D18 wins when a method has both.
  *
+ * F-0163 (error), PER PATH, 'bind' contracts only (continuation-binding.ts). In
+ * such a contract addOutput carries the spent-outpoint hash and a raw or data
+ * output carries nothing. In a method that declares its own outputs, a path that
+ * declares a raw or data output and reaches no addOutput therefore rebuilds an
+ * output list that names no input: two UTXOs of the contract spent in one
+ * transaction are both satisfied by it, and one input's value is stolen. No
+ * sighash mode or signature exempts the path. D18 and D27 win over it. (In a
+ * method with addDataOutput alone the compiler adds the bound continuation.)
+ *
  * The analysis tracks, per path, three flags (state written, addOutput
  * reached, written since the last addOutput; an addOutput clears the third,
  * and a helper that reaches one clears its caller's), so a statement list has
@@ -48,6 +57,7 @@ import type { ANFBinding, ANFMethod, ANFProgram } from '../ir/index.js';
 import type { ContractNode, Expression, MethodNode, Statement } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
+import { TWIN_BINDING_FIELD, continuationClass } from './continuation-binding.js';
 import { continuationShape } from './side-effect-summary.js';
 import type { MethodEffects, SideEffectSummary } from './side-effect-summary.js';
 
@@ -80,6 +90,18 @@ export function deadStateWriteMessage(method: string): string {
   );
 }
 
+/** F-0163: the shared error text. */
+export function unboundOutputMessage(method: string): string {
+  return (
+    `method '${method}' declares a raw or data output on a path that reaches no addOutput(): in a contract ` +
+    `that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it ` +
+    `spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output ` +
+    `and the other input's value would leave as anyone's change (twin-input theft). Call ` +
+    `this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs ` +
+    `and checks a signature`
+  );
+}
+
 /**
  * Path-state bits: state written / addOutput reached / state written since
  * the path's last addOutput (D27; an addOutput clears it).
@@ -102,15 +124,16 @@ const compose = (xs: Set<number>, ys: Set<number>): Set<number> => {
   return out;
 };
 
-/** D18 / D27 verdict of a method's exit states: D18 wins when both apply. */
-export type ContinuationVerdict = 'dropped' | 'dead-write' | undefined;
+/** D18 / D27 / F-0163 verdict of a method, in that order of precedence. */
+export type ContinuationVerdict = 'dropped' | 'dead-write' | 'unbound-output' | undefined;
 const verdict = (states: Set<number>): ContinuationVerdict =>
   dropped(states) ? 'dropped' : deadWrite(states) ? 'dead-write' : undefined;
 
 /**
  * D18 + D27 (source path): 'dropped' when some path writes state and reaches
  * no addOutput, else 'dead-write' when some path writes state after its last
- * addOutput, in a method that declares a state output somewhere.
+ * addOutput, in a method that declares a state output somewhere; else
+ * 'unbound-output' (F-0163).
  */
 export function continuationVerdict(
   contract: ContractNode,
@@ -118,7 +141,10 @@ export function continuationVerdict(
   effects: MethodEffects,
 ): ContinuationVerdict {
   if (!effects.hasStateOutput) return undefined;
-  return verdict(new SourcePaths(contract).exits(method.body));
+  const v = verdict(new SourcePaths(contract).exits(method.body));
+  if (v !== undefined) return v;
+  const unbound = dropped(new SourcePaths(contract, true).exits(method.body));
+  return unbound && continuationClass(contract) === 'bind' ? 'unbound-output' : undefined;
 }
 
 class SourcePaths {
@@ -127,7 +153,11 @@ class SourcePaths {
   private readonly helperExits = new Map<string, Set<number>>();
   private readonly inProgress = new Set<string>();
 
-  constructor(contract: ContractNode) {
+  /**
+   * With `unbound` (F-0163) the walk marks W at a raw or data output instead of
+   * a state write, so `dropped` reads "such an output, and no addOutput".
+   */
+  constructor(contract: ContractNode, private readonly unbound = false) {
     this.mutable = new Set(contract.properties.filter((p) => !p.readonly).map((p) => p.name));
     for (const m of contract.methods) if (m.visibility === 'private') this.privates.set(m.name, m);
   }
@@ -187,6 +217,7 @@ class SourcePaths {
   }
 
   private writesMutable(target: Expression): boolean {
+    if (this.unbound) return false;
     let t = target;
     while (t.kind === 'index_access') t = t.object;
     return t.kind === 'property_access' && this.mutable.has(t.property);
@@ -211,6 +242,9 @@ class SourcePaths {
               : undefined;
         if ((callee.kind === 'property_access' || callee.kind === 'member_expr') && name === 'addOutput') {
           return addOutput(s);
+        }
+        if (this.unbound && callee.kind !== 'identifier' && (name === 'addRawOutput' || name === 'addDataOutput')) {
+          return write(s);
         }
         const helper = name !== undefined ? this.privates.get(name) : undefined;
         if (helper) return compose(s, this.helper(helper));
@@ -279,11 +313,13 @@ export function assertIrNoDroppedContinuation(program: ANFProgram): void {
   const privates = new Map(
     program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => [m.name, m]),
   );
+  const binds = program.properties.some((p) => p.name === TWIN_BINDING_FIELD);
   for (const method of program.methods) {
     if (!method.isPublic || method.name === 'constructor') continue;
-    const v = irContinuationVerdict(method, privates);
+    const v = irContinuationVerdict(method, privates, binds);
     if (v === 'dropped') throw new Error(droppedContinuationMessage(method.name));
     if (v === 'dead-write') throw new Error(deadStateWriteMessage(method.name));
+    if (v === 'unbound-output') throw new Error(unboundOutputMessage(method.name));
   }
 }
 
@@ -292,8 +328,11 @@ export function assertIrNoDroppedContinuation(program: ANFProgram): void {
  * add_raw_output / add_output = a declared output (suppresses the
  * auto-continuation). `if` unions its arms, a loop body unions with skipping
  * it, a method_call to a private method composes with that method's exits.
+ * `binds`: the program carries the hidden outpoint field, so F-0163 applies.
  */
-function irContinuationVerdict(method: ANFMethod, privates: Map<string, ANFMethod>): ContinuationVerdict {
+function irContinuationVerdict(
+  method: ANFMethod, privates: Map<string, ANFMethod>, binds: boolean,
+): ContinuationVerdict {
   const declares = (bs: ANFBinding[], seen: Set<string>): boolean =>
     bs.some((b) => {
       const v = b.value;
@@ -310,13 +349,16 @@ function irContinuationVerdict(method: ANFMethod, privates: Map<string, ANFMetho
     });
   if (!declares(method.body, new Set())) return undefined;
 
+  // F-0163: see SourcePaths.
+  let unbound = false;
   const exitsOf = new Map<string, Set<number>>();
   const inProgress = new Set<string>();
   const run = (bs: ANFBinding[], states: Set<number>): Set<number> => {
     let s = states;
     for (const b of bs) {
       const v = b.value;
-      if (v.kind === 'update_prop') s = write(s);
+      if (v.kind === 'update_prop') { if (!unbound) s = write(s); }
+      else if (v.kind === 'add_raw_output' || v.kind === 'add_data_output') { if (unbound) s = write(s); }
       else if (v.kind === 'add_output') s = addOutput(s);
       else if (v.kind === 'method_call') {
         const t = privates.get(v.method);
@@ -346,5 +388,9 @@ function irContinuationVerdict(method: ANFMethod, privates: Map<string, ANFMetho
     }
     return s;
   };
-  return verdict(run(method.body, new Set([0])));
+  const found = verdict(run(method.body, new Set([0])));
+  if (found !== undefined || !binds) return found;
+  unbound = true;
+  exitsOf.clear();
+  return dropped(run(method.body, new Set([0]))) ? 'unbound-output' : undefined;
 }

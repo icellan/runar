@@ -191,6 +191,28 @@ class D18ReleaseTrapTest {
             corpusError("dropped-continuation-cases.json", "refuse_after_last", "write-after-add-output"));
     }
 
+    /**
+     * F-0163: beside an auto-continuation, a path that declares a raw or data
+     * output and reaches no addOutput binds no input.
+     */
+    @Test
+    void unboundOutputIsRefused() throws Exception {
+        List<Map<String, Object>> cases = list(corpus("dropped-continuation-cases.json"), "refuse_unbound_output");
+        assertTrue(cases.size() >= 8);
+        for (Map<String, Object> c : cases) {
+            String name = (String) c.get("name");
+            Result r = cli((String) c.get("file"), (String) c.get("src"));
+            assertNotEquals(0, r.exit(), name + " accepted: " + r.stdout());
+            assertTrue(r.diag().contains((String) c.get("error")), name + ": " + r.diag());
+        }
+    }
+
+    @Test
+    void irPathRefusesRawArmBesideAddOutputArm() throws Exception {
+        irRefused("f0163_raw_arm_beside_add_output_arm.ir.json",
+            corpusError("dropped-continuation-cases.json", "refuse_unbound_output", "raw-arm-beside-add-output-arm"));
+    }
+
     @Test
     void unpinnedLocktimeGateIsRefused() throws Exception {
         List<Map<String, Object>> cases = list(corpus("locktime-domain-cases.json"), "refuse");

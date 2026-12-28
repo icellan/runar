@@ -103,6 +103,24 @@ class D18ReleaseTrapTest < Minitest::Test
     end
   end
 
+  # F-0163: beside an auto-continuation, a path that declares a raw or data output
+  # and reaches no addOutput binds no input.
+  DROPPED['refuse_unbound_output'].each do |c|
+    define_method("test_f0163_refuses_#{c['name'].tr('-', '_')}") do
+      ok, out, err = cli(c['file'], c['src'])
+      refute ok, "accepted #{c['name']}: #{out[0, 120]}"
+      assert_includes "#{out}\n#{err}", c['error']
+    end
+  end
+
+  def test_f0163_ir_path_refuses_raw_arm_beside_add_output_arm
+    ok, out, err = run_cli('--ir', File.expand_path('fixtures/f0163_raw_arm_beside_add_output_arm.ir.json', __dir__), '--hex')
+    refute ok, "accepted the raw-arm IR: #{out[0, 120]}"
+    diag = "#{out}\n#{err}"
+    refute_match(/Traceback|\.rb:\d+:in /, diag)
+    assert_includes diag, DROPPED['refuse_unbound_output'].find { |c| c['name'] == 'raw-arm-beside-add-output-arm' }['error']
+  end
+
   # D26: a lower-bound locktime gate must pin the locktime domain on its path.
   LOCKTIME['refuse'].each do |c|
     define_method("test_d26_refuses_#{c['name'].tr('-', '_')}") do

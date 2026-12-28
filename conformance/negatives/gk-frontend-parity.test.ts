@@ -37,6 +37,10 @@ import { isCiEnv } from '../env.js';
  * - D27: a state write after a path's last addOutput (dead on chain) is
  *   refused with D18's sibling text. Corpus: dropped-continuation-cases.json
  *   (`refuse_after_last`).
+ * - F-0163: in a contract with an auto-continuation method and the hidden
+ *   spent-outpoint field, a path that declares a raw or data output and reaches
+ *   no addOutput binds no input and is refused. Same corpus
+ *   (`refuse_unbound_output`).
  * - D26: a lower-bound compare on extractLocktime with no asserted domain pin
  *   on its path is refused; either pin (height or timestamp) is accepted.
  *   Corpus: locktime-domain-cases.json.
@@ -363,9 +367,9 @@ describe('Grok v1 frontend findings (all 7 tiers)', () => {
     }
   });
 
-  describe('D18 / D27: a state write no state continuation carries is refused', () => {
+  describe('D18 / D27 / F-0163: a method path whose outputs lose state or bind no input is refused', () => {
     interface DcCase { name: string; file: string; src: string; error?: string }
-    const data = corpus<{ refuse: DcCase[]; refuse_after_last: DcCase[]; accept: DcCase[] }>(
+    const data = corpus<{ refuse: DcCase[]; refuse_after_last: DcCase[]; refuse_unbound_output: DcCase[]; accept: DcCase[] }>(
       'dropped-continuation-cases.json',
     );
     // D27 (same family): a write after the path's last addOutput is dead on chain.
@@ -380,12 +384,20 @@ describe('Grok v1 frontend findings (all 7 tiers)', () => {
       'its own outputs (addOutput/addRawOutput) gets no auto-injected continuation, so on that path the state ' +
       "write would be lost and the contract's satoshis would leave with the spend. Add this.addOutput(satoshis, " +
       '...) on every path that writes state, or stop writing state on a path meant to end the contract';
+    const F0163 = (m: string): string =>
+      `method '${m}' declares a raw or data output on a path that reaches no addOutput(): in a contract that ` +
+      "also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it spends, so " +
+      'two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output and the other ' +
+      "input's value would leave as anyone's change (twin-input theft). Call this.addOutput(satoshis, ...) on that " +
+      'path too, or end the contract in a method that declares no outputs and checks a signature';
     it('the corpus carries the pinned text', () => {
+      for (const c of data.refuse_unbound_output) expect(c.error, c.name).toBe(F0163(/^method '(\w+)'/.exec(c.error!)![1]!));
+      expect(data.refuse_unbound_output.length).toBeGreaterThanOrEqual(8);
       for (const c of data.refuse) expect(c.error, c.name).toBe(D18(/^method '(\w+)'/.exec(c.error!)![1]!));
       for (const c of data.refuse_after_last) expect(c.error, c.name).toBe(D27(/^method '(\w+)'/.exec(c.error!)![1]!));
       expect(data.refuse_after_last.length).toBeGreaterThanOrEqual(5);
     });
-    for (const c of [...data.refuse, ...data.refuse_after_last]) {
+    for (const c of [...data.refuse, ...data.refuse_after_last, ...data.refuse_unbound_output]) {
       for (const tier of TIERS) {
         it(`${tier.id} refuses ${c.name} with the shared diagnostic`, () => {
           const { status, out, diag } = run(tier, writeFile(c.file, c.src));

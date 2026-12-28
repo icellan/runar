@@ -50,6 +50,7 @@ from runar_compiler.frontend.continuation_rules import (
     continuation_verdict,
     dead_state_write_message,
     dropped_continuation_message,
+    unbound_output_message,
 )
 from runar_compiler.frontend.locktime_domain import (
     _lowers_as_intrinsic,
@@ -1351,6 +1352,9 @@ class _TypeChecker:
             # continuation_rules.py).
             if continuation == "dead-write":
                 self._add_error(dead_state_write_message(method.name))
+            # F-0163: an output list that names no input (see continuation_rules.py).
+            if continuation == "unbound-output":
+                self._add_error(unbound_output_message(method.name))
 
         # D26: a lower-bound locktime gate needs an asserted domain pin on its
         # path (locktime_domain.py), in stateless and stateful contracts alike.

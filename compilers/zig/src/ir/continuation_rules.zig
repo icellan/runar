@@ -10,12 +10,16 @@
 //! reached, D = update_prop since the last add_output} as a u8 mask (see
 //! passes/continuation_rules.zig): `if` unions its arms, a loop unions with
 //! skipping it, a method_call to a private method composes with that method's
-//! exit states. Run after the N-101 stateful-scaffolding check.
+//! exit states. F-0163 is a second walk (`unbound`), for programs that carry the
+//! hidden spent-outpoint field: W marks an add_raw_output / add_data_output
+//! instead of an update_prop, so a path with one and no add_output is refused.
+//! Run after the N-101 stateful-scaffolding check.
 
 const std = @import("std");
 const types = @import("types.zig");
 const required_fields = @import("required_fields.zig");
 const continuation_rules = @import("../passes/continuation_rules.zig");
+const continuation_binding = @import("../passes/continuation_binding.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -82,17 +86,22 @@ fn callees(a: Allocator, body: []const types.ANFBinding, methods: []const types.
 
 const Exits = std.StringHashMapUnmanaged(u8);
 
-fn run(bindings: []const types.ANFBinding, states: u8, methods: []const types.ANFMethod, exits: *const Exits) u8 {
+fn run(bindings: []const types.ANFBinding, states: u8, methods: []const types.ANFMethod, exits: *const Exits, unbound: bool) u8 {
     var s = states;
     for (bindings) |b| {
         switch (b.value) {
-            .update_prop => s = continuation_rules.write(s),
+            .update_prop => if (!unbound) {
+                s = continuation_rules.write(s);
+            },
+            .add_raw_output, .add_data_output => if (unbound) {
+                s = continuation_rules.write(s);
+            },
             .add_output => s = continuation_rules.addOutput(s),
             .method_call => |mc| if (privateNamed(methods, mc.method)) |t| {
                 s = continuation_rules.compose(s, exits.get(t.name) orelse continuation_rules.ZERO);
             },
-            .@"if" => |iff| s = run(iff.then, s, methods, exits) | run(iff.@"else", s, methods, exits),
-            .loop => |lp| s |= run(lp.body, s, methods, exits),
+            .@"if" => |iff| s = run(iff.then, s, methods, exits, unbound) | run(iff.@"else", s, methods, exits, unbound),
+            .loop => |lp| s |= run(lp.body, s, methods, exits, unbound),
             else => {},
         }
     }
@@ -102,7 +111,7 @@ fn run(bindings: []const types.ANFBinding, states: u8, methods: []const types.AN
 /// Exit states of every private method reachable from `method`, bottom-up by
 /// an explicit post-order (N-264: no host recursion across helper chains). A
 /// helper on the open path (a cycle) stays unresolved and contributes {0}.
-fn helperExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod) Allocator.Error!Exits {
+fn helperExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, unbound: bool) Allocator.Error!Exits {
     const Frame = struct { helper: ?types.ANFMethod, todo: []const types.ANFMethod };
     var exits: Exits = .empty;
     var open: std.StringHashMapUnmanaged(void) = .empty;
@@ -123,7 +132,7 @@ fn helperExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANF
         } else {
             _ = stack.pop();
             if (top.helper) |h| {
-                try exits.put(a, h.name, run(h.body, continuation_rules.ZERO, methods, &exits));
+                try exits.put(a, h.name, run(h.body, continuation_rules.ZERO, methods, &exits, unbound));
                 _ = open.remove(h.name);
             }
         }
@@ -131,20 +140,28 @@ fn helperExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANF
     return exits;
 }
 
-fn verdictOf(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod) Allocator.Error!continuation_rules.Verdict {
+fn verdictOf(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, binds: bool) Allocator.Error!continuation_rules.Verdict {
     if (!try declaresOutput(a, method, methods)) return .none;
-    var exits = try helperExits(a, method, methods);
-    return continuation_rules.verdict(run(method.body, continuation_rules.ZERO, methods, &exits));
+    var exits = try helperExits(a, method, methods, false);
+    const v = continuation_rules.verdict(run(method.body, continuation_rules.ZERO, methods, &exits, false));
+    if (v != .none or !binds) return v;
+    exits = try helperExits(a, method, methods, true);
+    const unbound = continuation_rules.droppedState(run(method.body, continuation_rules.ZERO, methods, &exits, true));
+    return if (unbound) .unbound_output else .none;
 }
 
-/// Refuses the first public method that drops its state write
+/// Refuses the first public method that drops its state write, or (F-0163)
+/// declares outputs that bind no input
 /// (error.DroppedContinuation, message in the required_fields diagnostic channel).
-pub fn check(allocator: Allocator, methods: []const types.ANFMethod) Error!void {
+pub fn check(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
+    const binds = for (properties) |p| {
+        if (eql(p.name, continuation_binding.TWIN_BINDING_FIELD)) break true;
+    } else false;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     for (methods) |m| {
         if (!m.is_public or eql(m.name, "constructor")) continue;
-        switch (try verdictOf(arena.allocator(), m, methods)) {
+        switch (try verdictOf(arena.allocator(), m, methods, binds)) {
             .dropped => {
                 required_fields.setDiag("IR validation: " ++ continuation_rules.DROPPED_CONTINUATION_FMT, .{m.name});
                 return error.DroppedContinuation;
@@ -152,6 +169,10 @@ pub fn check(allocator: Allocator, methods: []const types.ANFMethod) Error!void 
             // D27: same error class, the sibling text.
             .dead_write => {
                 required_fields.setDiag("IR validation: " ++ continuation_rules.DEAD_STATE_WRITE_FMT, .{m.name});
+                return error.DroppedContinuation;
+            },
+            .unbound_output => {
+                required_fields.setDiag("IR validation: " ++ continuation_rules.UNBOUND_OUTPUT_FMT, .{m.name});
                 return error.DroppedContinuation;
             },
             .none => {},

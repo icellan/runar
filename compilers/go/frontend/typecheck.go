@@ -1257,6 +1257,8 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 				tc.addError(DroppedContinuationMessage(method.Name))
 			case VerdictDeadWrite:
 				tc.addError(DeadStateWriteMessage(method.Name))
+			case VerdictUnboundOutput:
+				tc.addError(UnboundOutputMessage(method.Name))
 			}
 		}
 	}
