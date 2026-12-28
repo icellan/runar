@@ -550,6 +550,14 @@ pub fn sha256_finalize(state: &[u8], remaining: &[u8], msg_bit_len: i64) -> Byte
         "sha256_finalize: msgBitLen must be in [0, 2^64), got {}",
         msg_bit_len
     );
+    // F-0389: the state sits on a 64-byte block boundary, so the total length is
+    // 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+    let excess = msg_bit_len - remaining.len() as i64 * 8;
+    assert!(
+        excess >= 0 && excess % 512 == 0,
+        "sha256_finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got {}",
+        msg_bit_len
+    );
 
     let rem_len = remaining.len();
 

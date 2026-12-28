@@ -10,9 +10,10 @@ require 'digest'
 # (a digest no script computes) and raises an unrelated RangeError from 2^64 up.
 #
 # Proves: -24, -1, 2^64 and 2^64 + 24 raise ArgumentError naming the domain and
-# the value; 24 still yields Digest::SHA256('abc'); 2^64 - 8 (the top of the
-# domain) is accepted and equals a one-block FIPS 180-4 reference anchored to
-# Digest::SHA256.
+# the value; 24 still yields Digest::SHA256('abc'); 2^64 - 512 + 24 (the largest
+# length a 3-byte tail can have) is accepted and equals a one-block FIPS 180-4 reference anchored to
+# Digest::SHA256. F-0389: a length that is not 8 * len(remaining) plus a multiple
+# of 512 raises too, as the compiled script aborts.
 # Does not prove: the other six tiers (each has its own gk-bug-013 test).
 RSpec.describe 'GK-BUG-013 sha256_finalize msgBitLen domain' do
   let(:ctx) { Object.new.extend(Runar::Builtins) }
@@ -39,8 +40,19 @@ RSpec.describe 'GK-BUG-013 sha256_finalize msgBitLen domain' do
     end
   end
 
+  [0, 8, 23, 25, 32, 512, (1 << 64) - 8].each do |bit_len|
+    it "F-0389: refuses #{bit_len}, a length a 3-byte tail cannot have" do
+      want = "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got #{bit_len}"
+      expect { ctx.sha256_finalize(iv, abc, bit_len) }.to raise_error(ArgumentError, want)
+    end
+  end
+
+  it 'F-0389: accepts whole blocks before the tail' do
+    expect(ctx.sha256_finalize(iv, abc, 536)).to eq(ref_one_block(ctx, iv, abc, 536))
+  end
+
   it 'accepts the top of the domain' do
-    top = (1 << 64) - 8
+    top = (1 << 64) - 512 + 24
     expect(ctx.sha256_finalize(iv, abc, top)).to eq(ref_one_block(ctx, iv, abc, top))
   end
 end

@@ -96,9 +96,12 @@ export function sha256Compress(_state: ByteString, _block: ByteString): ByteStri
 
 /**
  * Finalize a partial SHA-256 hash.
- * Takes the intermediate state, remaining message bytes (< 64 bytes),
+ * Takes the intermediate state, remaining message bytes (0 to 119 bytes),
  * and the total message bit length. Applies SHA-256 padding and runs
  * the final 1-2 compression rounds.
+ *
+ * The script aborts unless the bit length is `8 * len(remaining)` plus 512 for
+ * each block already compressed into the state. It cannot check that count.
  */
 export function sha256Finalize(_state: ByteString, _remaining: ByteString, _msgBitLen: bigint): ByteString {
   return compilerStub('sha256Finalize');

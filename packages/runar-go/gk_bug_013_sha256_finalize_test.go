@@ -8,7 +8,9 @@ package runar
 //
 // Proves: -24 and math.MinInt64 panic with the shared "msgBitLen must be in
 // [0, 2^64)" diagnostic; 24 still yields SHA-256("abc") (crypto/sha256 is the
-// oracle); math.MaxInt64 rounded down to a multiple of 8 is accepted.
+// oracle); the largest int64 length a 3-byte tail can
+// have is accepted. F-0389: a length that is not 8*len(remaining) plus a
+// multiple of 512 panics too, as the compiled script aborts.
 // Does not prove: the other six tiers (each has its own gk-bug-013 test).
 
 import (
@@ -60,9 +62,23 @@ func TestGkBug013_Sha256Finalize_RefusesNegativeBitLen(t *testing.T) {
 	}
 }
 
+func TestF0389_Sha256Finalize_RefusesLengthTheTailCannotHave(t *testing.T) {
+	for _, bitLen := range []int64{0, 8, 23, 25, 32, 512, math.MaxInt64 &^ 7} {
+		_, msg := gk013Finalize(t, bitLen)
+		want := fmt.Sprintf("msgBitLen must be 8 * remaining length plus a multiple of 512, got %d", bitLen)
+		if !strings.Contains(msg, want) {
+			t.Fatalf("Sha256Finalize(IV, abc, %d) panicked with %q; want %q", bitLen, msg, want)
+		}
+	}
+	if _, msg := gk013Finalize(t, 512+24); msg != "" {
+		t.Fatalf("Sha256Finalize(IV, abc, 536) panicked: %s", msg)
+	}
+}
+
 func TestGkBug013_Sha256Finalize_AcceptsTopOfInt64(t *testing.T) {
-	_, msg := gk013Finalize(t, math.MaxInt64&^7)
+	const top = math.MaxInt64 - 511 + 24
+	_, msg := gk013Finalize(t, top)
 	if msg != "" {
-		t.Fatalf("Sha256Finalize(IV, abc, MaxInt64 &^ 7) panicked: %s", msg)
+		t.Fatalf("Sha256Finalize(IV, abc, %d) panicked: %s", int64(top), msg)
 	}
 }

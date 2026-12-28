@@ -710,7 +710,8 @@ func Sha256Compress(state, block ByteString) ByteString {
 // the final compression round(s).
 // state must be 32 bytes (the intermediate hash state).
 // remaining is the unprocessed trailing bytes.
-// msgBitLen is the total message length in bits.
+// msgBitLen is the total message length in bits: 8*len(remaining) plus 512 for
+// each block already compressed into state.
 // Returns the final 32-byte SHA-256 digest.
 func Sha256Finalize(state, remaining ByteString, msgBitLen int64) ByteString {
 	if len(state) != 32 {
@@ -727,6 +728,11 @@ func Sha256Finalize(state, remaining ByteString, msgBitLen int64) ByteString {
 	// would wrap it to 2^64 - |n|.
 	if msgBitLen < 0 {
 		panic(fmt.Sprintf("Sha256Finalize: msgBitLen must be in [0, 2^64), got %d", msgBitLen))
+	}
+	// F-0389: the state sits on a 64-byte block boundary, so the total length is
+	// 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+	if d := msgBitLen - int64(len(remaining))*8; d < 0 || d%512 != 0 {
+		panic(fmt.Sprintf("Sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got %d", msgBitLen))
 	}
 
 	// Start padding: append 0x80

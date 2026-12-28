@@ -1988,8 +1988,9 @@ public final class AnfInterpreter {
     /**
      * D11: {@code sha256Finalize(state, remaining, msgBitLen)} as the compiled
      * script computes it, refusing exactly what the script refuses (F-114
-     * state size, F-142 remaining length, GK-BUG-013 msgBitLen domain) with
-     * the diagnostics every tier shares.
+     * state size, F-142 remaining length, GK-BUG-013 and F-0389 msgBitLen)
+     * with the diagnostics every tier shares. {@code MockCrypto} makes the F-0389
+     * check.
      */
     private static String sha256FinalizeHex(Object stateArg, Object remainingArg, Object bitLenArg) {
         byte[] state = HEX.parseHex(asString(stateArg));

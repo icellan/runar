@@ -1308,6 +1308,13 @@ public final class MockCrypto {
         if (msgBitLen.signum() < 0 || msgBitLen.bitLength() > 64) {
             throw new IllegalArgumentException("sha256Finalize: msgBitLen must be in [0, 2^64), got " + msgBitLen);
         }
+        // F-0389: the state sits on a 64-byte block boundary, so the total length
+        // is 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+        BigInteger excess = msgBitLen.subtract(BigInteger.valueOf(8L * rem.length));
+        if (excess.signum() < 0 || excess.mod(BigInteger.valueOf(512)).signum() != 0) {
+            throw new IllegalArgumentException(
+                "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got " + msgBitLen);
+        }
         long bitLen = msgBitLen.longValue(); // low 64 bits; written unsigned below
 
         // remaining || 0x80 || zero-pad || bitLen(8 bytes BE)

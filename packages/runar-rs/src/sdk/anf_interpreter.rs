@@ -2384,6 +2384,13 @@ fn sha256_finalize_val(args: &[Val]) -> Result<Val, String> {
     }
     let bit_len_u64 = u64::try_from(&bit_len)
         .map_err(|_| format!("sha256Finalize: msgBitLen must be in [0, 2^64), got {}", bit_len))?;
+    // F-0389: 512*k + 8*len(remaining), k >= 0.
+    if !matches!(bit_len_u64.checked_sub(remaining.len() as u64 * 8), Some(d) if d % 512 == 0) {
+        return Err(format!(
+            "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got {}",
+            bit_len
+        ));
+    }
     let blocks = if remaining.len() + 1 + 8 <= 64 { 1 } else { 2 };
     let mut padded = vec![0u8; blocks * 64];
     padded[..remaining.len()].copy_from_slice(&remaining);

@@ -858,8 +858,7 @@ fn lengthPanic(comptime prefix: []const u8, got: usize) noreturn {
     @panic(msg);
 }
 
-fn bitLenPanic(got: base.Bigint) noreturn {
-    const prefix = "sha256Finalize: msgBitLen must be in [0, 2^64)";
+fn bitLenPanic(comptime prefix: []const u8, got: base.Bigint) noreturn {
     var buf: [128]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, prefix ++ ", got {d}", .{got}) catch prefix;
     @panic(msg);
@@ -885,7 +884,13 @@ pub fn sha256Finalize(chaining_value: base.ByteString, remaining: base.ByteStrin
     // (the 9th byte of its 9-byte OP_NUM2BIN form must be 0x00), and every
     // tier's off-chain sha256Finalize refuses the same range with this text.
     // Bigint is i64 here, so a negative is the only out-of-domain value.
-    if (total_len < 0) bitLenPanic(total_len);
+    if (total_len < 0) bitLenPanic("sha256Finalize: msgBitLen must be in [0, 2^64)", total_len);
+    // F-0389: the state sits on a 64-byte block boundary, so the total length is
+    // 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+    const excess = total_len - @as(base.Bigint, @intCast(remaining.len * 8));
+    if (excess < 0 or @rem(excess, 512) != 0) {
+        bitLenPanic("sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512", total_len);
+    }
 
     const blocks: usize = if (remaining.len + 1 + 8 <= 64) 1 else 2;
     const total_bytes = blocks * 64;

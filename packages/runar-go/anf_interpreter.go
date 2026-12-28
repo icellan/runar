@@ -2140,7 +2140,7 @@ func anfSha256Compress(args []interface{}) string {
 }
 
 // anfSha256Finalize refuses exactly what the compiled script refuses (F-114
-// state size, F-142 remaining length, GK-BUG-013 msgBitLen domain) with the
+// state size, F-142 remaining length, GK-BUG-013 and F-0389 msgBitLen) with the
 // diagnostics every tier shares, then pads and compresses like the script.
 // msgBitLen is range-checked here as a big.Int: Sha256Finalize takes an
 // int64 and could not represent [2^63, 2^64), which the script accepts.
@@ -2162,6 +2162,10 @@ func anfSha256Finalize(args []interface{}) string {
 	}
 	if bitLen.Sign() < 0 || bitLen.BitLen() > 64 {
 		panic(&ScriptOpcodeError{Opcode: "sha256Finalize", Message: fmt.Sprintf("msgBitLen must be in [0, 2^64), got %s", bitLen.String())})
+	}
+	excess := new(big.Int).Sub(bitLen, big.NewInt(int64(len(remaining))*8))
+	if excess.Sign() < 0 || new(big.Int).Rem(excess, big.NewInt(512)).Sign() != 0 {
+		panic(&ScriptOpcodeError{Opcode: "sha256Finalize", Message: fmt.Sprintf("msgBitLen must be 8 * remaining length plus a multiple of 512, got %s", bitLen.String())})
 	}
 	blocks := 1
 	if len(remaining)+1+8 > 64 {

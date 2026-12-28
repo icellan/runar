@@ -691,7 +691,9 @@ BuiltinFunction_Hash
 contract can verify a digest over data it never holds in full. `sha256Finalize`
 aborts unless `msgBitLen` is in [0, 2^64), the range its 8-byte length field can
 hold (GK-BUG-013: a negative or 2^64-or-larger value used to alias an honest
-length). BLAKE3 is single-block (0–64 B) — see `docs/language-reference.md`.
+length), and unless `msgBitLen - 8 * len(remaining)` is a non-negative multiple
+of 512, because a state exists only on a 64-byte block boundary (F-0389). The
+number of blocks behind `state` is not checked. BLAKE3 is single-block (0–64 B) — see `docs/language-reference.md`.
 
 ### Signature Verification
 

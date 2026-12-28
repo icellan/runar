@@ -1935,6 +1935,14 @@ function sha256FinalizeFn(stateArg: unknown, remainingArg: unknown, bitLenArg: u
   if (bitLen < 0n || bitLen >= 1n << 64n) {
     throw new Error(`sha256Finalize: msgBitLen must be in [0, 2^64), got ${bitLen}`);
   }
+  // F-0389: the state sits on a 64-byte block boundary, so the total length is
+  // 512*k + 8*len(remaining), k >= 0. The script aborts on any other.
+  const excess = bitLen - 8n * BigInt(remaining.length);
+  if (excess < 0n || excess % 512n !== 0n) {
+    throw new Error(
+      `sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got ${bitLen}`,
+    );
+  }
   const blocks = remaining.length + 1 + 8 <= 64 ? 1 : 2;
   const padded = new Array<number>(blocks * 64).fill(0);
   remaining.forEach((v, i) => { padded[i] = v; });

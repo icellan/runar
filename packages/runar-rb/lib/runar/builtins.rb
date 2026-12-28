@@ -242,6 +242,12 @@ module Runar
       unless msg_bit_len.is_a?(Integer) && msg_bit_len >= 0 && msg_bit_len < (1 << 64)
         raise ArgumentError, "sha256Finalize: msgBitLen must be in [0, 2^64), got #{msg_bit_len}"
       end
+      # F-0389: the state sits on a 64-byte block boundary, so the total length
+      # is 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+      excess = msg_bit_len - (8 * remaining_bytes.bytesize)
+      unless excess >= 0 && (excess % 512).zero?
+        raise ArgumentError, "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got #{msg_bit_len}"
+      end
 
       # Append the 0x80 padding byte
       padded = remaining_bytes + "\x80".b

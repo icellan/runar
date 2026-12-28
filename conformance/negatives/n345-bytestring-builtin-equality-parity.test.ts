@@ -79,7 +79,10 @@ const CASES: Case[] = [
     // GK-BUG-013 re-stamp: both sha256Finalize prologues check the msgBitLen
     // sign byte (5980587f75547f -> 5980587f010088547f, 139024 -> 139028 B);
     // undoing exactly those two substitutions gives back 593f2b477176d075….
-    sha: '068397fbf2fe52570e3ef2e4dc8162a9ca83cc7ae770315a665375ede2885637', tail: '757c75688777',
+    // F-0389 re-stamp: both prologues check msgBitLen against len(remaining)
+    // (+22 bytes each, 139028 -> 139072 B); removing exactly those two checks
+    // gives back 068397fbf2fe5257….
+    sha: 'fe63c2c5a7ad31185926660afad2102052418d3e8c742a480b15c52864e8db6e', tail: '757c75688777',
   },
   // Fold-ON already folds this to false in every tier; fold-OFF TS and Rust
   // compiled OP_NUMEQUAL, which is TRUE on-chain for 0100 vs 01.

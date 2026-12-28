@@ -359,7 +359,9 @@ const CORRECT_ARITY_FINGERPRINTS: &[(&str, usize, usize, u64)] = &[
     // GK-BUG-013: sha256Finalize 63952 -> 63953; the dropped 9th OP_NUM2BIN
     // byte (the msgBitLen sign / 2^64 byte) became <00> OP_EQUALVERIFY, so the
     // fingerprint moved too (was 0x47efde1184960a59).
-    ("sha256Finalize", 3, 63953, 0x3c5b5e955d67c2fe),
+    // F-0389: 63953 -> 63972; the 19 ops that check msgBitLen against
+    // len(remaining) (fingerprint was 0x3c5b5e955d67c2fe).
+    ("sha256Finalize", 3, 63972, 0x809538328bf1bedf),
     ("blake3Compress", 2, 10383, 0x66c78065fba52101),
     ("blake3Hash", 1, 10387, 0x1b9842224c29f196),
     // F-0166: 10 -> 12 top-level ops (<push 0x00> OP_CAT before OP_BIN2NUM reads the byte unsigned).

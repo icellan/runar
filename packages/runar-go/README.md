@@ -1508,7 +1508,7 @@ func Sha256Compress(state, block ByteString) ByteString
 func Sha256Finalize(state, remaining ByteString, msgBitLen int64) ByteString
 ```
 
-Real SHA-256 compression and FIPS 180-4 padding for partial-hash verification patterns. **Panics** on wrong input lengths. [runar.go](runar.go).
+Real SHA-256 compression and FIPS 180-4 padding for partial-hash verification patterns. **Panics** on wrong input lengths, and when `msgBitLen` is not `8 * len(remaining)` plus a multiple of 512. [runar.go](runar.go).
 
 #### `Sha256Digest` / `Sha256Hash` / `Sha256` (functions)
 

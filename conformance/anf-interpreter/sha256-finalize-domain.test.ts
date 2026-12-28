@@ -16,7 +16,8 @@ import { enforceDriverGate } from './driver-gate.js';
 // Sha256FinalizeProbe program (programs/), which routes the digest into a
 // state field so lenient mode can observe it:
 //  - a row the script refuses for the input's DOMAIN — msgBitLen outside
-//    [0, 2^64) (GK-BUG-013, incl. the 2^64 + 24 alias that hashed like 24), a
+//    [0, 2^64) (GK-BUG-013, incl. the 2^64 + 24 alias that hashed like 24) or
+//    not 8 * len(remaining) plus a multiple of 512 (F-0389), a
 //    state that is not 32 bytes (F-114), more than 119 remaining bytes
 //    (F-142) — must fail closed, never a digest, with the shared diagnostic.
 //    Zig refuses through error.ScriptNumberError (no message channel); every
@@ -66,6 +67,10 @@ function domainError(stateHex: string, remainingHex: string, bitLen: bigint): st
     return `sha256Finalize: remaining must be 0-119 bytes, got ${remainingHex.length / 2}`;
   }
   if (bitLen < 0n || bitLen >= 1n << 64n) return `sha256Finalize: msgBitLen must be in [0, 2^64), got ${bitLen}`;
+  const excess = bitLen - BigInt(remainingHex.length * 4);
+  if (excess < 0n || excess % 512n !== 0n) {
+    return `sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got ${bitLen}`;
+  }
   return null;
 }
 
@@ -146,9 +151,10 @@ function runTs(v: Vector): unknown {
 }
 
 describe('D11: sha256Finalize over the witness rows (TS SDK reference)', () => {
-  it('replays every witness row: one accept, the GK-BUG-013 / F-114 / F-142 domain refusals, a digest mismatch', () => {
+  it('replays every witness row: one accept, the GK-BUG-013 / F-0389 / F-114 / F-142 domain refusals, a digest mismatch', () => {
     expect(vectors.filter((v) => v.accept)).toHaveLength(1);
-    expect(vectors.filter((v) => v.error?.includes('msgBitLen')).length).toBeGreaterThanOrEqual(2);
+    expect(vectors.filter((v) => v.error?.includes('msgBitLen must be in')).length).toBeGreaterThanOrEqual(2);
+    expect(vectors.filter((v) => v.error?.includes('multiple of 512')).length).toBeGreaterThanOrEqual(2);
     expect(vectors.filter((v) => v.error?.includes('state must be')).length).toBeGreaterThanOrEqual(1);
     expect(vectors.filter((v) => v.error?.includes('remaining must be')).length).toBeGreaterThanOrEqual(1);
     expect(vectors.filter((v) => !v.accept && v.error === null).length).toBeGreaterThanOrEqual(1);

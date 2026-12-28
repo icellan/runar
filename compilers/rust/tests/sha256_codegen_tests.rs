@@ -93,15 +93,17 @@ fn test_sha256_finalize_emits_nontrivial_program() {
 // ops.len() > 50 threshold above — see test_sha256_compress_op_count_golden
 // for why a flat count is an exact gate here (zero StackOp::If branches).
 //
-// Cross-tier check: this tier's measured count (63947) matches the
+// Cross-tier check: this tier's measured count (63966) matches the
 // independently pinned Go golden exactly, compilers/go/codegen/
-// crypto_codegen_test.go's `{"Sha256Finalize", EmitSha256Finalize, 63947}`.
+// crypto_codegen_test.go's `{"Sha256Finalize", EmitSha256Finalize, 63966}`.
 // No disagreement to report. GK-BUG-013 moved both from 63946: the 9th
 // OP_NUM2BIN byte is checked with <00> OP_EQUALVERIFY instead of dropped.
+// F-0389 moved both from 63947: msgBitLen - 8*len(remaining) must be a
+// non-negative multiple of 512 (19 ops).
 #[test]
 fn test_sha256_finalize_op_count_golden() {
     let ops = collect_emit(|sink| emit_sha256_finalize(sink));
-    assert_eq!(ops.len(), 63947, "sha256_finalize op count drift");
+    assert_eq!(ops.len(), 63966, "sha256_finalize op count drift");
 }
 
 // GK-BUG-013: `<9> OP_NUM2BIN <8> OP_SPLIT` leaves the msgBitLen sign byte

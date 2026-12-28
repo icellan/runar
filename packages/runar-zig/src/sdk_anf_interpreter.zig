@@ -2456,7 +2456,8 @@ fn verifyWotsVal(allocator: std.mem.Allocator, msg_v: ANFValue, sig_v: ANFValue,
 /// D11: `sha256Finalize(state, remaining, msgBitLen)` as the compiled script
 /// computes it. `error.ScriptNumberError` where the script refuses: a state
 /// that is not 32 bytes, more than 119 remaining bytes, or msgBitLen outside
-/// [0, 2^64) (the shared diagnostics read "sha256Finalize: ..." elsewhere).
+/// [0, 2^64) or not 8 * len(remaining) plus a multiple of 512 (the shared
+/// diagnostics read "sha256Finalize: ..." elsewhere).
 fn sha256FinalizeVal(allocator: std.mem.Allocator, state_v: ANFValue, remaining_v: ANFValue, bit_len_v: ANFValue) error{ OutOfMemory, ScriptNumberError }!ANFValue {
     const state_hex = switch (state_v) {
         .bytes => |b| b,
@@ -2477,6 +2478,9 @@ fn sha256FinalizeVal(allocator: std.mem.Allocator, state_v: ANFValue, remaining_
     defer allocator.free(remaining);
     if (state.len != 32) return error.ScriptNumberError;
     if (remaining.len > 119) return error.ScriptNumberError;
+    // F-0389: 512*k + 8*len(remaining), k >= 0.
+    const tail_bits: u64 = remaining.len * 8;
+    if (bit_len < tail_bits or (bit_len - tail_bits) % 512 != 0) return error.ScriptNumberError;
 
     const blocks: usize = if (remaining.len + 1 + 8 <= 64) 1 else 2;
     var padded = [_]u8{0} ** 128;

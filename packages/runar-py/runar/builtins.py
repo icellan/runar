@@ -526,13 +526,21 @@ def sha256_finalize(state: bytes, remaining: bytes, msg_bit_len: int) -> bytes:
         Final 32-byte SHA-256 digest.
 
     Raises:
-        ValueError: if msg_bit_len is outside [0, 2^64), which the compiled
-            script refuses (GK-BUG-013).
+        ValueError: if msg_bit_len is outside [0, 2^64) (GK-BUG-013) or is not
+            8 * len(remaining) plus a multiple of 512 (F-0389). The compiled
+            script refuses both.
     """
     # GK-BUG-013: the compiled script requires the 9th byte of msgBitLen's
     # 9-byte OP_NUM2BIN form to be 0x00, i.e. 0 <= msg_bit_len < 2^64.
     if not 0 <= msg_bit_len < 1 << 64:
         raise ValueError(f"sha256Finalize: msgBitLen must be in [0, 2^64), got {msg_bit_len}")
+    # F-0389: the state sits on a 64-byte block boundary, so the total length is
+    # 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+    excess = msg_bit_len - 8 * len(remaining)
+    if excess < 0 or excess % 512 != 0:
+        raise ValueError(
+            f"sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got {msg_bit_len}"
+        )
 
     # Append the 0x80 byte
     padded = remaining + b'\x80'

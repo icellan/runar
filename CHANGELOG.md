@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers and off-chain code (all seven): `sha256Finalize` checks `msgBitLen` against the tail (F-0389)
+
+- **BREAKING:** `sha256Finalize(state, remaining, msgBitLen)` fails the script unless `msgBitLen` is `8 * len(remaining)`
+  plus a multiple of 512. A SHA-256 state exists only after a whole number of 64-byte blocks, so no message has another
+  length. The script used to accept any value in [0, 2^64), and a spender who chose it also chose the digest: 4 remaining
+  bytes with 0, 8 or 31 bits all gave one.
+- Honest calls are not affected: one-block and two-block tails, an empty tail, and tails after `sha256Compress`.
+- Not checked: how many blocks are behind `state`. The script cannot see that. If the spender chooses `state` or
+  `msgBitLen` and the count matters, check it in the contract. The length of a Merkle leaf is not checked either.
+- The Go, Rust, Python, Zig, Ruby and Java runtimes, the `TestContract` interpreter and the seven SDK state interpreters
+  refuse the same values.
+- Each `sha256Finalize` call compiles to 22 more bytes, so contracts that use it get a new script.
+
 ### SDKs (Go, Rust, Python, Zig, Ruby, Java): fee rate 0 is valid, a negative rate is refused
 
 - **BREAKING (Go, Java, Zig):** an explicit fee rate of 0 gives a fee of 0. It used to be replaced with 100 sat/KB. Leave

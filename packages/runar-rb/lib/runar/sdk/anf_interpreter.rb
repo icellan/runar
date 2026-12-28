@@ -1480,7 +1480,7 @@ module Runar
 
       # sha256Finalize as the compiled script computes it, refusing exactly what
       # the script refuses (F-114 state size, F-142 remaining length,
-      # GK-BUG-013 msgBitLen domain) with the diagnostics every tier shares.
+      # GK-BUG-013 and F-0389 msgBitLen) with the diagnostics every tier shares.
       #
       # @return [String] hex-encoded 32-byte digest
       def sha256_finalize_fn(state_hex, remaining_hex, msg_bit_len)
@@ -1493,6 +1493,10 @@ module Runar
         end
         unless msg_bit_len >= 0 && msg_bit_len < (1 << 64)
           raise ArgumentError, "sha256Finalize: msgBitLen must be in [0, 2^64), got #{msg_bit_len}"
+        end
+        excess = msg_bit_len - (8 * remaining.bytesize)
+        unless excess >= 0 && (excess % 512).zero?
+          raise ArgumentError, "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got #{msg_bit_len}"
         end
 
         blocks = remaining.bytesize + 1 + 8 <= 64 ? 1 : 2

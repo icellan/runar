@@ -1034,6 +1034,14 @@ export class RunarInterpreter {
             `sha256Finalize: msgBitLen must be in [0, 2^64), got ${bitLenVal.value}`,
           );
         }
+        // F-0389: the state sits on a 64-byte block boundary, so the total length
+        // is 512*k + 8*len(remaining), k >= 0. The script aborts on any other.
+        const excess = bitLenVal.value - 8n * BigInt(remaining.length);
+        if (excess < 0n || excess % 512n !== 0n) {
+          throw new Error(
+            `sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got ${bitLenVal.value}`,
+          );
+        }
         return {
           kind: 'bytes',
           value: sha256Finalize(state, remaining, bitLenVal.value),

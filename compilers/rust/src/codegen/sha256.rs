@@ -582,6 +582,32 @@ pub fn emit_sha256_finalize(emit: &mut dyn FnMut(StackOp)) {
     em.push_b(vec![0x00]);
     em.oc("OP_EQUALVERIFY");
     em.depth -= 2; // [8-byte LE]
+    // F-0389: a state exists only on a 64-byte block boundary, so the length of a
+    // message that ends in `remaining` is 512*k + 8*len(remaining), k >= 0. Abort on
+    // any other msgBitLen: it names a message this state and tail cannot belong to.
+    // The number is rebuilt from the checked bytes, so a non-minimal msgBitLen is
+    // still accepted.
+    em.dup();
+    em.push_b(vec![0x00]);
+    em.bin_op("OP_CAT");
+    em.uni_op("OP_BIN2NUM"); // [state, remaining, le8, bitLen]
+    em.pick(2);
+    em.oc("OP_SIZE");
+    em.depth += 1;
+    em.bin_op("OP_NIP");
+    em.push_i(8);
+    em.bin_op("OP_MUL");
+    em.bin_op("OP_SUB"); // [state, remaining, le8, bitLen - 8*len]
+    em.dup();
+    em.push_i(0);
+    em.bin_op("OP_GREATERTHANOREQUAL");
+    em.oc("OP_VERIFY");
+    em.depth -= 1;
+    em.push_i(512);
+    em.bin_op("OP_MOD");
+    em.uni_op("OP_NOT");
+    em.oc("OP_VERIFY");
+    em.depth -= 1; // [state, remaining, le8]
     // Reverse 8 bytes to BE: split(4), reverse each half, cat
     em.push_i(4);
     em.split(); // [lo4_LE, hi4_LE]
