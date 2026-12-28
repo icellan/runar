@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### TypeScript compiler: `compileFromANF` applies the IR loader's rules (F-0090)
+
+- **BREAKING:** `compileFromANF` refuses an `ANFProgram` object that `loadANFFromJSON` refuses as a file, with the same
+  diagnostic: reserved names, malformed fields, wrong built-in argument counts, `addOutput` arity, unsatisfiable sighash
+  flags, Rabin key provenance. Before, such an object compiled to a script.
+- **BREAKING:** a constant left in its JSON form (`7`, `"100n"`) is refused; pass a `bigint`, or read the JSON with
+  `loadANFFromJSON`. `"100n"` was read as hex.
+- Programs from the compiler's own frontend and from the loader compile to the same bytes.
+
 ### Compilers (`.runar.rb`): shapes that Ruby answers with a SyntaxError are refused (X-0030)
 
 - **BREAKING:** all seven compilers refuse three shapes that they compiled and that Ruby does not parse:

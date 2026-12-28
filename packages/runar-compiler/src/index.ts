@@ -652,6 +652,9 @@ export interface CompileFromANFResult {
  * ANF constant folding is NOT run here (see the note in the body);
  * `disableConstantFolding` is ignored.
  *
+ * The program is held to the same rules as `loadANFFromJSON` applies to an IR
+ * file, and throws with the same diagnostics (F-0090).
+ *
  * Mirrors Go's `CompileFromIR`, Rust's `compile_from_ir`, Python's
  * `compile_from_ir_bytes`, and the corresponding entry points on the Zig,
  * Ruby, and Java tiers. Returns the locking-script hex and ASM only —
@@ -672,6 +675,13 @@ export function compileFromANF(
   // first call's baked values. structuredClone handles the bigint
   // `initialValue`s ANF properties carry (JSON.stringify would throw).
   const anf: ANFProgram = structuredClone(program);
+
+  // F-0090: the loader's rules, so a program handed over as an object is
+  // refused exactly as the same program read by loadANFFromJSON is.
+  assertRequiredIrFields(anf);
+  assertNoReservedIrNames(anf);
+  assertConstantsDecoded(anf);
+  assertIrValueRules(anf);
 
   // D15 / GK-BUG-015: a repeated method name is refused before anything looks
   // a method up by name (the source path's validator already refuses it).
@@ -1153,18 +1163,57 @@ export function loadANFFromJSON(json: string): ANFProgram {
   // N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
   assertNoReservedIrNames(program as ANFProgram);
   coerceNumericBigInts(program as ANFProgram);
+  assertIrValueRules(program as ANFProgram);
+  return program as ANFProgram;
+}
+
+/** The loader's rules on the decoded program. `compileFromANF` runs them too (F-0090). */
+function assertIrValueRules(program: ANFProgram): void {
   // N-133 / R-079 / R-163 (N-215): value rules the native loaders apply per binding.
-  assertBindingValueRules(program as ANFProgram);
-  assertLoopCountWithinBounds(program as ANFProgram);
-  assertAddOutputArity(program as ANFProgram);
-  assertSuperOnlyInConstructor(program as ANFProgram);
+  assertBindingValueRules(program);
+  assertLoopCountWithinBounds(program);
+  assertAddOutputArity(program);
+  assertSuperOnlyInConstructor(program);
   // N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
   // written (shared rule and diagnostic, 7 tiers).
-  assertSyntheticArrayChains(program as ANFProgram);
+  assertSyntheticArrayChains(program);
   // N-205: F-286's verifyRabinSig key provenance, and the write rule for a
   // mutable key property (shared rule and diagnostics, 7 tiers).
-  assertRabinKeyProvenance(program as ANFProgram);
-  return program as ANFProgram;
+  assertRabinKeyProvenance(program);
+}
+
+/**
+ * F-0090: a program handed over as an object must hold its constants as the
+ * loader leaves them. A `"100n"` string that nobody decoded reads as hex in
+ * stack lowering, so it compiled to another constant than the IR file gives.
+ */
+function assertConstantsDecoded(program: ANFProgram): void {
+  const check = (value: unknown, where: string): void => {
+    if (typeof value === 'number' || (typeof value === 'string' && /^-?\d+n$/.test(value))) {
+      throw new Error(
+        `IR validation: ${where} ${JSON.stringify(value)} must be a bigint; ` +
+          `read IR JSON with loadANFFromJSON, which decodes it`,
+      );
+    }
+  };
+  for (const property of program.properties) check(property.initialValue, `property ${property.name}: initialValue`);
+  for (const method of program.methods) {
+    const walk = (bindings: readonly ANFBinding[]): void => {
+      for (const { name, value } of bindings) {
+        const at = `method ${method.name} binding ${name}:`;
+        if (value.kind === 'load_const') check(value.value, `${at} load_const value`);
+        if (value.kind === 'loop') {
+          check(value.start, `${at} loop start`);
+          walk(value.body);
+        }
+        if (value.kind === 'if') {
+          walk(value.then);
+          walk(value.else);
+        }
+      }
+    };
+    walk(method.body);
+  }
 }
 
 /**

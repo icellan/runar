@@ -41,6 +41,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { compile, compileFromANF } from '../index.js';
+import { lowerToStack } from '../passes/05-stack-lower.js';
 import type { ANFProgram, ANFBinding } from '../ir/index.js';
 
 const P = (name: string, type: string) => ({ name, type });
@@ -67,15 +68,30 @@ function prog(params: { name: string; type: string }[], body: ANFBinding[]): ANF
  * very end of the script, which is baked into the re-stamped SHA-256
  * digests below.
  */
+function probe(func: string, args: string[], params: { name: string; type: string }[]): ANFProgram {
+  return prog(params, [
+    { name: 't0', value: { kind: 'call', func, args } } as unknown as ANFBinding,
+    { name: 't1', value: { kind: 'call', func: 'assert', args: ['t0'] } } as unknown as ANFBinding,
+    { name: 't2', value: { kind: 'load_const', value: true } },
+    { name: 't3', value: { kind: 'assert', value: 't2' } },
+  ]);
+}
+
 function call(func: string, args: string[], params: { name: string; type: string }[]) {
-  return () => compileFromANF(
-    prog(params, [
-      { name: 't0', value: { kind: 'call', func, args } } as unknown as ANFBinding,
-      { name: 't1', value: { kind: 'call', func: 'assert', args: ['t0'] } } as unknown as ANFBinding,
-      { name: 't2', value: { kind: 'load_const', value: true } },
-      { name: 't3', value: { kind: 'assert', value: 't2' } },
-    ]),
-    { disableConstantFolding: true },
+  return () => compileFromANF(probe(func, args, params), { disableConstantFolding: true });
+}
+
+/**
+ * F-0090: `compileFromANF` refuses a wrong count with the IR loader's
+ * diagnostic, before stack lowering. The R-063 guard is still there for a
+ * caller of the pass itself, so both are pinned.
+ */
+function expectArityRefused(func: string, arity: number, args: string[], params: { name: string; type: string }[]) {
+  expect(call(func, args, params)).toThrow(
+    `IR validation: method unlock binding t0 calls ${func}() with ${args.length} argument(s); it takes ${arity}`,
+  );
+  expect(() => lowerToStack(probe(func, args, params))).toThrow(
+    new RegExp(`${func} requires exactly ${arity} argument`),
   );
 }
 
@@ -124,15 +140,11 @@ export class Probe extends SmartContract {
   describe('the --ir path (compileFromANF) must reject wrong arity too', () => {
     it.each(CASES)('$arm / $func rejects $arity+1 arguments', ({ func, arity, params }) => {
       const extra = [...params, P(`a${params.length}`, 'bigint')];
-      expect(call(func, REFS(arity + 1), extra)).toThrow(
-        new RegExp(`${func} requires exactly ${arity} argument`),
-      );
+      expectArityRefused(func, arity, REFS(arity + 1), extra);
     });
 
     it.each(CASES)('$arm / $func rejects $arity-1 arguments', ({ func, arity, params }) => {
-      expect(call(func, REFS(arity - 1), params)).toThrow(
-        new RegExp(`${func} requires exactly ${arity} argument`),
-      );
+      expectArityRefused(func, arity, REFS(arity - 1), params);
     });
   });
 
