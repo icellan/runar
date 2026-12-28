@@ -2,6 +2,8 @@
 
 A blackjack demo that uses Bitcoin SV smart contracts (compiled with Rúnar) to settle bets. Each round deploys a `BlackjackBet` contract on-chain, an oracle (Rabin signature) attests to outcomes, and a deck commitment lets the revealed deck be checked against a hash published before dealing. It is a commit-reveal demo with a house-operated oracle: read the [Trust model](#trust-model) before treating it as anything more.
 
+> **Test networks only. Never use mainnet coins.** All keys live in the memory of the server process and are written nowhere. When the server stops or restarts, the keys are lost, and the coins in open `BlackjackBet` contracts and in the house and player wallets can never be spent.
+
 ## Prerequisites
 
 - **Docker** — pulls `bitcoinsv/bitcoin-sv:latest` from Docker Hub

@@ -1,3 +1,7 @@
+// This demo is for test networks only. Never use mainnet coins with it. All
+// private keys live in the memory of this process and are written nowhere: when
+// it stops or restarts, the coins in open PriceBet contracts and in the demo
+// wallets can never be spent.
 package main
 
 import (

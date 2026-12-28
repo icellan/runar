@@ -23,7 +23,7 @@ whole set:
 | `ruby/` | 88 | 91 `.runar.rb` |
 | `zig/` | 89 | 92 `.runar.zig` |
 | `java/` | 85 (Gradle layout: `src/main/java/runar/examples/<name>/`) | 86 `.runar.java` |
-| `end2end-example/` | one app in nine surfaces + two webapps | 11 |
+| `end2end-example/` | one app in nine surfaces + two webapps ([test networks only](#the-webapps-are-for-test-networks-only)) | 11 |
 
 A contract directory here is a directory holding at least one tracked
 `.runar.*` source. This README previously claimed "21 contracts" with a "16-contract sol/move subset",
@@ -237,6 +237,10 @@ cd compilers/zig && zig build test && zig build conformance
 ```
 
 ---
+
+## The Webapps Are for Test Networks Only
+
+`end2end-example/webapp` (PriceBet) and `end2end-example/webapp-blackjack` keep all private keys in the memory of the server process and write them nowhere. When the server stops or restarts, the keys are lost, and the coins in open contracts and in the demo wallets can never be spent. Run them on regtest or testnet. Never use mainnet coins.
 
 ## How to Deploy Examples to Testnet
 
