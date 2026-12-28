@@ -105,7 +105,11 @@ pub fn appendEcEncodeCompressed(builder: *Builder) !void {
     // (a P2PKH address, a commitment) became forgeable between the two
     // spellings. Two independent fixes, both kept: the width is verified, and
     // the parity byte is read from offset 31 of y whatever the caller sent.
-    try appendPointLenVerify(builder, 64);
+    // F-0044: the coordinates are verified too, by the same gate, on a copy.
+    try builder.emitOp("OP_DUP");
+    try appendDecomposeCanonPoint(builder);
+    try builder.emitOp("OP_DROP");
+    try builder.emitOp("OP_DROP");
     // Split at 32: [x_bytes, y_bytes]
     try builder.emitPushInt(32);
     try builder.emitOp("OP_SPLIT");
@@ -134,6 +138,37 @@ const secp256k1_field_p_script_num = blk: {
     out[32] = 0x00;
     break :blk out;
 };
+
+/// F-0044 — split the 64-byte Point on TOS into its two coordinates as numbers,
+/// [x, y] with y on top, and abort unless x < p and y < p. The op sequence is
+/// `decomposePoint` + `emitCoordCanonVerify` of ec_emitters.zig, written out for
+/// this module's Builder.
+///
+/// Width alone left one point with several accepted encodings: p is odd, so
+/// (x, y + p) compressed to the key of -P, and (x + p, y) gave another x and a
+/// key that is no field element at all. A nullifier or key-hash check could be
+/// passed twice with one point. The point at infinity (64 zero bytes) passes:
+/// 0 < p. There is no on-curve check here; `ecOnCurve` is that check.
+fn appendDecomposeCanonPoint(builder: *Builder) !void {
+    try appendPointLenVerify(builder, 64);
+    try builder.emitPushInt(32);
+    try builder.emitOp("OP_SPLIT");
+    // Stack: [x_bytes, y_bytes]
+    try appendBigEndianBytes32AsUnsignedNum(builder);
+    try builder.emitOp("OP_SWAP");
+    try appendBigEndianBytes32AsUnsignedNum(builder);
+    try builder.emitOp("OP_SWAP");
+    // Stack: [x, y]
+    try builder.emitOp("OP_OVER");
+    try builder.emitPushData(secp256k1_field_p_script_num[0..]);
+    try builder.emitOp("OP_LESSTHAN");
+    // Stack: [x, y, x_ok]
+    try builder.emitOp("OP_OVER");
+    try builder.emitPushData(secp256k1_field_p_script_num[0..]);
+    try builder.emitOp("OP_LESSTHAN");
+    try builder.emitOp("OP_BOOLAND");
+    try builder.emitOp("OP_VERIFY");
+}
 
 /// R-156 -- verify that the script number on TOS is a FIELD ELEMENT, 0 <= v < p.
 /// Leaves the value in place (OP_DUP feeds the check, OP_VERIFY consumes the
@@ -189,11 +224,9 @@ pub fn appendEcPointX(builder: *Builder) !void {
     // the split at 32 left an empty tail that OP_DROP happily removed. ecPointY
     // on the identical input already aborted, which is how the hole survived: a
     // short point looked "already rejected".
-    try appendPointLenVerify(builder, 64);
-    try builder.emitPushInt(32);
-    try builder.emitOp("OP_SPLIT");
+    // F-0044: both coordinates must be below p, also the one that is dropped.
+    try appendDecomposeCanonPoint(builder);
     try builder.emitOp("OP_DROP");
-    try appendBigEndianBytes32AsUnsignedNum(builder);
 }
 
 fn appendReverse32(builder: *Builder) !void {
@@ -228,12 +261,10 @@ fn appendUnsignedNumToBigEndianBytes32(builder: *Builder) !void {
 }
 
 pub fn appendEcPointY(builder: *Builder) !void {
-    try appendPointLenVerify(builder, 64);
-    try builder.emitPushInt(32);
-    try builder.emitOp("OP_SPLIT");
+    // The same gates as appendEcPointX.
+    try appendDecomposeCanonPoint(builder);
     try builder.emitOp("OP_SWAP");
     try builder.emitOp("OP_DROP");
-    try appendBigEndianBytes32AsUnsignedNum(builder);
 }
 
 // R-265 / R-284: `appendEcNegate` used to live here — a SECOND ecNegate
@@ -306,7 +337,9 @@ test "ec point helpers include numeric conversion steps" {
     try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 64 }, point_x_list.items[1]);
     try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_NUMEQUALVERIFY" }, point_x_list.items[2]);
     try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 32 }, point_x_list.items[3]);
-    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_BIN2NUM" }, point_x_list.items[point_x_list.items.len - 1]);
+    // F-0044: both coordinates are gated, then y is dropped.
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_VERIFY" }, point_x_list.items[point_x_list.items.len - 2]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_DROP" }, point_x_list.items[point_x_list.items.len - 1]);
 
     var point_y_list: std.ArrayListUnmanaged(CryptoInstruction) = .empty;
     defer point_y_list.deinit(allocator);
@@ -315,7 +348,9 @@ test "ec point helpers include numeric conversion steps" {
     try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 64 }, point_y_list.items[1]);
     try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_NUMEQUALVERIFY" }, point_y_list.items[2]);
     try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 32 }, point_y_list.items[3]);
-    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_BIN2NUM" }, point_y_list.items[point_y_list.items.len - 1]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_VERIFY" }, point_y_list.items[point_y_list.items.len - 3]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_SWAP" }, point_y_list.items[point_y_list.items.len - 2]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_DROP" }, point_y_list.items[point_y_list.items.len - 1]);
 
     var make_point_list: std.ArrayListUnmanaged(CryptoInstruction) = .empty;
     defer make_point_list.deinit(allocator);
@@ -334,10 +369,13 @@ test "ec point helpers include numeric conversion steps" {
     var encode_compressed_list: std.ArrayListUnmanaged(CryptoInstruction) = .empty;
     defer encode_compressed_list.deinit(allocator);
     try appendBuiltinInstructions(&encode_compressed_list, allocator, .ec_encode_compressed);
-    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_IF" }, encode_compressed_list.items[11]);
-    try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 3 }, encode_compressed_list.items[12]);
-    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_ELSE" }, encode_compressed_list.items[13]);
-    try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 2 }, encode_compressed_list.items[14]);
+    // F-0044: a gate on a copy of the point comes first; the raw-byte tail
+    // after the OP_IF is unchanged, so index it from the end.
+    const encode_tail = encode_compressed_list.items.len - 7;
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_IF" }, encode_compressed_list.items[encode_tail + 0]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 3 }, encode_compressed_list.items[encode_tail + 1]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .op_name = "OP_ELSE" }, encode_compressed_list.items[encode_tail + 2]);
+    try std.testing.expectEqualDeep(CryptoInstruction{ .push_int = 2 }, encode_compressed_list.items[encode_tail + 3]);
 }
 
 // R-265 / R-284: a test named "ec negate helper emits field subtraction and

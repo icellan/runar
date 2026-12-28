@@ -316,7 +316,11 @@ const NistTracker = struct {
 
     fn takeBundle(self: *NistTracker) !EcOpBundle {
         const ops = try self.ops.toOwnedSlice(self.allocator);
-        errdefer self.allocator.free(ops);
+        // `self.ops` is empty from here on, so `deinit` cannot free the if arms.
+        errdefer {
+            ec.deinitOpsRecursive(self.allocator, ops);
+            self.allocator.free(ops);
+        }
         const owned_bytes = try self.owned_bytes.toOwnedSlice(self.allocator);
         self.names.deinit(self.allocator);
         self.names = .empty;
@@ -369,8 +373,13 @@ const NistTracker = struct {
         try self.names.append(self.allocator, name);
     }
 
+    /// Takes `value` over, also when it fails: until the tracker holds the
+    /// buffer, only this function can free it.
     fn pushOwnedBytes(self: *NistTracker, name: ?[]const u8, value: []u8) !void {
-        try self.owned_bytes.append(self.allocator, value);
+        self.owned_bytes.append(self.allocator, value) catch |err| {
+            self.allocator.free(value);
+            return err;
+        };
         try self.emitRaw(.{ .push = .{ .bytes = value } });
         try self.names.append(self.allocator, name);
     }
@@ -765,7 +774,8 @@ fn emitCanonicityGuard(t: *NistTracker, x_name: []const u8, y_name: []const u8, 
 /// point that both selectors read as "different".
 ///
 /// emitCanonicityGuard above is the FLAG form, for the on-curve predicates.
-/// This is the abort form, used only by pNNNAdd / pNNNMul / pNNNNegate — never
+/// This is the abort form, used only by pNNNAdd / pNNNMul / pNNNNegate and the encoders (F-0044) —
+/// never
 /// on emitVerifyECDSA's path, where decompressPubKey and emitSigRangeGate have
 /// already decided that attacker-chosen bytes must make a total boolean builtin
 /// return false rather than abort the script.
@@ -783,6 +793,17 @@ fn emitCoordCanonVerify(t: *NistTracker, x_name: []const u8, y_name: []const u8,
     t.popNames(2);
     try t.emitOpcode("OP_BOOLAND");
     try t.emitOpcode("OP_VERIFY");
+}
+
+/// F-0044 — gate the point `_pt`, aborting form: right width, x < p and y < p.
+/// Checks a copy, so the point stays in place for the caller. The a = -3 twin of
+/// `appendDecomposeCanonPoint` in crypto_emitters.zig; see that comment.
+fn emitPointCanonVerify(t: *NistTracker, p_be: []const u8) !void {
+    try t.copyToTop("_pt", "_pcv");
+    try decomposePoint(t, "_pcv", "_pcv_x", "_pcv_y");
+    try emitCoordCanonVerify(t, "_pcv_x", "_pcv_y", p_be);
+    try t.drop();
+    try t.drop();
 }
 
 /// Affine point addition.
@@ -2010,9 +2031,10 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             // Width is now verified AND the parity byte is read from a fixed
             // offset. See appendEcEncodeCompressed in crypto_emitters.zig for the
             // full argument.
+            // F-0044: the coordinates are verified too, by the same gate.
+            try emitPointCanonVerify(&t, p256_field_p_be[0..]);
             try t.toTop("_pt");
             t.popNames(1);
-            try emitPointLenVerify(&t, 64);
             // Split at 32: [x_bytes, y_bytes]
             try t.emitPushInt(32);
             try t.emitOpcode("OP_SPLIT");
@@ -2105,9 +2127,10 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             // Width is now verified AND the parity byte is read from a fixed
             // offset. See appendEcEncodeCompressed in crypto_emitters.zig for the
             // full argument.
+            // F-0044: the coordinates are verified too, by the same gate.
+            try emitPointCanonVerify(&t, p384_field_p_be[0..]);
             try t.toTop("_pt");
             t.popNames(1);
-            try emitPointLenVerify(&t, 96);
             // Split at 48: [x_bytes, y_bytes]
             try t.emitPushInt(48);
             try t.emitOpcode("OP_SPLIT");
@@ -2214,7 +2237,8 @@ test "nist_ec helper op-count goldens" {
         .{ registry.CryptoBuiltin.p256_mul_gen, "p256MulGen", @as(usize, 129773) },
         .{ registry.CryptoBuiltin.p256_negate, "p256Negate", @as(usize, 956) },
         .{ registry.CryptoBuiltin.p256_on_curve, "p256OnCurve", @as(usize, 570) },
-        .{ registry.CryptoBuiltin.p256_encode_compressed, "p256EncodeCompressed", @as(usize, 16) },
+        // F-0044: 16 -> 491, a copy of the point is decomposed and gated.
+        .{ registry.CryptoBuiltin.p256_encode_compressed, "p256EncodeCompressed", @as(usize, 491) },
         .{ registry.CryptoBuiltin.p384_add, "p384Add", @as(usize, 11510) },
         .{ registry.CryptoBuiltin.p384_mul, "p384Mul", @as(usize, 195761) },
         .{ registry.CryptoBuiltin.p384_mul_gen, "p384MulGen", @as(usize, 195763) },

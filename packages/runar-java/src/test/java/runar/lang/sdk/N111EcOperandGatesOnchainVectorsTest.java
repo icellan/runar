@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code runar.lang.Builtins} delegates to when a contract runs natively)
  * must apply the compiled script's operand gates -- ecAdd / ecNegate: 64
  * bytes and x, y &lt; p (R-117); ecMul: on-curve or the all-zero identity O
- * (R-157); ecPointX / ecPointY / ecEncodeCompressed: width only -- and its
+ * (R-157); ecPointX / ecPointY / ecEncodeCompressed: as ecAdd (F-0044) -- and its
  * addition law (inv(0) = 0, so an (x, 0) doubling is a value).
  *
  * <p>Oracle: {@code packages/runar-zig/src/fixtures/n111-ec-operand-gates-onchain.json},

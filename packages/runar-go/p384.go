@@ -153,7 +153,16 @@ func P384OnCurve(p P384Point) bool {
 // (02/03 prefix byte followed by the 48-byte x coordinate, big-endian).
 func P384EncodeCompressed(p P384Point) ByteString {
 	px, py := p384XYFromPoint(p)
-	compressed := elliptic.MarshalCompressed(elliptic.P384(), px, py)
+	fieldP := elliptic.P384().Params().P
+	// F-0044: the compiled p384EncodeCompressed OP_VERIFYs x < p AND y < p. It
+	// has no on-curve check, so elliptic.MarshalCompressed, which panics on an
+	// off-curve point, is not used here.
+	if px.Cmp(fieldP) >= 0 || py.Cmp(fieldP) >= 0 {
+		panic("runar: P384EncodeCompressed: point coordinate is not a canonical field element (x and y must be < p)")
+	}
+	compressed := make([]byte, 49)
+	compressed[0] = 0x02 | byte(py.Bit(0))
+	px.FillBytes(compressed[1:])
 	return ByteString(compressed)
 }
 

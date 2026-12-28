@@ -2,7 +2,7 @@
 contract calls under pytest) must apply the compiled script's operand gates --
 ec_add / ec_negate: 64 bytes and x, y < p (R-117); ec_mul: on-curve or the
 all-zero identity O (R-157); ec_point_x / ec_point_y / ec_encode_compressed:
-width only -- and its addition law (inv(0) = 0, so an (x, 0) doubling is a
+as ec_add (F-0044) -- and its addition law (inv(0) = 0, so an (x, 0) doubling is a
 value, not an error).
 
 Oracle: ``packages/runar-zig/src/fixtures/n111-ec-operand-gates-onchain.json``,

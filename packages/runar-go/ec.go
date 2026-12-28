@@ -129,7 +129,8 @@ func scalarMulCoords(bx, by *big.Int, k *big.Int) (*big.Int, *big.Int) {
 }
 
 // requireCanonicalCoords panics unless x < p and y < p — the R-117 gate the
-// compiled EcAdd / EcNegate OP_VERIFY before any field arithmetic (N-111).
+// compiled EcAdd / EcNegate OP_VERIFY before any field arithmetic (N-111), and
+// EcPointX / EcPointY / EcEncodeCompressed before they return (F-0044).
 func requireCanonicalCoords(fn string, x, y *big.Int) {
 	if x.Cmp(ecP) >= 0 || y.Cmp(ecP) >= 0 {
 		panic("runar: " + fn + ": point coordinate is not a canonical field element (x and y must be < p)")
@@ -225,6 +226,7 @@ func EcModReduce(value, m Bigint) Bigint {
 // EcEncodeCompressed encodes a point as a 33-byte compressed public key.
 func EcEncodeCompressed(p Point) ByteString {
 	x, y := pointToCoords(p)
+	requireCanonicalCoords("EcEncodeCompressed", x, y)
 	buf := make([]byte, 33)
 	if new(big.Int).And(y, big.NewInt(1)).Sign() == 0 {
 		buf[0] = 0x02
@@ -276,12 +278,14 @@ func EcMakePoint(x, y BigintBig) Point {
 // the stack. The divergence was recorded as `knownDivergent` in
 // mock_script_agreement_test.go; that row now has to agree.
 func EcPointX(p Point) BigintBig {
-	x, _ := pointToCoords(p)
+	x, y := pointToCoords(p)
+	requireCanonicalCoords("EcPointX", x, y)
 	return x
 }
 
 // EcPointY extracts the y-coordinate from a Point. See EcPointX.
 func EcPointY(p Point) BigintBig {
-	_, y := pointToCoords(p)
+	x, y := pointToCoords(p)
+	requireCanonicalCoords("EcPointY", x, y)
 	return y
 }

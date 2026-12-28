@@ -65,15 +65,16 @@ class TestR052PointLengthGate < Minitest::Test
 
   def test_ec_encode_compressed_gates_then_reads_parity_at_a_fixed_offset
     ops = tags(ops_for(RunarCompiler::Codegen::EC.method(:emit_ec_encode_compressed)))
+    # F-0044: the gate runs on a copy of the point, so an OP_DUP comes first.
     assert_len_verify_at(ops_for(RunarCompiler::Codegen::EC.method(:emit_ec_encode_compressed)),
-                         0, 64, 'ecEncodeCompressed')
+                         1, 64, 'ecEncodeCompressed')
 
     # Parity comes from y[31] at a FIXED offset, never from the blob's last
     # byte. The old sequence computed the offset as OP_SIZE - 1, which is
     # exactly what let an appended byte choose the sign.
     assert_equal ['push:32', 'OP_SPLIT', 'push:31', 'OP_SPLIT', 'OP_NIP',
                   'OP_BIN2NUM', 'push:2', 'OP_MOD'],
-                 ops[3, 8],
+                 ops[-11, 8],
                  'ecEncodeCompressed: parity must be read at a fixed offset'
     refute_includes ops, 'OP_SUB',
                     'ecEncodeCompressed: OP_SIZE/OP_SUB offset arithmetic must be gone'
@@ -83,10 +84,10 @@ class TestR052PointLengthGate < Minitest::Test
     [[:emit_p256_encode_compressed, 64, 32, 31],
      [:emit_p384_encode_compressed, 96, 48, 47]].each do |m, want, half, last|
       ops = ops_for(RunarCompiler::Codegen::NISTEC.method(m))
-      assert_len_verify_at(ops, 0, want, m.to_s)
+      assert_len_verify_at(ops, 1, want, m.to_s)
       assert_equal ["push:#{half}", 'OP_SPLIT', "push:#{last}", 'OP_SPLIT', 'OP_NIP',
                     'OP_BIN2NUM', 'push:2', 'OP_MOD'],
-                   tags(ops)[3, 8],
+                   tags(ops)[-11, 8],
                    "#{m}: parity must be read at a fixed offset"
     end
   end

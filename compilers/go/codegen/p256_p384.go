@@ -445,7 +445,8 @@ func cEmitCanonicityGuard(t *ECTracker, xName, yName string, c *nistCurveParams)
 //
 // cEmitCanonicityGuard above is the FLAG form, for the on-curve predicates.
 // This is the abort form, called only from EmitPNNNAdd / EmitPNNNMul /
-// EmitPNNNNegate -- never from cEmitVerifyECDSA's path, where decompressPubKey
+// EmitPNNNNegate and the encoders (F-0044) --
+// never from cEmitVerifyECDSA's path, where decompressPubKey
 // and cEmitSigRangeGate have already decided that attacker-chosen bytes must
 // make a total boolean builtin return false rather than abort the script.
 func cEmitCoordCanonVerify(t *ECTracker, xName, yName string, c *nistCurveParams) {
@@ -463,6 +464,18 @@ func cEmitCoordCanonVerify(t *ECTracker, xName, yName string, c *nistCurveParams
 		e(StackOp{Op: "opcode", Code: "OP_BOOLAND"})
 		e(StackOp{Op: "opcode", Code: "OP_VERIFY"})
 	})
+}
+
+// cEmitPointCanonVerify -- F-0044: gate the point on TOS, aborting form: right
+// width, x < p and y < p. Checks a copy, so the point stays in place for the
+// caller. The a = -3 twin of ecEmitPointCanonVerify in ec.go; see that comment.
+func cEmitPointCanonVerify(emit func(StackOp), c *nistCurveParams) {
+	t := NewECTracker([]string{"_pt"}, emit)
+	t.copyToTop("_pt", "_pcv")
+	cDecomposePoint(t, "_pcv", "_pcv_x", "_pcv_y", c)
+	cEmitCoordCanonVerify(t, "_pcv_x", "_pcv_y", c)
+	t.drop()
+	t.drop()
 }
 
 func cAffineAdd(t *ECTracker, c *nistCurveParams, abortOnY0Tangent bool) {
@@ -1656,7 +1669,8 @@ func EmitP256EncodeCompressed(emit func(StackOp)) {
 	// CL-BUG-095: the parity byte was taken from the blob's LAST byte, so one
 	// appended byte flipped the sign of the compressed encoding. Width is now
 	// verified AND the parity byte is read from a fixed offset.
-	ecEmitPointLenVerify(emit, 64)
+	// F-0044: the coordinates are verified too, by the same gate.
+	cEmitPointCanonVerify(emit, p256CurveParams)
 	// Split at 32: [x_bytes, y_bytes]
 	emit(StackOp{Op: "push", Value: bigIntPush(32)})
 	emit(StackOp{Op: "opcode", Code: "OP_SPLIT"})
@@ -1774,7 +1788,8 @@ func EmitP384EncodeCompressed(emit func(StackOp)) {
 	// CL-BUG-095: the parity byte was taken from the blob's LAST byte, so one
 	// appended byte flipped the sign of the compressed encoding. Width is now
 	// verified AND the parity byte is read from a fixed offset.
-	ecEmitPointLenVerify(emit, 96)
+	// F-0044: the coordinates are verified too, by the same gate.
+	cEmitPointCanonVerify(emit, p384CurveParams)
 	// Split at 48: [x_bytes, y_bytes]
 	emit(StackOp{Op: "push", Value: bigIntPush(48)})
 	emit(StackOp{Op: "opcode", Code: "OP_SPLIT"})

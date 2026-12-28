@@ -704,6 +704,8 @@ The loop therefore runs **257 iterations**, over bits 256 down to 0, MSB-first: 
 
 `ecOnCurve` / `p256OnCurve` / `p384OnCurve` additionally require both coordinates to be **canonical** — `x < p` and `y < p`. Coordinates are decoded as unsigned integers and every field operation reduces mod `p`, so `(x + p)‖y` satisfies the curve equation exactly as `x‖y` does; without the range check a point would have more than one accepted encoding, and `ecAdd` / `pNNNAdd` — which detect doubling by comparing the *raw* x-coordinates — would take the chord path on two encodings of the same point and return an off-curve result. This makes the three curves agree: `ecOnCurve` has carried the check since GAP-301, and the NIST pair now does too.
 
+`ecPointX`, `ecPointY`, `ecEncodeCompressed`, `p256EncodeCompressed` and `p384EncodeCompressed` make the same check on both coordinates, but **abort** when it fails instead of giving `false` (F-0044). They do not check the curve equation, and accept the all-zero point.
+
 ---
 
 ## 9. Script Execution Model

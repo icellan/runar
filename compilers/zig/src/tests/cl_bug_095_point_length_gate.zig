@@ -204,15 +204,19 @@ test "CL-BUG-095: ecEncodeCompressed reads parity from a FIXED offset" {
     defer list.deinit(allocator);
     try crypto.appendBuiltinInstructions(&list, allocator, .ec_encode_compressed);
 
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_SIZE" }, list.items[0]);
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .push_int = 64 }, list.items[1]);
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_NUMEQUALVERIFY" }, list.items[2]);
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .push_int = 32 }, list.items[3]);
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_SPLIT" }, list.items[4]);
+    // F-0044: the gate runs on a copy of the point, so an OP_DUP comes first.
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_DUP" }, list.items[0]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_SIZE" }, list.items[1]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .push_int = 64 }, list.items[2]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_NUMEQUALVERIFY" }, list.items[3]);
+    // The raw-byte tail is the last 15 instructions.
+    const tail = list.items[list.items.len - 15 ..];
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .push_int = 32 }, tail[0]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_SPLIT" }, tail[1]);
     // y[31], not "the last byte of whatever arrived".
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .push_int = 31 }, list.items[5]);
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_SPLIT" }, list.items[6]);
-    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_NIP" }, list.items[7]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .push_int = 31 }, tail[2]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_SPLIT" }, tail[3]);
+    try std.testing.expectEqualDeep(crypto.CryptoInstruction{ .op_name = "OP_NIP" }, tail[4]);
     // The OP_SIZE/1/OP_SUB last-byte walk is GONE — that is the parity-flip.
     try std.testing.expectEqual(@as(?usize, null), findInstruction(list.items, "OP_SUB"));
 }
@@ -255,12 +259,15 @@ test "CL-BUG-095: p256/p384 encodeCompressed verify width and fix the offset" {
     inline for (cases) |c| {
         var bundle = try nist.buildBuiltinOps(std.testing.allocator, c[0]);
         defer bundle.deinit();
-        try expectLenVerifyAt(bundle.ops, 0, c[1]);
-        try expectPushInt(bundle.ops[3], c[2]);
-        try expectOpcode(bundle.ops[4], "OP_SPLIT");
-        try expectPushInt(bundle.ops[5], c[3]);
-        try expectOpcode(bundle.ops[6], "OP_SPLIT");
-        try expectOpcode(bundle.ops[7], "OP_NIP");
+        // F-0044: the gate runs on a copy of the point, so a dup comes first;
+        // the raw-byte tail is the last 11 ops.
+        try expectLenVerifyAt(bundle.ops, 1, c[1]);
+        const tail = bundle.ops[bundle.ops.len - 11 ..];
+        try expectPushInt(tail[0], c[2]);
+        try expectOpcode(tail[1], "OP_SPLIT");
+        try expectPushInt(tail[2], c[3]);
+        try expectOpcode(tail[3], "OP_SPLIT");
+        try expectOpcode(tail[4], "OP_NIP");
         try std.testing.expectEqual(@as(usize, 0), countTopLevelOpcode(bundle.ops, "OP_SUB"));
     }
 }

@@ -2379,7 +2379,8 @@ function ecScalarMul(x: bigint, y: bigint, k: bigint): [bigint, bigint] {
 /**
  * N-111 / R-117: the compiled ecAdd and ecNegate OP_VERIFY that each
  * coordinate is a canonical field element (x < p, y < p) before any field
- * arithmetic. Abort the same way rather than reducing.
+ * arithmetic, and so do ecPointX, ecPointY and ecEncodeCompressed (F-0044).
+ * Abort the same way rather than reducing.
  */
 function ecRequireCanonical(x: bigint, y: bigint, fn: string): void {
   if (x >= EC_P || y >= EC_P) {
@@ -2440,6 +2441,7 @@ function ecOnCurveImpl(pt: Uint8Array): boolean {
 
 function ecEncodeCompressedImpl(pt: Uint8Array): Uint8Array {
   const [x, y] = ecDecodePoint(pt);
+  ecRequireCanonical(x, y, 'ecEncodeCompressed');
   const prefix = (y & 1n) === 0n ? 0x02 : 0x03;
   const result = new Uint8Array(33);
   result[0] = prefix;
@@ -2461,12 +2463,14 @@ function ecMakePointImpl(x: bigint, y: bigint): Uint8Array {
 }
 
 function ecPointXImpl(pt: Uint8Array): bigint {
-  const [x] = ecDecodePoint(pt);
+  const [x, y] = ecDecodePoint(pt);
+  ecRequireCanonical(x, y, 'ecPointX');
   return x;
 }
 
 function ecPointYImpl(pt: Uint8Array): bigint {
-  const [, y] = ecDecodePoint(pt);
+  const [x, y] = ecDecodePoint(pt);
+  ecRequireCanonical(x, y, 'ecPointY');
   return y;
 }
 
@@ -2618,6 +2622,10 @@ function nistOnCurveImpl(c: NistCurve, pt: Uint8Array): boolean {
 
 function nistEncodeCompressedImpl(c: NistCurve, pt: Uint8Array): Uint8Array {
   const [x, y] = nistDecodePoint(c, pt);
+  // F-0044: the compiled pNNNEncodeCompressed OP_VERIFYs x < p and y < p.
+  if (x >= c.p || y >= c.p) {
+    throw new Error(`${c.name} EncodeCompressed: point coordinate is not a canonical field element (x and y must be < p)`);
+  }
   const result = new Uint8Array(c.coordBytes + 1);
   result[0] = (y & 1n) === 0n ? 0x02 : 0x03;
   let vx = x;

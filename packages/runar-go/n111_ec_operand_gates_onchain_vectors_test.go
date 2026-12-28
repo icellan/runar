@@ -15,7 +15,7 @@ import (
 // N-111: the Go native EC builtins (what a .runar.go contract calls under
 // `go test`) must apply the compiled script's operand gates — EcAdd /
 // EcNegate: 64 bytes and x, y < p (R-117); EcMul: on-curve or the all-zero
-// identity O (R-157); EcPointX / EcPointY / EcEncodeCompressed: width only —
+// identity O (R-157); EcPointX / EcPointY / EcEncodeCompressed: as EcAdd (F-0044) —
 // and its addition law (R-053: P + O = P; x1 == x2 with y1 != y2 is O).
 //
 // Oracle: packages/runar-zig/src/fixtures/n111-ec-operand-gates-onchain.json,

@@ -76,10 +76,9 @@ func TestCryptoEmitOpCountGoldens(t *testing.T) {
 		// R-117. (ecMakePoint DOES move under R-156, which gates its two bigint
 		// ARGUMENTS rather than an existing Point's coordinates; this tier pins no
 		// ecMakePoint op count, so no row here changes for it.) The
-		// predicates must stay TOTAL (they clamp and flag, they do not abort), and the
-		// byte accessors have no selector to fool -- each returns a value derived
-		// injectively from the bytes, so a non-canonical coordinate yields a DIFFERENT
-		// number rather than a colliding one.
+		// predicates must stay TOTAL (they clamp and flag, they do not abort). R-117
+		// left the byte accessors ungated; F-0044 gates them (this table has no row
+		// for them).
 		// R-117, the COORDINATE-CANONICITY gate. pNNNAdd +18, pNNNMul +8, pNNNMulGen +8,
 		// pNNNNegate +8 -- the same shape as secp256k1's, because cEmitCoordCanonVerify
 		// is the same 8 ops (two picks, two pushes of p, two OP_LESSTHANs, OP_BOOLAND,

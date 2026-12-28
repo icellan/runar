@@ -54,9 +54,10 @@ fn i64_to_scalar(k: Bigint) -> Scalar {
 // operands k256 refuses. The script's ecAdd / ecNegate gate width and
 // coordinate canonicity (R-117) but NOT the curve equation, and its addition
 // law treats the all-zero blob as the identity (R-053) and x1 == x2 with
-// y1 != y2 as O; ecEncodeCompressed gates width only. k256 decodes only
-// on-curve points, so those operands panicked here while the script accepted
-// them. ec_mul keeps k256: its script gate is exactly on-curve-or-O.
+// y1 != y2 as O; ecPointX / ecPointY / ecEncodeCompressed have the same two
+// gates (F-0044). k256 decodes only on-curve points, so those operands
+// panicked here while the script accepted them. ec_mul keeps k256: its script
+// gate is exactly on-curve-or-O.
 // Vectors: packages/runar-zig/src/fixtures/n111-ec-operand-gates-onchain.json.
 // ---------------------------------------------------------------------------
 
@@ -182,9 +183,9 @@ pub fn ec_mod_reduce(value: Bigint, m: Bigint) -> Bigint {
 
 /// Encode a point as a 33-byte compressed public key.
 pub fn ec_encode_compressed(p: &[u8]) -> ByteString {
-    // N-111: the script checks the width only and reads the parity from
-    // y's last byte; no curve or canonicity check, and O encodes as 02||0^32.
-    assert_eq!(p.len(), 64, "Point must be exactly 64 bytes");
+    // N-111 / F-0044: the script checks the width and x, y < p; there is no
+    // curve check, and O encodes as 02||0^32.
+    decode_canonical(p, "ec_encode_compressed");
     let mut out = Vec::with_capacity(33);
     out.push(if p[63] & 1 == 0 { 0x02 } else { 0x03 });
     out.extend_from_slice(&p[0..32]);
@@ -244,14 +245,12 @@ pub fn ec_make_point(x: BigintBig, y: BigintBig) -> Point {
 /// test values" — no curve point has a small coordinate, so the accessor was
 /// wrong for every input it would ever see.
 pub fn ec_point_x(p: &[u8]) -> BigintBig {
-    assert_eq!(p.len(), 64, "Point must be exactly 64 bytes");
-    BigintBig::from_bytes_be(num_bigint::Sign::Plus, &p[0..32])
+    decode_canonical(p, "ec_point_x").0
 }
 
 /// Extract the y-coordinate from a Point. See [`ec_point_x`].
 pub fn ec_point_y(p: &[u8]) -> BigintBig {
-    assert_eq!(p.len(), 64, "Point must be exactly 64 bytes");
-    BigintBig::from_bytes_be(num_bigint::Sign::Plus, &p[32..64])
+    decode_canonical(p, "ec_point_y").1
 }
 
 // ---------------------------------------------------------------------------

@@ -26,6 +26,10 @@
 //! Zig-only "total bit length must be non-negative"). `Bigint` is i64 here,
 //! so a negative is the only out-of-domain value Zig can be handed.
 //!
+//! F-0044 added the `<fn>-x` / `<fn>-y` cases: ecPointX, ecPointY and the three
+//! EncodeCompressed builtins abort when x or y is the field prime, as the
+//! compiled script does.
+//!
 //! Does NOT prove: that these are the only call sites needing the suffix;
 //! the on-chain script's behavior (the conformance suite's job, see
 //! conformance/negatives/gk-bug-013-sha256-finalize-bitlen-domain.test.ts);
@@ -49,6 +53,16 @@ const cases = [_]Case{
     .{ .arg = "blake3Hash-message", .expected = "blake3Hash: message must be <= 64 bytes, got 65" },
     .{ .arg = "ecPointX", .expected = "ecPointX: EC point must be 64 bytes, got 63" },
     .{ .arg = "ecPointY", .expected = "ecPointY: EC point must be 64 bytes, got 63" },
+    .{ .arg = "ecPointX-x", .expected = "ecPointX: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecPointX-y", .expected = "ecPointX: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecPointY-x", .expected = "ecPointY: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecPointY-y", .expected = "ecPointY: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecEncodeCompressed-x", .expected = "ecEncodeCompressed: invalid point" },
+    .{ .arg = "ecEncodeCompressed-y", .expected = "ecEncodeCompressed: invalid point" },
+    .{ .arg = "p256EncodeCompressed-x", .expected = "p256EncodeCompressed: point must be 64 bytes with canonical coordinates" },
+    .{ .arg = "p256EncodeCompressed-y", .expected = "p256EncodeCompressed: point must be 64 bytes with canonical coordinates" },
+    .{ .arg = "p384EncodeCompressed-x", .expected = "p384EncodeCompressed: point must be 96 bytes with canonical coordinates" },
+    .{ .arg = "p384EncodeCompressed-y", .expected = "p384EncodeCompressed: point must be 96 bytes with canonical coordinates" },
 };
 
 test "N-173: Zig runtime builtin panics carry the shared 'prefix, got N' diagnostic text" {

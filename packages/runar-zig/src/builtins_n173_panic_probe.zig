@@ -16,6 +16,9 @@
 //   blake3Compress-chaining   blake3Compress-block
 //   blake3Hash-message
 //   ecPointX                  ecPointY
+//   <fn>-x, <fn>-y            (F-0044: x = p, y = p) for ecPointX, ecPointY,
+//                             ecEncodeCompressed, p256EncodeCompressed and
+//                             p384EncodeCompressed
 //   ecModReduce-zero          (D12 SECP-F1: modulus 0 aborts)
 //   ok                        (control: valid-length call, exits 0)
 //
@@ -66,6 +69,8 @@ pub fn main(init: std.process.Init) !void {
         _ = builtins.ecPointX(point64[0..63]);
     } else if (std.mem.eql(u8, case, "ecPointY")) {
         _ = builtins.ecPointY(point64[0..63]);
+    } else if (try runCoordinateCase(case)) {
+        // F-0044: returned a value. Falls through to "did not panic".
     } else if (std.mem.eql(u8, case, "ecModReduce-zero")) {
         // D12 SECP-F1: OP_MOD by zero aborts the script; the mock returned 0.
         _ = builtins.ecModReduce(5, 0);
@@ -83,6 +88,49 @@ pub fn main(init: std.process.Init) !void {
     // must treat as a failure of the thing under test, not a probe bug.
     try writeStderr(io, "did not panic\n");
     std.process.exit(3);
+}
+
+/// F-0044: `<fn>-x` / `<fn>-y` calls `fn` on a point whose x / y is exactly p,
+/// the other coordinate 0. Returns false when `case` is not one of these.
+fn runCoordinateCase(case: []const u8) !bool {
+    if (case.len < 2 or case[case.len - 2] != '-') return false;
+    const at_x = switch (case[case.len - 1]) {
+        'x' => true,
+        'y' => false,
+        else => return false,
+    };
+    const name = case[0 .. case.len - 2];
+
+    const secp_p = try hexArray(32, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f");
+    const p256_p = try hexArray(32, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
+    const p384_p = try hexArray(48, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff");
+
+    if (std.mem.eql(u8, name, "ecPointX")) {
+        _ = builtins.ecPointX(&pointAt(32, secp_p, at_x));
+    } else if (std.mem.eql(u8, name, "ecPointY")) {
+        _ = builtins.ecPointY(&pointAt(32, secp_p, at_x));
+    } else if (std.mem.eql(u8, name, "ecEncodeCompressed")) {
+        _ = builtins.ecEncodeCompressed(&pointAt(32, secp_p, at_x));
+    } else if (std.mem.eql(u8, name, "p256EncodeCompressed")) {
+        _ = builtins.p256EncodeCompressed(&pointAt(32, p256_p, at_x));
+    } else if (std.mem.eql(u8, name, "p384EncodeCompressed")) {
+        _ = builtins.p384EncodeCompressed(&pointAt(48, p384_p, at_x));
+    } else return false;
+    return true;
+}
+
+fn hexArray(comptime n: usize, comptime hex: []const u8) ![n]u8 {
+    var out: [n]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&out, hex);
+    return out;
+}
+
+fn pointAt(comptime n: usize, coord: [n]u8, at_x: bool) [2 * n]u8 {
+    var out: [2 * n]u8 = undefined;
+    @memset(&out, 0);
+    const offset: usize = if (at_x) 0 else n;
+    @memcpy(out[offset..][0..n], &coord);
+    return out;
 }
 
 fn writeStderr(io: std.Io, data: []const u8) !void {

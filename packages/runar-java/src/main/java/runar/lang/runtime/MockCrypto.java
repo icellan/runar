@@ -920,7 +920,8 @@ public final class MockCrypto {
     /**
      * R-117 (N-111): the compiled ecAdd / ecNegate OP_VERIFY x &lt; p and
      * y &lt; p before any field arithmetic, so a non-canonical coordinate
-     * aborts. The identity O (all-zero) is canonical.
+     * aborts. ecPointX, ecPointY and ecEncodeCompressed do the same (F-0044).
+     * The identity O (all-zero) is canonical.
      */
     private static void requireCanonical(String fn, Point p) {
         if (p.infinity) return;
@@ -1048,7 +1049,8 @@ public final class MockCrypto {
     }
 
     public static ByteString ecEncodeCompressed(Point p) {
-        // N-111: the script checks the width only, so O encodes as 02||0^32.
+        requireCanonical("ecEncodeCompressed", p);
+        // N-111: the script has no on-curve check, so O encodes as 02||0^32.
         if (p.infinity) {
             byte[] o = new byte[33];
             o[0] = 0x02;
@@ -1070,8 +1072,14 @@ public final class MockCrypto {
     }
 
     // N-111: the script reads O's coordinates as 0, not as "no value".
-    public static BigInteger ecPointX(Point p) { return p.infinity ? BigInteger.ZERO : p.x; }
-    public static BigInteger ecPointY(Point p) { return p.infinity ? BigInteger.ZERO : p.y; }
+    public static BigInteger ecPointX(Point p) {
+        requireCanonical("ecPointX", p);
+        return p.infinity ? BigInteger.ZERO : p.x;
+    }
+    public static BigInteger ecPointY(Point p) {
+        requireCanonical("ecPointY", p);
+        return p.infinity ? BigInteger.ZERO : p.y;
+    }
 
     // =======================================================================
     // Field arithmetic — stubbed

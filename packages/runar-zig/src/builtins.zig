@@ -670,9 +670,15 @@ fn nistNegate(comptime Int: type, comptime coord_len: usize, prime: Int, point: 
 }
 
 /// `02`/`03` (the parity of y) followed by x, for a raw `x || y` NIST point.
-fn nistEncodeCompressed(comptime coord_len: usize, point: base.ByteString, what: []const u8) base.ByteString {
+/// Aborts on a wrong width or a coordinate that is not below the field prime,
+/// as the emitted script does (F-0044).
+fn nistEncodeCompressed(comptime Int: type, comptime coord_len: usize, prime: Int, point: base.ByteString, what: []const u8) base.ByteString {
     // CONTRACT-ABORT: the emitted script guards the point width.
     if (point.len != 2 * coord_len) @panic(what);
+    const x = std.mem.readInt(Int, point[0..coord_len], .big);
+    const y = std.mem.readInt(Int, point[coord_len..][0..coord_len], .big);
+    // CONTRACT-ABORT: the emitted script guards coordinate canonicity.
+    if (x >= prime or y >= prime) @panic(what);
     // CONTRACT-ABORT: in-contract builtin; page_allocator failure = script-abort.
     const out = std.heap.page_allocator.alloc(u8, 1 + coord_len) catch @panic("OOM");
     out[0] = 0x02 | (point[2 * coord_len - 1] & 1);
@@ -687,7 +693,7 @@ pub fn p256Negate(point: base.P256Point) base.P256Point {
 
 /// N-375: 33-byte compressed encoding of a 64-byte P-256 point.
 pub fn p256EncodeCompressed(point: base.P256Point) base.ByteString {
-    return nistEncodeCompressed(32, point, "p256EncodeCompressed: point must be 64 bytes");
+    return nistEncodeCompressed(u256, 32, p256_field_prime, point, "p256EncodeCompressed: point must be 64 bytes with canonical coordinates");
 }
 
 /// N-375: P-384 negation, `(x, p - y)`, of a 96-byte `x || y` point.
@@ -697,7 +703,7 @@ pub fn p384Negate(point: base.P384Point) base.P384Point {
 
 /// N-375: 49-byte compressed encoding of a 96-byte P-384 point.
 pub fn p384EncodeCompressed(point: base.P384Point) base.ByteString {
-    return nistEncodeCompressed(48, point, "p384EncodeCompressed: point must be 96 bytes");
+    return nistEncodeCompressed(u384, 48, p384_field_prime, point, "p384EncodeCompressed: point must be 96 bytes with canonical coordinates");
 }
 
 pub fn bin2num(bytes: base.ByteString) i64 {
@@ -1439,12 +1445,16 @@ pub fn ecPointX(point: base.Point) base.BigintBig {
     // N-173: "EC point must be 64 bytes" (with "EC") matches the shared
     // diagnostic text (runar-lang/src/runtime/builtins.ts's ecDecode).
     if (point.len != 64) lengthPanic("ecPointX: EC point must be 64 bytes", point.len);
+    // F-0044: the script requires x < p and y < p, also the one it drops.
+    _ = ecDecodeCanonical(point) catch @panic("ecPointX: point coordinate is not a canonical field element (x and y must be < p)");
     return std.mem.readInt(u256, point[0..32], .big);
 }
 
 pub fn ecPointY(point: base.Point) base.BigintBig {
     // CONTRACT-ABORT: in-contract EC builtin; malformed Point = script-abort.
     if (point.len != 64) lengthPanic("ecPointY: EC point must be 64 bytes", point.len);
+    // F-0044: the same gate as ecPointX.
+    _ = ecDecodeCanonical(point) catch @panic("ecPointY: point coordinate is not a canonical field element (x and y must be < p)");
     return std.mem.readInt(u256, point[32..64], .big);
 }
 
@@ -1454,7 +1464,8 @@ pub fn ecPointY(point: base.Point) base.BigintBig {
 //     the all-zero identity O are ACCEPTED (R-053), so they use raw affine
 //     field arithmetic rather than bsvz, which decodes on-curve points only.
 //   - ecMul: on-curve OR O (R-157) -- exactly what `parsePoint` admits.
-//   - ecEncodeCompressed: width only; parity from y's last byte; O -> 02||0^32.
+//   - ecPointX / ecPointY / ecEncodeCompressed: 64 bytes and x, y < p (F-0044);
+//     no curve check; O -> 0, 0 and 02||0^32.
 // Each `*Checked` variant returns the abort as an error; the plain builtin
 // (called from contract bodies) panics on it, as the script aborts.
 
@@ -1571,7 +1582,7 @@ pub fn ecModReduce(value: base.Bigint, modulus: base.Bigint) base.Bigint {
 }
 
 pub fn ecEncodeCompressedChecked(point: base.Point) EcBuiltinError!base.ByteString {
-    if (point.len != 64) return EcBuiltinError.InvalidPointLength;
+    _ = try ecDecodeCanonical(point);
     var out: [33]u8 = undefined;
     out[0] = if (point[63] & 1 == 0) 0x02 else 0x03;
     @memcpy(out[1..33], point[0..32]);

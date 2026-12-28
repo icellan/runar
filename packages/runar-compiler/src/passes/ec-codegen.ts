@@ -486,6 +486,26 @@ function decomposePoint(t: ECTracker, pointName: string, xName: string, yName: s
 }
 
 /**
+ * F-0044 — gate the Point on TOS, aborting form: 64 bytes, x < p and y < p.
+ * Checks a copy, so the point stays in place for the caller.
+ *
+ * For `ecEncodeCompressed`, which works on the raw bytes. Width alone left one
+ * point with several accepted encodings: p is odd, so (x, y + p) compressed to
+ * the key of -P, and (x + p, y) gave a key that is no field element at all. A
+ * nullifier or key-hash check could be passed twice with one point. The point
+ * at infinity (64 zero bytes) passes: 0 < p. There is no on-curve check here;
+ * `ecOnCurve` is that check.
+ */
+function emitPointCanonVerify(emit: (op: StackOp) => void): void {
+  const t = new ECTracker(['_pt'], emit);
+  t.copyToTop('_pt', '_pcv');
+  decomposePoint(t, '_pcv', '_pcv_x', '_pcv_y');
+  emitCoordCanonVerify(t, '_pcv_x', '_pcv_y');
+  t.drop();
+  t.drop();
+}
+
+/**
  * Compose (x_num, y_num) → 64-byte Point.
  * Consumes xName and yName, produces resultName.
  */
@@ -1458,7 +1478,8 @@ export function emitEcEncodeCompressed(emit: (op: StackOp) => void): void {
   // (a P2PKH address, a commitment) became forgeable between the two
   // spellings. Two independent fixes, both kept: the width is verified, and
   // the parity byte is read from offset 31 of y whatever the caller sent.
-  emitPointLenVerify(emit, 64);
+  // F-0044: the coordinates are verified too, by the same gate.
+  emitPointCanonVerify(emit);
   // Split at 32: [x_bytes, y_bytes]
   emit({ op: 'push', value: 32n });
   emit({ op: 'opcode', code: 'OP_SPLIT' });
@@ -1560,16 +1581,12 @@ export function emitEcPointX(emit: (op: StackOp) => void): void {
   // CL-BUG-095: a 32-byte blob used to SUCCEED here and return itself as x —
   // the split at 32 left an empty tail that `drop` happily removed. ecPointY
   // on the identical input already aborted, which is how the hole survived: a
-  // short point looked "already rejected".
-  emitPointLenVerify(emit, 64);
-  emit({ op: 'push', value: 32n });
-  emit({ op: 'opcode', code: 'OP_SPLIT' });
-  emit({ op: 'drop' });
-  emitReverse32(emit);
-  // Append 0x00 sign byte to ensure unsigned interpretation
-  emit({ op: 'push', value: new Uint8Array([0x00]) });
-  emit({ op: 'opcode', code: 'OP_CAT' });
-  emit({ op: 'opcode', code: 'OP_BIN2NUM' });
+  // short point looked "already rejected". decomposePoint gates the width.
+  // F-0044: both coordinates must be below p, also the one that is dropped.
+  const t = new ECTracker(['_pt'], emit);
+  decomposePoint(t, '_pt', '_x', '_y');
+  emitCoordCanonVerify(t, '_x', '_y');
+  t.drop();
 }
 
 /**
@@ -1578,14 +1595,10 @@ export function emitEcPointX(emit: (op: StackOp) => void): void {
  * Stack out: [y as bigint]
  */
 export function emitEcPointY(emit: (op: StackOp) => void): void {
-  emitPointLenVerify(emit, 64);
-  emit({ op: 'push', value: 32n });
-  emit({ op: 'opcode', code: 'OP_SPLIT' });
-  emit({ op: 'swap' });
-  emit({ op: 'drop' });
-  emitReverse32(emit);
-  // Append 0x00 sign byte to ensure unsigned interpretation
-  emit({ op: 'push', value: new Uint8Array([0x00]) });
-  emit({ op: 'opcode', code: 'OP_CAT' });
-  emit({ op: 'opcode', code: 'OP_BIN2NUM' });
+  // The same gates as ecPointX.
+  const t = new ECTracker(['_pt'], emit);
+  decomposePoint(t, '_pt', '_x', '_y');
+  emitCoordCanonVerify(t, '_x', '_y');
+  t.swap();
+  t.drop();
 }

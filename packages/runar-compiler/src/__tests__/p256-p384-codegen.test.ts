@@ -124,7 +124,7 @@ describe('NIST P-256 / P-384 codegen — op-count goldens (T-006)', () => {
   //                             points on; `false` is the right answer.
   //   verifyECDSA_PNNN   +12  — four internal cDecomposePoint call sites.
   //
-  // pNNNEncodeCompressed stays at 16: +3 for the gate, -3 because the fixed-
+  // pNNNEncodeCompressed stayed at 16 here: +3 for the gate, -3 because the fixed-
   // offset parity read (push coordBytes-1, OP_SPLIT, OP_NIP) replaces a 6-op
   // OP_SIZE/push/OP_SUB/OP_SPLIT/OP_SWAP/OP_DROP sequence. Net zero ops,
   // different bytes.
@@ -158,14 +158,16 @@ describe('NIST P-256 / P-384 codegen — op-count goldens (T-006)', () => {
     ['p256MulGen',            emitP256MulGen,           140622],
     ['p256Negate',            emitP256Negate,              956],
     ['p256OnCurve',           emitP256OnCurve,             574],
-    ['p256EncodeCompressed',  emitP256EncodeCompressed,     16],
+    // F-0044, the coordinate-canonicity gate: p256EncodeCompressed 16 -> 491 and
+    // p384EncodeCompressed 16 -> 715 (a copy of the point is decomposed and gated).
+    ['p256EncodeCompressed',  emitP256EncodeCompressed,    491],
     ['verifyECDSA_P256',      emitVerifyECDSA_P256,     297393],
     ['p384Add',               emitP384Add,               11555],
     ['p384Mul',               emitP384Mul,              211986],
     ['p384MulGen',            emitP384MulGen,           211988],
     ['p384Negate',            emitP384Negate,             1404],
     ['p384OnCurve',           emitP384OnCurve,             798],
-    ['p384EncodeCompressed',  emitP384EncodeCompressed,     16],
+    ['p384EncodeCompressed',  emitP384EncodeCompressed,    715],
     ['verifyECDSA_P384',      emitVerifyECDSA_P384,     453369],
   ];
 

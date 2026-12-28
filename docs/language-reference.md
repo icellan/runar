@@ -908,10 +908,10 @@ On-chain elliptic curve operations over the secp256k1 curve. These are synthesiz
 | `ecNegate` | `(p: Point) => Point` | Point negation: `(x, p - y)` |
 | `ecOnCurve` | `(p: Point) => boolean` | Verify point satisfies `y^2 === x^3 + 7 (mod p)` **and** that both coordinates are canonical (`x < p`, `y < p`) |
 | `ecModReduce` | `(value: bigint, mod: bigint) => bigint` | Modular reduction: `((value % mod) + mod) % mod` |
-| `ecEncodeCompressed` | `(p: Point) => ByteString` | Encode point as 33-byte compressed public key (02/03 prefix + x) |
+| `ecEncodeCompressed` | `(p: Point) => ByteString` | Encode point as 33-byte compressed public key (02/03 prefix + x). Aborts unless `x < p` and `y < p` |
 | `ecMakePoint` | `(x: bigint, y: bigint) => Point` | Construct a 64-byte Point from x and y coordinates |
-| `ecPointX` | `(p: Point) => bigint` | Extract x-coordinate from a Point |
-| `ecPointY` | `(p: Point) => bigint` | Extract y-coordinate from a Point |
+| `ecPointX` | `(p: Point) => bigint` | Extract x-coordinate from a Point. Aborts unless `x < p` and `y < p` |
+| `ecPointY` | `(p: Point) => bigint` | Extract y-coordinate from a Point. Aborts unless `x < p` and `y < p` |
 
 #### EC Constants
 
@@ -956,6 +956,8 @@ These can be combined with bitwise OR (e.g., `SigHash.ALL | SigHash.FORKID` = `0
 
 > **Note on `ecOnCurve` / `p256OnCurve` / `p384OnCurve`:** these also reject **non-canonical** coordinates (`x >= p` or `y >= p`). Coordinates decode as unsigned integers and the field arithmetic reduces mod `p`, so `(x + p)‖y` would otherwise be a second accepted encoding of the same point — and `ecAdd` / `pNNNAdd` detect doubling by comparing the *raw* x-coordinates, so two accepted encodings of one point take the chord path and return an off-curve result. Gate every untrusted `Point` on the on-curve check before doing arithmetic with it.
 
+> **Note on `ecPointX` / `ecPointY` / `ecEncodeCompressed` / `p256EncodeCompressed` / `p384EncodeCompressed`:** these abort unless the operand has the right length and **both** coordinates are below `p`, also when only one of them is returned (F-0044). Each point therefore has one accepted encoding, and a nullifier or key hash made from the result cannot be passed a second time with `(x + p)‖y` or `x‖(y + p)`. They do **not** check that the point is on the curve, and the point at infinity is accepted: `ecEncodeCompressed(O)` is `02` followed by 32 zero bytes. A contract that hashes or compares the raw bytes of a `Point` without calling any EC builtin on it still has to check the coordinates itself, for example with `ecOnCurve`.
+
 ### Elliptic Curve (NIST P-256 / P-384)
 
 The same construction over the two NIST prime curves, `secp256r1` and `secp384r1`. Both have curve parameter `a = -3`, so the curve equation is `y² = x³ - 3x + b (mod p)`. `P256Point` is a 64-byte `ByteString` subtype (`x[32] || y[32]`) and `P384Point` a 96-byte one (`x[48] || y[48]`), both big-endian unsigned with no prefix byte.
@@ -967,7 +969,7 @@ The same construction over the two NIST prime curves, `secp256r1` and `secp384r1
 | `p256MulGen` / `p384MulGen` | `(k: bigint) => Point` | Scalar multiplication by the hardcoded generator |
 | `p256Negate` / `p384Negate` | `(p) => Point` | Point negation: `(x, p - y)` |
 | `p256OnCurve` / `p384OnCurve` | `(p) => boolean` | Curve equation **and** coordinate canonicity (`x < p`, `y < p`) |
-| `p256EncodeCompressed` / `p384EncodeCompressed` | `(p) => ByteString` | 33- / 49-byte compressed encoding (`02`/`03` prefix + x) |
+| `p256EncodeCompressed` / `p384EncodeCompressed` | `(p) => ByteString` | 33- / 49-byte compressed encoding (`02`/`03` prefix + x). Aborts unless `x < p` and `y < p` |
 | `verifyECDSA_P256` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)` (the script hashes `msg`; pass the raw message, not a digest): 64-byte `sig` = `r[32]‖s[32]`, 33-byte compressed `pubkey` |
 | `verifyECDSA_P384` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)`, **not SHA-384** (see the note below; pass the raw message, not a digest): 96-byte `sig` = `r[48]‖s[48]`, 49-byte compressed `pubkey` |
 

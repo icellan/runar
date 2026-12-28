@@ -610,15 +610,9 @@ export function ecNegate(_p: Point): Point {
 }
 
 /**
- * Check if a point lies on the secp256k1 curve: y² ≡ x³ + 7 (mod p).
- *
- * SECURITY — this checks only the curve equation, NOT coordinate canonicity.
- * A coordinate in `[p, 2²⁵⁶)` is reduced mod p by the field arithmetic, so a
- * non-canonical encoding of a valid point passes `ecOnCurve` while having
- * different raw bytes than its canonical form. If you gate an attacker-supplied
- * `Point` and later hash or compare its RAW bytes (rather than the reduced
- * point), also assert each coordinate is canonical (0 ≤ x, y < `EC_P`) with
- * `within(...)` to close the malleability surface.
+ * Check if a point lies on the secp256k1 curve: y² ≡ x³ + 7 (mod p), and that
+ * both coordinates are canonical (x < p, y < p). A non-canonical encoding of a
+ * valid point gives `false`, so each point that passes has one encoding.
  */
 export function ecOnCurve(_p: Point): boolean {
   return compilerStub('ecOnCurve');
@@ -634,6 +628,7 @@ export function ecModReduce(_value: bigint, _mod: bigint): bigint {
 
 /**
  * Encode a point as a 33-byte compressed public key (02/03 prefix + x).
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function ecEncodeCompressed(_p: Point): ByteString {
   return compilerStub('ecEncodeCompressed');
@@ -649,6 +644,7 @@ export function ecMakePoint(_x: bigint, _y: bigint): Point {
 
 /**
  * Extract the x-coordinate from a Point as a bigint.
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function ecPointX(_p: Point): bigint {
   return compilerStub('ecPointX');
@@ -656,6 +652,7 @@ export function ecPointX(_p: Point): bigint {
 
 /**
  * Extract the y-coordinate from a Point as a bigint.
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function ecPointY(_p: Point): bigint {
   return compilerStub('ecPointY');
@@ -705,6 +702,7 @@ export function p256OnCurve(_p: P256Point): boolean {
 
 /**
  * Encode a P-256 point as a 33-byte compressed public key (02/03 prefix + x).
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function p256EncodeCompressed(_p: P256Point): ByteString {
   return compilerStub('p256EncodeCompressed');
@@ -765,6 +763,7 @@ export function p384OnCurve(_p: P384Point): boolean {
 
 /**
  * Encode a P-384 point as a 49-byte compressed public key (02/03 prefix + x).
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function p384EncodeCompressed(_p: P384Point): ByteString {
   return compilerStub('p384EncodeCompressed');

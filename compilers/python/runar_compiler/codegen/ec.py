@@ -548,6 +548,25 @@ def _ec_emit_coord_canon_verify(t: ECTracker, x_name: str, y_name: str) -> None:
     t.raw_block(["_cc_xok", "_cc_yok"], "", _and_verify)
 
 
+def _ec_emit_point_canon_verify(emit: Callable) -> None:
+    """F-0044: gate the Point on TOS, aborting form: 64 bytes, x < p and y < p.
+    Checks a copy, so the point stays in place for the caller.
+
+    For ecEncodeCompressed, which works on the raw bytes. Width alone left one
+    point with several accepted encodings: p is odd, so (x, y + p) compressed to
+    the key of -P, and (x + p, y) gave a key that is no field element at all. A
+    nullifier or key-hash check could be passed twice with one point. The point
+    at infinity (64 zero bytes) passes: 0 < p. There is no on-curve check here;
+    ecOnCurve is that check.
+    """
+    t = ECTracker(["_pt"], emit)
+    t.copy_to_top("_pt", "_pcv")
+    _ec_decompose_point(t, "_pcv", "_pcv_x", "_pcv_y")
+    _ec_emit_coord_canon_verify(t, "_pcv_x", "_pcv_y")
+    t.drop()
+    t.drop()
+
+
 def _ec_affine_add(t: ECTracker) -> None:
     """Perform affine point addition.
 
@@ -1426,7 +1445,8 @@ def emit_ec_encode_compressed(emit: Callable) -> None:
     # (a P2PKH address, a commitment) became forgeable between the two
     # spellings. Two independent fixes, both kept: the width is verified, and
     # the parity byte is read from offset 31 of y whatever the caller sent.
-    emit_point_len_verify(emit, 64)
+    # F-0044: the coordinates are verified too, by the same gate.
+    _ec_emit_point_canon_verify(emit)
     # Split at 32: [x_bytes, y_bytes]
     emit(_make_stack_op(op="push", value=_big_int_push(32)))
     emit(_make_stack_op(op="opcode", code="OP_SPLIT"))
@@ -1528,16 +1548,12 @@ def emit_ec_point_x(emit: Callable) -> None:
     # CL-BUG-095: a 32-byte blob used to SUCCEED here and return itself as x --
     # the split at 32 left an empty tail that ``drop`` happily removed. ecPointY
     # on the identical input already aborted, which is how the hole survived: a
-    # short point looked "already rejected".
-    emit_point_len_verify(emit, 64)
-    emit(_make_stack_op(op="push", value=_big_int_push(32)))
-    emit(_make_stack_op(op="opcode", code="OP_SPLIT"))
-    emit(_make_stack_op(op="drop"))
-    _ec_emit_reverse32(emit)
-    # Append 0x00 sign byte to ensure unsigned interpretation
-    emit(_make_stack_op(op="push", value=_make_push_value(kind="bytes", bytes_=b"\x00")))
-    emit(_make_stack_op(op="opcode", code="OP_CAT"))
-    emit(_make_stack_op(op="opcode", code="OP_BIN2NUM"))
+    # short point looked "already rejected". _ec_decompose_point gates the width.
+    # F-0044: both coordinates must be below p, also the one that is dropped.
+    t = ECTracker(["_pt"], emit)
+    _ec_decompose_point(t, "_pt", "_x", "_y")
+    _ec_emit_coord_canon_verify(t, "_x", "_y")
+    t.drop()
 
 
 def emit_ec_point_y(emit: Callable) -> None:
@@ -1546,16 +1562,12 @@ def emit_ec_point_y(emit: Callable) -> None:
     Stack in: [point (64 bytes)]
     Stack out: [y as bigint]
     """
-    emit_point_len_verify(emit, 64)
-    emit(_make_stack_op(op="push", value=_big_int_push(32)))
-    emit(_make_stack_op(op="opcode", code="OP_SPLIT"))
-    emit(_make_stack_op(op="swap"))
-    emit(_make_stack_op(op="drop"))
-    _ec_emit_reverse32(emit)
-    # Append 0x00 sign byte to ensure unsigned interpretation
-    emit(_make_stack_op(op="push", value=_make_push_value(kind="bytes", bytes_=b"\x00")))
-    emit(_make_stack_op(op="opcode", code="OP_CAT"))
-    emit(_make_stack_op(op="opcode", code="OP_BIN2NUM"))
+    # The same gates as emit_ec_point_x.
+    t = ECTracker(["_pt"], emit)
+    _ec_decompose_point(t, "_pt", "_x", "_y")
+    _ec_emit_coord_canon_verify(t, "_x", "_y")
+    t.swap()
+    t.drop()
 
 
 # ===========================================================================

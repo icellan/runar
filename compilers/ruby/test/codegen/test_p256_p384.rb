@@ -193,7 +193,9 @@ class TestP256P384Codegen < Minitest::Test
     "p256MulGen"           => 140622,
     "p256Negate"           =>    956,
     "p256OnCurve"          =>    574,
-    "p256EncodeCompressed" =>     16,
+    # F-0044, the coordinate-canonicity gate: p256EncodeCompressed 16 -> 491 and
+    # p384EncodeCompressed 16 -> 715 (a copy of the point is decomposed and gated).
+    "p256EncodeCompressed" =>    491,
     "verifyECDSA_P256"     => 297393,
   }.freeze
 

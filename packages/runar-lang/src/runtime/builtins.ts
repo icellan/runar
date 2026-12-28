@@ -549,7 +549,7 @@ function ecEncode(x: bigint, y: bigint): Point {
   return (x.toString(16).padStart(64, '0') + y.toString(16).padStart(64, '0')) as unknown as Point;
 }
 
-/** R-117: ecAdd / ecNegate OP_VERIFY x < p and y < p. */
+/** R-117 / F-0044: every EC builtin that takes a Point and returns a value OP_VERIFYs x < p and y < p. */
 function ecRequireCanonical(x: bigint, y: bigint, fn: string): void {
   if (x >= EC_P || y >= EC_P) {
     throw new Error(`${fn}: point coordinate is not a canonical field element (x and y must be < p)`);
@@ -649,7 +649,8 @@ export function ecModReduce(value: bigint, mod: bigint): bigint {
 }
 
 export function ecEncodeCompressed(p: Point): ByteString {
-  const [, yBig] = ecDecode(p, 'ecEncodeCompressed');
+  const [xBig, yBig] = ecDecode(p, 'ecEncodeCompressed');
+  ecRequireCanonical(xBig, yBig, 'ecEncodeCompressed');
   const prefix = yBig % 2n === 0n ? '02' : '03';
   return (prefix + (p as string).slice(0, 64)) as ByteString;
 }
@@ -665,11 +666,15 @@ export function ecMakePoint(x: bigint, y: bigint): Point {
 }
 
 export function ecPointX(p: Point): bigint {
-  return ecDecode(p, 'ecPointX')[0];
+  const [x, y] = ecDecode(p, 'ecPointX');
+  ecRequireCanonical(x, y, 'ecPointX');
+  return x;
 }
 
 export function ecPointY(p: Point): bigint {
-  return ecDecode(p, 'ecPointY')[1];
+  const [x, y] = ecDecode(p, 'ecPointY');
+  ecRequireCanonical(x, y, 'ecPointY');
+  return y;
 }
 
 // ---------------------------------------------------------------------------

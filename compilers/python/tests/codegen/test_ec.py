@@ -66,7 +66,7 @@ def _count_op_tree(ops: list[StackOp]) -> int:
     #       OP_BOOLAND folding ``_len_ok`` in, +2 for rolling the two flags up.
     #   +3  ecPointX / ecPointY.
     #
-    # ecEncodeCompressed stays at 16 and that is NOT an oversight: the gate adds
+    # ecEncodeCompressed stayed at 16 here and that was NOT an oversight: the gate adds
     # 3 ops while the fixed-offset parity read (push 31, OP_SPLIT, OP_NIP)
     # replaces a 6-op OP_SIZE/OP_SUB/OP_SPLIT/swap/drop sequence with 3. Net
     # zero ops, different bytes.
@@ -89,10 +89,8 @@ def _count_op_tree(ops: list[StackOp]) -> int:
     # 10 + 8 = 18, and ecMul / ecNegate gate a single point off a two-deep stack for
     # a flat 8. ecOnCurve / ecModReduce /
     # ecEncodeCompressed / ecMakePoint / ecPointX / ecPointY are all +0. The
-    # predicates must stay TOTAL (they clamp and flag, they do not abort), and the
-    # byte accessors have no selector to fool -- each returns a value derived
-    # injectively from the bytes, so a non-canonical coordinate yields a DIFFERENT
-    # number rather than a colliding one.
+    # predicates must stay TOTAL (they clamp and flag, they do not abort). R-117
+    # left the byte accessors ungated; F-0044 gates them, see below.
     # N-110: ecAdd 8297 -> 8309 (+12), the tangent y = 0 guard: three deep picks
     # (push <n>, OP_PICK) + OP_SWAP OP_NOT OP_BOOLAND OP_BOOLAND OP_NOT OP_VERIFY.
     ("ecAdd",              emit_ec_add,               8309),
@@ -112,7 +110,11 @@ def _count_op_tree(ops: list[StackOp]) -> int:
     ("ecNegate",           emit_ec_negate,             956),
     ("ecOnCurve",          emit_ec_on_curve,           548),
     ("ecModReduce",        emit_ec_mod_reduce,           8),
-    ("ecEncodeCompressed", emit_ec_encode_compressed,   16),
+    # F-0044, the coordinate-canonicity gate on the byte accessors: ecPointX
+    # 236 -> 476 and ecPointY 237 -> 477 (both coordinates are decoded, +8 for the
+    # gate); ecEncodeCompressed 16 -> 491 (a copy of the point is decomposed and
+    # gated). One point had several accepted encodings before.
+    ("ecEncodeCompressed", emit_ec_encode_compressed,  491),
     # R-156, the ecMakePoint FIELD-ELEMENT gate: 467 -> 477 (+10). Five ops per
     # coordinate -- OP_DUP, OP_0, push p, OP_WITHIN, OP_VERIFY -- and ecMakePoint has
     # two. Nothing else moves: this gate is on the two BIGINT arguments of the point
@@ -120,8 +122,8 @@ def _count_op_tree(ops: list[StackOp]) -> int:
     # of an existing Point. ecMakePoint is secp256k1-only; there is no p256MakePoint
     # or p384MakePoint to move.
     ("ecMakePoint",        emit_ec_make_point,         477),
-    ("ecPointX",           emit_ec_point_x,            236),
-    ("ecPointY",           emit_ec_point_y,            237),
+    ("ecPointX",           emit_ec_point_x,            476),
+    ("ecPointY",           emit_ec_point_y,            477),
 ])
 def test_op_count(name, fn, expected):
     ops: list[StackOp] = []

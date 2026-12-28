@@ -55,10 +55,15 @@ import runar.compiler.passes.Emit;
  *   <li>+3 {@code ecPointX} / {@code ecPointY}.</li>
  * </ul>
  *
- * <p>{@code ecEncodeCompressed} stays at 16 ops and that is NOT an oversight:
+ * <p>{@code ecEncodeCompressed} stayed at 16 ops here and that was NOT an oversight:
  * the gate adds 3 ops while the fixed-offset parity read (push 31, OP_SPLIT,
  * OP_NIP) replaces a 6-op OP_SIZE/OP_SUB/OP_SPLIT/OP_SWAP/OP_DROP sequence with
  * 3. Net zero ops, +2 bytes (push 64 is a 2-byte push, push 1 was 1).
+ *
+ * <p>F-0044, the coordinate-canonicity gate on the byte accessors:
+ * {@code ecPointX} 236 to 476 ops and {@code ecPointY} 237 to 477 (both
+ * coordinates are decoded, +8 for the gate); {@code ecEncodeCompressed} 16 to
+ * 491 (a copy of the point is decomposed and gated).
  */
 class EcTest {
 
@@ -141,8 +146,8 @@ class EcTest {
     void ecEncodeCompressedShape() {
         List<StackOp> ops = new ArrayList<>();
         Ec.emitEcEncodeCompressed(ops::add);
-        assertEquals(16, countOpTree(ops));
-        assertEquals(21, emitHex(ops).length() / 2);
+        assertEquals(491, countOpTree(ops));
+        assertEquals(565, emitHex(ops).length() / 2);
     }
 
     @Test
@@ -163,16 +168,16 @@ class EcTest {
     void ecPointXShape() {
         List<StackOp> ops = new ArrayList<>();
         Ec.emitEcPointX(ops::add);
-        assertEquals(236, countOpTree(ops));
-        assertEquals(239, emitHex(ops).length() / 2);
+        assertEquals(476, countOpTree(ops));
+        assertEquals(546, emitHex(ops).length() / 2);
     }
 
     @Test
     void ecPointYShape() {
         List<StackOp> ops = new ArrayList<>();
         Ec.emitEcPointY(ops::add);
-        assertEquals(237, countOpTree(ops));
-        assertEquals(240, emitHex(ops).length() / 2);
+        assertEquals(477, countOpTree(ops));
+        assertEquals(547, emitHex(ops).length() / 2);
     }
 
     @Test

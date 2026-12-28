@@ -92,8 +92,9 @@ class P256P384Test {
     void p256EncodeCompressedParity() {
         assertParity("p256EncodeCompressed",
             P256P384::emitP256EncodeCompressed,
-            16, 21,
-            "6fabc7557f72bcbe35f7fa63715afa3d5f30d54924e8ef48ef879caa1c011ab0");
+            // F-0044: 16 to 491 ops, a copy of the point is decomposed and gated.
+            491, 565,
+            "6deb05e08fd8a0384302568226ead06438f2f9612d91ec366b463a8b65b94443");
     }
 
     /**
@@ -203,8 +204,9 @@ class P256P384Test {
     void p384EncodeCompressedParity() {
         assertParity("p384EncodeCompressed",
             P256P384::emitP384EncodeCompressed,
-            16, 21,
-            "0445ab05c849a3528caa951da2d8202ebba4c29a11237b8695b73773cb01c508");
+            // F-0044: 16 to 715 ops, the wider twin of p256EncodeCompressed.
+            715, 821,
+            "08f1827136b906dfd68db90355b73d7eb628fbe5d4e7ff9cac9c64abeac55543");
     }
 
     /**

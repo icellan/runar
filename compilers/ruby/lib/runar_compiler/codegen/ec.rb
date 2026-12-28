@@ -690,6 +690,24 @@ module RunarCompiler
         })
       end
 
+      # F-0044 -- gate the Point on TOS, aborting form: 64 bytes, x < p and y < p.
+      # Checks a copy, so the point stays in place for the caller.
+      #
+      # For ecEncodeCompressed, which works on the raw bytes. Width alone left one
+      # point with several accepted encodings: p is odd, so (x, y + p) compressed to
+      # the key of -P, and (x + p, y) gave a key that is no field element at all. A
+      # nullifier or key-hash check could be passed twice with one point. The point
+      # at infinity (64 zero bytes) passes: 0 < p. There is no on-curve check here;
+      # ecOnCurve is that check.
+      def self.ec_emit_point_canon_verify(emit)
+        t = ECTracker.new(["_pt"], emit)
+        t.copy_to_top("_pt", "_pcv")
+        ec_decompose_point(t, "_pcv", "_pcv_x", "_pcv_y")
+        ec_emit_coord_canon_verify(t, "_pcv_x", "_pcv_y")
+        t.drop
+        t.drop
+      end
+
       def self.ec_affine_add(t)
         # The chord slope s = (qy - py) / (qx - px) is undefined when P == Q:
         # the denominator is zero and the correct slope is the TANGENT,
@@ -1581,7 +1599,8 @@ module RunarCompiler
         # forgeable between the two spellings. Two independent fixes, both kept:
         # the width is verified, and the parity byte is read from offset 31 of y
         # whatever the caller sent.
-        emit_point_len_verify(emit, 64)
+        # F-0044: the coordinates are verified too, by the same gate.
+        ec_emit_point_canon_verify(emit)
         # Split at 32: [x_bytes, y_bytes]
         emit.call(make_stack_op(op: "push", value: big_int_push(32)))
         emit.call(make_stack_op(op: "opcode", code: "OP_SPLIT"))
@@ -1684,16 +1703,13 @@ module RunarCompiler
         # CL-BUG-095: a 32-byte blob used to SUCCEED here and return itself as x
         # -- the split at 32 left an empty tail that +drop+ happily removed.
         # ecPointY on the identical input already aborted, which is how the hole
-        # survived: a short point looked "already rejected".
-        emit_point_len_verify(emit, 64)
-        emit.call(make_stack_op(op: "push", value: big_int_push(32)))
-        emit.call(make_stack_op(op: "opcode", code: "OP_SPLIT"))
-        emit.call(make_stack_op(op: "drop"))
-        ec_emit_reverse32(emit)
-        # Append 0x00 sign byte to ensure unsigned interpretation
-        emit.call(make_stack_op(op: "push", value: make_push_value(kind: "bytes", bytes_val: "\x00".b)))
-        emit.call(make_stack_op(op: "opcode", code: "OP_CAT"))
-        emit.call(make_stack_op(op: "opcode", code: "OP_BIN2NUM"))
+        # survived: a short point looked "already rejected". ec_decompose_point
+        # gates the width.
+        # F-0044: both coordinates must be below p, also the one that is dropped.
+        t = ECTracker.new(["_pt"], emit)
+        ec_decompose_point(t, "_pt", "_x", "_y")
+        ec_emit_coord_canon_verify(t, "_x", "_y")
+        t.drop
       end
 
       # Extract the y-coordinate from a Point.
@@ -1703,16 +1719,12 @@ module RunarCompiler
       #
       # @param emit [Proc] callback receiving a StackOp hash
       def self.emit_ec_point_y(emit)
-        emit_point_len_verify(emit, 64)
-        emit.call(make_stack_op(op: "push", value: big_int_push(32)))
-        emit.call(make_stack_op(op: "opcode", code: "OP_SPLIT"))
-        emit.call(make_stack_op(op: "swap"))
-        emit.call(make_stack_op(op: "drop"))
-        ec_emit_reverse32(emit)
-        # Append 0x00 sign byte to ensure unsigned interpretation
-        emit.call(make_stack_op(op: "push", value: make_push_value(kind: "bytes", bytes_val: "\x00".b)))
-        emit.call(make_stack_op(op: "opcode", code: "OP_CAT"))
-        emit.call(make_stack_op(op: "opcode", code: "OP_BIN2NUM"))
+        # The same gates as emit_ec_point_x.
+        t = ECTracker.new(["_pt"], emit)
+        ec_decompose_point(t, "_pt", "_x", "_y")
+        ec_emit_coord_canon_verify(t, "_x", "_y")
+        t.swap
+        t.drop
       end
 
       # =================================================================

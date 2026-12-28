@@ -116,7 +116,7 @@ class TestEcCodegen < Minitest::Test
   #     folding `_len_ok` in, +2 for rolling the two flags up.
   #   * +3 `ecPointX` / `ecPointY`.
   #
-  # `ecEncodeCompressed` stays at 16 ops and that is NOT an oversight: the gate
+  # `ecEncodeCompressed` stayed at 16 ops here and that was NOT an oversight: the gate
   # adds 3 ops while the fixed-offset parity read (push 31, OP_SPLIT, OP_NIP)
   # replaces a 6-op OP_SIZE/OP_SUB/OP_SPLIT/OP_SWAP/OP_DROP sequence with 3.
   EC_OP_COUNT_GOLDENS = {
@@ -132,10 +132,8 @@ class TestEcCodegen < Minitest::Test
     # 10 + 8 = 18, and ecMul / ecNegate gate a single point off a two-deep stack for
     # a flat 8. ecOnCurve / ecModReduce /
     # ecEncodeCompressed / ecMakePoint / ecPointX / ecPointY are all +0. The
-    # predicates must stay TOTAL (they clamp and flag, they do not abort), and the
-    # byte accessors have no selector to fool -- each returns a value derived
-    # injectively from the bytes, so a non-canonical coordinate yields a DIFFERENT
-    # number rather than a colliding one.
+    # predicates must stay TOTAL (they clamp and flag, they do not abort). R-117
+    # left the byte accessors ungated; F-0044 gates them, see below.
     # N-110: ecAdd 8297 -> 8309 (+12), the tangent y = 0 guard: three deep picks
     # (push <n>, OP_PICK) + OP_SWAP OP_NOT OP_BOOLAND OP_BOOLAND OP_NOT OP_VERIFY.
     "ecAdd"              =>  8309,
@@ -155,7 +153,11 @@ class TestEcCodegen < Minitest::Test
     "ecNegate"           =>   956,
     "ecOnCurve"          =>   548,
     "ecModReduce"        =>     8,
-    "ecEncodeCompressed" =>     16,
+    # F-0044, the coordinate-canonicity gate on the byte accessors: ecPointX
+    # 236 -> 476 and ecPointY 237 -> 477 (both coordinates are decoded, +8 for the
+    # gate); ecEncodeCompressed 16 -> 491 (a copy of the point is decomposed and
+    # gated). One point had several accepted encodings before.
+    "ecEncodeCompressed" =>   491,
     # R-156, the ecMakePoint FIELD-ELEMENT gate: 467 -> 477 (+10). Five ops per
     # coordinate -- OP_DUP, OP_0, push p, OP_WITHIN, OP_VERIFY -- and ecMakePoint has
     # two. Nothing else moves: this gate is on the two BIGINT arguments of the point
@@ -163,8 +165,8 @@ class TestEcCodegen < Minitest::Test
     # of an existing Point. ecMakePoint is secp256k1-only; there is no p256MakePoint
     # or p384MakePoint to move.
     "ecMakePoint"        =>   477,
-    "ecPointX"           =>   236,
-    "ecPointY"           =>   237,
+    "ecPointX"           =>   476,
+    "ecPointY"           =>   477,
   }.freeze
 
   EC_EMITTERS = {

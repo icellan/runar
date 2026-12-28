@@ -413,7 +413,7 @@ fn test_blake3_hash_op_count_golden() {
 // *Add +6 (two decompose_point call sites, 3 ops each), *Mul / *MulGen /
 // *Negate +3 (one call site), *OnCurve +15 (the 9-op clamp-and-flag gate, the
 // 3-op verify, the extra OP_BOOLAND folding `_len_ok` in, and 2 rolls), and
-// verify_ecdsa_p256 +12 (four internal call sites). *EncodeCompressed is
+// verify_ecdsa_p256 +12 (four internal call sites). *EncodeCompressed was
 // unmoved at 16: the gate adds 3 ops and the fixed-offset parity read removes 3.
 //
 // The ABSOLUTE numbers here stay lower than the TypeScript tier's for
@@ -468,10 +468,12 @@ fn test_p256_on_curve_op_count_golden() {
     assert_eq!(count_op_tree(&ops), 574, "p256_on_curve op count drift");
 }
 
+// F-0044, the coordinate-canonicity gate: 16 -> 491 (a copy of the point is
+// decomposed and gated).
 #[test]
 fn test_p256_encode_compressed_op_count_golden() {
     let ops = collect(|s| emit_p256_encode_compressed(s));
-    assert_eq!(count_op_tree(&ops), 16, "p256_encode_compressed op count drift");
+    assert_eq!(count_op_tree(&ops), 491, "p256_encode_compressed op count drift");
 }
 
 #[test]

@@ -61,7 +61,7 @@ def _count_op_tree(ops: list[StackOp]) -> int:
     #                                answer.
     #   verifyECDSA_PNNN     +12  -- four internal _c_decompose_point sites.
     #
-    # pNNNEncodeCompressed stays at 16: +3 for the gate, -3 because the fixed-
+    # pNNNEncodeCompressed stayed at 16 here: +3 for the gate, -3 because the fixed-
     # offset parity read (push coord_bytes-1, OP_SPLIT, OP_NIP) replaces a 6-op
     # OP_SIZE/push/OP_SUB/OP_SPLIT/swap/drop sequence. Net zero ops, different
     # bytes.
@@ -98,7 +98,9 @@ def _count_op_tree(ops: list[StackOp]) -> int:
     ("p256MulGen",           emit_p256_mul_gen,         140622),
     ("p256Negate",           emit_p256_negate,             956),
     ("p256OnCurve",          emit_p256_on_curve,           574),
-    ("p256EncodeCompressed", emit_p256_encode_compressed,   16),
+    # F-0044, the coordinate-canonicity gate: p256EncodeCompressed 16 -> 491 and
+    # p384EncodeCompressed 16 -> 715 (a copy of the point is decomposed and gated).
+    ("p256EncodeCompressed", emit_p256_encode_compressed,  491),
     # 297273 -> 297331 (+58): the ECDSA verifier gained its argument-validation
     # gates -- two length gates on `_sig` / `_pk`, the 1 <= r,s <= n-1 range
     # gate, the SEC1 prefix-byte check inside decompression, and the ANDs that
@@ -125,7 +127,7 @@ def test_p256_op_count(name, fn, expected):
     # this list while their P-256 peers were pinned, so the P-384 half of the
     # R-052 width gate had no golden at all. Same numbers the TS tier pins.
     ("p384OnCurve",          emit_p384_on_curve,           798),
-    ("p384EncodeCompressed", emit_p384_encode_compressed,   16),
+    ("p384EncodeCompressed", emit_p384_encode_compressed,  715),
     ("verifyECDSA_P384",     emit_verify_ecdsa_p384,    453369),
 ])
 def test_p384_op_count(name, fn, expected):

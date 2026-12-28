@@ -478,10 +478,10 @@ All EC operations are built on secp256k1 field arithmetic over `F_p` where `p = 
 | `ecNegate(p)` | `OP_SPLIT` (extract y), `PUSH p`, `OP_SWAP`, `OP_SUB` | ~1.1 KB |
 | `ecOnCurve(p)` | Range-check `x < p`, `y < p`, then compute `y^2` and `x^3 + 7` and compare mod p | ~800 B |
 | `ecModReduce(v, m)` | `OP_MOD` with negative correction | ~10 B |
-| `ecEncodeCompressed(p)` | Extract x, compute parity of y, prefix with 02/03 | ~20 B |
+| `ecEncodeCompressed(p)` | Verify `x < p`, `y < p` on a copy, extract x, compute parity of y, prefix with 02/03 | ~570 B |
 | `ecMakePoint(x, y)` | `OP_NUM2BIN` (32 bytes each), `OP_CAT` | ~550 B |
-| `ecPointX(p)` | `PUSH 0`, `PUSH 32`, `OP_SPLIT`, `OP_DROP`, `OP_BIN2NUM` | ~240 B |
-| `ecPointY(p)` | `PUSH 32`, `OP_SPLIT`, `OP_NIP`, `OP_BIN2NUM` | ~240 B |
+| `ecPointX(p)` | `PUSH 32`, `OP_SPLIT`, decode both halves, verify `x < p`, `y < p`, `OP_DROP` | ~550 B |
+| `ecPointY(p)` | `PUSH 32`, `OP_SPLIT`, decode both halves, verify `x < p`, `y < p`, `OP_NIP` | ~550 B |
 
 ### 12.3 Jacobian Coordinate Optimization
 
@@ -585,7 +585,7 @@ Rúnar's IR is designed to be opcode-agnostic at the ANF level. The `check_preim
 | `ecNegate(p)` | `OP_SPLIT`, `OP_SUB` | — |
 | `ecOnCurve(p)` | Synthesized (field arithmetic) | — |
 | `ecModReduce(v, m)` | `OP_MOD`, `OP_ADD`, `OP_MOD` | — |
-| `ecEncodeCompressed(p)` | `OP_SPLIT`, `OP_MOD`, `OP_CAT` | — |
+| `ecEncodeCompressed(p)` | `OP_LESSTHAN`, `OP_VERIFY`, `OP_SPLIT`, `OP_MOD`, `OP_CAT` | — |
 | `ecMakePoint(x, y)` | `OP_NUM2BIN`, `OP_CAT` | — |
-| `ecPointX(p)` | `OP_SPLIT`, `OP_DROP`, `OP_BIN2NUM` | — |
-| `ecPointY(p)` | `OP_SPLIT`, `OP_NIP`, `OP_BIN2NUM` | — |
+| `ecPointX(p)` | `OP_SPLIT`, `OP_BIN2NUM`, `OP_LESSTHAN`, `OP_VERIFY`, `OP_DROP` | — |
+| `ecPointY(p)` | `OP_SPLIT`, `OP_BIN2NUM`, `OP_LESSTHAN`, `OP_VERIFY`, `OP_NIP` | — |

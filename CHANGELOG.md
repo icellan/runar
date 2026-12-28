@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (all seven tiers): EC encode and coordinate builtins refuse a coordinate `>= p` (F-0044)
+
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** `ecPointX`, `ecPointY`, `ecEncodeCompressed`,
+  `p256EncodeCompressed` and `p384EncodeCompressed` accepted a point whose x or y is not below the field prime `p`. One
+  point then had several encodings: `(x, y + p)` compressed to the key with the other `02`/`03` prefix, and `(x + p, y)`
+  gave another x-coordinate. A check that a nullifier or key hash has not been used before could be passed twice with
+  one point. The script now fails unless both coordinates are below `p`, also when only one of them is returned.
+- Points that are off the curve and the point at infinity (all zero bytes) are still accepted. Use `ecOnCurve`,
+  `p256OnCurve` or `p384OnCurve` to refuse them.
+- Every contract that calls one of the five builtins compiles to a new script: 307 bytes more per `ecPointX` or
+  `ecPointY` call, 543 per `ecEncodeCompressed` or `p256EncodeCompressed` call, 799 per `p384EncodeCompressed` call. The
+  operand check that the EC optimizer keeps when it removes an `ecAdd` call uses `ecPointX` and `ecPointY`, so it grows
+  too. Check outputs already locked by a contract that uses these builtins on a point the spender chooses, without
+  `ecOnCurve` on that point.
+- The off-chain versions in the TS, Go, Rust, Python, Zig, Ruby and Java packages and the interpreter of `TestContract`
+  refuse the same points. The Go `P256EncodeCompressed` and `P384EncodeCompressed` no longer panic for a point that is off
+  the curve, because the script accepts it.
+
 ### Compilers (all seven tiers): `gcd` aborts instead of returning a wrong value (F-0049)
 
 - **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** the script of `gcd(a, b)` runs 256 Euclid rounds and then dropped
