@@ -48,10 +48,10 @@ type DeployOptions struct {
 	Satoshis      int64  `json:"satoshis"`
 	ChangeAddress string `json:"changeAddress,omitempty"`
 
-	// FundingSigner signs the P2PKH funding inputs (issue #134). When the
-	// funding UTXOs are owned by a different key than the connected deploy
-	// signer, set this so the funding inputs are signed by their real owner.
-	// nil → the connected signer (zero behaviour change).
+	// FundingSigner is the signer whose coins fund the deploy (issue #134). The
+	// SDK looks up the funding UTXOs at this signer's address and signs those
+	// inputs with it. ChangeAddress is then required: the SDK does not guess who
+	// gets the change (F-0072). nil → the connected signer.
 	FundingSigner Signer `json:"-"`
 
 	// AcknowledgeUnsound names the builtins the caller accepts despite the
@@ -86,13 +86,16 @@ type CallOptions struct {
 	// Terminal outputs for methods that verify exact output structure via
 	// extractOutputHash(). When set, the transaction is built with ONLY
 	// the contract UTXO as input (no funding inputs, no change output).
-	// The fee comes from the contract balance. The contract is considered
+	// The fee comes from the contract balance: all input value above these
+	// outputs is fee, and a fee far above the estimate is refused unless
+	// AllowHighFee is set (F-0071). The contract is considered
 	// fully spent after this call (currentUtxo becomes nil).
 	TerminalOutputs []TerminalOutput `json:"terminalOutputs,omitempty"`
 
 	// Additional funding UTXOs to include as P2PKH inputs for terminal
 	// method calls. Enables terminal methods to receive additional funds
 	// when the contract's own balance is insufficient for outputs + fees.
+	// There is no change output: the surplus is fee (see AllowHighFee).
 	FundingUtxos []UTXO `json:"fundingUtxos,omitempty"`
 
 	// Groth16WAWitness is the prover-supplied witness bundle for a Mode 3
@@ -143,11 +146,13 @@ type CallOptions struct {
 	// nil → no cap.
 	MaxFundingInputs *int `json:"maxFundingInputs,omitempty"`
 
-	// FundingSigner signs the P2PKH funding (and terminal fee) inputs (issue
-	// #134). When the funding/fee UTXOs are owned by a different key than the
-	// connected method signer, set this so those inputs are signed by their real
-	// owner. The method's own Sig args are still signed by the connected signer.
-	// nil → the connected signer (zero behaviour change).
+	// FundingSigner is the signer whose coins fund the call (issue #134). The SDK
+	// looks up the funding UTXOs at this signer's address and signs those inputs
+	// (and FeeUtxo / FundingUtxos) with it. ChangeAddress is then required,
+	// unless TerminalOutputs is set: that call has no change output (F-0072). The
+	// covenant of a stateful method pays the change to that address too, so
+	// ChangePubKey is not needed. The method's own Sig args are still signed by
+	// the connected signer. nil → the connected signer.
 	FundingSigner Signer `json:"-"`
 
 	// FeeUtxo is a single plain P2PKH UTXO added to a terminal call tx purely to
@@ -159,6 +164,13 @@ type CallOptions struct {
 	// with FundingSigner ?? signer. The covenant's output assertions are
 	// untouched. nil → no fee input.
 	FeeUtxo *UTXO `json:"feeUtxo,omitempty"`
+
+	// AllowHighFee (F-0071): a call with TerminalOutputs has no change output, so
+	// all input value above the outputs is miner fee. The call is refused when
+	// that fee is above max(50,000 sats, 10 * the fee estimate at the provider's
+	// rate, or at 100 sat/KB if that is higher). Set this to pay such a fee on
+	// purpose.
+	AllowHighFee bool `json:"allowHighFee,omitempty"`
 }
 
 // TerminalOutput specifies an exact output for a terminal method call.

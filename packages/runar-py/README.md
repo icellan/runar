@@ -362,8 +362,15 @@ txid, _ = contract.call(
 | `additional_contract_inputs` | `list[Utxo \| dict] \| None` | Additional contract UTXOs to merge in this call |
 | `additional_contract_input_args` | `list[list] \| None` | Per-input args for additional contract inputs |
 | `terminal_outputs` | `list[TerminalOutput \| dict] \| None` | Exact outputs for a terminal method (no continuation, no change) |
-| `funding_utxos` | `list[Utxo] \| None` | Explicit funding UTXOs for terminal methods |
+| `funding_utxos` | `list[Utxo] \| None` | Explicit funding UTXOs for terminal methods. Their value above the outputs is fee |
+| `fee_utxo` | `Utxo \| None` | One P2PKH coin that pays the fee of a call with `terminal_outputs`. All of it is fee |
+| `allow_high_fee` | `bool` | Allow a fee above 50,000 sats and above 10 times the estimate |
+| `funding_signer` | `Signer \| None` | Another signer whose coins pay for the call. Needs `change_address` |
 | `data_outputs` | `list[dict] \| None` | Override `this.addDataOutput(...)` resolution |
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK raises `ValueError` without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK raises `ValueError` when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee=True` to pay the fee on purpose.
 
 If a method's parameter list contains `Sig`, `PubKey`, `SigHashPreimage`, or `ByteString` (for prevouts) and you pass `None` at that position, the SDK auto-resolves them: `PubKey` from the signer, `Sig` via signing, `SigHashPreimage` via BIP-143 computation, `ByteString` (prevouts) from the built tx.
 

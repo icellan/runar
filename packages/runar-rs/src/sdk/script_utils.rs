@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use sha2::{Sha256, Digest};
 use ripemd::Ripemd160;
-use super::types::{RunarArtifact, SdkValue};
+use super::types::{FundingSigner, RunarArtifact, SdkValue};
 use super::state::find_last_op_return;
 
 // ---------------------------------------------------------------------------
@@ -23,6 +23,22 @@ pub fn change_address_mismatch_message(change_address: &str) -> String {
          pass changePubKey for that address",
         change_address
     )
+}
+
+/// F-0072: refuse a `funding_signer` without a `change_address`.
+pub(crate) fn require_change_address(
+    where_: &str,
+    funding_signer: &Option<FundingSigner>,
+    change_address: &Option<String>,
+) -> Result<(), String> {
+    if funding_signer.is_none() || change_address.as_deref().is_some_and(|a| !a.is_empty()) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: funding_signer is set without change_address. The funding signer's coins pay for this \
+         transaction, so name the address that gets the change",
+        where_
+    ))
 }
 
 /// Build a standard P2PKH locking script hex from an address, pubkey hash,

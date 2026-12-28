@@ -469,20 +469,25 @@ RSpec.describe Runar::SDK::RunarContract do
     METHOD_PUB  = "02#{'aa' * 32}"
     FUNDING_PUB = "02#{'bb' * 32}"
     METHOD_ADDR = ('aa' * 20)
+    FUNDING_ADDR = ('bb' * 20)
 
     let(:method_signer)  { Runar::SDK::MockSigner.new(pub_key_hex: METHOD_PUB, address: METHOD_ADDR) }
-    let(:funding_signer) { Runar::SDK::MockSigner.new(pub_key_hex: FUNDING_PUB, address: 'bb' * 20) }
+    let(:funding_signer) { Runar::SDK::MockSigner.new(pub_key_hex: FUNDING_PUB, address: FUNDING_ADDR) }
     let(:provider)       { mock_provider }
 
     before do
       provider.add_utxo(METHOD_ADDR,
                         make_utxo('ee' * 32, 1_000_000, script: "76a914#{METHOD_ADDR}88ac"))
+      # F-0072: the funding signer's coins are looked up at its own address.
+      provider.add_utxo(FUNDING_ADDR,
+                        make_utxo('ef' * 32, 1_000_000, script: "76a914#{FUNDING_ADDR}88ac"))
     end
 
     it 'deploy signs funding inputs with funding_signer, pushing its pubkey' do
       contract = described_class.new(stateful_anf_artifact, [5])
       contract.deploy(provider, method_signer,
-                      Runar::SDK::DeployOptions.new(satoshis: 1_000, funding_signer: funding_signer))
+                      Runar::SDK::DeployOptions.new(satoshis: 1_000, funding_signer: funding_signer,
+                                                     change_address: FUNDING_ADDR))
       deploy_tx = provider.get_broadcasted_txs.last
       expect(deploy_tx).to include(FUNDING_PUB)
       expect(deploy_tx).not_to include(METHOD_PUB)
@@ -504,7 +509,7 @@ RSpec.describe Runar::SDK::RunarContract do
                              satoshis: 10_000, script: contract.get_locking_script)
       )
       contract.call('increment', [], nil, nil,
-                    Runar::SDK::CallOptions.new(funding_signer: funding_signer))
+                    Runar::SDK::CallOptions.new(funding_signer: funding_signer, change_address: FUNDING_ADDR))
       call_tx = provider.get_broadcasted_txs.last
       expect(call_tx).to include(FUNDING_PUB)
     end

@@ -353,6 +353,8 @@ test {
     _ = @import("sdk_n434_oppushtx_alloc_failure_test.zig");
     _ = @import("sdk_f0021_contract_alloc_failure_test.zig");
     _ = @import("sdk_n426_change_address_guard_test.zig");
+    _ = @import("sdk_f0071_terminal_fee_bound_test.zig");
+    _ = @import("sdk_f0072_funding_signer_change_test.zig");
     _ = @import("sdk_n412_stateless_intent_witness_test.zig");
     _ = @import("sdk_mock_broadcast_validation_test.zig");
     _ = @import("sdk_always_ack_allowlist_test.zig");

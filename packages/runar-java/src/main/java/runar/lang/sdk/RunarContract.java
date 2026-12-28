@@ -708,16 +708,14 @@ public final class RunarContract {
      * {@code deploy(provider, signer, options)}: {@link DeployOptions#satoshis}
      * (default 1) and {@link DeployOptions#changeAddress} (default the deploy
      * signer's address) configure the contract output + change, while
-     * {@link DeployOptions#fundingSigner} (issue #134) signs the P2PKH funding
-     * inputs when they are owned by a different key than the deploy signer.
-     * When {@code fundingSigner} is unset the deploy signer signs them (zero
-     * behaviour change vs the positional overloads).
+     * {@link DeployOptions#fundingSigner} (issue #134) names another key whose
+     * coins pay for the deploy; {@code changeAddress} is then required (F-0072).
+     * When {@code fundingSigner} is unset the deploy signer funds it.
      */
     public DeployOutcome deploy(Provider provider, Signer signer, DeployOptions options) {
         long satoshis = (options != null && options.satoshis != null) ? options.satoshis : 1L;
         String changeAddress = options != null ? options.changeAddress : null;
-        Signer fundingSigner = (options != null && options.fundingSigner != null)
-            ? options.fundingSigner : signer;
+        Signer fundingSigner = options != null ? options.fundingSigner : null;
 
         String lockingScript = lockingScript();
         // DoS-bound: reject pathological scripts BEFORE any signing / broadcast.
@@ -1340,14 +1338,18 @@ public final class RunarContract {
         // N-418: the stateless path honours the same CallOptions as TS's shared
         // non-terminal build: change goes to options.changeAddress (default the
         // signer), funding inputs are signed by options.fundingSigner (default the
-        // signer; the coins are still listed at the signer's address), locktime /
-        // sequence set nLockTime and every nSequence, maxFundingInputs caps the
-        // funding input count.
-        String funderAddress = signer.address();
-        String changeAddress = (options != null && options.changeAddress != null)
-            ? options.changeAddress : funderAddress;
+        // signer), locktime / sequence set nLockTime and every nSequence,
+        // maxFundingInputs caps the funding input count.
+        // F-0072: the coins that pay are the funding signer's, so look them up at
+        // its address and never guess who gets the change.
+        if (options != null) {
+            ScriptUtils.requireChangeAddress("RunarContract.call", options.fundingSigner, options.changeAddress);
+        }
         Signer fundingSigner = (options != null && options.fundingSigner != null)
             ? options.fundingSigner : signer;
+        String funderAddress = fundingSigner.address();
+        String changeAddress = (options != null && options.changeAddress != null)
+            ? options.changeAddress : funderAddress;
         Integer optLocktime = options != null ? options.locktime : null;
         Integer optSequence = options != null ? options.sequence : null;
         Integer maxFundingInputs = options != null ? options.maxFundingInputs : null;
@@ -1557,8 +1559,12 @@ public final class RunarContract {
     ) {
         // Funding inputs are signed by fundingSigner when set (issue #134): the
         // method signer may not own the funding coins. Defaults to the connected
-        // signer (zero behaviour change). The method's own Sig args keep the
-        // connected signer.
+        // signer. The method's own Sig args keep the connected signer.
+        // F-0072: the coins that pay are the funding signer's, so look them up at
+        // its address and never guess who gets the change.
+        if (options != null) {
+            ScriptUtils.requireChangeAddress("RunarContract.call", options.fundingSigner, options.changeAddress);
+        }
         Signer fundingSigner = (options != null && options.fundingSigner != null)
             ? options.fundingSigner : signer;
         Integer optSequence = options != null ? options.sequence : null;
@@ -1699,7 +1705,7 @@ public final class RunarContract {
         // Stateless OP_PUSH_TX contracts also need a fee source because
         // the contract input typically forwards all sats to a continuation
         // or back to a P2PKH output.
-        String funderAddress = signer.address();
+        String funderAddress = fundingSigner.address();
         List<UTXO> all = provider.listUtxos(funderAddress);
         List<UTXO> additional = new ArrayList<>();
         // Never fund with an outpoint this tx already spends as a contract
@@ -1724,7 +1730,11 @@ public final class RunarContract {
         String changeAddress = (options != null && options.changeAddress != null)
             ? options.changeAddress : funderAddress;
         String changePkhHex = null;
-        if (methodNeedsChange) {
+        if (methodNeedsChange && options != null && options.fundingSigner != null && options.changePubKey == null) {
+            // F-0072: the caller named who gets the change, and the covenant pays it to
+            // that pubkey hash: 76a914<pkh>88ac.
+            changePkhHex = ScriptUtils.buildP2PKHScript(changeAddress).substring(6, 46);
+        } else if (methodNeedsChange) {
             byte[] changePubKey = (options != null && options.changePubKey != null)
                 ? ScriptUtils.hexToBytes(options.changePubKey) : signer.pubKey();
             byte[] pkhBytes = Hash160.hash160(changePubKey);
@@ -2095,6 +2105,26 @@ public final class RunarContract {
     }
 
     /**
+     * F-0071: terminalOutputs leave no change, so the rest of the inputs is
+     * miner fee. Refuse a fee far above the estimate before a funding input is
+     * signed.
+     */
+    private static void refuseHighTerminalFee(
+        String methodName, RawTx tx, int fundingInputs, long fee, CallOptions options, Provider provider
+    ) {
+        if (fee <= FeeEstimator.TERMINAL_FEE_FLOOR_SATS || (options != null && options.allowHighFee)) return;
+        // The fee and funding inputs are still unsigned: 41 of their 148 bytes are in the tx.
+        int sizeBytes = tx.toHex().length() / 2 + fundingInputs * (FeeEstimator.P2PKH_INPUT_SIZE - 41);
+        long bound = FeeEstimator.terminalFeeBound(sizeBytes, provider.getFeeRate());
+        if (fee <= bound) return;
+        throw new IllegalArgumentException(
+            "RunarContract.call(" + methodName + "): refusing to pay " + fee + " sats as miner fee; the limit "
+                + "for this " + sizeBytes + "-byte transaction is " + bound + " sats. A call with terminalOutputs "
+                + "has no change output, so all input value above the outputs is fee. Add an output for the "
+                + "surplus, use smaller fee or funding coins, or set allowHighFee to pay it.");
+    }
+
+    /**
      * Terminal call path. The contract is fully spent: the tx has the
      * contract UTXO as its first signed input (plus any caller-supplied
      * funding UTXOs as P2PKH inputs), the outputs are exactly the
@@ -2279,6 +2309,9 @@ public final class RunarContract {
 
         RawTx finalTx = buildTx.get();
         finalTx.setUnlockingScript(0, contractUnlock);
+
+        refuseHighTerminalFee(methodName, finalTx, effectiveFunding.size(),
+            contractSats + fundingSats - termOutSats, options, provider);
 
         // Sign each funding input (feeUtxo first, at index 1 — issue #118),
         // signed by fundingSigner (issue #134). Each P2PKH BIP-143 sighash
@@ -3463,6 +3496,9 @@ public final class RunarContract {
 
         RawTx finalTx = buildTx.get();
         finalTx.setUnlockingScript(0, contractUnlock);
+
+        refuseHighTerminalFee(methodName, finalTx, effectiveFunding.size(),
+            contractSats + fundingSats - termOutSats, options, provider);
 
         // Sign every funding input now (feeUtxo first, at index 1 — issue #118),
         // with fundingSigner (issue #134) — only the contract-input Sig values

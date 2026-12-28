@@ -843,7 +843,15 @@ func (c *RunarContract) Deploy(
 	if provider == nil || signer == nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: no provider/signer available. Call Connect() or pass them explicitly")
 	}
-	address, err := signer.GetAddress()
+	// F-0072: the coins that pay are the funding signer's, so look them up at its
+	// address and never guess who gets the change.
+	fundingSigner := options.FundingSigner
+	if fundingSigner == nil {
+		fundingSigner = signer
+	} else if options.ChangeAddress == "" {
+		return "", nil, fmt.Errorf("RunarContract.Deploy: %s", fundingSignerNeedsChangeAddress)
+	}
+	address, err := fundingSigner.GetAddress()
 	if err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: getting address: %w", err)
 	}
@@ -906,10 +914,6 @@ func (c *RunarContract) Deploy(
 	// Sign all inputs. Deploy inputs are all P2PKH funding, signed by
 	// fundingSigner when set (issue #134): the deploy signer may not own the
 	// funding coins. Defaults to the connected signer.
-	fundingSigner := options.FundingSigner
-	if fundingSigner == nil {
-		fundingSigner = signer
-	}
 	for i := 0; i < inputCount; i++ {
 		utxo := utxos[i]
 		sig, err := fundingSigner.Sign(deployTx.Hex(), i, utxo.Script, utxo.Satoshis, nil)
@@ -1177,7 +1181,13 @@ func (c *RunarContract) prepareCallInner(
 
 	contractUtxo := *c.currentUtxo
 
-	address, err := signer.GetAddress()
+	// F-0072: the coins that pay are the funding signer's, so look them up at its
+	// address and never guess who gets the change. A call with TerminalOutputs
+	// looks up no coins and has no change output.
+	if options != nil && options.FundingSigner != nil && options.ChangeAddress == "" && len(options.TerminalOutputs) == 0 {
+		return nil, fmt.Errorf("RunarContract.PrepareCall: %s", fundingSignerNeedsChangeAddress)
+	}
+	address, err := fundingSigner.GetAddress()
 	if err != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall: getting address: %w", err)
 	}
@@ -1321,7 +1331,12 @@ func (c *RunarContract) prepareCallInner(
 
 	// Compute change PKH for stateful methods that need it
 	changePKHHex := ""
-	if isStateful && methodNeedsChange {
+	if isStateful && methodNeedsChange && options != nil && options.FundingSigner != nil &&
+		options.ChangeAddress != "" && options.ChangePubKey == "" {
+		// F-0072: the covenant pays the change to a pubkey hash, and the caller
+		// named it: 76a914<pkh>88ac.
+		changePKHHex = BuildP2PKHScript(options.ChangeAddress)[6:46]
+	} else if isStateful && methodNeedsChange {
 		changePubKeyHex := ""
 		if options != nil && options.ChangePubKey != "" {
 			changePubKeyHex = options.ChangePubKey
@@ -1369,7 +1384,7 @@ func (c *RunarContract) prepareCallInner(
 			return nil, fmt.Errorf("RunarContract.PrepareCall: CallOptions.Groth16WAWitness is not supported together with TerminalOutputs (the terminal path would drop the witness)")
 		}
 		return c.prepareCallTerminal(
-			methodName, resolvedArgs, signer, options,
+			methodName, resolvedArgs, provider, signer, options,
 			isStateful, parentStateful, needsOpPushTx, methodNeedsChange, methodUsesCodePart,
 			sigIndices, prevoutsIndices, preimageIndex, preimageSlots,
 			methodSelectorHex, changePKHHex, contractUtxo, witnessHex,
@@ -3655,6 +3670,7 @@ func reviveIntegerTree(value interface{}, dims []int, leafType string) (interfac
 func (c *RunarContract) prepareCallTerminal(
 	methodName string,
 	resolvedArgs []interface{},
+	provider Provider,
 	signer Signer,
 	options *CallOptions,
 	isStateful bool,
@@ -3858,6 +3874,30 @@ func (c *RunarContract) prepareCallTerminal(
 			if s, ok := resolvedArgs[preimageIndex].(string); ok {
 				finalPreimage = s
 			}
+		}
+	}
+
+	// F-0071: these outputs leave no change, so the rest of the inputs is miner
+	// fee. Refuse a fee far above the estimate before anything is signed.
+	fee := contractUtxo.Satoshis
+	for _, fu := range fundingUtxos {
+		fee += fu.Satoshis
+	}
+	for _, out := range termOutputs {
+		fee -= out.Satoshis
+	}
+	if !options.AllowHighFee && fee > TerminalFeeFloorSats {
+		feeRate, feeErr := provider.GetFeeRate()
+		if feeErr != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: getting fee rate: %w", feeErr)
+		}
+		// The funding inputs are still unsigned: 41 of their 148 bytes are in the tx.
+		sizeBytes := len(termTx)/2 + 107*len(fundingUtxos)
+		if bound := TerminalFeeBound(sizeBytes, feeRate); fee > bound {
+			return nil, fmt.Errorf("RunarContract.PrepareCall(%s): refusing to pay %d sats as miner fee; the limit for "+
+				"this %d-byte transaction is %d sats. A call with TerminalOutputs has no change output, so all input "+
+				"value above the outputs is fee. Add an output for the surplus, use smaller fee or funding coins, or "+
+				"set AllowHighFee to pay it", methodName, fee, sizeBytes, bound)
 		}
 	}
 

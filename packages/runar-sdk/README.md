@@ -273,6 +273,10 @@ await counter.call('increment', [], {
 
 When `newState` is omitted, the SDK runs the ANF interpreter against the contract's IR and the method arguments to derive the new state, then writes it into the continuation output. This matches what the on-chain script will compute, so the `OP_HASH256(outputs)` check in `checkPreimage` succeeds. If you pass `newState` with an incorrect value, the broadcast will be rejected by the network — that's how `TestCounter_WrongStateHash_Rejected` in `integration/go/counter_test.go` validates the on-chain enforcement.
 
+To pay with another key's coins, set `fundingSigner`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `changeAddress`: the SDK throws without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `changePubKey` is not needed. A call with `terminalOutputs` has no change output and needs no `changeAddress`.
+
+A call with `terminalOutputs` has no change output, so all input value above the outputs is miner fee. The SDK throws when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allowHighFee: true` to pay the fee on purpose.
+
 You can also pass `provider` and `signer` positionally: `counter.call('increment', [], provider, signer, options?)`.
 
 ### 9b. Multi-signer (`prepareCall` / `finalizeCall`)
@@ -523,7 +527,7 @@ const callFee = estimateCallFee(
 
 The default fee rate is 100 sat/KB (0.1 sat/byte) — BSV's standard relay fee. `Provider.getFeeRate()` returns the actual rate the SDK will use; `MockProvider.setFeeRate(rate)` overrides it for tests.
 
-Change outputs are added to the transaction only when the change is positive. The default change address is the signer's address; override with `changeAddress` in `DeployOptions` or `CallOptions`. To override the public key used to derive the change PKH (relevant for stateful contracts whose methods read `_changePKH`), pass `changePubKey`.
+Change outputs are added to the transaction only when the change is positive. The default change address is the signer's address; override with `changeAddress` in `DeployOptions` or `CallOptions` (required when `fundingSigner` is set). To override the public key used to derive the change PKH (relevant for stateful contracts whose methods read `_changePKH`), pass `changePubKey`.
 
 ---
 
@@ -1406,10 +1410,11 @@ interface TransactionData { txid; version; inputs; outputs; locktime; raw? }
 interface TxInput { txid; outputIndex; script; sequence }
 interface TxOutput { satoshis; script }
 interface UTXO { txid; outputIndex; satoshis; script }
-interface DeployOptions { satoshis?; changeAddress? }
+interface DeployOptions { satoshis?; changeAddress?; fundingSigner? }
 interface CallOptions { satoshis?; changeAddress?; changePubKey?; newState?; outputs?;
                         additionalContractInputs?; additionalContractInputArgs?;
-                        terminalOutputs?; fundingUtxos?; dataOutputs? }
+                        terminalOutputs?; fundingUtxos?; dataOutputs?;
+                        feeUtxo?; allowHighFee?; fundingSigner? }
 interface PreparedCall { sighash; preimage; tx; sigIndices; ... }
 
 // Re-exported from @bsv/sdk

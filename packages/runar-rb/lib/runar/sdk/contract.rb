@@ -202,7 +202,11 @@ module Runar
         signer   = resolve_signer(signer, 'deploy')
         opts     = options || DeployOptions.new
 
-        address        = signer.get_address
+        # F-0072: the coins that pay are the funding signer's, so look them up at
+        # its address and never guess who gets the change.
+        require_change_address(opts, 'deploy')
+        funding_signer = opts.funding_signer || signer
+        address        = funding_signer.get_address
         change_address = opts.change_address.to_s.empty? ? address : opts.change_address
         locking_script = get_locking_script
 
@@ -235,7 +239,6 @@ module Runar
         # Sign all P2PKH funding inputs. Funding inputs are signed by
         # funding_signer when set (#134): the deploy signer may not own the
         # funding coins. Defaults to the connected signer.
-        funding_signer = opts.funding_signer || signer
         signed_tx = tx_hex
         pub_key   = funding_signer.get_public_key
         input_count.times do |i|
@@ -473,7 +476,6 @@ module Runar
           txid: @current_utxo.txid, output_index: @current_utxo.output_index,
           satoshis: @current_utxo.satoshis, script: @current_utxo.script
         )
-        address        = signer.get_address
         opts           = options || CallOptions.new
 
         # F-1345: a terminal stateful method has no continuation output. Without
@@ -484,10 +486,15 @@ module Runar
         is_terminal_method = is_stateful && method.is_terminal == true
         refuse_continuation_options(method_name, opts) if is_terminal_method
 
-        change_address = opts.change_address.to_s.empty? ? address : opts.change_address
         # Funding (and terminal fee) inputs are signed by funding_signer when
         # set (#134). The method's own Sig args stay with the connected signer.
+        # F-0072: the coins that pay are the funding signer's, so look them up at
+        # its address and never guess who gets the change. A call with
+        # terminal_outputs looks up no coins and has no change output.
+        require_change_address(opts, 'prepare_call') if Array(opts.terminal_outputs).empty?
         funding_signer = opts.funding_signer || signer
+        address        = funding_signer.get_address
+        change_address = opts.change_address.to_s.empty? ? address : opts.change_address
 
         extra_input_count = Array(opts.additional_contract_inputs).length
         estimated_inputs  = 1 + extra_input_count + 1
@@ -641,7 +648,7 @@ module Runar
         # Terminal call path: build a transaction with exact outputs, no funding inputs.
         if opts.terminal_outputs && !opts.terminal_outputs.empty?
           return prepare_terminal(
-            method_name, resolved_args, signer, opts,
+            method_name, resolved_args, provider, signer, opts,
             is_stateful, parent_stateful, needs_op_push_tx, method_needs_change, method_uses_code_part,
             sig_indices, preimage_index,
             method_selector_hex, change_pkh_hex, contract_utxo, code_sep_idx,
@@ -1814,7 +1821,7 @@ module Runar
 
       # rubocop:disable Metrics/AbcSize, Metrics/MethodLength, Metrics/CyclomaticComplexity, Metrics/ParameterLists
       def prepare_terminal(
-        method_name, resolved_args, signer, opts,
+        method_name, resolved_args, provider, signer, opts,
         is_stateful, parent_stateful, needs_op_push_tx, method_needs_change, method_uses_code_part,
         sig_indices, preimage_index,
         method_selector_hex, change_pkh_hex, contract_utxo, code_sep_idx,
@@ -1959,6 +1966,8 @@ module Runar
           term_tx = SDK.insert_unlocking_script(term_tx, 0, real_unlock)
           final_preimage = resolved_args[preimage_index] if final_preimage.empty? && needs_op_push_tx
         end
+
+        refuse_high_terminal_fee(method_name, term_tx, contract_utxo, fee_utxo, term_outputs, provider) unless opts.allow_high_fee
 
         # Sign the fee input (#118). Its BIP-143 P2PKH sighash covers only
         # hashPrevouts / hashOutputs / its own outpoint -- NOT input 0's
@@ -2226,6 +2235,12 @@ module Runar
       def compute_change_pkh(signer, is_stateful, method_needs_change, opts)
         return '' unless is_stateful && method_needs_change
 
+        # F-0072: the covenant pays the change to a pubkey hash, and the caller
+        # named it: 76a914<pkh>88ac.
+        if opts.funding_signer && !opts.change_address.to_s.empty? && opts.change_pub_key.to_s.empty?
+          return SDK.build_p2pkh_script(opts.change_address)[6, 40]
+        end
+
         change_pub_key = opts.change_pub_key.to_s.empty? ? signer.get_public_key : opts.change_pub_key
         pub_key_bytes = [change_pub_key].pack('H*')
         pkh = Digest::RMD160.digest(Digest::SHA256.digest(pub_key_bytes)).unpack1('H*')
@@ -2234,6 +2249,33 @@ module Runar
           raise ArgumentError, SDK.change_address_mismatch_message(opts.change_address)
         end
         pkh
+      end
+
+      # F-0072: with a funding_signer the caller must name the change address.
+      def require_change_address(opts, where)
+        return if opts.funding_signer.nil? || !opts.change_address.to_s.empty?
+
+        raise ArgumentError,
+              "RunarContract.#{where}: funding_signer is set without change_address. The funding signer's coins " \
+              'pay for this transaction, so name the address that gets the change'
+      end
+
+      # F-0071: terminal_outputs leave no change, so the rest of the inputs is
+      # miner fee. Refuse a fee far above the estimate before anything is signed.
+      def refuse_high_terminal_fee(method_name, term_tx, contract_utxo, fee_utxo, term_outputs, provider)
+        fee = contract_utxo.satoshis + (fee_utxo ? fee_utxo.satoshis : 0) - term_outputs.sum(&:satoshis)
+        return if fee <= SDK::TERMINAL_FEE_FLOOR_SATS
+
+        # The fee input is still unsigned: 41 of its 148 bytes are in the tx.
+        size_bytes = term_tx.length / 2 + (fee_utxo ? 107 : 0)
+        bound = SDK.terminal_fee_bound(size_bytes, provider.get_fee_rate)
+        return if fee <= bound
+
+        raise ArgumentError,
+              "RunarContract.prepare_call(#{method_name}): refusing to pay #{fee} sats as miner fee; the limit " \
+              "for this #{size_bytes}-byte transaction is #{bound} sats. A call with terminal_outputs has no " \
+              'change output, so all input value above the outputs is fee. Add an output for the surplus, use a ' \
+              'smaller fee coin, or set allow_high_fee to pay it.'
       end
 
       # F-1345: outputs / new_state / satoshis describe a continuation output,

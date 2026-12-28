@@ -784,6 +784,10 @@ so the next call spends the right output. For terminal methods (no
 state continuation) the SDK clears `currentUtxo()` to `null` so a stale
 reference can't accidentally be reused.
 
+A call with `terminalOutputs` has no change output, so all input value above the outputs is miner fee. The SDK throws `IllegalArgumentException` when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `withAllowHighFee(true)` to pay the fee on purpose.
+
+To pay with another key's coins, set `withFundingSigner(...)`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `withChangeAddress(...)`: the SDK throws `IllegalArgumentException` without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `withChangePubKey(...)` is not needed. A call with `terminalOutputs` has no change output and needs no `withChangeAddress(...)`.
+
 ### Multi-output contracts
 
 `this.addOutput(satoshis, value0, value1, ...)` is the multi-output

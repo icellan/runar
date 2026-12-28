@@ -17,11 +17,12 @@ from .unsound_primitives import assert_unsound_primitives_acknowledged
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
 from runar.sdk.deployment import (
     build_deploy_transaction, select_utxos, build_p2pkh_script,
-    change_address_mismatch_message,
+    change_address_mismatch_message, FUNDING_SIGNER_NEEDS_CHANGE_ADDRESS,
     _to_le32, _to_le64, _encode_varint, _reverse_hex,
 )
 from runar.sdk.calling import (
     build_call_transaction, insert_unlocking_script, resolve_input_sequence,
+    terminal_fee_bound, TERMINAL_FEE_FLOOR_SATS,
 )
 from runar.sdk.script_utils import is_hex_bytes, restore_constructor_args
 from runar.sdk.state import (
@@ -602,7 +603,12 @@ class RunarContract:
             )
 
         opts = options or DeployOptions()
-        address = signer.get_address()
+        # F-0072: the coins that pay are the funding signer's, so look them up at
+        # its address and never guess who gets the change.
+        if opts.funding_signer and not opts.change_address:
+            raise ValueError(f"RunarContract.deploy: {FUNDING_SIGNER_NEEDS_CHANGE_ADDRESS}")
+        funding_signer = opts.funding_signer or signer
+        address = funding_signer.get_address()
         change_address = opts.change_address or address
         locking_script = self.get_locking_script()
 
@@ -635,7 +641,6 @@ class RunarContract:
         # Sign all inputs. Funding inputs are signed by funding_signer when set
         # (issue #134): the deploy signer may not own the funding coins.
         # Defaults to the connected signer (zero behaviour change).
-        funding_signer = opts.funding_signer or signer
         signed_tx = tx_hex
         pub_key = funding_signer.get_public_key()
         for i in range(input_count):
@@ -945,8 +950,13 @@ class RunarContract:
             satoshis=self._current_utxo.satoshis,
             script=self._current_utxo.script,
         )
-        address = signer.get_address()
         opts = options or CallOptions()
+        # F-0072: the coins that pay are the funding signer's, so look them up at
+        # its address and never guess who gets the change. A call with
+        # terminal_outputs looks up no coins and has no change output.
+        if opts.funding_signer and not opts.change_address and not opts.terminal_outputs:
+            raise ValueError(f"RunarContract.prepare_call: {FUNDING_SIGNER_NEEDS_CHANGE_ADDRESS}")
+        address = funding_signer.get_address()
 
         # F-1345: a terminal stateful method has no continuation output. Without
         # terminal_outputs the contract value goes back to the caller as change;
@@ -1060,7 +1070,12 @@ class RunarContract:
 
         # Compute change PKH for stateful methods that need it
         change_pkh_hex = ''
-        if is_stateful and method_needs_change:
+        if (is_stateful and method_needs_change
+                and opts.funding_signer and opts.change_address and not opts.change_pub_key):
+            # F-0072: the covenant pays the change to a pubkey hash, and the
+            # caller named it: 76a914<pkh>88ac.
+            change_pkh_hex = build_p2pkh_script(opts.change_address)[6:46]
+        elif is_stateful and method_needs_change:
             change_pub_key_hex = opts.change_pub_key or signer.get_public_key()
             pub_key_bytes = bytes.fromhex(change_pub_key_hex)
             hash160_bytes = ripemd160_digest(hashlib.sha256(pub_key_bytes).digest())
@@ -1082,7 +1097,7 @@ class RunarContract:
         # -------------------------------------------------------------------
         if opts.terminal_outputs:
             return self._prepare_terminal(
-                method_name, resolved_args, signer, opts,
+                method_name, resolved_args, provider, signer, opts,
                 is_stateful, parent_stateful, needs_op_push_tx, method_needs_change,
                 method_uses_code_part,
                 sig_indices, prevouts_indices, preimage_index, preimage_slots,
@@ -2378,6 +2393,7 @@ class RunarContract:
         self,
         method_name: str,
         resolved_args: list,
+        provider: Provider,
         signer: Signer,
         opts: CallOptions,
         is_stateful: bool,
@@ -2556,6 +2572,25 @@ class RunarContract:
             term_tx = insert_unlocking_script(term_tx, 0, real_unlock)
             if not final_preimage and needs_op_push_tx:
                 final_preimage = resolved_args[preimage_index]
+
+        # F-0071: these outputs leave no change, so the rest of the inputs is
+        # miner fee. Refuse a fee far above the estimate before anything is signed.
+        fee_coins = ([fee_utxo] if fee_utxo else []) + list(funding_utxos)
+        fee = (contract_utxo.satoshis + sum(u.satoshis for u in fee_coins)
+               - sum(out.satoshis for out in term_outputs))
+        if not opts.allow_high_fee and fee > TERMINAL_FEE_FLOOR_SATS:
+            # The fee and funding inputs are still unsigned: 41 of their 148
+            # bytes are in the tx.
+            size_bytes = len(term_tx) // 2 + 107 * len(fee_coins)
+            bound = terminal_fee_bound(size_bytes, provider.get_fee_rate())
+            if not fee <= bound:
+                raise ValueError(
+                    f"RunarContract.prepare_call({method_name}): refusing to pay {fee} sats as miner fee; "
+                    f"the limit for this {size_bytes}-byte transaction is {bound} sats. A call with "
+                    f"terminal_outputs has no change output, so all input value above the outputs is fee. "
+                    f"Add an output for the surplus, use smaller fee or funding coins, or set "
+                    f"allow_high_fee to pay it."
+                )
 
         # Sign the fee input (issue #118). Its BIP-143 P2PKH sighash covers only
         # hashPrevouts / hashOutputs / its own outpoint — NOT input 0's scriptSig

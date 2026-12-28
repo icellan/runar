@@ -287,6 +287,26 @@ module Runar
       (tx_size * [1, fee_rate].max + 999) / 1000
     end
 
+    # What a terminal call may always burn as fee (F-0071).
+    TERMINAL_FEE_FLOOR_SATS = 50_000
+    # Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+    TERMINAL_FEE_MULTIPLE = 10
+
+    # The highest fee a terminal call with +terminal_outputs+ may pay without
+    # +CallOptions#allow_high_fee+ (F-0071). Identical in all seven SDKs:
+    #
+    #   max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+    #
+    # The estimate is the one the builders use (size times sat/KB). A provider
+    # rate below the 100 sat/KB default does not lower the bound, so a caller who
+    # pays the default rate for a large script is never refused.
+    #
+    # @return [Integer] satoshis
+    def terminal_fee_bound(tx_size_bytes, fee_rate)
+      estimate = (tx_size_bytes * [100, fee_rate].max + 999) / 1000
+      [TERMINAL_FEE_FLOOR_SATS, TERMINAL_FEE_MULTIPLE * estimate].max
+    end
+
     # ---------------------------------------------------------------------------
     # Private helper
     # ---------------------------------------------------------------------------

@@ -46,10 +46,10 @@ export interface DeployOptions {
   satoshis?: number;
   changeAddress?: string;
   /**
-   * Signer for the P2PKH funding inputs (issue #134). When the funding UTXOs
-   * are owned by a different key than the connected deploy signer, set this so
-   * the funding inputs are signed by their real owner. Defaults to the
-   * connected signer (zero behaviour change).
+   * Signer whose coins fund the deploy (issue #134). The SDK looks up the
+   * funding UTXOs at this signer's address and signs those inputs with it.
+   * `changeAddress` is then required: the SDK does not guess who gets the
+   * change (F-0072). Defaults to the connected signer.
    */
   fundingSigner?: Signer;
   /**
@@ -230,7 +230,9 @@ export interface CallOptions {
    * Terminal outputs for methods that verify exact output structure via
    * extractOutputHash(). When set, the transaction is built with ONLY
    * the contract UTXO as input (no funding inputs, no change output).
-   * The fee comes from the contract balance. The contract is considered
+   * The fee comes from the contract balance: all input value above these
+   * outputs is fee, and a fee far above the estimate is refused unless
+   * `allowHighFee` is set (F-0071). The contract is considered
    * fully spent after this call (currentUtxo becomes null).
    *
    * Each output specifies the exact locking script hex and satoshis.
@@ -261,8 +263,8 @@ export interface CallOptions {
    * Size the feeUtxo close to the intended fee (a few hundred sats at the BSV
    * standard 0.1 sat/byte is typical for a small terminal tx). The SDK emits a
    * `console.warn` when the supplied feeUtxo dwarfs the terminal tx's estimated
-   * fee (> 5x and > ~1000 sats of excess), so an accidental large coin is
-   * caught before broadcast.
+   * fee (> 5x and > ~1000 sats of excess), and refuses a fee above the bound of
+   * `allowHighFee`.
    */
   feeUtxo?: UTXO;
 
@@ -310,11 +312,21 @@ export interface CallOptions {
   allowFeeBelowRate?: boolean;
 
   /**
-   * Signer for the P2PKH funding (and terminal fee) inputs (issue #134). When
-   * the funding/fee UTXOs are owned by a different key than the connected
-   * method signer, set this so those inputs are signed by their real owner.
-   * The method's own `Sig` args are still signed by the connected signer.
-   * Defaults to the connected signer (zero behaviour change).
+   * F-0071: a call with `terminalOutputs` has no change output, so all input
+   * value above the outputs is miner fee. The call is refused when that fee is
+   * above max(50,000 sats, 10 * the fee estimate at the provider's rate, or at
+   * 100 sat/KB if that is higher). Set this to pay such a fee on purpose.
+   */
+  allowHighFee?: boolean;
+
+  /**
+   * Signer whose coins fund the call (issue #134). The SDK looks up the
+   * funding UTXOs at this signer's address and signs those inputs (and the
+   * `feeUtxo`) with it. `changeAddress` is then required, unless
+   * `terminalOutputs` is set: that call has no change output (F-0072). The
+   * covenant of a stateful method pays the change to that address too, so
+   * `changePubKey` is not needed. The method's own `Sig` args are still signed
+   * by the connected signer. Defaults to the connected signer.
    */
   fundingSigner?: Signer;
 }

@@ -317,7 +317,7 @@ async deploy(
 ): Promise<{ txid: string; tx: Transaction }>
 ```
 
-`DeployOptions` is `{ satoshis?: number; changeAddress?: string }`. `satoshis` defaults to 1 if omitted.
+`DeployOptions` is `{ satoshis?: number; changeAddress?: string; fundingSigner?: Signer }`. `satoshis` defaults to 1 if omitted. `fundingSigner` pays for the deploy with the coins at its own address; `changeAddress` is then required.
 
 1. Fetches the fee rate from the provider via `getFeeRate()`.
 2. Fetches funding UTXOs from the provider.
@@ -353,13 +353,16 @@ async call(
 | Field | Type | Description |
 |-------|------|-------------|
 | `satoshis` | `number?` | Satoshis for the continuation output (stateful). |
-| `changeAddress` | `string?` | BSV address for the change output. |
+| `changeAddress` | `string?` | BSV address for the change output. Defaults to the signer's address; required with `fundingSigner`. |
 | `changePubKey` | `string?` | Hex-encoded public key for the change output. Defaults to the signer's key. |
 | `newState` | `Record<string, unknown>?` | New state values for the continuation output. |
 | `outputs` | `Array<{ satoshis, state }>?` | Multiple continuation outputs for multi-output methods (e.g., token split). Replaces `newState` when provided. |
 | `additionalContractInputs` | `UTXO[]?` | Additional contract UTXOs as inputs (e.g., for merge/swap patterns). Each gets its own OP_PUSH_TX and Sig. |
 | `additionalContractInputArgs` | `unknown[][]?` | Per-input args for additional contract inputs. If omitted, all use the primary call's args. |
 | `terminalOutputs` | `Array<{ scriptHex, satoshis }>?` | Terminal outputs for methods that verify `extractOutputHash()`. No change output; fee comes from the contract balance. |
+| `feeUtxo` | `UTXO?` | One P2PKH coin added to a call with `terminalOutputs` to pay the miner fee. All of it is fee. |
+| `allowHighFee` | `boolean?` | Allow a call with `terminalOutputs` to pay a fee above 50,000 sats and above 10 times the estimate. Refused otherwise. |
+| `fundingSigner` | `Signer?` | Another signer whose coins pay for the call. Its address is used to look up the coins, and `changeAddress` is required unless `terminalOutputs` is set. |
 
 For stateful contracts, a new UTXO is created with the updated state. For stateless contracts, the UTXO is consumed.
 

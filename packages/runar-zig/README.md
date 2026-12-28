@@ -515,8 +515,8 @@ members plus whatever the provider, signer and builders return.
 ```zig
 pub const DeployOptions = struct {
     satoshis: i64,             // amount locked into the contract output
-    change_address: ?[]const u8 = null, // defaults to the signer's address
-    funding_signer: ?Signer = null,     // signs the P2PKH funding inputs when a different key owns them; defaults to the connected signer
+    change_address: ?[]const u8 = null, // defaults to the signer's address; required with funding_signer
+    funding_signer: ?Signer = null,     // another signer whose coins pay for the deploy; needs change_address
     acknowledge_unsound: []const []const u8 = &.{}, // builtins the caller accepts although the compiler does not claim them sound; must name each one when the artifact declares unsound_primitives, ignored otherwise
 };
 ```
@@ -610,14 +610,19 @@ pub const CallOptions = struct {
     terminal_outputs: ?[]const ContractOutput = null, // methods that fully spend the contract UTXO: exactly these outputs, no continuation, no change
     funding_utxos: ?[]const UTXO = null,      // extra P2PKH funding inputs for terminal calls
     fee_utxo: ?UTXO = null,                   // one P2PKH input consumed entirely as fee on a terminal call
+    allow_high_fee: bool = false,             // allow a terminal_outputs call to pay a fee far above the estimate
     additional_contract_inputs: ?[]const UTXO = null, // more contract UTXOs spent in the same call (e.g. merge)
     additional_contract_input_args: ?[]const []const StateValue = null, // per-input arg overrides for the above
     locktime: ?u32 = null,                    // nLockTime of the call tx; non-zero also defaults sequence to 0xfffffffe
     sequence: ?u32 = null,                    // nSequence written on every input
-    funding_signer: ?Signer = null,           // signs the P2PKH funding / fee inputs when a different key owns them
+    funding_signer: ?Signer = null,           // another signer whose coins pay for the call; needs change_address
     max_funding_inputs: ?usize = null,        // cap on funding inputs added to a non-terminal call
 };
 ```
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK fails without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`. The error is `error.FundingSignerNeedsChangeAddress`.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK fails when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee` to pay the fee on purpose. The error is `error.TerminalFeeTooHigh`; the numbers are in `sdk_errors.last_terminal_fee_error`.
 
 `args` is a slice of `StateValue` — the user-visible parameters in the
 order declared on the public method. Auto-injected stateful parameters
@@ -1521,6 +1526,8 @@ pub const ContractError = error{
     NoSingleScriptCode, // no single digest covers the params the SDK signs; text in lastScriptCodeMessage()
     CodeSeparatorNotFound, // scriptCodeParams names a separator the script does not have; same text
     ChangeAddressMismatch,
+    FundingSignerNeedsChangeAddress, // funding_signer without change_address
+    TerminalFeeTooHigh, // a terminal_outputs call would pay far more fee than the estimate; numbers in last_terminal_fee_error
     LateArgIndexOutOfRange,
     LateArgSigSlot,
     LateArgNotByteString,
@@ -2240,7 +2247,7 @@ failure modes without a catch-all.
 |-----------|--------|----------|
 | `ProviderError` | [src/sdk_provider.zig](src/sdk_provider.zig) | `NotFound`, `BroadcastFailed`, `NetworkError`, `OutOfMemory` |
 | `SignerError` | [src/sdk_signer.zig](src/sdk_signer.zig) | `InvalidKey`, `SigningFailed`, `OutOfMemory`, `InvalidEncoding`, `InvalidLength`, `InvalidTransaction` |
-| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
+| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `FundingSignerNeedsChangeAddress`, `TerminalFeeTooHigh`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
 | `OpPushTxError` | [src/sdk_oppushtx.zig](src/sdk_oppushtx.zig) | `InvalidKey`, `InvalidTransaction`, `SigningFailed`, `InvalidEncoding`, `OutOfMemory` |
 | `WalletError` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | `WalletUnavailable`, `ActionFailed`, `SigningFailed`, `KeyDerivationFailed`, `InsufficientFunds`, `OutOfMemory`, `InvalidOutpoint` |
 | `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed` |

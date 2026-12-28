@@ -324,11 +324,13 @@ class TestIssue134FundingSigner:
     def test_funding_input_uses_funding_signer_pubkey(self):
         method_signer = MockSigner(pub_key_hex='02' + 'aa' * 32, address='aa' * 20)
         funding_signer = MockSigner(pub_key_hex='03' + 'cc' * 32, address='cc' * 20)
-        # Fund the METHOD signer's address (deploy + funding come from there).
+        # The deploy is funded by the method signer, the call by the funding signer
+        # (F-0072: its coins are looked up at its own address).
         contract, provider = _deploy(50_000, [_make_utxo(200_000)], method_signer)
+        provider.add_utxo(funding_signer.get_address(), _make_utxo(200_000, 1))
         prepared = contract.prepare_call(
             'cancel', [], provider, method_signer,
-            CallOptions(funding_signer=funding_signer),
+            CallOptions(funding_signer=funding_signer, change_address=funding_signer.get_address()),
         )
         # funding_signer's pubkey must be pushed onto the funding input.
         assert '03' + 'cc' * 32 in prepared.tx_hex

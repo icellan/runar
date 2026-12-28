@@ -31,6 +31,25 @@ public final class FeeEstimator {
         return (txSize * rate + 999) / 1000;
     }
 
+    /** What a terminal call may always burn as fee (F-0071). */
+    public static final long TERMINAL_FEE_FLOOR_SATS = 50_000L;
+    /** Above the floor, a terminal call may pay this many times the estimated fee (F-0071). */
+    static final long TERMINAL_FEE_MULTIPLE = 10L;
+
+    /**
+     * The highest fee a terminal call with terminalOutputs may pay without
+     * {@link CallOptions#allowHighFee} (F-0071). Identical in all seven SDKs:
+     * {@code max(50_000, 10 * ceil(txSizeBytes * max(feeRate, 100) / 1000))}.
+     *
+     * <p>The estimate is the one the builders use (size times sat/KB). A
+     * provider rate below the 100 sat/KB default does not lower the bound, so a
+     * caller who pays the default rate for a large script is never refused.
+     */
+    public static long terminalFeeBound(int txSizeBytes, long feeRate) {
+        long estimate = (txSizeBytes * Math.max(feeRate, DEFAULT_FEE_RATE) + 999) / 1000;
+        return Math.max(TERMINAL_FEE_FLOOR_SATS, TERMINAL_FEE_MULTIPLE * estimate);
+    }
+
     /** Size of a Bitcoin varint encoding of {@code n}. */
     public static int varIntByteSize(long n) {
         if (n < 0xfdL) return 1;

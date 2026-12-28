@@ -197,6 +197,13 @@ def change_address_mismatch_message(change_address: str) -> str:
     )
 
 
+# F-0072: refusal text for a funding_signer without a change_address.
+FUNDING_SIGNER_NEEDS_CHANGE_ADDRESS = (
+    "funding_signer is set without change_address. The funding signer's coins pay for this "
+    "transaction, so name the address that gets the change"
+)
+
+
 def build_p2pkh_script(address_or_pub_key: str) -> str:
     """Build a standard P2PKH locking script.
 

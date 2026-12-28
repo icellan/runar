@@ -13,7 +13,7 @@ use super::deployment::{
     encode_varint,
     to_little_endian_32, to_little_endian_64, reverse_hex,
 };
-use super::calling::{build_call_transaction_ext, resolve_input_sequence, CallTxOptions, ContractOutput, AdditionalContractInput};
+use super::calling::{build_call_transaction_ext, resolve_input_sequence, terminal_fee_bound, CallTxOptions, ContractOutput, AdditionalContractInput, TERMINAL_FEE_FLOOR_SATS};
 use super::script_utils::extract_constructor_args;
 use super::provider::Provider;
 use super::signer::Signer;
@@ -766,7 +766,17 @@ impl RunarContract {
         signer: &dyn Signer,
         options: &DeployOptions,
     ) -> Result<(String, TransactionData), String> {
-        let address = signer.get_address()?;
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change.
+        super::script_utils::require_change_address(
+            "RunarContract.deploy", &options.funding_signer, &options.change_address,
+        )?;
+        let funding_signer: &dyn Signer = options
+            .funding_signer
+            .as_ref()
+            .map(|fs| fs.as_signer())
+            .unwrap_or(signer);
+        let address = funding_signer.get_address()?;
         let change_address = options
             .change_address
             .as_deref()
@@ -818,11 +828,6 @@ impl RunarContract {
         // Sign all inputs. Funding inputs are signed by funding_signer when set
         // (issue #134): the deploy signer may not own the funding coins.
         // Defaults to the connected signer.
-        let funding_signer: &dyn Signer = options
-            .funding_signer
-            .as_ref()
-            .map(|fs| fs.as_signer())
-            .unwrap_or(signer);
         let mut signed_tx = tx_hex;
         for i in 0..input_count {
             let utxo = &utxos[i];
@@ -1064,7 +1069,18 @@ impl RunarContract {
             &format!("{}.call({})", self.artifact.contract_name, method_name),
         )?;
 
-        let address = signer.get_address()?;
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if let Some(o) = options.filter(|o| o.terminal_outputs.is_none()) {
+            super::script_utils::require_change_address(
+                "RunarContract.prepareCall", &o.funding_signer, &o.change_address,
+            )?;
+        }
+        let address = match options.and_then(|o| o.funding_signer.as_ref()) {
+            Some(fs) => fs.as_signer().get_address()?,
+            None => signer.get_address()?,
+        };
         let change_address = options
             .and_then(|o| o.change_address.as_deref())
             .unwrap_or(&address);
@@ -1174,7 +1190,14 @@ impl RunarContract {
         }
 
         // Compute change PKH for stateful methods that need it
-        let change_pkh_hex = if is_stateful && method_needs_change {
+        // F-0072: with a funding_signer the caller named who gets the change, and
+        // the covenant pays it to that pubkey hash (76a914<pkh>88ac).
+        let named_change = options
+            .filter(|o| o.funding_signer.is_some() && o.change_pub_key.is_none())
+            .and_then(|o| o.change_address.as_deref());
+        let change_pkh_hex = if let (true, Some(address)) = (is_stateful && method_needs_change, named_change) {
+            super::script_utils::try_build_p2pkh_script(address)?[6..46].to_string()
+        } else if is_stateful && method_needs_change {
             let change_pub_key_hex = match options.and_then(|o| o.change_pub_key.as_deref()) {
                 Some(k) => k.to_string(),
                 None => signer.get_public_key()?,
@@ -1218,7 +1241,7 @@ impl RunarContract {
         // -------------------------------------------------------------------
         if let Some(ref terminal_outputs) = options.and_then(|o| o.terminal_outputs.as_ref()) {
             return self.prepare_call_terminal(
-                method_name, &mut resolved_args, signer,
+                method_name, &mut resolved_args, provider, signer,
                 options, terminal_outputs, &current_utxo,
                 is_stateful, parent_stateful, needs_op_push_tx, method_needs_change, method_uses_code_part,
                 &sig_indices, &prevouts_indices, preimage_index, preimage_slots,
@@ -2603,6 +2626,7 @@ impl RunarContract {
         &mut self,
         method_name: &str,
         resolved_args: &mut Vec<SdkValue>,
+        provider: &dyn Provider,
         signer: &dyn Signer,
         options: Option<&CallOptions>,
         terminal_outputs: &[TerminalOutput],
@@ -2787,6 +2811,25 @@ impl RunarContract {
                         final_preimage = p.clone();
                     }
                 }
+            }
+        }
+
+        // F-0071: terminal_outputs leave no change, so the rest of the inputs is
+        // miner fee. Refuse a fee far above the estimate before anything is signed.
+        let fee = current_utxo.satoshis + fee_utxo.map_or(0, |u| u.satoshis)
+            - terminal_outputs.iter().map(|o| o.satoshis).sum::<i64>();
+        if fee > TERMINAL_FEE_FLOOR_SATS && !options.is_some_and(|o| o.allow_high_fee) {
+            // The fee input is still unsigned: 41 of its 148 bytes are in the tx.
+            let size_bytes = term_tx.len() / 2 + if fee_utxo.is_some() { 107 } else { 0 };
+            let bound = terminal_fee_bound(size_bytes, provider.get_fee_rate()?);
+            if fee > bound {
+                return Err(format!(
+                    "RunarContract.prepareCall({}): refusing to pay {} sats as miner fee; the limit for this \
+                     {}-byte transaction is {} sats. A call with terminal_outputs has no change output, so all \
+                     input value above the outputs is fee. Add an output for the surplus, use a smaller fee \
+                     coin, or set allow_high_fee to pay it.",
+                    method_name, fee, size_bytes, bound,
+                ));
             }
         }
 

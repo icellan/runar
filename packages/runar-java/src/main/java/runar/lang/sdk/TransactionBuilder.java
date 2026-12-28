@@ -79,17 +79,15 @@ public final class TransactionBuilder {
         String changeAddress
     ) {
         return buildDeployWithLockingScript(
-            lockingScriptHex, provider, signer, satoshis, changeAddress, signer
+            lockingScriptHex, provider, signer, satoshis, changeAddress, null
         );
     }
 
     /**
-     * Deploy variant that signs the P2PKH funding inputs with a separate
-     * {@code fundingSigner} (issue #134). The funding-UTXO lookup and the
-     * default change address still come from the deploy {@code signer}
-     * (mirroring the TS SDK's {@code DeployOptions.fundingSigner}); only the
-     * per-input signature + pushed pubkey use {@code fundingSigner}. Pass
-     * {@code fundingSigner == signer} for the default (zero behaviour change).
+     * Deploy variant that a separate {@code fundingSigner} pays for (issue
+     * #134). The funding UTXOs are looked up at its address and signed with it,
+     * and {@code changeAddress} is required: the SDK does not guess who gets the
+     * change (F-0072). Pass {@code null} to fund from {@code signer}.
      */
     public static DeployResult buildDeployWithLockingScript(
         String lockingScriptHex,
@@ -99,8 +97,9 @@ public final class TransactionBuilder {
         String changeAddress,
         Signer fundingSigner
     ) {
+        ScriptUtils.requireChangeAddress("RunarContract.deploy", fundingSigner, changeAddress);
         Signer funder = fundingSigner != null ? fundingSigner : signer;
-        String funderAddress = signer.address();
+        String funderAddress = funder.address();
         List<UTXO> all = provider.listUtxos(funderAddress);
         if (all.isEmpty()) {
             throw new IllegalStateException(

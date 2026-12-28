@@ -42,7 +42,8 @@ public final class CallOptions {
     /**
      * Additional P2PKH funding UTXOs to include as inputs for terminal
      * method calls. Only consulted when {@link #terminalOutputs} is
-     * non-null. Each UTXO is signed with the configured signer's key.
+     * non-null. Each UTXO is signed with the configured signer's key. Their
+     * value above the outputs is miner fee: see {@link #allowHighFee}.
      */
     public final List<UTXO> fundingUtxos;
 
@@ -75,12 +76,13 @@ public final class CallOptions {
     public final Integer maxFundingInputs;
 
     /**
-     * Signer for the P2PKH funding (and terminal fee) inputs (issue #134).
-     * When the funding/fee UTXOs are owned by a different key than the
-     * connected method signer, set this so those inputs are signed by their
-     * real owner. The method's own {@code Sig} args are still signed by the
-     * connected signer. {@code null} → the connected signer (zero behaviour
-     * change).
+     * The signer whose coins fund the call (issue #134). The SDK looks up the
+     * funding UTXOs at this signer's address and signs those inputs (and
+     * {@link #feeUtxo}) with it. {@link #changeAddress} is then required, unless
+     * {@link #terminalOutputs} is set: that call has no change output (F-0072).
+     * The covenant of a stateful method pays the change to that address too, so
+     * {@link #changePubKey} is not needed. The method's own {@code Sig} args are
+     * still signed by the connected signer. {@code null} → the connected signer.
      */
     public final Signer fundingSigner;
 
@@ -142,7 +144,8 @@ public final class CallOptions {
     /**
      * Address that receives the P2PKH change output of a non-terminal call
      * (TS parity: {@code options?.changeAddress}, default the connected
-     * signer's address). {@code null} → the signer's address. Honoured on both
+     * signer's address). {@code null} → the signer's address; required when
+     * {@link #fundingSigner} is set. Honoured on both
      * the stateless (non-OP_PUSH_TX) and the stateful / OP_PUSH_TX call paths.
      * On the stateful path the covenant rebuilds the change output from
      * {@code _changePKH}, so a spend is valid only when this address and
@@ -154,7 +157,8 @@ public final class CallOptions {
      * Hex public key whose HASH160 is pushed as the covenant's {@code _changePKH}
      * argument on the stateful / OP_PUSH_TX path (TS parity:
      * {@code options?.changePubKey}, default the signer's public key).
-     * {@code null} → the signer's key. Pair it with {@link #changeAddress}.
+     * {@code null} → the signer's key, or the key hash of {@link #changeAddress}
+     * when {@link #fundingSigner} is set. Pair it with {@link #changeAddress}.
      * Ignored on the stateless path, which has no {@code _changePKH}.
      */
     public final String changePubKey;
@@ -171,6 +175,15 @@ public final class CallOptions {
      * method and for a method that also emits raw outputs.
      */
     public final List<OutputSpec> outputs;
+
+    /**
+     * F-0071: a call with {@link #terminalOutputs} has no change output, so all
+     * input value above the outputs is miner fee. The call is refused when that
+     * fee is above max(50,000 sats, 10 * the fee estimate at the provider's
+     * rate, or at 100 sat/KB if that is higher). Set this to pay such a fee on
+     * purpose. Default {@code false}.
+     */
+    public final boolean allowHighFee;
 
     public CallOptions(
         Map<String, Object> newState,
@@ -282,7 +295,7 @@ public final class CallOptions {
             additionalContractInputArgs, satoshis, changeAddress, changePubKey, null);
     }
 
-    /** Canonical all-fields constructor. */
+    /** Pre-allowHighFee all-fields constructor; kept for source compatibility. */
     public CallOptions(
         Map<String, Object> newState,
         List<TerminalOutput> terminalOutputs,
@@ -299,6 +312,29 @@ public final class CallOptions {
         String changePubKey,
         List<OutputSpec> outputs
     ) {
+        this(newState, terminalOutputs, fundingUtxos, locktime, sequence,
+            maxFundingInputs, fundingSigner, feeUtxo, additionalContractInputs,
+            additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, false);
+    }
+
+    /** Canonical all-fields constructor. */
+    public CallOptions(
+        Map<String, Object> newState,
+        List<TerminalOutput> terminalOutputs,
+        List<UTXO> fundingUtxos,
+        Integer locktime,
+        Integer sequence,
+        Integer maxFundingInputs,
+        Signer fundingSigner,
+        UTXO feeUtxo,
+        List<UTXO> additionalContractInputs,
+        List<List<Object>> additionalContractInputArgs,
+        Long satoshis,
+        String changeAddress,
+        String changePubKey,
+        List<OutputSpec> outputs,
+        boolean allowHighFee
+    ) {
         this.newState = newState;
         this.terminalOutputs = terminalOutputs;
         this.fundingUtxos = fundingUtxos;
@@ -313,6 +349,7 @@ public final class CallOptions {
         this.changeAddress = changeAddress;
         this.changePubKey = changePubKey;
         this.outputs = outputs;
+        this.allowHighFee = allowHighFee;
     }
 
     /** Convenience factory for the common terminal-call case. */
@@ -328,77 +365,84 @@ public final class CallOptions {
     public CallOptions withLocktime(Integer locktime) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #sequence} set (issue #131). */
     public CallOptions withSequence(Integer sequence) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #maxFundingInputs} set (issue #133). */
     public CallOptions withMaxFundingInputs(Integer maxFundingInputs) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #fundingSigner} set (issue #134). */
     public CallOptions withFundingSigner(Signer fundingSigner) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #feeUtxo} set (issue #118). */
     public CallOptions withFeeUtxo(UTXO feeUtxo) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #additionalContractInputs} set (merge / multi-input calls). */
     public CallOptions withAdditionalContractInputs(List<UTXO> additionalContractInputs) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #additionalContractInputArgs} set (merge / multi-input calls). */
     public CallOptions withAdditionalContractInputArgs(List<List<Object>> additionalContractInputArgs) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #satoshis} set (continuation-amount override). */
     public CallOptions withSatoshis(Long satoshis) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #changePubKey} set. */
     public CallOptions withChangePubKey(String changePubKey) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #changeAddress} set. */
     public CallOptions withChangeAddress(String changeAddress) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /** Copy with {@link #outputs} set (stateful multi-output call). */
     public CallOptions withOutputs(List<OutputSpec> outputs) {
         return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
             sequence, maxFundingInputs, fundingSigner, feeUtxo,
-            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs);
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
+    }
+
+    /** Copy with {@link #allowHighFee} set (F-0071). */
+    public CallOptions withAllowHighFee(boolean allowHighFee) {
+        return new CallOptions(newState, terminalOutputs, fundingUtxos, locktime,
+            sequence, maxFundingInputs, fundingSigner, feeUtxo,
+            additionalContractInputs, additionalContractInputArgs, satoshis, changeAddress, changePubKey, outputs, allowHighFee);
     }
 
     /**

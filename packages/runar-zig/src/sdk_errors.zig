@@ -92,6 +92,23 @@ pub fn raiseChangeAddressMismatch(change_address: []const u8) ChangeAddressError
     return error.ChangeAddressMismatch;
 }
 
+/// F-0071: a terminal call would pay more than `sdk_call.terminalFeeBound` as
+/// miner fee. The numbers are stashed in `last_terminal_fee_error`.
+pub const TerminalFeeError = error{TerminalFeeTooHigh};
+
+pub var last_terminal_fee_error: ?LastTerminalFeeError = null;
+
+pub const LastTerminalFeeError = struct {
+    fee_satoshis: i128,
+    limit_satoshis: i64,
+    tx_size_bytes: usize,
+};
+
+pub fn raiseTerminalFeeTooHigh(fee: i128, limit: i64, tx_size_bytes: usize) TerminalFeeError {
+    last_terminal_fee_error = .{ .fee_satoshis = fee, .limit_satoshis = limit, .tx_size_bytes = tx_size_bytes };
+    return error.TerminalFeeTooHigh;
+}
+
 /// Distinct typed error returned when a method call requires a caller-supplied
 /// intent-intrinsic witness value (auto-injected `_prevOutScript_<i>` or
 /// `_serialisedOutputs`) that has not been set on the `RunarContract`.

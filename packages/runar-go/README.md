@@ -360,6 +360,8 @@ For multi-contract-input spends like merge/swap patterns, drop the extra UTXOs i
 
 When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee. Without `TerminalOutputs`, a terminal stateful method still spends the contract fully and returns its value, less the fee, to the change address; `Outputs`, `NewState` and `Satoshis` are refused.
 
+A call with `TerminalOutputs` has no change output, so all input value above the outputs is miner fee. The SDK returns an error when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `AllowHighFee` to pay the fee on purpose.
+
 ### OP_CODESEPARATOR
 
 Stateful contracts have OP_CODESEPARATOR auto-inserted by the compiler. The SDK reads `artifact.CodeSeparatorIndex` (single index, post-constructor-arg-substitution) and `artifact.CodeSeparatorIndices` (the full list, used by some advanced patterns) and computes the BIP-143 sub-script accordingly. `ComputeOpPushTxWithCodeSep` exposes the underlying primitive if you need to drive sighash computation outside the contract path.
@@ -382,6 +384,8 @@ fee = runar.EstimateCallFee(/*lockingScriptByteLen*/ 800, /*unlockingScriptByteL
 ```
 
 `feeRate` is variadic on all three helpers — omit it to use the default 100 sat/KB.
+
+To pay with another key's coins, set `FundingSigner`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `ChangeAddress`: the SDK returns an error without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `ChangePubKey` is not needed. A call with `TerminalOutputs` has no change output and needs no `ChangeAddress`.
 
 The provider determines the live fee rate. `MockProvider.SetFeeRate` overrides it for tests; `WhatsOnChainProvider` and `GorillaPoolProvider` both return a hardcoded 100. `WalletProvider.GetFeeRate` returns the value passed to `WalletProviderOptions.FeeRate` (defaults to 100).
 

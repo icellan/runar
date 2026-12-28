@@ -377,6 +377,25 @@ pub fn estimateCallFee(
     return @divTrunc(std.math.add(i64, numerator, 999) catch return std.math.maxInt(i64), 1000);
 }
 
+/// What a terminal call may always burn as fee (F-0071).
+pub const TERMINAL_FEE_FLOOR_SATS: i64 = 50_000;
+/// Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+const TERMINAL_FEE_MULTIPLE: i64 = 10;
+
+/// The highest fee a terminal call with `terminal_outputs` may pay without
+/// `CallOptions.allow_high_fee` (F-0071). Identical in all seven SDKs:
+///
+///   max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+///
+/// The estimate is the one the builders use (size times sat/KB). A provider rate
+/// below the 100 sat/KB default does not lower the bound, so a caller who pays
+/// the default rate for a large script is never refused.
+pub fn terminalFeeBound(tx_size_bytes: usize, fee_rate: i64) i64 {
+    const size = std.math.cast(i64, tx_size_bytes) orelse return std.math.maxInt(i64);
+    const estimate = @divTrunc(size *| @max(fee_rate, 100) +| 999, 1000);
+    return @max(TERMINAL_FEE_FLOOR_SATS, TERMINAL_FEE_MULTIPLE *| estimate);
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

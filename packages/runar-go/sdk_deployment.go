@@ -291,6 +291,30 @@ func ChangeAddressMismatchMessage(changeAddress string) string {
 		"pass changePubKey for that address"
 }
 
+// fundingSignerNeedsChangeAddress is the F-0072 refusal text.
+const fundingSignerNeedsChangeAddress = "FundingSigner is set without ChangeAddress. The funding signer's coins pay for " +
+	"this transaction, so name the address that gets the change"
+
+// TerminalFeeFloorSats is what a terminal call may always burn as fee (F-0071).
+const TerminalFeeFloorSats int64 = 50_000
+
+// terminalFeeMultiple: above the floor, a terminal call may pay this many times
+// the estimated fee (F-0071).
+const terminalFeeMultiple int64 = 10
+
+// TerminalFeeBound is the highest fee a terminal call with TerminalOutputs may
+// pay without CallOptions.AllowHighFee (F-0071). Identical in all seven SDKs:
+//
+//	max(50_000, 10 * ceil(txSizeBytes * max(feeRate, 100) / 1000))
+//
+// The estimate is the one the builders use (size times sat/KB). A provider rate
+// below the 100 sat/KB default does not lower the bound, so a caller who pays
+// the default rate for a large script is never refused.
+func TerminalFeeBound(txSizeBytes int, feeRate int64) int64 {
+	estimate := (int64(txSizeBytes)*max(feeRate, 100) + 999) / 1000
+	return max(TerminalFeeFloorSats, terminalFeeMultiple*estimate)
+}
+
 // computeHash160Hex computes RIPEMD160(SHA256(data)) and returns the hex-encoded result.
 func computeHash160Hex(data []byte) string {
 	h256 := sha256.Sum256(data)

@@ -287,10 +287,10 @@ class DeployOptions:
     """Options for deploying a contract."""
     satoshis: int = 10000
     change_address: str = ''
-    # Signer for the P2PKH funding inputs (issue #134). When the funding UTXOs
-    # are owned by a different key than the connected deploy signer, set this
-    # so the funding inputs are signed by their real owner. Defaults to the
-    # connected signer (zero behaviour change).
+    # Signer whose coins fund the deploy (issue #134). The SDK looks up the
+    # funding UTXOs at this signer's address and signs those inputs with it.
+    # change_address is then required: the SDK does not guess who gets the
+    # change (F-0072). Defaults to the connected signer.
     funding_signer: 'Signer | None' = None
     # Builtins the caller accepts despite the compiler not claiming they are
     # sound (R-062). Required — naming each one — when the artifact declares
@@ -358,12 +358,19 @@ class CallOptions:
     # it) and is consumed entirely as fee -- no change output is created.
     # Signed with funding_signer or signer.
     fee_utxo: Utxo | None = None
-    # Signer for the P2PKH funding (and terminal fee) inputs (issue #134). When
-    # the funding/fee UTXOs are owned by a different key than the connected
-    # method signer, set this so those inputs are signed by their real owner.
-    # The method's own Sig args are still signed by the connected signer.
-    # Defaults to the connected signer (zero behaviour change).
+    # Signer whose coins fund the call (issue #134). The SDK looks up the
+    # funding UTXOs at this signer's address and signs those inputs (and
+    # fee_utxo / funding_utxos) with it. change_address is then required, unless
+    # terminal_outputs is set: that call has no change output (F-0072). The
+    # covenant of a stateful method pays the change to that address too, so
+    # change_pub_key is not needed. The method's own Sig args are still signed
+    # by the connected signer. Defaults to the connected signer.
     funding_signer: 'Signer | None' = None
+    # F-0071: a call with terminal_outputs has no change output, so all input
+    # value above the outputs is miner fee. The call is refused when that fee is
+    # above max(50,000 sats, 10 * the fee estimate at the provider's rate, or at
+    # 100 sat/KB if that is higher). Set this to pay such a fee on purpose.
+    allow_high_fee: bool = False
 
 
 @dataclass

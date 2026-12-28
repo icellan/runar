@@ -302,9 +302,10 @@ module Runar
                                keyword_init: true) do
       def initialize(satoshis: 10_000, change_address: '', funding_signer: nil,
                      acknowledge_unsound: [])
-        # funding_signer (#134): signs the P2PKH funding inputs when the deploy
-        # funding UTXOs are owned by a different key than the connected deploy
-        # signer. nil → the connected signer (zero behaviour change).
+        # funding_signer (#134): the signer whose coins fund the deploy. The SDK
+        # looks up the funding UTXOs at this signer's address and signs those
+        # inputs with it. change_address is then required: the SDK does not guess
+        # who gets the change (F-0072). nil → the connected signer.
         super
       end
     end
@@ -341,6 +342,7 @@ module Runar
       :max_funding_inputs,
       :funding_signer,
       :fee_utxo,
+      :allow_high_fee,
       keyword_init: true
     ) do
       def initialize(
@@ -370,11 +372,13 @@ module Runar
         # outputs + fee would need more inputs than this, the call raises rather
         # than silently sweeping the wallet. nil → no cap.
         max_funding_inputs: nil,
-        # Signer for the P2PKH funding (and terminal fee) inputs (#134). When
-        # the funding/fee UTXOs are owned by a different key than the connected
-        # method signer, set this so those inputs are signed by their real
-        # owner. The method's own Sig args are still signed by the connected
-        # signer. nil → the connected signer (zero behaviour change).
+        # The signer whose coins fund the call (#134). The SDK looks up the
+        # funding UTXOs at this signer's address and signs those inputs (and
+        # fee_utxo) with it. change_address is then required, unless
+        # terminal_outputs is set: that call has no change output (F-0072). The
+        # covenant of a stateful method pays the change to that address too, so
+        # change_pub_key is not needed. The method's own Sig args are still
+        # signed by the connected signer. nil → the connected signer.
         funding_signer: nil,
         # A single plain P2PKH UTXO added to a terminal call tx purely to pay
         # the miner fee (#118). A true terminal method pays out the full
@@ -383,7 +387,13 @@ module Runar
         # The fee input is added BEFORE the OP_PUSH_TX preimage is computed (so
         # hashPrevouts covers it) and consumed entirely as fee -- no change
         # output. Signed with funding_signer || signer. nil → no fee input.
-        fee_utxo: nil
+        fee_utxo: nil,
+        # F-0071: a call with terminal_outputs has no change output, so all
+        # input value above the outputs is miner fee. The call is refused when
+        # that fee is above max(50,000 sats, 10 * the fee estimate at the
+        # provider's rate, or at 100 sat/KB if that is higher). Set this to pay
+        # such a fee on purpose.
+        allow_high_fee: false
       )
         super
       end

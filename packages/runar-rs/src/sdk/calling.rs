@@ -329,6 +329,24 @@ pub fn estimate_call_fee(
     (tx_size * rate + 999) / 1000
 }
 
+/// What a terminal call may always burn as fee (F-0071).
+pub const TERMINAL_FEE_FLOOR_SATS: i64 = 50_000;
+/// Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+const TERMINAL_FEE_MULTIPLE: i64 = 10;
+
+/// The highest fee a terminal call with `terminal_outputs` may pay without
+/// `CallOptions::allow_high_fee` (F-0071). Identical in all seven SDKs:
+///
+///   max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+///
+/// The estimate is the one the builders use (size times sat/KB). A provider rate
+/// below the 100 sat/KB default does not lower the bound, so a caller who pays
+/// the default rate for a large script is never refused.
+pub fn terminal_fee_bound(tx_size_bytes: usize, fee_rate: i64) -> i64 {
+    let estimate = (tx_size_bytes as i64).saturating_mul(fee_rate.max(100)).saturating_add(999) / 1000;
+    TERMINAL_FEE_FLOOR_SATS.max(estimate.saturating_mul(TERMINAL_FEE_MULTIPLE))
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

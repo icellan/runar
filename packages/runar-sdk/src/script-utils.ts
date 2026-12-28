@@ -120,6 +120,14 @@ export function assertChangeAddressMatchesCovenantKey(
   }
 }
 
+/** F-0072: shared refusal text for a `fundingSigner` without a `changeAddress`. */
+export function fundingSignerNeedsChangeAddress(where: string): string {
+  return (
+    `${where}: fundingSigner is set without changeAddress. The funding signer's coins pay for this ` +
+    'transaction, so name the address that gets the change'
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Constructor arg extraction
 // ---------------------------------------------------------------------------

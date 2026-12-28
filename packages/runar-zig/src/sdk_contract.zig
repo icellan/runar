@@ -287,6 +287,16 @@ pub const ContractError = error{
     /// N-426: `options.change_address` is not the P2PKH address of the key the
     /// covenant's `_changePKH` enforces (see `sdk_errors.ChangeAddressError`).
     ChangeAddressMismatch,
+    /// F-0072: `options.funding_signer` is set without
+    /// `options.change_address`. The funding signer's coins pay for the
+    /// transaction, so the caller must name the address that gets the change.
+    FundingSignerNeedsChangeAddress,
+    /// F-0071: a call with `options.terminal_outputs` has no change output, so
+    /// all input value above the outputs is miner fee, and that fee is above
+    /// `sdk_call.terminalFeeBound`. Add an output for the surplus, use smaller
+    /// fee or funding coins, or set `options.allow_high_fee`. The numbers are in
+    /// `sdk_errors.last_terminal_fee_error`.
+    TerminalFeeTooHigh,
     /// finalizeCallWithLateArgs: the index names no user-visible argument.
     LateArgIndexOutOfRange,
     /// finalizeCallWithLateArgs: the index names a Sig or SigHashPreimage
@@ -324,6 +334,36 @@ pub const ContractError = error{
 /// terminal".
 fn isTerminalMethod(artifact: *const types.RunarArtifact, method: *const types.ABIMethod) bool {
     return artifact.state_fields.len > 0 and (method.is_terminal orelse false);
+}
+
+/// F-0072: refuse a `funding_signer` without a `change_address`.
+fn requireChangeAddress(funding_signer: ?signer_mod.Signer, change_address: ?[]const u8) ContractError!void {
+    const address: []const u8 = change_address orelse "";
+    if (funding_signer != null and address.len == 0) return ContractError.FundingSignerNeedsChangeAddress;
+}
+
+/// F-0071: `terminal_outputs` leave no change, so the rest of the inputs is
+/// miner fee. Refuse a fee far above the estimate. `tx_hex` carries the contract
+/// input's unlock and unsigned fee and funding inputs. No-op for other calls.
+fn refuseHighTerminalFee(options: ?types.CallOptions, contract_satoshis: i64, tx_hex: []const u8, fee_rate: i64) ContractError!void {
+    const o = options orelse return;
+    const outputs = o.terminal_outputs orelse return;
+    if (o.allow_high_fee) return;
+    var fee: i128 = contract_satoshis;
+    var unsigned_inputs: usize = 0;
+    if (o.funding_utxos) |coins| for (coins) |coin| {
+        fee += coin.satoshis;
+        unsigned_inputs += 1;
+    };
+    if (o.fee_utxo) |coin| {
+        fee += coin.satoshis;
+        unsigned_inputs += 1;
+    }
+    for (outputs) |output| fee -= output.satoshis;
+    // 41 of the 148 bytes of an unsigned P2PKH input are in the tx.
+    const size_bytes = tx_hex.len / 2 + 107 * unsigned_inputs;
+    const bound = call_mod.terminalFeeBound(size_bytes, fee_rate);
+    if (fee > bound) return errors_mod.raiseTerminalFeeTooHigh(fee, bound, size_bytes);
 }
 
 /// The part of `script_hex` after the OP_CODESEPARATOR at byte `code_sep_idx`
@@ -946,7 +986,11 @@ pub const RunarContract = struct {
         const prov = provider orelse self.provider orelse return ContractError.NoProviderOrSigner;
         const sign = signer_val orelse self.signer orelse return ContractError.NoProviderOrSigner;
 
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change.
+        try requireChangeAddress(options.funding_signer, options.change_address);
+        const funding_sign = options.funding_signer orelse sign;
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
 
         const change_address = options.change_address orelse address;
@@ -1002,7 +1046,6 @@ pub const RunarContract = struct {
         // Sign all P2PKH inputs. Funding inputs are signed by fundingSigner when
         // set (issue #134): the deploy signer may not own the funding coins.
         // Defaults to the connected signer.
-        const funding_sign = options.funding_signer orelse sign;
         var signed_tx = try self.allocator.dupe(u8, deploy_result.tx_hex);
         errdefer self.allocator.free(signed_tx);
 
@@ -1056,6 +1099,17 @@ pub const RunarContract = struct {
     /// (`error.ChangeAddressMismatch`, message in `sdk_errors`).
     fn computeChangePkhHex(self: *RunarContract, sign: signer_mod.Signer, options: ?types.CallOptions) ![]u8 {
         const explicit_pub: ?[]const u8 = if (options) |o| o.change_pub_key else null;
+        // F-0072: with a funding_signer the caller named who gets the change, and
+        // the covenant pays it to that pubkey hash (76a914<pkh>88ac).
+        if (options) |o| if (o.funding_signer != null and explicit_pub == null) {
+            const named: []const u8 = o.change_address orelse "";
+            if (named.len > 0) {
+                const script = try deploy_mod.buildP2PKHScript(self.allocator, named);
+                defer self.allocator.free(script);
+                if (script.len != 50) return ContractError.CallFailed;
+                return self.allocator.dupe(u8, script[6..46]);
+            }
+        };
         const pub_key_hex: []const u8 = if (explicit_pub) |e| try self.allocator.dupe(u8, e) else try sign.getPublicKey(self.allocator);
         defer self.allocator.free(pub_key_hex);
         const pub_key_bytes = try state_mod.hexToBytes(self.allocator, pub_key_hex);
@@ -1272,7 +1326,11 @@ pub const RunarContract = struct {
             );
         }
 
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if (options) |o| if (o.terminal_outputs == null) try requireChangeAddress(o.funding_signer, o.change_address);
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
         const change_address = if (options) |o| (o.change_address orelse address) else address;
 
@@ -1902,6 +1960,7 @@ pub const RunarContract = struct {
                 stateless_build_opts_ptr,
             ) catch return ContractError.CallFailed;
             defer call_result.deinit(self.allocator);
+            try refuseHighTerminalFee(options, contract_utxo.satoshis, call_result.tx_hex, fee_rate);
 
             // Sign P2PKH funding inputs
             var signed_tx = try self.allocator.dupe(u8, call_result.tx_hex);
@@ -2208,6 +2267,10 @@ pub const RunarContract = struct {
             ptx_result.deinit(self.allocator);
             return ContractError.InsufficientFunds;
         }
+        refuseHighTerminalFee(options, contract_utxo.satoshis, signed_tx, fee_rate) catch |err| {
+            ptx_result.deinit(self.allocator);
+            return err;
+        };
 
         // Re-sign P2PKH funding inputs. Input layout in the tx:
         //   0:                       primary contract input
@@ -2510,7 +2573,11 @@ pub const RunarContract = struct {
         try self.refuseUnsignable(abi_method, sig_idx_list.items, false);
 
         // ---- Funding UTXOs + change address -----------------------------
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if (options) |o| if (o.terminal_outputs == null) try requireChangeAddress(o.funding_signer, o.change_address);
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
         const change_address = if (options) |o| (o.change_address orelse address) else address;
 
@@ -2617,6 +2684,7 @@ pub const RunarContract = struct {
             stateless_build_opts_ptr,
         ) catch return ContractError.CallFailed;
         defer call_result.deinit(self.allocator);
+        try refuseHighTerminalFee(options, contract_utxo.satoshis, call_result.tx_hex, fee_rate);
 
         // ---- Sign P2PKH funding inputs (so external signer only owns Sig) ----
         var signed_tx = try self.allocator.dupe(u8, call_result.tx_hex);
@@ -2796,7 +2864,11 @@ pub const RunarContract = struct {
         try self.refuseUnsignable(abi_method, sig_idx_list.items, true);
 
         // ---- Funding UTXOs + change address ------------------------------
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if (options) |o| if (o.terminal_outputs == null) try requireChangeAddress(o.funding_signer, o.change_address);
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
         const change_address = if (options) |o| (o.change_address orelse address) else address;
 
@@ -3154,6 +3226,10 @@ pub const RunarContract = struct {
             ptx_result.deinit(self.allocator);
             return ContractError.InsufficientFunds;
         }
+        refuseHighTerminalFee(options, contract_utxo.satoshis, signed_tx, fee_rate) catch |err| {
+            ptx_result.deinit(self.allocator);
+            return err;
+        };
 
         try signFundingInputs(self, &signed_tx, funding_sign, additional_utxos.items, 1 + extra_contract_utxos.len, 1 + extra_contract_utxos.len + additional_utxos.items.len);
 
@@ -6888,15 +6964,17 @@ test "deploy signs funding inputs with fundingSigner when set (#134)" {
     try std.testing.expect(!std.mem.eql(u8, pub_a, pub_b));
 
     // WITH fundingSigner = B: the funding input pushes B's pubkey, not A's.
-    // (The change output is a P2PKH to A's hash160 — the full pubkey A only
-    // appears in the tx if A signs an input.)
+    // (The full pubkey A only appears in the tx if A signs an input.)
     {
         var contract = try RunarContract.init(allocator, &artifact, &.{});
         defer contract.deinit();
         var prov = provider_mod.MockProvider.init(allocator, "testnet");
         defer prov.deinit();
-        try prov.addUtxo(addr_a, .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 100_000, .script = "76a914" ++ "00" ** 20 ++ "88ac" });
-        const txid = try contract.deploy(prov.provider(), signer_a.signer(), .{ .satoshis = 1000, .funding_signer = signer_b.signer() });
+        // F-0072: the SDK looks for the coins at B's address, and the caller names the change address.
+        const addr_b = try signer_b.signer().getAddress(allocator);
+        defer allocator.free(addr_b);
+        try prov.addUtxo(addr_b, .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 100_000, .script = "76a914" ++ "00" ** 20 ++ "88ac" });
+        const txid = try contract.deploy(prov.provider(), signer_a.signer(), .{ .satoshis = 1000, .funding_signer = signer_b.signer(), .change_address = addr_b });
         allocator.free(txid);
         const txs = prov.getBroadcastedTxs();
         try std.testing.expectEqual(@as(usize, 1), txs.len);

@@ -11,11 +11,11 @@ import type { Signer } from './signers/signer.js';
 import type { TransactionData, UTXO, DeployOptions, CallOptions, PreparedCall, CallResult, CallContinuation } from './types.js';
 import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
-import { buildCallTransaction, resolveInputSequence } from './calling.js';
+import { buildCallTransaction, resolveInputSequence, terminalFeeBound, TERMINAL_FEE_FLOOR_SATS } from './calling.js';
 import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
 import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
-import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, extractConstructorArgs, isHexBytes } from './script-utils.js';
+import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, fundingSignerNeedsChangeAddress, extractConstructorArgs, isHexBytes } from './script-utils.js';
 import { computeNewStateAndDataOutputs } from './anf-interpreter.js';
 import type { OrderedOutputEntry } from './anf-interpreter.js';
 import { buildInscriptionEnvelope, parseInscriptionEnvelope } from './ordinals/envelope.js';
@@ -754,7 +754,13 @@ export class RunarContract {
       );
     }
 
-    const address = await signer.getAddress();
+    // F-0072: the coins that pay are the funding signer's, so look them up at
+    // its address and never guess who gets the change.
+    if (options.fundingSigner && !options.changeAddress) {
+      throw new Error(fundingSignerNeedsChangeAddress('RunarContract.deploy'));
+    }
+    const fundingSigner = options.fundingSigner ?? signer;
+    const address = await fundingSigner.getAddress();
     const changeAddress = options.changeAddress ?? address;
     const deploySatoshis = options.satoshis ?? 1;
     const lockingScript = this.getLockingScript();
@@ -798,7 +804,6 @@ export class RunarContract {
     // Sign all inputs — need unsigned hex for signer. Funding inputs are
     // signed by fundingSigner when set (issue #134): the deploy signer may not
     // own the funding coins. Defaults to the connected signer.
-    const fundingSigner = options.fundingSigner ?? signer;
     const unsignedHex = tx.toHex();
     for (let i = 0; i < inputCount; i++) {
       const utxo = utxos[i]!;
@@ -1199,7 +1204,13 @@ export class RunarContract {
     );
 
     const contractUtxo: UTXO = { ...this.currentUtxo };
-    const address = await signer.getAddress();
+    // F-0072: the coins that pay are the funding signer's, so look them up at
+    // its address and never guess who gets the change. A call with
+    // terminalOutputs looks up no coins and has no change output.
+    if (options?.fundingSigner && !options.changeAddress && !options.terminalOutputs) {
+      throw new Error(fundingSignerNeedsChangeAddress('RunarContract.prepareCall'));
+    }
+    const address = await fundingSigner.getAddress();
     const changeAddress = options?.changeAddress ?? address;
 
     // Detect auto-compute params (user passed null)
@@ -1318,10 +1329,16 @@ export class RunarContract {
     // Compute change PKH for stateful methods that need it
     let changePKHHex = '';
     if (isStateful && methodNeedsChange) {
-      const changePubKeyHex = options?.changePubKey ?? await signer.getPublicKey();
-      const pubKeyBytes = Utils.toArray(changePubKeyHex, 'hex');
-      const hash160Bytes = Hash.hash160(pubKeyBytes);
-      changePKHHex = Utils.toHex(hash160Bytes);
+      if (options?.fundingSigner && options.changeAddress && !options.changePubKey) {
+        // F-0072: the covenant pays the change to a pubkey hash, and the caller
+        // named it: 76a914<pkh>88ac.
+        changePKHHex = buildP2PKHScript(options.changeAddress).slice(6, 46);
+      } else {
+        const changePubKeyHex = options?.changePubKey ?? await signer.getPublicKey();
+        const pubKeyBytes = Utils.toArray(changePubKeyHex, 'hex');
+        const hash160Bytes = Hash.hash160(pubKeyBytes);
+        changePKHHex = Utils.toHex(hash160Bytes);
+      }
       // N-426: refuse before any signing/broadcast when the explicit change
       // address is not the key the covenant's _changePKH enforces.
       if (options?.changeAddress) {
@@ -1465,6 +1482,27 @@ export class RunarContract {
         invalidateTxCache(termTx);
         if (!finalPreimage && needsOpPushTx) {
           finalPreimage = resolvedArgs[preimageIndex] as string;
+        }
+      }
+
+      // F-0071: these outputs leave no change, so the rest of the inputs is miner
+      // fee. Refuse a fee far above the estimate before anything is signed.
+      // `!(fee <= ...)` also refuses a NaN fee.
+      if (!options.allowHighFee) {
+        const fee = contractUtxo.satoshis + (options.feeUtxo ? options.feeUtxo.satoshis : 0)
+          - terminalOutputs.reduce((sum, o) => sum + o.satoshis, 0);
+        if (!(fee <= TERMINAL_FEE_FLOOR_SATS)) {
+          // The fee input is still unsigned: 41 of its 148 bytes are in the tx.
+          const sizeBytes = termTx.toHex().length / 2 + (options.feeUtxo ? 107 : 0);
+          const bound = terminalFeeBound(sizeBytes, await provider.getFeeRate());
+          if (!(fee <= bound)) {
+            throw new Error(
+              `RunarContract.prepareCall(${methodName}): refusing to pay ${fee} sats as miner fee; the limit for ` +
+                `this ${sizeBytes}-byte transaction is ${bound} sats. A call with terminalOutputs has no change ` +
+                'output, so all input value above the outputs is fee. Add an output for the surplus, use a ' +
+                'smaller fee coin, or set allowHighFee to pay it.',
+            );
+          }
         }
       }
 

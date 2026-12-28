@@ -420,8 +420,15 @@ For stateful contracts, the SDK auto-computes the new state via the bundled ANF 
 | `additional_contract_inputs`        | Array<Utxo or Hash> | `nil`   | Extra contract UTXOs to include as inputs (multi-UTXO calls).         |
 | `additional_contract_input_args`    | Array<Array>        | `nil`   | Per-input args for the extra contract inputs.                          |
 | `terminal_outputs`                  | Array<TerminalOutput> | `nil` | For terminal methods: exact output set (no change, no funding inputs). |
-| `funding_utxos`                     | Array<Utxo>         | `nil`   | Override which P2PKH UTXOs to use for fees.                            |
+| `funding_utxos`                     | Array<Utxo>         | `nil`   | Not read by this SDK. Use `fee_utxo`.                                  |
+| `fee_utxo`                          | Utxo                | `nil`   | One P2PKH coin that pays the fee of a call with `terminal_outputs`. All of it is fee. |
+| `allow_high_fee`                    | Boolean             | `false` | Allow a fee above 50,000 sats and above 10 times the estimate.         |
+| `funding_signer`                    | Signer              | `nil`   | Another signer whose coins pay for the call. Needs `change_address`.   |
 | `data_outputs`                      | Array<Hash>         | `nil`   | Extra data outputs (e.g. `OP_RETURN <data>`) emitted between state and change. |
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK raises `ArgumentError` without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK raises `ArgumentError` when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee: true` to pay the fee on purpose.
 
 `call` returns `[txid, transaction_data]`. After the call returns, `contract.get_utxo` points at the new continuation UTXO (for stateful contracts) or `nil` (for terminal calls or stateless calls).
 

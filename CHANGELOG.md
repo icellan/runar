@@ -25,6 +25,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `assertGroth16WitnessAssistedWithMSM` do not use these builtins, and their scripts did not change. The Java compiler
   still refuses these builtins.
 
+### SDKs (all seven): a call with `terminalOutputs` refuses a far too high fee (F-0071)
+
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** a call with `terminalOutputs` has no change output, so all input
+  value above the outputs is miner fee. A large `feeUtxo` or funding coin, or a contract balance that the outputs do not
+  use, was paid to the miner without an error. `call` and `prepareCall` now refuse a fee above
+  `max(50,000 sats, 10 * estimate)`. The estimate is the transaction size at the provider's fee rate, or at 100 sat/KB if
+  that is higher. Nothing is broadcast. The bound is the same in all seven SDKs.
+- Add an output for the surplus, or use smaller coins. To pay such a fee on purpose, set the new option `allowHighFee`
+  (`AllowHighFee` in Go, `allow_high_fee` in Rust, Python, Zig and Ruby, `withAllowHighFee(true)` in Java). The typed
+  wrappers that `runar codegen` generates have no such option yet: use the contract's `call` method instead.
+
+### SDKs (all seven): `fundingSigner` spends its own coins and needs `changeAddress` (F-0072)
+
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** with `fundingSigner` set, the SDK looked up the funding coins at
+  the deploy or method signer's address, and paid the change to that signer: the funder's surplus went to another key.
+  `deploy`, `call` and `prepareCall` now look up the coins at the funding signer's address, and refuse when
+  `fundingSigner` is set without `changeAddress`. Set `changeAddress` to the address that must get the change.
+- In a stateful call the covenant pays the change to `changeAddress` too, so `changePubKey` is no longer needed with
+  `fundingSigner`. If you set it, it must be the key of `changeAddress`, as before.
+- A call with `terminalOutputs` has no change output and does not need `changeAddress`. Deploys and calls without
+  `fundingSigner` do not change.
+
 ### Compilers (all seven tiers): EC encode and coordinate builtins refuse a coordinate `>= p` (F-0044)
 
 - **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** `ecPointX`, `ecPointY`, `ecEncodeCompressed`,

@@ -79,10 +79,10 @@ pub const TxOutput = struct {
 pub const DeployOptions = struct {
     satoshis: i64,
     change_address: ?[]const u8 = null,
-    /// Signer for the P2PKH funding inputs (issue #134). When the funding UTXOs
-    /// are owned by a different key than the connected deploy signer, set this so
-    /// the funding inputs are signed by their real owner. Defaults to the
-    /// connected signer (zero behaviour change).
+    /// The signer whose coins fund the deploy (issue #134). The SDK looks up the
+    /// funding UTXOs at this signer's address and signs those inputs with it.
+    /// `change_address` is then required: the SDK does not guess who gets the
+    /// change (F-0072). Defaults to the connected signer.
     funding_signer: ?@import("sdk_signer.zig").Signer = null,
     /// Builtins the caller accepts despite the compiler not claiming they are
     /// sound (R-062). Required — naming each one — when the artifact declares
@@ -95,7 +95,8 @@ pub const CallOptions = struct {
     satoshis: i64 = 0,
     change_address: ?[]const u8 = null,
     /// Override the public key (hex) whose hash160 is the covenant's `_changePKH`
-    /// (stateful methods). Defaults to the signer's public key. When
+    /// (stateful methods). Defaults to the signer's public key, or with
+    /// `funding_signer` to the key hash of `change_address`. When
     /// `change_address` is set it must be the P2PKH address of this key (N-426).
     change_pub_key: ?[]const u8 = null,
     new_state: ?[]const StateValue = null,
@@ -140,6 +141,12 @@ pub const CallOptions = struct {
     /// terminal P2PKH funding-input path as `funding_utxos`; the covenant's
     /// output assertions are untouched.
     fee_utxo: ?UTXO = null,
+    /// F-0071: a call with `terminal_outputs` has no change output, so all input
+    /// value above the outputs is miner fee. The call fails with
+    /// `error.TerminalFeeTooHigh` when that fee is above max(50,000 sats, 10 *
+    /// the fee estimate at the provider's rate, or at 100 sat/KB if that is
+    /// higher). Set this to pay such a fee on purpose.
+    allow_high_fee: bool = false,
     /// Additional contract UTXOs to include as inputs (e.g. `merge` on a
     /// fungible token spends two contract UTXOs into one). Each entry is
     /// unlocked with the same method + arg shape as the primary call;
@@ -167,11 +174,13 @@ pub const CallOptions = struct {
     /// or custom relative-locktime scenarios. Threaded through the non-terminal
     /// and terminal call-tx build sites.
     sequence: ?u32 = null,
-    /// Signer for the P2PKH funding (and terminal fee) inputs (issue #134). When
-    /// the funding/fee UTXOs are owned by a different key than the connected
-    /// method signer, set this so those inputs are signed by their real owner.
-    /// The method's own `Sig` args are still signed by the connected signer.
-    /// Defaults to the connected signer (zero behaviour change).
+    /// The signer whose coins fund the call (issue #134). The SDK looks up the
+    /// funding UTXOs at this signer's address and signs those inputs (and
+    /// `fee_utxo`) with it. `change_address` is then required, unless
+    /// `terminal_outputs` is set: that call has no change output (F-0072). The
+    /// covenant of a stateful method pays the change to that address too, so
+    /// `change_pub_key` is not needed. The method's own `Sig` args are still
+    /// signed by the connected signer. Defaults to the connected signer.
     funding_signer: ?@import("sdk_signer.zig").Signer = null,
     /// Cap the number of P2PKH funding inputs added to a non-terminal call tx
     /// (issue #133). Funding is chosen by smallest-sufficient, largest-first

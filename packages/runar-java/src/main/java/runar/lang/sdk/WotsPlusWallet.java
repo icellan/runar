@@ -148,7 +148,8 @@ public final class WotsPlusWallet {
     /**
      * Spend a deployed wallet output. {@code signer} holds the ECDSA key the
      * output commits to (hash160 of its public key); it also funds the
-     * transaction unless {@code options.fundingSigner} names another key.
+     * transaction unless {@code options.fundingSigner} names another key
+     * (which then needs {@code options.changeAddress}).
      * ECDSA-signs input 0 with SIGHASH_ALL|FORKID (the SDK appends 0x41 to the
      * signer's DER), WOTS+-signs sha256(ecdsaSig) with {@code key}, and
      * broadcasts. Spends the key: see ONE-TIME KEYS above.

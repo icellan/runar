@@ -460,9 +460,16 @@ let opts = CallOptions {
     terminal_outputs: None,               // Vec<TerminalOutput>
     // Override addDataOutput emissions. Default = run the ANF interpreter.
     data_outputs: None,                   // Vec<ContractDataOutput>
+    // Allow a terminal_outputs call to pay a fee far above the estimate:
+    allow_high_fee: false,
+    // Another signer whose coins pay for the call. Needs change_address:
+    funding_signer: None,
+    ..Default::default()
 };
 let _ = opts;
 ```
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK returns an error without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`.
 
 ### 7a. Single-signer (`call` / `call_connected`)
 
@@ -814,6 +821,8 @@ A **terminal** method (`AbiMethod::is_terminal == true`) consumes the
 contract's balance entirely — no continuation, no change, no funding inputs.
 The contract is fully spent. Pass `CallOptions::terminal_outputs` with the
 exact output set the on-chain script verifies.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK returns an error when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee` to pay the fee on purpose.
 
 ---
 

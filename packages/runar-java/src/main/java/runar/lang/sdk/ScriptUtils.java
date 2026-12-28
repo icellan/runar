@@ -538,6 +538,14 @@ public final class ScriptUtils {
             + "pass changePubKey for that address";
     }
 
+    /** F-0072: refuse a fundingSigner without a changeAddress. */
+    static void requireChangeAddress(String where, Signer fundingSigner, String changeAddress) {
+        if (fundingSigner != null && (changeAddress == null || changeAddress.isEmpty())) {
+            throw new IllegalArgumentException(where + ": fundingSigner is set without changeAddress. "
+                + "The funding signer's coins pay for this transaction, so name the address that gets the change");
+        }
+    }
+
     public static boolean isHex(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
