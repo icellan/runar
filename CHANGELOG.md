@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     one it is still ignored in the TS and Go tiers. The five others also refuse some code that holds none, such as a
     division or a template (Python, Ruby, Java, Zig), or a function that is not called (Rust).
 
+- **Zig:** a bare `super(...)` in a method shifted every later stack position by one, so the script compared the wrong
+  item. `super(x); assert(x === this.h);` gave `767b009c7777` instead of `767c009c77`: it refused the right `x`, and
+  with one extra item in the unlocking script it accepted any `x`. Recompile such a contract; an output already locked
+  by its script can be spent without the checks that follow the `super(...)`.
+
 ### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
 
 - **TS, Go, Rust, Python, Zig, Ruby, Java:** a key or signature array held in a local could be read with the wrong

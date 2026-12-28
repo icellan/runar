@@ -2192,14 +2192,7 @@ const LowerCtx = struct {
                 const legacy_op = types.BinOperator.fromTsString(bop.op) orelse return LowerError.UnsupportedOperation;
                 try self.lowerBinaryOp(binding.name, .{ .op = legacy_op, .left = bop.left, .right = bop.right, .result_type = bop.result_type });
             },
-            .call => |c| {
-                if (std.mem.eql(u8, c.func, "super")) {
-                    try self.stack.push(self.allocator, binding.name);
-                    self.trackDepth();
-                } else {
-                    try self.lowerBuiltinCall(binding.name, .{ .name = c.func, .args = c.args });
-                }
-            },
+            .call => |c| try self.lowerBuiltinCall(binding.name, .{ .name = c.func, .args = c.args }),
             .method_call => |mc| return try self.lowerMethodCallTask(binding.name, mc),
             .@"if" => |ie| return try self.startIfTask(binding.name, .{ .condition = ie.cond, .then_bindings = ie.then, .else_bindings = if (ie.@"else".len > 0) ie.@"else" else null, .results = ie.results }, false),
             // Issue #121: carry start/step so the unroll pushes
