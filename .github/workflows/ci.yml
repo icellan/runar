@@ -50,10 +50,12 @@ jobs:
       - name: Run scripts/lint-no-silent-skips.sh (composite lint)
         # The same script runs locally via `pnpm run lint:silent-skips`. It
         # covers three cohorts:
-        #   1. Zig integration silent-skip surface markers (the 162-instance
-        #      catch-and-bare-return antipattern that reports PASS).
-        #   2. Active TODO/FIXME/XXX/todo!/unimplemented! markers in source
-        #      code — they're forbidden; finish the work or remove them.
+        #   1. Zig silent-skip surface markers in every Zig source (the
+        #      162-instance catch-and-bare-return antipattern that reports
+        #      PASS).
+        #   2. Active deferred-work markers in source code, docs and workflows
+        #      (the exact list is `markers` in the script) — they're forbidden;
+        #      finish the work or remove them.
         #   3. Test-skip surface markers cross-checked against
         #      docs/test-skips.md so every documented skip stays the audit
         #      trail of the only legitimate skip paths in the corpus.
