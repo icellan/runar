@@ -13,7 +13,8 @@
  *  - a non-final mint (supply 2 * reward) and the final mint (supply == reward)
  *    are accepted, pay the reward, and continue the covenant with the remaining
  *    supply and its full value;
- *  - the covenant the final mint leaves (supply 0) refuses another mint;
+ *  - the covenant the final mint leaves (supply 0) refuses another mint, and
+ *    sweep() releases its value; sweep() is refused while a mint is left;
  *  - two final mints in one transaction cannot share outputs.
  * Does not prove: the proof-of-work gates (difficulty 0 here) or other tiers'
  * bytes (the example compiles to the same hex in every tier).
@@ -37,6 +38,7 @@ const REWARD = 100n;
 const INSCRIPTION = '0063036f7264'; // any reward-inscription prefix bytes
 const PKH = 'ab'.repeat(20);
 const DEPLOY_SATS = 10_000;
+const SWEEP = { terminalOutputs: [{ scriptHex: `76a914${PKH}88ac`, satoshis: DEPLOY_SATS - 1_000 }] };
 
 function artifact(): RunarArtifact {
   const r = compile(SRC, { fileName: 'HashToMint.runar.zig' });
@@ -118,6 +120,34 @@ describe('HashToMint: every mint continues the covenant and names the input it s
     await expect(c.call('redeem', ['00'.repeat(8), PKH], provider, miner))
       .rejects.toThrow(/refusing to broadcast invalid transaction[\s\S]*OP_VERIFY requires the top stack value to be truthy/);
   }, 120_000);
+
+  for (const [name, supply] of [['supply == reward', REWARD], ['supply == 2 * reward', 2n * REWARD]] as const) {
+    it(`sweep() is refused before the last mint (${name})`, async () => {
+      const provider = new MockProvider('testnet');
+      const deployer = await funded(provider, DEPLOYER_KEY);
+      const c = new RunarContract(artifact(), [supply, 10n * REWARD, REWARD, 0n, 0n, INSCRIPTION]);
+      await c.deploy(provider, deployer, { satoshis: DEPLOY_SATS });
+      await expect(c.call('sweep', [], provider, deployer, SWEEP))
+        .rejects.toThrow(/refusing to broadcast invalid transaction/);
+    }, 120_000);
+  }
+
+  it('sweep() releases the value the final mint leaves', async () => {
+    const { c, callTx, continuations, provider, miner } = await mint(REWARD);
+    await c.call('sweep', [], provider, miner, SWEEP);
+    const sweepTx = Transaction.fromHex(provider.getBroadcastedTxs()[2]!);
+    const at = callTx.outputs.indexOf(continuations[0]!);
+    expect(sweepTx.inputs[0]!.sourceTXID).toBe(callTx.id('hex'));
+    expect(sweepTx.inputs[0]!.sourceOutputIndex).toBe(at);
+    expect(validateSpend(sweepTx, 0, callTx, at)).toBe(true);
+    expect(sweepTx.outputs.map((o) => [o.lockingScript.toHex(), o.satoshis])).toEqual([[`76a914${PKH}88ac`, DEPLOY_SATS - 1_000]]);
+    expect(c.currentUtxo).toBeNull();
+  }, 120_000);
+
+  it('sweep() leaves no release-trap warning', () => {
+    const r = compile(SRC, { fileName: 'HashToMint.runar.zig' });
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+  });
 
   it('two final mints in one transaction: at most one input verifies', async () => {
     const { c, callTx, continuations } = await mint(REWARD);

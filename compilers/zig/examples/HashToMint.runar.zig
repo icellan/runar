@@ -99,11 +99,19 @@ pub const HashToMint = struct {
         // serve two mints in one transaction. A raw reward output beside no
         // continuation, as on a final mint that ends the covenant, names no
         // input, and every compiler refuses it (F-0163). So the final mint
-        // leaves a covenant with supply 0, which no further mint can spend.
+        // leaves a covenant with supply 0, which no further mint can spend and
+        // sweep() releases.
         self.supply = self.supply - self.reward;
 
         // Reward inscription + P2PKH (covenant enforced via hashOutputs)
         const p2pkh = runar.cat(runar.cat(runar.hexToBytes("76a914"), reward_pkh), runar.hexToBytes("88ac"));
         self.addDataOutput(1, runar.cat(self.reward_inscription, p2pkh));
+    }
+
+    // Releases the satoshis the covenant holds once no mint is left. It checks no
+    // signature and declares no outputs, so whoever spends it first takes them.
+    // They are the deploy deposit, not tokens: keep the deposit small.
+    pub fn sweep(self: *HashToMint) void {
+        runar.assert(self.supply < self.reward);
     }
 };

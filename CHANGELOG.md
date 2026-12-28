@@ -174,7 +174,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `addOutput` to the path helps only in a contract that also has a method with a compiler-made continuation. Contracts
   that still compile keep the same bytes. Check outputs already locked by a contract that is now refused: spend them
   one per transaction, before anyone pairs them.
-- The example `compilers/zig/examples/HashToMint.runar.zig` now keeps the covenant after the final mint, with supply 0.
+- The example `compilers/zig/examples/HashToMint.runar.zig` now keeps the covenant after the final mint, with supply 0,
+  and has a `sweep` method that releases the deploy deposit once no mint is left. `sweep` checks no signature: whoever
+  spends it first takes the deposit.
 - Not covered: `addOutput` in a contract in which every continuation method sizes its own outputs. It carries no
   outpoint hash there, and the authors conserve value across inputs themselves, as before. Also not covered: a method
   that checks the transaction's outputs itself, with `extractOutputHash` or `requireOutputP2PKH`.
