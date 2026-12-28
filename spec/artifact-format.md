@@ -286,7 +286,7 @@ Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset`
 
 - **Type**: `number` / `number[]`
 - **Required**: No (present only for stateful contracts)
-- **Description**: Byte offset(s) of `OP_CODESEPARATOR` in the locking script, needed to compute the BIP-143 sighash subscript. `codeSeparatorIndices` has one entry per **emitted** separator, in script order, not one per public method: a stateless method without `checkPreimage` emits none, and a method with several emits several. `codeSeparatorIndex` is the last of them. Which separator a method's params are checked after is in [`scriptCodeParams`](#320-scriptcodeparams); do not index `codeSeparatorIndices` by method.
+- **Description**: Byte offset(s) of `OP_CODESEPARATOR` in the locking script, needed to compute the BIP-143 sighash subscript. `codeSeparatorIndices` has one entry per **emitted** separator, in script order, not one per public method: a stateless method without `checkPreimage` emits none, and a method with several emits several. `codeSeparatorIndex` is the last of them. Which separator a method's params are checked after is in [`scriptCodeParams`](#320-scriptcodeparams--scriptcodepaths); do not index `codeSeparatorIndices` by method.
 
 ### 3.17 `rawScriptSpans`
 
@@ -307,7 +307,7 @@ Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset`
 - **Description**: Constructor params passed directly as the public key of `verifyWOTS`, `verifyWOTSPlus` or a `verifySLHDSA_SHA2_*` verifier. `index` is the param's position in `abi.constructor.params`, `scheme` the verifier builtin, `length` the exact byte length that verifier splits its key at (WOTS+ 64; SLH-DSA 128s/128f 32, 192s/192f 48, 256s/256f 64). A key of any other length deploys fine and then refuses every valid signature, so all seven SDKs refuse a wrong-length value at construction, before anything is broadcast, with the same message. Entries are sorted by (`index`, `scheme`); the value is byte-identical across the seven compilers.
 - **Rules**: Computed from the final ANF: a property load (directly, or through a local alias) reaching the verifier's third argument, in any method including private helpers. Not covered: a key passed to a private helper as an argument, a key supplied at spend time (e.g. hash-committed), a FixedArray element, and an initialized property. For artifacts that predate the field, the SDKs fall back to the same walk over top-level `anf` (stateful artifacts only).
 
-### 3.20 `scriptCodeParams`
+### 3.20 `scriptCodeParams` / `scriptCodePaths`
 
 - **Type**: `{ method: string, param: string, separator: number }[]`
 - **Required**: No, **absent**, not empty, when no method has an entry
