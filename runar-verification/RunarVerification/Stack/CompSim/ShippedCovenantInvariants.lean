@@ -455,29 +455,29 @@ private theorem callBuiltin?_bin2num_eq (bs : ByteArray) :
       .ok (some (.vBigint (RunarVerification.Stack.decodeMinimalLE bs))) := rfl
 
 private theorem callBuiltinStateful?_checkSig_eq
-    (cp : ByteArray) (sig pk txCtx : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "checkSig" [.vBytes sig, .vBytes pk] txCtx =
+    (cp : ByteArray) (sig pk txCtx : ByteArray) {hs : Bool} :
+    ANF.Eval.callBuiltinStateful? cp "checkSig" [.vBytes sig, .vBytes pk] txCtx hs =
       .ok (some (.vBool (Crypto.checkSigTx txCtx sig pk))) := by
   unfold ANF.Eval.callBuiltinStateful?
   rw [show ("checkSig".startsWith "extract") = false by decide +kernel]
   rfl
 
 private theorem callBuiltinStateful?_cat_eq
-    (cp : ByteArray) (a b txCtx : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "cat" [.vBytes a, .vBytes b] txCtx =
+    (cp : ByteArray) (a b txCtx : ByteArray) {hs : Bool} :
+    ANF.Eval.callBuiltinStateful? cp "cat" [.vBytes a, .vBytes b] txCtx hs =
       .ok (some (.vBytes (a ++ b))) := rfl
 
 private theorem callBuiltinStateful?_hash256_eq
-    (cp : ByteArray) (a txCtx : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "hash256" [.vBytes a] txCtx =
+    (cp : ByteArray) (a txCtx : ByteArray) {hs : Bool} :
+    ANF.Eval.callBuiltinStateful? cp "hash256" [.vBytes a] txCtx hs =
       .ok (some (.vBytes (Crypto.hash256 a))) := by
   unfold ANF.Eval.callBuiltinStateful?
   rw [show ("hash256".startsWith "extract") = false by decide +kernel]
   rfl
 
 private theorem callBuiltinStateful?_num2bin8_eq
-    (cp : ByteArray) (n : Int) (txCtx : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "num2bin" [.vBigint n, .vBigint 8] txCtx =
+    (cp : ByteArray) (n : Int) (txCtx : ByteArray) {hs : Bool} :
+    ANF.Eval.callBuiltinStateful? cp "num2bin" [.vBigint n, .vBigint 8] txCtx hs =
       match RunarVerification.Stack.num2binEncode? n 8 with
       | some out => .ok (some (.vBytes out))
       | none => .error (.typeError "num2bin value does not fit byte length") := by
@@ -486,8 +486,8 @@ private theorem callBuiltinStateful?_num2bin8_eq
   rfl
 
 private theorem callBuiltinStateful?_extractOutputHash_eq
-    (cp : ByteArray) (pre txCtx : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "extractOutputHash" [.vBytes pre] txCtx =
+    (cp : ByteArray) (pre txCtx : ByteArray) {hs : Bool} :
+    ANF.Eval.callBuiltinStateful? cp "extractOutputHash" [.vBytes pre] txCtx hs =
       if pre.size < 40 then .error (.unsupported "OP_SPLIT out of bounds")
       else .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
   unfold ANF.Eval.callBuiltinStateful?

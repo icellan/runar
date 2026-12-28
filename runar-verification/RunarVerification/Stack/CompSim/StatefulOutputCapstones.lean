@@ -1162,7 +1162,7 @@ private theorem evalBindingsPSNoCall_preserves_lookupParam
         unfold ANF.Eval.evalValuePSNoCall at h
         cases h1 : args.mapM (ANF.Eval.lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
         rw [h1] at h; dsimp only [Bind.bind, Except.bind] at h
-        cases h2 : ANF.Eval.callBuiltinStateful? codePart fn vs s.txCtx with
+        cases h2 : ANF.Eval.callBuiltinStateful? codePart fn vs s.txCtx (props.any (fun p => !p.readonly)) with
         | error _ => rw [h2] at h; cases h
         | ok opt =>
             rw [h2] at h; dsimp only [Bind.bind, Except.bind] at h
@@ -1261,7 +1261,7 @@ private theorem evalBindingsPSNoCall_preserves_lookupParam
         | error _ => rw [h4] at h; cases h
         | ok stB =>
             rw [h4] at h; dsimp only [Bind.bind, Except.bind] at h
-            cases h5 : ANF.Eval.computeStateOutputChecked codePart stB satI with
+            cases h5 : ANF.Eval.computeStateOutputChecked codePart stB satI (props.any (fun p => !p.readonly)) with
             | error _ => rw [h5] at h; cases h
             | ok _ => rw [h5] at h; dsimp only [Bind.bind, Except.bind] at h; cases h; rfl
     | addRawOutput sats sb | addDataOutput sats sb =>
@@ -1532,9 +1532,9 @@ private theorem byteArray_eq_of_toList_eq_soc (a b : ByteArray) (h : a.toList = 
   simp only [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList] at h
   exact congrArg ByteArray.mk (Array.ext' h)
 
-private theorem callBuiltinStateful?_hash256_eq (cp : ByteArray) (v : Value) (bs : ByteArray) (txCtx : ByteArray)
+private theorem callBuiltinStateful?_hash256_eq (cp : ByteArray) (v : Value) (bs : ByteArray) (txCtx : ByteArray) {hs : Bool}
     (hB : v.asBytes? = some bs) :
-    ANF.Eval.callBuiltinStateful? cp "hash256" [v] txCtx = .ok (some (.vBytes (ANF.Eval.Crypto.hash256 bs))) := by
+    ANF.Eval.callBuiltinStateful? cp "hash256" [v] txCtx hs = .ok (some (.vBytes (ANF.Eval.Crypto.hash256 bs))) := by
   cases v with
   | vBytes b | vOpaque b =>
       injection hB with hEq; subst hEq
@@ -1543,9 +1543,9 @@ private theorem callBuiltinStateful?_hash256_eq (cp : ByteArray) (v : Value) (bs
       rfl
   | _ => cases hB
 
-private theorem callBuiltinStateful?_outputHashExt_eq (cp : ByteArray) (fn : String) (pre : ByteArray) (txCtx : ByteArray)
+private theorem callBuiltinStateful?_outputHashExt_eq (cp : ByteArray) (fn : String) (pre : ByteArray) (txCtx : ByteArray) {hs : Bool}
     (hFn : isOutputHashExtractor fn = true) :
-    ANF.Eval.callBuiltinStateful? cp fn [.vBytes pre] txCtx =
+    ANF.Eval.callBuiltinStateful? cp fn [.vBytes pre] txCtx hs =
       if pre.size < 40 then .error (.unsupported "OP_SPLIT out of bounds")
       else .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
   unfold isOutputHashExtractor at hFn
@@ -2606,6 +2606,7 @@ theorem computeStateOutputChecked_eq_serializeOutput
   have hSatInt : satoshis = Int.ofNat (UInt64.ofNat satoshis.toNat).toNat := by
     rw [hU64ToNat]; simp only [Int.ofNat_eq_natCast]; omega
   unfold ANF.Eval.computeStateOutputChecked at hCso
+  simp only [↓reduceIte] at hCso
   rw [hSatInt, num2binEncode8_of_uint64 (UInt64.ofNat satoshis.toNat) (by omega)] at hCso
   simp only [Bind.bind, Except.bind] at hCso
   rw [encodeVarIntChecked_eq_encodeVarInt _ hScrLt] at hCso

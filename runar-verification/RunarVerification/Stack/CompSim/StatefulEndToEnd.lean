@@ -461,36 +461,55 @@ theorem evalBindingsPS_append (props : List ANFProperty) (uc : Bool) (cp : ByteA
 theorem lowerBindingsP_append_of_constLB (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget : Nat) (lu : List (String × Nat)) (outerProt localBindings : List String)
     (constInts : List (String × Int)) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) :
+    (arrayElems : List (String × List String)) (stateProt : List String := []) :
     ∀ (xs ys : List ANFBinding) (idx : Nat) (sm : StackMap),
-      (∀ (i : Nat) (b : ANFBinding) (m : StackMap), b ∈ xs →
+      (∀ (i : Nat) (b : ANFBinding) (m : StackMap) (sp : List String), b ∈ xs →
         (Lower.lowerValueP progMethods props budget i lu outerProt localBindings
-          constInts m b.name b.value [] insideBranch arrayElems).2.2 = localBindings) →
+          constInts m b.name b.value [] insideBranch arrayElems sp).2.2 = localBindings) →
+      let stateProt1 := Lower.stateReadsInBindings progMethods props progMethods.length ys ++ stateProt
       let r1 := Lower.lowerBindingsP progMethods props budget idx lu outerProt localBindings
-        constInts sm xs [] insideBranch arrayElems
+        constInts sm xs [] insideBranch arrayElems stateProt1
       let r2 := Lower.lowerBindingsP progMethods props budget (idx + xs.length) lu outerProt localBindings
-        constInts r1.2 ys [] insideBranch arrayElems
+        constInts r1.2 ys [] insideBranch arrayElems stateProt
       Lower.lowerBindingsP progMethods props budget idx lu outerProt localBindings
-        constInts sm (xs ++ ys) [] insideBranch arrayElems = (r1.1 ++ r2.1, r2.2)
+        constInts sm (xs ++ ys) [] insideBranch arrayElems stateProt = (r1.1 ++ r2.1, r2.2)
   | [], ys, idx, sm, _ => by
       dsimp only
       simp [Lower.lowerBindingsP]
   | ⟨bn, bv, bl⟩ :: xs, ys, idx, sm, hLB => by
       dsimp only
+      have hSpEq :
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length (xs ++ ys) ++ stateProt
+           else []) =
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length xs ++
+              (Lower.stateReadsInBindings progMethods props progMethods.length ys ++ stateProt)
+           else []) := by
+        rw [Lower.stateReadsInBindings_append, List.append_assoc]
       have hLB0 : (Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
-          constInts sm bn bv [] insideBranch arrayElems).2.2 = localBindings :=
-        hLB idx ⟨bn, bv, bl⟩ sm (List.mem_cons_self ..)
-      have hLBRest : ∀ (i : Nat) (b : ANFBinding) (m : StackMap), b ∈ xs →
+          constInts sm bn bv [] insideBranch arrayElems
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length xs ++
+              (Lower.stateReadsInBindings progMethods props progMethods.length ys ++ stateProt)
+           else [])).2.2 = localBindings :=
+        hLB idx ⟨bn, bv, bl⟩ sm _ (List.mem_cons_self ..)
+      have hLBRest : ∀ (i : Nat) (b : ANFBinding) (m : StackMap) (sp : List String), b ∈ xs →
           (Lower.lowerValueP progMethods props budget i lu outerProt localBindings
-            constInts m b.name b.value [] insideBranch arrayElems).2.2 = localBindings :=
-        fun i b m hb => hLB i b m (List.mem_cons_of_mem _ hb)
+            constInts m b.name b.value [] insideBranch arrayElems sp).2.2 = localBindings :=
+        fun i b m sp hb => hLB i b m sp (List.mem_cons_of_mem _ hb)
       rw [List.cons_append, Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_2]
       dsimp only
+      rw [hSpEq]
       simp only [hLB0]
       have ih := lowerBindingsP_append_of_constLB progMethods props budget lu outerProt localBindings
-        constInts insideBranch arrayElems xs ys (idx + 1)
+        constInts insideBranch arrayElems stateProt xs ys (idx + 1)
         (Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
-          constInts sm bn bv [] insideBranch arrayElems).2.1 hLBRest
+          constInts sm bn bv [] insideBranch arrayElems
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length xs ++
+              (Lower.stateReadsInBindings progMethods props progMethods.length ys ++ stateProt)
+           else [])).2.1 hLBRest
       dsimp only at ih
       have hIdx : idx + 1 + xs.length = idx + (ANFBinding.mk bn bv bl :: xs).length := by simp; omega
       rw [ih, hIdx, List.append_assoc]
@@ -1120,7 +1139,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
       | error _ => trivial
       | ok vals =>
           simp only [Bind.bind, Except.bind, hRel.2.2.2.2.2]
-          cases ANF.Eval.callBuiltinStateful? cp fn vals s.txCtx with
+          cases ANF.Eval.callBuiltinStateful? cp fn vals s.txCtx (props.any (fun p => !p.readonly)) with
           | error _ => trivial
           | ok opt => cases opt <;> simp [Pure.pure, Except.pure, hRel]
   | methodCall obj mName args =>
@@ -1295,7 +1314,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                   | error _ => trivial
                   | ok stateBytes =>
                       dsimp only [Bind.bind, Except.bind]
-                      cases hOut : ANF.Eval.computeStateOutputChecked cp stateBytes satI with
+                      cases hOut : ANF.Eval.computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                       | error _ => trivial
                       | ok outBytes =>
                           dsimp only [Bind.bind, Except.bind]
@@ -2203,7 +2222,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                           have ⟨_, preBsS', hPreS', hSimPre⟩ :=
                                                                                                                             sim_statefulBindings p.methods p.properties usesCode codePart Γ0
                                                                                                                               hNodupProps Lower.defaultInlineBudget 0 lu [] bodyConstInts
-                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs hInv0 hEntry.preNone hPreChk
+                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] hInv0 hEntry.preNone hPreChk
                                                                                                                           have hPreSEq : preBsS' = preBsS := by
                                                                                                                             have hEq : some preBsS' = some preBsS := hPreS'.symm.trans hPreS
                                                                                                                             exact Option.some.inj hEq
@@ -2260,7 +2279,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                               have ⟨_, postBsS', hPostS', hSimPost⟩ :=
                                                                                                                                 sim_statefulBindings p.methods p.properties usesCode codePart Γ0
                                                                                                                                   hNodupProps Lower.defaultInlineBudget idxPost lu [] bodyConstInts
-                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs hInv2 hPreNone2 hPostChk
+                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] hInv2 hPreNone2 hPostChk
                                                                                                                               have hPostSEq : postBsS' = postBsS := by
                                                                                                                                 have hEq : some postBsS' = some postBsS := hPostS'.symm.trans hPostS
                                                                                                                                 exact Option.some.inj hEq

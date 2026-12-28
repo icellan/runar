@@ -459,6 +459,7 @@ private theorem statefulCounterDispatch_precheck_extract
            props := initProps, locals := [], outputs := [], txCtx := txCtx : SASTState }.setProp "count" (.vBigint oldCount))
         (nextStmt :: restStmts)).isOk = true := by
   let props := astStatefulCounterDispatch2.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let ms := astStatefulCounterDispatch2.methods
   let s0 : SASTState :=
     { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
@@ -509,8 +510,9 @@ private theorem statefulCounterDispatch_precheck_extract
             unfold callBuiltinStateful?
             rw [hStarts]; simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
           have hSH : unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧ p2.2 = s0 := by
+            have hHS : (props.any (fun p => !p.readonly)) = true := rfl
             simp only [evalSStmt, evalSExpr, evalSExprs, s0, SASTState.lookupLocal, SASTState.lookupParam,
-              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt2
+              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt2
             rw [hCallSH] at hSt2; dsimp only at hSt2
             have hBinEq : evalBinOp "===" (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))
                 (.vBigint 67) none =
@@ -573,6 +575,7 @@ private theorem statefulCounterDispatch_epilogue_extract
       computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
       Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
   let props := astStatefulCounterDispatch2.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let ms := astStatefulCounterDispatch2.methods
   change (evalSStmts props true codePart ms sAfter _).isOk = true at hOk
   have hLocNone : ∀ nm, sAfter.lookupLocal nm = none := by
@@ -588,7 +591,7 @@ private theorem statefulCounterDispatch_epilogue_extract
   have hSt5 : evalSStmt props true codePart ms sAfter
       (.varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])) =
       .ok (none, sAfter.setLocal "___ep_inAmt" (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
-    simp only [evalSStmt, evalSExpr, evalSExprs, hLocNone, hPar1, Bind.bind, Except.bind]
+    simp only [evalSStmt, evalSExpr, evalSExprs, hLocNone, hPar1, Bind.bind, Except.bind, hHS]
     rw [hCallA]
   simp only [hSt5, Bind.bind, Except.bind] at hOk
   let s5 := sAfter.setLocal "___ep_inAmt" (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))
@@ -659,7 +662,7 @@ private theorem statefulCounterDispatch_epilogue_extract
                 have hLAmt : s7.lookupLocal "_newAmount" = none := by
                   simp [s7, s5, SASTState.setLocal, SASTState.lookupLocal, hLocEmpty]
                 have hPAmt : s7.lookupParam "_newAmount" = some (.vBigint newAmount) := hPar2
-                simp only [evalSStmt, evalSExpr, evalSExprs, hLPre, hPPre, hLScr, hLAmt, hPAmt, Bind.bind, Except.bind] at hSt8
+                simp only [evalSStmt, evalSExpr, evalSExprs, hLPre, hPPre, hLScr, hLAmt, hPAmt, Bind.bind, Except.bind, hHS] at hSt8
                 rw [hCallCSO] at hSt8; dsimp only [Bind.bind, Except.bind] at hSt8
                 cases hCSO : computeStateOutputChecked codePart stateBytes newAmount with
                 | error e => rw [hCSO] at hSt8; cases hSt8
@@ -688,7 +691,7 @@ private theorem statefulCounterDispatch_epilogue_extract
               have hLPre8 : s8.lookupLocal "txPreimage" = none := by
                 simp [s8, s7, s5, SASTState.setLocal, SASTState.lookupLocal, hLocEmpty]
               have hPPre8 : s8.lookupParam "txPreimage" = some (.vBytes pre) := hPar1
-              simp only [evalSStmt, evalSExpr, evalSExprs, hLOut, hLPre8, hPPre8, Bind.bind, Except.bind] at hOk
+              simp only [evalSStmt, evalSExpr, evalSExprs, hLOut, hLPre8, hPPre8, Bind.bind, Except.bind, hHS] at hOk
               rw [hCallH] at hOk; dsimp only at hOk
               rw [hCallOH] at hOk; dsimp only at hOk
               rw [hBinH] at hOk; dsimp only at hOk

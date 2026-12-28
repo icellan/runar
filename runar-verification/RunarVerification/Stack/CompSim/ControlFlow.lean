@@ -670,7 +670,8 @@ theorem lowerValueP_loop (progMethods : List ANFMethod) (props : List ANFPropert
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn : String) (count : Nat) (body : List ANFBinding)
     (iterVar : String) (start step : Int)
-    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String)) :
+    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String))
+    (hNoGss : Lower.bindingsHaveGetStateScript body = false) :
     Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
       constInts sm bn (.loop count body iterVar start step) rawSlots insideBranch arrayElems =
     (let outerRefs := Lower.bodyOuterRefs body iterVar
@@ -687,7 +688,9 @@ theorem lowerValueP_loop (progMethods : List ANFMethod) (props : List ANFPropert
          loopLocal constInts body iterVar count sm count rawSlots insideBranch
          arrayElems start step
      (ops, smPostLoop, localBindings)) := by
-  unfold Lower.lowerValueP; rfl
+  unfold Lower.lowerValueP
+  simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 theorem evalValueP_loop (methods : List ANFMethod) (s : ANF.Eval.State)
     (count : Nat) (body : List ANFBinding) (iterVar : String) (start step : Int) :
@@ -996,9 +999,10 @@ theorem lowerValueP_ifVal (progMethods : List ANFMethod) (props : List ANFProper
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn cond : String) (thn els : List ANFBinding) (results : List String)
-    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String)) :
+    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String))
+    (stateProtected : List String := []) :
     Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
-      constInts sm bn (.ifVal cond thn els results) rawSlots insideBranch arrayElems =
+      constInts sm bn (.ifVal cond thn els results) rawSlots insideBranch arrayElems stateProtected =
     (let (condOps₀, sm1) := Lower.loadRefLive sm cond idx lastUses outerProtected
      let condOps := Lower.normalizeRaw (Lower.rawSlotsInScope rawSlots bn) cond condOps₀
      let smBranch := sm1.popN 1
@@ -1012,8 +1016,8 @@ theorem lowerValueP_ifVal (progMethods : List ANFMethod) (props : List ANFProper
      let elsLastUses := Lower.computeLastUses els
      let thnLocal := thn.map (fun b => b.name)
      let elsLocal := els.map (fun b => b.name)
-     let (thnOps, smThn) := Lower.lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems
-     let (elsOps, smEls) := Lower.lowerBindingsP progMethods props budget 0 elsLastUses innerProtected elsLocal constInts smBranch els rawSlots true arrayElems
+     let (thnOps, smThn) := Lower.lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems stateProtected
+     let (elsOps, smEls) := Lower.lowerBindingsP progMethods props budget 0 elsLastUses innerProtected elsLocal constInts smBranch els rawSlots true arrayElems stateProtected
      lowerIfValPost condOps smBranch thnOps smThn elsOps smEls localBindings bn thn els results) := by
   unfold Lower.lowerValueP lowerIfValPost ifValShadowRebind; rfl
 
@@ -1365,6 +1369,26 @@ def checkPureBuiltinCF (idx : Nat) (lastUses : List (String × Nat))
             | none => none
           else none
       | _, _, _ => none
+  | "__array_access", [data, idxRef] =>
+      match sm.depth? data, lookupType Γ data, lookupType Γ idxRef with
+      | some da, some .tBytes, some .tInt =>
+          if tags[da]? == some .ref then
+            let c1 := Lower.operandConsume lastUses outerProtected data [data, idxRef] idx
+            let sm1 := (Lower.loadRefOperand sm data [data, idxRef] idx lastUses outerProtected).2
+            let t1 := bringToTopTags tags da .ref c1
+            match sm1.depth? idxRef with
+            | some db =>
+                if t1[db]? == some .ref then
+                  let c2 := Lower.operandConsume lastUses outerProtected idxRef [data, idxRef] idx
+                  let sm2 := (Lower.loadRefOperand sm1 idxRef [data, idxRef] idx lastUses outerProtected).2
+                  let t2 := bringToTopTags t1 db .ref c2
+                  let smP := sm2.popN 2
+                  let tP := t2.drop 2
+                  some ⟨smP.push bn, .ref :: maskRef smP tP bn, (bn, .tInt) :: Γ, ΓP, localBindings⟩
+                else none
+            | none => none
+          else none
+      | _, _, _ => none
   | "substr", [data, startRef, lenRef] =>
       match sm.depth? data, lookupType Γ data, lookupType Γ startRef, lookupType Γ lenRef with
       | some da, some .tBytes, some .tInt, some .tInt =>
@@ -1582,7 +1606,8 @@ def checkValueCF (progMethods : List ANFMethod) (props : List ANFProperty)
           match Lower.lookupMethod progMethods method with
           | none => none
           | some m =>
-              if !distinctNamesCF (m.params.map (·.name)) then none
+              if m.isPublic then none
+              else if !distinctNamesCF (m.params.map (·.name)) then none
               else
                 match initialParamTypes? m.params, m.body.reverse with
                 | some ΓCallee, (.mk lastName _ _) :: _ =>
@@ -1637,6 +1662,7 @@ def checkValueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                 | _, _ => none
   | .loop count body iterVar start step =>
       if paramNames.contains iterVar then none
+      else if Lower.bindingsHaveGetStateScript body then none
       else
         let outerRefs := Lower.bodyOuterRefs body iterVar
         let naturalLU := Lower.computeLastUses body
@@ -2263,6 +2289,18 @@ private theorem lowerValueP_pureBuiltin_sm_eq (progMethods : List ANFMethod) (pr
         · cases hChk
       · cases hChk
     · cases hChk
+  · -- __array_access (F-0166)
+    rename_i data idxRef
+    split at hChk
+    · split at hChk
+      · dsimp only at hChk; split at hChk
+        · split at hChk
+          · simp only [Option.some.injEq] at hChk; subst hChk
+            rw [lowerValueP_call_arrayAccess]; simp [Lower.lowerArgsLive]
+          · cases hChk
+        · cases hChk
+      · cases hChk
+    · cases hChk
   · -- substr
     rename_i data startRef lenRef
     split at hChk
@@ -2410,7 +2448,8 @@ private theorem lowerValueP_methodCall_some (progMethods : List ANFMethod) (prop
     (sm : StackMap) (bn obj method : String) (args : List String)
     (rawSlots : List String) (insideBranch : Bool)
     (arrayElems : List (String × List String))
-    (m : ANFMethod) (hLk : Lower.lookupMethod progMethods method = some m) :
+    (m : ANFMethod) (hLk : Lower.lookupMethod progMethods method = some m)
+    (hPriv : m.isPublic = false) (hNoGss : Lower.bindingsHaveGetStateScript m.body = false) :
     Lower.lowerValueP progMethods props (budget' + 1) idx lastUses outerProtected localBindings
       constInts sm bn (.methodCall obj method args) rawSlots insideBranch arrayElems =
     (let (objDropOps, smPostObj) : (List StackOp × StackMap) :=
@@ -2436,8 +2475,85 @@ private theorem lowerValueP_methodCall_some (progMethods : List ANFMethod) (prop
        | [] => smAfterBody
      (objDropOps ++ argLoads ++ bodyOps, smFinal, innerLocalBindings)) := by
   unfold Lower.lowerValueP
-  simp only [hLk]
+  simp only [hLk, hPriv, hNoGss, Bool.false_eq_true, ↓reduceIte]
   rfl
+
+mutual
+theorem valueHasGetStateScript_eq_false_of_checkCF (progMethods : List ANFMethod) (props : List ANFProperty)
+    (paramNames : List String) (budget idx : Nat) (lastUses : List (String × Nat))
+    (outerProtected localBindings : List String) (constInts : List (String × Int))
+    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String))
+    (sm : StackMap) (tags : List SlotTag) (Γ ΓP : List (String × ValType))
+    (bn : String) : (v : ANFValue) → (stOut : CFAbstract) →
+    checkValueCF progMethods props paramNames budget idx lastUses outerProtected
+      localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn v = some stOut →
+    Lower.valueHasGetStateScript v = false
+  | .getStateScript, _, hChk => by simp [checkValueCF] at hChk
+  | .ifVal cond thn els results, stOut, hChk => by
+      unfold checkValueCF at hChk
+      cases hNotP : paramNames.contains bn with
+      | true => simp only [hNotP, ↓reduceIte] at hChk; cases hChk
+      | false =>
+          simp only [hNotP, Bool.false_eq_true, ↓reduceIte] at hChk
+          cases hD : sm.depth? cond with | none => simp [hD] at hChk | some dC =>
+          cases hT : lookupType Γ cond with | none => simp [hD, hT] at hChk | some tC =>
+          cases tC with
+          | tInt | tBytes => simp [hD, hT] at hChk
+          | tBool =>
+              simp only [hD, hT] at hChk
+              split at hChk
+              · split at hChk
+                · rename_i stThn stEls hThn hEls
+                  have h1 := bindingsHaveGetStateScript_eq_false_of_checkCF progMethods props paramNames budget 0 _ _ _ _ _ _ _ _ _ _ _ thn stThn hThn
+                  have h2 := bindingsHaveGetStateScript_eq_false_of_checkCF progMethods props paramNames budget 0 _ _ _ _ _ _ _ _ _ _ _ els stEls hEls
+                  simp [Lower.valueHasGetStateScript, h1, h2]
+                · cases hChk
+              · cases hChk
+  | .loadParam _, _, _ => rfl
+  | .loadProp _, _, _ => rfl
+  | .loadConst _, _, _ => rfl
+  | .binOp _ _ _ _, _, _ => rfl
+  | .unaryOp _ _ _, _, _ => rfl
+  | .call _ _, _, _ => rfl
+  | .methodCall _ _ _, _, _ => rfl
+  | .loop _ _ _ _ _, _, _ => rfl
+  | .assert _, _, _ => rfl
+  | .updateProp _ _, _, _ => rfl
+  | .checkPreimage _ _ _, _, _ => rfl
+  | .deserializeState _, _, _ => rfl
+  | .arrayLiteral _, _, _ => rfl
+  | .addOutput _ _ _, _, _ => rfl
+  | .addRawOutput _ _, _, _ => rfl
+  | .addDataOutput _ _, _, _ => rfl
+  | .rawScript _ _ _, _, _ => rfl
+termination_by v _ _ => sizeOf v
+
+theorem bindingsHaveGetStateScript_eq_false_of_checkCF (progMethods : List ANFMethod) (props : List ANFProperty)
+    (paramNames : List String) (budget idx : Nat) (lastUses : List (String × Nat))
+    (outerProtected localBindings : List String) (constInts : List (String × Int))
+    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String))
+    (sm : StackMap) (tags : List SlotTag) (Γ ΓP : List (String × ValType)) :
+    (bs : List ANFBinding) → (stOut : CFAbstract) →
+    checkBindingsCF progMethods props paramNames budget idx lastUses outerProtected
+      localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bs = some stOut →
+    Lower.bindingsHaveGetStateScript bs = false
+  | [], _, _ => rfl
+  | (.mk bn v _) :: rest, stOut, hChk => by
+      unfold checkBindingsCF at hChk
+      cases h1 : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
+          localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn v with
+      | none => simp [h1] at hChk
+      | some st1 =>
+          simp only [h1] at hChk
+          have hv := valueHasGetStateScript_eq_false_of_checkCF progMethods props paramNames budget idx
+            lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
+            sm tags Γ ΓP bn v st1 h1
+          have hr := bindingsHaveGetStateScript_eq_false_of_checkCF progMethods props paramNames budget (idx + 1)
+            lastUses outerProtected st1.lb constInts rawSlots insideBranch arrayElems
+            st1.sm st1.tags st1.Γ st1.ΓP rest stOut hChk
+          simp [Lower.bindingsHaveGetStateScript, hv, hr]
+termination_by bs _ _ => sizeOf bs
+end
 
 mutual
 /-- Pure stack-map / localBindings agreement lemmas needed for the error branches. -/
@@ -2637,6 +2753,11 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
           | true => simp only [hNotIter, ↓reduceIte] at hChk; cases hChk
           | false =>
               simp only [hNotIter, Bool.false_eq_true, ↓reduceIte] at hChk
+              have hNoGss : Lower.bindingsHaveGetStateScript body = false := by
+                cases hG : Lower.bindingsHaveGetStateScript body
+                · rfl
+                · simp [hG] at hChk
+              simp only [hNoGss, Bool.false_eq_true, ↓reduceIte] at hChk
               let outerRefs := Lower.bodyOuterRefs body iterVar
               let naturalLU := Lower.computeLastUses body
               let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
@@ -2654,7 +2775,7 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
                   simp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal,
                     hLoop, Option.some.injEq] at hChk
                   subst hChk
-                  rw [lowerValueP_loop]
+                  rw [lowerValueP_loop _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hNoGss]
                   exact ⟨lowerLoopItersP_sm_eq_of_checkCF progMethods props paramNames budget finalLU
                     nonFinalLU loopLocal constInts rawSlots insideBranch arrayElems
                     body iterVar count sm tags Γ ΓP count start step st hLoop, rfl⟩
@@ -2718,6 +2839,10 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
               | none => simp [hLk] at hChk
               | some m =>
                   simp only [hLk] at hChk
+                  cases hPriv : m.isPublic with
+                  | true => simp [hPriv] at hChk
+                  | false =>
+                  simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
                   cases hDist : distinctNamesCF (m.params.map (·.name)) with
                   | false => simp [hDist] at hChk
                   | true =>
@@ -2786,8 +2911,11 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
                                                  | some _ => ((Lower.bringToTop sm obj true).1 ++ [StackOp.drop], (Lower.bringToTop sm obj true).2.popN 1)
                                                  | none => ([], sm)).2 = smPostObj := by
                                               cases hObj : sm.depth? obj <;> simp [smPostObj, pPostObj, hObj]
+                                            have hNoGssBody := bindingsHaveGetStateScript_eq_false_of_checkCF progMethods props calleeParamNames budget' 0
+                                              bodyLastUses outerProtected innerLocalBindings bodyConstInts
+                                              bodyRawSlots insideBranch bodyArrayElems smArgs tagsArgs ΓCallee ΓCallee m.body stCallee hBody
                                             rw [lowerValueP_methodCall_some progMethods props budget' idx lastUses outerProtected localBindings
-                                              constInts sm bn obj method args rawSlots insideBranch arrayElems m hLk]
+                                              constInts sm bn obj method args rawSlots insideBranch arrayElems m hLk hPriv hNoGssBody]
                                             dsimp only
                                             rw [hPostObjEq, hSmArgsEq, hBodySm, hRev]
                                             cases hSmC : stCallee.sm with
@@ -2914,7 +3042,11 @@ theorem lowerBindingsP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : 
           have ⟨hSm1, hLb1⟩ := lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP bn v st1 h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkCF progMethods props paramNames budget idx
+            lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
+            sm tags Γ ΓP bn v st1 h1
           rw [Lower.lowerBindingsP.eq_2]; dsimp only
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           rw [hSm1, hLb1]
           exact lowerBindingsP_sm_eq_of_checkCF progMethods props paramNames budget (idx + 1)
             lastUses outerProtected st1.lb constInts rawSlots insideBranch arrayElems
@@ -4148,6 +4280,8 @@ private theorem bringToTop_live_preserves_top0 {sm : StackMap} {tags : List Slot
     ANF.Eval.callBuiltin? "sign" args t = ANF.Eval.callBuiltin? "sign" args ByteArray.empty := rfl
 @[local simp] private theorem callBuiltin?_split_txCtx (args : List Value) (t : ByteArray) :
     ANF.Eval.callBuiltin? "split" args t = ANF.Eval.callBuiltin? "split" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_arrayAccess_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "__array_access" args t = ANF.Eval.callBuiltin? "__array_access" args ByteArray.empty := rfl
 @[local simp] private theorem callBuiltin?_substr_txCtx (args : List Value) (t : ByteArray) :
     ANF.Eval.callBuiltin? "substr" args t = ANF.Eval.callBuiltin? "substr" args ByteArray.empty := rfl
 @[local simp] private theorem callBuiltin?_reverseBytes_txCtx (args : List Value) (t : ByteArray) :
@@ -4720,6 +4854,63 @@ private theorem sim_pureBuiltinCF (progMethods : List ANFMethod) (props : List A
                                   refine ⟨anf.addBinding bn vRes, { stk2 with stack := vRes :: tail },
                                     ?_, ?_, ?_,
                                     typedEnv_addBinding hT bn vRes .tBytes hMatchRes,
+                                    typedParams_addBinding hP bn vRes,
+                                    propsMatch_addBinding hProps bn vRes,
+                                    paramsBound_addBinding hParams bn vRes hNotParam,
+                                    hAlt2, hPr2, hOut2, hPre2⟩
+                                  · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                  · simp only [Lower.lowerArgsLive, List.append_nil]
+                                    rw [Stack.Eval.runOps_append, hRun12]; exact hStkB
+                                  · have hPop := stackInvLive_popN_push hInv2 2 bn vRes
+                                    simpa [Lower.lowerArgsLive, hStk2, StackState.push] using hPop
+                                · right
+                                  refine ⟨e1, e2, ?_, ?_⟩
+                                  · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                  · simp only [Lower.lowerArgsLive, List.append_nil]
+                                    rw [Stack.Eval.runOps_append, hRun12]; exact hStkErr
+  · -- __array_access (F-0166)
+    rename_i data idxRef
+    cases hda : sm.depth? data with
+    | none => simp [hda] at hChk
+    | some da =>
+        cases hta : lookupType Γ data with
+        | none => simp [hda, hta] at hChk
+        | some ta => cases ta with
+          | tInt | tBool => simp [hda, hta] at hChk
+          | tBytes =>
+              cases htb : lookupType Γ idxRef with
+              | none => simp [hda, hta, htb] at hChk
+              | some tb => cases tb with
+                | tBool | tBytes => simp [hda, hta, htb] at hChk
+                | tInt =>
+                    simp only [hda, hta, htb] at hChk
+                    cases hTagA : (tags[da]? == some .ref) with
+                    | false => simp [hTagA] at hChk
+                    | true =>
+                        simp only [hTagA, ↓reduceIte] at hChk
+                        let p1 := Lower.loadRefOperand sm data [data, idxRef] idx lastUses outerProtected
+                        let t1 := bringToTopTags tags da .ref (Lower.operandConsume lastUses outerProtected data [data, idxRef] idx)
+                        cases hdb : p1.2.depth? idxRef with
+                        | none => simp [p1, hdb] at hChk
+                        | some db =>
+                            simp only [p1, hdb] at hChk
+                            cases hTagB : (t1[db]? == some .ref) with
+                            | false => simp [t1, hTagB] at hChk
+                            | true =>
+                                simp only [t1, hTagB, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
+                                rw [lowerValueP_call_arrayAccess, evalValueP_call]; dsimp only
+                                obtain ⟨va, hResA, hMatchA⟩ := hT data .tBytes hta
+                                obtain ⟨vb, hResB, hMatchB⟩ := hT idxRef .tInt htb
+                                rcases va with _ | _ | bs | _ | _ <;> try exact False.elim hMatchA
+                                rcases vb with ib | _ | _ | _ | _ <;> try exact False.elim hMatchB
+                                have hCntEq : data = idxRef → 2 ≤ ([data, idxRef] : List String).count data := by intro h; subst h; simp [List.count]
+                                obtain ⟨stk2, tail, hRun12, hStk2, hAlt2, hPr2, hOut2, hPre2, hInv2⟩ :=
+                                  load_two_operands_live hInv hda (beq_iff_eq.mp hTagA) hResA hResB hCntEq hdb (beq_iff_eq.mp hTagB)
+                                rcases runOps_arrayAccess_body bs ib stk2 tail hStk2 with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
+                                · left
+                                  refine ⟨anf.addBinding bn vRes, { stk2 with stack := vRes :: tail },
+                                    ?_, ?_, ?_,
+                                    typedEnv_addBinding hT bn vRes .tInt hMatchRes,
                                     typedParams_addBinding hP bn vRes,
                                     propsMatch_addBinding hProps bn vRes,
                                     paramsBound_addBinding hParams bn vRes hNotParam,
@@ -6072,6 +6263,11 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
           | false =>
               have hNotIterP : !(paramNames.contains iterVar) = true := by rw [hNotIter]; rfl
               simp only [hNotIter, Bool.false_eq_true, ↓reduceIte] at hChk
+              have hNoGss : Lower.bindingsHaveGetStateScript body = false := by
+                cases hG : Lower.bindingsHaveGetStateScript body
+                · rfl
+                · simp [hG] at hChk
+              simp only [hNoGss, Bool.false_eq_true, ↓reduceIte] at hChk
               let outerRefs := Lower.bodyOuterRefs body iterVar
               let naturalLU := Lower.computeLastUses body
               let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
@@ -6089,7 +6285,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                   simp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal,
                     hLoop, Option.some.injEq] at hChk
                   subst hChk
-                  rw [lowerValueP_loop, evalValuePFuel_loop]
+                  rw [lowerValueP_loop _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hNoGss, evalValuePFuel_loop]
                   dsimp only
                   have hSimLoop := sim_loopItersCF progMethods props paramNames budget finalLU nonFinalLU
                     loopLocal constInts rawSlots insideBranch arrayElems
@@ -6195,6 +6391,10 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
               | none => simp [hLk] at hChk
               | some m =>
                   simp only [hLk] at hChk
+                  cases hPriv : m.isPublic with
+                  | true => simp [hPriv] at hChk
+                  | false =>
+                  simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
                   cases hDist : distinctNamesCF (m.params.map (·.name)) with
                   | false => simp [hDist] at hChk
                   | true =>
@@ -6292,8 +6492,11 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                 bodyRawSlots insideBranch bodyArrayElems smArgs tagsArgs ΓCallee ΓCallee
                                                 m.body stCallee calleeState stkArgs
                                                 hInvCallee0 hTCallee0 hPCallee0 hPropsCallee0 hParamsCallee0 hBody
+                                            have hNoGssBody := bindingsHaveGetStateScript_eq_false_of_checkCF progMethods props calleeParamNames budget' 0
+                                              bodyLastUses outerProtected innerLocalBindings bodyConstInts
+                                              bodyRawSlots insideBranch bodyArrayElems smArgs tagsArgs ΓCallee ΓCallee m.body stCallee hBody
                                             rw [lowerValueP_methodCall_some progMethods props budget' idx lastUses outerProtected localBindings
-                                              constInts sm bn obj method args rawSlots insideBranch arrayElems m hLk]
+                                              constInts sm bn obj method args rawSlots insideBranch arrayElems m hLk hPriv hNoGssBody]
                                             dsimp only
                                             have hPostObjEq :
                                                 (match sm.depth? obj with
@@ -6809,8 +7012,12 @@ theorem sim_bindingsCF (progMethods : List ANFMethod) (props : List ANFProperty)
             localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn v st1 anf stk
             hInv hT hP hProps hParams h1
           obtain ⟨hSm1, hLb1, hOut1⟩ := hSim1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkCF progMethods props paramNames budget idx
+            lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
+            sm tags Γ ΓP bn v st1 h1
           rw [Lower.lowerBindingsP.eq_2, ANF.Eval.evalBindingsPFuel.eq_2]
           dsimp only
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           have hRestSm :
               (Lower.lowerBindingsP progMethods props budget (idx + 1) lastUses outerProtected
                 (Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
@@ -6891,7 +7098,12 @@ theorem lowerBindingsP_append_singleton_cf (progMethods : List ANFMethod) (props
       simp only [List.nil_append, List.length_nil, Nat.add_zero]
       rw [Lower.lowerBindingsP.eq_1, Lower.lowerBindingsP.eq_2]
       dsimp only
-      rw [Lower.lowerBindingsP.eq_1]
+      have hSpNil :
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length [] ++ []
+           else []) = [] := by
+        simp [Lower.stateReadsInBindings]
+      rw [hSpNil, Lower.lowerBindingsP.eq_1]
       simp; exact ⟨rfl, rfl⟩
   | cons b rest ih =>
       intro idx localBindings sm tags Γ ΓP stMid hChk
@@ -6905,10 +7117,14 @@ theorem lowerBindingsP_append_singleton_cf (progMethods : List ANFMethod) (props
           have ⟨hSm1, hLb1⟩ := lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP bn bv st1 h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkCF progMethods props paramNames budget idx
+            lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
+            sm tags Γ ΓP bn bv st1 h1
           have hIH := ih (idx + 1) st1.lb st1.sm st1.tags st1.Γ st1.ΓP stMid hChk
           simp only [List.cons_append, List.length_cons]
           rw [Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_2]
           dsimp only at hSm1 hLb1 hIH ⊢
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           rw [hSm1, hLb1]
           have hIdxEq : idx + (rest.length + 1) = idx + 1 + rest.length := by omega
           rw [hIdxEq, hIH]

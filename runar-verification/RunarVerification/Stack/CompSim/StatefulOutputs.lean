@@ -1057,7 +1057,8 @@ def lowerAddOutputOpsLiveStruct (sm : StackMap) (bindingName : String)
   let stateProps := props.filter (fun p => !p.readonly)
   let outputOperands : List String := satoshis :: stateValues
   let (s1, sm1) := Lower.bringToTop sm "_codePart" false
-  let s2 : List StackOp := [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"]
+  let s2 : List StackOp :=
+    if Lower.hasStateSection props then [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] else []
   let smAcc := (sm1.popN 1).push "_acc"
   let (s3, sm3) :=
     addOutputStateValuesLiveStruct currentIndex lastUses outerProtected outputOperands smAcc stateValues stateProps
@@ -1092,7 +1093,7 @@ theorem structureFlatIfs_lowerAddOutputOpsLive (sm : StackMap) (bindingName : St
         · apply structureFlatIfs_append
           · apply structureFlatIfs_append
             · exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_bringToTop sm "_codePart" false)
-            · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+            · exact structureFlatIfs_of_noFlatIfTokens (by cases Lower.hasStateSection props <;> simp [noFlatIfTokens])
           · exact hS3.1
         · apply structureFlatIfs_append
           · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
@@ -1141,7 +1142,8 @@ theorem structureFlatIfs_lowerAddRawOutputOpsLive (sm : StackMap) (bindingName :
 /-- Structured counterpart of `Lower.lowerComputeStateOutputOps`. -/
 def lowerComputeStateOutputOpsStruct (sm : StackMap) (bindingName : String)
     (preimage stateBytes newAmount : String) (currentIndex : Nat)
-    (lastUses : List (String × Nat)) (outerProtected : List String) : (List StackOp × StackMap) :=
+    (lastUses : List (String × Nat)) (outerProtected : List String)
+    (hasState : Bool := true) : (List StackOp × StackMap) :=
   let csoOperands : List String := [preimage, stateBytes, newAmount]
   let (sA, smA) := Lower.loadRefOperand sm preimage csoOperands currentIndex lastUses outerProtected
   let sA' := sA ++ [.drop]
@@ -1151,7 +1153,8 @@ def lowerComputeStateOutputOpsStruct (sm : StackMap) (bindingName : String)
   let smB' := smB.popN 1
   let (sC, smC) := Lower.loadRefOperand smB' stateBytes csoOperands currentIndex lastUses outerProtected
   let (sD, smD) := Lower.bringToTop smC "_codePart" false
-  let sE : List StackOp := [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"]
+  let sE : List StackOp :=
+    if hasState then [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] else []
   let smE := (smD.popN 1).push "_codeRet"
   let sF : List StackOp := [.swap, .opcode "OP_CAT"]
   let smF := smE.popN 1
@@ -1165,11 +1168,11 @@ def lowerComputeStateOutputOpsStruct (sm : StackMap) (bindingName : String)
 
 theorem structureFlatIfs_lowerComputeStateOutputOps (sm : StackMap) (bindingName : String)
     (preimage stateBytes newAmount : String) (ci : Nat)
-    (lu : List (String × Nat)) (outerProtected : List String) :
-    structureFlatIfs (Lower.lowerComputeStateOutputOps sm bindingName preimage stateBytes newAmount ci lu outerProtected).1 =
-      some (lowerComputeStateOutputOpsStruct sm bindingName preimage stateBytes newAmount ci lu outerProtected).1 ∧
-    (Lower.lowerComputeStateOutputOps sm bindingName preimage stateBytes newAmount ci lu outerProtected).2 =
-      (lowerComputeStateOutputOpsStruct sm bindingName preimage stateBytes newAmount ci lu outerProtected).2 := by
+    (lu : List (String × Nat)) (outerProtected : List String) (hasState : Bool := true) :
+    structureFlatIfs (Lower.lowerComputeStateOutputOps sm bindingName preimage stateBytes newAmount ci lu outerProtected hasState).1 =
+      some (lowerComputeStateOutputOpsStruct sm bindingName preimage stateBytes newAmount ci lu outerProtected hasState).1 ∧
+    (Lower.lowerComputeStateOutputOps sm bindingName preimage stateBytes newAmount ci lu outerProtected hasState).2 =
+      (lowerComputeStateOutputOpsStruct sm bindingName preimage stateBytes newAmount ci lu outerProtected hasState).2 := by
   unfold Lower.lowerComputeStateOutputOps lowerComputeStateOutputOpsStruct
   dsimp only
   refine ⟨?_, rfl⟩
@@ -1189,7 +1192,7 @@ theorem structureFlatIfs_lowerComputeStateOutputOps (sm : StackMap) (bindingName
                   · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
               · exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefOperand _ stateBytes _ ci lu outerProtected)
             · exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_bringToTop _ "_codePart" false)
-          · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+          · exact structureFlatIfs_of_noFlatIfTokens (by cases hasState <;> simp [noFlatIfTokens])
         · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
       · apply structureFlatIfs_append
         · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])

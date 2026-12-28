@@ -860,7 +860,7 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
     {anf : ANF.Eval.State} {stk : StackState}
     {bn preRef stateRef amtRef : String} {ci : Nat} {lu : List (String × Nat)} {outerProt : List String}
     {preV : Value} {stateBs : ByteArray} {amtI : Int}
-    {dPre dAmt dState dCp : Nat}
+    {dPre dAmt dState dCp : Nat} (hasState : Bool := true)
     (hInv : StatefulInv cp sm tags anf stk)
     (hPreV : anf.lookupBinding preRef = some preV)
     (hStateV : anf.lookupBinding stateRef = some (.vBytes stateBs))
@@ -894,7 +894,7 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
             let tA' := (bringToTopSTags tags dPre cA).drop 1
             let tB' := (bringToTopSTags tA' dAmt cB).drop 1
             (bringToTopSTags tB' dState cC)[dCp]? = some .codePart) :
-    let (ops, smF) := lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt
+    let (ops, smF) := lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt hasState
     let allOps := [preRef, stateRef, amtRef]
     let cA := Lower.operandConsume lu outerProt preRef allOps ci
     let cB := Lower.operandConsume lu outerProt amtRef allOps ci
@@ -905,7 +905,7 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
     let smA' := (Lower.loadRefOperand sm preRef allOps ci lu outerProt).2.popN 1
     let smB' := (Lower.loadRefOperand smA' amtRef allOps ci lu outerProt).2.popN 1
     let smTail := (Lower.loadRefOperand smB' stateRef allOps ci lu outerProt).2.popN 1
-    match computeStateOutputChecked cp stateBs amtI with
+    match computeStateOutputChecked cp stateBs amtI hasState with
     | .ok outBs =>
         ∃ stk',
           runOps ops stk = .ok stk' ∧
@@ -937,12 +937,13 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
   let smB' := (Lower.loadRefOperand smA' amtRef allOps ci lu outerProt).2.popN 1
   let tB' := (bringToTopSTags tA' dAmt cB).drop 1
   let smC := (Lower.loadRefOperand smB' stateRef allOps ci lu outerProt).2
+  let sE : List StackOp := if hasState then [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] else []
   have hReass :
       ((Lower.loadRefOperand sm preRef allOps ci lu outerProt).1 ++ [.drop]) ++
       ((Lower.loadRefOperand smA' amtRef allOps ci lu outerProt).1 ++ [.push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_TOALTSTACK"]) ++
       (Lower.loadRefOperand smB' stateRef allOps ci lu outerProt).1 ++
       (Lower.bringToTop smC "_codePart" false).1 ++
-      [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] ++
+      sE ++
       [.swap, .opcode "OP_CAT"] ++
       ([.opcode "OP_SIZE"] ++ varintEncodingOpsStruct) ++
       [.swap, .opcode "OP_CAT"] ++
@@ -952,7 +953,7 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
        [.push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_TOALTSTACK"]) ++
       (Lower.loadRefOperand smB' stateRef allOps ci lu outerProt).1 ++
       (Lower.bringToTop smC "_codePart" false).1 ++
-      ([.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT", .swap, .opcode "OP_CAT", .opcode "OP_SIZE"] ++
+      (sE ++ [.swap, .opcode "OP_CAT", .opcode "OP_SIZE"] ++
        varintEncodingOpsStruct ++
        [.swap, .opcode "OP_CAT", .opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"]) := by
     simp [List.append_assoc]
@@ -992,26 +993,43 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
       have hRunC : runOps (Lower.loadRefOperand smB' stateRef allOps ci lu outerProt).1 stkB' = .ok stkC := hLC.1
       have hInvC : StatefulInv cp smC (bringToTopSTags tB' dState cC) anf stkC := hLC.2.2
       have hLD := runOps_loadCodePart hInvC hDCp hTCp
-      have hTail := runOps_computeStateOutputTail cp (.vBytes stateBs) stateBs amt8 restC stk.altstack
-        (stkC.push (.vBytes cp)) rfl rfl rfl
       rw [runOps_append, runOps_append, runOps_append, runOps_append, hRunA]; dsimp only
       rw [hRunB]; dsimp only
       rw [hRunC]; dsimp only
       rw [hLD.1]; dsimp only
-      cases hVi : encodeVarIntChecked (cp ++ ByteArray.mk #[0x6a] ++ stateBs).size with
-      | error e => simp only [hVi] at hTail; exact hTail
-      | ok vi =>
-          simp only [hVi] at hTail
-          have hSmTailEq :
-              ((((((Lower.bringToTop smC "_codePart" false).2.popN 1).push "_codeRet").popN 1).push "_varint").popN 1).popN 1 =
-              smC.popN 1 := by
-            rw [hLD.2.1]; simp [StackMap.push, StackMap.popN]
-          rw [hSmTailEq]
-          refine ⟨{ stk with stack := .vBytes (amt8 ++ vi ++ (cp ++ ByteArray.mk #[0x6a] ++ stateBs)) :: restC }, ?_, rfl, ?_⟩
-          · simpa [stkC, stkB', StackState.push] using hTail
-          · have hPopC := statefulInv_withAlt (statefulInv_popN hInvC 1) stk.altstack
-            have hPushC := statefulInv_push_bind hPopC bn (.vBytes (amt8 ++ vi ++ (cp ++ ByteArray.mk #[0x6a] ++ stateBs)))
-            simpa [stkC, stkB', smC, smB', smA', tB', tA', cA, cB, cC, allOps, StackState.push] using hPushC
+      have hSmTailEq :
+          ((((((Lower.bringToTop smC "_codePart" false).2.popN 1).push "_codeRet").popN 1).push "_varint").popN 1).popN 1 =
+          smC.popN 1 := by
+        rw [hLD.2.1]; simp [StackMap.push, StackMap.popN]
+      cases hasState with
+      | true =>
+          simp only [sE, ↓reduceIte, List.cons_append, List.nil_append]
+          have hTail := runOps_computeStateOutputTail cp (.vBytes stateBs) stateBs amt8 restC stk.altstack
+            (stkC.push (.vBytes cp)) rfl rfl rfl
+          cases hVi : encodeVarIntChecked (cp ++ ByteArray.mk #[0x6a] ++ stateBs).size with
+          | error e => simp only [hVi] at hTail ⊢; exact hTail
+          | ok vi =>
+              simp only [hVi] at hTail ⊢
+              rw [hSmTailEq]
+              refine ⟨{ stk with stack := .vBytes (amt8 ++ vi ++ (cp ++ ByteArray.mk #[0x6a] ++ stateBs)) :: restC }, ?_, rfl, ?_⟩
+              · simpa [stkC, stkB', StackState.push] using hTail
+              · have hPopC := statefulInv_withAlt (statefulInv_popN hInvC 1) stk.altstack
+                have hPushC := statefulInv_push_bind hPopC bn (.vBytes (amt8 ++ vi ++ (cp ++ ByteArray.mk #[0x6a] ++ stateBs)))
+                simpa [stkC, stkB', smC, smB', smA', tB', tA', cA, cB, cC, allOps, StackState.push] using hPushC
+      | false =>
+          simp only [sE, Bool.false_eq_true, ↓reduceIte, List.nil_append]
+          have hTail := runOps_computeStateOutputTail_noState cp (.vBytes stateBs) stateBs amt8 restC stk.altstack
+            (stkC.push (.vBytes cp)) rfl rfl rfl
+          cases hVi : encodeVarIntChecked (cp ++ stateBs).size with
+          | error e => simp only [hVi] at hTail ⊢; exact hTail
+          | ok vi =>
+              simp only [hVi] at hTail ⊢
+              rw [hSmTailEq]
+              refine ⟨{ stk with stack := .vBytes (amt8 ++ vi ++ (cp ++ stateBs)) :: restC }, ?_, rfl, ?_⟩
+              · simpa [stkC, stkB', StackState.push] using hTail
+              · have hPopC := statefulInv_withAlt (statefulInv_popN hInvC 1) stk.altstack
+                have hPushC := statefulInv_push_bind hPopC bn (.vBytes (amt8 ++ vi ++ (cp ++ stateBs)))
+                simpa [stkC, stkB', smC, smB', smA', tB', tA', cA, cB, cC, allOps, StackState.push] using hPushC
 
 /-- Single-property step of `getStateScriptPropLiveStruct`. -/
 def checkGetStateProp (outerProt : List String) (sm : StackMap) (tags : List STag)
@@ -1360,7 +1378,7 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
       match serializeAddOutputValsChecked argVs (props.filter (fun p => !p.readonly)) ByteArray.empty with
       | .error _ => ∃ e, runOps ops stk = .error e
       | .ok stateBs =>
-          match computeStateOutputChecked cp stateBs satI with
+          match computeStateOutputChecked cp stateBs satI (Lower.hasStateSection props) with
           | .error _ => ∃ e, runOps ops stk = .error e
           | .ok outBs =>
               ∃ stk',
@@ -1371,30 +1389,35 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
   dsimp only
   let stateProps := props.filter (fun p => !p.readonly)
   let allOps := sat :: vs
+  let hasSt := Lower.hasStateSection props
+  let s2 : List StackOp := if hasSt then [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] else []
+  let pfx : ByteArray := if hasSt then cp ++ ByteArray.mk #[0x6a] else cp
   have hLCp := runOps_loadCodePart hInv hDCp hTCp
-  have hS2Run : runOps [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] (stk.push (.vBytes cp)) =
-      .ok { stk with stack := .vBytes (cp ++ ByteArray.mk #[0x6a]) :: stk.stack } := by
-    simp [runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.push, StackState.pop?, asBytesNum?, asBytes?]
+  have hS2Run : runOps s2 (stk.push (.vBytes cp)) =
+      .ok { stk with stack := .vBytes pfx :: stk.stack } := by
+    cases hHas : hasSt
+    · simp [s2, pfx, hHas, runOps, StackState.push]
+    · simp [s2, pfx, hHas, runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.push, StackState.pop?, asBytesNum?, asBytes?]
   let smAcc := ((Lower.bringToTop sm "_codePart" false).2.popN 1).push "_acc"
   let tAcc := .dead :: (bringToTopSTags tags dCp false).drop 1
   have hInvAcc : StatefulInv cp smAcc tAcc anf
-      { stk with stack := .vBytes (cp ++ ByteArray.mk #[0x6a]) :: stk.stack } := by
+      { stk with stack := .vBytes pfx :: stk.stack } := by
     have hPop := statefulInv_popN hLCp.2.2 1
-    simpa [smAcc, tAcc, StackState.push] using statefulInv_push_dead hPop "_acc" (.vBytes (cp ++ ByteArray.mk #[0x6a]))
+    simpa [smAcc, tAcc, StackState.push] using statefulInv_push_dead hPop "_acc" (.vBytes pfx)
   have hValsRun := runOps_addOutputVals_stateful vs stateProps smAcc sm3 tAcc t3
-    (cp ++ ByteArray.mk #[0x6a]) stk.stack
-    { stk with stack := .vBytes (cp ++ ByteArray.mk #[0x6a]) :: stk.stack }
+    pfx stk.stack
+    { stk with stack := .vBytes pfx :: stk.stack }
     rfl rfl hInvAcc hTB hVals
   obtain ⟨argVs, hArgMap, hSm3Eq, hSerRun⟩ := hValsRun
-  -- Relate `serializeAddOutputValsChecked argVs stateProps (cp ++ 0x6a)` to `ByteArray.empty`
-  have hSerShift : ∀ (av : List Value) (sp : List ANFProperty) (pfx : ByteArray),
-      serializeAddOutputValsChecked av sp pfx =
-        (serializeAddOutputValsChecked av sp ByteArray.empty).map (pfx ++ ·) := by
+  -- Relate `serializeAddOutputValsChecked argVs stateProps pfx` to `ByteArray.empty`
+  have hSerShift : ∀ (av : List Value) (sp : List ANFProperty) (p0 : ByteArray),
+      serializeAddOutputValsChecked av sp p0 =
+        (serializeAddOutputValsChecked av sp ByteArray.empty).map (p0 ++ ·) := by
     intro av
     induction av with
-    | nil => intro sp pfx; cases sp <;> simp [serializeAddOutputValsChecked, Except.map, ByteArray.append_empty]
+    | nil => intro sp p0; cases sp <;> simp [serializeAddOutputValsChecked, Except.map, ByteArray.append_empty]
     | cons a av ih =>
-        intro sp pfx
+        intro sp p0
         cases sp with
         | nil => simp [serializeAddOutputValsChecked, Except.map, ByteArray.append_empty]
         | cons q qs =>
@@ -1403,7 +1426,7 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
             | error e => rfl
             | ok b =>
                 dsimp only
-                rw [ih qs (pfx ++ b), ih qs (ByteArray.empty ++ b)]
+                rw [ih qs (p0 ++ b), ih qs (ByteArray.empty ++ b)]
                 simp only [ByteArray.empty_append]
                 cases serializeAddOutputValsChecked av qs ByteArray.empty with
                 | error e => rfl
@@ -1412,14 +1435,14 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
   refine ⟨argVs, hArgMap, ?_⟩
   have hReass :
       (Lower.bringToTop sm "_codePart" false).1 ++
-      [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] ++
+      s2 ++
       (addOutputStateValuesLiveStruct ci lu outerProt allOps smAcc vs stateProps).1 ++
       ([.opcode "OP_SIZE"] ++ varintEncodingOpsStruct) ++
       [.swap, .opcode "OP_CAT"] ++
       (Lower.loadRefOperand ((addOutputStateValuesLiveStruct ci lu outerProt allOps smAcc vs stateProps).2.push "_varint" |>.popN 1) sat allOps ci lu outerProt).1 ++
       [.push (.bigint 8), .opcode "OP_NUM2BIN", .swap, .opcode "OP_CAT"] =
       (Lower.bringToTop sm "_codePart" false).1 ++
-      [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] ++
+      s2 ++
       (addOutputStateValuesLiveStruct ci lu outerProt allOps smAcc vs stateProps).1 ++
       ([.opcode "OP_SIZE"] ++ varintEncodingOpsStruct ++ [.swap, .opcode "OP_CAT"]) ++
       (Lower.loadRefOperand ((sm3.push "_varint").popN 1) sat allOps ci lu outerProt).1 ++
@@ -1436,11 +1459,13 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
   | ok stateBs =>
       simp only [hSer0, Except.map] at hSerRun
       obtain ⟨rest3, hRun3, hInv3⟩ := hSerRun
-      let scriptBs := cp ++ ByteArray.mk #[0x6a] ++ stateBs
+      let scriptBs := pfx ++ stateBs
+      have hScriptEq : (if hasSt then cp ++ ByteArray.mk #[0x6a] ++ stateBs else cp ++ stateBs) = scriptBs := by
+        cases hHas : hasSt <;> simp [scriptBs, pfx, hHas]
       have hVi := runOps_varintPrefixScript (.vBytes scriptBs) scriptBs rest3
         { stk with stack := .vBytes scriptBs :: rest3 } rfl rfl
       unfold computeStateOutputChecked
-      simp only [Bind.bind, Except.bind]
+      simp only [Bind.bind, Except.bind, show Lower.hasStateSection props = hasSt from rfl, hScriptEq]
       cases hEnc : num2binEncode? satI 8 with
       | none =>
           -- Note: `addOutput` runs varint BEFORE num2bin(sat, 8). Either varint fails or num2bin fails!

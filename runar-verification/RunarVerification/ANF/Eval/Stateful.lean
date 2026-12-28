@@ -467,14 +467,18 @@ def buildChangeOutputChecked (pkh : ByteArray) (amount : Int) : EvalResult ByteA
   | some amt8 =>
       .ok (amt8 ++ ByteArray.mk #[0x19, 0x76, 0xa9, 0x14] ++ pkh ++ ByteArray.mk #[0x88, 0xac])
 
-/-- Exact `computeStateOutput(codePart, stateBytes, newAmount)` matching
-`Stack.Lower.lowerComputeStateOutputOps`. -/
-def computeStateOutputChecked (codePart stateBytes : ByteArray) (newAmount : Int) :
+/-- Exact `computeStateOutput(codePart, stateBytes, newAmount, hasState)` matching
+`Stack.Lower.lowerComputeStateOutputOps` (including F-0052: append `0x6a`
+`OP_RETURN` only when `hasState = true`). -/
+def computeStateOutputChecked (codePart stateBytes : ByteArray) (newAmount : Int)
+    (hasState : Bool := true) :
     EvalResult ByteArray := do
   let amt8 ← match num2binEncode? newAmount 8 with
     | some b => .ok b
     | none => .error (.typeError "OP_NUM2BIN: overflow")
-  let script := codePart ++ ByteArray.mk #[0x6a] ++ stateBytes
+  let script :=
+    if hasState then codePart ++ ByteArray.mk #[0x6a] ++ stateBytes
+    else codePart ++ stateBytes
   let vi ← encodeVarIntChecked script.size
   .ok (amt8 ++ vi ++ script)
 
@@ -542,7 +546,7 @@ def isStatefulBuiltinOverride (func : String) : Bool :=
 checked `num2binEncode?`), numeric-aware `len` (N-384), and domain-checked
 math builtins (`pow`, `sqrt`, `gcd`, `log2`), falling through to `ANF.Eval.callBuiltin?`. -/
 def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Value)
-    (txCtx : ByteArray := ByteArray.empty) :
+    (txCtx : ByteArray := ByteArray.empty) (hasState : Bool := true) :
     EvalResult (Option Value) :=
   if func.startsWith "extract" then
     evalExtractor? func args
@@ -553,7 +557,7 @@ def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Val
         | [_preV, stateV, amtV] =>
             match valueAsBytesNum? stateV, valueAsNum? amtV with
             | some stateBytes, some amt => do
-                let out ← computeStateOutputChecked codePart stateBytes amt
+                let out ← computeStateOutputChecked codePart stateBytes amt hasState
                 .ok (some (.vBytes out))
             | _, _ => .ok none
         | _ => .ok none
@@ -592,9 +596,9 @@ def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Val
     | _ => callBuiltin? func args txCtx
 
 theorem callBuiltinStateful?_of_not_override {cp : ByteArray} {func : String} {args : List Value}
-    {txCtx : ByteArray}
+    {txCtx : ByteArray} {hasState : Bool}
     (h : isStatefulBuiltinOverride func = false) :
-    callBuiltinStateful? cp func args txCtx = callBuiltin? func args txCtx := by
+    callBuiltinStateful? cp func args txCtx hasState = callBuiltin? func args txCtx := by
   unfold isStatefulBuiltinOverride at h
   simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨hExt, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
@@ -635,7 +639,7 @@ def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart
       return (v, s)
   | .call func args => do
       let argVals ← args.mapM (lookupRef s)
-      match ← callBuiltinStateful? codePart func argVals s.txCtx with
+      match ← callBuiltinStateful? codePart func argVals s.txCtx (props.any (fun p => !p.readonly)) with
       | some v => return (v, s)
       | none   => .error (.unsupported s!"call {func}")
   | .methodCall _ method _ =>
@@ -703,7 +707,7 @@ def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart
       | some satI =>
           let stateProps := props.filter (fun p => !p.readonly)
           let stateBytes ← serializeAddOutputValsChecked svs stateProps ByteArray.empty
-          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI (props.any (fun p => !p.readonly))
           let s' := { s with outputs := s.outputs ++ [.state satI svs] }
           .ok (.vBytes outBytes, s')
   | .addRawOutput sats sb => do
@@ -818,7 +822,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       return (v, s)
   | .call func args => do
       let argVals ← args.mapM (lookupRef s)
-      match ← callBuiltinStateful? codePart func argVals s.txCtx with
+      match ← callBuiltinStateful? codePart func argVals s.txCtx (props.any (fun p => !p.readonly)) with
       | some v => return (v, s)
       | none   => .error (.unsupported s!"call {func}")
   | .methodCall obj method args =>
@@ -886,7 +890,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       | some satI =>
           let stateProps := props.filter (fun p => !p.readonly)
           let stateBytes ← serializeAddOutputValsChecked svs stateProps ByteArray.empty
-          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI (props.any (fun p => !p.readonly))
           let s' := { s with outputs := s.outputs ++ [.state satI svs] }
           .ok (.vBytes outBytes, s')
   | .addRawOutput sats sb => do

@@ -827,7 +827,7 @@ def evalSExprNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
       evalUnaryOp op ov rt
   | .call func args => do
       let vs ← evalSExprsNoCall props usesCodePart codePart s args
-      match ← callBuiltinStateful? codePart func vs s.txCtx with
+      match ← callBuiltinStateful? codePart func vs s.txCtx (props.any (fun p => !p.readonly)) with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | .methodCall nm _ => .error (.unsupported s!"nested method_call {nm}")
@@ -946,7 +946,7 @@ def evalSStmtNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
       | some satI =>
           let stateProps := props.filter (fun p => !p.readonly)
           let stateBytes ← serializeAddOutputValsChecked svVals stateProps ByteArray.empty
-          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI (props.any (fun p => !p.readonly))
           let s1 : SASTState := { s with outputs := s.outputs ++ [.state satI svVals] }
           let s2 := match bindName with | some nm => s1.setLocal nm (.vBytes outBytes) | none => s1
           .ok (some (.vBytes outBytes), s2)
@@ -1074,7 +1074,7 @@ def evalSExpr (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
       evalUnaryOp op ov rt
   | .call func args => do
       let vs ← evalSExprs props usesCodePart codePart methods s args
-      match ← callBuiltinStateful? codePart func vs s.txCtx with
+      match ← callBuiltinStateful? codePart func vs s.txCtx (props.any (fun p => !p.readonly)) with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | .methodCall method args => do
@@ -1197,7 +1197,7 @@ def evalSStmt (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
       | some satI =>
           let stateProps := props.filter (fun p => !p.readonly)
           let stateBytes ← serializeAddOutputValsChecked svVals stateProps ByteArray.empty
-          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI (props.any (fun p => !p.readonly))
           let s1 : SASTState := { s with outputs := s.outputs ++ [.state satI svVals] }
           let s2 := match bindName with | some nm => s1.setLocal nm (.vBytes outBytes) | none => s1
           .ok (some (.vBytes outBytes), s2)
