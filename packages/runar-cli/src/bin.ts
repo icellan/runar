@@ -46,7 +46,7 @@ program
   .option('--disable-constant-folding', 'disable ANF constant folding pass')
   .option('--disable-peephole', 'disable the Stack-IR peephole optimizer')
   .option('--disable-ec-optimizer', 'disable the ANF EC algebraic optimizer')
-  .option('--from-ir <path>', 'compile from an ANF IR JSON file (skips parse/validate/typecheck/anf-lower)')
+  .option('--from-ir <path>', 'compile from an ANF IR JSON file (skips parse/validate/typecheck/anf-lower); trusted input only: the checks on it do not catch every unsafe program')
   .option('--hex', 'print only the script hex to stdout (no artifact JSON)')
   .option('--parse-only', 'stop after parse + validate; print "parser ok" on success (requires source input)')
   .option('--emit-source-map <path>', 'after a successful compile, write artifact.sourceMap JSON to <path>')

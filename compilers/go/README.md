@@ -147,7 +147,7 @@ runar-compiler-go --source MyContract.runar.ts --groth16-wa-vk MyContract.groth1
 
 | Flag | Applies to | Description |
 |---|---|---|
-| `--ir <path>` | Phase 1 | Path to ANF IR JSON file |
+| `--ir <path>` | Phase 1 | Path to ANF IR JSON file. Trusted input only, see [IR input must be trusted](../../spec/ir-format.md#ir-input-must-be-trusted) |
 | `--source <path>` | Phase 2 | Path to `.runar.{ts,sol,move,go,py,rs,zig,rb,java}` source file |
 | `--output <path>` | both | Output artifact path (default: stdout) |
 | `--hex` | both | Output only the script hex (no artifact JSON) |

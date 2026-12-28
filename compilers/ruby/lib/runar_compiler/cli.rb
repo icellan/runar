@@ -131,7 +131,7 @@ module RunarCompiler
         opts.separator "Runar smart contract compiler (Ruby implementation)."
         opts.separator ""
 
-        opts.on("--ir PATH", "Path to ANF IR JSON file") do |path|
+        opts.on("--ir PATH", "Path to ANF IR JSON file; trusted input only: the checks on it do not catch every unsafe program") do |path|
           options[:ir] = path
         end
 
@@ -201,7 +201,7 @@ module RunarCompiler
           "[--output <path>] [--hex] [--asm] [--emit-ir] [--no-source-map]"
         )
         $stderr.puts ""
-        $stderr.puts "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir)."
+        $stderr.puts "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir, trusted input only)."
         $stderr.puts "Phase 2: Compile from source to Bitcoin Script (--source)."
         exit 1
       end

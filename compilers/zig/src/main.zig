@@ -257,6 +257,7 @@ fn printUsage() void {
         \\Commands:
         \\  compile <file> [flags]    Full pipeline: source -> Bitcoin Script
         \\  compile-ir <file>         IR consumer: ANF IR JSON -> Bitcoin Script
+        \\                            (trusted input only: the checks on it do not catch every unsafe program)
         \\  --source <file> [flags]   Flag mode (conformance runner compatible)
         \\  --help, -h                Show this help
         \\

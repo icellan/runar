@@ -138,7 +138,7 @@ func main() {
 		// or error out with a standard flag usage message.
 	}
 
-	irFile := flag.String("ir", "", "path to ANF IR JSON file")
+	irFile := flag.String("ir", "", "path to ANF IR JSON file; trusted input only: the checks on it do not catch every unsafe program")
 	sourceFile := flag.String("source", "", "path to .runar.ts source file (Phase 2)")
 	outputFile := flag.String("output", "", "output artifact path (default: stdout)")
 	hexOnly := flag.Bool("hex", false, "output only the script hex (no artifact JSON)")
@@ -182,7 +182,7 @@ func main() {
 	if *irFile == "" && *sourceFile == "" {
 		fmt.Fprintln(os.Stderr, "Usage: runar-compiler-go [--ir <path> | --source <path>] [--output <path>] [--hex] [--asm] [--emit-ir] [--emit-ir-to <path>] [--no-source-map]")
 		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir).")
+		fmt.Fprintln(os.Stderr, "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir, trusted input only).")
 		fmt.Fprintln(os.Stderr, "Phase 2: Compile from .runar.ts source to Bitcoin Script (--source).")
 		os.Exit(1)
 	}

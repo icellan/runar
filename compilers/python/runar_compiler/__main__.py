@@ -114,7 +114,7 @@ def main() -> None:
     parser.add_argument(
         "--ir",
         metavar="PATH",
-        help="Path to ANF IR JSON file",
+        help="Path to ANF IR JSON file; trusted input only: the checks on it do not catch every unsafe program",
     )
     parser.add_argument(
         "--source",
@@ -209,7 +209,7 @@ def main() -> None:
         )
         print("", file=sys.stderr)
         print(
-            "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir).",
+            "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir, trusted input only).",
             file=sys.stderr,
         )
         print(

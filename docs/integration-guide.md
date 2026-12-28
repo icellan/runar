@@ -647,7 +647,7 @@ The maintained compilers (TypeScript, Go, Rust, Python, Zig) target byte-identic
 3. **Compile** with any compiler
 4. **Deploy** the same artifact from any language
 
-The ANF IR is the portable interchange format:
+The ANF IR is the portable interchange format. Compile only IR that you made yourself from source that you have read: IR input skips the parser, the validator and the type checker, see [IR input must be trusted](../spec/ir-format.md#ir-input-must-be-trusted).
 
 ```bash
 runar compile Counter.runar.ts --ir          # generates Counter-anf.json

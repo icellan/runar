@@ -78,7 +78,7 @@ fn rename_ir_sources(program: &mut ANFProgram, name: &str) {
 #[command(name = "runar-compiler-rust")]
 #[command(about = "Compile Rúnar contracts to Bitcoin Script")]
 struct Args {
-    /// Path to ANF IR JSON file
+    /// Path to ANF IR JSON file; trusted input only: the checks on it do not catch every unsafe program
     #[arg(long)]
     ir: Option<PathBuf>,
 
@@ -291,7 +291,7 @@ fn main() {
         eprintln!("Error: must provide --ir or --source flag.");
         eprintln!();
         eprintln!("Usage:");
-        eprintln!("  runar-compiler-rust --ir <path>     Compile from ANF IR JSON");
+        eprintln!("  runar-compiler-rust --ir <path>     Compile from ANF IR JSON (trusted input only)");
         eprintln!("  runar-compiler-rust --source <path>  Compile from .runar.ts source");
         eprintln!();
         eprintln!("Options:");

@@ -39,7 +39,7 @@ CLI implements all of these end-to-end.
 |---|---|
 | `--source <path> --emit-ir --disable-constant-folding` | Emit canonical ANF JSON on stdout |
 | `--source <path> --hex --disable-constant-folding` | Emit Bitcoin Script hex on stdout |
-| `--ir <path> --hex` | Compile a pre-generated ANF JSON to hex |
+| `--ir <path> --hex` | Compile a pre-generated ANF JSON to hex. Trusted input only, see [IR input must be trusted](../../spec/ir-format.md#ir-input-must-be-trusted) |
 | `--version` | Print `runar-java x.y.z` |
 
 The Java CLI also accepts these, which this table used to omit entirely

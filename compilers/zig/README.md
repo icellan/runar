@@ -104,7 +104,7 @@ Zero. Uses only Zig's standard library.
 
 ## Status
 
-- **IR consumer pipeline** (compile-ir): Fully functional. Parses ANF IR JSON, runs stack lowering + peephole + emit.
+- **IR consumer pipeline** (compile-ir): Fully functional. Trusted input only, see [IR input must be trusted](../../spec/ir-format.md#ir-input-must-be-trusted). Parses ANF IR JSON, runs stack lowering + peephole + emit.
 - **Full source pipeline** (compile): Wired end-to-end. Parser, validator, typechecker, ANF lowerer all implemented. Some edge cases in Zig→ANF constructor translation still in progress.
 - **Conformance**: 27 golden-file tests wired through `zig build conformance`.
 - **Security**: Audited for stack correctness, JSON parsing safety, integer overflow, MINIMALDATA compliance. All CRITICAL/HIGH findings fixed.

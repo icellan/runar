@@ -17,6 +17,17 @@ This document specifies the Administrative Normal Form (ANF) Intermediate Repres
 
 > **Implementation note:** Per-binding type annotations are a planned future extension. If added, they would appear as a `type` field on `ANFBinding`.
 
+### IR input must be trusted
+
+A compiler that reads ANF IR directly (`--ir`, `runar compile --from-ir`, `runar-zig compile-ir`, or the library functions
+such as `loadANFFromJSON` and `compileFromANF`) skips the parser, the validator and the type checker. The IR loader and the
+stack-lowering checks refuse many invalid programs, but not all of them. A hand-made IR can reuse the name of a parameter or
+a property and so pass a key rule or a covenant rule that the resulting script does not enforce. No source program is known
+to produce such an IR.
+
+Compile only IR that a Rúnar compiler made from source that you have read. Do not lock coins with a script made from IR that
+someone else gave you: compile the source yourself.
+
 ---
 
 ## 2. Top-Level Structure

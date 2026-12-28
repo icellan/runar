@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes the compiler IR, still accepts integers of any size.
 - New shared vectors: `conformance/sdk-envelope/integer-domain-vectors.json`.
 
+### Documentation: IR input and the demo webapps (F-0001, F-0164, F-0099)
+
+- IR input (`--ir`, `runar compile --from-ir`, `runar-zig compile-ir`) is trusted input. The checks on it do not catch
+  every hand-made IR that breaks a key rule or a covenant rule. The help text of all seven compilers and
+  `spec/ir-format.md` now say so. The behaviour did not change.
+- The two demo webapps are for test networks only. Their keys are lost when the server restarts.
+
 ### Compilers (all seven tiers): an exported Go `Init()` is refused (F-0093, F-0042)
 
 - **BREAKING:** in `.runar.go`, `func (c *C) Init()` was read as the unexported `init()` hook. Its assignments became
