@@ -17,7 +17,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TestContract } from 'runar-testing';
+import { ScriptExecutionContract, TestContract } from 'runar-testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const VECTORS_DIR = join(__dirname, 'vectors');
@@ -160,4 +160,61 @@ describe('FRI Colinearity Vectors (Plonky3)', () => {
       },
     );
   });
+});
+
+// ---------------------------------------------------------------------------
+// F-0310: the same vectors on the compiled script
+//
+// The interpreter runs above say nothing about the emitted Bitcoin Script, and
+// a reject vector alone does not say why it is refused. Here every reject vector
+// is paired with an accepted spend that differs only in g(x^2). The right value
+// comes from plain modular arithmetic, checked first against every accept vector.
+// ---------------------------------------------------------------------------
+
+describe('FRI Colinearity Vectors on the compiled script', () => {
+  const vf = loadVectors('fri_colinearity.json');
+  const c = ScriptExecutionContract.fromSource(friSource, {});
+  const p = BigInt(vf.prime);
+  const mod = (v: bigint) => ((v % p) + p) % p;
+  const inv = (v: bigint) => {
+    let r = 1n;
+    for (let b = mod(v), e = p - 2n; e > 0n; e >>= 1n, b = (b * b) % p) if (e & 1n) r = (r * b) % p;
+    return r;
+  };
+
+  /** (f(x) + f(-x)) / 2 + alpha * (f(x) - f(-x)) / (2x) in F_p[X] / (X^4 - 11). */
+  function fold(vec: FRIVector): bigint[] {
+    const fx = vec.f_x.map(BigInt);
+    const fnx = vec.f_neg_x.map(BigInt);
+    const product = [0n, 0n, 0n, 0n];
+    vec.alpha.forEach((a, i) => fx.forEach((f, j) => {
+      product[(i + j) % 4]! += BigInt(a) * (f - fnx[j]!) * (i + j >= 4 ? 11n : 1n);
+    }));
+    return fx.map((f, i) => mod((f + fnx[i]!) * inv(2n) + product[i]! * inv(2n * BigInt(vec.x))));
+  }
+
+  const spend = (vec: FRIVector, g: readonly (number | bigint)[]) =>
+    c.execute('verify', [vec.x, ...vec.f_x, ...vec.f_neg_x, ...vec.alpha, ...g].map(BigInt));
+
+  const accept = vf.vectors.filter((v) => v.expected === 'accept');
+  const reject = vf.vectors.filter((v) => v.expected === 'reject');
+
+  it('every vector is one or the other, and both kinds are present', () => {
+    expect(accept.length + reject.length).toBe(vf.vectors.length);
+    expect(accept.length).toBeGreaterThan(0);
+    expect(reject.length).toBeGreaterThan(0);
+  });
+
+  it.each(accept.map((v, i) => [i, v.description, v] as const))('accept vec[%d]: %s', (_i, _desc, vec) => {
+    expect(fold(vec)).toEqual(vec.expected_g_x2.map(BigInt));
+    expect(spend(vec, vec.expected_g_x2)).toEqual({ success: true });
+  });
+
+  it.each(reject.map((v, i) => [i, v.description, v] as const))(
+    'reject vec[%d]: %s, and only because of g(x^2)',
+    (_i, _desc, vec) => {
+      expect(spend(vec, fold(vec))).toEqual({ success: true });
+      expect(spend(vec, vec.expected_g_x2).success).toBe(false);
+    },
+  );
 });
