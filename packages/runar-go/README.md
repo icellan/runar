@@ -674,7 +674,7 @@ func AssertGroth16WitnessAssisted()
 func AssertGroth16WitnessAssistedWithMSM()
 ```
 
-Marker intrinsic recognised by the compiler to start a Mode-3 witness-assisted Groth16 verifier preamble that recomputes the public-input multi-scalar multiplication on-chain, binding the proof to the five witness scalars. The method must still fix the statement — with `pinnedPublicInputs` in the vk.json or `Groth16PublicInput(i)` assertions in its body. Has no Go runtime effect. [bn254.go](bn254.go).
+Marker intrinsic recognised by the compiler to start a Mode-3 witness-assisted Groth16 verifier preamble that recomputes the public-input multi-scalar multiplication on-chain, binding the proof to the five witness scalars. The method must still fix public input 0, the program verifying-key hash, with `pinnedPublicInputs` in the vk.json or a `Groth16PublicInput(0)` assertion in its body; fixing only other inputs is a compile error. Has no Go runtime effect. [bn254.go](bn254.go).
 
 #### `Assert`
 
@@ -895,7 +895,7 @@ Run the Rúnar frontend (parse → validate → typecheck) on a contract source 
 func CompileCheckWithGroth16VK(contractFile, vkPath string) error
 ```
 
-`CompileCheck` with the SP1-format Groth16 vk.json the contract will be compiled with. The vk.json is loaded and validated the same way `--groth16-wa-vk` loads it (an unreadable or malformed file is an error), and its `pinnedPublicInputs` count as binding the statement of every `AssertGroth16WitnessAssistedWithMSM` method. A vk.json that pins no slot binds nothing, so a method that also binds nothing in its body is still refused. [compile_check.go](compile_check.go).
+`CompileCheck` with the SP1-format Groth16 vk.json the contract will be compiled with. The vk.json is loaded and validated the same way `--groth16-wa-vk` loads it (an unreadable or malformed file is an error), and a `pinnedPublicInputs` entry for slot 0 counts as binding the statement of every `AssertGroth16WitnessAssistedWithMSM` method. A vk.json that does not pin slot 0 binds nothing, so a method that also binds nothing in its body is still refused. [compile_check.go](compile_check.go).
 
 #### `ComputeNewState` / `ComputeNewStateAndDataOutputs`
 

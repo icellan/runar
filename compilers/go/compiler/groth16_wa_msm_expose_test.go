@@ -8,15 +8,15 @@ import (
 )
 
 // TestGroth16WAMSM_PublicInputExposed compiles a stateful contract that
-// uses AssertGroth16WitnessAssistedWithMSM and then reads the first
-// public-input scalar via Groth16PublicInput(0), asserting it equals a
-// contract-held pinned value. The test verifies that:
+// uses AssertGroth16WitnessAssistedWithMSM, binds public input 0 (F-0043
+// requires it) and then reads one more public-input scalar, asserting it
+// equals a contract-held pinned value. The test verifies that:
 //
 //  1. Compilation succeeds end-to-end (parse -> typecheck -> anf -> stack
 //     -> emit).
 //  2. The emitted script is non-trivial (contains the huge MSM preamble
 //     as well as the body's equality check).
-//  3. Changing the public-input index (0 vs 4) produces DIFFERENT scripts
+//  3. Changing the index of the second read (0 vs 4) produces DIFFERENT scripts
 //     — if the intrinsic still silently returned a zero literal (the
 //     pre-R1b behaviour), the index would not be observable and the two
 //     scripts would be identical.
@@ -38,6 +38,7 @@ type MSMPinCheck struct {
 
 func (c *MSMPinCheck) Advance(nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
+	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
 	runar.Assert(runar.Groth16PublicInput(` + index + `) == c.Pinned)
 	c.Counter = nextCounter
 }
@@ -99,7 +100,7 @@ type MSMDynamicIdx struct {
 
 func (c *MSMDynamicIdx) Advance(dynIdx runar.Bigint, nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
-	runar.Assert(runar.Groth16PublicInput(1) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
 	runar.Assert(runar.Groth16PublicInput(dynIdx) == c.Pinned)
 	c.Counter = nextCounter
 }
@@ -137,7 +138,7 @@ type MSMBadIdx struct {
 
 func (c *MSMBadIdx) Advance(nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
-	runar.Assert(runar.Groth16PublicInput(1) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
 	runar.Assert(runar.Groth16PublicInput(5) == c.Pinned)
 	c.Counter = nextCounter
 }

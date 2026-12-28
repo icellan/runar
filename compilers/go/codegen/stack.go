@@ -7596,7 +7596,7 @@ func methodUsesCheckPreimageRec(
 const groth16WARawMarkerRefusal = "assertGroth16WitnessAssisted() is refused: the raw witness-assisted Groth16 " +
 	"verifier never sees the public inputs, so it accepts an honest proof of any statement the spender " +
 	"chooses (GK-BUG-006). Call assertGroth16WitnessAssistedWithMSM() instead and bind the statement with " +
-	"pinnedPublicInputs in the vk.json or groth16PublicInput(i) assertions in the method body"
+	"pinnedPublicInputs in the vk.json or a groth16PublicInput(0) assertion in the method body"
 
 // methodUsesGroth16WAPreamble scans a method's bindings for either
 // witness-assisted Groth16 marker call. If present, the method is emitted
@@ -7622,16 +7622,17 @@ func methodUsesGroth16WAPreambleWithMSM(bindings []ir.ANFBinding) bool {
 // (codegen does not import the frontend); the two texts must stay identical.
 func groth16WAUnboundStatementMessage(method string) string {
 	return fmt.Sprintf("method '%s' calls assertGroth16WitnessAssistedWithMSM() but does not bind the proved statement: "+
-		"the five public inputs are the spender's choice, so the verifier would accept an honest proof of any statement. "+
-		"Pin at least one slot with pinnedPublicInputs in the --groth16-wa-vk vk.json, or add a top-level "+
-		"assert(groth16PublicInput(i) == <value>) to the method, where <value> is built from literals and readonly "+
-		"contract properties only (no method parameter, local, mutable property or other groth16PublicInput)", method)
+		"public input 0, the SP1 program verifying-key hash, is the spender's choice, so the verifier would accept an honest proof of any other program. "+
+		"Pin slot 0 with pinnedPublicInputs in the --groth16-wa-vk vk.json, or add a top-level "+
+		"assert(groth16PublicInput(0) == <value>) to the method, where <value> is built from literals and readonly "+
+		"contract properties only (no method parameter, local, mutable property or other groth16PublicInput). "+
+		"Fixing only slots 1 to 4 does not count", method)
 }
 
 // groth16WAStatementBoundInBody is the ANF form of the R2-MSM-UNBOUND body
 // rule (frontend/groth16_wa_binding.go): some TOP-LEVEL binding is an assert
 // whose value is a bin_op === / == with one operand a groth16PublicInput call
-// on a load_const in [0, 4] and the other fixed. Fixed: load_const (an
+// on a load_const 0 (pub_0, F-0043) and the other fixed. Fixed: load_const (an
 // @ref: alias is followed), load_prop of a readonly property, unary_op /
 // bin_op over fixed refs, and a call (not groth16PublicInput) with at least
 // one argument, all fixed. A ref that is not an earlier top-level binding of
@@ -7695,7 +7696,7 @@ func groth16WAStatementBoundInBody(body []ir.ANFBinding, properties []ir.ANFProp
 		}
 		return false
 	}
-	pubRead := func(ref string) bool {
+	programKeyRead := func(ref string) bool {
 		v, ok := defs[ref]
 		if !ok || seen[ref] > 1 || v.Kind != "call" || v.Func != "groth16PublicInput" || len(v.Args) != 1 {
 			return false
@@ -7704,21 +7705,15 @@ func groth16WAStatementBoundInBody(body []ir.ANFBinding, properties []ir.ANFProp
 		if !ok || seen[v.Args[0]] > 1 || idx.Kind != "load_const" {
 			return false
 		}
-		var n *big.Int
-		switch {
-		case idx.ConstBigInt != nil:
-			n = idx.ConstBigInt
-		case idx.ConstInt != nil:
-			n = big.NewInt(*idx.ConstInt)
-		default:
-			return false
+		if idx.ConstBigInt != nil {
+			return idx.ConstBigInt.Sign() == 0
 		}
-		return n.Sign() >= 0 && n.Cmp(big.NewInt(4)) <= 0
+		return idx.ConstInt != nil && *idx.ConstInt == 0
 	}
 	for _, b := range body {
 		if b.Value.Kind == "assert" {
 			if eq, ok := defs[b.Value.ValueRef]; ok && seen[b.Value.ValueRef] == 1 && eq.Kind == "bin_op" && (eq.Op == "===" || eq.Op == "==") {
-				if (pubRead(eq.Left) && fixed(eq.Right, 0)) || (pubRead(eq.Right) && fixed(eq.Left, 0)) {
+				if (programKeyRead(eq.Left) && fixed(eq.Right, 0)) || (programKeyRead(eq.Right) && fixed(eq.Left, 0)) {
 					return true
 				}
 			}
@@ -8012,7 +8007,7 @@ func lowerMethodWithPrivateMethodsAndOptions(method *ir.ANFMethod, properties []
 		}
 		// R2-MSM-UNBOUND: the --ir copy of the typecheck rule (see
 		// frontend/groth16_wa_binding.go). --ir input never runs the frontend.
-		if !opts.Groth16WAConfig.HasPinnedPublicInputs() && !groth16WAStatementBoundInBody(method.Body, properties) {
+		if !opts.Groth16WAConfig.PinsProgramKey() && !groth16WAStatementBoundInBody(method.Body, properties) {
 			return nil, fmt.Errorf("%s", groth16WAUnboundStatementMessage(method.Name))
 		}
 		emitGroth16WAPreamble(ctx, *opts.Groth16WAConfig)

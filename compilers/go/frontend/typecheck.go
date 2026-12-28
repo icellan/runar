@@ -39,8 +39,9 @@ func TypeCheck(contract *ContractNode) *TypeCheckResult {
 // rule depends on. The zero value is the fail-closed default.
 type TypeCheckOptions struct {
 	// Groth16WAStatementPinned is true when the vk.json the contract will be
-	// compiled with (CompileOptions.Groth16WAVKey / --groth16-wa-vk) pins at
-	// least one public-input slot with pinnedPublicInputs. A caller with no
+	// compiled with (CompileOptions.Groth16WAVKey / --groth16-wa-vk) pins
+	// slot 0, the SP1 program verifying-key hash, with pinnedPublicInputs. A
+	// pin on any other slot does not count (F-0043). A caller with no
 	// vk.json in hand (runar.CompileCheck) leaves it false, so a method whose
 	// statement is bound only by the vk.json is refused there.
 	Groth16WAStatementPinned bool
@@ -1993,7 +1994,7 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 			tc.addError("assertGroth16WitnessAssisted() is refused: the raw witness-assisted Groth16 verifier never " +
 				"sees the public inputs, so it accepts an honest proof of any statement the spender chooses (GK-BUG-006). " +
 				"Call assertGroth16WitnessAssistedWithMSM() instead and bind the statement with pinnedPublicInputs in the " +
-				"vk.json or groth16PublicInput(i) assertions in the method body")
+				"vk.json or a groth16PublicInput(0) assertion in the method body")
 			for _, arg := range e.Args {
 				tc.inferExprType(arg, env)
 			}
@@ -2046,8 +2047,8 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 		// function" error.
 		if id.Name == "groth16Verify" {
 			tc.addError("groth16Verify() is not a lowerable builtin — use bn254MultiPairing4() with explicit proof preparation, " +
-				"or open the method body with assertGroth16WitnessAssistedWithMSM(), bind the statement with groth16PublicInput(i) " +
-				"assertions or vk.json pinnedPublicInputs, and compile with CompileOptions.Groth16WAVKey set. " +
+				"or open the method body with assertGroth16WitnessAssistedWithMSM(), bind the statement with a groth16PublicInput(0) " +
+				"assertion or a vk.json pinnedPublicInputs entry for slot 0, and compile with CompileOptions.Groth16WAVKey set. " +
 				"See integration/go/contracts/Groth16Verifier.runar.go and RollupGroth16WAMSM.runar.go for reference patterns.")
 			for _, arg := range e.Args {
 				tc.inferExprType(arg, env)

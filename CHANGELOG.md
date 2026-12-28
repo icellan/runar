@@ -14,6 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluated the arguments and dropped them, and loading the emitted IR with `--ir` was refused. In an `else`
   branch it could stop the compiler with an internal codegen error. Remove the call. Constructors are not affected.
 
+### Compiler (Go): a Groth16 contract must bind the program key (F-0043)
+
+- **BREAKING (Go):** a method that calls `assertGroth16WitnessAssistedWithMSM` is refused unless public input 0, the SP1
+  program verifying-key hash, is fixed: pinned in the vk.json with `pinnedPublicInputs`, or compared in a top-level
+  `assert(groth16PublicInput(0) == <literal or readonly value>)`. Fixing any one of the five inputs used to be enough.
+  The Groth16 key is shared by every SP1 program, so a contract that fixed only input 2 (the exit code) could be spent
+  with a proof of any other program that exits 0. This applies to `--source`, `--ir`, `runar.CompileCheck` and
+  `runar.CompileCheckWithGroth16VK`. Contracts that already fix input 0 compile to the same bytes. Check outputs
+  already locked by a contract that does not.
+- Input 1, the digest of the committed values, is still not checked by the compiler. A contract that fixes only input 0
+  accepts every proof of that program, whatever it committed.
+
 ### Compilers (all seven tiers): a method cannot be named `super`
 
 - **TS, Go, Rust, Python, Zig, Ruby, Java:** a bare `super(x)` in a method was compiled as the base-constructor call,

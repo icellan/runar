@@ -321,8 +321,8 @@ func Bn254MultiPairing4(
 // public inputs — its only check on the prover-supplied prepared_inputs is
 // an on-curve test — so it accepts an honest proof of any statement the
 // spender chooses. Use AssertGroth16WitnessAssistedWithMSM and bind the
-// statement with vk.json pinnedPublicInputs or Groth16PublicInput(i)
-// assertions. The declaration stays so existing sources fail with that
+// statement with a vk.json pinnedPublicInputs entry for slot 0 or a
+// Groth16PublicInput(0) assertion. The declaration stays so existing sources fail with that
 // diagnostic rather than an unresolved identifier.
 //
 // Mock: no-op.
@@ -345,6 +345,8 @@ func AssertGroth16WitnessAssisted() {}
 // fixes them: pin them with pinnedPublicInputs in the vk.json, or assert on
 // them in the method body via Groth16PublicInput(i) — after the preamble
 // runs they remain on the stack under the tracker names _pub_0 .. _pub_4.
+// The compiler requires scalar 0, the program verifying-key hash, to be fixed
+// one of these two ways; fixing only scalars 1 to 4 does not count.
 //
 // Constraints (enforced by the codegen):
 //
