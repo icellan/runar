@@ -178,7 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one per transaction, before anyone pairs them.
 - The example `compilers/zig/examples/HashToMint.runar.zig` now keeps the covenant after the final mint, with supply 0.
 - Not covered: `addOutput` in a contract in which every continuation method sizes its own outputs. It carries no
-  outpoint hash there, and the authors conserve value across inputs themselves, as before.
+  outpoint hash there, and the authors conserve value across inputs themselves, as before. Also not covered: a method
+  that checks the transaction's outputs itself, with `extractOutputHash` or `requireOutputP2PKH`.
 
 ### Compilers (all seven tiers): `super(...)` only in a constructor
 

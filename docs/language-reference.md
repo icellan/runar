@@ -866,6 +866,13 @@ author's job.
 A method whose only output calls are `addDataOutput` keeps the default
 continuation, which names its input, and this rule accepts it.
 
+The rule sees declared outputs only. A method that checks the outputs itself
+(with `extractOutputHash` or `requireOutputP2PKH`) can have the same flaw: two
+UTXOs, each of which only requires that output 0 pays the owner, are both
+satisfied by one output 0, and so is such a UTXO beside a SINGLE payout. The
+compiler does not detect this. In such a method, require a signature under
+`ALL|FORKID` from the party the coins are owed to.
+
 #### A locktime gate without a domain pin (error, D26)
 
 Consensus reads an `nLockTime` below 500000000 as a block height and one at or
