@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tests: ten cross-tier tests in `tests/` honour `RUNAR_REQUIRE_ALL_COMPILERS` (F-0294)
+
+- With `RUNAR_REQUIRE_ALL_COMPILERS=1`, which the CI job that runs them sets, a missing compiler now fails the test file.
+  These files used to skip the tier. Without the variable nothing changes.
+
 ### CLI: `runar deploy` refuses a key of the other network and an unclear amount (F-0649)
 
 - **BREAKING:** a mainnet WIF with `--network testnet`, or the reverse, is an error. It used to be accepted.

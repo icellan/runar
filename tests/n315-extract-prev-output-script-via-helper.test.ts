@@ -41,6 +41,7 @@ import {
   findRubyBinary,
   findJavaBinary,
 } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -109,6 +110,7 @@ const TIERS = [
   { id: 'java', binary: findJavaBinary(), cwd: join(ROOT, 'compilers/java') },
 ];
 const available = TIERS.filter((t) => t.binary !== null && existsSync(t.cwd));
+requireAllCompilers(TIERS.filter((t) => !available.includes(t)).map((t) => t.id));
 
 const SOURCES = [
   { id: 'helper', source: HELPER_SOURCE },

@@ -44,6 +44,7 @@ import {
   findPythonBinary,
   findRubyBinary,
 } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -98,6 +99,7 @@ const TIERS: Tier[] = [
 ];
 
 const available = TIERS.filter((t) => t.binary !== null && existsSync(t.cwd));
+requireAllCompilers(TIERS.filter((t) => !available.includes(t)).map((t) => t.id));
 
 function mappingCount(tier: Tier, name: string, src: string): number {
   const { cmd, args } = splitCmd(tier.binary);

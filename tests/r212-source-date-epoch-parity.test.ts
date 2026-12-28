@@ -39,6 +39,7 @@ import {
   findRubyBinary,
   findRustBinary,
 } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -152,6 +153,7 @@ function buildTiers(): Tier[] {
 }
 
 const TIERS = buildTiers().filter((t) => t.cmd !== null);
+requireAllCompilers(buildTiers().filter((t) => t.cmd === null).map((t) => t.id));
 
 /**
  * Compile with SOURCE_DATE_EPOCH pinned; return the artifact JSON text.
