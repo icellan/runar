@@ -80,7 +80,8 @@ PY_DSL = REPO_ROOT / "examples" / "python" / "tic-tac-toe" / "TicTacToe.runar.py
 # D25 took it 7804 -> 7715: every continuation method is mutate-only, so they commit under SIGHASH_SINGLE (no change segment, no _changePKH gate); equals the TS reference.
 # F-0097 took it 7715 -> 7729: join also asserts extractAmount(txPreimage) == betAmount (+14); equals the TS reference.
 # F-0169 took it 7729 -> 7988: the lift no longer flattens an if/else-if property-update chain inside a private helper, so placeMove's position dispatch takes the declared-results path (+259); equals the TS reference.
-EXPECTED_BYTES = 7988  # F-0169: +259; F-0097: +14; D25: -89; #180/#213: +42; Ports #170: -36 (six C=1 binding blobs, -6 each); W1: +18 bytes, six 32-bit-extractor zero-pad sites; F-024: +36; N-027: +17; N-045: +8; N-216: -2; N-376: -54 (18 ROT^3 runs); N-397: -3
+# AG-BUG-055 took it 7988 -> 8106: move asserts countOccupied() < 8, so the ninth mark goes through moveAndWin or moveAndTie (+118); equals the TS reference.
+EXPECTED_BYTES = 8106  # AG-BUG-055: +118; F-0169: +259; F-0097: +14; D25: -89; #180/#213: +42; Ports #170: -36 (six C=1 binding blobs, -6 each); W1: +18 bytes, six 32-bit-extractor zero-pad sites; F-024: +36; N-027: +17; N-045: +8; N-216: -2; N-376: -54 (18 ROT^3 runs); N-397: -3
 
 
 def _byte_len(hex_str: str) -> int:

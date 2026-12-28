@@ -152,6 +152,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "tictactoe-join-over")) return probeTicTacToeJoinWithContinuation(10000 + ttt_joinable_bet + 1);
     if (std.mem.eql(u8, probe_case, "tictactoe-move-wrong-player")) return probeTicTacToeMoveWrongPlayer();
     if (std.mem.eql(u8, probe_case, "tictactoe-move-occupied-cell")) return probeTicTacToeMoveOccupiedCell();
+    if (std.mem.eql(u8, probe_case, "tictactoe-move-ninth-mark")) return probeTicTacToeMoveNinthMark();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-before-join-wrong-sig")) return probeTicTacToeCancelBeforeJoinWrongSig();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-before-join-wrong-output")) return probeTicTacToeCancelBeforeJoinWrongOutput();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-wrong-sig-x")) return probeTicTacToeCancelWrongSigX();
@@ -933,6 +934,19 @@ fn probeTicTacToeMoveOccupiedCell() !void {
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     game.move(0, runar.ALICE.pubKey, runar.signTestMessage(runar.ALICE));
     game.move(0, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
+}
+
+fn probeTicTacToeMoveNinthMark() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
+    ticTacToeJoinPaying(&game, ctx, runar.BOB);
+    for ([_]i64{ 0, 1, 2, 4, 3, 5, 7, 6 }, 0..) |position, i| {
+        const who = if (i % 2 == 0) runar.ALICE else runar.BOB;
+        game.move(position, who.pubKey, runar.signTestMessage(who));
+    }
+    game.move(8, runar.ALICE.pubKey, runar.signTestMessage(runar.ALICE));
 }
 
 fn probeTicTacToeCancelBeforeJoinWrongSig() !void {

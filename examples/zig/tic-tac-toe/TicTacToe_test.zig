@@ -55,6 +55,8 @@ test "tic tac toe rejects invalid joins and moves through the real contract" {
     try root.expectAssertFailure("tictactoe-join-over");
     try root.expectAssertFailure("tictactoe-move-wrong-player");
     try root.expectAssertFailure("tictactoe-move-occupied-cell");
+    // The ninth mark must go through moveAndWin or moveAndTie.
+    try root.expectAssertFailure("tictactoe-move-ninth-mark");
 }
 
 test "tic tac toe cancelBeforeJoin validates the real payout output" {

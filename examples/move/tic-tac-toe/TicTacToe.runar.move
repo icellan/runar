@@ -14,6 +14,10 @@
 // 3. Players alternate calling move (non-terminal) or
 //    move_and_win / move_and_tie (terminal).
 // 4. Either player can propose cancel (requires both signatures).
+//
+// No timeout: if a player stops playing, the pot stays locked until both
+// players sign cancel. For real money, add a deadline after which the waiting
+// player is paid.
 module TicTacToe {
     use runar::StatefulSmartContract;
     use runar::types::{PubKey, Sig, ByteString};
@@ -62,6 +66,9 @@ module TicTacToe {
         assert!(self.status == 1, 0);
         assert!(check_sig(sig, player), 0);
         self.assert_correct_player(player);
+        // The ninth mark must go through move_and_win or move_and_tie, which pay out. A full
+        // board leaves no legal move, so only cancel could free the pot.
+        assert!(self.count_occupied() < 8, 0);
         self.place_move(position);
         if (self.turn == 1) {
             self.turn = 2;

@@ -16,6 +16,10 @@ require 'runar'
 #   3. Players alternate calling move() (non-terminal) or
 #      move_and_win() / move_and_tie() (terminal).
 #   4. Either player can propose cancel() (requires both signatures).
+#
+# No timeout: if a player stops playing, the pot stays locked until both
+# players sign cancel. For real money, add a deadline after which the waiting
+# player is paid.
 
 class TicTacToe < Runar::StatefulSmartContract
   prop :player_x,      PubKey,     readonly: true
@@ -70,6 +74,9 @@ class TicTacToe < Runar::StatefulSmartContract
     assert @status == 1
     assert check_sig(sig, player)
     assert_correct_player(player)
+    # The ninth mark must go through move_and_win or move_and_tie, which pay out. A full
+    # board leaves no legal move, so only cancel could free the pot.
+    assert count_occupied() < 8
     place_move(position)
     if @turn == 1
       @turn = 2

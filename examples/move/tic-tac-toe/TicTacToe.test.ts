@@ -135,6 +135,16 @@ describe('TicTacToe (Move)', () => {
       expect(result.success).toBe(false);
     });
 
+    // A full board would leave no legal move, only a cancel signed by both players.
+    it('accepts eight moves and rejects a ninth, which must go through a payout method', () => {
+      const game = makePlayingGame();
+      for (const [i, position] of [0n, 1n, 2n, 4n, 3n, 5n, 7n, 6n].entries()) {
+        const [player, sig] = i % 2 === 0 ? [PLAYER_X, SIG_X] : [PLAYER_O, SIG_O];
+        expect(game.call('move', { position, player, sig }).success).toBe(true);
+      }
+      expect(game.call('move', { position: 8n, player: PLAYER_X, sig: SIG_X }).success).toBe(false);
+    });
+
     it('rejects move when game is not playing', () => {
       const game = makeGame();
       const result = game.call('move', { position: 0n, player: PLAYER_X, sig: SIG_X });

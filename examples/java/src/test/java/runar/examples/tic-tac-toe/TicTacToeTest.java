@@ -104,6 +104,18 @@ class TicTacToeTest {
         assertThrows(AssertionError.class, () -> sim.call("move", Bigint.ZERO, BOB, SIG));
     }
 
+    /** A full board would leave no legal move, only a cancel signed by both players. */
+    @Test
+    void moveRejectsNinthMark() {
+        ContractSimulator sim = simOf(freshGame());
+        joinPaying(sim);
+        int[] cells = {0, 1, 2, 4, 3, 5, 7, 6};
+        for (int i = 0; i < cells.length; i++) {
+            sim.call("move", Bigint.of(cells[i]), i % 2 == 0 ? ALICE : BOB, SIG);
+        }
+        assertThrows(AssertionError.class, () -> sim.call("move", Bigint.of(8), ALICE, SIG));
+    }
+
     @Test
     void moveRejectsWrongPlayer() {
         TicTacToe g = freshGame();

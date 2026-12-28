@@ -103,6 +103,16 @@ RSpec.describe TicTacToe do
       expect { game.move(0, PLAYER_X, Runar::TestKeys::ALICE.test_sig) }.to raise_error(RuntimeError)
     end
 
+    # A full board would leave no legal move, only a cancel signed by both players.
+    it 'accepts eight moves and rejects a ninth' do
+      game = make_playing_game
+      [0, 1, 2, 4, 3, 5, 7, 6].each_with_index do |position, i|
+        who, key = i.even? ? [PLAYER_X, Runar::TestKeys::ALICE] : [PLAYER_O, Runar::TestKeys::BOB]
+        game.move(position, who, key.test_sig)
+      end
+      expect { game.move(8, PLAYER_X, Runar::TestKeys::ALICE.test_sig) }.to raise_error(RuntimeError)
+    end
+
     it 'cannot move when game status is not playing' do
       game = make_game
       expect { game.move(0, PLAYER_X, Runar::TestKeys::ALICE.test_sig) }.to raise_error(RuntimeError)

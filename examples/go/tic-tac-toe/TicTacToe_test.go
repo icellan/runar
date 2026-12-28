@@ -120,6 +120,24 @@ func TestTicTacToe_MoveRejectsOccupied(t *testing.T) {
 	g.Move(4, playerOPK, playerOSig)
 }
 
+// A full board would leave no legal move, only a Cancel signed by both players.
+func TestTicTacToe_MoveRejectsNinthMark(t *testing.T) {
+	g := newPlayingGame()
+	for i, position := range []runar.Bigint{0, 1, 2, 4, 3, 5, 7, 6} {
+		if i%2 == 0 {
+			g.Move(position, playerXPK, playerXSig)
+		} else {
+			g.Move(position, playerOPK, playerOSig)
+		}
+	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected assertion failure for a ninth Move")
+		}
+	}()
+	g.Move(8, playerXPK, playerXSig)
+}
+
 func TestTicTacToe_MoveRejectsWrongPlayer(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {

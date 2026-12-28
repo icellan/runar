@@ -35,6 +35,10 @@ import static runar.lang.Builtins.num2bin;
  * pin the payout shape.
  *
  * <p>Board encoding: 0 = empty, 1 = X, 2 = O.
+ *
+ * <p>No timeout: if a player stops playing, the pot stays locked until both
+ * players sign cancel. For real money, add a deadline after which the waiting
+ * player is paid.
  */
 class TicTacToe extends StatefulSmartContract {
 
@@ -90,6 +94,9 @@ class TicTacToe extends StatefulSmartContract {
         assertThat(this.status.eq(Bigint.ONE));
         assertThat(checkSig(sig, player));
         assertCorrectPlayer(player);
+        // The ninth mark must go through moveAndWin or moveAndTie, which pay out. A full
+        // board leaves no legal move, so only cancel could free the pot.
+        assertThat(countOccupied().lt(Bigint.of(8)));
         placeMove(position);
         if (this.turn.eq(Bigint.ONE)) {
             this.turn = Bigint.TWO;

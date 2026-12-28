@@ -164,6 +164,23 @@ fn test_move_rejects_occupied_cell() {
     game.move_piece(0, player_x(), &player_x_sig());
 }
 
+// A full board would leave no legal move, only a cancel signed by both players.
+#[test]
+fn test_move_rejects_ninth_mark() {
+    let mut game = playing_game();
+    for (i, position) in [0, 1, 2, 4, 3, 5, 7, 6].into_iter().enumerate() {
+        if i % 2 == 0 {
+            game.move_piece(position, player_x(), &player_x_sig());
+        } else {
+            game.move_piece(position, player_o(), &player_o_sig());
+        }
+    }
+    let ninth = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        game.move_piece(8, player_x(), &player_x_sig());
+    }));
+    assert!(ninth.is_err(), "a ninth move was accepted");
+}
+
 #[test]
 #[should_panic]
 fn test_move_rejects_when_not_playing() {

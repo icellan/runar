@@ -21,6 +21,10 @@ use runar::prelude::*;
 ///   - State-mutating: `join`, `move_piece` -- produce a continuation UTXO.
 ///   - Non-mutating terminal: `move_and_win`, `move_and_tie`, `cancel` -- spend
 ///     the UTXO and enforce payout outputs via extract_output_hash.
+///
+/// No timeout: if a player stops playing, the pot stays locked until both
+/// players sign cancel. For real money, add a deadline after which the waiting
+/// player is paid.
 #[runar::contract]
 pub struct TicTacToe {
     #[readonly]
@@ -93,6 +97,9 @@ impl TicTacToe {
         assert!(self.status == 1);
         assert!(check_sig(sig, &player));
         self.assert_correct_player(player.clone());
+        // The ninth mark must go through move_and_win or move_and_tie, which pay out. A full
+        // board leaves no legal move, so only cancel could free the pot.
+        assert!(self.count_occupied() < 8);
         self.place_move(position);
         if self.turn == 1 {
             self.turn = 2;

@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuse the same values.
 - Each `sha256Finalize` call compiles to 22 more bytes, so contracts that use it get a new script.
 
+### Examples: TicTacToe `move` cannot fill the board (AG-BUG-055)
+
+- `move` in all nine source formats, v1 and v2, now refuses the ninth mark. It leads to another round, so a ninth `move`
+  left a full board with no legal move, and only a `cancel` signed by both players could free the pot. The ninth mark
+  must go through `moveAndWin` or `moveAndTie`, and one of them always accepts it. The script grows from 7988 to 8106 bytes.
+- The sources now say that the contract has no timeout. If a player stops playing, the pot stays locked until both sign
+  `cancel`.
+- A game already on chain keeps its old script. Do not play the ninth mark there with `move`.
+
 ### SDKs (Go, Rust, Python, Zig, Ruby, Java): fee rate 0 is valid, a negative rate is refused
 
 - **BREAKING (Go, Java, Zig):** an explicit fee rate of 0 gives a fee of 0. It used to be replaced with 100 sat/KB. Leave

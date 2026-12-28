@@ -14,6 +14,10 @@ class TicTacToe(StatefulSmartContract):
     # compiler's ``expand_fixed_arrays`` pass desugars this to the same 9
     # scalar siblings that v1 declares manually, so this file must compile
     # to byte-identical Bitcoin Script.
+    #
+    # No timeout: if a player stops playing, the pot stays locked until both
+    # players sign cancel. For real money, add a deadline after which the waiting
+    # player is paid.
 
     player_x: Readonly[PubKey]
     bet_amount: Readonly[Bigint]
@@ -53,6 +57,9 @@ class TicTacToe(StatefulSmartContract):
         assert_(self.status == 1)
         assert_(check_sig(sig, player))
         self.assert_correct_player(player)
+        # The ninth mark must go through move_and_win or move_and_tie, which pay out. A full
+        # board leaves no legal move, so only cancel could free the pot.
+        assert_(self.count_occupied() < 8)
         self.place_move(position)
         if self.turn == 1:
             self.turn = 2
