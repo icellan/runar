@@ -26,7 +26,7 @@ import { isCiEnv } from '../env.js';
  * the arm), and the operand each rewrite orphans inside the arm is pruned.
  *
  * What this proves: all seven tiers compile the fixture, fold-ON and fold-OFF,
- * to the same pinned bytes (2,984 bytes) and to the TS reference's optimized
+ * to the same pinned bytes (5,140 bytes) and to the TS reference's optimized
  * ANF, binding for binding (so the gate helpers minted inside an arm carry the
  * same names everywhere); and the script executes with the source's
  * semantics — accepting and rejecting on both arms of each `if` and after the
@@ -44,8 +44,10 @@ import { isCiEnv } from '../env.js';
 const FIXTURE = join(__dirname, 'EcNestedRewrite.runar.ts');
 // sha256 of the hex string every tier must emit, both fold modes.
 // PR B (#180/#213): re-pinned, +7 B (2984 -> 2991): entry width gate on `gatedArms`'s Point param.
-const EXPECTED_HEX_SHA256 = '6355c70e703cc8cdf15c01233437e729d5842e0111a1b5cfb9b0dfcfafb26ecc';
-const EXPECTED_BYTES = 2991;
+// F-0044: re-pinned, +2149 B (2991 -> 5140): the coordinate check in
+// 7 ecPointX / ecPointY calls (307 B each).
+const EXPECTED_HEX_SHA256 = '693f7f2fc3326a7bb5ae08d0ce5d1a4c8d88daff4cb418b6a53cf6c848d02004';
+const EXPECTED_BYTES = 5140;
 
 type FoldMode = 'fold-on' | 'fold-off';
 const FOLD_MODES: FoldMode[] = ['fold-on', 'fold-off'];

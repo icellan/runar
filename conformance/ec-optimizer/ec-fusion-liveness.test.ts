@@ -65,12 +65,15 @@ import { isCiEnv } from '../env.js';
  * PR B (#180/#213): re-pinned for the entry width gate on each method's Point
  * param `p` (6 or 7 B per gated method): 2569268 -> 2569282, 2741959 -> 2741972,
  * 3865980 -> 3866008, 1272263 -> 1272276.
+ * F-0044: re-pinned for the coordinate check, 307 B per ecPointX / ecPointY call:
+ * 2569282 -> 2571124, 2741972 -> 2744121, 3866008 -> 3868464,
+ * 1272276 -> 1273197.
  */
 const FIXTURES = [
-  { file: 'EcFusionLiveness1.runar.ts', sha256: 'd56fb4e5900a72d63794a250a1ea4c3fc285d52cde2138944accad3ebadbc565', bytes: 2569282 },
-  { file: 'EcFusionLiveness2.runar.ts', sha256: '2cc825347fcd22db88a7ba54fed80b5b37b5522527a1476a6cbc524d471648d2', bytes: 2741972 },
-  { file: 'EcFusionLiveness3.runar.ts', sha256: 'e351dd1c523eb80f1982e42d99ef67c812f70a479f6179a7030498ce309b60b6', bytes: 3866008 },
-  { file: 'EcFusionLiveness4.runar.ts', sha256: '1d693c3565962751c493778d7eee7569af53bfe0e6f30c1ed50caa035aebf949', bytes: 1272276 },
+  { file: 'EcFusionLiveness1.runar.ts', sha256: '03c447f73b4ea684f795d27d8d90b1c57e4fb496898305f9e5f27927698510b0', bytes: 2571124 },
+  { file: 'EcFusionLiveness2.runar.ts', sha256: '4af7abc5890ff9459dad66294c8efd6d33d305580385468ef88f624dc23cdded', bytes: 2744121 },
+  { file: 'EcFusionLiveness3.runar.ts', sha256: '0dcbac97681e740518974cc1f594b379e0ced5ed2ecbfccf48c9442c69062589', bytes: 3868464 },
+  { file: 'EcFusionLiveness4.runar.ts', sha256: 'cfea51f83228aae78f3f48b245e2b77fdc6ea5f2fd0a7b4d30b20b539f9f87be', bytes: 1273197 },
 ].map((f) => ({ ...f, path: join(__dirname, f.file) }));
 
 type FoldMode = 'fold-on' | 'fold-off';
@@ -129,6 +132,8 @@ const MUST_SHRINK: Record<string, string> = {
  * PR B (#180/#213): both pins are +7 B for the entry width gate on the Point
  * param `p`: 424655 -> 424662, 848169 -> 848176 (the optimizer-off sizes above
  * are the pre-gate measurements).
+ * F-0044: the second pin is +614 B (848176 -> 848790) for the coordinate check in
+ * its two ecPointX calls.
  */
 const SHARED_INNER: Record<string, { body: string; bytes: number }> = {
   'R9 twice on one inner, then R11 (the n112 shape)': {
@@ -137,7 +142,7 @@ const SHARED_INNER: Record<string, { body: string; bytes: number }> = {
   },
   'R9 twice on one inner, both read': {
     body: 'const g: Point = ecMul(q, 7n); const r: Point = ecMul(g, 2n); const s: Point = ecMul(g, 3n); assert(ecPointX(r) === ex && ecPointX(s) === ey);',
-    bytes: 848176,
+    bytes: 848790,
   },
 };
 

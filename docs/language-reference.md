@@ -1011,11 +1011,11 @@ Conformance fixtures over the default, as compiled locking-script sizes taken fr
 | `verifySLHDSA_SHA2_128f` contract | 533,848 |
 | `verifySLHDSA_SHA2_256f` contract | 733,839 |
 | `verifySLHDSA_SHA2_192f` contract | 787,976 |
-| SchnorrZKP | 874,980 |
+| SchnorrZKP | 876,208 |
 | P-256 primitives | 927,607 |
 | P256Wallet (hybrid) | 955,755 |
 | R1K1Wallet (hybrid) | 956,217 |
-| EC demo, EC primitives | 1,331,645 |
+| EC demo, EC primitives | 1,338,021 |
 | P-384 primitives | 1,882,652 |
 | P384Wallet (hybrid) | 1,958,727 |
 | BN254 pairing (Go compiler only) | 4,723,146 |
