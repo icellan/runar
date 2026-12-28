@@ -1911,11 +1911,14 @@ module RunarCompiler
       #   R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an
       #      array literal, unless `(` touches it (`b || not(d)` is Ruby);
       #   R7: a second `==` / `!=` in one comparison (`b == d == e`).
+      # And, because Ruby reads `not(x) == y` as `(!x) == y`:
+      #   R8: a `not` whose `(` touches it, when an operator follows the
+      #      matching `)`.
       # The earliest offending token is reported with the X-0029 sentence.
       def check_keyword_mix(start, finish, strict)
         fresh = lambda do |in_strict|
           { strict: in_strict, saw_eq: false, first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false,
-            pending_not: -1, not_hit: -1 }
+            pending_not: -1, not_hit: -1, not_at: -1 }
         end
         best = -1
         take = ->(i) { best = i if i >= 0 && (best.negative? || i < best) }
@@ -1932,10 +1935,15 @@ module RunarCompiler
           case kind
           when TOK_LPAREN
             stack << fresh.call(paren_touches?(i) && @tokens[i - 1].kind == TOK_IDENT)
+            stack.last[:not_at] = i - 1 if paren_touches?(i) && @tokens[i - 1].kind == TOK_NOT
           when TOK_LBRACKET
             stack << fresh.call(true)
           when TOK_RPAREN, TOK_RBRACKET
-            judge.call(stack.pop) if stack.length > 1
+            if stack.length > 1
+              judge.call(stack.pop)
+              follow = [TOK_RPAREN, TOK_RBRACKET, TOK_COMMA, TOK_OR, TOK_AND, TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION, TOK_COLON]
+              take.call(g[:not_at]) if i + 1 < finish && !follow.include?(@tokens[i + 1].kind)
+            end
           when TOK_COMMA
             judge.call(g)
             stack[-1] = fresh.call(g[:strict])

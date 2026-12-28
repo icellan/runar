@@ -746,6 +746,8 @@ func TestX0030_RubyKeywordPrecedenceRefused(t *testing.T) {
 		{"assert not b || d", 11, "not"},
 		{"assert b || not d", 16, "not"},
 		{"assert b == d == e", 18, "=="},
+		{"assert not(b) == d", 11, "not"},
+		{"assert b || not(b) == d", 16, "not"},
 		{"assert (not b ? d : e)", 12, "not"},
 		{"x = not b || d", 8, "not"},
 	} {
@@ -766,6 +768,8 @@ func TestX0030_RubyKeywordPrecedenceRefused(t *testing.T) {
 		"assert (not b or d)",
 		"x = (b or d)",
 		"assert not b",
+		"assert not (b) == d",
+		"x = (not(b)) == d",
 	} {
 		if res := ParseRuby([]byte(x0030Src(body)), "KwMix.runar.rb"); len(res.Errors) != 0 {
 			t.Errorf("%s: unexpected errors %v", body, res.Errors)

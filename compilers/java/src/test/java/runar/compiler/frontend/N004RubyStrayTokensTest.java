@@ -187,6 +187,8 @@ class N004RubyStrayTokensTest {
             {"assert not b || d", "11", "not"},
             {"assert b || not d", "16", "not"},
             {"assert b == d == e", "18", "=="},
+            {"assert not(b) == d", "11", "not"},
+            {"assert b || not(b) == d", "16", "not"},
             {"assert (not b ? d : e)", "12", "not"},
             {"x = not b || d", "8", "not"},
         };
@@ -201,7 +203,9 @@ class N004RubyStrayTokensTest {
                 "assert (not b == d)",
                 "assert (not b or d)",
                 "x = (b or d)",
-                "assert not b")) {
+                "assert not b",
+                "assert not (b) == d",
+                "x = (not(b)) == d")) {
             assertDoesNotThrow(() -> ParserDispatch.parse(x0030Src(body), "KwMix.runar.rb"), body);
         }
     }

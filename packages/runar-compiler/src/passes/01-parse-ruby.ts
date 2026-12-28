@@ -97,6 +97,11 @@ const RB_VALUE_END: ReadonlySet<TokenType> = new Set<TokenType>([
   'ident', 'ivar', 'number', 'string', 'hexstring', 'true', 'false', 'nil', ')', ']',
 ]);
 
+/** X-0030 (R8): the tokens that may follow the `)` of a `not(...)`. */
+const RB_OPERAND_FOLLOW: ReadonlySet<TokenType> = new Set<TokenType>([
+  ')', ']', ',', 'or', 'and', '||', '&&', '?', ':',
+]);
+
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Token[] {
   const tokens: Token[] = [];
   const lines = source.split('\n');
@@ -687,11 +692,14 @@ class RbParser {
    *   R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an array
    *       literal, unless `(` touches it (`b || not(d)` is Ruby);
    *   R7: a second `==` / `!=` in one comparison (`b == d == e`).
+   * And, because Ruby reads `not(x) == y` as `(!x) == y`:
+   *   R8: a `not` whose `(` touches it, when an operator follows the
+   *       matching `)`.
    * The earliest offending token is reported with the X-0029 sentence.
    */
   private checkKeywordMix(start: number, end: number, strict: boolean): void {
-    interface Group { strict: boolean; sawEq: boolean; firstKw: number; sawOr: boolean; andAfterOr: number; sawSym: boolean; pendingNot: number; notHit: number }
-    const fresh = (inStrict: boolean): Group => ({ strict: inStrict, sawEq: false, firstKw: -1, sawOr: false, andAfterOr: -1, sawSym: false, pendingNot: -1, notHit: -1 });
+    interface Group { notAt: number; strict: boolean; sawEq: boolean; firstKw: number; sawOr: boolean; andAfterOr: number; sawSym: boolean; pendingNot: number; notHit: number }
+    const fresh = (inStrict: boolean): Group => ({ notAt: -1, strict: inStrict, sawEq: false, firstKw: -1, sawOr: false, andAfterOr: -1, sawSym: false, pendingNot: -1, notHit: -1 });
     let best = -1;
     const take = (i: number) => { if (i >= 0 && (best < 0 || i < best)) best = i; };
     const judge = (g: Group) => {
@@ -708,10 +716,16 @@ class RbParser {
         case '(': {
           const callee = this.tokens[i - 1];
           stack.push(fresh(callee?.type === 'ident' && touches(callee, this.tokens[i], callee.value.length)));
+          if (callee?.type === 'not' && touches(callee, this.tokens[i], 3)) stack[stack.length - 1]!.notAt = i - 1;
           break;
         }
         case '[': stack.push(fresh(true)); break;
-        case ')': case ']': if (stack.length > 1) judge(stack.pop()!); break;
+        case ')': case ']':
+          if (stack.length > 1) {
+            judge(stack.pop()!);
+            if (i + 1 < end && !RB_OPERAND_FOLLOW.has(this.tokens[i + 1]!.type)) take(g.notAt);
+          }
+          break;
         case ',': judge(g); stack[stack.length - 1] = fresh(g.strict); break;
         case '==': case '!=':
           if (g.sawEq) take(i);

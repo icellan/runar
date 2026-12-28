@@ -2345,6 +2345,8 @@ const Parser = struct {
         saw_sym: bool = false,
         pending_not: ?usize = null,
         not_hit: ?usize = null,
+        /// The `not` whose `(` opened this group and touches it.
+        not_at: ?usize = null,
     };
 
     fn kwTake(best: *?usize, i: ?usize) void {
@@ -2402,6 +2404,9 @@ const Parser = struct {
     ///   - R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an
     ///     array literal, unless `(` touches it (`b || not(d)` is Ruby);
     ///   - R7: a second `==` / `!=` in one comparison (`b == d == e`).
+    /// And, because Ruby reads `not(x) == y` as `(!x) == y`:
+    ///   - R8: a `not` whose `(` touches it, when an operator follows the
+    ///     matching `)`.
     /// The earliest offending token is reported with the X-0029 sentence.
     fn checkKeywordMix(self: *Parser, start: usize, end: usize, strict: bool) void {
         var best: ?usize = null;
@@ -2413,11 +2418,21 @@ const Parser = struct {
             const g = &stack.items[stack.items.len - 1];
             const kind = self.tokens[i].kind;
             switch (kind) {
-                .lparen => stack.append(self.allocator, .{ .strict = self.parenTouches(i) and self.tokens[i - 1].kind == .ident }) catch return,
+                .lparen => {
+                    const touches = self.parenTouches(i);
+                    stack.append(self.allocator, .{
+                        .strict = touches and self.tokens[i - 1].kind == .ident,
+                        .not_at = if (touches and self.tokens[i - 1].kind == .kw_not) i - 1 else null,
+                    }) catch return;
+                },
                 .lbracket => stack.append(self.allocator, .{ .strict = true }) catch return,
                 .rparen, .rbracket => {
                     if (stack.items.len > 1) {
-                        kwJudge(&best, stack.items[stack.items.len - 1]);
+                        kwJudge(&best, g.*);
+                        if (i + 1 < end and i + 1 < self.tokens.len) switch (self.tokens[i + 1].kind) {
+                            .rparen, .rbracket, .comma, .kw_or, .kw_and, .pipe_pipe, .amp_amp, .question, .colon => {},
+                            else => kwTake(&best, g.not_at),
+                        };
                         stack.items.len -= 1;
                     }
                 },
@@ -3558,6 +3573,8 @@ test "X-0030 rb keyword or/and/not refused where Ruby precedence differs" {
         .{ "assert not b || d", "KwMix.runar.rb:13:11: Unsupported statement starting with 'not'" },
         .{ "assert b || not d", "KwMix.runar.rb:13:16: Unsupported statement starting with 'not'" },
         .{ "assert b == d == e", "KwMix.runar.rb:13:18: Unsupported statement starting with '=='" },
+        .{ "assert not(b) == d", "KwMix.runar.rb:13:11: Unsupported statement starting with 'not'" },
+        .{ "assert b || not(b) == d", "KwMix.runar.rb:13:16: Unsupported statement starting with 'not'" },
         .{ "assert (not b ? d : e)", "KwMix.runar.rb:13:12: Unsupported statement starting with 'not'" },
         .{ "x = not b || d", "KwMix.runar.rb:13:8: Unsupported statement starting with 'not'" },
     };

@@ -973,11 +973,13 @@ struct RbKwGroup {
     saw_sym: bool,
     pending_not: Option<usize>,
     not_hit: Option<usize>,
+    /// The `not` whose `(` opened this group and touches it.
+    not_at: Option<usize>,
 }
 
 impl RbKwGroup {
     fn new(strict: bool) -> Self {
-        RbKwGroup { strict, saw_eq: false, first_kw: None, saw_or: false, and_after_or: None, saw_sym: false, pending_not: None, not_hit: None }
+        RbKwGroup { strict, saw_eq: false, first_kw: None, saw_or: false, and_after_or: None, saw_sym: false, pending_not: None, not_hit: None, not_at: None }
     }
 }
 
@@ -2412,6 +2414,9 @@ impl<'a> RbParser<'a> {
     ///   - R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an
     ///     array literal, unless `(` touches it (`b || not(d)` is Ruby);
     ///   - R7: a second `==` / `!=` in one comparison (`b == d == e`).
+    /// And, because Ruby reads `not(x) == y` as `(!x) == y`:
+    ///   - R8: a `not` whose `(` touches it, when an operator follows the
+    ///     matching `)`.
     /// The earliest offending token is reported with the X-0029 sentence.
     fn check_keyword_mix(&mut self, start: usize, end: usize, strict: bool) {
         let mut best: Option<usize> = None;
@@ -2433,14 +2438,31 @@ impl<'a> RbParser<'a> {
         let mut i = start;
         while i < end && i < self.tokens.len() {
             match self.tokens[i] {
-                Token::LParen => stack.push(RbKwGroup::new(
-                    matches!(i.checked_sub(1).map(|p| &self.tokens[p]), Some(Token::Ident(name)) if self.paren_touches(i, name.len())),
-                )),
+                Token::LParen => {
+                    let before = i.checked_sub(1).map(|p| &self.tokens[p]);
+                    let mut g = RbKwGroup::new(
+                        matches!(before, Some(Token::Ident(name)) if self.paren_touches(i, name.len())),
+                    );
+                    if before == Some(&Token::Not) && self.paren_touches(i, "not".len()) {
+                        g.not_at = Some(i - 1);
+                    }
+                    stack.push(g);
+                }
                 Token::LBracket => stack.push(RbKwGroup::new(true)),
                 Token::RParen | Token::RBracket => {
                     if stack.len() > 1 {
                         let g = stack.pop().unwrap();
                         judge(&mut best, &g);
+                        let ends_operand = matches!(
+                            self.tokens.get(i + 1),
+                            Some(
+                                Token::RParen | Token::RBracket | Token::Comma | Token::Or | Token::And
+                                    | Token::OrOr | Token::AndAnd | Token::Question | Token::Colon
+                            )
+                        );
+                        if i + 1 < end && !ends_operand {
+                            take(&mut best, g.not_at);
+                        }
                     }
                 }
                 Token::Comma => {

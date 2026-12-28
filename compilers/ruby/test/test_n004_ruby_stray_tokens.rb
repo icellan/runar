@@ -186,6 +186,8 @@ class TestN004RubyStrayTokens < Minitest::Test
       ['assert not b || d', 11, 'not'],
       ['assert b || not d', 16, 'not'],
       ['assert b == d == e', 18, '=='],
+      ['assert not(b) == d', 11, 'not'],
+      ['assert b || not(b) == d', 16, 'not'],
       ['assert (not b ? d : e)', 12, 'not'],
       ['x = not b || d', 8, 'not'],
     ].each do |body, at, tok|
@@ -198,6 +200,8 @@ class TestN004RubyStrayTokens < Minitest::Test
       'assert (not b or d)',
       'x = (b or d)',
       'assert not b',
+      'assert not (b) == d',
+      'x = (not(b)) == d',
     ].each do |body|
       r = RunarCompiler::Frontend.parse_ruby(x0030_src(body), 'KwMix.runar.rb')
       assert_empty r.errors.map(&:message), body

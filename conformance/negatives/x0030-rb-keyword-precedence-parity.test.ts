@@ -46,6 +46,11 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //       chain that mixes `==` and `!=` in some positions, such as
 //       `x = b == d != e`; its older parser and Ruby 2.6 refuse it. It is
 //       refused here everywhere.)
+// And one more shape that Ruby reads differently:
+//   R8  a `not` whose `(` touches it must end its operand at the matching `)`.
+//       Ruby reads `not(x) == y` as `(!x) == y`; the tiers read it as
+//       `!(x == y)`. On Bigints, where Ruby's `!x` is always false, the two
+//       disagree. The spaced `not (x) == y` is `!(x == y)` in Ruby and stays.
 // The earliest offending token is reported with the X-0029 sentence
 // "Unsupported statement starting with '<tok>'" at `<file>:<line>:<col>`
 // (1-based line, 0-based column). A command-form assert argument that
@@ -218,6 +223,15 @@ const BAD: Bad[] = [
   line13('assert b || d == e == b', '==', 19),
   { name: '(R7) if condition', text: rb('if b == d == e\n      assert e\n    end\n    assert d'), at: '13:14', tok: '==' },
   { name: '(R7) right-hand side', text: rb('x = b == d != e\n    assert x'), at: '13:15', tok: '!=' },
+  // R8: an operator after not(...)
+  { name: '(R8) assert not(x) == y', text: rb('x = a\n    y = @k\n    assert not(x) == y'), at: '15:11', tok: 'not' },
+  { name: '(R8) assert b || not(x) == y', text: rb('x = a\n    y = @k\n    assert b || not(x) == y'), at: '15:16', tok: 'not' },
+  { name: '(R8) assert(b && not(d) != e)', text: rb('assert(b && not(d) != e)'), at: '13:16', tok: 'not' },
+  { name: '(R8) assert b ? not(a) < @k : e', text: rb('assert b ? not(a) < @k : e'), at: '13:15', tok: 'not' },
+  { name: '(R8) arithmetic', text: rb('assert not(a) + 1 == @k'), at: '13:11', tok: 'not' },
+  { name: '(R8) if condition', text: rb('if not(a) == @k\n      assert e\n    end\n    assert d'), at: '13:7', tok: 'not' },
+  { name: '(R8) right-hand side', text: rb('x = not(b) == d\n    assert x'), at: '13:8', tok: 'not' },
+  { name: '(R8) array element', text: rb('x = [not(b) == d, e]\n    assert x[0]'), at: '13:9', tok: 'not' },
   // X-0029 keeps its single diagnostic for a depth-0 keyword in a command-form
   // assert (already refused before X-0030; a regression row, not a red one).
   line13('assert not b || d or e', 'or'),
@@ -247,6 +261,9 @@ const SAME: Same[] = [
   { name: 'assert((b or d))', text: rb('assert((b or d))'), control: rb('assert(b || d)') },
   { name: 'assert b || not(d)', text: rb('assert b || not(d)'), control: rb('assert(b || !d)') },
   { name: 'assert b ? not(d) : e', text: rb('assert b ? not(d) : e'), control: rb('assert(b ? !d : e)') },
+  { name: 'assert not (b) == d, spaced', text: rb('assert not (b) == d'), control: rb('assert(!(b == d))') },
+  { name: 'x = (not(b)) == d', text: rb('x = (not(b)) == d\n    assert x'), control: rb('x = ((!b) == d)\n    assert(x)') },
+  { name: 'assert (not(b) or d)', text: rb('assert (not(b) or d)'), control: rb('assert(!b || d)') },
   { name: 'assert(not b)', text: rb('assert(not b)'), control: rb('assert(!b)') },
   { name: 'x = (b == d) == e', text: rb('x = (b == d) == e\n    assert x'), control: rb('x = ((b == d) == e)\n    assert(x)') },
   { name: 'b == d on both sides of ||', text: rb('assert b == d || d == e'), control: rb('assert((b == d) || (d == e))') },

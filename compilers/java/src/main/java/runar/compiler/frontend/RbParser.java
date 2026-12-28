@@ -736,6 +736,8 @@ public final class RbParser {
             boolean sawSym = false;
             int pendingNot = -1;
             int notHit = -1;
+            /** The {@code not} whose {@code (} opened this group and touches it. */
+            int notAt = -1;
 
             KwGroup(boolean strict) {
                 this.strict = strict;
@@ -752,6 +754,14 @@ public final class RbParser {
             if (g.strict || g.sawSym) kwTake(g.firstKw);
             kwTake(g.andAfterOr);
             kwTake(g.notHit);
+        }
+
+        /** Whether a token may follow the {@code )} of a {@code not(...)} (rule R8 of checkKeywordMix). */
+        private static boolean endsOperand(TK k) {
+            return switch (k) {
+                case RPAREN, RBRACKET, COMMA, OR, AND, PIPEPIPE, AMPAMP, QUESTION, COLON -> true;
+                default -> false;
+            };
         }
 
         /** Whether token i is a {@code (} right after token i-1 on the same line, as in {@code f(} and {@code not(}. */
@@ -808,6 +818,11 @@ public final class RbParser {
          *   <li>R7: a second {@code ==} / {@code !=} in one comparison
          *       ({@code b == d == e}).</li>
          * </ul>
+         * And, because Ruby reads {@code not(x) == y} as {@code (!x) == y}:
+         * <ul>
+         *   <li>R8: a {@code not} whose {@code (} touches it, when an operator
+         *       follows the matching {@code )}.</li>
+         * </ul>
          * The earliest offending token is reported with the X-0029 sentence.
          */
         void checkKeywordMix(int start, int end, boolean strict) {
@@ -819,10 +834,14 @@ public final class RbParser {
                 TK k = tokens.get(i).kind;
                 if (k == TK.LPAREN) {
                     stack.push(new KwGroup(parenTouches(i) && tokens.get(i - 1).kind == TK.IDENT));
+                    if (parenTouches(i) && tokens.get(i - 1).kind == TK.NOT) stack.peek().notAt = i - 1;
                 } else if (k == TK.LBRACKET) {
                     stack.push(new KwGroup(true));
                 } else if (k == TK.RPAREN || k == TK.RBRACKET) {
-                    if (stack.size() > 1) kwJudge(stack.pop());
+                    if (stack.size() > 1) {
+                        kwJudge(stack.pop());
+                        if (i + 1 < end && !endsOperand(tokens.get(i + 1).kind)) kwTake(g.notAt);
+                    }
                 } else if (k == TK.COMMA) {
                     kwJudge(g);
                     stack.pop();

@@ -1884,11 +1884,16 @@ class _RbParser:
           (``b || not(d)`` is Ruby);
         - R7: a second ``==`` / ``!=`` in one comparison (``b == d == e``).
 
+        And, because Ruby reads ``not(x) == y`` as ``(!x) == y``:
+
+        - R8: a ``not`` whose ``(`` touches it, when an operator follows the
+          matching ``)``.
+
         The earliest offending token is reported with the X-0029 sentence."""
 
         def fresh(in_strict: bool) -> dict:
             return {"strict": in_strict, "saw_eq": False, "first_kw": -1, "saw_or": False, "and_after_or": -1,
-                    "saw_sym": False, "pending_not": -1, "not_hit": -1}
+                    "saw_sym": False, "pending_not": -1, "not_hit": -1, "not_at": -1}
 
         best = -1
 
@@ -1910,11 +1915,18 @@ class _RbParser:
             kind = self._tokens[i].kind
             if kind == TOK_LPAREN:
                 stack.append(fresh(self._paren_touches(i) and self._tokens[i - 1].kind == TOK_IDENT))
+                if self._paren_touches(i) and self._tokens[i - 1].kind == TOK_NOT:
+                    stack[-1]["not_at"] = i - 1
             elif kind == TOK_LBRACKET:
                 stack.append(fresh(True))
             elif kind in (TOK_RPAREN, TOK_RBRACKET):
                 if len(stack) > 1:
                     judge(stack.pop())
+                    if i + 1 < end and self._tokens[i + 1].kind not in (
+                        TOK_RPAREN, TOK_RBRACKET, TOK_COMMA, TOK_OR, TOK_AND, TOK_PIPEPIPE,
+                        TOK_AMPAMP, TOK_QUESTION, TOK_COLON,
+                    ):
+                        take(g["not_at"])
             elif kind == TOK_COMMA:
                 judge(g)
                 stack[-1] = fresh(g["strict"])

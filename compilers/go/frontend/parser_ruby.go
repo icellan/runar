@@ -1956,12 +1956,12 @@ func (p *rbParser) parseStrictExpression() Expression {
 
 // rbKwGroup is one parenthesis/bracket group of checkKeywordMix.
 type rbKwGroup struct {
-	firstKw, andAfterOr, pendingNot, notHit int
-	sawOr, sawSym, strict, sawEq            bool
+	firstKw, andAfterOr, pendingNot, notHit, notAt int
+	sawOr, sawSym, strict, sawEq                   bool
 }
 
 func newRbKwGroup(strict bool) rbKwGroup {
-	return rbKwGroup{strict: strict, firstKw: -1, andAfterOr: -1, pendingNot: -1, notHit: -1}
+	return rbKwGroup{strict: strict, firstKw: -1, andAfterOr: -1, pendingNot: -1, notHit: -1, notAt: -1}
 }
 
 // parenTouches reports whether token i is a `(` right after token i-1 on the
@@ -1972,6 +1972,17 @@ func (p *rbParser) parenTouches(i int) bool {
 	}
 	w := p.tokens[i-1]
 	return w.line == p.tokens[i].line && w.col+len(w.value) == p.tokens[i].col
+}
+
+// endsOperand reports whether the token at i may follow the `)` of a
+// `not(...)` (rule R8 of checkKeywordMix).
+func (p *rbParser) endsOperand(i int) bool {
+	switch p.tokens[i].kind {
+	case rbTokRParen, rbTokRBracket, rbTokComma, rbTokOr, rbTokAnd, rbTokPipePipe, rbTokAmpAmp,
+		rbTokQuestion, rbTokColon:
+		return true
+	}
+	return false
 }
 
 // notNeedsParens reports whether Ruby refuses the `not` at token i unless a
@@ -2015,6 +2026,10 @@ func (p *rbParser) notNeedsParens(i int) bool {
 //     literal, unless `(` touches it (`b || not(d)` is Ruby);
 //   - R7: a second `==` / `!=` in one comparison (`b == d == e`).
 //
+// And, because Ruby reads `not(x) == y` as `(!x) == y`:
+//   - R8: a `not` whose `(` touches it, when an operator follows the matching
+//     `)`.
+//
 // The earliest offending token is reported with the X-0029 sentence.
 func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
 	best := -1
@@ -2035,12 +2050,19 @@ func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
 		g := &stack[len(stack)-1]
 		switch p.tokens[i].kind {
 		case rbTokLParen:
-			stack = append(stack, newRbKwGroup(p.parenTouches(i) && p.tokens[i-1].kind == rbTokIdent))
+			ng := newRbKwGroup(p.parenTouches(i) && p.tokens[i-1].kind == rbTokIdent)
+			if p.parenTouches(i) && p.tokens[i-1].kind == rbTokNot {
+				ng.notAt = i - 1
+			}
+			stack = append(stack, ng)
 		case rbTokLBracket:
 			stack = append(stack, newRbKwGroup(true))
 		case rbTokRParen, rbTokRBracket:
 			if len(stack) > 1 {
-				judge(stack[len(stack)-1])
+				judge(*g)
+				if i+1 < end && !p.endsOperand(i+1) {
+					take(g.notAt)
+				}
 				stack = stack[:len(stack)-1]
 			}
 		case rbTokComma:

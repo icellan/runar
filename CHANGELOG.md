@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     spaced `assert (b or d)` is Ruby and stays, as does `assert((b or d))`.
   - `not` right after `||`, `&&`, `?`, `:` or `,`, or first in an array literal: `b || not d`. `b || not(d)` stays.
   - A second `==` or `!=` in one comparison: `b == d == e`. Use parentheses.
+- **BREAKING:** an operator after a `not(...)` is refused: `assert not(x) == y`, `b || not(x) == y`. Ruby reads it as
+  `(!x) == y`; the compilers read it as `!(x == y)`, and on Bigints the script accepted spends that Ruby rejects. Write
+  `(not(x)) == y` or `not (x == y)`.
 - No contract in this repository uses these shapes, and accepted programs compile to the same bytes.
 
 ### SDK (TypeScript, Go, Python, Zig, Ruby, Java): RPC credentials do not go over plain http to a remote node (F-0073, X-0001)

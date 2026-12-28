@@ -185,6 +185,8 @@ def _x0030_src(body: str) -> str:
     ("assert not b || d", 11, "not"),
     ("assert b || not d", 16, "not"),
     ("assert b == d == e", 18, "=="),
+    ("assert not(b) == d", 11, "not"),
+    ("assert b || not(b) == d", 16, "not"),
     ("assert (not b ? d : e)", 12, "not"),
     ("x = not b || d", 8, "not"),
 ])
@@ -200,6 +202,8 @@ def test_x0030_keyword_precedence_divergence_is_refused(body, at, tok):
     "assert (not b or d)",
     "x = (b or d)",
     "assert not b",
+    "assert not (b) == d",
+    "x = (not(b)) == d",
 ])
 def test_x0030_same_reading_shapes_still_parse(body):
     r = parse_source(_x0030_src(body), "KwMix.runar.rb")
