@@ -4337,6 +4337,15 @@
       "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally",
       "date": "2026-12-28",
       "review-status": "pending"
+    },
+    {
+      "path": "conformance/sdk-envelope/outer-type-vectors.json",
+      "sha256": "ca3b0c950775cd087999187f7734696dc7bc41f8e5de4f1bcc380666634f67dc",
+      "verified-against": "second-implementation",
+      "reason": "F-0061 (user decision 2026-12-28): NEW shared envelope vectors, no existing golden moved. Written by a script from the rule (a wrong-typed outer field is refused; N.0 is accepted; a decode error counts as the refusal) and signed with private key 1 by packages/runar-py/runar/ecdsa.py. Verified against: the TS, Go and Rust SDKs, which are unchanged, replay every row; so do the Python, Ruby and Java SDKs after the fix. Zig has no envelope decoder. The path is not one of the gate's golden patterns; the entry records where the file comes from.",
+      "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally",
+      "date": "2026-12-28",
+      "review-status": "pending"
     }
   ]
 }

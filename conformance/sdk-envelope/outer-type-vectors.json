@@ -1,0 +1,238 @@
+{
+  "description": "F-0061. The outer envelope fields with a wrong type. Decode wire_text with the JSON parser of the SDK, build a SignedEnvelope from it the way the SDK does (Python from_dict, Ruby from_h, Java fromMap, the typed decoder in Go and Rust) and verify at verify_now_ms. expect_ok false: the result is reason, or the typed decoder refuses the text, which counts as the same verdict. typed_decoder_may_refuse: the Go and Rust decoders refuse a number written with a fraction, the other SDKs accept N.0. Every signature is valid (private key 1) for a payload that holds the value a converting SDK would read, so a conversion shows as ok. Zig has no decoder for the envelope and does not replay this file.",
+  "verify_now_ms": 1700000000500,
+  "vectors": [
+    {
+      "_vector_id": "oc1-control",
+      "expect_ok": true,
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "oc2-nonce-integral-fraction",
+      "expect_ok": true,
+      "typed_decoder_may_refuse": true,
+      "_notes": "JSON.parse gives the integer; Go and Rust refuse the token in their decoder.",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000.0,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "oc3-expires-integral-fraction",
+      "expect_ok": true,
+      "typed_decoder_may_refuse": true,
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000.0}"
+    },
+    {
+      "_vector_id": "on-string",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":\"1700000000000\",\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-string-with-suffix",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":\"1700000000000abc\",\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-empty-string",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":\"\",\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-fraction",
+      "expect_ok": false,
+      "reason": "envelope-mismatch",
+      "_notes": "The inner value is what truncation gives.",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1}\",\"sig\":\"30440220238047b9a511ab0ee1e7d6867f0f7b413f729e036ac0003f787da630b7b21a37022057969477f8b7f21f545af4ccd0ace4ee35c5fc1f35784e0abe24fe29a206fbe0\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1.5,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-true",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1}\",\"sig\":\"30440220238047b9a511ab0ee1e7d6867f0f7b413f729e036ac0003f787da630b7b21a37022057969477f8b7f21f545af4ccd0ace4ee35c5fc1f35784e0abe24fe29a206fbe0\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":true,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-false",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":false,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-null",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":null,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-missing",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-zero",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":0,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-array",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":[1700000000000],\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-object",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":{},\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-beyond-2^64",
+      "expect_ok": false,
+      "reason": "envelope-mismatch",
+      "_notes": "The inner value is what a wrap to 64 bits gives.",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1}\",\"sig\":\"30440220238047b9a511ab0ee1e7d6867f0f7b413f729e036ac0003f787da630b7b21a37022057969477f8b7f21f545af4ccd0ace4ee35c5fc1f35784e0abe24fe29a206fbe0\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":18446744073709551617,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "on-exponent-overflow",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1e400,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "oe-string",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":\"1700000030000\"}"
+    },
+    {
+      "_vector_id": "oe-string-with-suffix",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":\"1700000030000abc\"}"
+    },
+    {
+      "_vector_id": "oe-empty-string",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":\"\"}"
+    },
+    {
+      "_vector_id": "oe-fraction",
+      "expect_ok": false,
+      "reason": "envelope-mismatch",
+      "_notes": "The inner value is what truncation gives.",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000.5}"
+    },
+    {
+      "_vector_id": "oe-true",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":true}"
+    },
+    {
+      "_vector_id": "oe-false",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":false}"
+    },
+    {
+      "_vector_id": "oe-null",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":null}"
+    },
+    {
+      "_vector_id": "oe-missing",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000}"
+    },
+    {
+      "_vector_id": "oe-zero",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":0}"
+    },
+    {
+      "_vector_id": "oe-array",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":[1700000030000]}"
+    },
+    {
+      "_vector_id": "oe-object",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":{}}"
+    },
+    {
+      "_vector_id": "oe-beyond-2^64",
+      "expect_ok": false,
+      "reason": "envelope-mismatch",
+      "_notes": "The inner value is what a wrap to 64 bits gives.",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":18446745773709581616}"
+    },
+    {
+      "_vector_id": "oe-exponent-overflow",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1e400}"
+    },
+    {
+      "_vector_id": "os-payload-number",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":5,\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-payload-null",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":null,\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-payload-missing",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-sig-number",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":5,\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-sig-null",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":null,\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-sig-missing",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"pubkey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-pubkey-number",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":5,\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-pubkey-null",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"pubkey\":null,\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    },
+    {
+      "_vector_id": "os-pubkey-missing",
+      "expect_ok": false,
+      "reason": "missing-fields",
+      "wire_text": "{\"payload\":\"{\\\"expiresAt\\\":1700000030000,\\\"nonce\\\":1700000000000}\",\"sig\":\"3044022067360ef653c6a7554e06bd820443ee5c30b24b82a75373d8b9f70dd0ad1e1c8e02204aae5b3d8ff1eea1a6a7b457af24cd0e6a2a24e668c64b65591ab2e8827fa7fb\",\"nonce\":1700000000000,\"expiresAt\":1700000030000}"
+    }
+  ]
+}

@@ -355,14 +355,45 @@ public final class Envelope {
             return m;
         }
 
+        /**
+         * Build an envelope from decoded JSON. {@code nonce} and {@code expiresAt}
+         * must be whole numbers in the long range; {@code 5.0} is 5. Nothing is
+         * converted, truncated or wrapped (F-0061).
+         *
+         * @throws IllegalArgumentException if a field has a wrong type, or if
+         *     nonce or expiresAt is missing. A missing string stays null, and
+         *     verify then answers missing-fields.
+         */
         public static SignedEnvelope fromMap(Map<String, Object> m) {
             return new SignedEnvelope(
-                (String) m.get("payload"),
-                (String) m.get("sig"),
-                (String) m.get("pubkey"),
-                ((Number) m.get("nonce")).longValue(),
-                ((Number) m.get("expiresAt")).longValue()
+                stringField(m, "payload"),
+                stringField(m, "sig"),
+                stringField(m, "pubkey"),
+                integerField(m, "nonce"),
+                integerField(m, "expiresAt")
             );
+        }
+
+        private static String stringField(Map<String, Object> m, String field) {
+            Object v = m.get(field);
+            if (v == null || v instanceof String) return (String) v;
+            throw new IllegalArgumentException("signed envelope: " + field + " must be a string");
+        }
+
+        private static long integerField(Map<String, Object> m, String field) {
+            Object v = m.get(field);
+            if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte) {
+                return ((Number) v).longValue();
+            }
+            if (v instanceof BigInteger && ((BigInteger) v).bitLength() < 64) {
+                return ((BigInteger) v).longValue();
+            }
+            if (v instanceof Double || v instanceof Float) {
+                double d = ((Number) v).doubleValue();
+                if (d == Math.rint(d) && Math.abs(d) <= 9007199254740991.0) return (long) d;
+            }
+            throw new IllegalArgumentException(
+                "signed envelope: " + field + " must be a whole number in the 64-bit range");
         }
     }
 

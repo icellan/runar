@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDKs (Python, Ruby, Java): a wrong-typed envelope field is refused, not converted (F-0061)
+
+- **BREAKING (Python):** `SignedEnvelope.from_dict` no longer calls `int()` on `nonce` and `expiresAt`, and
+  `verify_envelope` answers `missing-fields` for a field with a wrong type. `"nonce": "1700000000000"` used to verify as
+  `ok`. A missing field is also `missing-fields`; it used to raise `KeyError`.
+- **BREAKING (Ruby):** `SignedEnvelope.from_h` no longer calls `to_i`, with the same result. `"nonce": "1700000000000abc"`
+  used to verify as `ok`.
+- **BREAKING (Java):** `SignedEnvelope.fromMap` throws `IllegalArgumentException`, naming the field, for a wrong type, a
+  missing `nonce` or `expiresAt`, a fraction, or a number past 64 bits. It used to throw `ClassCastException` or
+  `NullPointerException`, cut off a fraction, and wrap a large number.
+- A whole number written with a fraction (`1700000000000.0`) is still accepted in TypeScript, Python, Ruby and Java. The Go
+  and Rust JSON decoders refuse it, as they refuse every wrong type. TypeScript, Go and Rust are unchanged.
+- New shared vectors: `conformance/sdk-envelope/outer-type-vectors.json`. Zig has no envelope decoder and does not replay them.
+
 ### SDKs (all seven): integers past 2^53-1 are refused in signed envelopes (F-0056)
 
 - **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** `canonicalJson` and `signEnvelope` refuse a value that would be

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -299,12 +300,15 @@ class SignedEnvelope:
 
     @classmethod
     def from_dict(cls, d: dict) -> "SignedEnvelope":
+        """Copy the five fields. A field that is missing (None) or has a wrong
+        type is kept as it is, not converted: verify_envelope refuses it with
+        missing-fields (F-0061)."""
         return cls(
-            payload=d["payload"],
-            sig=d["sig"],
-            pubkey=d["pubkey"],
-            nonce=int(d["nonce"]),
-            expiresAt=int(d["expiresAt"]),
+            payload=d.get("payload"),
+            sig=d.get("sig"),
+            pubkey=d.get("pubkey"),
+            nonce=d.get("nonce"),
+            expiresAt=d.get("expiresAt"),
         )
 
 
@@ -529,6 +533,17 @@ def _parse_json_int(token: str) -> Any:
     return int(token) if len(token) <= 40 else float(token)
 
 
+def _is_nonzero_number(v: Any) -> bool:
+    """An int or a finite float, not a bool and not 0: what TypeScript accepts
+    for an outer nonce / expiresAt (F-0061)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v == 0:
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an int past the double range: JSON.parse reads Infinity
+        return False
+
+
 def verify_envelope(
     envelope: SignedEnvelope,
     expected_keys: Optional[List[str]] = None,
@@ -560,11 +575,9 @@ def verify_envelope(
     # 1. Field presence + types.
     if (
         not isinstance(envelope, SignedEnvelope)
-        or not envelope.payload
-        or not envelope.sig
-        or not envelope.pubkey
-        or not envelope.nonce
-        or not envelope.expiresAt
+        or not all(isinstance(s, str) and s for s in (envelope.payload, envelope.sig, envelope.pubkey))
+        or not _is_nonzero_number(envelope.nonce)
+        or not _is_nonzero_number(envelope.expiresAt)
     ):
         return VerifyEnvelopeResult(False, VerifyEnvelopeReason.MISSING_FIELDS, None)
 

@@ -441,8 +441,11 @@ module Runar
           }
         end
 
+        # Copy the five fields. A field that is missing (nil) or has a wrong
+        # type is kept as it is, not converted: verify_envelope refuses it with
+        # missing-fields (F-0061).
         def self.from_h(h)
-          new(h['payload'], h['sig'], h['pubkey'], h['nonce'].to_i, h['expiresAt'].to_i)
+          new(h['payload'], h['sig'], h['pubkey'], h['nonce'], h['expiresAt'])
         end
       end
 
@@ -458,6 +461,13 @@ module Runar
         sig_bytes = signer.call(digest)
         SignedEnvelope.new(payload, sig_bytes.unpack1('H*'), pubkey, nonce, expires_at)
       end
+
+      # An Integer or Float that is not 0 and fits a finite double: what
+      # TypeScript accepts for an outer nonce / expiresAt (F-0061).
+      def self.nonzero_number?(value)
+        (value.is_a?(Integer) || value.is_a?(Float)) && value != 0 && value.to_f.finite?
+      end
+      private_class_method :nonzero_number?
 
       # Verify a signed envelope. Returns a Hash with :ok (bool),
       # :reason (one of VERIFY_REASONS or nil), and :data (parsed payload
@@ -478,13 +488,10 @@ module Runar
           end
         end
 
-        # 1. Field presence.
+        # 1. Field presence + types.
         unless envelope.is_a?(SignedEnvelope) &&
-               envelope.payload && !envelope.payload.empty? &&
-               envelope.sig && !envelope.sig.empty? &&
-               envelope.pubkey && !envelope.pubkey.empty? &&
-               envelope.nonce && envelope.nonce != 0 &&
-               envelope.expiresAt && envelope.expiresAt != 0
+               [envelope.payload, envelope.sig, envelope.pubkey].all? { |s| s.is_a?(String) && !s.empty? } &&
+               nonzero_number?(envelope.nonce) && nonzero_number?(envelope.expiresAt)
           return { ok: false, reason: 'missing-fields', data: nil }
         end
 
