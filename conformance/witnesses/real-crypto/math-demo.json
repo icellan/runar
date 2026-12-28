@@ -189,6 +189,20 @@
       "note": "N-103: log2(-1) ABORTS (the old script returned 0, which this attacker state would have matched)."
     },
     {
+      "method": "reduceGcd",
+      "args": [
+        "4660046610375530309n"
+      ],
+      "constructorArgs": [
+        "7540113804746346429n"
+      ],
+      "expect": "accept",
+      "note": "F-0049: gcd(F92, F91) = 1, the most Euclid rounds the 8-byte state word can ask for. The OP_NOT OP_VERIFY after the 256 rounds must not fire. Operands past 256 rounds need about 178 bits and cannot be state here; they are executed by conformance/negatives/f0049-gcd-round-limit-parity.test.ts.",
+      "expectedState": {
+        "value": "1n"
+      }
+    },
+    {
       "method": "divideBy",
       "args": [
         "2n"
@@ -200,7 +214,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "b68bd5443c93c55208e01536bc9d73a96838115d5e7d00163a275ca9962befdb",
+    "expected-script.hex": "62a9a342bfb83d4ec0ff4fd034e2178cbc733802b063ecad2e35afa484f534e2",
     "expected-ir.json": "f6b2c9c46f2a521395b8ca372407df98292c1576286baaa303883ebcab688435"
   }
 }
