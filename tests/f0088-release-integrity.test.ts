@@ -37,10 +37,15 @@
  * tag, push, build or publish command is issued; the positive controls show a
  * clean in-sync checkout still releases end to end (as far as the stubs).
  *
+ * F-0086 (last describe): the bumped tree passes `--check` before it is staged,
+ * and the provenance entries it re-pins carry the sign-off the operator gave.
+ * `cargo update` and sdk-vertical/generate.ts are stubs that only move the version
+ * strings, as the real ones do for a pure version bump.
+ *
  * What it does not prove: anything about the real registries (all publish
- * tools are stubs), that the gates themselves pass, the frozen-pin
- * bump-then-`--check` conflict (F-0086, deferred), or that publish-all fails
- * closed on a missing tool (CL-GAP-035 second half, not in this item).
+ * tools are stubs), that the gates themselves pass, what the real compiler
+ * generates, or that publish-all fails closed on a missing tool (CL-GAP-035
+ * second half, not in this item).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -64,6 +69,8 @@ const ROOT = resolve(__dirname, '..');
 const BUMP_SRC = readFileSync(join(ROOT, 'scripts/bump-version.sh'), 'utf8');
 const OLD = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
 const NEW = '9.9.9';
+const REVIEWER = 'gh:release-tester';
+const ALLOWLIST = 'conformance/golden-provenance-allowlist.json';
 
 const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const realSed = execFileSync('bash', ['-c', 'command -v sed'], { encoding: 'utf8' }).trim();
@@ -108,8 +115,16 @@ exec "${realGit}" "$@"
 `,
   cargo: `#!/bin/sh
 printf 'cargo %s\\n' "$*" >> "$STUB_LOG"
-[ "$1" = "update" ] && [ -f Cargo.lock ] && echo '# stub cargo update' >> Cargo.lock
+if [ "$1" = "update" ] && [ -f Cargo.lock ]; then
+  echo '# stub cargo update' >> Cargo.lock
+  [ -n "$STUB_STALE_LOCK" ] || perl -0pi -e 's/(name = "runar-compiler-rust"\nversion = ")[^"]*/\${1}$ENV{STUB_VERSION}/' Cargo.lock
+fi
 exit 0
+`,
+  npx: `#!/bin/sh
+printf 'npx %s\n' "$*" >> "$STUB_LOG"
+[ "$2" = "generate.ts" ] || exit 0
+exec perl -pi -e 's/"version": "runar-v[^"]*"/"version": "runar-v$ENV{STUB_VERSION}"/; s/"compilerVersion": "[^"]*"/"compilerVersion": "$ENV{STUB_VERSION}"/; s/"contractName": "SlotBool"/"contractName": "Moved"/ if $ENV{STUB_COMPILER_CHANGED}' artifacts/*.json cases/*/input.json
 `,
   gem: `#!/bin/sh
 printf 'gem %s\\n' "$*" >> "$STUB_LOG"
@@ -117,7 +132,7 @@ printf 'gem %s\\n' "$*" >> "$STUB_LOG"
 exit 0
 `,
 };
-for (const t of ['pnpm', 'npm', 'npx', 'twine', 'python3', 'sleep']) {
+for (const t of ['pnpm', 'npm', 'twine', 'python3', 'sleep']) {
   STUBS[t] = `#!/bin/sh\nprintf '${t} %s\\n' "$*" >> "$STUB_LOG"\nexit 0\n`;
 }
 if (sedIsGnu) {
@@ -181,14 +196,14 @@ function makeRepo(): Repo {
   writeFileSync(log, '');
   // Never let a script run against anything but the temp clone.
   expect(git(work, 'rev-parse', '--show-toplevel')).toBe(execFileSync('bash', ['-c', `cd "${work}" && pwd -P`], { encoding: 'utf8' }).trim());
-  const env = gitEnv({ PATH: `${stubs}:${process.env.PATH}`, STUB_LOG: log });
+  const env = gitEnv({ PATH: `${stubs}:${process.env.PATH}`, STUB_LOG: log, RUNAR_RELEASE_REVIEWER: REVIEWER, STUB_VERSION: NEW });
   return { work, origin, log, env };
 }
 
-function run(r: Repo, script: string, args: string[], input = ''): { status: number; out: string; log: string } {
+function run(r: Repo, script: string, args: string[], input = '', extra: NodeJS.ProcessEnv = {}): { status: number; out: string; log: string } {
   const res = spawnSync('bash', [join(r.work, 'scripts', script), ...args], {
     cwd: r.work,
-    env: r.env,
+    env: { ...r.env, ...extra },
     encoding: 'utf8',
     input,
   });
@@ -227,6 +242,10 @@ beforeAll(() => {
     mkdirSync(join(template, 'scripts'), { recursive: true });
     copyFileSync(join(ROOT, 'scripts', s), join(template, 'scripts', s));
   }
+  for (const f of ['scripts/bump-provenance.mjs', 'conformance/scripts/check-golden-provenance.mjs', ALLOWLIST]) {
+    mkdirSync(dirname(join(template, f)), { recursive: true });
+    copyFileSync(join(ROOT, f), join(template, f));
+  }
   writeFileSync(join(template, 'NOTES.txt'), 'an unrelated tracked file\n');
 });
 
@@ -262,6 +281,7 @@ describe('F-0088 (b): bump-version.sh stages only what it rewrote', () => {
     const res = run(r, 'bump-version.sh', [NEW]);
     expect(res.status, `bump accepted a dirty tree:\n${res.out}`).not.toBe(0);
     expectNothingIrreversible(res.log, 'bump on a dirty tree');
+    expect(res.out, 'told the operator to discard their own edit').not.toMatch(/git restore/);
     expect(JSON.parse(readFileSync(join(r.work, 'package.json'), 'utf8')).version).toBe(OLD);
     expect(git(r.work, 'status', '--porcelain', '--untracked-files=no')).toBe('M NOTES.txt');
   });
@@ -477,5 +497,86 @@ describe('F-0088 (c): publish-all.sh publishes only the tagged commit', () => {
     const res = run(r, 'publish-all.sh', [], '123456\n');
     expect(res.status, res.out).toBe(0);
     expect(res.log).toMatch(/^pnpm -r publish\b/m);
+  });
+});
+
+describe('F-0086: the bumped tree passes --check before it is staged', () => {
+  const ARTIFACTS = ['CodeSepMatrix', 'SlotBool', 'SlotMatrix'].map((n) => `conformance/sdk-vertical/artifacts/${n}.json`);
+  const entries = (r: Repo): Array<Record<string, string>> =>
+    JSON.parse(readFileSync(join(r.work, ALLOWLIST), 'utf8')).entries;
+
+  it('regenerates the pins, signs their provenance entries, and then commits', () => {
+    const r = makeRepo();
+    const before = entries(r);
+    const res = run(r, 'bump-version.sh', [NEW]);
+    expect(res.status, res.out).toBe(0);
+    const check = run(r, 'bump-version.sh', ['--check']);
+    expect(check.status, check.out).toBe(0);
+
+    const log = res.log.split('\n');
+    const at = (re: RegExp): number => log.findIndex((l) => re.test(l));
+    expect(at(/^pnpm --filter runar-compiler run build/)).toBeGreaterThan(-1);
+    expect(at(/^npx tsx generate\.ts/)).toBeGreaterThan(at(/^pnpm --filter runar-compiler run build/));
+    expect(at(/^git -C \S+ add -u/)).toBeGreaterThan(at(/^npx tsx generate\.ts/));
+
+    const after = entries(r);
+    expect(after.map((e) => e.path)).toEqual(before.map((e) => e.path));
+    const changed = after.filter((e, i) => JSON.stringify(e) !== JSON.stringify(before[i]));
+    expect(changed.map((e) => e.path).sort()).toEqual(ARTIFACTS);
+    for (const e of changed) {
+      expect(e.reviewer).toBe(REVIEWER);
+      expect(e['review-status']).toBe('reviewed');
+      expect(e.reason).toContain(`Release bump ${OLD} -> ${NEW}`);
+      // The releaser signs the version change only: who reviewed the artifact stays on record.
+      const old = before.find((b) => b.path === e.path)!;
+      expect(e.reason).toContain(`|| PREVIOUS (reviewer ${old.reviewer}, ${old.date}): ${old.reason}`);
+    }
+    // The gate, on the release commit as CI sees it.
+    const gate = spawnSync(
+      process.execPath,
+      ['conformance/scripts/check-golden-provenance.mjs', '--base', 'HEAD^'],
+      { cwd: r.work, env: r.env, encoding: 'utf8' },
+    );
+    expect(gate.status, `${gate.stdout}${gate.stderr}`).toBe(0);
+
+    // A second bump replaces the first bump's note and keeps the same review on record.
+    const again = run(r, 'bump-version.sh', ['9.9.10'], '', { STUB_VERSION: '9.9.10' });
+    expect(again.status, again.out).toBe(0);
+    for (const e of entries(r).filter((x) => ARTIFACTS.includes(x.path!))) {
+      const first = changed.find((c) => c.path === e.path)!;
+      expect(e.reason).toContain(`Release bump ${NEW} -> 9.9.10`);
+      expect(e.reason!.split(' || PREVIOUS (').slice(1)).toEqual(first.reason!.split(' || PREVIOUS (').slice(1));
+    }
+  });
+
+  const refuses = (ctx: string, env: NodeJS.ProcessEnv, reason: RegExp): void => {
+    it(`refuses ${ctx}, with nothing staged, committed or tagged`, () => {
+      const r = makeRepo();
+      Object.assign(r.env, env);
+      const res = run(r, 'bump-version.sh', [NEW]);
+      expect(res.status, res.out).not.toBe(0);
+      expect(res.out).toMatch(reason);
+      expectNothingIrreversible(res.log, ctx);
+      expect(git(r.work, 'diff', '--cached', '--name-only')).toBe('');
+    });
+  };
+  refuses('a file that the bump left at the old version', { STUB_STALE_LOCK: '1' }, /Cargo\.lock \(runar-compiler-rust/);
+  refuses('a regeneration that moves more than the version', { STUB_COMPILER_CHANGED: '1' }, /changed more than the version strings/);
+  refuses('a missing sign-off', { RUNAR_RELEASE_REVIEWER: '' }, /set RUNAR_RELEASE_REVIEWER/);
+  refuses('a sign-off that names no person', { RUNAR_RELEASE_REVIEWER: 'fix-session: bump' }, /set RUNAR_RELEASE_REVIEWER/);
+
+  it('release.sh refuses a missing sign-off before it builds', () => {
+    const r = makeRepo();
+    r.env.RUNAR_RELEASE_REVIEWER = '';
+    const res = run(r, 'release.sh', ['--skip-tests', NEW], '123456\n');
+    expect(res.status, res.out).not.toBe(0);
+    expect(res.out).toMatch(/set RUNAR_RELEASE_REVIEWER/);
+    expect(res.log).not.toMatch(/^pnpm run build/m);
+    expectNothingIrreversible(res.log, 'a missing sign-off');
+  });
+
+  it('release.sh and bump-version.sh accept the same sign-offs', () => {
+    const ere = (src: string): string => src.match(/REVIEWER_ERE='([^']+)'/)![1]!;
+    expect(ere(readFileSync(join(ROOT, 'scripts/release.sh'), 'utf8'))).toBe(ere(BUMP_SRC));
   });
 });

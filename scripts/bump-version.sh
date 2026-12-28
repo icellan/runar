@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Usage:
 #   ./scripts/bump-version.sh <new-version>   Bump all package versions
+#                                             (needs RUNAR_RELEASE_REVIEWER=gh:<handle>)
 #   ./scripts/bump-version.sh --sync-locks    Regenerate all Cargo.lock files
 #   ./scripts/bump-version.sh --check         Verify all versions are consistent
 
@@ -255,10 +256,9 @@ check_versions() {
 
   # N-172 (R87 user decision 2026-10-12): the "frozen" version pins carried
   # by the sdk-vertical conformance fixtures and the Go/Zig SDK pin-test
-  # fixtures. bump_version deliberately does NOT rewrite any of these — they
-  # are golden-like and move only through the golden-provenance gate, not a
-  # blind find-and-replace — but a gate that can't see them drift from a real
-  # release bump is no gate, so --check reads and flags them here.
+  # fixtures. The sdk-vertical fixtures are golden-like: bump_version does not
+  # find-and-replace them, it regenerates them and signs their provenance
+  # entries (F-0086, user decision 2026-12-28). --check reads them all here.
   # Read the file list via a here-string, not `< <(find ...)`: bash 3.2
   # (macOS's /bin/bash) corrupts its process-substitution fd table once
   # enough NESTED process substitutions accumulate (an outer `<(find ...)`
@@ -531,6 +531,20 @@ bump_version() {
     exit 1
   fi
 
+  # F-0086: the bump re-pins the provenance entries of the sdk-vertical
+  # artifacts. The person who releases signs them, so there is no default and
+  # nothing is taken from the git config. release.sh carries the same
+  # REVIEWER_ERE (tests/f0088-release-integrity.test.ts pins that they match).
+  local REVIEWER_ERE='^(gh:[A-Za-z0-9][A-Za-z0-9-]*|[Ss]iggi)$'
+  if ! printf '%s\n' "${RUNAR_RELEASE_REVIEWER:-}" | grep -Eq "$REVIEWER_ERE"; then
+    echo "Error: set RUNAR_RELEASE_REVIEWER=gh:<handle> to the person who signs this release."
+    echo "The bump regenerates golden artifacts, and their provenance entries need a human sign-off."
+    exit 1
+  fi
+
+  # Until the commit below, a failure leaves only unstaged rewrites.
+  trap 'echo "FAIL: the bump stopped. Nothing was staged, committed or tagged. Discard the rewrites with: git restore ." >&2' EXIT
+
   echo "Bumping $OLD → $NEW"
   echo ""
 
@@ -717,10 +731,35 @@ bump_version() {
     "$ROOT/packages/runar-zig/README.md"
   echo "  ✓ Zig README tag URL"
 
+  # Go / Zig SDK pin-test fixtures (hand-written artifact JSON)
+  sed -i '' \
+    -e "s/\"runar-v$OLD\"/\"runar-v$NEW\"/" \
+    -e "s/\"$OLD-go\"/\"$NEW-go\"/" \
+    "$ROOT/packages/runar-go/sdk_unsound_primitives_test.go"
+  sed -i '' \
+    -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
+    -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/" \
+    "$ROOT/packages/runar-go/sdk_codepart_length_pin_test.go"
+  sed -i '' \
+    -e "s/\\\\\"version\\\\\":\\\\\"runar-v$OLD\\\\\"/\\\\\"version\\\\\":\\\\\"runar-v$NEW\\\\\"/g" \
+    -e "s/\\\\\"compilerVersion\\\\\":\\\\\"$OLD\\\\\"/\\\\\"compilerVersion\\\\\":\\\\\"$NEW\\\\\"/g" \
+    "$ROOT/packages/runar-zig/src/sdk_contract.zig"
+  echo "  ✓ Go / Zig SDK pin-test fixtures"
+
+  # F-0086: the sdk-vertical fixtures carry the version of the compiler that made
+  # them. Regenerate them with the compiler rebuilt at the new version, then
+  # re-pin and sign their provenance entries.
+  (cd "$ROOT" && pnpm --filter runar-compiler run build)
+  (cd "$ROOT/conformance/sdk-vertical" && npx tsx generate.ts)
+  node "$ROOT/scripts/bump-provenance.mjs" "$OLD" "$NEW"
+  echo "  ✓ sdk-vertical fixtures and their provenance entries"
+
+  # The tree must pass its own check before it is committed and tagged. A
+  # separate process, so that the check keeps its own `set -e`.
+  bash "$ROOT/scripts/bump-version.sh" --check
   echo ""
-  echo "Done. Verify with:  git diff"
-  echo "Or run:             ./scripts/bump-version.sh --check"
-  echo ""
+
+  trap - EXIT
 
   # Commit and tag
   echo "Committing and tagging..."

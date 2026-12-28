@@ -57,6 +57,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes the compiler IR, still accepts integers of any size.
 - New shared vectors: `conformance/sdk-envelope/integer-domain-vectors.json`.
 
+### Release: the bumped tree passes its own version check (F-0086)
+
+- `scripts/bump-version.sh` committed and tagged a tree that failed `bump-version.sh --check`. It now regenerates the
+  `conformance/sdk-vertical` fixtures with the rebuilt compiler, updates the Go and Zig SDK test pins, re-pins the
+  provenance entries, and runs `--check` before it stages anything. It stops if the regeneration changes more than the
+  version strings.
+- `scripts/bump-version.sh` and `scripts/release.sh` now need `RUNAR_RELEASE_REVIEWER=gh:<handle>`. It names the person
+  who signs the provenance entries. There is no default.
+- The fixtures that `conformance/frozen-fixture-sources/regenerate.mjs --check` covers are not part of the bump. That
+  check fails after a bump until they are regenerated.
+
 ### Documentation: IR input and the demo webapps (F-0001, F-0164, F-0099)
 
 - IR input (`--ir`, `runar compile --from-ir`, `runar-zig compile-ir`) is trusted input. The checks on it do not catch

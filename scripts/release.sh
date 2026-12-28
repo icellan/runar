@@ -4,6 +4,8 @@ set -euo pipefail
 # Usage: ./scripts/release.sh [--dry-run | --check] [--skip-tests] [--skip rust|python|ruby]... <new-version>
 #
 # Full release flow: verify, bump versions, tag the Go modules, push, publish.
+# Set RUNAR_RELEASE_REVIEWER=gh:<handle>: it signs the provenance entries of the
+# golden artifacts that the bump regenerates (F-0086).
 #
 # --- Composition contract with scripts/bump-version.sh -----------------------
 # bump-version.sh OWNS `git add -u` (after refusing a tree with tracked
@@ -526,6 +528,25 @@ gate_script_size() {
   rm -f "$log"
 }
 
+# --- Gate: provenance sign-off -----------------------------------------------
+# F-0086: bump-version.sh regenerates the sdk-vertical golden artifacts and signs
+# their provenance entries with RUNAR_RELEASE_REVIEWER. It refuses without one, but
+# only after the long gates have run, so ask here.
+gate_release_reviewer() {
+  local REVIEWER_ERE='^(gh:[A-Za-z0-9][A-Za-z0-9-]*|[Ss]iggi)$'
+  if [ -n "$RESUME" ] || printf '%s\n' "${RUNAR_RELEASE_REVIEWER:-}" | grep -Eq "$REVIEWER_ERE"; then
+    return 0
+  fi
+  if [ -n "$DRY_RUN" ] || [ -n "$CHECK" ]; then
+    echo "  note: a real release needs RUNAR_RELEASE_REVIEWER=gh:<handle>"
+    return 0
+  fi
+  echo "FAIL: set RUNAR_RELEASE_REVIEWER=gh:<handle> to the person who signs this release." >&2
+  echo "      The version bump regenerates golden artifacts whose provenance entries" >&2
+  echo "      need a human sign-off." >&2
+  return 1
+}
+
 # Sourcing this file with RUNAR_RELEASE_LIB=1 defines the helpers above and
 # runs nothing else, so the gate logic can be unit-tested without a release.
 if [ "${RUNAR_RELEASE_LIB:-}" = "1" ]; then
@@ -620,6 +641,7 @@ echo ""
 # --- Step 0: Release checkout ------------------------------------------------
 echo "--- Step 0: Release checkout ---"
 gate_release_checkout "$NEW"
+gate_release_reviewer
 echo ""
 
 # --- Step 1: Toolchains ------------------------------------------------------

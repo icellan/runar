@@ -115,7 +115,7 @@ git tag "v$1"
   }
   for (const u of UTILS) symlinkSync(which(u), join(utils, u));
   writeFileSync(log, '');
-  const env = gitEnv({ PATH: `${stubs}:${utils}`, STUB_LOG: log });
+  const env = gitEnv({ PATH: `${stubs}:${utils}`, STUB_LOG: log, RUNAR_RELEASE_REVIEWER: 'gh:release-tester' });
   for (const t of missing.filter((m) => m !== 'build' && m !== 'npm-login')) {
     const r = spawnSync(join(utils, 'bash'), ['--noprofile', '--norc', '-c', `command -v ${t}`], { env });
     expect(r.status, `${t} still resolves under the test PATH`).not.toBe(0);

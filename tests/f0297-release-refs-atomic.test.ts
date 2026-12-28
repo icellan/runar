@@ -126,7 +126,7 @@ exec "${realGit}" "$@"
     writeFileSync(this.log, '');
     const res = spawnSync('bash', [join(this.work, 'scripts/release.sh'), ...args], {
       cwd: this.work,
-      env: gitEnv({ PATH: `${join(this.dir, 'stubs')}:${process.env.PATH}`, STUB_LOG: this.log, ...extra }),
+      env: gitEnv({ PATH: `${join(this.dir, 'stubs')}:${process.env.PATH}`, STUB_LOG: this.log, RUNAR_RELEASE_REVIEWER: 'gh:release-tester', ...extra }),
       encoding: 'utf8',
       input: '123456\n',
     });
