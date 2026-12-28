@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### CLI: `runar deploy` refuses a key of the other network and an unclear amount (F-0649)
+
+- **BREAKING:** a mainnet WIF with `--network testnet`, or the reverse, is an error. It used to be accepted.
+- **BREAKING:** `--satoshis` takes decimal digits only. `--satoshis 1e8` used to lock 1 satoshi while the output said
+  `Satoshis: 1e8`. An amount above 2^53 - 1 is refused too.
+- On testnet the CLI now looks for coins at the testnet address of the key and links to the testnet explorer. It used the
+  mainnet address and the mainnet explorer.
+
 ### SDK (Java): a testnet WIF gives a testnet address (F-0074)
 
 - **BREAKING (Java):** `LocalSigner.fromWIF` keeps the network of the WIF. A testnet key (version byte `0xef`) used to

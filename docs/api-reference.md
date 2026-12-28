@@ -87,8 +87,8 @@ runar deploy <artifact-path> [options]
 | Flag | Required | Description |
 |------|----------|-------------|
 | `--network <net>` | Yes | `mainnet` or `testnet` |
-| `--key <wif>` | Yes | WIF-encoded private key for funding the deployment |
-| `--satoshis <n>` | No (default: `10000`) | Amount of satoshis to lock in the contract UTXO |
+| `--key <wif>` | Yes | WIF-encoded private key for funding the deployment. A WIF of the other network is refused |
+| `--satoshis <n>` | No (default: `10000`) | Amount of satoshis to lock in the contract UTXO. Decimal digits only |
 | `--args <values...>` | When the constructor has parameters | Constructor values in ABI order: integers decimal, byte strings hex, booleans `true`/`false` |
 | `--require-lean-cert` | No | Refuse to broadcast unless the artifact carries an acceptable `leanCertificate` with `deployment: "direct"` and the final locking script equals the certified `artifact.script` byte for byte |
 | `--allow-stateful-prefix` | No | With `--require-lean-cert`, also accept a stateful contract's locking script of the form `artifact.script`, then `OP_RETURN` (`6a`), then state bytes. No effect on its own |
