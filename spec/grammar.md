@@ -134,6 +134,7 @@ PropertyAssignment
 ### Rules
 
 - The constructor MUST call `super(...)` as its first statement.
+- `super(...)` in a method is a compile error.
 - The `super(...)` call MUST pass **all** declared properties that have no declaration initializer, in declaration order.
 - Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) need not be passed to `super(...)` or assigned: the initializer is its value. It may still be given one: `this.x = p;`, with `p` a constructor parameter, makes the argument the value and the initializer unused.
 - The constructor body is not compiled into the locking script. The only statement in it that sets a value is a top-level `this.x = p;` where `p` is a constructor parameter. Every other write to a property or to a constructor parameter is a compile error in all seven compilers: a literal or computed value over an initializer (`x: bigint = 0n` with `this.x = 5n;`), a compound assignment, `++` or `--`, an array element, a write under `if` or `for`, a value other than a parameter for a property that also receives its argument, and a write in a contract method the constructor calls. Give the property a literal initializer, or pass the value as a constructor argument.

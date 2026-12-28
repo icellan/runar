@@ -1863,6 +1863,11 @@ class _TypeChecker:
     def _check_call_expr(self, e: CallExpr, env: _TypeEnv) -> str:
         # super() call
         if isinstance(e.callee, Identifier) and e.callee.name == "super":
+            if self._current_method is not None:
+                self._add_error(
+                    f"super() is only valid in a constructor; method '{self._current_method.name}' calls it. In a method its "
+                    "arguments would be evaluated and dropped. Remove the call"
+                )
             for arg in e.args:
                 self._infer_expr_type(arg, env)
             return "void"

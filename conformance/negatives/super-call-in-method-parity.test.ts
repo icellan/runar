@@ -2,28 +2,25 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LockingScript, UnlockingScript } from '@bsv/sdk';
-import { CONSENSUS_SPEND_CONTEXT, newConsensusSpend } from '../../packages/runar-testing/src/consensus-spend.js';
 import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
 
 /**
- * A bare `super(...)` in a method evaluates its arguments, drops them, and leaves
- * no value. The Zig tier recorded a stack slot for its result that no opcode
- * produces, so every later stack position was one off:
+ * `super(...)` is only valid in a constructor.
  *
- *     public go(a: bigint, b: bigint, c: bigint) { super(); assert(b === this.h); }
+ * In a method it used to compile: the arguments were evaluated and dropped. The
+ * IR loaders refuse it (ir/I14-super-outside-constructor.ir.json), so a compiler
+ * could not reload the IR it had emitted for such a source. In an `else`
+ * branch below, all seven tiers stopped with "internal codegen error: conditional
+ * needs 1 placeholder push(es)", which names no mistake in the source.
  *
- * gave 7b009c777777 in Zig (compares `a`, then one OP_NIP too many) and
- * 7c009c7777 in the six others.
+ * What this proves: on all nine surfaces every tier refuses the call with one
+ * sentence that names the method, in every position listed here. The same contract
+ * without the call, whose constructor has the `super(...)` of its surface, compiles
+ * to one script in the seven tiers.
  *
- * What this proves: the seven tiers emit one script for each source in SPENDS, and
- * under consensus rules (`@bsv/sdk` Spend) it accepts exactly the arguments in 0..7
- * that the source accepts. The scripts Zig emitted before refuse arguments that the
- * source accepts, and with one or two extra items below the arguments they accept
- * arguments that the source refuses: the comparison reads the wrong item.
- *
- * What it does NOT prove: the stateful script is compared across the tiers and not
- * executed.
+ * What it does NOT prove: anything about spellings that a parser refuses with its
+ * own words, such as `super<T>(x)` or `super.go(x)`, or about `super` used as a
+ * value (`super[0n]`), which some tiers refuse in stack lowering.
  *
  * The Zig rows need compilers/zig/zig-out/bin/runar-zig built from this source
  * (CI pins Zig 0.16.0).
@@ -31,84 +28,233 @@ import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
 
 const TIERS = buildSourceTiers();
 const all = <T>(v: T) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
+const flat = (s: string) => s.replace(/\s+/g, ' ');
+
+const sentence = (method: string) =>
+  `super() is only valid in a constructor; method '${method}' calls it. In a method its arguments ` +
+  'would be evaluated and dropped. Remove the call';
 
 let dir = '';
 let n = 0;
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'super-call-')); });
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-const write = (text: string) => {
-  const file = join(mkdtempSync(join(dir, `c${n++}-`)), 'P.runar.ts');
+const write = (ext: string, text: string) => {
+  const file = join(mkdtempSync(join(dir, `c${n++}-`)), `P.runar.${ext}`);
   writeFileSync(file, text);
   return file;
 };
-const stateless = (members: string) => write(`import { SmartContract, assert } from 'runar-lang';
+
+const refused = (ext: string, text: string, method = 'go') => {
+  const file = write(ext, text);
+  const verdicts = Object.fromEntries(TIERS.map((t) => {
+    const r = judge(t, file);
+    if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
+    return [t.id, flat(r.diag).includes(sentence(method)) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
+  }));
+  expect(verdicts).toEqual(all('refused'));
+};
+
+const ts = (go: string, helper = '') => `import { SmartContract, assert } from 'runar-lang';
 class P extends SmartContract {
   readonly h: bigint;
   constructor(h: bigint) { super(h); this.h = h; }
-  ${members}
+  ${helper}
+  public go(x: bigint) { ${go} assert(x === this.h); }
 }
-`);
+`;
 
-/** `--hex` leaves OP_0 for the constructor argument, so the script runs with h = 0. */
-const accepts = (hex: string, args: number[]): boolean => {
-  try {
-    return newConsensusSpend({
-      ...CONSENSUS_SPEND_CONTEXT,
-      lockingScript: LockingScript.fromHex(hex),
-      unlockingScript: UnlockingScript.fromHex(args.map((a) => (a === 0 ? '00' : (0x50 + a).toString(16))).join('')),
-      otherInputs: [],
-      outputs: [],
-    }).validate();
-  } catch {
-    return false; // a thrown validation error is a failed spend
-  }
-};
-const tuples = (k: number): number[][] =>
-  k === 0 ? [[]] : tuples(k - 1).flatMap((t) => [0, 1, 2, 3, 4, 5, 6, 7].map((v) => [...t, v]));
-
-/**
- * `zigBefore`: the script the Zig tier emitted with the extra slot, and a witness
- * with extra items first, whose last `arity` items the source refuses.
- */
-const SPENDS: { name: string; members: string; arity: number; ok: (...a: number[]) => boolean; zigBefore: [string, number[]] }[] = [
-  { name: 'super(x)', members: 'public go(x: bigint) { super(x); assert(x === this.h); }', arity: 1, ok: (x) => x === 0, zigBefore: ['767b009c7777', [0, 3]] },
-  { name: 'super()', members: 'public go(a: bigint, b: bigint, c: bigint) { super(); assert(b === this.h); }', arity: 3, ok: (_a, b) => b === 0, zigBefore: ['7b009c777777', [0, 0, 3, 0]] },
-  { name: 'super(a) in an if', members: 'public go(a: bigint, b: bigint) { if (a > 1n) { super(a); } assert(b === this.h); }', arity: 2, ok: (_a, b) => b === 0, zigBefore: ['7851a0637c77677700687c009c77', [0, 2, 3]] },
-  { name: 'super(a) in a loop', members: 'public go(a: bigint, b: bigint) { for (let i = 0n; i < 2n; i++) { super(a); } assert(b === this.h); }', arity: 2, ok: (_a, b) => b === 0, zigBefore: ['0052797b7551547a7b75547a009c77777777', [0, 0, 0, 3]] },
-  {
-    name: 'super(n) in a helper',
-    members: 'private chk(n: bigint) { super(n); assert(n > 1n); } public go(a: bigint, b: bigint) { this.chk(a); assert(b === this.h); }',
-    arity: 2, ok: (a, b) => a > 1 && b === 0, zigBefore: ['7c767b51a0697b009c7777', [0, 0, 3]],
-  },
-  { name: 'two calls', members: 'public go(a: bigint, b: bigint) { super(a + 1n); super(b); assert(a > 1n); assert(b === this.h); }', arity: 2, ok: (a, b) => a > 1 && b === 0, zigBefore: ['788b5279557a51a069547a009c77777777', [2, 0, 0, 3]] },
+const POSITIONS: { name: string; go: string; helper?: string; method?: string }[] = [
+  { name: 'a statement', go: 'super(x);' },
+  { name: 'no arguments', go: 'super();' },
+  { name: 'the then branch', go: 'if (x > 1n) { super(x); }' },
+  { name: 'the else branch', go: 'if (x > 1n) { assert(x > 2n); } else { super(x, x); }' },
+  { name: 'a loop body', go: 'for (let i = 0n; i < 2n; i++) { super(x); }' },
+  { name: 'a ternary', go: 'x > 1n ? super(x) : super(x);' },
+  { name: 'the right side of &&', go: 'x > 1n && super(x);' },
+  { name: 'an unused value', go: 'const q = super(x);' },
+  { name: 'an argument', go: 'assert(super(x));' },
+  { name: 'an array element', go: 'const q = [super(x)];' },
+  { name: 'a helper', go: 'this.chk(x);', helper: 'private chk(n: bigint) { super(n); assert(n > 1n); }', method: 'chk' },
+  { name: 'a helper whose return type is inferred', go: 'assert(this.chk(x) > 1n);', helper: 'private chk(n: bigint) { super(n); return n; }', method: 'chk' },
+  { name: 'after a call to a helper whose return type is inferred', go: 'assert(this.chk(x) > 1n); super(x);', helper: 'private chk(n: bigint) { return n; }' },
+  { name: 'a helper that is not called', go: '', helper: 'private chk(n: bigint) { super(n); assert(n > 1n); }', method: 'chk' },
 ];
 
-describe('a bare super(...) in a method (seven tiers)', () => {
+/** One contract per surface; `body` is put at the start of its method `go`. */
+const SURFACES: { ext: string; call: string; otherwise: string; text: (body: string) => string }[] = [
+  { ext: 'ts', call: 'super(x);', otherwise: 'if (x > 1n) { assert(x > 2n); } else { super(x); }', text: (b) => ts(b) },
+  {
+    ext: 'sol',
+    call: 'super(x);',
+    otherwise: 'if (x > 1) { require(x > 2); } else { super(x); }',
+    text: (b) => `pragma runar ^0.1.0;
+contract P is SmartContract {
+    int immutable h;
+    constructor(int _h) { h = _h; }
+    function go(int x) public {
+        ${b}
+        require(x == h);
+    }
+}
+`,
+  },
+  {
+    ext: 'move',
+    call: 'super(x);',
+    otherwise: 'if (x > 1) { assert!(x > 2, 0); } else { super(x); };',
+    text: (b) => `module P {
+    struct P { h: bigint, }
+    public fun go(contract: &P, x: bigint) {
+        ${b}
+        assert!(x == contract.h, 0);
+    }
+}
+`,
+  },
+  {
+    ext: 'go',
+    call: 'super(x)',
+    otherwise: 'if x > 1 {\n\t\trunar.Assert(x > 2)\n\t} else {\n\t\tsuper(x)\n\t}',
+    text: (b) => `package contract
+
+import runar "github.com/icellan/runar/packages/runar-go"
+
+type P struct {
+	runar.SmartContract
+	H runar.Bigint \`runar:"readonly"\`
+}
+
+func (c *P) Go(x runar.Bigint) {
+	${b}
+	runar.Assert(x == c.H)
+}
+`,
+  },
+  {
+    ext: 'rs',
+    call: 'super(x);',
+    otherwise: 'if x > 1 { assert!(x > 2); } else { super(x); }',
+    text: (b) => `use runar::prelude::*;
+#[runar::contract]
+pub struct P {
+    #[readonly]
+    pub h: Bigint,
+}
+
+impl P {
+    pub fn go(&self, x: Bigint) {
+        ${b}
+        assert!(x == self.h);
+    }
+}
+`,
+  },
+  {
+    ext: 'py',
+    call: 'super().__init__(x)',
+    otherwise: 'if x > 1:\n            assert_(x > 2)\n        else:\n            super().__init__(x)',
+    text: (b) => `from runar import SmartContract, Bigint, public, assert_
+
+
+class P(SmartContract):
+    h: Bigint
+
+    def __init__(self, h: Bigint):
+        super().__init__(h)
+        self.h = h
+
+    @public
+    def go(self, x: Bigint):
+        ${b || 'pass'}
+        assert_(x == self.h)
+`,
+  },
+  {
+    ext: 'zig',
+    call: 'super(x);',
+    otherwise: 'if (x > 1) { runar.assert(x > 2); } else { super(x); }',
+    text: (b) => `const runar = @import("runar");
+
+pub const P = struct {
+    pub const Contract = runar.SmartContract;
+
+    h: i64,
+
+    pub fn init(h: i64) P {
+        return .{ .h = h };
+    }
+
+    pub fn go(self: *const P, x: i64) void {
+        ${b}
+        runar.assert(x == self.h);
+    }
+};
+`,
+  },
+  {
+    ext: 'rb',
+    call: 'super(x)',
+    otherwise: 'if x > 1\n      assert x > 2\n    else\n      super(x)\n    end',
+    text: (b) => `require 'runar'
+
+class P < Runar::SmartContract
+  prop :h, Bigint
+
+  def initialize(h)
+    super(h)
+    @h = h
+  end
+
+  runar_public x: Bigint
+  def go(x)
+    ${b}
+    assert x == @h
+  end
+end
+`,
+  },
+  {
+    ext: 'java',
+    call: 'super(x);',
+    otherwise: 'if (x.gt(Bigint.of(1))) { assertThat(x.gt(Bigint.of(2))); } else { super(x); }',
+    text: (b) => `package runar.examples;
+
+import runar.lang.SmartContract;
+import runar.lang.annotations.Public;
+import runar.lang.annotations.Readonly;
+import runar.lang.types.Bigint;
+import static runar.lang.Builtins.assertThat;
+
+class P extends SmartContract {
+    @Readonly Bigint h;
+
+    P(Bigint h) {
+        super(h);
+        this.h = h;
+    }
+
+    @Public
+    void go(Bigint x) {
+        ${b}
+        assertThat(x.eq(this.h));
+    }
+}
+`,
+  },
+];
+
+describe('super(...) in a method (seven tiers)', () => {
   it('has all seven tiers', () => {
     expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
   });
 
-  for (const c of SPENDS) {
-    it(`one script, which accepts what the source accepts: ${c.name}`, () => {
-      const file = stateless(c.members);
-      const hex = Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, file)]));
-      expect(hex).toEqual(all(hex.ts));
-      for (const args of tuples(c.arity)) {
-        expect({ args, accepted: accepts(hex.ts!, args) }).toEqual({ args, accepted: c.ok(...args) });
-      }
-    }, 900_000);
-
-    it(`the Zig script before the fix checked the wrong item: ${c.name}`, () => {
-      const [hex, extra] = c.zigBefore;
-      expect(tuples(c.arity).some((args) => c.ok(...args) && !accepts(hex, args))).toBe(true);
-      expect(c.ok(...extra.slice(-c.arity))).toBe(false);
-      expect(accepts(hex, extra)).toBe(true);
-    });
+  for (const c of POSITIONS) {
+    it(`refused: ${c.name}`, () => refused('ts', ts(c.go, c.helper), c.method), 900_000);
   }
 
-  it('one script: super(x) in a stateful method', () => {
-    const file = write(`import { StatefulSmartContract, assert } from 'runar-lang';
+  it('refused: a stateful method', () => {
+    refused('ts', `import { StatefulSmartContract, assert } from 'runar-lang';
 class P extends StatefulSmartContract {
   readonly h: bigint;
   c: bigint;
@@ -116,12 +262,15 @@ class P extends StatefulSmartContract {
   public go(x: bigint) { super(x); this.c = this.c + x; assert(x > this.h); }
 }
 `);
-    const hex = Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, file)]));
-    expect(hex).toEqual(all(hex.ts));
   }, 900_000);
 
-  it('refused: the result of super(...) is used', () => {
-    const file = stateless('public go(a: bigint, b: bigint) { const q = super(a); assert(b === this.h); }');
-    expect(Object.fromEntries(TIERS.map((t) => [t.id, judge(t, file).verdict]))).toEqual(all('rejected'));
-  }, 900_000);
+  for (const s of SURFACES) {
+    it(`refused: .runar.${s.ext}`, () => refused(s.ext, s.text(s.call)), 900_000);
+    it(`refused: .runar.${s.ext}, the else branch`, () => refused(s.ext, s.text(s.otherwise)), 900_000);
+    it(`compiles without the call: .runar.${s.ext}`, () => {
+      const file = write(s.ext, s.text(''));
+      const hex = Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, file)]));
+      expect(hex).toEqual(all('009c'));
+    }, 900_000);
+  }
 });

@@ -2489,11 +2489,18 @@ const TypeChecker = struct {
     // Call expression type checking (direct calls)
     // ------------------------------------------------------------------
 
+    fn refuseSuperInMethod(self: *TypeChecker) void {
+        const m = self.current_method orelse return;
+        self.addError("super() is only valid in a constructor; method '{s}' calls it. In a method its arguments " ++
+            "would be evaluated and dropped. Remove the call", .{m.name});
+    }
+
     fn checkCallExpr(self: *TypeChecker, call: *const types.CallExpr, env: *TypeEnv) RunarType {
         const name = call.callee;
 
         // super() call
         if (std.mem.eql(u8, name, "super")) {
+            self.refuseSuperInMethod();
             for (call.args) |arg| _ = self.inferExprType(arg, env);
             return .void;
         }
@@ -2824,6 +2831,13 @@ const TypeChecker = struct {
             self.addError("unknown method '{s}.{s}' -- only Runar built-in methods and contract methods are allowed", .{ mc.object, mc.method });
             for (mc.args) |arg| _ = self.inferExprType(arg, env);
             return .unknown;
+        }
+
+        // `super().__init__(...)` on `.runar.py`
+        if (self.current_method != null and std.mem.eql(u8, mc.object, "super") and std.mem.eql(u8, mc.method, "constructor")) {
+            self.refuseSuperInMethod();
+            for (mc.args) |arg| _ = self.inferExprType(arg, env);
+            return .void;
         }
 
         // Not this.method — reject

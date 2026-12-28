@@ -25,8 +25,7 @@ import { buildSourceTiers, judge } from './tier-harness.js';
  * `#super` and accessors named `super`: ts-class-member-drop-parity.test.ts.
  *
  * What it does NOT prove: anything about `super(...)` in a method of a contract that
- * declares no method `super`. Its arguments are evaluated and dropped, and it leaves
- * no value: super-call-in-method-parity.test.ts.
+ * declares no method `super`. That is refused too: super-call-in-method-parity.test.ts.
  *
  * The Zig rows need compilers/zig/zig-out/bin/runar-zig built from this source
  * (CI pins Zig 0.16.0).

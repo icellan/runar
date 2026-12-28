@@ -2107,6 +2107,12 @@ module RunarCompiler
       def check_call_expr(expr, env)
         # super() call
         if expr.callee.is_a?(Identifier) && expr.callee.name == "super"
+          if @current_method
+            add_error(
+              "super() is only valid in a constructor; method '#{@current_method.name}' calls it. In a method its " \
+              "arguments would be evaluated and dropped. Remove the call"
+            )
+          end
           expr.args.each { |arg| infer_expr_type(arg, env) }
           return "void"
         end

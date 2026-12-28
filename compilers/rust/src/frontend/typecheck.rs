@@ -692,6 +692,8 @@ struct TypeChecker<'a> {
     /// D12 FE-F4: (name, declared return type) of the method being checked,
     /// when it declares one; enforced on every `return`.
     current_declared_return: Option<(String, TType)>,
+    /// The method being checked; `None` in the constructor.
+    current_method_name: Option<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -736,6 +738,7 @@ impl<'a> TypeChecker<'a> {
             return_type_sink: None,
             current_return_types: Vec::new(),
             current_declared_return: None,
+            current_method_name: None,
         }
     }
 
@@ -982,6 +985,7 @@ impl<'a> TypeChecker<'a> {
         // Set current method location for diagnostics
         self.current_method_loc = Some(ctor.source_location.clone());
         self.current_declared_return = None;
+        self.current_method_name = None;
 
         // Reset affine tracking for this scope
         self.consumed_values.clear();
@@ -1012,6 +1016,7 @@ impl<'a> TypeChecker<'a> {
     fn check_method(&mut self, method: &MethodNode) {
         // Set current method location for diagnostics
         self.current_method_loc = Some(method.source_location.clone());
+        self.current_method_name = Some(method.name.clone());
         self.current_declared_return = method
             .return_type
             .as_ref()
@@ -2103,6 +2108,13 @@ terminal (no state mutation)",
         // super() call in constructor
         if let Expression::Identifier { name, .. } = callee {
             if name == "super" {
+                if let Some(method) = self.current_method_name.clone() {
+                    self.add_error(format!(
+                        "super() is only valid in a constructor; method '{}' calls it. In a method its arguments \
+                         would be evaluated and dropped. Remove the call",
+                        method
+                    ));
+                }
                 for arg in args {
                     self.infer_expr_type(arg, env);
                 }

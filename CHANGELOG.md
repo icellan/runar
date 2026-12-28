@@ -7,12 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (all seven tiers): `super(...)` only in a constructor
+
+- **TS, Go, Rust, Python, Zig, Ruby, Java:** `super(...)` in a method is a compile error on every source format
+  (`super().__init__(...)` on `.runar.py`): "super() is only valid in a constructor". It used to compile to code that
+  evaluated the arguments and dropped them, and loading the emitted IR with `--ir` was refused. In an `else`
+  branch it could stop the compiler with an internal codegen error. Remove the call. Constructors are not affected.
+
 ### Compilers (all seven tiers): a method cannot be named `super`
 
-- **TS, Go, Rust, Python, Zig, Ruby, Java:** a bare `super(x)` in a method is the base-constructor call and emits
-  nothing, so a private helper named `super` was never run and an `assert` in it was dropped from the script without
-  a message. Declaring a method of that name is now an error; rename it. A contract that called such a helper as
-  `super(x)` has a locking script without the helper's checks: check outputs already locked by it.
+- **TS, Go, Rust, Python, Zig, Ruby, Java:** a bare `super(x)` in a method was compiled as the base-constructor call,
+  which evaluates its arguments and drops them. A private helper named `super` was therefore never run, and an
+  `assert` in it was dropped from the script without a message. Declaring a method of that name is now an error;
+  rename it. A contract that called such a helper as `super(x)` has a locking script without the helper's checks:
+  check outputs already locked by it.
 - **TS:** a method name that is not an identifier (`'super'`, `['super']`, `5`) is a parse error in `.runar.ts`, as it
   was in the other six tiers. The TS compiler accepted it: a bare `super(x)` skipped the checks of a helper named
   `'super'`, and a `public` one became a spending path.
@@ -28,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Zig:** a bare `super(...)` in a method shifted every later stack position by one, so the script compared the wrong
   item. `super(x); assert(x === this.h);` gave `767b009c7777` instead of `767c009c77`: it refused the right `x`, and
-  with one extra item in the unlocking script it accepted any `x`. Recompile such a contract; an output already locked
-  by its script can be spent without the checks that follow the `super(...)`.
+  with one extra item in the unlocking script it accepted any `x`. Remove the call and recompile such a contract;
+  an output already locked by its script can be spent without the checks that follow the `super(...)`.
 
 ### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
 

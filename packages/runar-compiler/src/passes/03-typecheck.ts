@@ -2029,6 +2029,14 @@ class TypeChecker {
 
     // super() call in constructor
     if (callee.kind === 'identifier' && callee.name === 'super') {
+      if (this.currentMethod) {
+        this.errors.push(makeDiagnostic(
+          `super() is only valid in a constructor; method '${this.currentMethod.name}' calls it. In a method its arguments ` +
+            'would be evaluated and dropped. Remove the call',
+          'error',
+          this.currentStmtLoc,
+        ));
+      }
       // super() calls don't need type checking of args vs a signature;
       // the validator checks that super() passes all properties.
       for (const arg of args) {

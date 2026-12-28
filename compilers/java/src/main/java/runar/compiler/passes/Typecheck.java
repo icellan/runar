@@ -1390,6 +1390,10 @@ public final class Typecheck {
 
             // super(...)
             if (callee instanceof Identifier sid && "super".equals(sid.name())) {
+                if (currentMethod != null) {
+                    error("super() is only valid in a constructor; method '" + currentMethod.name() + "' calls it. In a method its "
+                        + "arguments would be evaluated and dropped. Remove the call");
+                }
                 for (Expression a : e.args()) inferExpr(a, env);
                 return "void";
             }

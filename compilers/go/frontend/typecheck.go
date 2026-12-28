@@ -1945,8 +1945,12 @@ func (tc *typeChecker) checkOutputIntrinsicArgs(name string, args []Expression, 
 }
 
 func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
-	// super() call
+	// super() call in constructor
 	if id, ok := e.Callee.(Identifier); ok && id.Name == "super" {
+		if tc.currentMethod != nil {
+			tc.addError(fmt.Sprintf("super() is only valid in a constructor; method '%s' calls it. In a method its arguments "+
+				"would be evaluated and dropped. Remove the call", tc.currentMethod.Name))
+		}
 		for _, arg := range e.Args {
 			tc.inferExprType(arg, env)
 		}

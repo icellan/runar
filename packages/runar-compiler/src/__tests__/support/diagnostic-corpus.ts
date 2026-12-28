@@ -651,6 +651,14 @@ end
     assert(x === this.a);`, { extra: '  private super(n: bigint) { assert(n > 5n); }' }),
   },
   {
+    // The seven-tier gate for this rule is
+    // conformance/negatives/super-call-in-method-parity.test.ts.
+    target: 'super() is only valid in a constructor',
+    name: 'super-call-in-method',
+    source: stateless(`    super(x);
+    assert(x === this.a);`),
+  },
+  {
     // F-0176. The seven-tier gate for this rule (and the next) is
     // conformance/negatives/f0176-duplicate-declaration-parity.test.ts.
     target: "property '*' is already declared in this contract",
