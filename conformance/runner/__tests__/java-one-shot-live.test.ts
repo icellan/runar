@@ -1,10 +1,8 @@
 // ---------------------------------------------------------------------------
 // F-0087 — the LIVE Java one-shot path must fail closed.
 //
-// `java-one-shot.test.ts` pins the failure ladder of `buildJavaOneShotOutput`,
-// but that helper is not what the runner executes: with the daemon disabled
-// (`RUNAR_JAVA_DAEMON=0`, or a daemon that failed to start) `runJavaCompiler`
-// goes through the shared native driver. That driver carried a Java-only
+// With the daemon disabled (`RUNAR_JAVA_DAEMON=0`, or a daemon that failed to
+// start) `runJavaCompiler` goes through the shared native driver. That driver carried a Java-only
 // `tolerateHexFailure` switch: a `--hex` stage that exited non-zero AFTER the
 // IR was written came back as `success: true` with `scriptHex: ''`. The row
 // still went red (compareScript rejects success-with-empty-hex), but the Java

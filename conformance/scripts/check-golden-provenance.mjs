@@ -35,6 +35,10 @@
 //       intentional-spec-change), a `reason`, and a `reviewer` sign-off. The
 //       sha256 pin is content-addressed, so the entry self-invalidates on any
 //       later, different regeneration of the same file.
+//       An entry that is new or changed against the merge-base must also carry
+//       `"review-status": "reviewed"`, and a `fix-session` reviewer must name a
+//       review file (F-0288). Entries identical to the merge-base are not
+//       re-judged.
 //
 // DELETIONS count too (F-0123). Every runner golden read sits behind
 // `existsSync`, so deleting a golden silently turns its fixture's comparison
@@ -61,6 +65,8 @@
 //       <base> defaults to $GOLDEN_GATE_BASE, else origin/main.
 //   node conformance/scripts/check-golden-provenance.mjs --files a,b,c
 //       Use an explicit comma-separated changed set (content read from --root).
+//       --base still decides which allowlist entries are new; if it cannot be
+//       read, every entry counts as new.
 //   node conformance/scripts/check-golden-provenance.mjs --files-from list.txt
 //       Read the changed set from a newline-delimited file.
 //   node conformance/scripts/check-golden-provenance.mjs --print-hashes
@@ -194,7 +200,7 @@ const VALID_VERIFIED_AGAINST = new Set([
 ]);
 
 // `review-status` is optional for legacy entries (absent == signed off by the
-// named `reviewer`), but when present it may ONLY say that the review happened.
+// named `reviewer`; `newEntryProblems` requires it on new ones), but when present it may ONLY say that the review happened.
 // Anything else — `unreviewed`, `pending`, `todo` — must not justify a golden.
 const VALID_REVIEW_STATUS = new Set(['reviewed']);
 
@@ -213,6 +219,12 @@ const UNREVIEWED_STATUS = 'unreviewed';
 // come ("independent review pending") claims both; three entries did in 2026-12.
 const REVIEW_OUTSTANDING_RE =
   /\bunreviewed\b|\bnot (yet )?(been )?reviewed\b|\breview\b[^;.]{0,40}\b(pending|outstanding)\b|\b(pending|outstanding|awaiting)\b[^;.]{0,40}\breview\b/i;
+
+// F-0288: `fix-session: ...` names the session that wrote the fix, so alone it is
+// a self sign-off. It is accepted beside the review file that somebody else wrote.
+// The review files are not in this repository, so only the name can be checked.
+const FIX_SESSION_RE = /\bfix-session\b/i;
+const REVIEW_FILE_RE = /\breviews\/[\w.-]+\.md\b/i;
 
 const ALLOWLIST_REL = 'conformance/golden-provenance-allowlist.json';
 
@@ -329,13 +341,43 @@ function entryProblems(entry) {
   return problems;
 }
 
+// Extra rules for an entry that is new or changed against the merge-base (F-0288).
+// They are not applied to older entries: adding the fields there without looking
+// at the goldens again would be a bulk sign-off.
+function newEntryProblems(entry) {
+  const problems = [];
+  // A tombstone's missing status is already reported by entryProblems.
+  if (entry['review-status'] === undefined && entry.deleted !== true) {
+    problems.push('a new or changed entry must carry "review-status": "reviewed"');
+  }
+  if (
+    typeof entry.reviewer === 'string' &&
+    FIX_SESSION_RE.test(entry.reviewer) &&
+    !REVIEW_FILE_RE.test(entry.reviewer)
+  ) {
+    problems.push(
+      `"reviewer" is a fix-session self sign-off ("${entry.reviewer.trim()}") — a new or changed ` +
+        'entry must name the review file of an independent review (".../reviews/<name>.md")',
+    );
+  }
+  return problems;
+}
+
+/** Identity of an entry, independent of its key order. */
+function entryKey(entry) {
+  return JSON.stringify(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
 /**
  * Core gate logic — pure over its inputs so the self-test can call it directly.
- * @param {{ changedFiles: string[], root: string }} opts
+ * `baseEntries` are the allowlist entries at the merge-base; an entry that is not
+ * among them is new or changed. Omitted means that every entry is new.
+ * @param {{ changedFiles: string[], root: string, baseEntries?: object[] }} opts
  * @returns {{ goldenChanges: Array, justified: Array, unjustified: Array, badEntries: Array }}
  */
-function checkProvenance({ changedFiles, root }) {
+function checkProvenance({ changedFiles, root, baseEntries = [] }) {
   const changedSet = new Set(changedFiles.map((f) => f.trim()).filter(Boolean));
+  const baseKeys = new Set(baseEntries.map(entryKey));
   const allowlist = loadAllowlist(root);
 
   // Index allowlist entries by path, and pre-collect any malformed entries.
@@ -343,6 +385,7 @@ function checkProvenance({ changedFiles, root }) {
   const badEntries = [];
   for (const entry of allowlist.entries) {
     const probs = entryProblems(entry);
+    if (!baseKeys.has(entryKey(entry))) probs.push(...newEntryProblems(entry));
     if (probs.length) {
       badEntries.push({ entry, problems: probs });
       continue; // malformed entries never justify anything
@@ -500,6 +543,30 @@ function gitChangedFiles(root, base) {
   return out.split('\n').map((s) => s.trim()).filter(Boolean);
 }
 
+// The allowlist entries at the merge-base of <base> and HEAD. Fails closed: with
+// no readable allowlist there, the result is empty and every entry counts as new.
+function baseAllowlistEntries(root, base, quiet) {
+  const git = (...args) =>
+    execFileSync('git', ['-C', root, ...args], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  try {
+    const mergeBase = git('merge-base', base, 'HEAD').trim();
+    const parsed = JSON.parse(git('show', `${mergeBase}:${ALLOWLIST_REL}`));
+    if (Array.isArray(parsed.entries)) return parsed.entries;
+  } catch {
+    /* fall through */
+  }
+  if (quiet) return [];
+  console.error(
+    `golden-provenance gate: no allowlist readable at the merge-base of '${base}' and HEAD — ` +
+      'every allowlist entry is checked as a new one.',
+  );
+  return [];
+}
+
 // --- Reporting --------------------------------------------------------------
 function printHumanReport(res, { asError }) {
   const { goldenChanges, justified, unjustified, badEntries } = res;
@@ -570,7 +637,8 @@ function printHumanReport(res, { asError }) {
   console.error('          "sha256": "<run: node conformance/scripts/check-golden-provenance.mjs --print-hashes>",');
   console.error('          "verified-against": "official-KAT | second-implementation | differential-oracle | intentional-spec-change",');
   console.error('          "reason": "why the new bytes are correct + which independent oracle confirmed them",');
-  console.error('          "reviewer": "gh:your-handle"');
+  console.error('          "reviewer": "gh:your-handle",');
+  console.error('          "review-status": "reviewed"');
   console.error('        }');
   console.error('');
   console.error('  Full design: conformance/README.md → "Golden-regeneration integrity gate".');
@@ -658,7 +726,11 @@ function runCli(args) {
     return 0;
   }
 
-  const res = checkProvenance({ changedFiles, root: args.root });
+  const res = checkProvenance({
+    changedFiles,
+    root: args.root,
+    baseEntries: baseAllowlistEntries(args.root, args.base, args.json),
+  });
 
   if (args.json) {
     console.log(JSON.stringify(res, null, 2));
@@ -706,19 +778,36 @@ function selfTest() {
   }
 
   // (b1) same golden change WITH a valid, content-pinned allowlist entry → PASS
-  writeAllowlist([
-    {
-      path: goldenRel,
-      sha256: goldenHash,
-      'verified-against': 'differential-oracle',
-      reason: 'demo: bytes re-derived and confirmed by the differential oracle',
-      reviewer: 'gh:selftest',
-    },
-  ]);
+  const statusless = {
+    path: goldenRel,
+    sha256: goldenHash,
+    'verified-against': 'differential-oracle',
+    reason: 'demo: bytes re-derived and confirmed by the differential oracle',
+    reviewer: 'gh:selftest',
+  };
+  writeAllowlist([statusless]);
   {
-    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp });
-    record('b1) golden change, valid allowlist entry', false, r.unjustified.length > 0,
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries: [statusless] });
+    record('b1) golden change, valid allowlist entry (as at the merge-base)', false, r.unjustified.length > 0,
       `justified via ${r.justified.map((j) => j.via).join(',')}`);
+  }
+
+  // (b1-new-*) F-0288: the same entry, new or changed against the merge-base,
+  //   needs review-status, and a fix-session reviewer needs a named review file.
+  const withStatus = { ...statusless, 'review-status': 'reviewed' };
+  for (const [name, entry, baseEntries, expectFail] of [
+    ['b1-new-statusless) new entry without review-status', statusless, [], true],
+    ['b1-changed-statusless) changed entry without review-status', statusless,
+      [{ ...statusless, sha256: 'f'.repeat(64) }], true],
+    ['b1-new-fix-session) new entry signed only by "fix-session"',
+      { ...withStatus, reviewer: 'fix-session: demo' }, [], true],
+    ['b1-new-review-file) fix-session entry that names a review file',
+      { ...withStatus, reviewer: 'fix-session: demo; independent review: remediation/reviews/demo.md' }, [], false],
+  ]) {
+    writeAllowlist([entry]);
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries });
+    record(name, expectFail, r.unjustified.length > 0 || r.badEntries.length > 0,
+      r.badEntries.map((b) => b.problems[0].split(' —')[0]).join(',') || 'justified');
   }
 
   // (b1-neg) allowlist entry with a STALE sha256 (wrong value) → REJECT
@@ -729,6 +818,7 @@ function selfTest() {
       'verified-against': 'differential-oracle',
       reason: 'stale pin — authorizes a different value than the current bytes',
       reviewer: 'gh:selftest',
+      'review-status': 'reviewed',
     },
   ]);
   {
@@ -736,6 +826,9 @@ function selfTest() {
     record('b1-neg) golden change, stale allowlist sha256', true, r.unjustified.length > 0,
       r.unjustified.map((u) => u.reason.split(' —')[0]).join(','));
   }
+
+  // The next cases pass the entry as `baseEntries` too, so that only the rules for
+  // every entry can refuse it, not the F-0288 rules for new ones.
 
   // (b1-unreviewed-reviewer) allowlist entry whose `reviewer` is the self-attested
   //   `unreviewed:` placeholder → REJECT. The 2026-08 audit hole: 27 entries carried
@@ -750,7 +843,7 @@ function selfTest() {
     },
   ]);
   {
-    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp });
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries: loadAllowlist(tmp).entries });
     record('b1-unreviewed-reviewer) reviewer starts with "unreviewed:"', true,
       r.unjustified.length > 0 || r.badEntries.length > 0,
       r.badEntries.map((b) => b.problems[0].split(' —')[0]).join(','));
@@ -768,7 +861,7 @@ function selfTest() {
     },
   ]);
   {
-    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp });
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries: loadAllowlist(tmp).entries });
     record('b1-unreviewed-status) review-status is "unreviewed"', true,
       r.unjustified.length > 0 || r.badEntries.length > 0,
       r.badEntries.map((b) => b.problems[0].split(' —')[0]).join(','));
@@ -786,7 +879,7 @@ function selfTest() {
     },
   ]);
   {
-    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp });
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries: loadAllowlist(tmp).entries });
     record('b1-status-typo) unrecognised review-status value', true,
       r.unjustified.length > 0 || r.badEntries.length > 0,
       r.badEntries.map((b) => b.problems[0].split(' (')[0]).join(','));
@@ -812,7 +905,7 @@ function selfTest() {
         'review-status': 'reviewed',
       },
     ]);
-    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp });
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries: loadAllowlist(tmp).entries });
     record(`b1-review-pending) review-status "reviewed", reviewer "${reviewer}"`, true,
       r.unjustified.length > 0 || r.badEntries.length > 0,
       r.badEntries.map((b) => b.problems[0].split(' —')[0]).join(','));

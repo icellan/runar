@@ -1659,6 +1659,28 @@ describe('wire-format-pr-audit — audit regressions: witness laundering (P0-3b)
     expect(res.message).toMatch(/could not be verified|unverified/i);
   });
 
+  // F-0288: a pin that is gone compares nothing, so deleting it cannot be the
+  // evidence for a wire change. Both kinds: content-sensitive and byte golden.
+  it.each([WITNESS_REL, 'conformance/tests/stateful/expected-script.hex', 'conformance/sdk-output/tests/stateful/expected-locking.hex'])(
+    'a deleted pin does not count: %s',
+    (pin) => {
+      const wire = pin.startsWith('conformance/tests/')
+        ? ['packages/runar-compiler/src/passes/push-encoding.ts']
+        : HISTORICAL_110_WIRE_PATHS;
+      const run = (after: string | null) =>
+        auditChangedPaths([...wire, pin], {
+          content: stubContent({ pins: { [pin]: { before: WITNESS_BEFORE, after } } }),
+        });
+      const res = run(null);
+      expect(res.ok).toBe(false);
+      expect(res.pinHits).toEqual([]);
+      expect(res.immaterialPins).toEqual([pin]);
+      expect(res.message).toMatch(/deleted/);
+      // Control: the same pin, present and moved, is evidence.
+      expect(run(WITNESS_STATE_MOVED).ok).toBe(true);
+    },
+  );
+
   it('pinDiffIsMaterial ignores note/description/comment at any depth', () => {
     const base = JSON.stringify({
       fixture: 'x',
@@ -1677,8 +1699,8 @@ describe('wire-format-pr-audit — audit regressions: witness laundering (P0-3b)
     });
     expect(pinDiffIsMaterial(base, prose)).toBe(false);
     expect(pinDiffIsMaterial(base, evidence)).toBe(true);
-    // Deletion is always material; unparseable content is never assumed cosmetic.
-    expect(pinDiffIsMaterial(base, null)).toBe(true);
+    // A deleted pin is no evidence (F-0288); unparseable content is never assumed cosmetic.
+    expect(pinDiffIsMaterial(base, null)).toBe(false);
     expect(pinDiffIsMaterial(base, '{ not json')).toBe(true);
   });
 

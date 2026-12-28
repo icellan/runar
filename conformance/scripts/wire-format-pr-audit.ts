@@ -934,11 +934,12 @@ function carriesEvidence(parsed: unknown): boolean {
  * for an entire seven-SDK wire change. Prose is not a moved byte. Neither is a
  * brand-new witness with an empty `spends` array.
  *
- * Conservative in the safe direction: a deletion, unparseable JSON, or any
- * change outside the free-text keys is material.
+ * Conservative in the safe direction: a deleted pin is no evidence (F-0288:
+ * nothing is left that compares a byte), and unparseable JSON or any change
+ * outside the free-text keys is material.
  */
 export function pinDiffIsMaterial(before: string | null, after: string | null): boolean {
-  if (after === null) return true; // deleted evidence is a real change
+  if (after === null) return false;
   let afterJson: unknown;
   try {
     afterJson = JSON.parse(after);
@@ -1222,7 +1223,7 @@ export interface AuditResult {
   wireHits: string[];
   /** Pin paths that actually count as moved evidence. */
   pinHits: string[];
-  /** Pin paths whose diff moved only free text — reported, but not evidence. */
+  /** Pin paths that were deleted, or whose diff moved only free text — reported, but not evidence. */
   immaterialPins: string[];
   /** Content-sensitive pins whose diff could not be inspected; listed, but they evidence no wire family. */
   unverifiedPins: string[];
@@ -1304,11 +1305,12 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
   const witnesses = new Map<string, WitnessInfo>();
   for (const p of paths) {
     if (pinKindOf(p) === null) continue;
+    const c = content?.pinContent(p);
     if (!matchesAnyGlob(p, CONTENT_SENSITIVE_PIN_GLOBS)) {
-      pinHits.push(p);
+      // Path alone is enough, unless the file is gone: a deleted golden compares nothing (F-0288).
+      (c && c.after === null ? immaterialPins : pinHits).push(p);
       continue;
     }
-    const c = content?.pinContent(p);
     if (!c) {
       // Content could not be read (no ContentAccess, or git could not produce a
       // blob). The pin is still listed in pinHits and named in unverifiedPins,
@@ -1402,11 +1404,11 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   }
 
   if (res.immaterialPins.length > 0) {
-    lines.push('Pin(s) that did NOT count — only free text changed, or no recorded transaction moved:');
+    lines.push('Pin(s) that did NOT count — deleted, only free text changed, or no recorded transaction moved:');
     for (const p of res.immaterialPins) lines.push(`    ~ ${p}`);
     lines.push(
       '    A witness whose spends / expectedState did not move is prose, not evidence that ' +
-        'any byte moved (gate audit P0-3b).',
+        'any byte moved (gate audit P0-3b). A deleted pin compares nothing (F-0288).',
     );
     lines.push('');
   }

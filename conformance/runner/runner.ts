@@ -1293,58 +1293,6 @@ export function classifyJavaDaemonFailure(
 }
 
 /**
- * Assemble a one-shot Java `CompilerOutput` from raw `--emit-ir` and `--hex`
- * process results. NOT on the live path (F-0087): one-shot mode
- * (`RUNAR_JAVA_DAEMON=0`) runs through the shared `runNativeCompiler` driver,
- * which enforces the same ladder — see `runJavaCompiler` and
- * `__tests__/java-one-shot-live.test.ts`. Kept because
- * `__tests__/java-one-shot.test.ts` pins this ladder as a pure function.
- *
- * Fails closed on three cases the previous inline code let through:
- *   1. a non-zero `--hex` exit (was silently downgraded to `scriptHex = ''`
- *      while still reporting `success: true`),
- *   2. exit 0 with empty `--hex` stdout,
- *   3. exit 0 with empty `--emit-ir` stdout.
- * The Go / Rust / Python / Zig / Ruby one-shot paths already throw on (1).
- */
-export function buildJavaOneShotOutput(
-  irRes: { stdout: string; stderr: string; code: number },
-  hexRes: { stdout: string; stderr: string; code: number },
-  durationMs: number,
-): CompilerOutput {
-  const fail = (error: string): CompilerOutput => ({
-    irJson: '',
-    scriptHex: '',
-    scriptAsm: '',
-    success: false,
-    error,
-    durationMs,
-  });
-
-  if (irRes.code !== 0) {
-    return fail(`java --emit-ir exit ${irRes.code}: ${irRes.stderr || irRes.stdout}`);
-  }
-  if (hexRes.code !== 0) {
-    return fail(`java --hex exit ${hexRes.code}: ${hexRes.stderr || hexRes.stdout}`);
-  }
-
-  const irOutput = irRes.stdout.trim();
-  const scriptHex = hexRes.stdout.trim();
-  const emptyErr = javaEmptyOutputError(irOutput, scriptHex);
-  if (emptyErr) {
-    return fail(`${emptyErr} (exit 0, empty stdout)`);
-  }
-
-  return {
-    irJson: canonicalizeJson(irOutput),
-    scriptHex,
-    scriptAsm: '',
-    success: true,
-    durationMs,
-  };
-}
-
-/**
  * Run the Java compiler on the given source. Returns undefined if the
  * Java compiler jar is not available. Both the daemon and one-shot paths
  * fail closed on an empty-but-"successful" result (see
