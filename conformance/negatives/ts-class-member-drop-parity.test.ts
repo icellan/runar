@@ -22,7 +22,7 @@ import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
  * The four hand-written parsers (Python, Zig, Ruby, Java) keep no tree of an
  * ignored member, and Rust reads its tree against a list of call-free nodes. They
  * refuse what they cannot prove free of a check, so they also refuse some call-free
- * code that TS and Go ignore: UNPROVEN. No tier may compile it to another script.
+ * code that TS and Go ignore: UNPROVEN. Go refuses a template and `await n` too. No tier may compile it to another script.
  *
  * What it does NOT prove: anything about the eight other surfaces. A get/set
  * accessor and a static property without a call are still ignored
@@ -112,6 +112,8 @@ const REFUSED: { name: string; member: string; call?: string; head?: string; fil
     'assert!(n > 5n);', 'assert<boolean>(n > 5n);', 'assert<Array<Array<boolean>>>(n > 5n);',
     'this.catch(n);', 'this.if(n);', 'this.return(n);', 'const s = `${assert(n > 5n)}`;', 'assert`${n > 5n}`;',
     'const r = /"/; this.chk(n); const s = /"/;', 'const r = /[/*]/;\n this.chk(n);\n const s = /[*/]/;',
+    // TypeScript reads a call in each; the Go tier's grammar does not.
+    'assert\n`${n > 5n}`;', 'this.chk\n`${n}`;', '(assert)\n`${n > 5n}`;', 'assert\n`x`;', 'await (n);',
     'if (n <= 5n) { throw n; }', 'const q = new this.chk(n);', 'const q = new this.chk;',
   ].map((body) => ({
     name: `setter with ${body.replace(/\n/g, '')}`,
@@ -138,6 +140,10 @@ class P extends SmartContract {
   { name: 'decorator on a static block', member: '@guard static { }' },
   { name: 'decorator on an index signature', member: '@guard [k: string]: any;' },
   { name: 'decorator after a modifier', member: 'public @guard chk(n: bigint) { assert(n > 5n); }' },
+  // `yield` is a reserved word in a class, which Rust says; the others read a call.
+  { name: 'setter with yield (n);', member: 'private set k(n: bigint) { yield (n); }', want: [never("accessor 'k'"), ['ts', 'go', 'python', 'zig', 'ruby', 'java']] },
+  // A comment in a script, not in a module. The Go tier's grammar reads one.
+  { name: 'setter with a call after -->', member: 'private chk(n: bigint) { assert(n > 5n); } set k(n: bigint) { let y = n;\n--> this.chk(n);\n }' },
   { name: 'static property with a call', member: 'static readonly n: boolean = assert(false);', want: [never("static property 'n'"), Object.keys(all(0))] },
 ];
 

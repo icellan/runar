@@ -941,12 +941,16 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 }
 
 // mayHoldCheck reports whether node is or contains a call (a tagged template is
-// one), `new` or `throw`.
+// one), `new` or `throw`. TypeScript also reads a call where the tree-sitter grammar
+// does not: a template on the line after its tag, and `await (n)` / `yield (n)`
+// outside an async function or a generator. It reads no comment in a line that
+// starts with `-->`. So those four kinds count as well.
 func mayHoldCheck(node *sitter.Node) bool {
 	found := false
 	tsWalk(node, func(n *sitter.Node) bool {
 		switch n.Type() {
-		case "call_expression", "new_expression", "throw_statement":
+		case "call_expression", "new_expression", "throw_statement",
+			"template_string", "await_expression", "yield_expression", "html_comment":
 			found = true
 		}
 		return !found
