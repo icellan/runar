@@ -323,7 +323,7 @@ test "init is an ordinary function on .runar.move" {
     }
 }
 
-test "Init() is init() on .runar.go" {
+test "init() sets the property defaults on .runar.go, and an exported Init() is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const work = arena.allocator();
@@ -331,6 +331,11 @@ test "Init() is init() on .runar.go" {
         const parsed = parse_go.parseGo(work, "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\n" ++
             "type P struct {\n  runar.StatefulSmartContract\n  C runar.Int\n}\n\n" ++
             "func (c *P) " ++ name ++ "() {\n  c.C = 7\n}\n\nfunc (c *P) U(x runar.Int) {\n  c.C = x\n}\n", "P.runar.go");
+        if (name[0] == 'I') {
+            try std.testing.expectEqual(@as(usize, 1), parsed.errors.len);
+            try std.testing.expect(std.mem.indexOf(u8, parsed.errors[0], "exported Init()") != null);
+            continue;
+        }
         try std.testing.expectEqual(@as(usize, 0), parsed.errors.len);
         try std.testing.expectEqual(@as(usize, 1), parsed.contract.?.methods.len);
         try std.testing.expect(parsed.contract.?.properties[0].initializer != null);
