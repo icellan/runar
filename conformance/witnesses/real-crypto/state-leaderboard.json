@@ -25,7 +25,10 @@
         "leader": {
           "$pubkey": "bob"
         },
-        "topScore": "25n"
+        "topScore": "25n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -72,7 +75,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "5fc9117df27b63298cc329dc4cd0b8e7a3b6e421d9bb47c512f9b1b851cd5dca",
-    "expected-ir.json": "e1dbd269ef27c50d68a2d7f26c449e37d23d89f34c3473edae66555ef42313dd"
+    "expected-script.hex": "938f2056655fe2cd38797977ec177b9ed1e0c39407e164c6a77203ad0a895939",
+    "expected-ir.json": "a7e565a1f43983800e4fcda050d0588d5f0260727c2aa4506290e556a6f27003"
   }
 }

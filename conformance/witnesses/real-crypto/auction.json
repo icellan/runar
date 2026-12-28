@@ -95,7 +95,10 @@
         "highestBidder": {
           "$pubkey": "alice"
         },
-        "highestBid": "100n"
+        "highestBid": "100n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -269,12 +272,15 @@
         "highestBidder": {
           "$pubkey": "alice"
         },
-        "highestBid": "100n"
+        "highestBid": "100n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "6b0b6cab88b44898166166cc7079c602166f964fc3911d383af03897d291e5a1",
-    "expected-ir.json": "3a7ad6f6e5551016573e26b01ae0ab75238945c1851716cf6fa29a7eaaf0f27d"
+    "expected-script.hex": "060b69c37e8228b3ce95d15cc6d7fcb19ad773f7b33698db349e84e540625df7",
+    "expected-ir.json": "ea878f4abbf73b49e32913a76a5777f3888b51d42c8170f8550d94596c831957"
   }
 }

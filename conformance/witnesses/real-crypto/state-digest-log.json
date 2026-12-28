@@ -16,7 +16,10 @@
       "expect": "accept",
       "note": "digest -> new 20-byte hash, version 1 > 0",
       "expectedState": {
-        "digest": "0x1111111111111111111111111111111111111111"
+        "digest": "0x1111111111111111111111111111111111111111",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -41,7 +44,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "f8a18b1d6aaa10e954e136ea2e310d9c5dd7ca085a0e05191579ce8575f1dea1",
-    "expected-ir.json": "26735ead57d447dd25c9a3beb30e64afe15cbde4eee88cac772b5659f1930393"
+    "expected-script.hex": "41307cd5c0c36e603245b6e6d20aeb3bb393b2f5d9cf0295d50126760510e7ee",
+    "expected-ir.json": "9a2db22d9547960ec3feab907c3e33070a306debdb8eebf69af199f025d6b4c5"
   }
 }

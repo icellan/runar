@@ -4,8 +4,8 @@
   "signerKey": "alice",
   "note": "R-192. `state-covenant` carries a fixture-wide `\"compilers\": [\"go\"]` allowlist, justified by two Go-only builtins (bbFieldMul, merkleRootSha256). But the allowlist is FIXTURE-wide, so the covenant's state-continuation lowering, its OP_CODESEPARATOR handling and its output construction were excused from cross-tier parity too \u2014 mechanics that have nothing to do with the STARK families. This is the same contract with the two builtin calls removed, as a full seven-tier fixture, so the mechanics are checked and only the two builtins stay isolated.",
   "goldenHashes": {
-    "expected-script.hex": "12d9407908edd89729136a932563dedd94dd87ffa4d3970c024e821997985bd4",
-    "expected-ir.json": "0e294cfe286c3f52aca1cff75efb0ce41d1560be6d0dce36179ad48fa69651c9"
+    "expected-script.hex": "5969481ae85c1585e74d5845b5e3296c476b7b4509b84bb1c6c648a6f8041c0d",
+    "expected-ir.json": "16d5272420e93300901380969d861148623da42266c5b0b76e1b05750ce17d47"
   },
   "constructorArgs": [
     "0000000000000000000000000000000000000000000000000000000000000000",
@@ -25,7 +25,10 @@
       "note": "block 5 -> 6, pre-state matches, batch hash binds hash256(pre||new), and the readonly commitment is 32 bytes",
       "expectedState": {
         "stateRoot": "0x2222222222222222222222222222222222222222222222222222222222222222",
-        "blockNumber": "6n"
+        "blockNumber": "6n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -69,7 +72,10 @@
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so this 128-byte stateRoot (4c 80) read as EMPTY and the next 8 bytes became blockNumber: the honest transition from the real 128-byte pre-state was REJECTED. Now: block 0 -> 1, pre-state = the 128-byte root, batch hash = hash256(pre||new)",
       "expectedState": {
         "stateRoot": "0x2222222222222222222222222222222222222222222222222222222222222222",
-        "blockNumber": "1n"
+        "blockNumber": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {

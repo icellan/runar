@@ -19,7 +19,10 @@
           "0n",
           "7n",
           "0n"
-        ]
+        ],
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -36,7 +39,10 @@
           "0n",
           "0n",
           "0n"
-        ]
+        ],
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -53,7 +59,10 @@
           "0n",
           "0n",
           "9n"
-        ]
+        ],
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -69,7 +78,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "2111008630510883a121d6bcfbeb7f70e1d9007b4c49bb83facf9337a1c6e259",
-    "expected-ir.json": "1fbd051d1604002b724f8de6c11751c5b8a8d4d8e3188973efc37b0e6853a92d"
+    "expected-script.hex": "909d7e04ec4efeee8b74c06d1e75f8671b09265c2ea6b327b3ad7a6477f27676",
+    "expected-ir.json": "031b28e500936dca1f3d8f2f7b90de2cdfe08a77d2d2406952030f740f295b84"
   }
 }

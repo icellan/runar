@@ -4,8 +4,8 @@
   "signerKey": "alice",
   "note": "R-094's testable assertion: `this.table[i]++` must produce byte-identical hex across all seven tiers. It does now — Zig joined under N-124. This spec is the half a byte comparison cannot cover: that the increment WRITES BACK. N-019 was a fund-loss defect precisely because the bytes looked plausible while the method emitted no state continuation at all, so the accept below pins the post-spend state by hand rather than trusting agreement.",
   "goldenHashes": {
-    "expected-script.hex": "073dbe30483bd9bbb1617b6cb838a76cc0f43373b1749aea76c79bd6218d5bbe",
-    "expected-ir.json": "caaab38cb450ee00b33e9c60a3750e490a8a5d3de6fa0c8bd36009131fc90be2"
+    "expected-script.hex": "d097eecb67c4b2d3428148531c134a2de615734b9d361b4ca1c24e1d9bb93eaa",
+    "expected-ir.json": "c4cf163d99c444c7f07d289de1e16f2b28918c322e202267d06d04b6ff3c0d8b"
   },
   "constructorArgs": [],
   "spends": [
@@ -14,21 +14,21 @@
       "args": ["2n"],
       "expect": "accept",
       "note": "runtime index 2: table[2] 0 -> 1, every other slot untouched",
-      "expectedState": { "table": ["0n", "0n", "1n", "0n"] }
+      "expectedState": { "table": ["0n", "0n", "1n", "0n"], "_spentOutpointHash": { "$spentOutpointHash": "deploy:0" } }
     },
     {
       "method": "bump",
       "args": ["0n"],
       "expect": "accept",
       "note": "first slot — the head of the write-dispatch chain",
-      "expectedState": { "table": ["1n", "0n", "0n", "0n"] }
+      "expectedState": { "table": ["1n", "0n", "0n", "0n"], "_spentOutpointHash": { "$spentOutpointHash": "deploy:0" } }
     },
     {
       "method": "bump",
       "args": ["3n"],
       "expect": "accept",
       "note": "last slot — the end of the chain, where a fall-through would land",
-      "expectedState": { "table": ["0n", "0n", "0n", "1n"] }
+      "expectedState": { "table": ["0n", "0n", "0n", "1n"], "_spentOutpointHash": { "$spentOutpointHash": "deploy:0" } }
     },
     {
       "method": "bump",

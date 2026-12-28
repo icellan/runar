@@ -17,7 +17,10 @@
       "note": "honest: flag set, argument 5 == 5; commits count = 5",
       "satoshis": 1000,
       "expectedState": {
-        "count": "5n"
+        "count": "5n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -40,7 +43,10 @@
       "note": "skip-arm control: flag clear, the guard does not run; commits count = 7",
       "satoshis": 1000,
       "expectedState": {
-        "count": "7n"
+        "count": "7n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -57,7 +63,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "3eff599c5decf874a0ab4447e495267b4bd4d7e47544a126a59c46abad65d2b4",
-    "expected-ir.json": "72124a928ef67a87669e1bd4b03227800fef0777cc3d7aaf2fb127464b324869"
+    "expected-script.hex": "1509f8bf966a9f956891d004edc7b1cc1c9057afb8f6474f4a7f827b8809c547",
+    "expected-ir.json": "e8bfa53ec5fa158e41925993e5daea2300a657897110d90f11ff668ec51b143c"
   }
 }

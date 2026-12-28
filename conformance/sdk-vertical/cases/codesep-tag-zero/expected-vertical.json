@@ -16,16 +16,16 @@
       "value": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
     }
   ],
-  "codePartByteLength": 2150,
+  "codePartByteLength": 2200,
   "slots": [
     {
       "name": "tag",
       "paramIndex": 1,
-      "templateByteOffset": 642,
-      "byteOffset": 642,
+      "templateByteOffset": 645,
+      "byteOffset": 645,
       "byteLength": 2,
       "headerBytes": 1,
-      "valueByteOffset": 643,
+      "valueByteOffset": 646,
       "valueByteLength": 1,
       "encoding": "data",
       "pushedHex": "00"
@@ -33,11 +33,11 @@
     {
       "name": "owner",
       "paramIndex": 2,
-      "templateByteOffset": 2112,
-      "byteOffset": 2113,
+      "templateByteOffset": 2162,
+      "byteOffset": 2163,
       "byteLength": 34,
       "headerBytes": 1,
-      "valueByteOffset": 2114,
+      "valueByteOffset": 2164,
       "valueByteLength": 33,
       "encoding": "data",
       "pushedHex": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
@@ -58,9 +58,9 @@
       "actualBakedValue": 1
     },
     {
-      "templateByteOffset": 1422,
+      "templateByteOffset": 1447,
       "templateCodeSepIndex": 1,
-      "deployedByteOffset": 1423,
+      "deployedByteOffset": 1448,
       "expectedBakedValue": 1,
       "actualBakedValue": 1
     }

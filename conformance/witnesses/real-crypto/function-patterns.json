@@ -19,7 +19,10 @@
       "expect": "accept",
       "note": "owner==signer, deposit 50 -> balance 150",
       "expectedState": {
-        "balance": "150n"
+        "balance": "150n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       },
       "artifactReadback": {
         "constructorArgs": {
@@ -27,10 +30,10 @@
             "$pubkey": "alice"
           }
         },
-        "codePartByteLength": 2857,
+        "codePartByteLength": 2968,
         "holds": [
           {
-            "at": 546,
+            "at": 552,
             "was": [
               "21",
               {
@@ -39,7 +42,7 @@
             ]
           },
           {
-            "at": 1249,
+            "at": 1283,
             "was": [
               "21",
               {
@@ -48,7 +51,7 @@
             ]
           },
           {
-            "at": 1980,
+            "at": 2041,
             "was": [
               "21",
               {
@@ -57,7 +60,7 @@
             ]
           },
           {
-            "at": 2681,
+            "at": 2770,
             "was": [
               "21",
               {
@@ -71,7 +74,7 @@
             "name": "non-push opcode (OP_CHECKSIG) at the last owner reference",
             "edits": [
               {
-                "at": 2681,
+                "at": 2770,
                 "was": [
                   "21",
                   {
@@ -87,7 +90,7 @@
             "name": "second owner reference holds a different key",
             "edits": [
               {
-                "at": 1249,
+                "at": 1283,
                 "was": [
                   "21",
                   {
@@ -107,7 +110,7 @@
             "name": "32-byte push at every 33-byte owner slot",
             "edits": [
               {
-                "at": 546,
+                "at": 552,
                 "was": [
                   "21",
                   {
@@ -120,7 +123,7 @@
                 ]
               },
               {
-                "at": 1249,
+                "at": 1283,
                 "was": [
                   "21",
                   {
@@ -133,7 +136,7 @@
                 ]
               },
               {
-                "at": 1980,
+                "at": 2041,
                 "was": [
                   "21",
                   {
@@ -146,7 +149,7 @@
                 ]
               },
               {
-                "at": 2681,
+                "at": 2770,
                 "was": [
                   "21",
                   {
@@ -201,7 +204,10 @@
       "expect": "accept",
       "note": "owner-gated withdraw: fee=percentOf(10,100)=0, total 10 <= 100",
       "expectedState": {
-        "balance": "90n"
+        "balance": "90n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -221,12 +227,15 @@
       "expect": "accept",
       "note": "owner-gated scale: balance=mulDiv(100,3,2)=150",
       "expectedState": {
-        "balance": "150n"
+        "balance": "150n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "9e1e34796c22e80a576c38bfd73724e6d0bc87cff9f189da7a50b1d8416227d4",
-    "expected-ir.json": "d3b1d6d93db2cb6420c851b2bd20322a5713d68831d61a9ab1727ef2555236ff"
+    "expected-script.hex": "dbc6e0e070cb5280a2131e3b30bd0510a257a5bea77d4715ce29382b2b9db6fd",
+    "expected-ir.json": "79622ec1849e1a4cbe1680febeeea9c68e6baabf4493b545922b4cea2d97e5dd"
   }
 }

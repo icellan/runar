@@ -24,7 +24,10 @@
           "$pubkey": "alice"
         },
         "balance": "70n",
-        "nonce": "1n"
+        "nonce": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -41,7 +44,10 @@
           "$pubkey": "alice"
         },
         "balance": "0n",
-        "nonce": "1n"
+        "nonce": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -89,7 +95,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "5ab7325a0145d50f814cfb0eb8498739824e600ef507a7faa6dcb1ae495d7f32",
-    "expected-ir.json": "e355c2572e33e71744844214eddd5a7ffeadadd78b4cd3fdffa7202d7b940ac3"
+    "expected-script.hex": "cc1885e5c6e01f68372ae1ac05ab6bfcc198a7af187f00515aa911e0bbf096c5",
+    "expected-ir.json": "ce99639769fee6c4b0a977e9fbc33b68f7a7e838e5ec8f4dd9cccd625ae4c685"
   }
 }

@@ -18,7 +18,10 @@
       "note": "i==0: a->99, b unchanged",
       "expectedState": {
         "a": "99n",
-        "b": "7n"
+        "b": "7n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -31,7 +34,10 @@
       "note": "i==1: b->99, a unchanged",
       "expectedState": {
         "a": "5n",
-        "b": "99n"
+        "b": "99n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -46,7 +52,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "86611cc2683db87d200912e6b4c776499fd69d80b858bfef62024827b450ffec",
-    "expected-ir.json": "c315ca2a65e95229e94e589609b11060ceb066ccdaaea8ad516a747124983eac"
+    "expected-script.hex": "e7731c03a7e64b30f9c59c45d09032ef2672052d9ee2f8cd29e12e804b81bf62",
+    "expected-ir.json": "1bab6addbc82f8ab111acd0dd680775cdeda969e9b45575d4510f90aaeabeec7"
   }
 }

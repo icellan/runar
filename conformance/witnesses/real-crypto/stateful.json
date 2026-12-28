@@ -16,7 +16,10 @@
       "expect": "accept",
       "note": "count 5->6 <= max 10",
       "expectedState": {
-        "count": "6n"
+        "count": "6n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -35,12 +38,15 @@
       "expect": "accept",
       "note": "count -> 0 continuation binds",
       "expectedState": {
-        "count": "0n"
+        "count": "0n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "f425b5a278c2d34764272157a7f974b5bc0c6ba0927229af5e2a08583c2b2ec9",
-    "expected-ir.json": "b4483500be43cbb72d23d41cb5068c2380379f7dd831456359b3c4d162804673"
+    "expected-script.hex": "0e72bb1e472da8d2963d59be6ef16be9deda899988ef81c076559c2175037118",
+    "expected-ir.json": "a2e161ec6a7d60efd7ffed9a4e59d3ab9a8cf6d1df0f056cb441735ec287cbb0"
   }
 }

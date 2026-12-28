@@ -4,8 +4,8 @@
   "signerKey": "alice",
   "note": "N-044. The fixture carries a compilers:[\"go\"] allowlist for its bbFieldMul + merkleRootSha256 builtins, but the TS tier compiles this exact source to bytes identical to expected-script.hex (checked fold-OFF), so the real-crypto harness executes the golden's own covenant. Vectors are hand-derived, independent of the compiler: the verifying-key hash is the root of a 16-leaf SHA-256 tree whose leaf i is sha256(byte i) and whose nodes are sha256(left||right); the proof is the 4 bottom-up siblings of leaf 3; proofFieldC = 1000000 * 2000000 mod 2013265921 (Baby Bear); batchDataHash = hash256(preStateRoot || newStateRoot).",
   "goldenHashes": {
-    "expected-script.hex": "61c800cc15a8d753fbf213ef024aad237438abe1e641bf7c441fd5d0dd51f798",
-    "expected-ir.json": "cf494d12c1c151e51694269772265817a36447e1aaced00b4f16a016fe0f537d"
+    "expected-script.hex": "38459d2a5b3a9ea926baf0467023d460023a4ca1a0e59f4ffc2ff5f9a18be07e",
+    "expected-ir.json": "872a5ef7a196f38c72bf441fb9933ccaad216b22b3defb941952ff90b635980c"
   },
   "constructorArgs": [
     "0000000000000000000000000000000000000000000000000000000000000000",
@@ -31,7 +31,10 @@
       "note": "honest: block 0 -> 1 from a 32-byte pre-state, valid Baby Bear product, valid Merkle path to the verifying-key hash",
       "expectedState": {
         "stateRoot": "0x2222222222222222222222222222222222222222222222222222222222222222",
-        "blockNumber": "1n"
+        "blockNumber": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -57,7 +60,10 @@
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so this 128-byte stateRoot (framed 4c 80) read as EMPTY and the honest transition from it was REJECTED. Now: block 0 -> 1 from the real 128-byte pre-state",
       "expectedState": {
         "stateRoot": "0x2222222222222222222222222222222222222222222222222222222222222222",
-        "blockNumber": "1n"
+        "blockNumber": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {

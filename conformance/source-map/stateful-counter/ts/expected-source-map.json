@@ -1,61 +1,73 @@
 {
   "mappings": [
     {
-      "opcodeIndex": 107,
+      "opcodeIndex": 111,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 39,
       "column": 4
     },
     {
-      "opcodeIndex": 108,
+      "opcodeIndex": 112,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 39,
       "column": 4
     },
     {
-      "opcodeIndex": 109,
+      "opcodeIndex": 113,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 39,
       "column": 4
     },
     {
-      "opcodeIndex": 309,
+      "opcodeIndex": 114,
+      "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
+      "line": 39,
+      "column": 4
+    },
+    {
+      "opcodeIndex": 336,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 47,
       "column": 4
     },
     {
-      "opcodeIndex": 310,
+      "opcodeIndex": 337,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 47,
       "column": 4
     },
     {
-      "opcodeIndex": 311,
+      "opcodeIndex": 338,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 47,
       "column": 4
     },
     {
-      "opcodeIndex": 312,
+      "opcodeIndex": 339,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 47,
       "column": 4
     },
     {
-      "opcodeIndex": 313,
+      "opcodeIndex": 340,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 48,
       "column": 4
     },
     {
-      "opcodeIndex": 314,
+      "opcodeIndex": 341,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 48,
       "column": 4
     },
     {
-      "opcodeIndex": 315,
+      "opcodeIndex": 342,
+      "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
+      "line": 48,
+      "column": 4
+    },
+    {
+      "opcodeIndex": 343,
       "sourceFile": "examples/ts/stateful-counter/Counter.runar.ts",
       "line": 48,
       "column": 4

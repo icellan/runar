@@ -15,7 +15,10 @@
       "expect": "accept",
       "note": "message -> deadbeef",
       "expectedState": {
-        "message": "0xdeadbeef"
+        "message": "0xdeadbeef",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -90,7 +93,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "f5203822ef54703c1456af0310082ed82cb14b826fc2125a0b502f1dcd016f84",
-    "expected-ir.json": "2d35bd70a1720d3513ceb2d630c909c686a811d5e5760bc33f82ec257a40efbe"
+    "expected-script.hex": "5b45a7c3363149c8276ee12b1924d4cc045fa9a9ef43a9a3090538c15aaac120",
+    "expected-ir.json": "e7f1216ee5c68fd8daf159078373d33975d16fe83f718dec8c9aa2e48ed13864"
   }
 }

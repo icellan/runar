@@ -27,6 +27,7 @@ import { describe, expect, it } from 'vitest';
 import { extractConstructorArgs, matchesArtifact, RunarContract } from '../../packages/runar-sdk/src/index.js';
 import { hexToBytes, runStatefulSpend, runStatelessSigned, testKey } from '../../packages/runar-testing/src/index.js';
 
+import { spentOutpointHash } from '../witnesses/real-crypto-spec.js';
 import { MATRIX } from './matrix.js';
 import { checkDeployedAgainstDerivation, deriveVertical, type RefArtifact } from './reference/derive.js';
 import { argValue, encodePushData, encodeScriptNumber, type TypedArg } from './reference/encode.js';
@@ -735,7 +736,10 @@ describe('P0-2 X2: a real deploy -> call continuation spend of CodeSepMatrix.res
         signerKey: 'alice',
       });
       expect(r.vmAccepted, r.vmError).toBe(true);
-      expect(r.continuationState).toEqual({ note: 'deadbeef' });
+      expect(r.continuationState).toEqual({
+        note: 'deadbeef',
+        _spentOutpointHash: spentOutpointHash('deploy:0', r.deployTxid),
+      });
     },
     20000,
   );
