@@ -525,6 +525,10 @@ const provider = new RPCProvider(url, user, pass, options?);
 | `options.autoMine` | `boolean` | Auto-mine 1 block after broadcast (default: `false`) |
 | `options.mineAddress` | `string` | Mining address for `generatetoaddress`. If empty, uses `generate`. |
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed.
+
 Note: `getContractUtxo()` always returns `null` — use address-based UTXO tracking instead. `getFeeRate()` always returns 100 (sat/KB).
 
 ---

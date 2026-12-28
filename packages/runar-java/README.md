@@ -1288,6 +1288,11 @@ RPCProvider regtest = RPCProvider.regtest(
 String hex = provider.getRawTransaction(txid);
 ```
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed. The refusal is an
+`IllegalArgumentException`.
+
 Methods used: `listunspent`, `sendrawtransaction`, `getrawtransaction`
 (verbose), `generate` / `generatetoaddress` (regtest auto-mine).
 Authentication is HTTP Basic over the `Authorization` header. Failures

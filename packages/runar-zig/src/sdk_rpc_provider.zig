@@ -70,8 +70,8 @@ pub const RPCProvider = struct {
     auto_mine: bool = false,
     transport: ?HttpTransport = null,
     rpc_id: u64 = 0,
-    /// The last JSON-RPC error the node returned (method, code, message), or
-    /// the reason for MineFailed. Truncated into a fixed buffer.
+    /// The last JSON-RPC error the node returned (method, code, message), the
+    /// reason for MineFailed, or why the node URL was refused. Truncated into a fixed buffer.
     last_error_buf: [512]u8 = undefined,
     last_error_len: usize = 0,
     last_error_code: ?i64 = null,
@@ -118,6 +118,31 @@ pub const RPCProvider = struct {
     /// reason. Empty when no error has been recorded.
     pub fn lastError(self: *const RPCProvider) []const u8 {
         return self.last_error_buf[0..self.last_error_len];
+    }
+
+    /// Refuses to send the user and password over plain http, which is not
+    /// encrypted, to any host but a loopback one (F-0073). Everything before
+    /// the first '/' counts as the host, so a '?', '#', '\' or '@' in it
+    /// cannot hide another host. The reason is in lastError().
+    fn checkUrl(self: *RPCProvider) RPCError!void {
+        const sep = std.mem.indexOf(u8, self.url, "://");
+        const scheme = if (sep) |i| self.url[0..i] else "http";
+        const rest = if (sep) |i| self.url[i + 3 ..] else self.url;
+        const authority = rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len];
+        if (std.mem.indexOfScalar(u8, authority, '@') != null) {
+            self.setLastError(null, "refusing a node URL with credentials in the URL; pass user and pass to RPCProvider instead", .{});
+            return RPCError.TransportError;
+        }
+        if (std.ascii.eqlIgnoreCase(scheme, "https")) return;
+        if (!std.ascii.eqlIgnoreCase(scheme, "http")) {
+            self.setLastError(null, "unsupported URL scheme (only http:// and https:// are supported)", .{});
+            return RPCError.TransportError;
+        }
+        if (self.user.len == 0 and self.pass.len == 0) return;
+        if (!isLoopbackAuthority(authority)) {
+            self.setLastError(null, "refusing to send RPC credentials over plaintext http to non-loopback host '{s}'; use an https:// URL or tunnel the node to localhost", .{authority});
+            return RPCError.TransportError;
+        }
     }
 
     fn setLastError(self: *RPCProvider, code: ?i64, comptime fmt: []const u8, args: anytype) void {
@@ -168,6 +193,7 @@ pub const RPCProvider = struct {
         method: []const u8,
         params_json: []const u8,
     ) RPCError!std.json.Parsed(std.json.Value) {
+        try self.checkUrl();
         const transport = self.transport orelse return RPCError.TransportError;
         const body = try self.buildRequestBody(allocator, method, params_json);
         defer allocator.free(body);
@@ -425,6 +451,37 @@ pub const RPCProvider = struct {
     }
 };
 
+/// localhost, 127.0.0.0/8 or [::1], and an optional port.
+fn isLoopbackAuthority(authority: []const u8) bool {
+    if (std.mem.startsWith(u8, authority, "[")) {
+        const end = std.mem.indexOfScalar(u8, authority, ']') orelse return false;
+        const ip = authority[1..end];
+        if (!std.mem.eql(u8, ip, "::1") and !std.mem.eql(u8, ip, "0:0:0:0:0:0:0:1")) return false;
+        return isPortSuffix(authority[end + 1 ..]);
+    }
+    const colon = std.mem.indexOfScalar(u8, authority, ':') orelse authority.len;
+    if (!isPortSuffix(authority[colon..])) return false;
+    const host = authority[0..colon];
+    if (std.ascii.eqlIgnoreCase(host, "localhost")) return true;
+    var octets = std.mem.splitScalar(u8, host, '.');
+    var n: usize = 0;
+    while (octets.next()) |o| : (n += 1) {
+        if (o.len == 0 or o.len > 3 or (o.len > 1 and o[0] == '0')) return false;
+        for (o) |c| if (!std.ascii.isDigit(c)) return false;
+        const value = std.fmt.parseInt(u16, o, 10) catch return false;
+        if (value > 255 or (n == 0 and value != 127)) return false;
+    }
+    return n == 4;
+}
+
+/// Empty, or ':' and digits.
+fn isPortSuffix(s: []const u8) bool {
+    if (s.len == 0) return true;
+    if (s[0] != ':') return false;
+    for (s[1..]) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
+}
+
 /// listunspent `amount` is BTC (a float, or an integer for whole coins).
 /// Returns satoshis, or null for anything that is not a non-negative amount.
 fn btcToSatoshis(v: std.json.Value) ?i64 {
@@ -566,6 +623,69 @@ test "RPCProvider broadcast via mock transport returns unquoted txid" {
     try std.testing.expectEqualStrings("http://localhost:18443", mock.last_url);
 }
 
+// F-0073: the node's user and password went over plain http to any host.
+// Proves: a refused URL never reaches the transport and lastError() says why;
+// an allowed one does. The table is a copy of
+// conformance/sdk-rpc/url-vectors.json, which the other six tiers replay.
+test "F-0073: RPCProvider sends credentials over plain http to loopback only" {
+    const allocator = std.testing.allocator;
+    const Case = struct { url: []const u8, creds: bool, want: []const u8 };
+    const cases = [_]Case{
+        .{ .url = "http://localhost:18332", .creds = true, .want = "" },
+        .{ .url = "http://LOCALHOST:18332", .creds = true, .want = "" },
+        .{ .url = "HTTP://localhost:18332", .creds = true, .want = "" },
+        .{ .url = "http://localhost", .creds = true, .want = "" },
+        .{ .url = "http://localhost:8332/wallet/w1", .creds = true, .want = "" },
+        .{ .url = "http://127.0.0.1:8332", .creds = true, .want = "" },
+        .{ .url = "http://127.8.9.10:8332", .creds = true, .want = "" },
+        .{ .url = "http://[::1]:8332", .creds = true, .want = "" },
+        .{ .url = "http://[::1]", .creds = true, .want = "" },
+        .{ .url = "https://node.example:8332", .creds = true, .want = "" },
+        .{ .url = "HTTPS://node.example/rpc", .creds = true, .want = "" },
+        .{ .url = "http://node.example:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://10.0.0.5:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://0.0.0.0:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://128.0.0.1:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://[::2]:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://[fe80::1]:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://localhost.evil.example", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://127.0.0.1.evil.example", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://localhost?.evil.example:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://127.0.0.1#.evil.example:80", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://localhost\\.evil.example", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://[::1].evil.example:80", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://[::1]evil.example:80", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://[127.0.0.1]:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://127.0.0.256:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "node.example:8332", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http:node.example", .creds = true, .want = "over plaintext http to non-loopback host" },
+        .{ .url = "http://user:pass@localhost:8332", .creds = true, .want = "credentials in the URL" },
+        .{ .url = "http://localhost@evil.example", .creds = true, .want = "credentials in the URL" },
+        .{ .url = "https://user:pass@node.example", .creds = true, .want = "credentials in the URL" },
+        .{ .url = "http://user:pass@localhost:8332", .creds = false, .want = "credentials in the URL" },
+        .{ .url = "ftp://localhost:8332", .creds = true, .want = "unsupported URL scheme" },
+        .{ .url = "ws://localhost:8332", .creds = true, .want = "unsupported URL scheme" },
+        .{ .url = " http://localhost:8332", .creds = true, .want = "unsupported URL scheme" },
+        .{ .url = "http://node.example:8332", .creds = false, .want = "" },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("url: {s}\n", .{c.url});
+        var node = ScriptedNode{ .answers = &.{.{ .method = "getrawtransaction", .reply = "{\"result\":\"00\",\"error\":null,\"id\":\"runar-1\"}" }} };
+        var rpc = if (c.creds) RPCProvider.init(allocator, c.url, "user", "s3cret") else RPCProvider.init(allocator, c.url, "", "");
+        rpc.setTransport(node.transport());
+        if (c.want.len == 0) {
+            const raw = try rpc.getRawTransaction(allocator, TXID);
+            defer allocator.free(raw);
+            try std.testing.expectEqual(@as(usize, 1), node.n_calls);
+        } else {
+            try std.testing.expectError(RPCError.TransportError, rpc.getRawTransaction(allocator, TXID));
+            try std.testing.expect(std.mem.indexOf(u8, rpc.lastError(), c.want) != null);
+            try std.testing.expectEqual(@as(usize, 0), node.n_calls);
+        }
+    }
+}
+
 test "RPCProvider initRegtest sets autoMine and network" {
     const allocator = std.testing.allocator;
     var rpc = RPCProvider.initRegtest(allocator, "http://localhost:18443", "user", "pass");
@@ -586,7 +706,7 @@ test "RPCProvider provider interface returns network string" {
 test "RPCProvider getUtxos parses listunspent (amount in BTC)" {
     const allocator = std.testing.allocator;
     var node = ScriptedNode{ .answers = &.{.{ .method = "listunspent", .reply = "{\"result\":[{\"txid\":\"" ++ TXID ++ "\",\"vout\":1,\"amount\":0.0001,\"scriptPubKey\":\"" ++ P2PKH_SCRIPT ++ "\"},{\"txid\":\"" ++ TXID ++ "\",\"vout\":0,\"amount\":2,\"scriptPubKey\":\"" ++ P2PKH_SCRIPT ++ "\"}],\"error\":null,\"id\":\"runar-1\"}" }} };
-    var rpc = RPCProvider.init(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.init(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
 
     const utxos = try rpc.provider().getUtxos(allocator, "mrCDrCybB6J1vRfbwM5hemdJz73FwDBC8r");
@@ -607,7 +727,7 @@ test "RPCProvider getUtxos parses listunspent (amount in BTC)" {
 test "RPCProvider broadcast surfaces the node's refusal" {
     const allocator = std.testing.allocator;
     var node = ScriptedNode{ .answers = &.{.{ .method = "sendrawtransaction", .reply = "{\"result\":null,\"error\":{\"code\":-26,\"message\":\"mandatory-script-verify-flag-failed (Script failed an OP_VERIFY operation)\"},\"id\":\"runar-1\"}" }} };
-    var rpc = RPCProvider.initRegtest(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.initRegtest(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     try std.testing.expectError(error.RPCError, rpc.broadcast(allocator, "00"));
     // A refused tx is never followed by a mine.
@@ -617,7 +737,7 @@ test "RPCProvider broadcast surfaces the node's refusal" {
 test "RPCProvider listunspent error is an error, not an empty wallet" {
     const allocator = std.testing.allocator;
     var node = ScriptedNode{ .answers = &.{.{ .method = "listunspent", .reply = "{\"result\":null,\"error\":{\"code\":-18,\"message\":\"No wallet is loaded\"},\"id\":\"runar-1\"}" }} };
-    var rpc = RPCProvider.init(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.init(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     try std.testing.expectError(error.NetworkError, rpc.provider().getUtxos(allocator, "addr"));
 }
@@ -629,7 +749,7 @@ test "RPCProvider initRegtest mines one block after an accepted broadcast" {
         .{ .method = "sendrawtransaction", .reply = "{\"result\":\"" ++ TXID ++ "\",\"error\":null,\"id\":\"runar-1\"}" },
         .{ .method = "generate", .reply = "{\"result\":[\"00\"],\"error\":null,\"id\":\"runar-2\"}" },
     } };
-    var rpc = RPCProvider.initRegtest(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.initRegtest(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     const txid = try rpc.provider().broadcast(allocator, "00");
     defer allocator.free(txid);
@@ -644,7 +764,7 @@ test "RPCProvider auto-mine falls back to generatetoaddress (Go's order)" {
         .{ .method = "getnewaddress", .reply = "{\"result\":\"mrCDrCybB6J1vRfbwM5hemdJz73FwDBC8r\",\"error\":null,\"id\":\"runar-3\"}" },
         .{ .method = "generatetoaddress", .reply = "{\"result\":[\"00\"],\"error\":null,\"id\":\"runar-4\"}" },
     } };
-    var rpc = RPCProvider.initRegtest(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.initRegtest(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     const txid = try rpc.provider().broadcast(allocator, "00");
     defer allocator.free(txid);
@@ -659,7 +779,7 @@ test "RPCProvider a failed confirming mine after an accepted broadcast is an err
         .{ .method = "sendrawtransaction", .reply = "{\"result\":\"" ++ TXID ++ "\",\"error\":null,\"id\":\"runar-1\"}" },
         .{ .method = "getnewaddress", .reply = "{\"result\":null,\"error\":{\"code\":-18,\"message\":\"No wallet is loaded\"},\"id\":\"runar-3\"}" },
     } };
-    var rpc = RPCProvider.initRegtest(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.initRegtest(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     try std.testing.expectError(error.MineFailed, rpc.broadcast(allocator, "00"));
     try std.testing.expect(std.mem.indexOf(u8, rpc.lastError(), "broadcast succeeded (txid " ++ TXID ++ ") but auto-mine failed") != null);
@@ -670,7 +790,7 @@ test "RPCProvider a failed confirming mine after an accepted broadcast is an err
 test "RPCProvider broadcast refusal keeps the node's code and message" {
     const allocator = std.testing.allocator;
     var node = ScriptedNode{ .answers = &.{.{ .method = "sendrawtransaction", .reply = "{\"result\":null,\"error\":{\"code\":-26,\"message\":\"mandatory-script-verify-flag-failed (Script failed an OP_VERIFY operation)\"},\"id\":\"runar-1\"}" }} };
-    var rpc = RPCProvider.init(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.init(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     try std.testing.expectError(error.RPCError, rpc.broadcast(allocator, "00"));
     try std.testing.expectEqual(@as(?i64, -26), rpc.last_error_code);
@@ -680,7 +800,7 @@ test "RPCProvider broadcast refusal keeps the node's code and message" {
 test "RPCProvider a reply that is not JSON-RPC is InvalidResponse" {
     const allocator = std.testing.allocator;
     var node = ScriptedNode{ .answers = &.{.{ .method = "listunspent", .reply = "<html>401 Unauthorized</html>" }} };
-    var rpc = RPCProvider.init(allocator, "http://n", "u", "p");
+    var rpc = RPCProvider.init(allocator, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     try std.testing.expectError(error.InvalidResponse, rpc.getUtxos(allocator, "addr"));
 }
@@ -693,7 +813,7 @@ test "RPCProvider getRawTransaction / getTransaction read getrawtransaction; -5 
     // sats paying P2PKH_SCRIPT, locktime 0.
     const raw = "01000000" ++ "01" ++ ("00" ** 32) ++ "ffffffff" ++ "00" ++ "ffffffff" ++ "01" ++ "8813000000000000" ++ "19" ++ P2PKH_SCRIPT ++ "00000000";
     var node = ScriptedNode{ .answers = &.{.{ .method = "getrawtransaction", .reply = "{\"result\":\"" ++ raw ++ "\",\"error\":null,\"id\":\"runar-1\"}" }} };
-    var rpc = RPCProvider.init(a, "http://n", "u", "p");
+    var rpc = RPCProvider.init(a, "http://localhost", "u", "p");
     rpc.setTransport(node.transport());
     const hex = try rpc.provider().getRawTransaction(a, TXID);
     try std.testing.expectEqualStrings(raw, hex);

@@ -1033,7 +1033,8 @@ provider = Runar::SDK::RPCProvider.new(
   port:     18_332,
   username: 'bitcoin',
   password: 'bitcoin',
-  network:  'regtest'
+  network:  'regtest',
+  use_ssl:  false # true for a node behind https
 )
 
 # Or use the regtest factory shortcut:
@@ -1042,6 +1043,10 @@ provider = Runar::SDK::RPCProvider.regtest
 # Mine N blocks (regtest only):
 provider.mine(5)
 ```
+
+The username and password go over plain http only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host pass `use_ssl: true`, or tunnel the node's RPC port to localhost; the call raises `ArgumentError` before a
+connection opens. With `use_ssl: true` the server certificate is verified.
 
 `get_contract_utxo(script_hash)` raises `NotImplementedError`: node RPC cannot look a UTXO up by script hash (`scantxoutset` needs the full script, not its hash). Track the contract UTXO with `RunarContract.from_txid` after deployment, or use an indexer-backed provider. Implementation: [`lib/runar/sdk/rpc_provider.rb`](lib/runar/sdk/rpc_provider.rb).
 
@@ -1282,8 +1287,8 @@ Abstract base class. Subclasses must implement: `get_transaction(txid)`, `get_ra
 
 See [Section 12.2](#122-rpcprovider).
 
-- `new(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin', network: 'regtest')`
-- `RPCProvider.regtest(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin')` — factory.
+- `new(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin', network: 'regtest', use_ssl: false)`
+- `RPCProvider.regtest(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin', use_ssl: false)` — factory.
 - Standard `Provider` interface plus `mine(n_blocks = 1)` and `rpc_call(method, *params)` for direct RPC access.
 
 #### `Runar::SDK::RunarArtifact`

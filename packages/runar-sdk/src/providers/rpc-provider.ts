@@ -33,6 +33,37 @@ export class RPCNodeError extends Error {
   }
 }
 
+/** localhost, 127.0.0.0/8 or [::1], and an optional port. */
+const LOOPBACK_AUTHORITY =
+  /^(?:localhost|127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\])(?::\d*)?$/i;
+
+/**
+ * F-0073: HTTP Basic is not encrypted, so the user and password go over plain
+ * http to a loopback host only. Everything before the first `/` counts as the
+ * host, so a `?`, `#`, `\` or `@` in it cannot hide another host.
+ */
+function assertRpcUrlSafe(url: string, hasCredentials: boolean): void {
+  const i = url.indexOf('://');
+  const scheme = i < 0 ? 'http' : url.slice(0, i).toLowerCase();
+  const authority = (i < 0 ? url : url.slice(i + 3)).split('/')[0]!;
+  if (authority.includes('@')) {
+    throw new Error(
+      'RPCProvider: refusing a node URL with credentials in the URL; pass user and password to RPCProvider instead',
+    );
+  }
+  if (scheme !== 'http' && scheme !== 'https') {
+    throw new Error(
+      `RPCProvider: unsupported URL scheme '${scheme}://' (only http:// and https:// are supported)`,
+    );
+  }
+  if (scheme === 'http' && hasCredentials && !LOOPBACK_AUTHORITY.test(authority)) {
+    throw new Error(
+      `RPCProvider: refusing to send RPC credentials over plaintext http to non-loopback host '${authority}'; ` +
+        'use an https:// URL or tunnel the node to localhost',
+    );
+  }
+}
+
 /**
  * RPCProvider implements Provider by making JSON-RPC calls to a Bitcoin node.
  * Suitable for regtest/testnet integration testing.
@@ -55,6 +86,7 @@ export class RPCProvider implements Provider {
   }
 
   private async rpcCall(method: string, ...params: unknown[]): Promise<unknown> {
+    assertRpcUrlSafe(this.url, this.user !== '' || this.pass !== '');
     const body = JSON.stringify({
       jsonrpc: '1.0',
       id: 'runar',
@@ -70,6 +102,7 @@ export class RPCProvider implements Provider {
         Authorization: `Basic ${auth}`,
       },
       body,
+      redirect: 'error', // the credentials must not follow one
       signal: AbortSignal.timeout(600_000), // 10 minutes
     });
 

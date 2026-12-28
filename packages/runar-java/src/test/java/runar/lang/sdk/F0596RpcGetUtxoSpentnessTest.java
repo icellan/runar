@@ -49,7 +49,7 @@ class F0596RpcGetUtxoSpentnessTest {
         + "\"scriptPubKey\":{\"hex\":\"51\"}}";
 
     private static RPCProvider provider(FakeTransport t) {
-        return new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        return new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
     }
 
     @Test

@@ -42,6 +42,7 @@ interface HttpTransport {
 
         private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(30))
+            .followRedirects(HttpClient.Redirect.NEVER) // the default; F-0073 needs it
             .build();
 
         private JdkHttpTransport() {}

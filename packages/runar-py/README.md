@@ -852,6 +852,10 @@ provider = RPCProvider("http://localhost:18332", "rpc_user", "rpc_pass", network
 provider = RPCProvider.regtest("http://localhost:18332", "bitcoin", "bitcoin")
 ```
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed. The refusal is a `ValueError`.
+
 Source: [runar/sdk/rpc_provider.py](runar/sdk/rpc_provider.py).
 
 ### WhatsOnChainProvider

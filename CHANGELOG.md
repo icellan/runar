@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDK (TypeScript, Go, Python, Zig, Ruby, Java): RPC credentials do not go over plain http to a remote node (F-0073, X-0001)
+
+- **BREAKING:** `RPCProvider` refuses an `http://` node URL (or a URL without a scheme) when a user or password is set and
+  the host is not `localhost`, `127.0.0.0/8` or `[::1]`. HTTP Basic is not encrypted, so anyone on the path could read the
+  password. Use an `https://` URL, or tunnel the RPC port to localhost. There is no opt-in. Rust already did this.
+- **BREAKING:** a URL with `user:pass@` in it and a scheme other than http or https are refused, and a redirect is an error.
+- Ruby's `RPCProvider` takes `use_ssl: true` for a node behind https, and verifies the certificate. It could speak plain
+  http only.
+- Python no longer sends a plain http request with credentials through `http_proxy`. Zig's curl transport does the same.
+- `conformance/sdk-rpc/url-vectors.json` pins the accepted and refused URLs.
+
 ### Off-chain `checkSig` (TypeScript, Go, Python, Zig): a high-S signature is refused (F-0137)
 
 - **BREAKING:** the off-chain `checkSig` and `checkMultiSig` answer false for a secp256k1 signature with S above (n-1)/2,

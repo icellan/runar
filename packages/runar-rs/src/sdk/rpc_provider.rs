@@ -694,6 +694,25 @@ mod tests {
             "expected a credential refusal, got: {}", err);
     }
 
+    // The URL vectors every tier replays (conformance/sdk-rpc/url-vectors.json).
+    #[test]
+    fn f0073_shared_url_vectors() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/sdk-rpc/url-vectors.json");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let vectors = doc["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for v in vectors {
+            let got = match check_rpc_url(v["url"].as_str().unwrap(), v["credentials"].as_bool().unwrap()) {
+                Ok(_) => "allowed",
+                Err(e) if e.contains("over plaintext http") => "plaintext",
+                Err(e) if e.contains("credentials in the URL") => "userinfo",
+                Err(e) if e.contains("unsupported URL scheme") => "scheme",
+                Err(e) => panic!("{}: {}", v["url"], e),
+            };
+            assert_eq!(got, v["verdict"], "{}", v["url"]);
+        }
+    }
+
     #[test]
     fn f0073_userinfo_in_url_is_refused() {
         let p = RPCProvider::new("http://a:b@127.0.0.1:1", "", "");

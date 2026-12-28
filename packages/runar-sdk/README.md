@@ -741,6 +741,10 @@ const provider = new RPCProvider(
 );
 ```
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed.
+
 `getContractUtxo()` always returns `null` on `RPCProvider`. Track the contract UTXO via `RunarContract.getUtxo()` instead, or use an indexer-backed provider.
 
 ### WhatsOnChainProvider

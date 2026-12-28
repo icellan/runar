@@ -624,6 +624,10 @@ provider := runar.NewRPCProvider("http://127.0.0.1:18332", "rpcuser", "rpcpass")
 provider := runar.NewRegtestRPCProvider("http://127.0.0.1:18332", "rpcuser", "rpcpass")
 ```
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed.
+
 The RPC provider implements all `Provider` methods over `getrawtransaction`, `sendrawtransaction`, `listunspent`, `gettxout`, etc.
 
 ### `WhatsOnChainProvider`

@@ -1250,6 +1250,11 @@ the mempool and `rpc.lastError()` names its txid and the mine failure. Use
 `RPCProvider.init` for testnet/mainnet nodes that already have a
 confirmation path.
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed. The refusal is
+`error.TransportError` with the reason in `rpc.lastError()`.
+
 `getUtxos` reads `listunspent` (amount in BTC, rounded to satoshis; each
 script held to the MAX_SCRIPT_BYTES bound) and `getRawTransaction` /
 `getTransaction` read `getrawtransaction`. The node's JSON-RPC `error` reply
