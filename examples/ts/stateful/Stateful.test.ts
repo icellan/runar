@@ -30,6 +30,16 @@ describe('Stateful', () => {
     expect(result.success).toBe(false);
   });
 
+  it('a refused increment leaves the count unchanged', () => {
+    // `increment` writes `count` before its assert. On chain a refused spend
+    // changes nothing, so the state and the next call must not see the write.
+    const c = TestContract.fromSource(source, { count: 3n, maxCount: 10n });
+    expect(c.call('increment', { amount: 8n }).success).toBe(false);
+    expect(c.state.count).toBe(3n);
+    expect(c.call('increment', { amount: 7n }).success).toBe(true);
+    expect(c.state.count).toBe(10n);
+  });
+
   it('reset clears the count back to zero', () => {
     const c = TestContract.fromSource(source, { count: 5n, maxCount: 10n });
     expect(c.call('reset').success).toBe(true);

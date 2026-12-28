@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes the compiler IR, still accepts integers of any size.
 - New shared vectors: `conformance/sdk-envelope/integer-domain-vectors.json`.
 
+### Testing: a failed `TestContract` call leaves the state unchanged (F-0482, F-1149)
+
+- `TestContract.call` kept the state that a method wrote before a failing `assert`. A test could pass on a state that no
+  transaction can reach. A failed call now restores the state and the outputs, as the chain does. The Java
+  `ContractSimulator` does the same. A test that read `state` after a failed call can see a different value.
+
 ### Compilers (TS, Go, Rust, Python, Zig, Ruby): BN254 point builtins (F-0063, F-0084)
 
 - **BREAKING:** `bn254G1ScalarMul` accepted a point that is not on the curve and returned a different point. For a point

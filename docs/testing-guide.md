@@ -580,7 +580,7 @@ The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documente
 
 ## Using TestContract (Interpreter-Based Testing)
 
-`TestContract` is the primary test helper. It compiles a contract from source, uses the **interpreter** (not the Script VM) to execute methods, and tracks state changes.
+`TestContract` is the primary test helper. It compiles a contract from source, uses the **interpreter** (not the Script VM) to execute methods, and tracks state changes. A call that fails (`success: false`) leaves `state` as it was before the call, because a refused spend changes nothing on chain. Native contract tests in Go, Rust, Python, Zig, Ruby and Java run the contract object directly and have no such rollback: after a failed assert, the fields keep what the method wrote. The Java `ContractSimulator` does roll back.
 
 > **Important:** `TestContract`'s crypto is a mixture, not a blanket mock
 > (R-112). `checkSig` and `verifyRabinSig` execute the real algorithm;
