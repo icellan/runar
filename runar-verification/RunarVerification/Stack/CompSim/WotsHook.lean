@@ -2259,7 +2259,7 @@ def checkWotsTailMethodPre (p : ANFProgram) (m : ANFMethod) : Option (List Stack
                 let prefixBs := revPref.reverse
                 let sm0 : StackMap := (m.params.map (fun q => some q.name)).reverse
                 let tags0 : List SlotTag := List.replicate sm0.length .ref
-                let lastUses := Lower.computeLastUses m.body
+                let lastUses := Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)
                 let localBindings := m.body.map (·.name)
                 let constInts := Lower.collectConstInts m.body
                 let rawSlots := Lower.collectRawSlots m.body
@@ -2292,7 +2292,7 @@ def checkWotsTailMethodPre (p : ANFProgram) (m : ANFMethod) : Option (List Stack
                                     if t1[d2]? != some .ref then none
                                     else
                                       let p2 := Lower.loadRefOperand p1.2 pkRef allArgs idxW lastUses []
-                                      if !(p2.2.popN 3).isEmpty then none
+                                      if !(p2.2.popN 3).isEmpty || !(Lower.isLastUse lastUses bnW (idxW + 1)) then none
                                       else
                                         let rPref := Lower.lowerBindingsP p.methods p.properties
                                           Lower.defaultInlineBudget 0 lastUses [] localBindings
@@ -2406,7 +2406,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                             exact h1
                                                           let sm0 : StackMap := (m.params.map (fun q => some q.name)).reverse
                                                           let tags0 : List SlotTag := List.replicate sm0.length .ref
-                                                          let lastUses := Lower.computeLastUses m.body
+                                                          let lastUses := Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)
                                                           let localBindings := m.body.map (·.name)
                                                           let constInts := Lower.collectConstInts m.body
                                                           let rawSlots := Lower.collectRawSlots m.body
@@ -2455,7 +2455,8 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                             simp only [idxW, prefixBs, allArgs, p0, lastUses] at hd1
                                                                                             simp only [hd1] at hChk; cases hChk
                                                                                         | some d1 =>
-                                                                                            have hd1' : (Lower.loadRefOperand stPre.sm mRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2.depth? sRef = some d1 := hd1
+                                                                                            have hd1' : (Lower.loadRefOperand stPre.sm mRef [mRef, sRef, pkRef] revPref.reverse.length lastUses []).2.depth? sRef = some d1 := hd1
+                                                                                            simp only [lastUses] at hd1'
                                                                                             simp only [hd1'] at hChk
                                                                                             cases hTag1 : (t0[d1]? != some .ref) with
                                                                                             | true =>
@@ -2464,7 +2465,8 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                             | false =>
                                                                                                 have hTag1Eq : t0[d1]? = some .ref := by
                                                                                                   simp only [bne_eq_false_iff_eq] at hTag1; exact hTag1
-                                                                                                have hTag1' : ((bringToTopTags stPre.tags d0 .ref (Lower.operandConsume (Lower.computeLastUses m.body) [] mRef [mRef, sRef, pkRef] revPref.reverse.length))[d1]? != some .ref) = false := hTag1
+                                                                                                have hTag1' := hTag1
+                                                                                                simp only [t0, c0, idxW, prefixBs, allArgs, lastUses] at hTag1'
                                                                                                 simp only [hTag1', Bool.false_eq_true, ↓reduceIte] at hChk
                                                                                                 let c1 := Lower.operandConsume lastUses [] sRef allArgs idxW
                                                                                                 let p1 := Lower.loadRefOperand p0.2 sRef allArgs idxW lastUses []
@@ -2474,7 +2476,8 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                     simp only [p1, p0, idxW, prefixBs, allArgs, lastUses] at hd2
                                                                                                     simp only [hd2] at hChk; cases hChk
                                                                                                 | some d2 =>
-                                                                                                    have hd2' : (Lower.loadRefOperand (Lower.loadRefOperand stPre.sm mRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2 sRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2.depth? pkRef = some d2 := hd2
+                                                                                                    have hd2' := hd2
+                                                                                                    simp only [p1, p0, idxW, prefixBs, allArgs, lastUses] at hd2'
                                                                                                     simp only [hd2'] at hChk
                                                                                                     cases hTag2 : (t1[d2]? != some .ref) with
                                                                                                     | true =>
@@ -2483,19 +2486,27 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                     | false =>
                                                                                                         have hTag2Eq : t1[d2]? = some .ref := by
                                                                                                           simp only [bne_eq_false_iff_eq] at hTag2; exact hTag2
-                                                                                                        have hTag2' : ((bringToTopTags (bringToTopTags stPre.tags d0 .ref (Lower.operandConsume (Lower.computeLastUses m.body) [] mRef [mRef, sRef, pkRef] revPref.reverse.length)) d1 .ref (Lower.operandConsume (Lower.computeLastUses m.body) [] sRef [mRef, sRef, pkRef] revPref.reverse.length))[d2]? != some .ref) = false := hTag2
+                                                                                                        have hTag2' := hTag2
+                                                                                                        simp only [t1, t0, c1, c0, idxW, prefixBs, allArgs, lastUses] at hTag2'
                                                                                                         simp only [hTag2', Bool.false_eq_true, ↓reduceIte] at hChk
                                                                                                         let p2 := Lower.loadRefOperand p1.2 pkRef allArgs idxW lastUses []
-                                                                                                        cases hEmp : (p2.2.popN 3).isEmpty with
-                                                                                                        | false =>
-                                                                                                            simp only [p2, p1, p0, idxW, prefixBs, allArgs, lastUses] at hEmp
-                                                                                                            simp only [hEmp, Bool.not_false, ↓reduceIte] at hChk; cases hChk
+                                                                                                        cases hEmp : (!(p2.2.popN 3).isEmpty || !(Lower.isLastUse lastUses bnW (idxW + 1))) with
                                                                                                         | true =>
-                                                                                                            have hEmp' : ((Lower.loadRefOperand (Lower.loadRefOperand (Lower.loadRefOperand stPre.sm mRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2 sRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2 pkRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2.popN 3).isEmpty = true := hEmp
-                                                                                                            simp only [hEmp', Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk
+                                                                                                            have hEmp' := hEmp
+                                                                                                            simp only [p2, p1, p0, idxW, prefixBs, allArgs, lastUses] at hEmp'
+                                                                                                            simp only [hEmp', ↓reduceIte] at hChk; cases hChk
+                                                                                                        | false =>
+                                                                                                            have hEmp' := hEmp
+                                                                                                            simp only [p2, p1, p0, idxW, prefixBs, allArgs, lastUses] at hEmp'
+                                                                                                            simp only [hEmp', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk
                                                                                                             change _ = preLower at hChk
                                                                                                             subst hChk
-                                                                                                            have hPop3Nil : p2.2.popN 3 = [] := List.isEmpty_iff.mp hEmp
+                                                                                                            have hPop3Nil : p2.2.popN 3 = [] := by
+                                                                                                              simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hEmp
+                                                                                                              exact List.isEmpty_iff.mp hEmp.1
+                                                                                                            have hLastUseBnW : Lower.isLastUse lastUses bnW (idxW + 1) = true := by
+                                                                                                              simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hEmp
+                                                                                                              exact hEmp.2
                                                                                                             -- 1. Prove exact lowered op-list shape `preLower ++ wotsPlusBodyOpsTail`.
                                                                                                             let rPref := Lower.lowerBindingsP p.methods p.properties
                                                                                                               Lower.defaultInlineBudget 0 lastUses [] localBindings
@@ -2507,7 +2518,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                               0 localBindings sm0 tags0 Γ0 Γ0 stPre hPrefChk
                                                                                                             have hPrefSm := lowerBindingsP_sm_eq_of_checkCF p.methods p.properties
                                                                                                               paramNames Lower.defaultInlineBudget 0 lastUses [] localBindings
-                                                                                                              constInts rawSlots false arrayElems sm0 tags0 Γ0 Γ0 prefixBs stPre hPrefChk
+                                                                                                              constInts rawSlots false arrayElems sm0 tags0 Γ0 Γ0 prefixBs stPre false none false hPrefChk
                                                                                                             have hLower2 : ∀ sm' lb',
                                                                                                                 Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
                                                                                                                   idxW lastUses [] lb' constInts sm'
@@ -2553,10 +2564,10 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                       simp only [hcv] at hc
                                                                                                                       have ⟨hSm0, hLb0⟩ := lowerValueP_sm_eq_of_checkCF p.methods p.properties paramNames
                                                                                                                         Lower.defaultInlineBudget idx0 lastUses [] lb0 constInts rawSlots false arrayElems
-                                                                                                                        smStart tgStart G0 GP0 n0 v0 stMid0 hcv
+                                                                                                                        smStart tgStart G0 GP0 n0 v0 stMid0 false none hcv
                                                                                                                       have hNoGss := valueHasGetStateScript_eq_false_of_checkCF p.methods p.properties paramNames
                                                                                                                         Lower.defaultInlineBudget idx0 lastUses [] lb0 constInts rawSlots false arrayElems
-                                                                                                                        smStart tgStart G0 GP0 n0 v0 stMid0 hcv
+                                                                                                                        smStart tgStart G0 GP0 n0 false none v0 stMid0 hcv
                                                                                                                       simp only [List.cons_append, List.length_cons]
                                                                                                                       rw [Lower.lowerBindingsP, Lower.lowerBindingsP]
                                                                                                                       simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
@@ -2569,39 +2580,6 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                               unfold Lower.lowerVerifyWotsPlusOpsLive
                                                                                                               change (p2.2.popN 3).push bnW = [some bnW]
                                                                                                               rw [hPop3Nil]; rfl
-                                                                                                            have hLastUseBnW : Lower.isLastUse lastUses bnW (idxW + 1) = true := by
-                                                                                                              have hLastA : m.body.getLast? = some ⟨bnA, .assert bnW, locA⟩ := by
-                                                                                                                rw [← List.head?_reverse, hRev]; rfl
-                                                                                                              -- `computeLastUses` records `bnW` at index `idxW + 1` (the final binding).
-                                                                                                              have hGo : ∀ (bs : List ANFBinding) (acc : List (String × Nat)) (k : Nat),
-                                                                                                                  Lower.lastUsesLookup (Lower.computeLastUses.go acc k (bs ++ [⟨bnA, .assert bnW, locA⟩])) bnW = some (k + bs.length) := by
-                                                                                                                intro bs
-                                                                                                                induction bs with
-                                                                                                                | nil =>
-                                                                                                                    intro acc k
-                                                                                                                    simp only [List.nil_append, List.length_nil, Nat.add_zero,
-                                                                                                                      Lower.computeLastUses.go, Lower.collectRefs, List.foldl_cons, List.foldl_nil]
-                                                                                                                    -- `lastUsesUpdate acc bnW k` maps `bnW` to `k`.
-                                                                                                                    have hUpd : ∀ a, Lower.lastUsesLookup (Lower.lastUsesUpdate a bnW k) bnW = some k := by
-                                                                                                                      intro a
-                                                                                                                      induction a with
-                                                                                                                      | nil => simp [Lower.lastUsesUpdate, Lower.lastUsesLookup]
-                                                                                                                      | cons kv kr ihA =>
-                                                                                                                          by_cases he : kv.1 = bnW
-                                                                                                                          · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he]
-                                                                                                                          · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he]
-                                                                                                                    exact hUpd acc
-                                                                                                                | cons x xs ihB =>
-                                                                                                                    intro acc k
-                                                                                                                    rcases x with ⟨xn, xv, xl⟩
-                                                                                                                    simp only [List.cons_append, List.length_cons, Lower.computeLastUses.go]
-                                                                                                                    have hRec := ihB ((Lower.collectRefs xv).foldl (init := acc) fun a r => Lower.lastUsesUpdate a r k) (k + 1)
-                                                                                                                    simpa [Nat.add_assoc, Nat.add_comm 1] using hRec
-                                                                                                              have hBodySplitLast : m.body = (prefixBs ++ [⟨bnW, .call "verifyWOTSPlus" [mRef, sRef, pkRef], locW⟩]) ++ [⟨bnA, .assert bnW, locA⟩] := by
-                                                                                                                rw [hBodyEq, List.append_assoc]; rfl
-                                                                                                              unfold Lower.isLastUse
-                                                                                                              rw [show lastUses = Lower.computeLastUses.go [] 0 m.body from rfl, hBodySplitLast, hGo]
-                                                                                                              simp [idxW]
                                                                                                             have hAssertLow :
                                                                                                                 Lower.lowerValueP p.methods p.properties Lower.defaultInlineBudget
                                                                                                                   (idxW + 1) lastUses [] stPre.lb constInts [some bnW]
@@ -2645,7 +2623,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                 Bool.and_false, Bool.false_eq_true, ↓reduceIte]
                                                                                                               have hRaw' :
                                                                                                                   Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                                                                                                    0 (Lower.computeLastUses m.body) [] (m.body.map (·.name))
+                                                                                                                    0 (Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)) [] (m.body.map (·.name))
                                                                                                                     (Lower.collectConstInts m.body) (m.params.map (fun x => some x.name)).reverse
                                                                                                                     m.body (Lower.collectRawSlots m.body) false (Lower.arrayElemsOf m.body) =
                                                                                                                   (((rPref.1 ++ p0.1 ++ p1.1 ++ p2.1 ++ [.rot]) ++ wotsPlusBodyOpsTail) ++ [.opcode "OP_VERIFY"], []) := hRawEq
@@ -2665,7 +2643,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                             have ⟨_, hSimRes0⟩ := sim_bindingsCF p.methods p.properties paramNames
                                                                                                               Lower.defaultInlineBudget 0 lastUses [] localBindings
                                                                                                               constInts rawSlots false arrayElems sm0 tags0 Γ0 Γ0 prefixBs
-                                                                                                              stPre initialAnf initialStack
+                                                                                                              stPre initialAnf initialStack false none false
                                                                                                               (stackInv_to_live hInv) hT hP0 hProps hParams hPrefChk
                                                                                                             have hPrefD1 : ANF.Eval.callDepth1Bindings p.methods prefixBs = true := by
                                                                                                               have hAllD1 : ANF.Eval.callDepth1Bindings p.methods (prefixBs ++ [⟨bnW, .call "verifyWOTSPlus" [mRef, sRef, pkRef], locW⟩, ⟨bnA, .assert bnW, locA⟩]) = true := by

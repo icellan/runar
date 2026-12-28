@@ -140,7 +140,7 @@ def checkDropDepthsPos : Nat → List Nat → Bool
   | _, [] => true
   | len, d :: ds => decide (1 ≤ d ∧ d < len) && checkDropDepthsPos (len - 1) ds
 
-theorem runOps_removeConsumedAtDepths_go {cp : ByteArray} {anf : ANF.Eval.State} :
+private theorem runOps_removeConsumedAtDepths_go_s {cp : ByteArray} {anf : ANF.Eval.State} :
     ∀ (ds : List Nat) (sm : StackMap) (tags : List STag) (v0 : Value) (rest : List Value)
       (stk : StackState),
       stk.stack = v0 :: rest →
@@ -205,7 +205,7 @@ theorem runOps_removeConsumedAtDepths_go {cp : ByteArray} {anf : ANF.Eval.State}
       have hInv1 : StatefulInv cp (sm.removeAtDepth d) (tags.eraseIdx d) anf
           { stk with stack := v0 :: rest1 } := by
         rw [removeAtDepth_eq_eraseIdx]; simpa [hEr1] using hInvErase
-      have hIH := runOps_removeConsumedAtDepths_go ds (sm.removeAtDepth d) (tags.eraseIdx d)
+      have hIH := runOps_removeConsumedAtDepths_go_s ds (sm.removeAtDepth d) (tags.eraseIdx d)
         v0 rest1 { stk with stack := v0 :: rest1 } rfl hInv1 (by rw [hLenSm']; exact hChkRest)
       obtain ⟨rest', hRunR, hInvR⟩ := hIH
       refine ⟨rest', ?_, hInvR⟩
@@ -2533,6 +2533,130 @@ termination_by fuel _ body rem _ _ _ _ _ _ _ _ => (fuel, sizeOf body, rem)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 end
 
+private def smResultOnTop (sm : StackMap) (lastName : String) : Bool :=
+  match sm with
+  | some topName :: _ => topName == lastName
+  | _ => false
+
+/-- Post-body output construction for stateful private `.methodCall` checking,
+factored out of `checkStatefulBinding` so tactic proofs don't trigger `let`/heartbeat
+blowup on `Lower.hideCallerSlots`. -/
+def checkStatefulMethodCallOut (st : SCheckState) (bn : String) (m : ANFMethod)
+    (lastName : String) (tagsTail : List STag) (exposePre : Bool)
+    (hiddenNames : List String) (hideSuffix : String)
+    (stCalleeOut : SCheckState) (h' : Nat) (retTy : ValType) : Option SCheckState :=
+  let tagsTop := stCalleeOut.tags.take h'
+  let resultOnTop : Bool := smResultOnTop stCalleeOut.sm lastName
+  let smRes := Lower.renameHelperResidue m.name hiddenNames resultOnTop stCalleeOut.sm
+  let smBound : StackMap :=
+    if resultOnTop then
+      match smRes with
+      | _ :: rest => some bn :: rest
+      | [] => []
+    else smRes
+  let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix smBound
+  let γPropOut := if exposePre then stCalleeOut.γProp.filter (·.1 != "txPreimage") else stCalleeOut.γProp
+  if resultOnTop then
+    if h' ≥ 1 && stCalleeOut.tags[0]? == some .bind && !(bn.endsWith hideSuffix) then
+      let baseTags := (calleeTopToCallerTags tagsTop).drop 1 ++ tagsTail
+      some {
+        sm := smFinal
+        tags := .bind :: maskBindTags (smFinal.drop 1) baseTags bn
+        untouched := stCalleeOut.untouched
+        γB := (bn, retTy) :: st.γB
+        γProp := γPropOut
+        localBindings := m.body.map (·.name) }
+    else none
+  else
+    let baseTags := calleeTopToCallerTags tagsTop ++ tagsTail
+    some {
+      sm := smFinal
+      tags := maskBindTags smFinal baseTags bn
+      untouched := stCalleeOut.untouched
+      γB := (bn, retTy) :: st.γB
+      γProp := γPropOut
+      localBindings := m.body.map (·.name) }
+
+/-- Post-body tail/property/preimage guard for stateful private `.methodCall`. -/
+def checkStatefulMethodCallGuard (progMethods : List ANFMethod) (budget' : Nat)
+    (bn : String) (m : ANFMethod) (lastName : String)
+    (smTail smTailHidden : StackMap) (tagsTail : List STag) (exposePre : Bool)
+    (hiddenNames : List String) (hideSuffix : String)
+    (stCalleeOut : SCheckState) (h' : Nat) : Bool :=
+  let smTop := stCalleeOut.sm.take h'
+  let tagsTop := stCalleeOut.tags.take h'
+  let resultOnTop : Bool := smResultOnTop stCalleeOut.sm lastName
+  let smRes := Lower.renameHelperResidue m.name hiddenNames resultOnTop stCalleeOut.sm
+  let smBound : StackMap :=
+    if resultOnTop then
+      match smRes with
+      | _ :: rest => some bn :: rest
+      | [] => []
+    else smRes
+  let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix smBound
+  let tailOk :=
+    (stCalleeOut.sm.drop h' == smTailHidden) &&
+    (stCalleeOut.tags.drop h' == calleeTailTags exposePre smTail tagsTail) &&
+    (smFinal.drop h' == smTail) &&
+    ((List.zip (List.zip smTop (smFinal.take h')) tagsTop).all fun p =>
+      p.1.1 == p.1.2 || (p.2 != .prop && p.2 != .codePart))
+  let propSafe :=
+    bindingsNoPropWriteFuel progMethods budget' m.body || tagsTail.all (· != .prop)
+  let preOutOk :=
+    !exposePre ||
+    ((List.zip smTop tagsTop).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) &&
+     (List.zip smTail tagsTail).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
+  tailOk && propSafe && preOutOk
+
+/-- Post-body tail/property/preimage guard + output builder for stateful private `.methodCall`. -/
+def checkStatefulMethodCallPost (progMethods : List ANFMethod) (budget' : Nat)
+    (st : SCheckState) (bn : String) (m : ANFMethod) (lastName : String)
+    (smTail smTailHidden : StackMap) (tagsTail : List STag) (exposePre : Bool)
+    (hiddenNames : List String) (hideSuffix : String)
+    (stCalleeOut : SCheckState) (h' : Nat) (retTy : ValType) : Option SCheckState :=
+  if !checkStatefulMethodCallGuard progMethods budget' bn m lastName smTail smTailHidden
+        tagsTail exposePre hiddenNames hideSuffix stCalleeOut h' then none
+  else checkStatefulMethodCallOut st bn m lastName tagsTail exposePre hiddenNames hideSuffix stCalleeOut h' retTy
+
+private theorem checkStatefulMethodCallPost_eq_some {progMethods : List ANFMethod} {budget' : Nat}
+    {st st' : SCheckState} {bn : String} {m : ANFMethod} {lastName : String}
+    {smTail smTailHidden : StackMap} {tagsTail : List STag} {exposePre : Bool}
+    {hiddenNames : List String} {hideSuffix : String}
+    {stCalleeOut : SCheckState} {h' : Nat} {retTy : ValType}
+    (h : checkStatefulMethodCallPost progMethods budget' st bn m lastName smTail smTailHidden
+          tagsTail exposePre hiddenNames hideSuffix stCalleeOut h' retTy = some st') :
+    checkStatefulMethodCallGuard progMethods budget' bn m lastName smTail smTailHidden
+      tagsTail exposePre hiddenNames hideSuffix stCalleeOut h' = true ∧
+    checkStatefulMethodCallOut st bn m lastName tagsTail exposePre hiddenNames hideSuffix
+      stCalleeOut h' retTy = some st' := by
+  unfold checkStatefulMethodCallPost at h
+  cases hG : checkStatefulMethodCallGuard progMethods budget' bn m lastName smTail smTailHidden
+      tagsTail exposePre hiddenNames hideSuffix stCalleeOut h' with
+  | false => simp [hG] at h
+  | true => simp only [hG, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h; exact ⟨rfl, h⟩
+
+private theorem checkStatefulMethodCallOut_sm_lb {st st' : SCheckState} {bn : String} {m : ANFMethod}
+    {lastName : String} {tagsTail : List STag} {exposePre : Bool}
+    {hiddenNames : List String} {hideSuffix : String}
+    {stCalleeOut : SCheckState} {h' : Nat} {retTy : ValType}
+    (h : checkStatefulMethodCallOut st bn m lastName tagsTail exposePre hiddenNames hideSuffix
+          stCalleeOut h' retTy = some st') :
+    let rTop : Bool := smResultOnTop stCalleeOut.sm lastName
+    let smRes := Lower.renameHelperResidue m.name hiddenNames rTop stCalleeOut.sm
+    let smBound : StackMap := if rTop then match smRes with | _ :: rest => some bn :: rest | [] => [] else smRes
+    Lower.unhideCallerSlots hideSuffix smBound = st'.sm ∧ m.body.map (·.name) = st'.localBindings := by
+  unfold checkStatefulMethodCallOut at h
+  dsimp only at h ⊢
+  cases hRT : smResultOnTop stCalleeOut.sm lastName with
+  | true =>
+      simp only [hRT, ↓reduceIte] at h ⊢
+      split at h
+      · simp only [Option.some.injEq] at h; subst h; exact ⟨rfl, rfl⟩
+      · cases h
+  | false =>
+      simp only [hRT, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h ⊢
+      subst h; exact ⟨rfl, rfl⟩
+
 mutual
 
 def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -2540,7 +2664,9 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
     (budget idx : Nat) (lu : List (String × Nat)) (outerProt : List String)
     (constInts : List (String × Int)) (insideBranch : Bool)
     (arrayElems : List (String × List String))
-    (st : SCheckState) (b : ANFBinding) (stateProt : List String := []) : Option SCheckState :=
+    (st : SCheckState) (b : ANFBinding) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false)
+    (declaredArm : Option Lower.DeclaredArm := none) : Option SCheckState :=
   match b with
   | ⟨bn, val, _⟩ =>
   let sm := st.sm
@@ -2886,20 +3012,39 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                     ++ results.filter (fun n => (smBranch.depth? n).isSome)
             let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
             let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
-            match checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn stateProt,
-                  checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els stateProt with
-            | some stThn, some stEls =>
-                checkStatefulIfValPost smBranch tBranch st stThn stEls bn thn els results
+            let thnLU := Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn)
+            let elsLU := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
+            let preIfNames := smBranch.names
+            let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+            match checkStatefulBindings progMethods props uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared,
+                  checkStatefulBindings progMethods props uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared with
+            | some stThnBody, some stElsBody =>
+                match removeConsumedSTagsGo stThnBody.sm stThnBody.tags (Lower.drainBranchPrivateResidueDepths preIfNames stThnBody.sm),
+                      removeConsumedSTagsGo stElsBody.sm stElsBody.tags (Lower.drainBranchPrivateResidueDepths preIfNames stElsBody.sm) with
+                | some (smThn, tThn), some (smEls, tEls) =>
+                    let stThn : SCheckState := { stThnBody with sm := smThn, tags := tThn }
+                    let stEls : SCheckState := { stElsBody with sm := smEls, tags := tEls }
+                    checkStatefulIfValPost smBranch tBranch st stThn stEls bn thn els results
+                | _, _ => none
             | _, _ => none
           else none
       | _, _ => none
   | .loop count body iterVar _start _step =>
-      if γP.any (·.1 == iterVar) then none
+      if declaredArm.isSome || γP.any (·.1 == iterVar) then none
       else
-        let outerRefs := Lower.bodyOuterRefs body iterVar
-        let naturalLU := Lower.computeLastUses body
+        let baseOuterRefs := Lower.bodyOuterRefs body iterVar
+        let helperOuterRefs := Lower.bodyHelperOuterRefs progMethods props body iterVar
+        let outerRefs :=
+          match helperOuterRefs with
+          | [] => baseOuterRefs
+          | _ :: _ => baseOuterRefs ++ helperOuterRefs.filter (fun r => !Lower.listContains baseOuterRefs r)
+        let naturalLU := Lower.extendLastUsesForHelpers progMethods props body (Lower.computeLastUses body)
         let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
-        let usedAfterLoop := Lower.loopOuterRefsUsedAfter body iterVar lu idx
+        let usedAfterLoop := outerRefs.filter fun r =>
+          Lower.listContains outerProt r ||
+          match Lower.lastUsesLookup lu r with
+          | some idx' => decide (idx' > idx)
+          | none      => false
         let finalLU :=
           match usedAfterLoop with
           | [] => naturalLU
@@ -2908,7 +3053,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
         let loopStateProt :=
           if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
         match checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt with
+                loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper with
         | none => none
         | some stEnd =>
             some { stEnd with
@@ -2925,6 +3070,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
               if m.isPublic then none
               else if !distinctNamesH (m.params.map (·.name)) then none
               else if !(Lower.collectRawSlots m.body).isEmpty then none
+              else if args.length > m.params.length then none
               else
                 match initialParamTypes? m.params, m.body.reverse with
                 | some ΓC, lastB :: _ =>
@@ -2938,28 +3084,51 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                     match objOpt with
                     | none => none
                     | some (smPostObj, tagsPostObj) =>
-                        match checkSMethodCallArgs idx lu outerProt args st.γB args ΓC [] smPostObj tagsPostObj with
+                        let ΓCPlaceholder := ΓC.map (fun q => (q.1 ++ "#@arg", q.2))
+                        match checkSMethodCallArgs idx lu outerProt args st.γB args ΓCPlaceholder [] smPostObj tagsPostObj with
                         | none => none
-                        | some (pushedSm, smOuter, tagsOuter) =>
+                        | some (_pushedPh, smOuter, tagsOuter) =>
+                            let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
                             let ((smMut, tagsMut), (smTail, tagsTail)) := splitMutPrefix smOuter tagsOuter
+                            let smArgs := (pushedSm ++ smMut) ++ smTail
+                            let hideRes := Lower.hideCallerSlots progMethods props m args.length smArgs
+                            let smHidden := hideRes.1
+                            let hiddenNames := hideRes.2.1
+                            let hideSuffix := hideRes.2.2
+                            let smOuterHidden := smHidden.drop pushedSm.length
+                            let smMutHidden := smOuterHidden.take smMut.length
+                            let smTailHidden := smOuterHidden.drop smMut.length
                             let exposePre : Bool :=
                               !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
+                            let hideOk : Bool :=
+                              (smMutHidden == smMut) &&
+                              ((List.zip (List.zip smTail smTailHidden) tagsTail).all fun p =>
+                                p.1.1 == p.1.2 || p.2 == .bind || p.2 == .dead ||
+                                (p.2 == .param && !(exposePre && (p.1.1 == some "txPreimage"))))
                             let exposeOk : Bool :=
                               (!(m.params.any (·.name == "txPreimage"))) &&
                               ((lookupType γP "txPreimage").isNone || (lookupType γP "txPreimage" == some .tBytes)) &&
                               (!exposePre ||
                                (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
-                            if !exposeOk then none
+                            if !(exposeOk && hideOk) then none
                             else
+                              let helperReads := Lower.helperOuterReads progMethods props m
+                              let helperProt :=
+                                helperReads.filter fun n =>
+                                  match Lower.lastUsesLookup lu n with
+                                  | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+                                  | none       => false
+                              let bodyOuterProt :=
+                                if helperProt.isEmpty then outerProt
+                                else outerProt ++ helperProt
                               let innerLocal := m.body.map (·.name)
-                              let bodyLU := Lower.computeLastUses m.body
+                              let bodyLU := Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)
                               let bodyConstInts := constInts ++ Lower.collectConstInts m.body
                               let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
                               let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp
-                              let smArgs := (pushedSm ++ smMut) ++ smTail
                               let tagsArgs := (List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail
                               let stCalleeIn : SCheckState :=
-                                { sm := smArgs
+                                { sm := smHidden
                                   tags := tagsArgs
                                   untouched := st.untouched
                                   γB := []
@@ -2967,63 +3136,21 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                                   localBindings := innerLocal }
                               let bodyStateProt :=
                                 if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
-                              match checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt with
+                              match checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU bodyOuterProt
+                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt true none with
                               | none => none
                               | some stCalleeOut =>
-                                  let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU outerProt
-                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems bodyStateProt).1
+                                  let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU bodyOuterProt
+                                    innerLocal bodyConstInts smHidden m.body [] insideBranch bodyArrayElems bodyStateProt true none false).1
                                   match structureFlatIfs bodyOps with
                                   | none => none
                                   | some bodyOpsS =>
                                       match opsDepthSafe bodyOpsS (pushedSm.length + smMut.length),
                                             lookupType stCalleeOut.γB lastB.name with
                                       | some h', some retTy =>
-                                          let smTop := stCalleeOut.sm.take h'
-                                          let tagsTop := stCalleeOut.tags.take h'
-                                          let tailOk :=
-                                            (stCalleeOut.sm.drop h' == smTail) &&
-                                            (stCalleeOut.tags.drop h' == calleeTailTags exposePre smTail tagsTail)
-                                          let propSafe :=
-                                            bindingsNoPropWriteFuel progMethods budget' m.body || tagsTail.all (· != .prop)
-                                          let preOutOk :=
-                                            !exposePre ||
-                                            ((List.zip smTop tagsTop).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) &&
-                                             (List.zip smTail tagsTail).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
-                                          if !(tailOk && propSafe && preOutOk) then none
-                                          else
-                                            let γPropOut := if exposePre then stCalleeOut.γProp.filter (·.1 != "txPreimage") else stCalleeOut.γProp
-                                            match stCalleeOut.sm with
-                                            | some topName :: smAfterRest =>
-                                                if topName == lastB.name then
-                                                  if h' ≥ 1 && stCalleeOut.tags[0]? == some .bind then
-                                                    let baseTags := (calleeTopToCallerTags tagsTop).drop 1 ++ tagsTail
-                                                    some {
-                                                      sm := some bn :: smAfterRest
-                                                      tags := .bind :: maskBindTags smAfterRest baseTags bn
-                                                      untouched := stCalleeOut.untouched
-                                                      γB := (bn, retTy) :: st.γB
-                                                      γProp := γPropOut
-                                                      localBindings := innerLocal }
-                                                  else none
-                                                else
-                                                  let baseTags := calleeTopToCallerTags tagsTop ++ tagsTail
-                                                  some {
-                                                    sm := stCalleeOut.sm
-                                                    tags := maskBindTags stCalleeOut.sm baseTags bn
-                                                    untouched := stCalleeOut.untouched
-                                                    γB := (bn, retTy) :: st.γB
-                                                    γProp := γPropOut
-                                                    localBindings := innerLocal }
-                                            | _ =>
-                                                let baseTags := calleeTopToCallerTags tagsTop ++ tagsTail
-                                                some {
-                                                  sm := stCalleeOut.sm
-                                                  tags := maskBindTags stCalleeOut.sm baseTags bn
-                                                  untouched := stCalleeOut.untouched
-                                                  γB := (bn, retTy) :: st.γB
-                                                  γProp := γPropOut
-                                                  localBindings := innerLocal }
+                                          checkStatefulMethodCallPost progMethods budget' st bn m lastB.name
+                                            smTail smTailHidden tagsTail exposePre hiddenNames hideSuffix
+                                            stCalleeOut h' retTy
                                       | _, _ => none
                 | _, _ => none
   | _ => none
@@ -3035,7 +3162,9 @@ def checkStatefulBindings (progMethods : List ANFMethod) (props : List ANFProper
     (budget idx : Nat) (lu : List (String × Nat)) (outerProt : List String)
     (constInts : List (String × Int)) (insideBranch : Bool)
     (arrayElems : List (String × List String))
-    (st : SCheckState) (bs : List ANFBinding) (stateProt : List String := []) : Option SCheckState :=
+    (st : SCheckState) (bs : List ANFBinding) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false)
+    (declaredArm : Option Lower.DeclaredArm := none) : Option SCheckState :=
   match bs with
   | [] => some st
   | b :: rest =>
@@ -3043,22 +3172,22 @@ def checkStatefulBindings (progMethods : List ANFMethod) (props : List ANFProper
         if Lower.valueHasGetStateScript b.value then
           Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt
         else []
-      match checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProtHere with
+      match checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProtHere inInlinedHelper declaredArm with
       | none => none
       | some st' =>
           match rest with
           | [] =>
-              checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' [] stateProt
+              checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' [] stateProt inInlinedHelper declaredArm
           | b2 :: rest' =>
               match b.value, b2.value with
               | .loadConst (.int di), .call mFunc mArgs =>
                   match checkStatefulMerkle (idx + 1) lu outerProt constInts st' b2.name mFunc mArgs b.name di with
                   | some st2 =>
-                      checkStatefulBindings progMethods props uc γP budget (idx + 2) lu outerProt constInts insideBranch arrayElems st2 rest' stateProt
+                      checkStatefulBindings progMethods props uc γP budget (idx + 2) lu outerProt constInts insideBranch arrayElems st2 rest' stateProt inInlinedHelper declaredArm
                   | none =>
-                      checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest') stateProt
+                      checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest') stateProt inInlinedHelper declaredArm
               | _, _ =>
-                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest') stateProt
+                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest') stateProt inInlinedHelper declaredArm
 termination_by (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -3068,29 +3197,35 @@ def checkStatefulLoopIters (progMethods : List ANFMethod) (props : List ANFPrope
     (loopLocal : List String) (constInts : List (String × Int))
     (body : List ANFBinding) (iterVar : String)
     (insideBranch : Bool) (arrayElems : List (String × List String))
-    (st : SCheckState) (rem : Nat) (stateProt : List String := []) : Option SCheckState :=
+    (st : SCheckState) (rem : Nat) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) : Option SCheckState :=
   match rem with
   | 0 => some st
   | rem' + 1 =>
       let luIter := if rem' == 0 then finalLU else nonFinalLU
+      let shadowed := st.sm.countName iterVar
       let stIter : SCheckState :=
         { st with
           sm := st.sm.push iterVar
           tags := .param :: maskParamTags st.sm st.tags iterVar
           localBindings := loopLocal }
       match checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
-              budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt with
+              budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt inInlinedHelper none with
       | none => none
       | some stAfter =>
-          let (_, smClean) := Lower.iterVarCleanup stAfter.sm iterVar
-          let tagsClean :=
-            match stAfter.sm with
-            | some top :: _ => if top == iterVar then stAfter.tags.drop 1 else stAfter.tags
-            | _ => stAfter.tags
+          let ownSlotLeft : Bool :=
+            if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed)
+            else (stAfter.sm.depth? iterVar).isSome
+          let (smClean, tagsClean) :=
+            if ownSlotLeft then
+              match stAfter.sm.depth? iterVar with
+              | some d => (stAfter.sm.removeAtDepth d, stAfter.tags.eraseIdx d)
+              | none   => (stAfter.sm, stAfter.tags)
+            else (stAfter.sm, stAfter.tags)
           let stClean : SCheckState :=
             { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
           checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-            loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt
+            loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt inInlinedHelper
 termination_by (budget, sizeOf body + 1, rem + 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -3299,93 +3434,139 @@ private theorem push_rename_top {cp : ByteArray} {sm1 : StackMap} {t1 : List STa
   rw [hStkEq] at hPush
   simpa [hSm1, StackMap.popN, StackMap.push] using hPush
 
-private theorem lowerValueP_ifVal_nonempty (progMethods : List ANFMethod) (props : List ANFProperty)
-    (budget idx : Nat) (lu : List (String × Nat))
-    (outerProt localBindings : List String) (constInts : List (String × Int))
-    (sm : StackMap) (bn cond : String) (thn els : List ANFBinding)
-    (insideBranch : Bool) (arrayElems : List (String × List String))
-    (thnOps elsOps : List StackOp) (smThn smEls : StackMap)
-    (hElsNE : els ≠ [])
-    (hThnEq : Lower.lowerBindingsP progMethods props budget 0 (Lower.computeLastUses thn)
-      (Lower.computeBranchProtected ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) lu idx outerProt)
-      (thn.map (·.name)) constInts ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) thn [] true arrayElems = (thnOps, smThn))
-    (hElsEq : Lower.lowerBindingsP progMethods props budget 0 (Lower.computeLastUses els)
-      (Lower.computeBranchProtected ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) lu idx outerProt)
-      (els.map (·.name)) constInts ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) els [] true arrayElems = (elsOps, smEls)) :
-    let condOps := (Lower.loadRefLive sm cond idx lu outerProt).1
-    let smBranch := (Lower.loadRefLive sm cond idx lu outerProt).2.popN 1
-    ifShadowIsNone els smBranch smThn = true →
-    let dropsForEls := Lower.consumedNamesMulti smBranch smEls smThn
-    let dropsForThn := Lower.consumedNamesMulti smBranch smThn smEls
-    let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths smThn dropsForThn).2
-    let elsClean := (Lower.reconcileAndAlignArm smBranch inhOrder smEls dropsForEls).1
-    let smElsAfter := (Lower.reconcileAndAlignArm smBranch inhOrder smEls dropsForEls).2
-    let thnClean := (Lower.reconcileAndAlignArm smBranch inhOrder smThn dropsForThn).1
-    let smThnAfter := (Lower.reconcileAndAlignArm smBranch inhOrder smThn dropsForThn).2
-    smThnAfter.length = smElsAfter.length →
-    let elsFinalOps := elsOps ++ elsClean
-    let thnFinalOps := thnOps ++ thnClean
-    let parentConsumed := Lower.lostNamesMulti smBranch smThnAfter
-    let smParentRec := Lower.removeNames smBranch parentConsumed
-    let elseOpt := if elsFinalOps.isEmpty then none else some elsFinalOps
-    let smPostIf := if smThnAfter.length > smParentRec.length then smParentRec.push bn else smParentRec
-    Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
-      constInts sm bn (.ifVal cond thn els []) [] insideBranch arrayElems =
-    (condOps ++ [.ifOp thnFinalOps elseOpt], smPostIf, localBindings) := by
-  dsimp only
-  intro hShadow hSameLen
-  rw [lowerValueP_ifVal]
-  rcases hLR : Lower.loadRefLive sm cond idx lu outerProt with ⟨condOps₀, sm1⟩
-  simp only [hLR] at hThnEq hElsEq hShadow hSameLen ⊢
-  dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-    Bool.false_eq_true, ↓reduceIte]
-  rw [hThnEq, hElsEq]
-  have hNotShadow : ifValShadowRebind (sm1.popN 1) smThn els = none := by
-    unfold ifValShadowRebind
-    cases els with
-    | nil => exact absurd rfl hElsNE
-    | cons e0 es =>
-        cases es with
-        | nil =>
-            cases smThn with
-            | nil => rfl
-            | cons hd tl =>
-                cases hd with
-                | none => rfl
-                | some topName =>
-                    simp only [ifShadowIsNone] at hShadow
-                    dsimp only
-                    by_cases h1 : ((some topName :: tl).length == (sm1.popN 1).length + 1) = true
-                    · simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-                      split
-                      · rename_i h2
-                        cases hDepth : (sm1.popN 1).depth? topName with
-                        | none => rfl
-                        | some d =>
-                            by_cases hEmpty : (Lower.lostNamesMulti (sm1.popN 1) tl).isEmpty = true
-                            · cases hV : e0.value with
-                              | loadConst cv =>
-                                  cases cv with
-                                  | bytes ba =>
-                                      simp only [hV, h1, hDepth, Option.isSome_some, List.tail_cons, hEmpty] at h2 hShadow
-                                      simp only [h2, Bool.and_true, Bool.not_true, Bool.false_eq_true] at hShadow
-                                  | _ => simp [hV] at h2
-                              | _ => simp [hV] at h2
-                            · simp only [List.tail_cons, Bool.eq_false_iff.mpr hEmpty,
-                                Bool.false_eq_true, ↓reduceIte]
-                      · rfl
-                    · simp only [Bool.eq_false_iff.mpr h1, Bool.not_false, ↓reduceIte]
-        | cons e1 es' => rfl
-  unfold lowerIfValPost
-  rw [hNotShadow]
-  cases els with
-  | nil => exact absurd rfl hElsNE
-  | cons e0 es =>
-      dsimp only
-      have h1 := Nat.sub_eq_zero_of_le (Nat.le_of_eq hSameLen)
-      have h2 := Nat.sub_eq_zero_of_le (Nat.le_of_eq hSameLen.symm)
-      have hPad0 : ∀ (a b : Bool) (m : StackMap), Lower.padArm a b 0 m = ([], m) := fun _ _ _ => rfl
-      simp only [h1, h2, hPad0, List.append_nil]
+private theorem statefulInv_rename_dead {cp : ByteArray} {sm1 sm2 : StackMap} {tags : List STag}
+    {anf : ANF.Eval.State} {stk : StackState}
+    (hInv : StatefulInv cp sm1 tags anf stk)
+    (hLen : sm2.length = sm1.length)
+    (hLive : ∀ (i : Nat), tags[i]? ≠ some STag.dead → sm2[i]? = sm1[i]?) :
+    StatefulInv cp sm2 tags anf stk := by
+  refine ⟨by rw [hInv.lenEq, hLen], by rw [hInv.tagsLenEq, hLen], ?_, hInv.txCtxEq⟩
+  intro i nm hi
+  cases hT : tags[i]? with
+  | none => simp
+  | some t =>
+      cases t with
+      | dead => simp
+      | bind | param | prop | codePart =>
+          have hEq := hLive i (by rw [hT]; decide)
+          rw [hEq] at hi
+          simpa [hT] using hInv.slotEq i nm hi
+
+private theorem zip3_all_getElem? {α β γ : Type} {xs : List α} {ys : List β} {zs : List γ}
+    {p : ((α × β) × γ) → Bool}
+    (hAll : (List.zip (List.zip xs ys) zs).all p = true)
+    {i : Nat} {a : α} {b : β} {c : γ}
+    (hX : xs[i]? = some a) (hY : ys[i]? = some b) (hZ : zs[i]? = some c) :
+    p ((a, b), c) = true := by
+  induction xs generalizing ys zs i with
+  | nil => simp at hX
+  | cons x xr ih =>
+      cases ys with
+      | nil => simp at hY
+      | cons y yr =>
+          cases zs with
+          | nil => simp at hZ
+          | cons z zr =>
+              simp only [List.zip_cons_cons, List.all_cons, Bool.and_eq_true] at hAll
+              cases i with
+              | zero =>
+                  simp only [List.getElem?_cons_zero, Option.some.injEq] at hX hY hZ
+                  subst hX; subst hY; subst hZ; exact hAll.1
+              | succ i' =>
+                  simp only [List.getElem?_cons_succ] at hX hY hZ
+                  exact ih hAll.2 hX hY hZ
+
+private theorem renameTopPrefix_append_s :
+    ∀ (names : List String) (pre suf : StackMap),
+      names.length = pre.length →
+      Lower.renameTopPrefix names (pre ++ suf) = names.map some ++ suf
+  | [], [], _, _ => rfl
+  | [], _ :: _, _, h => by simp at h
+  | _ :: _, [], _, h => by simp at h
+  | n :: nr, _ :: pr, suf, h => by
+      simp only [List.cons_append, Lower.renameTopPrefix, List.map_cons]
+      exact congrArg (some n :: ·) (renameTopPrefix_append_s nr pr suf (Nat.succ.inj h))
+
+private theorem hideCallerSlots_split_s (progMethods : List ANFMethod) (props : List ANFProperty)
+    (m : ANFMethod) (pre suf : StackMap) :
+    let smH := (Lower.hideCallerSlots progMethods props m pre.length (pre ++ suf)).1
+    smH = pre ++ smH.drop pre.length ∧ (smH.drop pre.length).length = suf.length :=
+  hideCallerSlots_split progMethods props m pre suf
+
+private theorem length_renameHelperResidue_s (methodName : String) (hiddenNames : List String)
+    (skipTop : Bool) (sm : StackMap) :
+    (Lower.renameHelperResidue methodName hiddenNames skipTop sm).length = sm.length :=
+  length_renameHelperResidue methodName hiddenNames skipTop sm
+
+private theorem length_unhideCallerSlots_s (hideSuffix : String) (sm : StackMap) :
+    (Lower.unhideCallerSlots hideSuffix sm).length = sm.length :=
+  length_unhideCallerSlots hideSuffix sm
+
+private theorem bindCallArgs_rename_zip_s (anf : ANF.Eval.State) :
+    ∀ (args pns1 pns2 : List String) (vs : List Value),
+      args.length = pns1.length → pns1.length = pns2.length →
+      ANF.Eval.bindCallArgs anf args pns1 = .ok (List.zip pns1 vs) →
+      ANF.Eval.bindCallArgs anf args pns2 = .ok (List.zip pns2 vs)
+  | [], [], [], _, _, _, _ => by simp [ANF.Eval.bindCallArgs]
+  | a :: ar, p1 :: p1r, p2 :: p2r, vs, hL1, hL2, hB => by
+      cases vs with
+      | nil =>
+          unfold ANF.Eval.bindCallArgs at hB
+          cases hL : ANF.Eval.lookupRef anf a with
+          | error _ => simp [hL, Bind.bind, Except.bind] at hB
+          | ok v =>
+              simp only [hL, Bind.bind, Except.bind] at hB
+              cases hR : ANF.Eval.bindCallArgs anf ar p1r with
+              | error _ => simp [hR] at hB
+              | ok r => simp [hR, Pure.pure, Except.pure] at hB
+      | cons v vr =>
+          unfold ANF.Eval.bindCallArgs at hB ⊢
+          cases hL : ANF.Eval.lookupRef anf a with
+          | error _ => simp [hL, Bind.bind, Except.bind] at hB
+          | ok v' =>
+              simp only [hL, Bind.bind, Except.bind] at hB ⊢
+              cases hR : ANF.Eval.bindCallArgs anf ar p1r with
+              | error _ => simp [hR] at hB
+              | ok r =>
+                  simp only [hR, Pure.pure, Except.pure, List.zip_cons_cons, Except.ok.injEq,
+                    List.cons.injEq, Prod.mk.injEq] at hB
+                  obtain ⟨⟨_, rfl⟩, rfl⟩ := hB
+                  rw [bindCallArgs_rename_zip_s anf ar p1r p2r vr (Nat.succ.inj hL1) (Nat.succ.inj hL2) hR]
+                  rfl
+  | [], _ :: _, _, _, hL1, _, _ => by simp at hL1
+  | _ :: _, [], _, _, hL1, _, _ => by simp at hL1
+  | _ :: _, _ :: _, [], _, _, hL2, _ => by simp at hL2
+
+private theorem noFlatIfTokens_iterVarCleanup (sm : StackMap) (iterVar : String)
+    (inInlinedHelper : Bool) (shadowed : Nat) :
+    noFlatIfTokens (Lower.iterVarCleanup sm iterVar inInlinedHelper shadowed).1 = true := by
+  unfold Lower.iterVarCleanup; dsimp only
+  by_cases hOwn : (if inInlinedHelper then decide (sm.countName iterVar > shadowed) else (sm.depth? iterVar).isSome) = true
+  · simp only [hOwn, ↓reduceIte]
+    cases sm.depth? iterVar with
+    | none => simp [noFlatIfTokens]
+    | some d => exact noFlatIfTokens_dropSlotAtDepth sm d
+  · simp only [hOwn, Bool.false_eq_true, ↓reduceIte]; simp [noFlatIfTokens]
+
+private theorem checkSMethodCallArgs_length_s (idx : Nat) (lu : List (String × Nat))
+    (outerProt allArgs : List String) (γB : List (String × ValType)) :
+    ∀ (as : List String) (pts : List (String × ValType))
+      (p s : StackMap) (t : List STag) (p' s' : StackMap) (t' : List STag),
+      checkSMethodCallArgs idx lu outerProt allArgs γB as pts p s t = some (p', s', t') →
+      as.length = pts.length
+  | [], [], _, _, _, _, _, _, _ => rfl
+  | [], _ :: _, _, _, _, _, _, _, h => by simp [checkSMethodCallArgs] at h
+  | _ :: _, [], _, _, _, _, _, _, h => by simp [checkSMethodCallArgs] at h
+  | a :: ar, (_, _) :: yr, p, s, t, p', s', t', h => by
+      unfold checkSMethodCallArgs at h; dsimp only at h
+      cases hd : (p ++ s).depth? a with | none => simp [hd] at h | some d =>
+      cases ht : lookupType γB a with | none => simp [hd, ht] at h | some ta =>
+      simp only [hd, ht] at h
+      split at h
+      · split at h
+        · exact congrArg Nat.succ (checkSMethodCallArgs_length_s idx lu outerProt allArgs γB ar yr _ _ _ p' s' t' h)
+        · cases h
+      · cases h
 
 private theorem initialParamTypes?_names_eq :
     ∀ (params : List ANFParam) (Γ : List (String × ValType)),
@@ -3405,6 +3586,131 @@ private theorem initialParamTypes?_names_eq :
               simp only [hr, pure, Option.some.injEq] at h; subst h
               simp [initialParamTypes?_names_eq ps gr hr]
 
+private def helperResultOnTopS (revBody : List ANFBinding) (sm : StackMap) : Bool :=
+  match revBody, sm with
+  | (.mk lastName _ _) :: _, some top :: _ => top == lastName
+  | _, _ => false
+
+private theorem lowerValueP_methodCall_some_stateful_eq (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget' idx : Nat) (lu : List (String × Nat))
+    (outerProt localBindings : List String) (constInts : List (String × Int))
+    (sm : StackMap) (bn obj method : String) (args : List String)
+    (rawSlots : List String) (insideBranch : Bool)
+    (arrayElems : List (String × List String)) (m : ANFMethod)
+    (hFind : Lower.lookupMethod progMethods method = some m)
+    (hPriv : m.isPublic = false)
+    (hNoSurplus : ¬(args.length > m.params.length))
+    (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none)
+    (objDropOps : List StackOp) (smPostObj smArgs smHidden : StackMap)
+    (hiddenNames : List String) (hideSuffix : String)
+    (bodyOuterProt : List String) (bodyOps : List StackOp) (smAfterBody : StackMap)
+    (rTop : Bool)
+    (hObj : (match sm.depth? obj with
+       | some _ => let (toTop, sm1) := Lower.bringToTop sm obj true; (toTop ++ [StackOp.drop], sm1.popN 1)
+       | none   => ([], sm)) = (objDropOps, smPostObj))
+    (hSmArgs : Lower.renameTopPrefix ((m.params.map (·.name)).take args.length).reverse
+       (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).2 = smArgs)
+    (hHide : Lower.hideCallerSlots progMethods props m args.length smArgs = (smHidden, hiddenNames, hideSuffix))
+    (hProt : (let helperProt := (Lower.helperOuterReads progMethods props m).filter fun n =>
+         match Lower.lastUsesLookup lu n with
+         | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+         | none       => false
+       if helperProt.isEmpty then outerProt else outerProt ++ helperProt) = bodyOuterProt)
+    (hBody : Lower.lowerBindingsP progMethods props budget' 0
+       (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body))
+       bodyOuterProt (m.body.map (fun b => b.name)) (constInts ++ Lower.collectConstInts m.body)
+       smHidden m.body (rawSlots ++ Lower.collectRawSlots m.body) insideBranch
+       (arrayElems ++ Lower.arrayElemsOf m.body)
+       (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])
+       true none false = (bodyOps, smAfterBody))
+    (hRTop : helperResultOnTopS m.body.reverse smAfterBody = rTop) :
+    Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt localBindings
+      constInts sm bn (.methodCall obj method args) rawSlots insideBranch arrayElems stateProt
+      inInlinedHelper declaredArm =
+    (objDropOps ++
+       (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).1 ++
+       bodyOps,
+     Lower.unhideCallerSlots hideSuffix
+       (if rTop then
+          match Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody with
+          | _ :: rest => some bn :: rest
+          | [] => []
+        else Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody),
+     m.body.map (fun b => b.name)) := by
+  rw [lowerValueP_methodCall_some_stateful progMethods props budget' idx lu outerProt localBindings
+    constInts sm bn obj method args rawSlots insideBranch arrayElems m hFind hPriv hNoSurplus
+    stateProt inInlinedHelper declaredArm]
+  have hStep1 : ∀ (p : List StackOp × StackMap), p = (objDropOps, smPostObj) →
+      (let (a, b) := p
+       let paramNames := m.params.map (·.name)
+       let placeholderNames := paramNames.map (· ++ "#@arg")
+       let (argLoads, smArgsPlaceholder) :=
+         Lower.loadAndBindArgsLive idx lu outerProt args b args placeholderNames
+       let smArgs0 := Lower.renameTopPrefix (paramNames.take args.length).reverse smArgsPlaceholder
+       let (smHidden0, hiddenNames0, hideSuffix0) :=
+         Lower.hideCallerSlots progMethods props m args.length smArgs0
+       let helperReads := Lower.helperOuterReads progMethods props m
+       let helperProt :=
+         helperReads.filter fun n =>
+           match Lower.lastUsesLookup lu n with
+           | some luIdx => luIdx > idx && (smHidden0.depth? n).isSome
+           | none       => false
+       let bodyOuterProtected :=
+         if helperProt.isEmpty then outerProt
+         else outerProt ++ helperProt
+       let innerLocalBindings := m.body.map (fun b => b.name)
+       let bodyLastUses := Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)
+       let bodyConstInts := constInts ++ Lower.collectConstInts m.body
+       let bodyRawSlots := rawSlots ++ Lower.collectRawSlots m.body
+       let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
+       let bodyStateProt :=
+         if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
+       let (bodyOps0, smAfterBody0) :=
+         Lower.lowerBindingsP progMethods props budget' 0 bodyLastUses bodyOuterProtected
+           innerLocalBindings bodyConstInts smHidden0 m.body bodyRawSlots insideBranch
+           bodyArrayElems bodyStateProt true none false
+       let resultOnTop : Bool := helperResultOnTopS m.body.reverse smAfterBody0
+       let smRes := Lower.renameHelperResidue m.name hiddenNames0 resultOnTop smAfterBody0
+       let smBound : StackMap :=
+         if resultOnTop then
+           match smRes with
+           | _ :: rest => some bn :: rest
+           | [] => []
+         else smRes
+       let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix0 smBound
+       (a ++ argLoads ++ bodyOps0, smFinal, innerLocalBindings)) =
+      (objDropOps ++
+         (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).1 ++
+         bodyOps,
+       Lower.unhideCallerSlots hideSuffix
+         (if rTop then
+            match Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody with
+            | _ :: rest => some bn :: rest
+            | [] => []
+          else Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody),
+       m.body.map (fun b => b.name)) := by
+    rintro ⟨a, b⟩ hP; simp only [Prod.mk.injEq] at hP; rcases hP with ⟨rfl, rfl⟩
+    dsimp only
+    rw [hSmArgs, hHide]; dsimp only
+    have hProt' := hProt; dsimp only at hProt'
+    rw [hProt', hBody]; dsimp only
+    rw [hRTop]
+  have hMatchEq :
+      (match sm.depth? obj with
+       | some _ => let (toTop, sm1) := Lower.bringToTop sm obj true; (toTop ++ [StackOp.drop], sm1.popN 1)
+       | none   => ([], sm)) = (objDropOps, smPostObj) := hObj
+  cases hDO : sm.depth? obj with
+  | none =>
+      simp only [hDO] at hMatchEq ⊢
+      exact hStep1 ([], sm) hMatchEq
+  | some dObj =>
+      simp only [hDO] at hMatchEq ⊢
+      cases hBT : Lower.bringToTop sm obj true with
+      | mk toTop sm1 =>
+          simp only [hBT] at hMatchEq ⊢
+          exact hStep1 (toTop ++ [StackOp.drop], sm1.popN 1) hMatchEq
+
 -- Pure static soundness: `checkStatefulBinding` / `checkStatefulBindings` guarantees
 -- exact `StackMap` agreement, `localBindings` agreement, and `structureFlatIfs` success
 -- for `Lower.lowerValueP` / `Lower.lowerBindingsP`, independently of runtime execution.
@@ -3417,17 +3723,20 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (st st' : SCheckState) (b : ANFBinding) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none)
     (hSp : Lower.valueHasGetStateScript b.value = false → stateProt = [])
-    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt = some st') :
+    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt inInlinedHelper declaredArm = some st') :
     let res := Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt
+      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt inInlinedHelper declaredArm
     res.2.1 = st'.sm ∧ res.2.2 = st'.localBindings ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
   cases b; rename_i bn val loc
   dsimp only
   let localBindings := st.localBindings
   unfold checkStatefulBinding at hChk
   dsimp only [ANFBinding.name, ANFBinding.value] at hSp hChk ⊢
-  cases val with
+  by_cases hIsNonCF : (match val with | .ifVal _ _ _ _ | .loop _ _ _ _ _ | .methodCall _ _ _ => false | _ => true) = true
+  · rw [lowerValueP_nonCF_indep_stateful _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ inInlinedHelper declaredArm (by cases val <;> simp_all)]
+    cases val with
   | loadParam n =>
       have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? n with | none => simp [hD] at hChk | some d =>
@@ -3765,7 +4074,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                         rw [hLenSm rest sm1 smRest t1 tRest hR, hSm1]; rfl
           exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
   | addOutput sat vs pre =>
-      have hSp0 : stateProt = [] := hSp rfl; subst hSp0; clear hSp
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hA : checkAddOutput props idx lu outerProt st.γB st.sm st.tags sat vs bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -3802,7 +4111,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                           generalize hAO : sat :: vs = allOps at hVs ⊢
                           generalize hS0 : smAcc = s0 at hVs ⊢
                           generalize hT0 : tAcc = t0 at hVs
-                          clear hPs hAO hS0 hT0
+                          clear hPs hAO hS0 hT0 hSp hChk hIsNonCF
                           induction vs generalizing ps s0 t0 with
                           | nil =>
                               cases ps with
@@ -4175,227 +4484,331 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                           rw [noFlatIfTokens_append, noFlatIfTokens_lowerArgsLive, hNoIfOp]; rfl
                         exact ⟨by rw [hSmEq args argTys st.sm sm1 st.tags t1 hA], rfl, _,
                           structureFlatIfs_of_noFlatIfTokens hNoIf⟩
-  | ifVal cond thn els results =>
-      cases hDc : st.sm.depth? cond with | none => simp [hDc] at hChk | some dC =>
-      cases hTc : lookupType st.γB cond with
-      | none => simp [hDc, hTc] at hChk
-      | some __ty => cases __ty with
-      | tInt | tBytes => simp [hDc, hTc] at hChk
-      | tBool =>
-          simp only [hDc, hTc] at hChk
-          split at hChk
-          · let cC := !Lower.listContains outerProt cond && Lower.isLastUse lu cond idx
-            let sm1 := (Lower.loadRefLive st.sm cond idx lu outerProt).2
-            let smBranch := sm1.popN 1
-            let tBranch := (bringToTopSTags st.tags dC cC).drop 1
-            let innerProt :=
-              if results.isEmpty then Lower.computeBranchProtected smBranch lu idx outerProt
-              else Lower.computeBranchProtected smBranch lu idx outerProt
-                    ++ results.filter (fun n => (smBranch.depth? n).isSome)
-            let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
-            let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
-            cases hThn : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn stateProt with
-            | none =>
-                have hThn' := hThn
-                dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, ANFBinding.name] at hThn'
-                rw [hThn'] at hChk; simp at hChk
-            | some stThn =>
-                cases hEls : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els stateProt with
-                | none =>
-                    have hThn' := hThn; have hEls' := hEls
-                    dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, ANFBinding.name] at hThn' hEls'
-                    rw [hThn', hEls'] at hChk; simp at hChk
-                | some stEls =>
-                    have hThn' := hThn; have hEls' := hEls
-                    dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, ANFBinding.name] at hThn' hEls'
-                    rw [hThn', hEls'] at hChk; dsimp only at hChk
-                    have ⟨hSmThn, thnS, hStructThn⟩ :=
-                      lowerStateful_sm_struct_bindings progMethods props uc γP budget 0
-                        (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn stThn thn stateProt hThn
-                    have ⟨hSmEls, elsS, hStructEls⟩ :=
-                      lowerStateful_sm_struct_bindings progMethods props uc γP budget 0
-                        (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn stEls els stateProt hEls
-                    rw [lowerValueP_ifVal (stateProtected := stateProt)]
-                    dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                      Bool.false_eq_true, ↓reduceIte]
-                    cases results <;>
-                    exact lowerStateful_ifValPost_sm_struct
-                      (Lower.loadRefLive st.sm cond idx lu outerProt).1 smBranch tBranch
-                      _ _ _ _ st stThn stEls st' bn thn els _
-                      (noFlatIfTokens_loadRefLive st.sm cond idx lu outerProt)
-                      hSmThn hSmEls ⟨thnS, hStructThn⟩ ⟨elsS, hStructEls⟩ hChk
-          · simp at hChk
-  | loop count body iterVar start step =>
-      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
-      by_cases hIn : γP.any (·.1 == iterVar) = true
-      · simp [hIn] at hChk
-      · have hInF : γP.any (·.1 == iterVar) = false := Bool.eq_false_iff.mpr hIn
-        simp only [hInF, Bool.false_eq_true, ↓reduceIte] at hChk
-        let outerRefs := Lower.bodyOuterRefs body iterVar
-        let naturalLU := Lower.computeLastUses body
-        let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
-        let usedAfterLoop := Lower.loopOuterRefsUsedAfter body iterVar lu idx
-        let finalLU :=
-          match usedAfterLoop with
-          | [] => naturalLU
-          | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
-        let loopLocal := st.localBindings ++ body.map (·.name)
-        let loopStateProt :=
-          if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
-        cases hLoop : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-            loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt with
-        | none =>
-            have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
-            rw [hLoop'] at hChk; cases hChk
-        | some stEnd =>
-            have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
-            rw [hLoop'] at hChk
-            simp only [Option.some.injEq] at hChk; subst hChk
-            rw [lowerValueP_loop_stateful]
-            have ⟨hSmEnd, opsS, hStructEnd⟩ :=
-              lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar count insideBranch arrayElems start step st stEnd count loopStateProt hLoop
-            exact ⟨hSmEnd, rfl, opsS, hStructEnd⟩
-  | methodCall obj method args =>
-      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
-      cases budget with
-      | zero => simp at hChk
-      | succ budget' =>
-          cases hFind : Lower.lookupMethod progMethods method with
-          | none => simp [hFind] at hChk
-          | some m =>
-              simp only [hFind] at hChk
-              cases hPriv : m.isPublic with
-              | true => simp [hPriv] at hChk
-              | false =>
-              simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
-              by_cases hDistC : distinctNamesH (m.params.map (·.name)) = true
-              ·   simp only [hDistC, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
+  | ifVal _ _ _ _ | loop _ _ _ _ _ | methodCall _ _ _ => simp at hIsNonCF
+  | arrayLiteral _ | checkPreimage _ _ _ | rawScript _ _ _ =>
+      simp at hChk
+  · cases val with
+    | ifVal cond thn els results =>
+        cases hDc : st.sm.depth? cond with | none => simp [hDc] at hChk | some dC =>
+        cases hTc : lookupType st.γB cond with
+        | none => simp [hDc, hTc] at hChk
+        | some __ty => cases __ty with
+        | tInt | tBytes => simp [hDc, hTc] at hChk
+        | tBool =>
+            simp only [hDc, hTc] at hChk
+            split at hChk
+            · let cC := !Lower.listContains outerProt cond && Lower.isLastUse lu cond idx
+              let sm1 := (Lower.loadRefLive st.sm cond idx lu outerProt).2
+              let smBranch := sm1.popN 1
+              let tBranch := (bringToTopSTags st.tags dC cC).drop 1
+              let innerProt :=
+                if results.isEmpty then Lower.computeBranchProtected smBranch lu idx outerProt
+                else Lower.computeBranchProtected smBranch lu idx outerProt
+                      ++ results.filter (fun n => (smBranch.depth? n).isSome)
+              let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
+              let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
+              let thnLU := Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn)
+              let elsLU := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
+              let preIfNames := smBranch.names
+              let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+              cases hThn : checkStatefulBindings progMethods props uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared with
+              | none =>
+                  have hThn' := hThn
+                  dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, thnLU, preIfNames, armDeclared, ANFBinding.name] at hThn'
+                  rw [hThn'] at hChk; simp at hChk
+              | some stThnBody =>
+                  cases hEls : checkStatefulBindings progMethods props uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared with
+                  | none =>
+                      have hThn' := hThn; have hEls' := hEls
+                      dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, thnLU, elsLU, preIfNames, armDeclared, ANFBinding.name] at hThn' hEls'
+                      rw [hThn', hEls'] at hChk; simp at hChk
+                  | some stElsBody =>
+                      have hThn' := hThn; have hEls' := hEls
+                      dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, thnLU, elsLU, preIfNames, armDeclared, ANFBinding.name] at hThn' hEls'
+                      rw [hThn', hEls'] at hChk; dsimp only at hChk
+                      cases hDrT : removeConsumedSTagsGo stThnBody.sm stThnBody.tags (Lower.drainBranchPrivateResidueDepths preIfNames stThnBody.sm) with
+                      | none =>
+                          have hDrT' := hDrT; dsimp only [preIfNames, smBranch, sm1] at hDrT'
+                          rw [hDrT'] at hChk; cases hChk
+                      | some pDrT =>
+                          rcases pDrT with ⟨smThn, tThn⟩
+                          cases hDrE : removeConsumedSTagsGo stElsBody.sm stElsBody.tags (Lower.drainBranchPrivateResidueDepths preIfNames stElsBody.sm) with
+                          | none =>
+                              have hDrT' := hDrT; have hDrE' := hDrE
+                              dsimp only [preIfNames, smBranch, sm1] at hDrT' hDrE'
+                              rw [hDrT', hDrE'] at hChk; cases hChk
+                          | some pDrE =>
+                              rcases pDrE with ⟨smEls, tEls⟩
+                              have hDrT' := hDrT; have hDrE' := hDrE
+                              dsimp only [preIfNames, smBranch, sm1] at hDrT' hDrE'
+                              rw [hDrT', hDrE'] at hChk; dsimp only at hChk
+                              have ⟨hSmThnBody, thnBodyS, hStructThnBody⟩ :=
+                                lowerStateful_sm_struct_bindings progMethods props uc γP budget 0
+                                  thnLU innerProt constInts true arrayElems stThnIn stThnBody thn stateProt inInlinedHelper armDeclared hThn
+                              have ⟨hSmElsBody, elsBodyS, hStructElsBody⟩ :=
+                                lowerStateful_sm_struct_bindings progMethods props uc γP budget 0
+                                  elsLU innerProt constInts true arrayElems stElsIn stElsBody els stateProt inInlinedHelper armDeclared hEls
+                              have hSmThnDr : (Lower.drainBranchPrivateResidue preIfNames stThnBody.sm).2 = smThn :=
+                                removeConsumedSTagsGo_sm_eq _ _ _ _ _ hDrT
+                              have hSmElsDr : (Lower.drainBranchPrivateResidue preIfNames stElsBody.sm).2 = smEls :=
+                                removeConsumedSTagsGo_sm_eq _ _ _ _ _ hDrE
+                              have hStructThn := structureFlatIfs_append hStructThnBody
+                                (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths_go (Lower.drainBranchPrivateResidueDepths preIfNames stThnBody.sm) stThnBody.sm))
+                              have hStructEls := structureFlatIfs_append hStructElsBody
+                                (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths_go (Lower.drainBranchPrivateResidueDepths preIfNames stElsBody.sm) stElsBody.sm))
+                              have hThnSmEq : (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 thnLU innerProt stThnIn.localBindings constInts stThnIn.sm thn [] true arrayElems stateProt inInlinedHelper armDeclared).2).2 = smThn := by
+                                rw [hSmThnBody]; exact hSmThnDr
+                              have hElsSmEq : (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 elsLU innerProt stElsIn.localBindings constInts stElsIn.sm els [] true arrayElems stateProt inInlinedHelper armDeclared).2).2 = smEls := by
+                                rw [hSmElsBody]; exact hSmElsDr
+                              have hThnStrEq : structureFlatIfs ((Lower.lowerBindingsP progMethods props budget 0 thnLU innerProt stThnIn.localBindings constInts stThnIn.sm thn [] true arrayElems stateProt inInlinedHelper armDeclared).1 ++ (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 thnLU innerProt stThnIn.localBindings constInts stThnIn.sm thn [] true arrayElems stateProt inInlinedHelper armDeclared).2).1) = some (thnBodyS ++ (Lower.drainBranchPrivateResidue preIfNames stThnBody.sm).1) := by
+                                rw [hSmThnBody]; exact hStructThn
+                              have hElsStrEq : structureFlatIfs ((Lower.lowerBindingsP progMethods props budget 0 elsLU innerProt stElsIn.localBindings constInts stElsIn.sm els [] true arrayElems stateProt inInlinedHelper armDeclared).1 ++ (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 elsLU innerProt stElsIn.localBindings constInts stElsIn.sm els [] true arrayElems stateProt inInlinedHelper armDeclared).2).1) = some (elsBodyS ++ (Lower.drainBranchPrivateResidue preIfNames stElsBody.sm).1) := by
+                                rw [hSmElsBody]; exact hStructEls
+                              rw [lowerValueP_ifVal (stateProtected := stateProt) (inInlinedHelper := inInlinedHelper) (declaredArm := declaredArm)]
+                              dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
+                                Bool.false_eq_true, ↓reduceIte]
+                              cases results <;>
+                              exact lowerStateful_ifValPost_sm_struct
+                                (Lower.loadRefLive st.sm cond idx lu outerProt).1 smBranch tBranch
+                                _ _ _ _ st { stThnBody with sm := smThn, tags := tThn } { stElsBody with sm := smEls, tags := tEls } st' bn thn els _
+                                (noFlatIfTokens_loadRefLive st.sm cond idx lu outerProt)
+                                hThnSmEq hElsSmEq
+                                ⟨_, hThnStrEq⟩ ⟨_, hElsStrEq⟩ hChk
+            · simp at hChk
+    | loop count body iterVar start step =>
+        have hSp0 : stateProt = [] := hSp rfl; subst hSp0
+        by_cases hIn : (declaredArm.isSome || γP.any (·.1 == iterVar)) = true
+        · simp [hIn] at hChk
+        · have hInF : (declaredArm.isSome || γP.any (·.1 == iterVar)) = false := Bool.eq_false_iff.mpr hIn
+          simp only [hInF, Bool.false_eq_true, ↓reduceIte] at hChk
+          have hDaNone : declaredArm = none := by
+            simp only [Bool.or_eq_false_iff] at hInF
+            cases hD : declaredArm with | none => rfl | some _ => simp [hD] at hInF
+          subst hDaNone
+          have hNoIterB : (γP.any (·.1 == iterVar)) = false := by
+            simp only [Bool.or_eq_false_iff] at hInF; exact hInF.2
+          simp only [Option.isSome_none, Bool.false_or, hNoIterB, Bool.false_eq_true, ↓reduceIte] at hChk
+          let baseOuterRefs := Lower.bodyOuterRefs body iterVar
+          let helperOuterRefs := Lower.bodyHelperOuterRefs progMethods props body iterVar
+          let outerRefs :=
+            match helperOuterRefs with
+            | [] => baseOuterRefs
+            | _ :: _ => baseOuterRefs ++ helperOuterRefs.filter (fun r => !Lower.listContains baseOuterRefs r)
+          let naturalLU := Lower.extendLastUsesForHelpers progMethods props body (Lower.computeLastUses body)
+          let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
+          let usedAfterLoop := outerRefs.filter fun r =>
+            Lower.listContains outerProt r ||
+            match Lower.lastUsesLookup lu r with
+            | some idx' => decide (idx' > idx)
+            | none      => false
+          let finalLU :=
+            match usedAfterLoop with
+            | [] => naturalLU
+            | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
+          let loopLocal := st.localBindings ++ body.map (·.name)
+          let loopStateProt :=
+            if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
+          cases hLoop : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
+              loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper with
+          | none =>
+              have hLoop' := hLoop
+              dsimp only [baseOuterRefs, helperOuterRefs, outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
+              rw [hLoop'] at hChk; cases hChk
+          | some stEnd =>
+              have hLoop' := hLoop
+              dsimp only [baseOuterRefs, helperOuterRefs, outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
+              rw [hLoop'] at hChk
+              simp only [Option.some.injEq] at hChk; subst hChk
+              rw [lowerValueP_loop_stateful (inInlinedHelper := inInlinedHelper) (declaredArm := none)]
+              have ⟨hSmEnd, opsS, hStructEnd⟩ :=
+                lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
+                  loopLocal constInts body iterVar count insideBranch arrayElems start step st stEnd count loopStateProt inInlinedHelper hLoop
+              exact ⟨hSmEnd, rfl, opsS, hStructEnd⟩
+    | methodCall obj method args =>
+        have hSp0 : stateProt = [] := hSp rfl; subst hSp0
+        cases budget with
+        | zero => simp at hChk
+        | succ budget' =>
+            cases hFind : Lower.lookupMethod progMethods method with
+            | none => simp [hFind] at hChk
+            | some m =>
+                simp only [hFind] at hChk
+                cases hPriv : m.isPublic with
+                | true => simp [hPriv] at hChk
+                | false =>
+                simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
+                by_cases hDistC : distinctNamesH (m.params.map (·.name)) = true
+                · simp only [hDistC, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                   by_cases hRawE : (Lower.collectRawSlots m.body).isEmpty = true
                   · simp only [hRawE, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                     have hRawNil : Lower.collectRawSlots m.body = [] := List.isEmpty_iff.mp hRawE
-                    cases hΓC : initialParamTypes? m.params with | none => simp [hΓC] at hChk | some ΓC =>
-                    cases hRev : m.body.reverse with | nil => simp [hΓC, hRev] at hChk | cons lastB revRest =>
-                    simp only [hΓC, hRev] at hChk
-                    let objOpt : Option (StackMap × List STag) :=
-                      match st.sm.depth? obj with
-                      | none => some (st.sm, st.tags)
-                      | some dObj => if st.tags[dObj]? == some .dead then some (st.sm.eraseIdx dObj, st.tags.eraseIdx dObj) else none
-                    cases hObj : objOpt with
-                    | none =>
-                        have hObj' := hObj; dsimp only [objOpt] at hObj'
-                        rw [hObj'] at hChk; cases hChk
-                    | some pObj =>
-                    rcases pObj with ⟨smPostObj, tagsPostObj⟩
-                    have hObj' := hObj; dsimp only [objOpt] at hObj'
-                    rw [hObj'] at hChk; dsimp only at hChk
-                    cases hArgs : checkSMethodCallArgs idx lu outerProt args st.γB args ΓC [] smPostObj tagsPostObj with
-                    | none => simp [hArgs] at hChk
-                    | some pArgs =>
-                        rcases pArgs with ⟨pushedSm, smOuter, tagsOuter⟩
-                        simp only [hArgs] at hChk
-                        cases hSplit : splitMutPrefix smOuter tagsOuter with
-                        | mk pMut pTail =>
-                            rcases pMut with ⟨smMut, tagsMut⟩; rcases pTail with ⟨smTail, tagsTail⟩
-                            simp only [hSplit] at hChk
-                            let exposePre : Bool :=
-                              !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
-                            let exposeOk : Bool :=
-                              (!(m.params.any (·.name == "txPreimage"))) &&
-                              ((lookupType γP "txPreimage").isNone || (lookupType γP "txPreimage" == some .tBytes)) &&
-                              (!exposePre ||
-                               (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
-                            by_cases hExpOk : exposeOk = true
-                            · simp only [exposePre, exposeOk, hExpOk, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
-                              let innerLocal := m.body.map (·.name)
-                              let bodyLU := Lower.computeLastUses m.body
-                              let bodyConstInts := constInts ++ Lower.collectConstInts m.body
-                              let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
-                              let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp
+                    by_cases hSurp : args.length > m.params.length
+                    · simp [hSurp] at hChk
+                    · simp only [hSurp, ↓reduceIte] at hChk
+                      cases hΓC : initialParamTypes? m.params with | none => simp [hΓC] at hChk | some ΓC =>
+                      cases hRev : m.body.reverse with | nil => simp [hΓC, hRev] at hChk | cons lastB revRest =>
+                      simp only [hΓC, hRev] at hChk
+                      let objOpt : Option (StackMap × List STag) :=
+                        match st.sm.depth? obj with
+                        | none => some (st.sm, st.tags)
+                        | some dObj => if st.tags[dObj]? == some .dead then some (st.sm.eraseIdx dObj, st.tags.eraseIdx dObj) else none
+                      cases hObj : objOpt with
+                      | none =>
+                          have hObj' := hObj; dsimp only [objOpt] at hObj'
+                          rw [hObj'] at hChk; cases hChk
+                      | some pObj =>
+                      rcases pObj with ⟨smPostObj, tagsPostObj⟩
+                      have hObj' := hObj; dsimp only [objOpt] at hObj'
+                      rw [hObj'] at hChk; dsimp only at hChk
+                      let ΓCPlaceholder := ΓC.map (fun q => (q.1 ++ "#@arg", q.2))
+                      cases hArgs : checkSMethodCallArgs idx lu outerProt args st.γB args ΓCPlaceholder [] smPostObj tagsPostObj with
+                      | none =>
+                          have hArgs' := hArgs; dsimp only [ΓCPlaceholder] at hArgs'
+                          rw [hArgs'] at hChk; cases hChk
+                      | some pArgs =>
+                          rcases pArgs with ⟨pushedPh, smOuter, tagsOuter⟩
+                          have hArgs' := hArgs; dsimp only [ΓCPlaceholder] at hArgs'
+                          rw [hArgs'] at hChk; dsimp only at hChk
+                          let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+                          cases hSplit : splitMutPrefix smOuter tagsOuter with
+                          | mk pMut pTail =>
+                              rcases pMut with ⟨smMut, tagsMut⟩; rcases pTail with ⟨smTail, tagsTail⟩
+                              simp only [hSplit] at hChk
                               let smArgs := (pushedSm ++ smMut) ++ smTail
-                              let tagsArgs := (List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail
-                              let stCalleeIn : SCheckState :=
-                                { sm := smArgs, tags := tagsArgs, untouched := st.untouched,
-                                  γB := [], γProp := γPropCallee, localBindings := innerLocal }
-                              let bodyStateProt :=
-                                if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
-                              cases hBody : checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                  bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt with
-                              | none =>
-                                  have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
-                                  rw [hBody'] at hChk; cases hChk
-                              | some stCalleeOut =>
-                                  have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
-                                  rw [hBody'] at hChk; dsimp only at hChk
-                                  let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU outerProt
-                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems bodyStateProt).1
-                                  cases hStructB : structureFlatIfs bodyOps with
-                                  | none =>
-                                      have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
-                                      rw [hStructB'] at hChk; cases hChk
-                                  | some bodyOpsS =>
-                                      have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
-                                      rw [hStructB'] at hChk; dsimp only at hChk
-                                      cases hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) with
-                                      | none => simp [hDep] at hChk
-                                      | some h' =>
-                                          cases hLastTy : lookupType stCalleeOut.γB lastB.name with
-                                          | none =>
-                                              have hLastTy' := hLastTy
-                                              dsimp only [ANFBinding.name] at hLastTy'
-                                              simp [hDep, hLastTy'] at hChk
-                                          | some retTy =>
-                                              have hLastTy' := hLastTy
-                                              dsimp only [ANFBinding.name] at hLastTy'
-                                              simp only [hDep, hLastTy'] at hChk
-                                              split at hChk
-                                              · simp at hChk
-                                              · have hSmPostEq :
-                                                    ∀ (hDO : st.sm.depth? obj = none), st.sm = smPostObj := by
-                                                  intro hDO
-                                                  simp only [objOpt, hDO, Option.some.injEq, Prod.mk.injEq] at hObj
-                                                  exact hObj.1
-                                                have hSmPostEqSome :
-                                                    ∀ dObj (hDO : st.sm.depth? obj = some dObj),
-                                                      (Lower.bringToTop st.sm obj true).2.popN 1 = smPostObj := by
-                                                  intro dObj hDO
-                                                  simp only [objOpt, hDO] at hObj
-                                                  split at hObj
-                                                  · simp only [Option.some.injEq, Prod.mk.injEq] at hObj
-                                                    rw [← hObj.1]
-                                                    have hLt : dObj < st.sm.length := (depth?_some_getElem? hDO).1
-                                                    unfold Lower.bringToTop; rw [hDO]
-                                                    rcases dObj with _ | _ | _ | d3
-                                                    · cases hS : st.sm with | nil => rw [hS] at hLt; simp at hLt | cons _ _ => simp [Lower.StackMap.popN]
-                                                    · rcases hS : st.sm with _ | ⟨x0, _ | ⟨x1, xs⟩⟩
-                                                      · rw [hS] at hLt; simp at hLt
-                                                      · rw [hS] at hLt; simp at hLt
-                                                      · simp [Lower.StackMap.popN]
-                                                    · simp [Lower.StackMap.push, Lower.StackMap.popN, removeAtDepth_eq_eraseIdx]
-                                                    · simp [Lower.StackMap.push, Lower.StackMap.popN, removeAtDepth_eq_eraseIdx]
-                                                  · simp at hObj
+                              let hideRes := Lower.hideCallerSlots progMethods props m args.length smArgs
+                              let smHidden := hideRes.1
+                              let hiddenNames := hideRes.2.1
+                              let hideSuffix := hideRes.2.2
+                              let smOuterHidden := smHidden.drop pushedSm.length
+                              let smMutHidden := smOuterHidden.take smMut.length
+                              let smTailHidden := smOuterHidden.drop smMut.length
+                              let exposePre : Bool :=
+                                !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
+                              let hideOk : Bool :=
+                                (smMutHidden == smMut) &&
+                                ((List.zip (List.zip smTail smTailHidden) tagsTail).all fun p =>
+                                  p.1.1 == p.1.2 || p.2 == .bind || p.2 == .dead ||
+                                  (p.2 == .param && !(exposePre && (p.1.1 == some "txPreimage"))))
+                              let exposeOk : Bool :=
+                                (!(m.params.any (·.name == "txPreimage"))) &&
+                                ((lookupType γP "txPreimage").isNone || (lookupType γP "txPreimage" == some .tBytes)) &&
+                                (!exposePre ||
+                                 (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
+                              by_cases hExpHide : (exposeOk && hideOk) = true
+                              · have hExpHide' := hExpHide
+                                dsimp only [exposeOk, exposePre, hideOk, smTailHidden, smMutHidden, smOuterHidden, smHidden, hideRes, smArgs, pushedSm] at hExpHide'
+                                simp only [hExpHide', Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
+                                let helperReads := Lower.helperOuterReads progMethods props m
+                                let helperProt :=
+                                  helperReads.filter fun n =>
+                                    match Lower.lastUsesLookup lu n with
+                                    | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+                                    | none       => false
+                                let bodyOuterProt :=
+                                  if helperProt.isEmpty then outerProt
+                                  else outerProt ++ helperProt
+                                let innerLocal := m.body.map (·.name)
+                                let bodyLU := Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)
+                                let bodyConstInts := constInts ++ Lower.collectConstInts m.body
+                                let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
+                                let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp
+                                let tagsArgs := (List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail
+                                let stCalleeIn : SCheckState :=
+                                  { sm := smHidden, tags := tagsArgs, untouched := st.untouched,
+                                    γB := [], γProp := γPropCallee, localBindings := innerLocal }
+                                let bodyStateProt :=
+                                  if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
+                                cases hBody : checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU bodyOuterProt
+                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt true none with
+                                | none =>
+                                    have hBody' := hBody
+                                    dsimp only [helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smHidden, hideRes, smArgs, pushedSm, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
+                                    rw [hBody'] at hChk; cases hChk
+                                | some stCalleeOut =>
+                                    have hBody' := hBody
+                                    dsimp only [helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smHidden, hideRes, smArgs, pushedSm, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
+                                    rw [hBody'] at hChk; dsimp only at hChk
+                                    let bodyRes := Lower.lowerBindingsP progMethods props budget' 0 bodyLU bodyOuterProt
+                                      innerLocal bodyConstInts smHidden m.body [] insideBranch bodyArrayElems bodyStateProt true none false
+                                    cases hStructB : structureFlatIfs bodyRes.1 with
+                                    | none =>
+                                        have hStructB' := hStructB
+                                        dsimp only [bodyRes, helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smHidden, hideRes, smArgs, pushedSm, bodyStateProt, ANFBinding.name] at hStructB'
+                                        rw [hStructB'] at hChk; cases hChk
+                                    | some bodyOpsS =>
+                                        have hStructB' := hStructB
+                                        dsimp only [bodyRes, helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smHidden, hideRes, smArgs, pushedSm, bodyStateProt, ANFBinding.name] at hStructB'
+                                        rw [hStructB'] at hChk; dsimp only at hChk
+                                        cases hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) with
+                                        | none =>
+                                            have hDep' := hDep; dsimp only [pushedSm] at hDep'
+                                            rw [hDep'] at hChk; cases hChk
+                                        | some h' =>
+                                            cases hLastTy : lookupType stCalleeOut.γB lastB.name with
+                                            | none =>
+                                                have hDep' := hDep; have hLastTy' := hLastTy
+                                                dsimp only [pushedSm] at hDep'
+                                                dsimp only [ANFBinding.name] at hLastTy'
+                                                rw [hDep', hLastTy'] at hChk; cases hChk
+                                            | some retTy =>
+                                                have hDep' := hDep; have hLastTy' := hLastTy
+                                                dsimp only [pushedSm] at hDep'
+                                                dsimp only [ANFBinding.name] at hLastTy'
+                                                rw [hDep', hLastTy'] at hChk; dsimp only at hChk
+                                                have ⟨_, hOutOnly⟩ := checkStatefulMethodCallPost_eq_some hChk
+                                                let rTop : Bool := smResultOnTop stCalleeOut.sm lastB.name
+                                                have hObjPair :
+                                                    ∃ objDropOps,
+                                                      noFlatIfTokens objDropOps = true ∧
+                                                      (match st.sm.depth? obj with
+                                                       | some _ => let (toTop, sm1) := Lower.bringToTop st.sm obj true; (toTop ++ [StackOp.drop], sm1.popN 1)
+                                                       | none   => ([], st.sm)) = (objDropOps, smPostObj) := by
+                                                  cases hDO : st.sm.depth? obj with
+                                                  | none =>
+                                                      simp only [objOpt, hDO, Option.some.injEq, Prod.mk.injEq] at hObj
+                                                      exact ⟨[], by simp [noFlatIfTokens], by simp [hObj.1]⟩
+                                                  | some dObj =>
+                                                      simp only [objOpt, hDO] at hObj
+                                                      split at hObj
+                                                      · simp only [Option.some.injEq, Prod.mk.injEq] at hObj
+                                                        refine ⟨(Lower.bringToTop st.sm obj true).1 ++ [StackOp.drop],
+                                                          by simp [noFlatIfTokens_append, noFlatIfTokens_bringToTop, noFlatIfTokens], ?_⟩
+                                                        rw [← hObj.1]; dsimp only; congr 1
+                                                        have hLt : dObj < st.sm.length := (depth?_some_getElem? hDO).1
+                                                        unfold Lower.bringToTop; rw [hDO]
+                                                        rcases dObj with _ | _ | _ | d3
+                                                        · cases hS : st.sm with | nil => rw [hS] at hLt; simp at hLt | cons _ _ => simp [Lower.StackMap.popN]
+                                                        · rcases hS : st.sm with _ | ⟨x0, _ | ⟨x1, xs⟩⟩
+                                                          · rw [hS] at hLt; simp at hLt
+                                                          · rw [hS] at hLt; simp at hLt
+                                                          · simp [Lower.StackMap.popN]
+                                                        · simp [Lower.StackMap.push, Lower.StackMap.popN, removeAtDepth_eq_eraseIdx]
+                                                        · simp [Lower.StackMap.push, Lower.StackMap.popN, removeAtDepth_eq_eraseIdx]
+                                                      · simp at hObj
+                                                obtain ⟨objDropOps, hNoObj, hObjPairEq⟩ := hObjPair
                                                 have hSpA := splitMutPrefix_append smOuter tagsOuter
                                                 rw [hSplit] at hSpA
-                                                have hArgsSm :
-                                                    (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args (m.params.map (·.name))).2 = smArgs := by
-                                                  have hEqP : m.params.map (·.name) = ΓC.map Prod.fst :=
-                                                    initialParamTypes?_names_eq m.params ΓC hΓC
-                                                  rw [hEqP]
+                                                have hEqP : m.params.map (·.name) = ΓC.map Prod.fst :=
+                                                  initialParamTypes?_names_eq m.params ΓC hΓC
+                                                have hPhFst : ΓCPlaceholder.map Prod.fst = (m.params.map (·.name)).map (· ++ "#@arg") := by
+                                                  rw [hEqP]; simp [ΓCPlaceholder, List.map_map]
+                                                have hArgsLen : args.length = ΓC.length := by
+                                                  have h1 := checkSMethodCallArgs_length_s idx lu outerProt args st.γB args ΓCPlaceholder [] smPostObj tagsPostObj pushedPh smOuter tagsOuter hArgs
+                                                  simpa [ΓCPlaceholder] using h1
+                                                have hArgsPhSm :
+                                                    (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).2 =
+                                                    pushedPh ++ smOuter ∧ pushedPh.length = ΓC.length := by
+                                                  rw [← hPhFst]
                                                   have hRes : ∀ (as : List String) (pts : List (String × ValType))
                                                       (pSm sOut : StackMap) (tOut : List STag) (pSm' sOut' : StackMap) (tOut' : List STag),
                                                       checkSMethodCallArgs idx lu outerProt args st.γB as pts pSm sOut tOut = some (pSm', sOut', tOut') →
-                                                      (Lower.loadAndBindArgsLive idx lu outerProt args (pSm ++ sOut) as (pts.map Prod.fst)).2 = pSm' ++ sOut' := by
+                                                      (Lower.loadAndBindArgsLive idx lu outerProt args (pSm ++ sOut) as (pts.map Prod.fst)).2 = pSm' ++ sOut' ∧
+                                                      pSm'.length = pts.length + pSm.length := by
                                                     intro as; induction as with
                                                     | nil =>
                                                         intro pts pSm sOut tOut pSm' sOut' tOut' h
                                                         cases pts with
-                                                        | nil => simp only [checkSMethodCallArgs, Option.some.injEq, Prod.mk.injEq] at h; rcases h with ⟨rfl, rfl, rfl⟩; rfl
+                                                        | nil => simp only [checkSMethodCallArgs, Option.some.injEq, Prod.mk.injEq] at h; rcases h with ⟨rfl, rfl, rfl⟩; simp [Lower.loadAndBindArgsLive]
                                                         | cons _ _ => simp [checkSMethodCallArgs] at h
                                                     | cons a as ih =>
                                                         intro pts pSm sOut tOut pSm' sOut' tOut' h
@@ -4432,8 +4845,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                                   have hEr := hErAux pSm da hGe
                                                                   unfold Lower.loadRefOperand Lower.bringToTop; rw [hDa]
                                                                   cases hC : Lower.operandConsume lu outerProt a args idx with
-                                                                  | false =>
-                                                                      rcases da with _ | _ | _ | _ <;> exact ⟨some a, pSm ++ sOut, rfl, rfl⟩
+                                                                  | false => rcases da with _ | _ | _ | _ <;> exact ⟨some a, pSm ++ sOut, rfl, rfl⟩
                                                                   | true =>
                                                                       rcases da with _ | _ | _ | d3
                                                                       · have hPE : pSm = [] := List.eq_nil_of_length_eq_zero (by omega)
@@ -4450,81 +4862,56 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                                       · exact ⟨some a, (pSm ++ sOut).removeAtDepth (d3 + 3), rfl, by rw [removeAtDepth_eq_eraseIdx, hEr]; simp⟩
                                                                 rcases hSm1Cons with ⟨top, rest, hSm1Eq, hRestEq⟩
                                                                 rw [hSm1Eq, hRestEq]
-                                                                exact ih pts (some pn :: pSm) _ _ pSm' sOut' tOut' h
+                                                                have ⟨hR1, hR2⟩ := ih pts (some pn :: pSm) _ _ pSm' sOut' tOut' h
+                                                                exact ⟨hR1, by simp at hR2 ⊢; omega⟩
                                                               · simp at h
                                                             · simp at h
-                                                  have hR := hRes args ΓC [] smPostObj tagsPostObj pushedSm smOuter tagsOuter hArgs
-                                                  simpa [smArgs, ← hSpA.1, List.append_assoc] using hR
+                                                  have ⟨hR1, hR2⟩ := hRes args ΓCPlaceholder [] smPostObj tagsPostObj pushedPh smOuter tagsOuter hArgs
+                                                  exact ⟨by simpa using hR1, by simpa [ΓCPlaceholder] using hR2⟩
+                                                have hTakeAll : (m.params.map (·.name)).take args.length = ΓC.map Prod.fst := by
+                                                  rw [hEqP, List.take_of_length_le (by simp [hArgsLen])]
+                                                have hSmArgsEq :
+                                                    Lower.renameTopPrefix ((m.params.map (·.name)).take args.length).reverse
+                                                      (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).2 = smArgs := by
+                                                  rw [hArgsPhSm.1, hTakeAll, renameTopPrefix_append_s _ pushedPh smOuter (by simp [hArgsPhSm.2])]
+                                                  simp [smArgs, pushedSm, ← hSpA.1, List.map_reverse, List.append_assoc]
                                                 have ⟨hSmBody, bodyOpsS2, hStructB2⟩ :=
-                                                  lowerStateful_sm_struct_bindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body bodyStateProt hBody
-                                                dsimp only [bodyLU, innerLocal, bodyConstInts, bodyArrayElems, smArgs, stCalleeIn, bodyStateProt] at hSmBody hStructB2
-                                                have hLow := lowerValueP_methodCall_some_stateful progMethods props budget' idx lu outerProt
-                                                  st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m hFind hPriv
-                                                have hNoArgs := noFlatIfTokens_loadAndBindArgsLive idx lu outerProt args args (m.params.map (·.name)) smPostObj
-                                                have hLowRes :
-                                                    ∃ objOps,
-                                                      noFlatIfTokens objOps = true ∧
-                                                      Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt st.localBindings constInts
-                                                        st.sm bn (.methodCall obj method args) [] insideBranch arrayElems =
-                                                      (objOps ++
-                                                        (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args (m.params.map (·.name))).1 ++
-                                                        (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
-                                                          (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-                                                          ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body) bodyStateProt).1,
-                                                       (match stCalleeOut.sm with
-                                                        | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
-                                                        | [] => stCalleeOut.sm),
-                                                       m.body.map (·.name)) := by
-                                                  cases hDO : st.sm.depth? obj with
-                                                  | none =>
-                                                      refine ⟨[], by simp [noFlatIfTokens], ?_⟩
-                                                      rw [hLow, hDO]; dsimp only
-                                                      simp only [hSmPostEq hDO, hArgsSm, smArgs, hRawNil, List.nil_append, hRev, bodyStateProt, hSmBody]
-                                                      rcases lastB with ⟨_, _, _⟩; rfl
-                                                  | some dObj =>
-                                                      refine ⟨(Lower.bringToTop st.sm obj true).1 ++ [StackOp.drop],
-                                                        by simp [noFlatIfTokens_append, noFlatIfTokens_bringToTop, noFlatIfTokens], ?_⟩
-                                                      rw [hLow, hDO]; dsimp only
-                                                      simp only [hSmPostEqSome dObj hDO, hArgsSm, smArgs, hRawNil, List.nil_append, hRev, bodyStateProt, hSmBody]
-                                                      rcases lastB with ⟨_, _, _⟩; rfl
-                                                obtain ⟨objOps, hNoObj, hLowEq⟩ := hLowRes
-                                                rw [hLowEq]
+                                                  lowerStateful_sm_struct_bindings progMethods props uc ΓC budget' 0 bodyLU bodyOuterProt
+                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body bodyStateProt true none hBody
+                                                have hBodyPair :
+                                                    Lower.lowerBindingsP progMethods props budget' 0
+                                                      (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body))
+                                                      bodyOuterProt (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
+                                                      smHidden m.body ([] ++ Lower.collectRawSlots m.body) insideBranch
+                                                      (arrayElems ++ Lower.arrayElemsOf m.body)
+                                                      (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])
+                                                      true none false = (bodyRes.1, stCalleeOut.sm) := by
+                                                  rw [hRawNil, List.nil_append]
+                                                  exact Prod.ext rfl hSmBody
+                                                have hRTopDef : helperResultOnTopS m.body.reverse stCalleeOut.sm = rTop := by
+                                                  rcases lastB with ⟨lastName, _, _⟩
+                                                  dsimp only [rTop]; unfold helperResultOnTopS smResultOnTop
+                                                  rw [hRev]
+                                                  cases stCalleeOut.sm with | nil => rfl | cons s _ => cases s <;> rfl
+                                                rw [lowerValueP_methodCall_some_stateful_eq progMethods props budget' idx lu outerProt
+                                                  st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m
+                                                  hFind hPriv hSurp [] inInlinedHelper declaredArm
+                                                  objDropOps smPostObj smArgs smHidden hiddenNames hideSuffix
+                                                  bodyOuterProt bodyRes.1 stCalleeOut.sm rTop
+                                                  hObjPairEq hSmArgsEq rfl rfl hBodyPair hRTopDef]
+                                                have hNoArgs := noFlatIfTokens_loadAndBindArgsLive idx lu outerProt args args ((m.params.map (·.name)).map (· ++ "#@arg")) smPostObj
                                                 have hStructAll := structureFlatIfs_append
                                                   (structureFlatIfs_of_noFlatIfTokens hNoObj)
                                                   (structureFlatIfs_append (structureFlatIfs_of_noFlatIfTokens hNoArgs) hStructB2)
-                                                rcases lastB with ⟨lastName, lastVal, lastLoc⟩
-                                                dsimp only [ANFBinding.name] at hChk ⊢
-                                                cases hOutSm : stCalleeOut.sm with
-                                                | nil =>
-                                                    simp only [hOutSm, Option.some.injEq] at hChk; subst hChk
-                                                    exact ⟨rfl, rfl, _, by simpa [List.append_assoc] using hStructAll⟩
-                                                | cons topOpt smAfterRest =>
-                                                    cases topOpt with
-                                                    | none =>
-                                                        simp only [hOutSm, Option.some.injEq] at hChk; subst hChk
-                                                        exact ⟨by simp, rfl, _, by simpa [List.append_assoc] using hStructAll⟩
-                                                    | some topName =>
-                                                        simp only [hOutSm] at hChk
-                                                        by_cases hTopEq : topName = lastName
-                                                        · subst hTopEq
-                                                          simp only [beq_self_eq_true, ↓reduceIte] at hChk
-                                                          split at hChk
-                                                          · simp only [Option.some.injEq] at hChk; subst hChk
-                                                            exact ⟨by simp, rfl, _, by simpa [List.append_assoc] using hStructAll⟩
-                                                          · simp at hChk
-                                                        · have hBeq : (topName == lastName) = false := beq_false_of_ne hTopEq
-                                                          simp only [hBeq, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
-                                                          have hNeOpt : some topName ≠ some lastName := fun h => hTopEq (Option.some.inj h)
-                                                          exact ⟨by simp [hNeOpt], rfl, _, by simpa [List.append_assoc] using hStructAll⟩
-                            · have hExpF : exposeOk = false := Bool.eq_false_iff.mpr hExpOk
-                              have hExpF' := hExpF; dsimp only [exposeOk, exposePre] at hExpF'
-                              rw [hExpF'] at hChk; simp at hChk
+                                                have hOutRes := checkStatefulMethodCallOut_sm_lb hOutOnly
+                                                exact ⟨hOutRes.1, hOutRes.2, _, by rw [List.append_assoc]; exact hStructAll⟩
+                              · have hExpHideF : (exposeOk && hideOk) = false := Bool.eq_false_iff.mpr hExpHide
+                                dsimp only [exposeOk, exposePre, hideOk, smTailHidden, smMutHidden, smOuterHidden, smHidden, hideRes, smArgs, pushedSm] at hExpHideF
+                                rw [hExpHideF] at hChk; simp at hChk
                   · have hRawF : (Lower.collectRawSlots m.body).isEmpty = false := Bool.eq_false_iff.mpr hRawE
                     rw [hRawF] at hChk; simp at hChk
-              · simp [hDistC] at hChk
-  | arrayLiteral _ | checkPreimage _ _ _ | rawScript _ _ _ =>
-      simp at hChk
+                · simp [hDistC] at hChk
+    | _ => simp at hIsNonCF
 termination_by (budget, sizeOf b, 0)
 decreasing_by all_goals (simp_wf; subst_vars; simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -4534,9 +4921,10 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (st st' : SCheckState) (bs : List ANFBinding) (stateProt : List String := [])
-    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt = some st') :
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none)
+    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm = some st') :
     let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm bs [] insideBranch arrayElems stateProt
+      constInts st.sm bs [] insideBranch arrayElems stateProt inInlinedHelper declaredArm false
     res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
   cases bs with
   | nil =>
@@ -4555,13 +4943,14 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
             constInts insideBranch arrayElems st st1 ⟨bn, bv, bl⟩
             (stateProt := if Lower.valueHasGetStateScript bv then
               Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
+            inInlinedHelper declaredArm
             (fun h => by dsimp only [ANFBinding.value] at h; simp only [h, Bool.false_eq_true, ↓reduceIte]) hB
         dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1
         cases rest with
         | nil =>
             have ⟨hSm2, ops2S, hS2⟩ :=
               lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                constInts insideBranch arrayElems st1 st' [] stateProt hChk
+                constInts insideBranch arrayElems st1 st' [] stateProt inInlinedHelper declaredArm hChk
             unfold Lower.lowerBindingsP
             simp only [hSm1, hLB1]
             exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
@@ -4570,14 +4959,14 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
             dsimp only [ANFBinding.name, ANFBinding.value] at hChk
             have hFallback :
                 checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
-                  insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt = some st' →
+                  insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt inInlinedHelper declaredArm = some st' →
                 let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-                  constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems stateProt
+                  constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems stateProt inInlinedHelper declaredArm false
                 res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
               intro hRest
               have ⟨hSm2, ops2S, hS2⟩ :=
                 lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                  constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') stateProt hRest
+                  constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') stateProt inInlinedHelper declaredArm hRest
               unfold Lower.lowerBindingsP
               simp only [hSm1, hLB1]
               exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
@@ -4594,12 +4983,13 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
                       constInts insideBranch arrayElems hMk
                   have ⟨hSm3, ops3S, hS3⟩ :=
                     lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
-                      constInts insideBranch arrayElems st2 st' rest' stateProt hChk
+                      constInts insideBranch arrayElems st2 st' rest' stateProt inInlinedHelper declaredArm hChk
                   unfold Lower.lowerBindingsP
                   simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte] at hSm1 hLB1 hS1 ⊢
                   simp only [hSm1, hLB1]
                   unfold Lower.lowerBindingsP
                   simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte]
+                  rw [lowerValueP_nonCF_indep_stateful _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ inInlinedHelper declaredArm trivial]
                   simp only [hSm2, hLB2, Nat.add_assoc]
                   exact ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
                     structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3)⟩
@@ -4614,48 +5004,85 @@ theorem lowerStateful_sm_struct_loopIters (progMethods : List ANFMethod) (props 
     (body : List ANFBinding) (iterVar : String) (totalCount : Nat)
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (start step : Int) (st st' : SCheckState) (rem : Nat) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false)
     (hChk : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-      loopLocal constInts body iterVar insideBranch arrayElems st rem stateProt = some st') :
+      loopLocal constInts body iterVar insideBranch arrayElems st rem stateProt inInlinedHelper = some st') :
     let res := Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
-      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step stateProt
+      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step stateProt inInlinedHelper none
     res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
   cases rem with
   | zero =>
       simp only [checkStatefulLoopIters, Option.some.injEq] at hChk; subst hChk
-      rw [lowerLoopItersP_zero (stateProt := stateProt)]
+      rw [lowerLoopItersP_zero (stateProt := stateProt) (inInlinedHelper := inInlinedHelper) (declaredArm := none)]
       exact ⟨rfl, [], structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])⟩
   | succ rem' =>
       unfold checkStatefulLoopIters at hChk
       dsimp only at hChk
       let luIter := if rem' == 0 then finalLU else nonFinalLU
+      let shadowed := st.sm.countName iterVar
       let stIter : SCheckState :=
         { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, localBindings := loopLocal }
       cases hB : checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
-          budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt with
+          budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt inInlinedHelper none with
       | none =>
           have hB' := hB; dsimp only [luIter, stIter] at hB'; rw [hB'] at hChk; cases hChk
       | some stAfter =>
           have hB' := hB; dsimp only [luIter, stIter] at hB'; rw [hB'] at hChk; dsimp only at hChk
           have ⟨hSmAfter, bodyOpsS, hStructBody⟩ :=
             lowerStateful_sm_struct_bindings progMethods props uc ((iterVar, .tInt) :: γP)
-              budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter body stateProt hB
-          let smClean := (Lower.iterVarCleanup stAfter.sm iterVar).2
+              budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter body stateProt inInlinedHelper none hB
+          let ownSlotLeft : Bool :=
+            if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed)
+            else (stAfter.sm.depth? iterVar).isSome
+          let smClean := (Lower.iterVarCleanup stAfter.sm iterVar inInlinedHelper shadowed).2
           let tagsClean :=
-            match stAfter.sm with
-            | some top :: _ => if top == iterVar then stAfter.tags.drop 1 else stAfter.tags
-            | _ => stAfter.tags
+            if ownSlotLeft then
+              match stAfter.sm.depth? iterVar with
+              | some d => stAfter.tags.eraseIdx d
+              | none   => stAfter.tags
+            else stAfter.tags
+          have hSmCleanEq :
+              (if ownSlotLeft then
+                 match stAfter.sm.depth? iterVar with
+                 | some d => stAfter.sm.removeAtDepth d
+                 | none   => stAfter.sm
+               else stAfter.sm) = smClean := by
+            dsimp only [smClean, ownSlotLeft, Lower.iterVarCleanup]
+            by_cases hOwn : (if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed) else (stAfter.sm.depth? iterVar).isSome) = true
+            · simp only [hOwn, ↓reduceIte]
+              cases hD : stAfter.sm.depth? iterVar with
+              | none => rfl
+              | some d => unfold Lower.dropSlotAtDepth; rcases d with _ | _ | _ <;> rfl
+            · simp [hOwn]
           let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
+          have hChk' : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
+              loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt inInlinedHelper = some st' := by
+            have hPair :
+                (if ownSlotLeft then
+                   match stAfter.sm.depth? iterVar with
+                   | some d => (stAfter.sm.removeAtDepth d, stAfter.tags.eraseIdx d)
+                   | none   => (stAfter.sm, stAfter.tags)
+                 else (stAfter.sm, stAfter.tags)) = (smClean, tagsClean) := by
+              cases hOwn : ownSlotLeft
+              · simp [smClean, tagsClean, hOwn, Lower.iterVarCleanup, ownSlotLeft] at hOwn ⊢
+              · dsimp only [smClean, tagsClean]
+                have hOwn' : (if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed) else (stAfter.sm.depth? iterVar).isSome) = true := hOwn
+                simp only [hOwn, ↓reduceIte, Lower.iterVarCleanup, hOwn']
+                cases hD : stAfter.sm.depth? iterVar with
+                | none => rfl
+                | some d => unfold Lower.dropSlotAtDepth; rcases d with _ | _ | _ <;> rfl
+            dsimp only [ownSlotLeft, shadowed] at hPair
+            rw [hPair] at hChk
+            exact hChk
           have ⟨hSmRest, restOpsS, hStructRest⟩ :=
             lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
-              loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' stateProt hChk
-          rw [lowerLoopItersP_succ (stateProt := stateProt)]
+              loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' stateProt inInlinedHelper hChk'
+          rw [lowerLoopItersP_succ (stateProt := stateProt) (inInlinedHelper := inInlinedHelper) (declaredArm := none)]
+          dsimp only
+          rw [lowerBindingsP_dropRebinds_none]
           dsimp only [luIter, stIter] at hSmAfter hStructBody
           simp only [hSmAfter]
-          have hNoDrop : noFlatIfTokens (Lower.iterVarCleanup stAfter.sm iterVar).1 = true := by
-            unfold Lower.iterVarCleanup
-            cases hD : stAfter.sm.depth? iterVar with
-            | none => simp [noFlatIfTokens]
-            | some d => cases d <;> simp [noFlatIfTokens]
+          have hNoDrop := noFlatIfTokens_iterVarCleanup stAfter.sm iterVar inInlinedHelper shadowed
           have hStructPush : ∀ i : Int, structureFlatIfs [StackOp.push (.bigint i)] = some [StackOp.push (.bigint i)] :=
             fun i => structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
           have hStructDrop := structureFlatIfs_of_noFlatIfTokens hNoDrop
@@ -5062,6 +5489,15 @@ private theorem noPreProp_of_zip_all {sm : StackMap} {tags : List STag}
   have hP := List.all_eq_true.mp hAll _ hMem
   simp at hP
 
+private theorem sStateInv_congr_sm_tags {props : List ANFProperty} {cp : ByteArray}
+    {γP γProp : List (String × ValType)} {sm1 sm2 : StackMap} {tags1 tags2 : List STag}
+    {untouched : List String} {γB : List (String × ValType)} {anf : ANF.Eval.State} {stk : StackState}
+    (hSm : sm1 = sm2) (hTg : tags1 = tags2)
+    (h : SStateInv props cp γP γProp sm1 tags1 untouched γB anf stk) :
+    SStateInv props cp γP γProp sm2 tags2 untouched γB anf stk := by
+  subst hSm; subst hTg; exact h
+
+set_option maxHeartbeats 400000 in
 /-- Factored-out simulation theorem for stateful private `.methodCall` bindings,
 parameterized on the inductive `hBodySim` and `hBodyStruct` results for `m.body`. -/
 private theorem sim_statefulMethodCall_post
@@ -5070,43 +5506,93 @@ private theorem sim_statefulMethodCall_post
     (budget' idx : Nat) (lu : List (String × Nat))
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
+    (inInlinedHelper : Bool) (declaredArm : Option Lower.DeclaredArm)
     (st st' stCalleeOut : SCheckState)
     (anf : ANF.Eval.State) (stk : StackState)
     (bn obj method : String) (args : List String)
     (m : ANFMethod) (ΓC : List (String × ValType))
     (lastB : ANFBinding) (revRest : List ANFBinding)
-    (smPostObj pushedSm smOuter smMut smTail : StackMap)
+    (smPostObj pushedPh smOuter smMut smTail : StackMap)
     (tagsPostObj tagsOuter tagsMut tagsTail : List STag)
     (bodyOpsS : List StackOp) (h' : Nat) (retTy : ValType)
     (hFind : Lower.lookupMethod progMethods method = some m)
     (hPriv : m.isPublic = false)
     (hDistC : distinctNamesH (m.params.map (·.name)) = true)
     (hRawNil : Lower.collectRawSlots m.body = [])
+    (hNoSurplus : ¬(args.length > m.params.length))
     (hΓC : initialParamTypes? m.params = some ΓC)
     (hRev : m.body.reverse = lastB :: revRest)
     (hObj : (match st.sm.depth? obj with
              | none => some (st.sm, st.tags)
              | some dObj => if st.tags[dObj]? == some .dead then some (st.sm.eraseIdx dObj, st.tags.eraseIdx dObj) else none) =
             some (smPostObj, tagsPostObj))
-    (hArgs : checkSMethodCallArgs idx lu outerProt args st.γB args ΓC [] smPostObj tagsPostObj =
-            some (pushedSm, smOuter, tagsOuter))
+    (hArgs : checkSMethodCallArgs idx lu outerProt args st.γB args (ΓC.map (fun q => (q.1 ++ "#@arg", q.2))) [] smPostObj tagsPostObj =
+            some (pushedPh, smOuter, tagsOuter))
     (hSplit : splitMutPrefix smOuter tagsOuter = ((smMut, tagsMut), (smTail, tagsTail)))
     (hNoPreCallee : (!(m.params.any (·.name == "txPreimage"))) = true)
     (hExpOk : ((lookupType γP "txPreimage").isNone = true ∨ lookupType γP "txPreimage" = some .tBytes) ∧
               (((!(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)) = false) ∨
                (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true))
-    (hSmBody : (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
-        (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
-        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).2 = stCalleeOut.sm)
-    (hStructB : structureFlatIfs (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
-        (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
-        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).1 = some bodyOpsS)
-    (hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) = some h')
+    (hHideOk :
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let smHidden := (Lower.hideCallerSlots progMethods props m args.length smArgs).1
+      let smOuterHidden := smHidden.drop pushedSm.length
+      let exposePre : Bool :=
+        !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
+      smOuterHidden.take smMut.length = smMut ∧
+      (List.zip (List.zip smTail (smOuterHidden.drop smMut.length)) tagsTail).all (fun p =>
+        p.1.1 == p.1.2 || p.2 == .bind || p.2 == .dead ||
+        (p.2 == .param && !(exposePre && (p.1.1 == some "txPreimage")))) = true)
+    (hSmBody :
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let smHidden := (Lower.hideCallerSlots progMethods props m args.length smArgs).1
+      let helperProt := (Lower.helperOuterReads progMethods props m).filter fun n =>
+        match Lower.lastUsesLookup lu n with
+        | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+        | none       => false
+      let bodyOuterProt := if helperProt.isEmpty then outerProt else outerProt ++ helperProt
+      (Lower.lowerBindingsP progMethods props budget' 0
+        (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body))
+        bodyOuterProt (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
+        smHidden m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])
+        true none false).2 = stCalleeOut.sm)
+    (hStructB :
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let smHidden := (Lower.hideCallerSlots progMethods props m args.length smArgs).1
+      let helperProt := (Lower.helperOuterReads progMethods props m).filter fun n =>
+        match Lower.lastUsesLookup lu n with
+        | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+        | none       => false
+      let bodyOuterProt := if helperProt.isEmpty then outerProt else outerProt ++ helperProt
+      structureFlatIfs (Lower.lowerBindingsP progMethods props budget' 0
+        (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body))
+        bodyOuterProt (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
+        smHidden m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])
+        true none false).1 = some bodyOpsS)
+    (hDep : opsDepthSafe bodyOpsS ((ΓC.map (fun q => some q.1)).reverse.length + smMut.length) = some h')
     (hLastTy : lookupType stCalleeOut.γB lastB.name = some retTy)
-    (hTailSm : stCalleeOut.sm.drop h' = smTail)
+    (hTailSm :
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let smHidden := (Lower.hideCallerSlots progMethods props m args.length smArgs).1
+      stCalleeOut.sm.drop h' = (smHidden.drop pushedSm.length).drop smMut.length)
     (hTailTags : stCalleeOut.tags.drop h' = calleeTailTags (!(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)) smTail tagsTail)
+    (hFinalTailSm :
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let hideRes := Lower.hideCallerSlots progMethods props m args.length smArgs
+      let rTop : Bool := match stCalleeOut.sm with | some topName :: _ => topName == lastB.name | _ => false
+      let smRes := Lower.renameHelperResidue m.name hideRes.2.1 rTop stCalleeOut.sm
+      let smBound := if rTop then match smRes with | _ :: rest => some bn :: rest | [] => [] else smRes
+      let smFinal := Lower.unhideCallerSlots hideRes.2.2 smBound
+      smFinal.drop h' = smTail ∧
+      (List.zip (List.zip (stCalleeOut.sm.take h') (smFinal.take h')) (stCalleeOut.tags.take h')).all (fun p =>
+        p.1.1 == p.1.2 || (p.2 != .prop && p.2 != .codePart)) = true)
     (hPropSafe : bindingsNoPropWriteFuel progMethods budget' m.body = true ∨ tagsTail.all (· != .prop) = true)
     (hPreOutOk : (!(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)) = true →
       (List.zip (stCalleeOut.sm.take h') (stCalleeOut.tags.take h')).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true ∧
@@ -5116,8 +5602,11 @@ private theorem sim_statefulMethodCall_post
     (hBodySim : ∀ anfC stkC,
       let exposePre := !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
       let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let smHidden := (Lower.hideCallerSlots progMethods props m args.length smArgs).1
       SStateInv props cp ΓC γPropCallee
-        ((pushedSm ++ smMut) ++ smTail)
+        smHidden
         ((List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail)
         st.untouched [] anfC stkC →
       (((!props.any (·.name == "txPreimage")) = true) → lookupType ΓC "txPreimage" = none → anfC.lookupParam "txPreimage" = none) →
@@ -5126,39 +5615,12 @@ private theorem sim_statefulMethodCall_post
         (runOps bodyOpsS stkC))
     (hOutCase :
       let exposePre := !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
-      let _smTop := stCalleeOut.sm.take h'
-      let tagsTop := stCalleeOut.tags.take h'
-      let γPropOut := if exposePre then stCalleeOut.γProp.filter (·.1 != "txPreimage") else stCalleeOut.γProp
-      (match stCalleeOut.sm with
-       | some topName :: smAfterRest =>
-           if topName == lastB.name then
-             if h' ≥ 1 && stCalleeOut.tags[0]? == some .bind then
-               let baseTags := (calleeTopToCallerTags tagsTop).drop 1 ++ tagsTail
-               some { sm := some bn :: smAfterRest
-                      tags := .bind :: maskBindTags smAfterRest baseTags bn
-                      untouched := stCalleeOut.untouched
-                      γB := (bn, retTy) :: st.γB
-                      γProp := γPropOut
-                      localBindings := m.body.map (·.name) }
-             else none
-           else
-             let baseTags := calleeTopToCallerTags tagsTop ++ tagsTail
-             some { sm := stCalleeOut.sm
-                    tags := maskBindTags stCalleeOut.sm baseTags bn
-                    untouched := stCalleeOut.untouched
-                    γB := (bn, retTy) :: st.γB
-                    γProp := γPropOut
-                    localBindings := m.body.map (·.name) }
-       | _ =>
-           let baseTags := calleeTopToCallerTags tagsTop ++ tagsTail
-           some { sm := stCalleeOut.sm
-                  tags := maskBindTags stCalleeOut.sm baseTags bn
-                  untouched := stCalleeOut.untouched
-                  γB := (bn, retTy) :: st.γB
-                  γProp := γPropOut
-                  localBindings := m.body.map (·.name) }) = some st') :
+      let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+      let smArgs := (pushedSm ++ smMut) ++ smTail
+      let hideRes := Lower.hideCallerSlots progMethods props m args.length smArgs
+      checkStatefulMethodCallOut st bn m lastB.name tagsTail exposePre hideRes.2.1 hideRes.2.2 stCalleeOut h' retTy = some st') :
     let res := Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt st.localBindings
-      constInts st.sm bn (.methodCall obj method args) [] insideBranch arrayElems
+      constInts st.sm bn (.methodCall obj method args) [] insideBranch arrayElems [] inInlinedHelper declaredArm
     res.2.1 = st'.sm ∧
     res.2.2 = st'.localBindings ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
@@ -5167,6 +5629,23 @@ private theorem sim_statefulMethodCall_post
             return s'.addBinding bn v)
         (runOps opsS stk) := by
   let exposePre : Bool := !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
+  let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+  let smArgs := (pushedSm ++ smMut) ++ smTail
+  let hideRes := Lower.hideCallerSlots progMethods props m args.length smArgs
+  let smHidden := hideRes.1
+  let hiddenNames := hideRes.2.1
+  let hideSuffix := hideRes.2.2
+  let smOuterHidden := smHidden.drop pushedSm.length
+  let smTailHidden := smOuterHidden.drop smMut.length
+  let helperProt := (Lower.helperOuterReads progMethods props m).filter fun n =>
+    match Lower.lastUsesLookup lu n with
+    | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+    | none       => false
+  let bodyOuterProt := if helperProt.isEmpty then outerProt else outerProt ++ helperProt
+  let rTop : Bool := smResultOnTop stCalleeOut.sm lastB.name
+  let smRes := Lower.renameHelperResidue m.name hiddenNames rTop stCalleeOut.sm
+  let smBound : StackMap := if rTop then match smRes with | _ :: rest => some bn :: rest | [] => [] else smRes
+  let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix smBound
   -- Step 1: obj drop execution
   let objDropOps : List StackOp :=
     match st.sm.depth? obj with
@@ -5174,11 +5653,8 @@ private theorem sim_statefulMethodCall_post
     | none => []
   have hObjExec : ∃ stkPostObj,
       (match st.sm.depth? obj with
-       | some _ => ((Lower.bringToTop st.sm obj true).1 ++ [StackOp.drop], (Lower.bringToTop st.sm obj true).2.popN 1)
-       | none => ([], st.sm)).1 = objDropOps ∧
-      (match st.sm.depth? obj with
-       | some _ => ((Lower.bringToTop st.sm obj true).1 ++ [StackOp.drop], (Lower.bringToTop st.sm obj true).2.popN 1)
-       | none => ([], st.sm)).2 = smPostObj ∧
+       | some _ => let (toTop, sm1) := Lower.bringToTop st.sm obj true; (toTop ++ [StackOp.drop], sm1.popN 1)
+       | none => ([], st.sm)) = (objDropOps, smPostObj) ∧
       runOps objDropOps stk = .ok stkPostObj ∧
       stkPostObj.altstack = stk.altstack ∧
       StatefulInv cp smPostObj tagsPostObj anf stkPostObj := by
@@ -5186,56 +5662,57 @@ private theorem sim_statefulMethodCall_post
     | none =>
         simp only [hDO, Option.some.injEq, Prod.mk.injEq] at hObj
         obtain ⟨rfl, rfl⟩ := hObj
-        exact ⟨stk, by simp [objDropOps, hDO], rfl, by simp [objDropOps, hDO, runOps], rfl, hInv.stkInv⟩
+        exact ⟨stk, by simp [objDropOps, hDO], by simp [objDropOps, hDO, runOps], rfl, hInv.stkInv⟩
     | some dObj =>
         simp only [hDO] at hObj
         split at hObj
         · simp only [Option.some.injEq, Prod.mk.injEq] at hObj
           obtain ⟨rfl, rfl⟩ := hObj
           have hDrop := runOps_bringToTop_consume_drop hInv.stkInv hDO
-          exact ⟨{ stk with stack := stk.stack.eraseIdx dObj }, by simp [objDropOps, hDO], hDrop.1,
+          exact ⟨{ stk with stack := stk.stack.eraseIdx dObj },
+            by simp only [objDropOps, hDO, hDrop.1],
             by simpa [objDropOps, hDO] using hDrop.2.1, rfl, hDrop.2.2⟩
         · simp at hObj
-  obtain ⟨stkPostObj, hObjDropEq, hSmPostEq, hRunObj, hAltObj, hPostObjInv⟩ := hObjExec
-  -- Step 2: argument loading
+  obtain ⟨stkPostObj, hObjPairEq, hRunObj, hAltObj, hPostObjInv⟩ := hObjExec
+  -- Step 2: argument loading (with placeholder names)
   have hEqNames : m.params.map (·.name) = ΓC.map Prod.fst := initialParamTypes?_names_eq m.params ΓC hΓC
+  let ΓCPlaceholder := ΓC.map (fun q => (q.1 ++ "#@arg", q.2))
+  have hPhNames : ΓCPlaceholder.map Prod.fst = (m.params.map (·.name)).map (· ++ "#@arg") := by
+    rw [hEqNames]; simp [ΓCPlaceholder, List.map_map]
   have hArgsRun := runOps_loadAndBindArgsS idx lu outerProt args cp st.γB anf hInv.tBind
-    args ΓC [] smPostObj tagsPostObj [] stkPostObj.stack pushedSm smOuter tagsOuter stkPostObj
+    args ΓCPlaceholder [] smPostObj tagsPostObj [] stkPostObj.stack pushedPh smOuter tagsOuter stkPostObj
     rfl rfl (by cases stkPostObj; exact hPostObjInv) hArgs
-  obtain ⟨hArgsSm0, hPushSmEq, argVals, outerVals, hBindArgs, hArgLen, hArgMatch, hRunArgs, hOuterInv⟩ := hArgsRun
-  simp only [List.nil_append, List.append_nil] at hArgsSm0 hPushSmEq hRunArgs
+  obtain ⟨hArgsSm0, hPushPhEq, argVals, outerVals, hBindArgsPh, hArgLen, hArgMatchPh, hRunArgs, hOuterInv⟩ := hArgsRun
+  simp only [List.nil_append, List.append_nil] at hArgsSm0 hPushPhEq hRunArgs
   have hSpA := splitMutPrefix_append smOuter tagsOuter
   rw [hSplit] at hSpA
   obtain ⟨hSmOutEq, hTagsOutEq, hMutLen⟩ := hSpA
-  have hArgsSm :
-      (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args (m.params.map (·.name))).2 =
-      (pushedSm ++ smMut) ++ smTail := by
-    rw [hEqNames, hArgsSm0, ← hSmOutEq, List.append_assoc]
-  -- Step 3: build callee entry invariant
-  have hArgLenC : argVals.length = ΓC.length := by
-    have hL : args.length = ΓC.length := by
-      have h1 := congrArg List.length hPushSmEq
-      have : ∀ (as : List String) (pts : List (String × ValType)) p s t p' s' t',
-          checkSMethodCallArgs idx lu outerProt args st.γB as pts p s t = some (p', s', t') → as.length = pts.length := by
-        intro as; induction as with
-        | nil => intro pts _ _ _ _ _ _ h; cases pts with | nil => rfl | cons _ _ => simp [checkSMethodCallArgs] at h
-        | cons a as ih =>
-            intro pts p s t p' s' t' h; cases pts with | nil => simp [checkSMethodCallArgs] at h | cons q pts =>
-            unfold checkSMethodCallArgs at h; dsimp only at h
-            cases h1 : (p ++ s).depth? a with | none => simp [h1] at h | some d =>
-            cases h2 : lookupType st.γB a with | none => simp [h1, h2] at h | some ta =>
-            simp only [h1, h2] at h; split at h
-            · split at h
-              · exact congrArg Nat.succ (ih pts _ _ _ p' s' t' h)
-              · simp at h
-            · simp at h
-      exact this args ΓC [] smPostObj tagsPostObj pushedSm smOuter tagsOuter hArgs
-    omega
+  have hArgsLenGC : args.length = ΓC.length := by
+    have h1 := checkSMethodCallArgs_length_s idx lu outerProt args st.γB args ΓCPlaceholder [] smPostObj tagsPostObj pushedPh smOuter tagsOuter hArgs
+    simpa [ΓCPlaceholder] using h1
+  have hArgLenC : argVals.length = ΓC.length := by omega
+  have hPushPhLen : pushedPh.length = ΓC.length := by rw [hPushPhEq]; simp [ΓCPlaceholder]
+  have hTakeAll : (m.params.map (·.name)).take args.length = ΓC.map Prod.fst := by
+    rw [hEqNames, List.take_of_length_le (by simp [hArgsLenGC])]
+  have hSmArgsEq :
+      Lower.renameTopPrefix ((m.params.map (·.name)).take args.length).reverse
+        (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).2 =
+      smArgs := by
+    rw [← hPhNames, hArgsSm0, hTakeAll, renameTopPrefix_append_s _ pushedPh smOuter (by simp [hPushPhLen])]
+    simp [smArgs, pushedSm, ← hSmOutEq, List.map_reverse, List.append_assoc]
+  have hBindArgs : ANF.Eval.bindCallArgs anf args (ΓC.map Prod.fst) = .ok (List.zip (ΓC.map Prod.fst) argVals) :=
+    bindCallArgs_rename_zip_s anf args (ΓCPlaceholder.map Prod.fst) (ΓC.map Prod.fst) argVals
+      (by simp [ΓCPlaceholder, hArgsLenGC]) (by simp [ΓCPlaceholder]) hBindArgsPh
+  have hArgMatch : ∀ (i : Nat) (pn : String) (pt : ValType) (v : Value),
+      ΓC[i]? = some (pn, pt) → argVals[i]? = some v → valMatchesType v pt := by
+    intro i pn pt v hG hV
+    have hGPh : ΓCPlaceholder[i]? = some (pn ++ "#@arg", pt) := by
+      simp [ΓCPlaceholder, hG]
+    exact hArgMatchPh i (pn ++ "#@arg") pt v hGPh hV
+  -- Step 3: build callee entry invariant (and transfer smArgs -> smHidden via statefulInv_rename_dead)
   have hDistGC : distinctNamesH (ΓC.map Prod.fst) = true := by rw [← hEqNames]; exact hDistC
   have hPreTy : exposePre = true → lookupType γP "txPreimage" = some .tBytes := by
-    intro hEx
-    simp only [exposePre, Bool.and_eq_true, beq_iff_eq] at hEx
-    exact hEx.2
+    intro hEx; simp only [exposePre, Bool.and_eq_true, beq_iff_eq] at hEx; exact hEx.2
   have hExDef : exposePre = (!(props.any (·.name == "txPreimage")) && (anf.lookupParam "txPreimage").isSome) := by
     cases hA : !(props.any (·.name == "txPreimage")) with
     | false => simp [exposePre, hA]
@@ -5263,92 +5740,160 @@ private theorem sim_statefulMethodCall_post
   let calleeState : ANF.Eval.State :=
     { params := List.zip (ΓC.map Prod.fst) argVals, props := calleeProps, outputs := anf.outputs, txCtx := anf.txCtx }
   let stkArgs : StackState := { stkPostObj with stack := argVals.reverse ++ outerVals }
-  have hCalleeInInv' :
+  have hHideSplit : smHidden = pushedSm ++ smOuterHidden ∧ smOuterHidden.length = smOuter.length := by
+    have hSp := hideCallerSlots_split_s progMethods props m pushedSm smOuter
+    have hPushedLen : pushedSm.length = args.length := by simp [pushedSm, hArgsLenGC]
+    simpa [smHidden, hideRes, smArgs, smOuterHidden, hPushedLen, ← hSmOutEq, List.append_assoc] using hSp
+  have hSmOuterHiddenEq : smOuterHidden = smMut ++ smTailHidden := by
+    have h1 : smOuterHidden.take smMut.length = smMut := hHideOk.1
+    rw [← h1, List.take_append_drop]
+  have hSmHiddenEq : smHidden = (pushedSm ++ smMut) ++ smTailHidden := by
+    rw [hHideSplit.1, hSmOuterHiddenEq, List.append_assoc]
+  have hTailHiddenLen : smTailHidden.length = smTail.length := by
+    have h1 := hHideSplit.2
+    rw [← hSmOutEq, List.length_append] at h1
+    simp [smTailHidden]; omega
+  have hCalleeInInvArgs :
       SStateInv props cp ΓC (if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp)
         ((pushedSm ++ smMut) ++ smTail)
         ((List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail)
         st.untouched [] calleeState stkArgs := by
-    simpa [hPushSmEq, calleeState, calleeProps, stkArgs] using hCalleeInInv
-  -- Step 4: structure & lowering rewrite
-  have hLow := lowerValueP_methodCall_some_stateful progMethods props budget' idx lu outerProt
-    st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m hFind hPriv
-  let argLoadOps := (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args (m.params.map (·.name))).1
-  have hLow2 :
-      Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt st.localBindings
-        constInts st.sm bn (.methodCall obj method args) [] insideBranch arrayElems =
-      (objDropOps ++ argLoadOps ++
-        (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
-          (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-          ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
-          (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).1,
-       (match stCalleeOut.sm with
-        | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
-        | [] => stCalleeOut.sm),
-       m.body.map (·.name)) := by
-    cases hDO : st.sm.depth? obj with
-    | none =>
-        have h1 : objDropOps = [] := by simp [objDropOps, hDO]
-        have h2 : st.sm = smPostObj := by simpa [hDO] using hSmPostEq
-        rw [hLow, hDO]; dsimp only
-        simp only [h1, h2, hArgsSm, hRawNil, List.nil_append, hRev, hSmBody]
-        rcases lastB with ⟨_, _, _⟩; rfl
-    | some dObj =>
-        have h1 : objDropOps = (Lower.bringToTop st.sm obj true).1 ++ [StackOp.drop] := by simp [objDropOps, hDO]
-        have h2 : (Lower.bringToTop st.sm obj true).2.popN 1 = smPostObj := by simpa [hDO] using hSmPostEq
-        rw [hLow, hDO]; dsimp only
-        simp only [h1, h2, hArgsSm, hRawNil, List.nil_append, hRev, hSmBody]
-        rcases lastB with ⟨_, _, _⟩; rfl
-  rw [hLow2]
+    simpa [pushedSm, calleeState, calleeProps, stkArgs] using hCalleeInInv
+  have hCalleeInInv' :
+      SStateInv props cp ΓC (if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp)
+        smHidden
+        ((List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail)
+        st.untouched [] calleeState stkArgs := by
+    refine ⟨statefulInv_rename_dead hCalleeInInvArgs.stkInv (by rw [hSmHiddenEq]; simp [hTailHiddenLen]) ?_,
+      hCalleeInInvArgs.altEmpty, hCalleeInInvArgs.propsInv, hCalleeInInvArgs.tBind,
+      hCalleeInInvArgs.tParam, hCalleeInInvArgs.tProp⟩
+    intro i hNeDead
+    rw [hSmHiddenEq]
+    by_cases hLt : i < (pushedSm ++ smMut).length
+    · rw [List.getElem?_append_left hLt, List.getElem?_append_left hLt]
+    · have hGe : (pushedSm ++ smMut).length ≤ i := by omega
+      rw [List.getElem?_append_right hGe, List.getElem?_append_right hGe]
+      let j := i - (pushedSm ++ smMut).length
+      have hTailTagLen : tagsTail.length = smTail.length := by
+        have := hOuterInv.tagsLenEq; rw [← hSmOutEq, ← hTagsOutEq] at this
+        simp only [List.length_append] at this; omega
+      by_cases hJ : j < smTail.length
+      · have hX : smTail[j]? = some (smTail[j]'hJ) := List.getElem?_eq_getElem hJ
+        have hJ2 : j < smTailHidden.length := by omega
+        have hY : smTailHidden[j]? = some (smTailHidden[j]'hJ2) := List.getElem?_eq_getElem hJ2
+        have hJ3 : j < tagsTail.length := by omega
+        have hZ : tagsTail[j]? = some (tagsTail[j]'hJ3) := List.getElem?_eq_getElem hJ3
+        have hP := zip3_all_getElem? hHideOk.2 hX hY hZ
+        have hTagAtI : ((List.replicate pushedSm.length STag.param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail)[i]? =
+            (calleeTailTags exposePre smTail tagsTail)[j]? := by
+          rw [List.getElem?_append_right (by simp only [List.length_append, List.length_replicate, hMutLen] at hGe ⊢; omega)]
+          have : i - (pushedSm.length + tagsMut.length) = j := by simp [j, hMutLen]
+          simp [this]
+        have hCT : ∀ (sm0 : StackMap) (tg0 : List STag) (k : Nat), tg0.length = sm0.length → k < sm0.length →
+            (tg0[k]? = some .bind ∨ tg0[k]? = some .dead ∨
+             (tg0[k]? = some .param ∧ (exposePre && (sm0[k]? == some (some "txPreimage"))) = false)) →
+            (calleeTailTags exposePre sm0 tg0)[k]? = some .dead := by
+          intro sm0; induction sm0 with
+          | nil => intro _ _ _ hk _; simp at hk
+          | cons s sr ih =>
+              intro tg0 k hL hk hBD
+              cases tg0 with
+              | nil => simp at hL
+              | cons t tr =>
+                  cases k with
+                  | zero =>
+                      rcases hBD with h1 | h1 | ⟨h1, h2⟩
+                      · simp only [List.getElem?_cons_zero, Option.some.injEq] at h1; subst h1; rfl
+                      · simp only [List.getElem?_cons_zero, Option.some.injEq] at h1; subst h1; rfl
+                      · simp only [List.getElem?_cons_zero, Option.some.injEq] at h1; subst h1
+                        simp only [List.getElem?_cons_zero, Option.some_beq_some] at h2
+                        simp only [calleeTailTags, List.getElem?_cons_zero, h2, Bool.false_eq_true, ↓reduceIte]
+                  | succ k' => exact ih tr k' (Nat.succ.inj hL) (Nat.lt_of_succ_lt_succ hk) hBD
+        have hNotBD : tagsTail[j]'hJ3 ≠ .bind ∧ tagsTail[j]'hJ3 ≠ .dead ∧
+            ((tagsTail[j]'hJ3 == .param) && !(exposePre && (smTail[j]'hJ == some "txPreimage"))) = false := by
+          refine ⟨?_, ?_, ?_⟩
+          · intro hEq; rw [hTagAtI] at hNeDead
+            exact hNeDead (hCT smTail tagsTail j hTailTagLen hJ (Or.inl (by rw [hZ, hEq])))
+          · intro hEq; rw [hTagAtI] at hNeDead
+            exact hNeDead (hCT smTail tagsTail j hTailTagLen hJ (Or.inr (Or.inl (by rw [hZ, hEq]))))
+          · cases hPm : (tagsTail[j]'hJ3 == .param) with
+            | false => rfl
+            | true =>
+                cases hEx : (exposePre && (smTail[j]'hJ == some "txPreimage")) with
+                | true => rfl
+                | false =>
+                    exfalso
+                    have hEqP : tagsTail[j]'hJ3 = .param := beq_iff_eq.mp hPm
+                    have hEx' : (exposePre && (smTail[j]? == some (some "txPreimage"))) = false := by
+                      rw [hX]; simpa using hEx
+                    rw [hTagAtI] at hNeDead
+                    exact hNeDead (hCT smTail tagsTail j hTailTagLen hJ (Or.inr (Or.inr ⟨by rw [hZ, hEqP], hEx'⟩)))
+        have hB1 : (tagsTail[j]'hJ3 == .bind) = false := beq_false_of_ne hNotBD.1
+        have hB2 : (tagsTail[j]'hJ3 == .dead) = false := beq_false_of_ne hNotBD.2.1
+        have hB3 := hNotBD.2.2
+        dsimp only [exposePre] at hB3
+        simp only [hB1, hB2, hB3, Bool.or_false, beq_iff_eq] at hP
+        rw [hX, hY, hP]
+      · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by omega)]
+  -- Step 4: structure & lowering rewrite via `lowerValueP_methodCall_some_stateful_eq`
+  let bodyRes := Lower.lowerBindingsP progMethods props budget' 0
+    (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body))
+    bodyOuterProt (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
+    smHidden m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+    (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])
+    true none false
+  have hBodyPair :
+      Lower.lowerBindingsP progMethods props budget' 0
+        (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body))
+        bodyOuterProt (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
+        smHidden m.body ([] ++ Lower.collectRawSlots m.body) insideBranch
+        (arrayElems ++ Lower.arrayElemsOf m.body)
+        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])
+        true none false = (bodyRes.1, stCalleeOut.sm) := by
+    rw [hRawNil, List.nil_append]
+    exact Prod.ext rfl hSmBody
+  have hRTopDef : helperResultOnTopS m.body.reverse stCalleeOut.sm = rTop := by
+    rcases lastB with ⟨lastName, _, _⟩
+    dsimp only [rTop]; unfold helperResultOnTopS smResultOnTop
+    rw [hRev]
+    cases stCalleeOut.sm with | nil => rfl | cons s _ => cases s <;> rfl
+  rw [lowerValueP_methodCall_some_stateful_eq progMethods props budget' idx lu outerProt
+    st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m
+    hFind hPriv hNoSurplus [] inInlinedHelper declaredArm
+    objDropOps smPostObj smArgs smHidden hiddenNames hideSuffix
+    bodyOuterProt bodyRes.1 stCalleeOut.sm rTop
+    hObjPairEq hSmArgsEq rfl rfl hBodyPair hRTopDef]
+  let argLoadOps := (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).1
   have hNoObj : noFlatIfTokens objDropOps = true := by
     dsimp only [objDropOps]
     cases st.sm.depth? obj with
     | none => simp [noFlatIfTokens]
     | some _ => simp [noFlatIfTokens_append, noFlatIfTokens_bringToTop, noFlatIfTokens]
-  have hNoArgs := noFlatIfTokens_loadAndBindArgsLive idx lu outerProt args args (m.params.map (·.name)) smPostObj
-  have hStructAll : structureFlatIfs (objDropOps ++ argLoadOps ++
-      (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
-        (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
-        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).1) =
+  have hNoArgs := noFlatIfTokens_loadAndBindArgsLive idx lu outerProt args args ((m.params.map (·.name)).map (· ++ "#@arg")) smPostObj
+  have hStructAll : structureFlatIfs (objDropOps ++ argLoadOps ++ bodyRes.1) =
       some (objDropOps ++ argLoadOps ++ bodyOpsS) := by
     have h1 := structureFlatIfs_append (structureFlatIfs_of_noFlatIfTokens hNoObj)
       (structureFlatIfs_append (structureFlatIfs_of_noFlatIfTokens hNoArgs) hStructB)
-    simpa [argLoadOps, List.append_assoc] using h1
-  -- Extract smFinal = st'.sm and localBindings = st'.localBindings
-  have hSmFinalEq :
-      (match stCalleeOut.sm with
-       | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
-       | [] => stCalleeOut.sm) = st'.sm ∧
-      m.body.map (·.name) = st'.localBindings := by
-    cases hOutSm : stCalleeOut.sm with
-    | nil =>
-        simp only [hOutSm, Option.some.injEq] at hOutCase; subst hOutCase; exact ⟨rfl, rfl⟩
-    | cons topOpt smAfterRest =>
-        cases topOpt with
-        | none =>
-            simp only [hOutSm, Option.some.injEq] at hOutCase; subst hOutCase; exact ⟨by simp, rfl⟩
-        | some topName =>
-            simp only [hOutSm] at hOutCase
-            by_cases hTE : topName = lastB.name
-            · subst hTE; simp only [beq_self_eq_true, ↓reduceIte] at hOutCase
-              split at hOutCase
-              · simp only [Option.some.injEq] at hOutCase; subst hOutCase; exact ⟨by simp, rfl⟩
-              · simp at hOutCase
-            · have hBF : (topName == lastB.name) = false := beq_false_of_ne hTE
-              simp only [hBF, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hOutCase; subst hOutCase
-              have hNeOpt : some topName ≠ some lastB.name := fun h => hTE (Option.some.inj h)
-              exact ⟨by simp [hNeOpt], rfl⟩
-  have hSmMatchGoal :
-      (match stCalleeOut.sm with
-       | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
-       | [] => stCalleeOut.sm) = st'.sm := hSmFinalEq.1
+    rw [List.append_assoc, List.append_assoc]
+    exact h1
+  have hSmFinalEq : smFinal = st'.sm ∧ m.body.map (·.name) = st'.localBindings :=
+    checkStatefulMethodCallOut_sm_lb hOutCase
+  have hSmFinalLen : smFinal.length = stCalleeOut.sm.length := by
+    rw [length_unhideCallerSlots_s]
+    dsimp only [smBound, smRes]
+    have hLR := length_renameHelperResidue_s m.name hiddenNames rTop stCalleeOut.sm
+    split
+    · cases hR : Lower.renameHelperResidue m.name hiddenNames rTop stCalleeOut.sm with
+      | nil => rw [hR] at hLR; simpa using hLR
+      | cons _ _ => rw [hR] at hLR; simpa using hLR
+    · exact hLR
   rcases lastB with ⟨lastName, lastVal, lastLoc⟩
-  dsimp only [ANFBinding.name] at hLastTy hOutCase hSmMatchGoal hSmFinalEq ⊢
-  refine ⟨hSmMatchGoal, hSmFinalEq.2, objDropOps ++ argLoadOps ++ bodyOpsS, hStructAll, ?_⟩
+  dsimp only [ANFBinding.name] at hLastTy hOutCase hSmFinalEq hFinalTailSm rTop smRes smBound smFinal ⊢
+  refine ⟨hSmFinalEq.1, hSmFinalEq.2, objDropOps ++ argLoadOps ++ bodyOpsS, hStructAll, ?_⟩
   -- Step 5: run objDropOps, argLoadOps, then bodyOpsS
   rw [runOps_append, runOps_append, hRunObj]; dsimp only
   have hRunArgs' : runOps argLoadOps stkPostObj = .ok stkArgs := by
-    dsimp only [argLoadOps, stkArgs]; rw [hEqNames]; exact hRunArgs
+    dsimp only [argLoadOps, stkArgs]; rw [← hPhNames]; exact hRunArgs
   rw [hRunArgs']; dsimp only
   -- Step 6: connect ANF.Eval.evalMethodCallPS to hBodySim
   have hLookAnf : ANF.Eval.lookupMethod progMethods method = some m := by
@@ -5365,18 +5910,14 @@ private theorem sim_statefulMethodCall_post
     have hNoInZip : ∀ (xs : List String) (ys : List Value),
         (!xs.any (· == "txPreimage")) = true →
         ((List.zip xs ys).find? (·.1 == "txPreimage")).map Prod.snd = none := by
-      intro xs
-      induction xs with
+      intro xs; induction xs with
       | nil => intro ys _; rfl
       | cons x xs ih =>
-          intro ys hNo
-          cases ys with
-          | nil => rfl
-          | cons y ys =>
-              simp only [List.any_cons, Bool.not_or, Bool.and_eq_true] at hNo
-              have hNe : (x == "txPreimage") = false := by cases h : (x == "txPreimage") <;> simp_all
-              simp only [List.zip_cons_cons, List.find?_cons, hNe]
-              exact ih ys hNo.2
+          intro ys hNo; cases ys with | nil => rfl | cons y ys =>
+          simp only [List.any_cons, Bool.not_or, Bool.and_eq_true] at hNo
+          have hNe : (x == "txPreimage") = false := by cases h : (x == "txPreimage") <;> simp_all
+          simp only [List.zip_cons_cons, List.find?_cons, hNe]
+          exact ih ys hNo.2
     have hMap : (!(ΓC.map Prod.fst).any (· == "txPreimage")) = true := by
       rw [← hEqNames]; simpa [List.any_map] using hNoPreCallee
     exact hNoInZip (ΓC.map Prod.fst) argVals hMap
@@ -5384,24 +5925,19 @@ private theorem sim_statefulMethodCall_post
     ⟨calleeOut, stkOut, hAnfBody, hStkBody, hCalleeOutInv⟩ | ⟨e1, e2, hErrA, hErrS⟩
   · -- Success branch!
     rw [hStkBody]
-    -- Apply Frame.runOps_frame_of_opsDepthSafe
     let mutVals := outerVals.take smMut.length
     let tailVals := outerVals.drop smMut.length
     have hOutLen : outerVals.length = smMut.length + smTail.length := by
       rw [hOuterInv.lenEq, ← hSmOutEq, List.length_append]
-    have hMutVLen : mutVals.length = smMut.length := by
-      simp [mutVals]; omega
-    have hTailVLen : tailVals.length = smTail.length := by
-      simp [tailVals]; omega
+    have hMutVLen : mutVals.length = smMut.length := by simp [mutVals]; omega
+    have hTailVLen : tailVals.length = smTail.length := by simp [tailVals]; omega
     have hStkArgsSplit : stkArgs.stack = (argVals.reverse ++ mutVals) ++ tailVals := by
       simp [stkArgs, mutVals, tailVals, List.append_assoc]
     have hTopInLen : (argVals.reverse ++ mutVals).length = pushedSm.length + smMut.length := by
-      have hPL : pushedSm.length = ΓC.length := by rw [hPushSmEq]; simp
-      simp [hArgLenC, hMutVLen, hPL]
+      simp [pushedSm, hArgLenC, hMutVLen]
     obtain ⟨topVals, hTopVLen, hStkOutSplit⟩ :=
       runOps_frame_of_opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) h'
         (argVals.reverse ++ mutVals) tailVals stkArgs stkOut hDep hTopInLen hStkArgsSplit hStkBody
-    -- Build hTailInv on tailVals
     have hTailInv : StatefulInv cp smTail tagsTail anf { stkOut with stack := tailVals } := by
       have hTailTagLen : tagsTail.length = smTail.length := by
         have := hOuterInv.tagsLenEq; rw [← hSmOutEq, ← hTagsOutEq] at this
@@ -5412,35 +5948,100 @@ private theorem sim_statefulMethodCall_post
         rw [← hSmOutEq, List.getElem?_append_right (by omega)]; simpa using hi
       have hTagAtO : tagsOuter[smMut.length + i]? = tagsTail[i]? := by
         rw [← hTagsOutEq, List.getElem?_append_right (by omega)]; simp [hMutLen]
-      have hStkAtO : outerVals[smMut.length + i]? = tailVals[i]? := by
-        simp [tailVals, List.getElem?_drop]
+      have hStkAtO : outerVals[smMut.length + i]? = tailVals[i]? := by simp [tailVals, List.getElem?_drop]
       have hSlot := hOuterInv.slotEq (smMut.length + i) nm hSmAtO
       rw [hTagAtO] at hSlot
       simpa [hStkAtO] using hSlot
-    -- Relate stCalleeOut.sm / tags split at h'
     have hLenOutSm : stCalleeOut.sm.length = h' + smTail.length := by
       rw [← hCalleeOutInv.stkInv.lenEq, hStkOutSplit, List.length_append, hTopVLen, hTailVLen]
     have hLeSm : h' ≤ stCalleeOut.sm.length := by omega
     have hLeTags : h' ≤ stCalleeOut.tags.length := by rw [hCalleeOutInv.stkInv.tagsLenEq]; omega
-    have hSmSplit : stCalleeOut.sm = stCalleeOut.sm.take h' ++ smTail := by
-      rw [← hTailSm, List.take_append_drop]
+    have hSmSplitHidden : stCalleeOut.sm = stCalleeOut.sm.take h' ++ smTailHidden := by
+      have hTS : stCalleeOut.sm.drop h' = smTailHidden := hTailSm
+      rw [← hTS, List.take_append_drop]
     have hTagsSplit : stCalleeOut.tags = stCalleeOut.tags.take h' ++ calleeTailTags exposePre smTail tagsTail := by
       rw [← hTailTags, List.take_append_drop]
     have hTopSmLen : (stCalleeOut.sm.take h').length = h' := by simp [hLeSm]
     have hTopTagLen : (stCalleeOut.tags.take h').length = (stCalleeOut.sm.take h').length := by
       simp [hLeSm, hLeTags]
+    have hCalleeOutInvUnHide :
+        StatefulInv cp (stCalleeOut.sm.take h' ++ smTail)
+          (stCalleeOut.tags.take h' ++ calleeTailTags exposePre smTail tagsTail) calleeOut stkOut := by
+      refine statefulInv_rename_dead (by simpa [← hSmSplitHidden, ← hTagsSplit] using hCalleeOutInv.stkInv)
+        (by rw [List.length_append, hTopSmLen]; exact hLenOutSm.symm) ?_
+      intro i hNeDead
+      conv => rhs; rw [hSmSplitHidden]
+      by_cases hLt : i < (stCalleeOut.sm.take h').length
+      · rw [List.getElem?_append_left hLt, List.getElem?_append_left hLt]
+      · have hGe : (stCalleeOut.sm.take h').length ≤ i := by omega
+        rw [List.getElem?_append_right hGe, List.getElem?_append_right hGe]
+        let j := i - (stCalleeOut.sm.take h').length
+        have hTailTagLen : tagsTail.length = smTail.length := hTailInv.tagsLenEq
+        by_cases hJ : j < smTail.length
+        · have hX : smTail[j]? = some (smTail[j]'hJ) := List.getElem?_eq_getElem hJ
+          have hJ2 : j < smTailHidden.length := by omega
+          have hY : smTailHidden[j]? = some (smTailHidden[j]'hJ2) := List.getElem?_eq_getElem hJ2
+          have hJ3 : j < tagsTail.length := by omega
+          have hZ : tagsTail[j]? = some (tagsTail[j]'hJ3) := List.getElem?_eq_getElem hJ3
+          have hP := zip3_all_getElem? hHideOk.2 hX hY hZ
+          have hTagAtI : (stCalleeOut.tags.take h' ++ calleeTailTags exposePre smTail tagsTail)[i]? =
+              (calleeTailTags exposePre smTail tagsTail)[j]? := by
+            rw [List.getElem?_append_right (by rw [hTopTagLen]; omega)]
+            simp [j, hTopTagLen]
+          have hCT : ∀ (sm0 : StackMap) (tg0 : List STag) (k : Nat), tg0.length = sm0.length → k < sm0.length →
+              (tg0[k]? = some .bind ∨ tg0[k]? = some .dead ∨
+               (tg0[k]? = some .param ∧ (exposePre && (sm0[k]? == some (some "txPreimage"))) = false)) →
+              (calleeTailTags exposePre sm0 tg0)[k]? = some .dead := by
+            intro sm0; induction sm0 with
+            | nil => intro _ _ _ hk _; simp at hk
+            | cons s sr ih =>
+                intro tg0 k hL hk hBD
+                cases tg0 with | nil => simp at hL | cons t tr =>
+                cases k with
+                | zero =>
+                    rcases hBD with h1 | h1 | ⟨h1, h2⟩
+                    · simp only [List.getElem?_cons_zero, Option.some.injEq] at h1; subst h1; rfl
+                    · simp only [List.getElem?_cons_zero, Option.some.injEq] at h1; subst h1; rfl
+                    · simp only [List.getElem?_cons_zero, Option.some.injEq] at h1; subst h1
+                      simp only [List.getElem?_cons_zero, Option.some_beq_some] at h2
+                      simp only [calleeTailTags, List.getElem?_cons_zero, h2, Bool.false_eq_true, ↓reduceIte]
+                | succ k' => exact ih tr k' (Nat.succ.inj hL) (Nat.lt_of_succ_lt_succ hk) hBD
+          have hNotBD : tagsTail[j]'hJ3 ≠ .bind ∧ tagsTail[j]'hJ3 ≠ .dead ∧
+              ((tagsTail[j]'hJ3 == .param) && !(exposePre && (smTail[j]'hJ == some "txPreimage"))) = false := by
+            refine ⟨?_, ?_, ?_⟩
+            · intro hEq; rw [hTagAtI] at hNeDead
+              exact hNeDead (hCT smTail tagsTail j hTailTagLen hJ (Or.inl (by rw [hZ, hEq])))
+            · intro hEq; rw [hTagAtI] at hNeDead
+              exact hNeDead (hCT smTail tagsTail j hTailTagLen hJ (Or.inr (Or.inl (by rw [hZ, hEq]))))
+            · cases hPm : (tagsTail[j]'hJ3 == .param) with
+              | false => rfl
+              | true =>
+                  cases hEx : (exposePre && (smTail[j]'hJ == some "txPreimage")) with
+                  | true => rfl
+                  | false =>
+                      exfalso
+                      have hEqP : tagsTail[j]'hJ3 = .param := beq_iff_eq.mp hPm
+                      have hEx' : (exposePre && (smTail[j]? == some (some "txPreimage"))) = false := by
+                        rw [hX]; simpa using hEx
+                      rw [hTagAtI] at hNeDead
+                      exact hNeDead (hCT smTail tagsTail j hTailTagLen hJ (Or.inr (Or.inr ⟨by rw [hZ, hEqP], hEx'⟩)))
+          have hB1 : (tagsTail[j]'hJ3 == .bind) = false := beq_false_of_ne hNotBD.1
+          have hB2 : (tagsTail[j]'hJ3 == .dead) = false := beq_false_of_ne hNotBD.2.1
+          have hB3 := hNotBD.2.2
+          dsimp only [exposePre] at hB3
+          simp only [hB1, hB2, hB3, Bool.or_false, beq_iff_eq] at hP
+          rw [hX, hY, hP]
+        · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by omega)]
     have hNoPreInProps : exposePre = true → ∀ p ∈ props, p.name ≠ "txPreimage" := by
       intro hEx p hp hEq
       have hAny : props.any (·.name == "txPreimage") = true := List.any_eq_true.mpr ⟨p, hp, beq_iff_eq.mpr hEq⟩
       simp [exposePre, hAny] at hEx
     have hNoPreTopProp : exposePre = true → ∀ (i : Nat), (stCalleeOut.sm.take h')[i]? = some (some "txPreimage") →
         (stCalleeOut.tags.take h')[i]? ≠ some STag.prop := by
-      intro hEx
-      exact noPreProp_of_zip_all hTopTagLen (hPreOutOk hEx).1
+      intro hEx; exact noPreProp_of_zip_all hTopTagLen (hPreOutOk hEx).1
     have hNoPreTailProp : exposePre = true → ∀ (i : Nat), smTail[i]? = some (some "txPreimage") →
         tagsTail[i]? ≠ some STag.prop := by
-      intro hEx
-      exact noPreProp_of_zip_all hTailInv.tagsLenEq (hPreOutOk hEx).2
+      intro hEx; exact noPreProp_of_zip_all hTailInv.tagsLenEq (hPreOutOk hEx).2
     have hTailPropsAgreed : ∀ (i : Nat) nm, smTail[i]? = some (some nm) → tagsTail[i]? = some STag.prop →
         calleeOut.lookupProp nm = anf.lookupProp nm := by
       intro i nm hSmI hTgI
@@ -5468,20 +6069,69 @@ private theorem sim_statefulMethodCall_post
           have := List.getElem_mem hLtI
           have hE : tagsTail[i]'hLtI = STag.prop := Option.some.inj (by rw [← List.getElem?_eq_getElem hLtI, hTgI])
           rwa [hE] at this
-        have hBad := List.all_eq_true.mp hNoP STag.prop hMem
-        simp at hBad
+        have hBad := List.all_eq_true.mp hNoP STag.prop hMem; simp at hBad
     have hAddedAgree : (!(props.any (·.name == "txPreimage")) && (anf.lookupParam "txPreimage").isSome) = exposePre :=
       hExDef.symm
-    have hExitBase := sStateInv_exitCalleeBase (props := props) (cp := cp) (γP := γP)
+    have hExitBase0 := sStateInv_exitCalleeBase (props := props) (cp := cp) (γP := γP)
       (γPropCallee := stCalleeOut.γProp) (smCalleeTop := stCalleeOut.sm.take h') (smTail := smTail)
       (tagsCalleeTop := stCalleeOut.tags.take h') (tagsTail := tagsTail)
       (untouchedOut := stCalleeOut.untouched) (γBCaller := st.γB)
       (anfCaller := anf) (calleeOut := calleeOut) (stkOut := stkOut)
       (topVals := topVals) (tailVals := tailVals) (exposePre := exposePre)
       hNoPreInProps (by omega) hTopTagLen hStkOutSplit hTailInv
-      (by simpa [← hSmSplit, ← hTagsSplit] using hCalleeOutInv.stkInv)
-      hCalleeOutInv.propsInv hCalleeOutInv.tProp hCalleeOutInv.altEmpty
+      hCalleeOutInvUnHide hCalleeOutInv.propsInv hCalleeOutInv.tProp hCalleeOutInv.altEmpty
       hInv.tBind hInv.tParam hNoPreTopProp hNoPreTailProp hTailPropsAgreed hAddedAgree
+    -- Transfer `hExitBase0` from `stCalleeOut.sm.take h' ++ smTail` to `smFinal = smFinal.take h' ++ smTail`
+    have hSmFinalSplit : smFinal = smFinal.take h' ++ smTail := by
+      have hFD : smFinal.drop h' = smTail := hFinalTailSm.1
+      rw [← hFD, List.take_append_drop]
+    have hExitBaseStk :
+        StatefulInv cp smFinal (calleeTopToCallerTags (stCalleeOut.tags.take h') ++ tagsTail)
+          { anf with
+            props := if !(props.any (·.name == "txPreimage")) && (anf.lookupParam "txPreimage").isSome
+              then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
+            outputs := calleeOut.outputs } stkOut := by
+      refine statefulInv_rename_dead hExitBase0.stkInv (by rw [hSmFinalLen, hLenOutSm, List.length_append, hTopSmLen]) ?_
+      intro i hNeDead
+      rw [hSmFinalSplit]
+      by_cases hLt : i < h'
+      · have hLt1 : i < (smFinal.take h').length := by rw [List.length_take, hSmFinalLen]; omega
+        have hLt2 : i < (stCalleeOut.sm.take h').length := by rw [hTopSmLen]; exact hLt
+        have hLt3 : i < (stCalleeOut.tags.take h').length := by rw [hTopTagLen, hTopSmLen]; exact hLt
+        rw [List.getElem?_append_left hLt1, List.getElem?_append_left hLt2]
+        have hX : (stCalleeOut.sm.take h')[i]? = some ((stCalleeOut.sm.take h')[i]'hLt2) := List.getElem?_eq_getElem hLt2
+        have hY : (smFinal.take h')[i]? = some ((smFinal.take h')[i]'hLt1) := List.getElem?_eq_getElem hLt1
+        have hZ : (stCalleeOut.tags.take h')[i]? = some ((stCalleeOut.tags.take h')[i]'hLt3) := List.getElem?_eq_getElem hLt3
+        have hP := zip3_all_getElem? hFinalTailSm.2 hX hY hZ
+        have hTagI : (calleeTopToCallerTags (stCalleeOut.tags.take h') ++ tagsTail)[i]? =
+            (calleeTopToCallerTags (stCalleeOut.tags.take h'))[i]? := by
+          rw [List.getElem?_append_left (by rw [length_calleeTopToCallerTags]; exact hLt3)]
+        rw [hTagI] at hNeDead
+        have hIsPropOrCP : (stCalleeOut.tags.take h')[i]'hLt3 = .prop ∨ (stCalleeOut.tags.take h')[i]'hLt3 = .codePart := by
+          have hCt : ∀ (ts : List STag) (k : Nat) (hk : k < ts.length),
+              (calleeTopToCallerTags ts)[k]? ≠ some .dead → ts[k]'hk = .prop ∨ ts[k]'hk = .codePart := by
+            intro ts; induction ts with
+            | nil => intro _ hk _; simp at hk
+            | cons t tr ih =>
+                intro k hk hN
+                cases k with
+                | zero => cases t <;> simp [calleeTopToCallerTags] at hN ⊢
+                | succ k' => exact ih k' (Nat.lt_of_succ_lt_succ hk) hN
+          exact hCt (stCalleeOut.tags.take h') i hLt3 hNeDead
+        rcases hIsPropOrCP with hEq | hEq <;> (simp only [hEq, bne_self_eq_false, Bool.false_and, Bool.and_false, Bool.or_false, beq_iff_eq] at hP; rw [hX, hY, hP])
+      · have hGe1 : (smFinal.take h').length ≤ i := by rw [List.length_take, hSmFinalLen]; omega
+        have hGe2 : (stCalleeOut.sm.take h').length ≤ i := by rw [hTopSmLen]; omega
+        rw [List.getElem?_append_right hGe1, List.getElem?_append_right hGe2]
+        have hL1 : (smFinal.take h').length = h' := by rw [List.length_take, hSmFinalLen]; omega
+        rw [hL1, hTopSmLen]
+    have hExitBase : SStateInv props cp γP (if exposePre then stCalleeOut.γProp.filter (·.1 != "txPreimage") else stCalleeOut.γProp)
+        smFinal (calleeTopToCallerTags (stCalleeOut.tags.take h') ++ tagsTail)
+        stCalleeOut.untouched st.γB
+        { anf with
+          props := if !(props.any (·.name == "txPreimage")) && (anf.lookupParam "txPreimage").isSome
+            then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
+          outputs := calleeOut.outputs } stkOut :=
+      ⟨hExitBaseStk, hExitBase0.altEmpty, hExitBase0.propsInv, hExitBase0.tBind, hExitBase0.tParam, hExitBase0.tProp⟩
     -- Extract lastB value from calleeOut
     obtain ⟨vRes, hLookRes, hMatchRes⟩ := hCalleeOutInv.tBind lastName retTy hLastTy
     have hGetLast : m.body.getLast? = some ⟨lastName, lastVal, lastLoc⟩ := getLast?_of_reverse_cons hRev
@@ -5498,29 +6148,26 @@ private theorem sim_statefulMethodCall_post
         (simp only [hLP] at hAnfBody ⊢; rw [hAnfBody]; simp only [hGetLast, ANFBinding.name, hLookRes, Pure.pure, Except.pure, sRet, outProps, addedPreProp, hLP])
     left
     refine ⟨sRet.addBinding bn vRes, stkOut, hAnfEval, rfl, ?_⟩
-    -- Finish Case A (value-returning) vs Case B (void/prop-updating)
-    cases hOutSm : stCalleeOut.sm with
-    | nil =>
-        simp only [hOutSm, Option.some.injEq] at hOutCase; subst hOutCase
-        have hNoPush := sStateInv_addBinding_noPush hExitBase bn vRes retTy hMatchRes
-        rw [← hSmSplit] at hNoPush
-        simpa [hOutSm, exposePre, sRet, outProps, addedPreProp] using hNoPush
-    | cons topOpt smAfterRest =>
-        cases topOpt with
-        | none =>
-            simp only [hOutSm, Option.some.injEq] at hOutCase; subst hOutCase
-            have hNoPush := sStateInv_addBinding_noPush hExitBase bn vRes retTy hMatchRes
-            rw [← hSmSplit] at hNoPush
-            simpa [hOutSm, exposePre, sRet, outProps, addedPreProp] using hNoPush
-        | some topName =>
-            simp only [hOutSm] at hOutCase
-            by_cases hTE : topName = lastName
-            · rcases hTE with rfl
-              simp only [beq_self_eq_true, ↓reduceIte] at hOutCase
-              by_cases hA : (decide (h' ≥ 1) && (stCalleeOut.tags[0]? == some .bind)) = true
-              · simp only [hA, ↓reduceIte, Option.some.injEq] at hOutCase; subst hOutCase
-                simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hA
-                obtain ⟨hGe1, hTag0⟩ := hA
+    unfold checkStatefulMethodCallOut at hOutCase
+    dsimp only at hOutCase
+    have hRTopSmEq : smResultOnTop stCalleeOut.sm lastName = rTop := rfl
+    rw [hRTopSmEq] at hOutCase
+    by_cases hRT : rTop = true
+    · simp only [hRT, ↓reduceIte] at hOutCase
+      by_cases hA : (decide (h' ≥ 1) && (stCalleeOut.tags[0]? == some .bind) && !(bn.endsWith hideSuffix)) = true
+      · have hA' := hA; dsimp only [hideSuffix, hideRes, smArgs, pushedSm] at hA'
+        simp only [hA', ↓reduceIte, Option.some.injEq] at hOutCase; subst hOutCase
+        simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hA
+        obtain ⟨⟨hGe1, hTag0⟩, hNotEndB⟩ := hA
+        have hNotEnd : bn.endsWith hideSuffix = false := by simpa using hNotEndB
+        cases hOutSm : stCalleeOut.sm with
+        | nil => simp [rTop, smResultOnTop, hOutSm] at hRT
+        | cons topOpt smAfterRest =>
+            cases topOpt with
+            | none => simp [rTop, smResultOnTop, hOutSm] at hRT
+            | some topName =>
+                have hTopEq : topName = lastName := by simp [rTop, smResultOnTop, hOutSm] at hRT; exact hRT
+                subst hTopEq
                 have hSlot0 := hCalleeOutInv.stkInv.slotEq 0 topName (by simp [hOutSm])
                 rw [hTag0, hLookRes] at hSlot0
                 cases hStk0 : stkOut.stack with
@@ -5529,29 +6176,53 @@ private theorem sim_statefulMethodCall_post
                     rw [hStk0] at hSlot0
                     simp only [List.getElem?_cons_zero, Option.some.injEq] at hSlot0
                     subst hSlot0
+                    have hSmFinalCons : smFinal = some bn :: smFinal.drop 1 := by
+                      have hLR := length_renameHelperResidue_s m.name hiddenNames rTop stCalleeOut.sm
+                      cases hSR : Lower.renameHelperResidue m.name hiddenNames rTop stCalleeOut.sm with
+                      | nil => rw [hSR, hOutSm] at hLR; simp at hLR
+                      | cons _ sRest =>
+                          simp [smFinal, smBound, smRes, hRT, hSR, Lower.unhideCallerSlots, hNotEnd]
                     have hPopBase := statefulInv_popN hExitBase.stkInv 1
-                    have hDrop1Sm : Lower.StackMap.popN (stCalleeOut.sm.take h' ++ smTail) 1 = smAfterRest := by
-                      rw [← hSmSplit, hOutSm]; simp [Lower.StackMap.popN]
                     have hDrop1Tag : (calleeTopToCallerTags (stCalleeOut.tags.take h') ++ tagsTail).drop 1 =
                         (calleeTopToCallerTags (stCalleeOut.tags.take h')).drop 1 ++ tagsTail := by
                       have hPos : 1 ≤ (calleeTopToCallerTags (stCalleeOut.tags.take h')).length := by
                         rw [length_calleeTopToCallerTags, hTopTagLen, hTopSmLen]; omega
                       rw [List.drop_append_of_le_length hPos]
-                    rw [hDrop1Sm, hDrop1Tag, hStk0] at hPopBase
-                    simp only [List.drop_succ_cons, List.drop_zero] at hPopBase
+                    rw [hDrop1Tag, hStk0, hSmFinalCons] at hPopBase
+                    simp only [Lower.StackMap.popN, List.drop_succ_cons, List.drop_zero] at hPopBase
                     have hBaseS : SStateInv props cp γP (if exposePre then stCalleeOut.γProp.filter (·.1 != "txPreimage") else stCalleeOut.γProp)
-                        smAfterRest ((calleeTopToCallerTags (stCalleeOut.tags.take h')).drop 1 ++ tagsTail)
+                        (smFinal.drop 1) ((calleeTopToCallerTags (stCalleeOut.tags.take h')).drop 1 ++ tagsTail)
                         stCalleeOut.untouched st.γB sRet { stkOut with stack := restStk } :=
                       ⟨hPopBase, hExitBase.altEmpty, hExitBase.propsInv, hExitBase.tBind, hExitBase.tParam, hExitBase.tProp⟩
                     have hPush := sStateInv_addBinding_push hBaseS bn v0 retTy hMatchRes
                     cases stkOut; simp only at hStk0; subst hStk0
-                    simpa [StackState.push, StackMap.push, exposePre] using hPush
-              · simp [hA] at hOutCase
-            · have hBF : (topName == lastName) = false := beq_false_of_ne hTE
-              simp only [hBF, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hOutCase; subst hOutCase
-              have hNoPush := sStateInv_addBinding_noPush hExitBase bn vRes retTy hMatchRes
-              rw [← hSmSplit] at hNoPush
-              simpa [hOutSm, exposePre, sRet, outProps, addedPreProp] using hNoPush
+                    have hSmF : Lower.StackMap.push (smFinal.drop 1) bn =
+                        Lower.unhideCallerSlots hideSuffix
+                          (match Lower.renameHelperResidue m.name hiddenNames true (some topName :: smAfterRest) with
+                           | _ :: rest => some bn :: rest | [] => []) := by
+                      change some bn :: smFinal.drop 1 = _
+                      rw [← hSmFinalCons, ← hOutSm]
+                      simp [smFinal, smBound, smRes, hRT]
+                    have hSmDropEq : smFinal.drop 1 =
+                        (Lower.unhideCallerSlots hideSuffix
+                          (match Lower.renameHelperResidue m.name hiddenNames true (some topName :: smAfterRest) with
+                           | _ :: rest => some bn :: rest | [] => [])).drop 1 := by
+                      have h1 : smFinal =
+                          Lower.unhideCallerSlots hideSuffix
+                            (match Lower.renameHelperResidue m.name hiddenNames true (some topName :: smAfterRest) with
+                             | _ :: rest => some bn :: rest | [] => []) := by
+                        rw [← hOutSm]; simp [smFinal, smBound, smRes, hRT]
+                      rw [h1]
+                    exact sStateInv_congr_sm_tags hSmF (by rw [hSmDropEq]) hPush
+      · have hAF : (decide (h' ≥ 1) && (stCalleeOut.tags[0]? == some .bind) && !(bn.endsWith hideSuffix)) = false := Bool.eq_false_iff.mpr hA
+        dsimp only [hideSuffix, hideRes, smArgs, pushedSm] at hAF
+        simp only [hAF, Bool.false_eq_true, ↓reduceIte] at hOutCase; cases hOutCase
+    · have hRTF : rTop = false := Bool.eq_false_iff.mpr hRT
+      simp only [hRTF, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hOutCase; subst hOutCase
+      have hNoPush := sStateInv_addBinding_noPush hExitBase bn vRes retTy hMatchRes
+      have hSmF : smFinal = Lower.unhideCallerSlots hideSuffix (Lower.renameHelperResidue m.name hiddenNames false stCalleeOut.sm) := by
+        simp [smFinal, smBound, smRes, hRTF]
+      exact sStateInv_congr_sm_tags hSmF (by rw [hSmF]) hNoPush
   · -- Error branch!
     rw [hErrS]; right
     refine ⟨e1, e2, ?_, rfl⟩
@@ -5561,9 +6232,9 @@ private theorem sim_statefulMethodCall_post
     cases hLP : anf.lookupParam "txPreimage" <;> (simp only [hLP] at hErrA ⊢; rw [hErrA])
 
 set_option maxHeartbeats 400000 in
-mutual
-
-theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProperty)
+/-- Non-control-flow arms of `sim_statefulBinding`, factored out of the `mutual`
+block so the recursive control-flow proof stays fast and well under 400k heartbeats. -/
+private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props : List ANFProperty)
     (uc : Bool) (cp : ByteArray) (γP : List (String × ValType))
     (hDistProps : (props.map (·.name)).Nodup)
     (budget idx : Nat) (lu : List (String × Nat))
@@ -5571,12 +6242,13 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState) (b : ANFBinding)
     (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none)
     (hSp : Lower.valueHasGetStateScript b.value = false → stateProt = [])
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
-    (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
-    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt = some st') :
+    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt inInlinedHelper declaredArm = some st')
+    (hIsNonCF : (match b.value with | .ifVal _ _ _ _ | .loop _ _ _ _ _ | .methodCall _ _ _ => false | _ => true) = true) :
     let res := Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt
+      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt inInlinedHelper declaredArm
     res.2.1 = st'.sm ∧
     res.2.2 = st'.localBindings ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
@@ -5588,7 +6260,8 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
   dsimp only
   let localBindings := st.localBindings
   unfold checkStatefulBinding at hChk
-  dsimp only [ANFBinding.name, ANFBinding.value] at hSp hChk ⊢
+  dsimp only [ANFBinding.name, ANFBinding.value] at hSp hChk hIsNonCF ⊢
+  rw [lowerValueP_nonCF_indep_stateful _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ inInlinedHelper declaredArm (by cases val <;> first | trivial | simp at hIsNonCF)]
   cases val with
   | loadParam n =>
       have hSp0 : stateProt = [] := hSp rfl; subst hSp0
@@ -6802,224 +7475,384 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                             simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
                               lookupRef_of_lookupBinding hL1, lookupRef_of_lookupBinding hL2,
                               callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
-  | ifVal cond thn els results =>
-      cases hDc : st.sm.depth? cond with | none => simp [hDc] at hChk | some dC =>
-      cases hTc : lookupType st.γB cond with
-      | none => simp [hDc, hTc] at hChk
-      | some __ty => cases __ty with
-      | tInt | tBytes => simp [hDc, hTc] at hChk
-      | tBool =>
-          simp only [hDc, hTc] at hChk
-          by_cases hTagC : (st.tags[dC]? == some .bind) = true
-          · simp only [hTagC, ↓reduceIte] at hChk
-            have hTagCEq : st.tags[dC]? = some .bind := beq_iff_eq.mp hTagC
-            let cC := !Lower.listContains outerProt cond && Lower.isLastUse lu cond idx
-            let sm1 := (Lower.loadRefLive st.sm cond idx lu outerProt).2
-            let smBranch := sm1.popN 1
-            let tBranch := (bringToTopSTags st.tags dC cC).drop 1
-            let innerProt :=
-              if results.isEmpty then Lower.computeBranchProtected smBranch lu idx outerProt
-              else Lower.computeBranchProtected smBranch lu idx outerProt
-                    ++ results.filter (fun n => (smBranch.depth? n).isSome)
-            let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
-            let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
-            cases hThn : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn stateProt with
-            | none =>
-                have hThn' := hThn
-                dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, ANFBinding.name] at hThn'
-                rw [hThn'] at hChk; simp at hChk
-            | some stThn =>
-                cases hEls : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els stateProt with
-                | none =>
-                    have hThn' := hThn; have hEls' := hEls
-                    dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, ANFBinding.name] at hThn' hEls'
-                    rw [hThn', hEls'] at hChk; simp at hChk
-                | some stEls =>
-                    have hThn' := hThn; have hEls' := hEls
-                    dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, ANFBinding.name] at hThn' hEls'
-                    rw [hThn', hEls'] at hChk; dsimp only at hChk
-                    obtain ⟨cv, hLc, hMc⟩ := hInv.tBind cond .tBool hTc
-                    cases cv with
-                    | vBigint _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMc
-                    | vBool condB =>
-                        have hLoadC := runOps_loadBind cC hInv.stkInv hDc hTagCEq hLc
-                        let restC := if cC then stk.stack.eraseIdx dC else stk.stack
-                        let stk1 : StackState := { stk with stack := .vBool condB :: restC }
-                        let stkBranch : StackState := { stk1 with stack := restC }
-                        have hInvBranch : SStateInv props cp γP st.γProp smBranch tBranch st.untouched st.γB anf stkBranch :=
-                          ⟨by simpa [smBranch, tBranch, sm1, restC, stkBranch, stk1] using statefulInv_popN hLoadC.2.2 1,
-                           hInv.altEmpty, hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
-                        have ⟨hSmThn, thnS, hStructThn, hSimThn⟩ :=
-                          sim_statefulBindings progMethods props uc cp γP hDistProps budget 0
-                            (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn stThn anf stkBranch thn stateProt hInvBranch hPreNone hThn
-                        have ⟨hSmEls, elsS, hStructEls, hSimEls⟩ :=
-                          sim_statefulBindings progMethods props uc cp γP hDistProps budget 0
-                            (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn stEls anf stkBranch els stateProt hInvBranch hPreNone hEls
-                        rw [lowerValueP_ifVal (stateProtected := stateProt)]
-                        dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                          Bool.false_eq_true, ↓reduceIte]
-                        have hCondRun : runOps (Lower.loadRefLive st.sm cond idx lu outerProt).1 stk = .ok stk1 := hLoadC.1
-                        cases results <;>
-                        exact sim_statefulIfValPost progMethods props uc cp γP budget
-                          (Lower.loadRefLive st.sm cond idx lu outerProt).1 smBranch tBranch
-                          _ _ _ _ st stThn stEls st' bn cond thn els _ anf stk stk1 condB restC
-                          (noFlatIfTokens_loadRefLive st.sm cond idx lu outerProt)
-                          hLc hCondRun rfl hInv.altEmpty hInvBranch
-                          hSmThn hSmEls ⟨thnS, hStructThn, hSimThn⟩ ⟨elsS, hStructEls, hSimEls⟩ hChk
-          · simp [hTagC] at hChk
-  | loop count body iterVar start step =>
-      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
-      by_cases hIn : γP.any (·.1 == iterVar) = true
-      · simp [hIn] at hChk
-      · have hInF : γP.any (·.1 == iterVar) = false := Bool.eq_false_iff.mpr hIn
-        simp only [hInF, Bool.false_eq_true, ↓reduceIte] at hChk
-        have hNoIter : (!γP.any (·.1 == iterVar)) = true := by simp [hInF]
-        let outerRefs := Lower.bodyOuterRefs body iterVar
-        let naturalLU := Lower.computeLastUses body
-        let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
-        let usedAfterLoop := Lower.loopOuterRefsUsedAfter body iterVar lu idx
-        let finalLU :=
-          match usedAfterLoop with
-          | [] => naturalLU
-          | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
-        let loopLocal := st.localBindings ++ body.map (·.name)
-        let loopStateProt :=
-          if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
-        cases hLoop : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-            loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt with
-        | none =>
-            have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
-            rw [hLoop'] at hChk; cases hChk
-        | some stEnd =>
-            have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
-            rw [hLoop'] at hChk
-            simp only [Option.some.injEq] at hChk; subst hChk
-            rw [lowerValueP_loop_stateful]
-            have ⟨hSmEnd, opsS, hStructEnd, hSimEnd⟩ :=
-              sim_statefulLoopIters progMethods props uc cp γP hDistProps budget finalLU nonFinalLU
-                loopLocal constInts body iterVar hNoIter count insideBranch arrayElems start step st stEnd anf stk count
-                (Nat.le_refl count) loopStateProt hInv hPreNone hLoop
-            refine ⟨hSmEnd, rfl, opsS, hStructEnd, ?_⟩
-            rcases hSimEnd with ⟨anfEnd, stkEnd, hAnfEnd, hStkEnd, hInvEnd⟩ | ⟨e1, e2, hErrA, hErrS⟩
-            · left
-              have hCur0 : start + Int.ofNat (count - count) * step = start := by simp
-              rw [hCur0] at hAnfEnd
-              refine ⟨anfEnd.addBinding bn (.vBool true), stkEnd,
-                by rw [evalValuePS_loop]; simp [hAnfEnd, Bind.bind, Except.bind, Pure.pure, Except.pure],
-                hStkEnd, sStateInv_addBinding_noPush hInvEnd bn (.vBool true) .tBool trivial⟩
-            · right
-              have hCur0 : start + Int.ofNat (count - count) * step = start := by simp
-              rw [hCur0] at hErrA
-              refine ⟨e1, e2, by rw [evalValuePS_loop]; simp [hErrA, Bind.bind, Except.bind], hErrS⟩
-  | methodCall obj method args =>
-      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
-      cases budget with
-      | zero => simp at hChk
-      | succ budget' =>
-          cases hFind : Lower.lookupMethod progMethods method with
-          | none => simp [hFind] at hChk
-          | some m =>
-              simp only [hFind] at hChk
-              cases hPriv : m.isPublic with
-              | true => simp [hPriv] at hChk
-              | false =>
-              simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
-              by_cases hDistC : distinctNamesH (m.params.map (·.name)) = true
-              ·   simp only [hDistC, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
+  | ifVal _ _ _ _ | loop _ _ _ _ _ | methodCall _ _ _ => simp at hIsNonCF
+  | arrayLiteral _ | checkPreimage _ _ _ | rawScript _ _ _ =>
+      simp at hChk
+
+set_option maxHeartbeats 400000 in
+mutual
+
+theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProperty)
+    (uc : Bool) (cp : ByteArray) (γP : List (String × ValType))
+    (hDistProps : (props.map (·.name)).Nodup)
+    (budget idx : Nat) (lu : List (String × Nat))
+    (outerProt : List String) (constInts : List (String × Int))
+    (insideBranch : Bool) (arrayElems : List (String × List String))
+    (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState) (b : ANFBinding)
+    (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none)
+    (hSp : Lower.valueHasGetStateScript b.value = false → stateProt = [])
+    (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
+    (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
+    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt inInlinedHelper declaredArm = some st') :
+    let res := Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings
+      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt inInlinedHelper declaredArm
+    res.2.1 = st'.sm ∧
+    res.2.2 = st'.localBindings ∧
+    ∃ opsS, structureFlatIfs res.1 = some opsS ∧
+      SimResultS props cp γP st'
+        (do let (v, s') ← ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf b.value
+            return s'.addBinding b.name v)
+        (runOps opsS stk) := by
+  by_cases hIsNonCF : (match b.value with | .ifVal _ _ _ _ | .loop _ _ _ _ _ | .methodCall _ _ _ => false | _ => true) = true
+  · exact sim_statefulBinding_nonCF progMethods props uc cp γP hDistProps budget idx lu outerProt
+      constInts insideBranch arrayElems st st' anf stk b stateProt inInlinedHelper declaredArm
+      hSp hInv hChk hIsNonCF
+  · cases b; rename_i bn val loc
+    dsimp only
+    unfold checkStatefulBinding at hChk
+    dsimp only [ANFBinding.name, ANFBinding.value] at hSp hChk hIsNonCF ⊢
+    cases val with
+    | ifVal cond thn els results =>
+        cases hDc : st.sm.depth? cond with | none => simp [hDc] at hChk | some dC =>
+        cases hTc : lookupType st.γB cond with
+        | none => simp [hDc, hTc] at hChk
+        | some __ty => cases __ty with
+        | tInt | tBytes => simp [hDc, hTc] at hChk
+        | tBool =>
+            simp only [hDc, hTc] at hChk
+            by_cases hTagC : (st.tags[dC]? == some .bind) = true
+            · simp only [hTagC, ↓reduceIte] at hChk
+              have hTagCEq : st.tags[dC]? = some .bind := beq_iff_eq.mp hTagC
+              let cC := !Lower.listContains outerProt cond && Lower.isLastUse lu cond idx
+              let sm1 := (Lower.loadRefLive st.sm cond idx lu outerProt).2
+              let smBranch := sm1.popN 1
+              let tBranch := (bringToTopSTags st.tags dC cC).drop 1
+              let innerProt :=
+                if results.isEmpty then Lower.computeBranchProtected smBranch lu idx outerProt
+                else Lower.computeBranchProtected smBranch lu idx outerProt
+                      ++ results.filter (fun n => (smBranch.depth? n).isSome)
+              let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
+              let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
+              let thnLU := Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn)
+              let elsLU := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
+              let preIfNames := smBranch.names
+              let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+              cases hThn : checkStatefulBindings progMethods props uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared with
+              | none =>
+                  have hThn' := hThn
+                  dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, thnLU, preIfNames, armDeclared, ANFBinding.name] at hThn'
+                  rw [hThn'] at hChk; simp at hChk
+              | some stThnBody =>
+                  cases hEls : checkStatefulBindings progMethods props uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared with
+                  | none =>
+                      have hThn' := hThn; have hEls' := hEls
+                      dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, thnLU, elsLU, preIfNames, armDeclared, ANFBinding.name] at hThn' hEls'
+                      rw [hThn', hEls'] at hChk; simp at hChk
+                  | some stElsBody =>
+                      have hThn' := hThn; have hEls' := hEls
+                      dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, thnLU, elsLU, preIfNames, armDeclared, ANFBinding.name] at hThn' hEls'
+                      rw [hThn', hEls'] at hChk; dsimp only at hChk
+                      cases hDrT : removeConsumedSTagsGo stThnBody.sm stThnBody.tags (Lower.drainBranchPrivateResidueDepths preIfNames stThnBody.sm) with
+                      | none =>
+                          have hDrT' := hDrT; dsimp only [preIfNames, smBranch, sm1] at hDrT'
+                          rw [hDrT'] at hChk; cases hChk
+                      | some pDrT =>
+                          rcases pDrT with ⟨smThn, tThn⟩
+                          cases hDrE : removeConsumedSTagsGo stElsBody.sm stElsBody.tags (Lower.drainBranchPrivateResidueDepths preIfNames stElsBody.sm) with
+                          | none =>
+                              have hDrT' := hDrT; have hDrE' := hDrE
+                              dsimp only [preIfNames, smBranch, sm1] at hDrT' hDrE'
+                              rw [hDrT', hDrE'] at hChk; cases hChk
+                          | some pDrE =>
+                              rcases pDrE with ⟨smEls, tEls⟩
+                              have hDrT' := hDrT; have hDrE' := hDrE
+                              dsimp only [preIfNames, smBranch, sm1] at hDrT' hDrE'
+                              rw [hDrT', hDrE'] at hChk; dsimp only at hChk
+                              obtain ⟨cv, hLc, hMc⟩ := hInv.tBind cond .tBool hTc
+                              cases cv with
+                              | vBigint _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMc
+                              | vBool condB =>
+                                  have hLoadC := runOps_loadBind cC hInv.stkInv hDc hTagCEq hLc
+                                  let restC := if cC then stk.stack.eraseIdx dC else stk.stack
+                                  let stk1 : StackState := { stk with stack := .vBool condB :: restC }
+                                  let stkBranch : StackState := { stk1 with stack := restC }
+                                  have hInvBranch : SStateInv props cp γP st.γProp smBranch tBranch st.untouched st.γB anf stkBranch :=
+                                    ⟨by simpa [smBranch, tBranch, sm1, restC, stkBranch, stk1] using statefulInv_popN hLoadC.2.2 1,
+                                     hInv.altEmpty, hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
+                                  have ⟨hSmThnBody, thnBodyS, hStructThnBody, hSimThnBody⟩ :=
+                                    sim_statefulBindings progMethods props uc cp γP hDistProps budget 0
+                                      thnLU innerProt constInts true arrayElems stThnIn stThnBody anf stkBranch thn stateProt inInlinedHelper armDeclared hInvBranch hPreNone hThn
+                                  have ⟨hSmElsBody, elsBodyS, hStructElsBody, hSimElsBody⟩ :=
+                                    sim_statefulBindings progMethods props uc cp γP hDistProps budget 0
+                                      elsLU innerProt constInts true arrayElems stElsIn stElsBody anf stkBranch els stateProt inInlinedHelper armDeclared hInvBranch hPreNone hEls
+                                  have hSmThnDr : (Lower.drainBranchPrivateResidue preIfNames stThnBody.sm).2 = smThn :=
+                                    removeConsumedSTagsGo_sm_eq _ _ _ _ _ hDrT
+                                  have hSmElsDr : (Lower.drainBranchPrivateResidue preIfNames stElsBody.sm).2 = smEls :=
+                                    removeConsumedSTagsGo_sm_eq _ _ _ _ _ hDrE
+                                  have hStructThn := structureFlatIfs_append hStructThnBody
+                                    (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths_go (Lower.drainBranchPrivateResidueDepths preIfNames stThnBody.sm) stThnBody.sm))
+                                  have hStructEls := structureFlatIfs_append hStructElsBody
+                                    (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths_go (Lower.drainBranchPrivateResidueDepths preIfNames stElsBody.sm) stElsBody.sm))
+                                  have hSimThn : SimResultS props cp γP { stThnBody with sm := smThn, tags := tThn }
+                                      (ANF.Eval.evalBindingsPSFuel props uc cp budget progMethods anf thn)
+                                      (runOps (thnBodyS ++ (Lower.drainBranchPrivateResidue preIfNames stThnBody.sm).1) stkBranch) := by
+                                    rw [runOps_append]
+                                    rcases hSimThnBody with ⟨anfT, stkT, hAT, hST, hIT⟩ | ⟨e1, e2, hAE, hSE⟩
+                                    · rw [hST]; dsimp only
+                                      have ⟨_, stkTF, hRunDr, hAltDr, hInvDr⟩ :=
+                                        runOps_removeConsumedAtDepthsS_go _ stThnBody.sm stThnBody.tags anfT stkT smThn tThn hIT.stkInv hDrT
+                                      exact Or.inl ⟨anfT, stkTF, hAT, hRunDr, ⟨hInvDr, hAltDr.trans hIT.altEmpty, hIT.propsInv, hIT.tBind, hIT.tParam, hIT.tProp⟩⟩
+                                    · rw [hSE]; exact Or.inr ⟨e1, e2, hAE, rfl⟩
+                                  have hSimEls : SimResultS props cp γP { stElsBody with sm := smEls, tags := tEls }
+                                      (ANF.Eval.evalBindingsPSFuel props uc cp budget progMethods anf els)
+                                      (runOps (elsBodyS ++ (Lower.drainBranchPrivateResidue preIfNames stElsBody.sm).1) stkBranch) := by
+                                    rw [runOps_append]
+                                    rcases hSimElsBody with ⟨anfE, stkE, hAE, hSE, hIE⟩ | ⟨e1, e2, hAE, hSE⟩
+                                    · rw [hSE]; dsimp only
+                                      have ⟨_, stkEF, hRunDr, hAltDr, hInvDr⟩ :=
+                                        runOps_removeConsumedAtDepthsS_go _ stElsBody.sm stElsBody.tags anfE stkE smEls tEls hIE.stkInv hDrE
+                                      exact Or.inl ⟨anfE, stkEF, hAE, hRunDr, ⟨hInvDr, hAltDr.trans hIE.altEmpty, hIE.propsInv, hIE.tBind, hIE.tParam, hIE.tProp⟩⟩
+                                    · rw [hSE]; exact Or.inr ⟨e1, e2, hAE, rfl⟩
+                                  have hThnSmEq : (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 thnLU innerProt stThnIn.localBindings constInts stThnIn.sm thn [] true arrayElems stateProt inInlinedHelper armDeclared).2).2 = smThn := by
+                                    rw [hSmThnBody]; exact hSmThnDr
+                                  have hElsSmEq : (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 elsLU innerProt stElsIn.localBindings constInts stElsIn.sm els [] true arrayElems stateProt inInlinedHelper armDeclared).2).2 = smEls := by
+                                    rw [hSmElsBody]; exact hSmElsDr
+                                  have hThnStrEq : structureFlatIfs ((Lower.lowerBindingsP progMethods props budget 0 thnLU innerProt stThnIn.localBindings constInts stThnIn.sm thn [] true arrayElems stateProt inInlinedHelper armDeclared).1 ++ (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 thnLU innerProt stThnIn.localBindings constInts stThnIn.sm thn [] true arrayElems stateProt inInlinedHelper armDeclared).2).1) = some (thnBodyS ++ (Lower.drainBranchPrivateResidue preIfNames stThnBody.sm).1) := by
+                                    rw [hSmThnBody]; exact hStructThn
+                                  have hElsStrEq : structureFlatIfs ((Lower.lowerBindingsP progMethods props budget 0 elsLU innerProt stElsIn.localBindings constInts stElsIn.sm els [] true arrayElems stateProt inInlinedHelper armDeclared).1 ++ (Lower.drainBranchPrivateResidue preIfNames (Lower.lowerBindingsP progMethods props budget 0 elsLU innerProt stElsIn.localBindings constInts stElsIn.sm els [] true arrayElems stateProt inInlinedHelper armDeclared).2).1) = some (elsBodyS ++ (Lower.drainBranchPrivateResidue preIfNames stElsBody.sm).1) := by
+                                    rw [hSmElsBody]; exact hStructEls
+                                  rw [lowerValueP_ifVal (stateProtected := stateProt) (inInlinedHelper := inInlinedHelper) (declaredArm := declaredArm)]
+                                  dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
+                                    Bool.false_eq_true, ↓reduceIte]
+                                  have hCondRun : runOps (Lower.loadRefLive st.sm cond idx lu outerProt).1 stk = .ok stk1 := hLoadC.1
+                                  cases results <;>
+                                  exact sim_statefulIfValPost progMethods props uc cp γP budget
+                                    (Lower.loadRefLive st.sm cond idx lu outerProt).1 smBranch tBranch
+                                    _ _ _ _ st { stThnBody with sm := smThn, tags := tThn } { stElsBody with sm := smEls, tags := tEls } st' bn cond thn els _ anf stk stk1 condB restC
+                                    (noFlatIfTokens_loadRefLive st.sm cond idx lu outerProt)
+                                    hLc hCondRun rfl hInv.altEmpty hInvBranch
+                                    hThnSmEq hElsSmEq
+                                    ⟨_, hThnStrEq, hSimThn⟩
+                                    ⟨_, hElsStrEq, hSimEls⟩ hChk
+            · simp [hTagC] at hChk
+    | loop count body iterVar start step =>
+        have hSp0 : stateProt = [] := hSp rfl; subst hSp0
+        by_cases hIn : (declaredArm.isSome || γP.any (·.1 == iterVar)) = true
+        · simp [hIn] at hChk
+        · have hInF : (declaredArm.isSome || γP.any (·.1 == iterVar)) = false := Bool.eq_false_iff.mpr hIn
+          simp only [hInF, Bool.false_eq_true, ↓reduceIte] at hChk
+          have hDaNone : declaredArm = none := by
+            simp only [Bool.or_eq_false_iff] at hInF
+            cases hD : declaredArm with | none => rfl | some _ => simp [hD] at hInF
+          subst hDaNone
+          have hNoIterB : (γP.any (·.1 == iterVar)) = false := by
+            simp only [Bool.or_eq_false_iff] at hInF; exact hInF.2
+          have hNoIter : (!γP.any (·.1 == iterVar)) = true := by
+            simp [hNoIterB]
+          let baseOuterRefs := Lower.bodyOuterRefs body iterVar
+          let helperOuterRefs := Lower.bodyHelperOuterRefs progMethods props body iterVar
+          let outerRefs :=
+            match helperOuterRefs with
+            | [] => baseOuterRefs
+            | _ :: _ => baseOuterRefs ++ helperOuterRefs.filter (fun r => !Lower.listContains baseOuterRefs r)
+          let naturalLU := Lower.extendLastUsesForHelpers progMethods props body (Lower.computeLastUses body)
+          let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
+          let usedAfterLoop := outerRefs.filter fun r =>
+            Lower.listContains outerProt r ||
+            match Lower.lastUsesLookup lu r with
+            | some idx' => decide (idx' > idx)
+            | none      => false
+          let finalLU :=
+            match usedAfterLoop with
+            | [] => naturalLU
+            | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
+          let loopLocal := st.localBindings ++ body.map (·.name)
+          let loopStateProt :=
+            if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
+          cases hLoop : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
+              loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper with
+          | none =>
+              have hLoop' := hLoop
+              dsimp only [baseOuterRefs, helperOuterRefs, outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
+              rw [hLoop'] at hChk; cases hChk
+          | some stEnd =>
+              have hLoop' := hLoop
+              dsimp only [baseOuterRefs, helperOuterRefs, outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
+              rw [hLoop'] at hChk
+              simp only [Option.some.injEq] at hChk; subst hChk
+              rw [lowerValueP_loop_stateful (inInlinedHelper := inInlinedHelper) (declaredArm := none)]
+              have ⟨hSmEnd, opsS, hStructEnd, hSimEnd⟩ :=
+                sim_statefulLoopIters progMethods props uc cp γP hDistProps budget finalLU nonFinalLU
+                  loopLocal constInts body iterVar hNoIter count insideBranch arrayElems start step st stEnd anf stk count
+                  (Nat.le_refl count) loopStateProt inInlinedHelper hInv hPreNone hLoop
+              refine ⟨hSmEnd, rfl, opsS, hStructEnd, ?_⟩
+              rcases hSimEnd with ⟨anfEnd, stkEnd, hAnfEnd, hStkEnd, hInvEnd⟩ | ⟨e1, e2, hErrA, hErrS⟩
+              · left
+                have hCur0 : start + Int.ofNat (count - count) * step = start := by simp
+                rw [hCur0] at hAnfEnd
+                refine ⟨anfEnd.addBinding bn (.vBool true), stkEnd,
+                  by rw [evalValuePS_loop]; simp [hAnfEnd, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                  hStkEnd, sStateInv_addBinding_noPush hInvEnd bn (.vBool true) .tBool trivial⟩
+              · right
+                have hCur0 : start + Int.ofNat (count - count) * step = start := by simp
+                rw [hCur0] at hErrA
+                refine ⟨e1, e2, by rw [evalValuePS_loop]; simp [hErrA, Bind.bind, Except.bind], hErrS⟩
+    | methodCall obj method args =>
+        have hSp0 : stateProt = [] := hSp rfl; subst hSp0
+        cases budget with
+        | zero => simp at hChk
+        | succ budget' =>
+            cases hFind : Lower.lookupMethod progMethods method with
+            | none => simp [hFind] at hChk
+            | some m =>
+                simp only [hFind] at hChk
+                cases hPriv : m.isPublic with
+                | true => simp [hPriv] at hChk
+                | false =>
+                simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
+                by_cases hDistC : distinctNamesH (m.params.map (·.name)) = true
+                · simp only [hDistC, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                   by_cases hRawE : (Lower.collectRawSlots m.body).isEmpty = true
                   · simp only [hRawE, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                     have hRawNil : Lower.collectRawSlots m.body = [] := List.isEmpty_iff.mp hRawE
-                    cases hΓC : initialParamTypes? m.params with | none => simp [hΓC] at hChk | some ΓC =>
-                    cases hRev : m.body.reverse with | nil => simp [hΓC, hRev] at hChk | cons lastB revRest =>
-                    simp only [hΓC, hRev] at hChk
-                    let objOpt : Option (StackMap × List STag) :=
-                      match st.sm.depth? obj with
-                      | none => some (st.sm, st.tags)
-                      | some dObj => if st.tags[dObj]? == some .dead then some (st.sm.eraseIdx dObj, st.tags.eraseIdx dObj) else none
-                    cases hObj : objOpt with
-                    | none =>
-                        have hObj' := hObj; dsimp only [objOpt] at hObj'
-                        rw [hObj'] at hChk; cases hChk
-                    | some pObj =>
-                    rcases pObj with ⟨smPostObj, tagsPostObj⟩
-                    have hObj' := hObj; dsimp only [objOpt] at hObj'
-                    rw [hObj'] at hChk; dsimp only at hChk
-                    cases hArgs : checkSMethodCallArgs idx lu outerProt args st.γB args ΓC [] smPostObj tagsPostObj with
-                    | none => simp [hArgs] at hChk
-                    | some pArgs =>
-                        rcases pArgs with ⟨pushedSm, smOuter, tagsOuter⟩
-                        simp only [hArgs] at hChk
-                        cases hSplit : splitMutPrefix smOuter tagsOuter with
-                        | mk pMut pTail =>
-                            rcases pMut with ⟨smMut, tagsMut⟩; rcases pTail with ⟨smTail, tagsTail⟩
-                            simp only [hSplit] at hChk
-                            let exposePre : Bool :=
-                              !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
-                            let exposeOk : Bool :=
-                              (!(m.params.any (·.name == "txPreimage"))) &&
-                              ((lookupType γP "txPreimage").isNone || (lookupType γP "txPreimage" == some .tBytes)) &&
-                              (!exposePre ||
-                               (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
-                            by_cases hExpOkB : exposeOk = true
-                            · simp only [exposePre, exposeOk, hExpOkB, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
-                              let innerLocal := m.body.map (·.name)
-                              let bodyLU := Lower.computeLastUses m.body
-                              let bodyConstInts := constInts ++ Lower.collectConstInts m.body
-                              let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
-                              let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp
+                    by_cases hSurp : args.length > m.params.length
+                    · simp [hSurp] at hChk
+                    · simp only [hSurp, ↓reduceIte] at hChk
+                      cases hΓC : initialParamTypes? m.params with | none => simp [hΓC] at hChk | some ΓC =>
+                      cases hRev : m.body.reverse with | nil => simp [hΓC, hRev] at hChk | cons lastB revRest =>
+                      simp only [hΓC, hRev] at hChk
+                      let objOpt : Option (StackMap × List STag) :=
+                        match st.sm.depth? obj with
+                        | none => some (st.sm, st.tags)
+                        | some dObj => if st.tags[dObj]? == some .dead then some (st.sm.eraseIdx dObj, st.tags.eraseIdx dObj) else none
+                      cases hObj : objOpt with
+                      | none =>
+                          have hObj' := hObj; dsimp only [objOpt] at hObj'
+                          rw [hObj'] at hChk; cases hChk
+                      | some pObj =>
+                      rcases pObj with ⟨smPostObj, tagsPostObj⟩
+                      have hObj' := hObj; dsimp only [objOpt] at hObj'
+                      rw [hObj'] at hChk; dsimp only at hChk
+                      let ΓCPlaceholder := ΓC.map (fun q => (q.1 ++ "#@arg", q.2))
+                      cases hArgs : checkSMethodCallArgs idx lu outerProt args st.γB args ΓCPlaceholder [] smPostObj tagsPostObj with
+                      | none =>
+                          have hArgs' := hArgs; dsimp only [ΓCPlaceholder] at hArgs'
+                          rw [hArgs'] at hChk; cases hChk
+                      | some pArgs =>
+                          rcases pArgs with ⟨pushedPh, smOuter, tagsOuter⟩
+                          have hArgs' := hArgs; dsimp only [ΓCPlaceholder] at hArgs'
+                          rw [hArgs'] at hChk; dsimp only at hChk
+                          let pushedSm : StackMap := (ΓC.map (fun q => some q.1)).reverse
+                          cases hSplit : splitMutPrefix smOuter tagsOuter with
+                          | mk pMut pTail =>
+                              rcases pMut with ⟨smMut, tagsMut⟩; rcases pTail with ⟨smTail, tagsTail⟩
+                              simp only [hSplit] at hChk
                               let smArgs := (pushedSm ++ smMut) ++ smTail
-                              let tagsArgs := (List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail
-                              let stCalleeIn : SCheckState :=
-                                { sm := smArgs, tags := tagsArgs, untouched := st.untouched,
-                                  γB := [], γProp := γPropCallee, localBindings := innerLocal }
-                              let bodyStateProt :=
-                                if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
-                              cases hBody : checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                  bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt with
-                              | none =>
-                                  have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
-                                  rw [hBody'] at hChk; cases hChk
-                              | some stCalleeOut =>
-                                  have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
-                                  rw [hBody'] at hChk; dsimp only at hChk
-                                  let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU outerProt
-                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems bodyStateProt).1
-                                  cases hStructB : structureFlatIfs bodyOps with
-                                  | none =>
-                                      have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
-                                      rw [hStructB'] at hChk; cases hChk
-                                  | some bodyOpsS =>
-                                      have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
-                                      rw [hStructB'] at hChk; dsimp only at hChk
-                                      cases hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) with
-                                      | none => simp [hDep] at hChk
-                                      | some h' =>
-                                          cases hLastTy : lookupType stCalleeOut.γB lastB.name with
-                                          | none =>
-                                              have hLastTy' := hLastTy
-                                              dsimp only [ANFBinding.name] at hLastTy'
-                                              simp [hDep, hLastTy'] at hChk
-                                          | some retTy =>
-                                              have hLastTy' := hLastTy
-                                              dsimp only [ANFBinding.name] at hLastTy'
-                                              simp only [hDep, hLastTy'] at hChk
-                                              by_cases hGuard :
-                                                  (((stCalleeOut.sm.drop h' == smTail) &&
-                                                    (stCalleeOut.tags.drop h' == calleeTailTags exposePre smTail tagsTail)) &&
-                                                   (bindingsNoPropWriteFuel progMethods budget' m.body || tagsTail.all (· != .prop)) &&
-                                                   (!exposePre ||
-                                                    ((List.zip (stCalleeOut.sm.take h') (stCalleeOut.tags.take h')).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) &&
-                                                     (List.zip smTail tagsTail).all (fun p => p.1 != some "txPreimage" || p.2 != .prop)))) = true
-                                              · have hGuard' := hGuard; dsimp only [exposePre] at hGuard'
-                                                simp only [hGuard', Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
-                                                simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at hGuard
-                                                obtain ⟨⟨⟨hTailSm, hTailTags⟩, hPropSafe⟩, hPreOutB⟩ := hGuard
+                              let hideRes := Lower.hideCallerSlots progMethods props m args.length smArgs
+                              let smHidden := hideRes.1
+                              let hiddenNames := hideRes.2.1
+                              let hideSuffix := hideRes.2.2
+                              let smOuterHidden := smHidden.drop pushedSm.length
+                              let smMutHidden := smOuterHidden.take smMut.length
+                              let smTailHidden := smOuterHidden.drop smMut.length
+                              let exposePre : Bool :=
+                                !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
+                              let hideOk : Bool :=
+                                (smMutHidden == smMut) &&
+                                ((List.zip (List.zip smTail smTailHidden) tagsTail).all fun p =>
+                                  p.1.1 == p.1.2 || p.2 == .bind || p.2 == .dead ||
+                                  (p.2 == .param && !(exposePre && (p.1.1 == some "txPreimage"))))
+                              let exposeOk : Bool :=
+                                (!(m.params.any (·.name == "txPreimage"))) &&
+                                ((lookupType γP "txPreimage").isNone || (lookupType γP "txPreimage" == some .tBytes)) &&
+                                (!exposePre ||
+                                 (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop))
+                              by_cases hExpHide : (exposeOk && hideOk) = true
+                              · have hExpHide' := hExpHide
+                                dsimp only [exposeOk, exposePre, hideOk, smTailHidden, smMutHidden, smOuterHidden, smHidden, hideRes, smArgs, pushedSm] at hExpHide'
+                                simp only [hExpHide', Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
+                                have ⟨hExpOkB, hHideOkB⟩ := (Bool.and_eq_true _ _).mp hExpHide
+                                let helperReads := Lower.helperOuterReads progMethods props m
+                                let helperProt :=
+                                  helperReads.filter fun n =>
+                                    match Lower.lastUsesLookup lu n with
+                                    | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+                                    | none       => false
+                                let bodyOuterProt :=
+                                  if helperProt.isEmpty then outerProt
+                                  else outerProt ++ helperProt
+                                let innerLocal := m.body.map (·.name)
+                                let bodyLU := Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)
+                                let bodyConstInts := constInts ++ Lower.collectConstInts m.body
+                                let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
+                                let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp
+                                let tagsArgs := (List.replicate pushedSm.length .param ++ tagsMut) ++ calleeTailTags exposePre smTail tagsTail
+                                let stCalleeIn : SCheckState :=
+                                  { sm := smHidden, tags := tagsArgs, untouched := st.untouched,
+                                    γB := [], γProp := γPropCallee, localBindings := innerLocal }
+                                let bodyStateProt :=
+                                  if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
+                                cases hBody : checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU bodyOuterProt
+                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt true none with
+                                | none =>
+                                    have hBody' := hBody
+                                    dsimp only [helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smHidden, hideRes, smArgs, pushedSm, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
+                                    rw [hBody'] at hChk; cases hChk
+                                | some stCalleeOut =>
+                                    have hBody' := hBody
+                                    dsimp only [helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smHidden, hideRes, smArgs, pushedSm, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
+                                    rw [hBody'] at hChk; dsimp only at hChk
+                                    let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU bodyOuterProt
+                                      innerLocal bodyConstInts smHidden m.body [] insideBranch bodyArrayElems bodyStateProt true none false).1
+                                    cases hStructB : structureFlatIfs bodyOps with
+                                    | none =>
+                                        have hStructB' := hStructB
+                                        dsimp only [bodyOps, helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smHidden, hideRes, smArgs, pushedSm, bodyStateProt, ANFBinding.name] at hStructB'
+                                        rw [hStructB'] at hChk; cases hChk
+                                    | some bodyOpsS =>
+                                        have hStructB' := hStructB
+                                        dsimp only [bodyOps, helperReads, helperProt, bodyOuterProt, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smHidden, hideRes, smArgs, pushedSm, bodyStateProt, ANFBinding.name] at hStructB'
+                                        rw [hStructB'] at hChk; dsimp only at hChk
+                                        cases hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) with
+                                        | none =>
+                                            have hDep' := hDep; dsimp only [pushedSm] at hDep'
+                                            rw [hDep'] at hChk; cases hChk
+                                        | some h' =>
+                                            cases hLastTy : lookupType stCalleeOut.γB lastB.name with
+                                            | none =>
+                                                have hDep' := hDep; have hLastTy' := hLastTy
+                                                dsimp only [pushedSm] at hDep'
+                                                dsimp only [ANFBinding.name] at hLastTy'
+                                                rw [hDep', hLastTy'] at hChk; cases hChk
+                                            | some retTy =>
+                                                have hDep' := hDep; have hLastTy' := hLastTy
+                                                dsimp only [pushedSm] at hDep'
+                                                dsimp only [ANFBinding.name] at hLastTy'
+                                                rw [hDep', hLastTy'] at hChk; dsimp only at hChk
+                                                have ⟨hGuardB, hOutOnly⟩ := checkStatefulMethodCallPost_eq_some hChk
+                                                unfold checkStatefulMethodCallGuard at hGuardB
+                                                dsimp only at hGuardB
+                                                have hG1 := (Bool.and_eq_true _ _).mp hGuardB
+                                                have hG2 := (Bool.and_eq_true _ _).mp hG1.1
+                                                have hTailParts := hG2.1
+                                                simp only [Bool.and_eq_true, beq_iff_eq] at hTailParts
+                                                obtain ⟨⟨⟨hTailSm, hTailTags⟩, hFinDrop⟩, hFinProp⟩ := hTailParts
+                                                have hPropSafe : bindingsNoPropWriteFuel progMethods budget' m.body = true ∨ tagsTail.all (· != .prop) = true := by
+                                                  simpa [Bool.or_eq_true] using hG2.2
+                                                have hPreOutB : exposePre = false ∨
+                                                    ((List.zip (stCalleeOut.sm.take h') (stCalleeOut.tags.take h')).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true ∧
+                                                     (List.zip smTail tagsTail).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true) := by
+                                                  have h := hG1.2
+                                                  simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true] at h
+                                                  exact h
+                                                have hHideOkPair : smOuterHidden.take smMut.length = smMut ∧
+                                                    (List.zip (List.zip smTail (smOuterHidden.drop smMut.length)) tagsTail).all (fun p =>
+                                                      p.1.1 == p.1.2 || p.2 == .bind || p.2 == .dead ||
+                                                      (p.2 == .param && !((!(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)) && (p.1.1 == some "txPreimage")))) = true := by
+                                                  dsimp only [hideOk, exposePre, smMutHidden, smTailHidden] at hHideOkB
+                                                  simp only [Bool.and_eq_true, beq_iff_eq] at hHideOkB
+                                                  exact hHideOkB
                                                 have hExpParts :
                                                     ((!(m.params.any (·.name == "txPreimage"))) = true) ∧
                                                     ((lookupType γP "txPreimage").isNone = true ∨ lookupType γP "txPreimage" = some .tBytes) ∧
@@ -7031,50 +7864,37 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                 have hPreOutOk : (!(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)) = true →
                                                     (List.zip (stCalleeOut.sm.take h') (stCalleeOut.tags.take h')).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true ∧
                                                     (List.zip smTail tagsTail).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true := by
-                                                  intro hEx
-                                                  rcases hPreOutB with hF | hT
-                                                  · dsimp only [exposePre] at hF
-                                                    exact absurd (hF.symm.trans hEx) (by decide)
+                                                  intro hEx; rcases hPreOutB with hF | hT
+                                                  · dsimp only [exposePre] at hF; exact absurd (hF.symm.trans hEx) (by decide)
                                                   · exact hT
                                                 have ⟨hSmBody, bodyOpsS2, hStructB2⟩ :=
-                                                  lowerStateful_sm_struct_bindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body bodyStateProt hBody
+                                                  lowerStateful_sm_struct_bindings progMethods props uc ΓC budget' 0 bodyLU bodyOuterProt
+                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body bodyStateProt true none hBody
                                                 have hBodySim : ∀ anfC stkC,
-                                                    SStateInv props cp ΓC γPropCallee smArgs tagsArgs st.untouched [] anfC stkC →
+                                                    SStateInv props cp ΓC γPropCallee smHidden tagsArgs st.untouched [] anfC stkC →
                                                     (((!props.any (·.name == "txPreimage")) = true) → lookupType ΓC "txPreimage" = none → anfC.lookupParam "txPreimage" = none) →
                                                     SimResultS props cp ΓC stCalleeOut
                                                       (ANF.Eval.evalBindingsPSFuel props uc cp budget' progMethods anfC m.body)
                                                       (runOps bodyOpsS stkC) := by
                                                   intro anfC stkC hInvC hPreC
                                                   have ⟨_, opsS', hS', hSim'⟩ :=
-                                                    sim_statefulBindings progMethods props uc cp ΓC hDistProps budget' 0 bodyLU outerProt
-                                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut anfC stkC m.body bodyStateProt hInvC hPreC hBody
+                                                    sim_statefulBindings progMethods props uc cp ΓC hDistProps budget' 0 bodyLU bodyOuterProt
+                                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut anfC stkC m.body bodyStateProt true none hInvC hPreC hBody
                                                   have hEqOps : opsS' = bodyOpsS := Option.some.inj (hS'.symm.trans hStructB)
                                                   rw [← hEqOps]; exact hSim'
                                                 exact sim_statefulMethodCall_post progMethods props uc cp γP budget' idx lu outerProt
-                                                  constInts insideBranch arrayElems st st' stCalleeOut anf stk bn obj method args
-                                                  m ΓC lastB revRest smPostObj pushedSm smOuter smMut smTail tagsPostObj tagsOuter tagsMut tagsTail
-                                                  bodyOpsS h' retTy hFind hPriv hDistC hRawNil hΓC hRev hObj hArgs hSplit hExpParts.1 hExpParts.2
-                                                  hSmBody hStructB hDep hLastTy hTailSm hTailTags hPropSafe hPreOutOk hInv hPreNone hBodySim hChk
-                                              · have hGF :
-                                                    (((stCalleeOut.sm.drop h' == smTail) &&
-                                                      (stCalleeOut.tags.drop h' == calleeTailTags exposePre smTail tagsTail)) &&
-                                                     (bindingsNoPropWriteFuel progMethods budget' m.body || tagsTail.all (· != .prop)) &&
-                                                     (!exposePre ||
-                                                      ((List.zip (stCalleeOut.sm.take h') (stCalleeOut.tags.take h')).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) &&
-                                                       (List.zip smTail tagsTail).all (fun p => p.1 != some "txPreimage" || p.2 != .prop)))) = false :=
-                                                  Bool.eq_false_iff.mpr hGuard
-                                                dsimp only [exposePre] at hGF
-                                                simp only [hGF, Bool.not_false, ↓reduceIte] at hChk
-                                                cases hChk
-                            · have hExpF : exposeOk = false := Bool.eq_false_iff.mpr hExpOkB
-                              have hExpF' := hExpF; dsimp only [exposeOk, exposePre] at hExpF'
-                              rw [hExpF'] at hChk; simp at hChk
+                                                  constInts insideBranch arrayElems inInlinedHelper declaredArm st st' stCalleeOut anf stk bn obj method args
+                                                  m ΓC lastB revRest smPostObj pushedPh smOuter smMut smTail tagsPostObj tagsOuter tagsMut tagsTail
+                                                  bodyOpsS h' retTy hFind hPriv hDistC hRawNil hSurp hΓC hRev hObj hArgs hSplit hExpParts.1 hExpParts.2
+                                                  hHideOkPair hSmBody hStructB hDep hLastTy hTailSm hTailTags ⟨hFinDrop, hFinProp⟩
+                                                  hPropSafe hPreOutOk hInv hPreNone hBodySim hOutOnly
+                              · have hExpHideF : (exposeOk && hideOk) = false := Bool.eq_false_iff.mpr hExpHide
+                                dsimp only [exposeOk, exposePre, hideOk, smTailHidden, smMutHidden, smOuterHidden, smHidden, hideRes, smArgs, pushedSm] at hExpHideF
+                                rw [hExpHideF] at hChk; simp at hChk
                   · have hRawF : (Lower.collectRawSlots m.body).isEmpty = false := Bool.eq_false_iff.mpr hRawE
                     rw [hRawF] at hChk; simp at hChk
-              · simp [hDistC] at hChk
-  | arrayLiteral _ | checkPreimage _ _ _ | rawScript _ _ _ =>
-      simp at hChk
+                · simp [hDistC] at hChk
+    | _ => simp at hIsNonCF
 termination_by (budget, sizeOf b, 0)
 decreasing_by all_goals (simp_wf; subst_vars; simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -7086,11 +7906,12 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState) (bs : List ANFBinding)
     (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none)
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
     (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
-    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt = some st') :
+    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm = some st') :
     let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm bs [] insideBranch arrayElems stateProt
+      constInts st.sm bs [] insideBranch arrayElems stateProt inInlinedHelper declaredArm false
     res.2 = st'.sm ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
       SimResultS props cp γP st'
@@ -7114,6 +7935,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
             constInts insideBranch arrayElems st st1 anf stk ⟨bn, bv, bl⟩
             (stateProt := if Lower.valueHasGetStateScript bv then
               Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
+            inInlinedHelper declaredArm
             (fun h => by dsimp only [ANFBinding.value] at h; simp only [h, Bool.false_eq_true, ↓reduceIte]) hInv hPreNone hB
         dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1 hSim1
         cases rest with
@@ -7132,7 +7954,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                     exact evalValuePSFuel_lookupParam_none props uc cp progMethods "txPreimage" budget anf s1 bv v (hPreNone hEx hN) hV
               have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
                 sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
-                  constInts insideBranch arrayElems st1 st' anf1 stk1 [] stateProt hInv1 hPre1 hChk
+                  constInts insideBranch arrayElems st1 st' anf1 stk1 [] stateProt inInlinedHelper declaredArm hInv1 hPre1 hChk
               refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
               rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]
               dsimp only at hAnf1 ⊢
@@ -7145,7 +7967,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                   exact hSim2
             · have ⟨hSm2, ops2S, hS2⟩ :=
                 lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                  constInts insideBranch arrayElems st1 st' [] stateProt hChk
+                  constInts insideBranch arrayElems st1 st' [] stateProt inInlinedHelper declaredArm hChk
               refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
               rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hErrS]
               cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
@@ -7158,9 +7980,9 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
             dsimp only [ANFBinding.name, ANFBinding.value] at hChk
             have hFallback :
                 checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
-                  insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt = some st' →
+                  insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt inInlinedHelper declaredArm = some st' →
                 let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-                  constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems stateProt
+                  constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems stateProt inInlinedHelper declaredArm false
                 res.2 = st'.sm ∧
                 ∃ opsS, structureFlatIfs res.1 = some opsS ∧
                   SimResultS props cp γP st'
@@ -7181,7 +8003,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                       exact evalValuePSFuel_lookupParam_none props uc cp progMethods "txPreimage" budget anf s1 bv v (hPreNone hEx hN) hV
                 have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
                   sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
-                    constInts insideBranch arrayElems st1 st' anf1 stk1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt hInv1 hPre1 hRest
+                    constInts insideBranch arrayElems st1 st' anf1 stk1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt inInlinedHelper declaredArm hInv1 hPre1 hRest
                 refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
                 rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]
                 dsimp only at hAnf1 ⊢
@@ -7194,7 +8016,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                     exact hSim2
               · have ⟨hSm2, ops2S, hS2⟩ :=
                   lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                    constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') stateProt hRest
+                    constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') stateProt inInlinedHelper declaredArm hRest
                 refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
                 rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hErrS]
                 cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
@@ -7215,6 +8037,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                   simp only [hSm1, hLB1]
                   unfold Lower.lowerBindingsP
                   simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte]
+                  rw [lowerValueP_nonCF_indep_stateful _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ inInlinedHelper declaredArm trivial]
                   rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
                   · have hVal1 : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.loadConst (.int di)) =
                         .ok (.vBigint di, anf) := by
@@ -7247,7 +8070,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                             simpa [ANF.Eval.State.addBinding, hP] using hPreNone hEx hN
                       have ⟨hSm3, ops3S, hS3, hSim3⟩ :=
                         sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 2) lu outerProt
-                          constInts insideBranch arrayElems st2 st' anf2 stk2 rest' stateProt hInv2 hPre2 hChk
+                          constInts insideBranch arrayElems st2 st' anf2 stk2 rest' stateProt inInlinedHelper declaredArm hInv2 hPre2 hChk
                       refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
                         structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), ?_⟩
                       rw [ANF.Eval.evalBindingsPSFuel.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
@@ -7263,7 +8086,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                           exact hSim3
                     · have ⟨hSm3, ops3S, hS3⟩ :=
                         lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
-                          constInts insideBranch arrayElems st2 st' rest' stateProt hChk
+                          constInts insideBranch arrayElems st2 st' rest' stateProt inInlinedHelper declaredArm hChk
                       refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
                         structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), Or.inr ?_⟩
                       rw [ANF.Eval.evalBindingsPSFuel.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
@@ -7293,12 +8116,13 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (start step : Int) (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState)
     (rem : Nat) (hRemLe : rem ≤ totalCount) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false)
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
     (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
     (hChk : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-      loopLocal constInts body iterVar insideBranch arrayElems st rem stateProt = some st') :
+      loopLocal constInts body iterVar insideBranch arrayElems st rem stateProt inInlinedHelper = some st') :
     let res := Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
-      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step stateProt
+      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step stateProt inInlinedHelper none
     res.2 = st'.sm ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
       SimResultS props cp γP st'
@@ -7307,17 +8131,18 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
   cases rem with
   | zero =>
       simp only [checkStatefulLoopIters, Option.some.injEq] at hChk; subst hChk
-      rw [lowerLoopItersP_zero (stateProt := stateProt)]
+      rw [lowerLoopItersP_zero (stateProt := stateProt) (inInlinedHelper := inInlinedHelper) (declaredArm := none)]
       refine ⟨rfl, [], structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens]), Or.inl ?_⟩
       exact ⟨anf, stk, by unfold ANF.Eval.runLoopPSFuel; rfl, by simp [runOps], hInv⟩
   | succ rem' =>
       unfold checkStatefulLoopIters at hChk
       dsimp only at hChk
       let luIter := if rem' == 0 then finalLU else nonFinalLU
+      let shadowed := st.sm.countName iterVar
       let stIter : SCheckState :=
         { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, localBindings := loopLocal }
       cases hB : checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
-          budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt with
+          budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt inInlinedHelper none with
       | none =>
           have hB' := hB; dsimp only [luIter, stIter] at hB'; rw [hB'] at hChk; cases hChk
       | some stAfter =>
@@ -7345,101 +8170,103 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
           have ⟨hSmAfter, bodyOpsS, hStructBody, hSimBody⟩ :=
             sim_statefulBindings progMethods props uc cp ((iterVar, .tInt) :: γP) hDistProps
               budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter
-              { anf with params := (iterVar, .vBigint cur) :: anf.params } (stk.push (.vBigint cur)) body stateProt hInvIter hPreIter hB
-          let smClean := (Lower.iterVarCleanup stAfter.sm iterVar).2
+              { anf with params := (iterVar, .vBigint cur) :: anf.params } (stk.push (.vBigint cur)) body stateProt inInlinedHelper none hInvIter hPreIter hB
+          let ownSlotLeft : Bool :=
+            if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed)
+            else (stAfter.sm.depth? iterVar).isSome
+          let smClean := (Lower.iterVarCleanup stAfter.sm iterVar inInlinedHelper shadowed).2
           let tagsClean :=
-            match stAfter.sm with
-            | some top :: _ => if top == iterVar then stAfter.tags.drop 1 else stAfter.tags
-            | _ => stAfter.tags
+            if ownSlotLeft then
+              match stAfter.sm.depth? iterVar with
+              | some d => stAfter.tags.eraseIdx d
+              | none   => stAfter.tags
+            else stAfter.tags
+          have hSmCleanEq :
+              (if ownSlotLeft then
+                 match stAfter.sm.depth? iterVar with
+                 | some d => stAfter.sm.removeAtDepth d
+                 | none   => stAfter.sm
+               else stAfter.sm) = smClean := by
+            dsimp only [smClean, ownSlotLeft, Lower.iterVarCleanup]
+            by_cases hOwn : (if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed) else (stAfter.sm.depth? iterVar).isSome) = true
+            · simp only [hOwn, ↓reduceIte]
+              cases hD : stAfter.sm.depth? iterVar with
+              | none => rfl
+              | some d => unfold Lower.dropSlotAtDepth; rcases d with _ | _ | _ <;> rfl
+            · simp [hOwn]
           let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
-          have hNoDrop : noFlatIfTokens (Lower.iterVarCleanup stAfter.sm iterVar).1 = true := by
-            unfold Lower.iterVarCleanup
-            cases hD : stAfter.sm.depth? iterVar with
-            | none => simp [noFlatIfTokens]
-            | some d => cases d <;> simp [noFlatIfTokens]
+          have hChk' : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
+              loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt inInlinedHelper = some st' := by
+            have hPair :
+                (if ownSlotLeft then
+                   match stAfter.sm.depth? iterVar with
+                   | some d => (stAfter.sm.removeAtDepth d, stAfter.tags.eraseIdx d)
+                   | none   => (stAfter.sm, stAfter.tags)
+                 else (stAfter.sm, stAfter.tags)) = (smClean, tagsClean) := by
+              cases hOwn : ownSlotLeft
+              · simp [smClean, tagsClean, hOwn, Lower.iterVarCleanup, ownSlotLeft] at hOwn ⊢
+              · dsimp only [smClean, tagsClean]
+                have hOwn' : (if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed) else (stAfter.sm.depth? iterVar).isSome) = true := hOwn
+                simp only [hOwn, ↓reduceIte, Lower.iterVarCleanup, hOwn']
+                cases hD : stAfter.sm.depth? iterVar with
+                | none => rfl
+                | some d => unfold Lower.dropSlotAtDepth; rcases d with _ | _ | _ <;> rfl
+            dsimp only [ownSlotLeft, shadowed] at hPair
+            rw [hPair] at hChk
+            exact hChk
+          have hNoDrop := noFlatIfTokens_iterVarCleanup stAfter.sm iterVar inInlinedHelper shadowed
           have hStructPush := structureFlatIfs_of_noFlatIfTokens (ops := [StackOp.push (.bigint iVal)]) (by simp [noFlatIfTokens])
           have hStructDrop := structureFlatIfs_of_noFlatIfTokens hNoDrop
-          rw [lowerLoopItersP_succ (stateProt := stateProt)]
+          rw [lowerLoopItersP_succ (stateProt := stateProt) (inInlinedHelper := inInlinedHelper) (declaredArm := none)]
+          dsimp only
+          rw [lowerBindingsP_dropRebinds_none]
           dsimp only [luIter, stIter] at hSmAfter hStructBody
           simp only [hSmAfter]
           have hRunPush : runOps [StackOp.push (.bigint iVal)] stk = .ok (stk.push (.vBigint cur)) := by
             rw [hIValEq]; simp [runOps, stepNonIf, StackState.push]
           have hNextCur : start + Int.ofNat (totalCount - rem') * step = cur + step := by
             have hSub : totalCount - rem' = i + 1 := by omega
-            rw [hSub]
-            dsimp only [cur]
+            rw [hSub]; dsimp only [cur]
             have hOf : Int.ofNat (i + 1) = Int.ofNat i + 1 := rfl
             rw [hOf, Int.add_mul, Int.one_mul, Int.add_assoc]
           rcases hSimBody with ⟨anfAfter, stkAfter, hAnfAfter, hStkAfter, hInvAfter⟩ | ⟨e1, e2, hErrA, hErrS⟩
-          · -- Clean up iterVar if on top, then run remaining iterations
+          · -- Clean up iterVar at any depth when ownSlotLeft, then run remaining iterations
             have hCleanRun : ∃ stkClean,
-                runOps (Lower.iterVarCleanup stAfter.sm iterVar).1 stkAfter = .ok stkClean ∧
+                runOps (Lower.iterVarCleanup stAfter.sm iterVar inInlinedHelper shadowed).1 stkAfter = .ok stkClean ∧
                 SStateInv props cp γP stClean.γProp stClean.sm stClean.tags stClean.untouched stClean.γB
                   { anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } stkClean := by
-              cases hSmA : stAfter.sm with
-              | nil =>
-                  have hDrop : Lower.iterVarCleanup [] iterVar = ([], []) := by
-                    unfold Lower.iterVarCleanup; simp [Lower.StackMap.depth?]
-                  have hSmC : smClean = [] := by simp [smClean, hSmA, hDrop]
-                  have hTgC : tagsClean = stAfter.tags := by simp [tagsClean, hSmA]
-                  refine ⟨stkAfter, by simp [hDrop, runOps], ?_⟩
-                  have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hInvAfter
-                  simpa [stClean, hSmC, hTgC, hSmA] using hStrip
-              | cons topOpt restSm =>
-                  cases topOpt with
-                  | none =>
-                      have hDrop : Lower.iterVarCleanup (none :: restSm) iterVar = ([], none :: restSm) := by
-                        unfold Lower.iterVarCleanup
-                        have hD0 : Lower.StackMap.depth? (none :: restSm) iterVar ≠ some 0 := by
-                          intro h; have := (depth?_some_getElem? h).2; simp at this
-                        cases hD : Lower.StackMap.depth? (none :: restSm) iterVar with
-                        | none => rfl
-                        | some d => cases d with | zero => exact absurd hD hD0 | succ _ => rfl
-                      have hSmC : smClean = none :: restSm := by simp [smClean, hSmA, hDrop]
-                      have hTgC : tagsClean = stAfter.tags := by simp [tagsClean, hSmA]
-                      refine ⟨stkAfter, by simp [hDrop, runOps], ?_⟩
-                      have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hInvAfter
-                      simpa [stClean, hSmC, hTgC, hSmA] using hStrip
-                  | some topName =>
-                      by_cases hTopEq : topName = iterVar
-                      · subst hTopEq
-                        have hDrop : Lower.iterVarCleanup (some topName :: restSm) topName = ([.drop], restSm) := by
-                          unfold Lower.iterVarCleanup
-                          have hD : Lower.StackMap.depth? (some topName :: restSm) topName = some 0 := by
-                            unfold Lower.StackMap.depth?; simp [List.findIdx?_cons]
-                          rw [hD]; simp [removeAtDepth_eq_eraseIdx]
-                        have hSmC : smClean = restSm := by simp [smClean, hSmA, hDrop]
-                        have hTgC : tagsClean = stAfter.tags.drop 1 := by simp [tagsClean, hSmA]
-                        cases hStkA : stkAfter.stack with
-                        | nil =>
-                            have hL := hInvAfter.stkInv.lenEq
-                            rw [hStkA, hSmA] at hL; simp at hL
-                        | cons vTop restVals =>
-                            refine ⟨{ stkAfter with stack := restVals }, ?_, ?_⟩
-                            · cases stkAfter; simp only at hStkA; subst hStkA
-                              simp [hDrop, runOps, stepNonIf, applyDrop]
-                            · have hPop := statefulInv_popN hInvAfter.stkInv 1
-                              rw [hSmA, hStkA] at hPop
-                              simp only [StackMap.popN, List.drop_succ_cons, List.drop_zero] at hPop
-                              have hAfterPop : SStateInv props cp ((topName, .tInt) :: γP) stAfter.γProp
-                                  restSm (stAfter.tags.drop 1) stAfter.untouched stAfter.γB anfAfter
-                                  { stkAfter with stack := restVals } :=
-                                ⟨hPop, hInvAfter.altEmpty, hInvAfter.propsInv, hInvAfter.tBind, hInvAfter.tParam, hInvAfter.tProp⟩
-                              have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hAfterPop
-                              simpa [stClean, hSmC, hTgC] using hStrip
-                      · have hBeq : (topName == iterVar) = false := beq_false_of_ne hTopEq
-                        have hDrop : Lower.iterVarCleanup (some topName :: restSm) iterVar = ([], some topName :: restSm) := by
-                          unfold Lower.iterVarCleanup
-                          have hD0 : Lower.StackMap.depth? (some topName :: restSm) iterVar ≠ some 0 := by
-                            intro h; have := (depth?_some_getElem? h).2; simp [hTopEq] at this
-                          cases hD : Lower.StackMap.depth? (some topName :: restSm) iterVar with
-                          | none => rfl
-                          | some d => cases d with | zero => exact absurd hD hD0 | succ _ => rfl
-                        have hSmC : smClean = some topName :: restSm := by simp [smClean, hSmA, hDrop]
-                        have hTgC : tagsClean = stAfter.tags := by simp [tagsClean, hSmA, hBeq]
-                        refine ⟨stkAfter, by simp [hDrop, runOps], ?_⟩
-                        have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hInvAfter
-                        simpa [stClean, hSmC, hTgC, hSmA] using hStrip
+              unfold Lower.iterVarCleanup
+              by_cases hOwn : ownSlotLeft = true
+              · have hOwn' := hOwn; dsimp only [ownSlotLeft] at hOwn'
+                simp only [hOwn', ↓reduceIte]
+                cases hD : stAfter.sm.depth? iterVar with
+                | none =>
+                    have hSmC : smClean = stAfter.sm := by simp [smClean, Lower.iterVarCleanup, hD]
+                    have hTgC : tagsClean = stAfter.tags := by simp [tagsClean, hOwn, hD]
+                    refine ⟨stkAfter, by simp [runOps], ?_⟩
+                    have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hInvAfter
+                    simpa [stClean, hSmC, hTgC] using hStrip
+                | some d =>
+                    have hLt : d < stAfter.sm.length := (depth?_some_getElem? hD).1
+                    have ⟨hRunDr, hInvDr⟩ := runOps_dropSlotAtDepthS hInvAfter.stkInv hLt
+                    have hSmC : smClean = stAfter.sm.removeAtDepth d := by
+                      rw [← hSmCleanEq]; simp [hOwn, hD]
+                    have hTgC : tagsClean = stAfter.tags.eraseIdx d := by simp [tagsClean, hOwn, hD]
+                    refine ⟨{ stkAfter with stack := stkAfter.stack.eraseIdx d }, hRunDr, ?_⟩
+                    have hAfterDr : SStateInv props cp ((iterVar, .tInt) :: γP) stAfter.γProp
+                        (stAfter.sm.removeAtDepth d) (stAfter.tags.eraseIdx d) stAfter.untouched stAfter.γB anfAfter
+                        { stkAfter with stack := stkAfter.stack.eraseIdx d } :=
+                      ⟨hInvDr, hInvAfter.altEmpty, hInvAfter.propsInv, hInvAfter.tBind, hInvAfter.tParam, hInvAfter.tProp⟩
+                    have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hAfterDr
+                    simpa [stClean, hSmC, hTgC] using hStrip
+              · have hOwnF : ownSlotLeft = false := Bool.eq_false_iff.mpr hOwn
+                have hOwn' := hOwnF; dsimp only [ownSlotLeft] at hOwn'
+                simp only [hOwn', Bool.false_eq_true, ↓reduceIte]
+                have hSmC : smClean = stAfter.sm := by simp [smClean, Lower.iterVarCleanup, hOwn']
+                have hTgC : tagsClean = stAfter.tags := by simp [tagsClean, hOwnF]
+                refine ⟨stkAfter, by simp [runOps], ?_⟩
+                have hStrip := sStateInv_strip_iterParam (by simpa using hNoIter) hInvAfter
+                simpa [stClean, hSmC, hTgC] using hStrip
             obtain ⟨stkClean, hRunClean, hInvClean⟩ := hCleanRun
             have hPreClean : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none →
                 ({ anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } : ANF.Eval.State).lookupParam "txPreimage" = none := by
@@ -7461,7 +8288,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
               sim_statefulLoopIters progMethods props uc cp γP hDistProps budget finalLU nonFinalLU
                 loopLocal constInts body iterVar hNoIter totalCount insideBranch arrayElems start step stClean st'
                 { anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } stkClean rem' (by omega)
-                stateProt hInvClean hPreClean hChk
+                stateProt inInlinedHelper hInvClean hPreClean hChk'
             refine ⟨hSmRest, _, structureFlatIfs_append (structureFlatIfs_append (structureFlatIfs_append hStructPush hStructBody) hStructDrop) hStructRest, ?_⟩
             rw [runOps_append, runOps_append, runOps_append, hRunPush]; dsimp only
             rw [hStkAfter]; dsimp only; rw [hRunClean]; dsimp only
@@ -7471,7 +8298,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
             rw [← hNextCur]; exact hSimRest
           · have ⟨hSmRest, restOpsS, hStructRest⟩ :=
               lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' stateProt hChk
+                loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' stateProt inInlinedHelper hChk'
             refine ⟨hSmRest, _, structureFlatIfs_append (structureFlatIfs_append (structureFlatIfs_append hStructPush hStructBody) hStructDrop) hStructRest, Or.inr ?_⟩
             rw [runOps_append, runOps_append, runOps_append, hRunPush]; dsimp only
             rw [hErrS]
