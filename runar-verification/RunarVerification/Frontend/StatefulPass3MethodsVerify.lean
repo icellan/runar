@@ -74,7 +74,7 @@ def evalSExprStep
       evalUnaryOp op ov rt
   | .call func args => do
       let vs ← evalSExprsStep callHelper props usesCodePart codePart s args
-      match ← callBuiltinStateful? codePart func vs s.txCtx with
+      match ← callBuiltinStateful? codePart func vs s.txCtx (props.any (fun p => !p.readonly)) with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | .methodCall method args => do
@@ -203,7 +203,7 @@ def evalSStmtStep
       | some satI =>
           let stateProps := props.filter (fun p => !p.readonly)
           let stateBytes ← serializeAddOutputValsChecked svVals stateProps ByteArray.empty
-          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI (props.any (fun p => !p.readonly))
           let s1 : SASTState := { s with outputs := s.outputs ++ [.state satI svVals] }
           let s2 := match bindName with | some bn => s1.setLocal bn (.vBytes outBytes) | none => s1
           .ok (some (.vBytes outBytes), s2)
@@ -1001,7 +1001,7 @@ private theorem typecheckSExprStep_sound
           | error _ => rw [hea] at hEv; cases hEv
           | ok vs =>
               rw [hea] at hEv; dsimp only at hEv
-              cases hcb : callBuiltinStateful? cp fn vs s.txCtx with
+              cases hcb : callBuiltinStateful? cp fn vs s.txCtx (props.any (fun p => !p.readonly)) with
               | error _ => rw [hcb] at hEv; cases hEv
               | ok opt =>
                   rw [hcb] at hEv; dsimp only at hEv
@@ -1193,7 +1193,7 @@ private theorem evalSStmtsStep_ifOutput_bytes
                       | error _ => rw [h4] at hEv; cases hEv
                       | ok stateBytes =>
                           rw [h4] at hEv; dsimp only at hEv
-                          cases h5 : computeStateOutputChecked cp stateBytes satI with
+                          cases h5 : computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                           | error _ => rw [h5] at hEv; cases hEv
                           | ok outB =>
                               rw [h5] at hEv; simp only [Except.ok.injEq, Prod.mk.injEq] at hEv
@@ -1542,7 +1542,7 @@ private theorem typecheckSStmtStep_sound
                           | error _ => rw [hSer] at hEv; cases hEv
                           | ok stateBytes =>
                               rw [hSer] at hEv; dsimp only at hEv
-                              cases hOut : computeStateOutputChecked cp stateBytes satI with
+                              cases hOut : computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                               | error _ => rw [hOut] at hEv; cases hEv
                               | ok outBytes =>
                                   rw [hOut] at hEv; dsimp only at hEv
@@ -1887,7 +1887,7 @@ private theorem typecheckSStmtsReturnStep_sound
                         | error _ => rw [hSer] at hEv1; cases hEv1
                         | ok stateBytes =>
                             rw [hSer] at hEv1; dsimp only at hEv1
-                            cases hOut : computeStateOutputChecked cp stateBytes satI with
+                            cases hOut : computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                             | error _ => rw [hOut] at hEv1; cases hEv1
                             | ok outB =>
                                 rw [hOut] at hEv1; simp only [Except.ok.injEq, Prod.mk.injEq] at hEv1

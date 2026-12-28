@@ -2353,6 +2353,15 @@ theorem lowerValueP_sm_eq_of_check (progMethods : List ANFMethod) (props : List 
     | addRawOutput _ _ | addDataOutput _ _ | addOutput _ _ _
     | getStateScript | rawScript _ _ _ => cases hChk
 
+private theorem valueHasGetStateScript_eq_false_of_checkSL
+    {props : List ANFProperty} {paramNames : List String} {idx : Nat}
+    {lastUses : List (String × Nat)} {outerProtected localBindings : List String}
+    {sm sm1 : StackMap} {Γ Γ1 : List (String × ValType)} {b : ANFBinding}
+    (h : checkStraightLineBinding props paramNames idx lastUses outerProtected localBindings sm Γ b = some (sm1, Γ1)) :
+    Lower.valueHasGetStateScript b.value = false := by
+  rcases b with ⟨bn, bv, bloc⟩
+  cases bv <;> first | rfl | (unfold checkStraightLineBinding at h; dsimp only [ANFBinding.value] at h; simp at h)
+
 /-- Pure static list-level stack-map equality. -/
 theorem lowerBindingsP_sm_eq_of_check (progMethods : List ANFMethod) (props : List ANFProperty)
     (paramNames : List String) (budget : Nat)
@@ -2381,11 +2390,13 @@ theorem lowerBindingsP_sm_eq_of_check (progMethods : List ANFMethod) (props : Li
           have ⟨hSm1, hLB1⟩ := lowerValueP_sm_eq_of_check progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm sm1 Γ Γ1 b h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkSL h1
           cases b with
           | mk bn bv bloc =>
-              dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1
+              dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hNoGss
               rw [Lower.lowerBindingsP.eq_2]
               dsimp only
+              simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
               rw [hSm1, hLB1]
               exact ih (idx + 1) sm1 sm' Γ1 Γ' hChk
 
@@ -2443,9 +2454,11 @@ theorem sim_lowerBindingsP (progMethods : List ANFMethod) (props : List ANFPrope
               (r0.1 ++ r1.1, r1.2) := by
             cases b with
             | mk bn bv bloc =>
-                dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 ⊢
+                have hNoGss := valueHasGetStateScript_eq_false_of_checkSL hStepChk
+                dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hNoGss ⊢
                 rw [Lower.lowerBindingsP.eq_2]
                 dsimp only
+                simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
                 rw [hSm1, hLB1]
           rw [hLowerCons]
           dsimp only
@@ -2533,6 +2546,12 @@ theorem lowerBindingsP_append_singleton (progMethods : List ANFMethod) (props : 
       dsimp only [List.nil_append, List.length_nil, Nat.add_zero]
       rw [Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_1]
       dsimp only
+      have hSpNil :
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length [] ++ []
+           else []) = [] := by
+        simp [Lower.stateReadsInBindings]
+      rw [hSpNil]
       generalize hV : Lower.lowerValueP progMethods props budget idx lastUses outerProtected
         localBindings constInts sm bn bv rawSlots insideBranch arrayElems = resV
       rcases resV with ⟨opsV, smV, lbV⟩
@@ -2550,12 +2569,14 @@ theorem lowerBindingsP_append_singleton (progMethods : List ANFMethod) (props : 
           have ⟨hSm1, hLB1⟩ := lowerValueP_sm_eq_of_check progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm sm1 Γ Γ1 b h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkSL h1
           have hIH := ih lastB (idx + 1) sm1 smMid Γ1 ΓMid hChk
           rcases b with ⟨bn, bv, bloc⟩
-          dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1
+          dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hNoGss
           simp only [List.cons_append, List.length_cons]
           rw [Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_2]
           dsimp only at hSm1 hLB1 hIH ⊢
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           rw [hSm1, hLB1]
           have hIdxEq : idx + (rest.length + 1) = idx + 1 + rest.length := by omega
           rw [hIdxEq, hIH]

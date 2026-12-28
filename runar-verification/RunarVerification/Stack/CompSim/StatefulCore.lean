@@ -1586,6 +1586,61 @@ theorem runOps_computeStateOutputTail
       simp [script, runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN,
         StackState.push, StackState.pop?, ByteArray.append_assoc]
 
+/-- F-0052 zero-mutable counterpart of `runOps_computeStateOutputTail` (no `0x6a` `OP_RETURN` separator). -/
+theorem runOps_computeStateOutputTail_noState
+    (codePart : ByteArray) (vState : Value) (stateBs : ByteArray) (amtBs : ByteArray)
+    (rest alt : List Value) (s : StackState)
+    (hState : asBytesNum? vState = some stateBs)
+    (hStk : s.stack = .vBytes codePart :: vState :: rest)
+    (hAlt : s.altstack = .vBytes amtBs :: alt) :
+    let script := codePart ++ stateBs
+    match encodeVarIntChecked script.size with
+    | .ok vi =>
+        runOps ([.swap, .opcode "OP_CAT", .opcode "OP_SIZE"]
+                ++ varintEncodingOpsStruct
+                ++ [.swap, .opcode "OP_CAT", .opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"]) s =
+          .ok { s with stack := .vBytes (amtBs ++ vi ++ script) :: rest, altstack := alt }
+    | .error _ =>
+        ∃ e, runOps ([.swap, .opcode "OP_CAT", .opcode "OP_SIZE"]
+                     ++ varintEncodingOpsStruct
+                     ++ [.swap, .opcode "OP_CAT", .opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"]) s =
+          .error e := by
+  cases s with | mk st alt0 out pr pre =>
+  simp only at hStk hAlt; subst hStk; subst hAlt
+  dsimp only
+  let script := codePart ++ stateBs
+  have hStep1 :
+      runOps [.swap, .opcode "OP_CAT"]
+        { stack := .vBytes codePart :: vState :: rest, altstack := .vBytes amtBs :: alt,
+          outputs := out, props := pr, preimage := pre } =
+      .ok { stack := .vBytes script :: rest, altstack := .vBytes amtBs :: alt,
+            outputs := out, props := pr, preimage := pre } := by
+    simp [script, runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN,
+      StackState.push, StackState.pop?, hState]
+  have hReass :
+      ([.swap, .opcode "OP_CAT", .opcode "OP_SIZE"]
+       ++ varintEncodingOpsStruct
+       ++ [.swap, .opcode "OP_CAT", .opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"]) =
+      [.swap, .opcode "OP_CAT"] ++
+      ([.opcode "OP_SIZE"] ++ varintEncodingOpsStruct ++ [.swap, .opcode "OP_CAT"]) ++
+      [.opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"] := by
+    simp [List.append_assoc]
+  rw [hReass, runOps_append, runOps_append, hStep1]
+  dsimp only
+  have hVi := runOps_varintPrefixScript (.vBytes script) script rest
+    { stack := .vBytes script :: rest, altstack := .vBytes amtBs :: alt,
+      outputs := out, props := pr, preimage := pre } rfl rfl
+  cases hE : encodeVarIntChecked script.size with
+  | error e =>
+      simp only [hE] at hVi
+      obtain ⟨e', he'⟩ := hVi
+      exact ⟨e', by rw [he']⟩
+  | ok vi =>
+      simp only [hE] at hVi
+      rw [hVi]; dsimp only
+      simp [script, runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN,
+        StackState.push, StackState.pop?, ByteArray.append_assoc]
+
 /-! ## 8. `pushDataDecodeOpsStruct` ↔ `decodePushDataChecked` -/
 
 /-- Structured `.ifOp` form of `Lower.pushDataDecodeOps`. -/

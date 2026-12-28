@@ -356,7 +356,7 @@ private theorem step2_sighash67_rg (props : List ANFProperty) (codePart pre : By
     (hSt2 : evalSStmt props true codePart sMethods s0
       (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) = .ok p2) :
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧ p2.2 = s0 := by
-  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
+  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx (props.any (fun p => !p.readonly)) =
       .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))) := by
     have hNotLt : ¬ (pre.size < 4) := by omega
     have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
@@ -395,6 +395,7 @@ private theorem replayGuard_sast_isOk_implies_monotonic_nonce
         Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
   let c := replayGuardContract ownerPk
   let props := c.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("newNonce", .vBigint newNonce),
@@ -483,7 +484,7 @@ private theorem replayGuard_sast_isOk_implies_monotonic_nonce
                     have hParSig : s3.lookupParam "sig" = some (.vBytes sig) := rfl
                     have hPropOwner : s3.lookupProp "owner" = some (.vBytes ownerPk) := rfl
                     simp only [evalSStmt, evalSExpr, evalSExprs, hLocSig, hParSig, hPropOwner,
-                      Bind.bind, Except.bind] at hSt4
+                      Bind.bind, Except.bind, hHS] at hSt4
                     rw [hCallCS] at hSt4; dsimp only at hSt4
                     cases hC : Crypto.checkSig sig ownerPk with
                     | false => rw [hC] at hSt4; cases hSt4
@@ -530,7 +531,7 @@ private theorem replayGuard_sast_isOk_implies_monotonic_nonce
                             (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
                         simp only [evalSStmt, evalSExpr, evalSExprs, s6, s3, s0, SASTState.setProp,
                           SASTState.lookupLocal, SASTState.lookupParam,
-                          List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind]
+                          List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS]
                         rw [hCallAmt]
                       rw [hSt7] at hOk; dsimp only [Bind.bind, Except.bind] at hOk
                       let s7 := s6.setLocal "___ep_inAmt"
@@ -594,7 +595,7 @@ private theorem replayGuard_sast_isOk_implies_monotonic_nonce
                                       p10.2 = s9.setLocal "___ep_stOut" (.vBytes outBytes) := by
                                     simp only [evalSStmt, evalSExpr, evalSExprs, s9, s7, s6, s3, s0,
                                       SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt10
+                                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt10
                                     rw [hCallCSO] at hSt10; dsimp only [Bind.bind, Except.bind] at hSt10
                                     cases hCSO : computeStateOutputChecked codePart stateBytes newAmount with
                                     | error _ => rw [hCSO] at hSt10; cases hSt10
@@ -617,7 +618,7 @@ private theorem replayGuard_sast_isOk_implies_monotonic_nonce
                                   have hHashEq : Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
                                     simp only [evalSStmt, evalSExpr, evalSExprs, s9, s7, s6, s3, s0,
                                       SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hOk
+                                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hOk
                                     rw [hCallH256, hCallEOH] at hOk; dsimp only at hOk
                                     have hBinH : evalBinOp "===" (.vBytes (Crypto.hash256 outBytes))
                                         (.vBytes (pre.extract (pre.size - 40) (pre.size - 8))) (some "bytes") =

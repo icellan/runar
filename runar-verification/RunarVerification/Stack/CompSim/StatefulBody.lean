@@ -936,10 +936,11 @@ theorem lowerValueP_getStateScript (progMethods : List ANFMethod) (props : List 
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn : String) (rawSlots : List String) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) :
+    (arrayElems : List (String × List String)) (stateProt : List String := []) :
     Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
-      constInts sm bn .getStateScript rawSlots insideBranch arrayElems =
-    (let p := Lower.lowerGetStateScriptOpsLive sm bn props idx lastUses outerProtected
+      constInts sm bn .getStateScript rawSlots insideBranch arrayElems stateProt =
+    (let gssProt := if stateProt.isEmpty then outerProtected else outerProtected ++ stateProt
+     let p := Lower.lowerGetStateScriptOpsLive sm bn props idx lastUses gssProt
      (p.1, p.2, localBindings)) := by
   unfold Lower.lowerValueP; rfl
 
@@ -1034,6 +1035,7 @@ theorem lowerValueP_call_computeStateOutput (progMethods : List ANFMethod) (prop
     Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
       constInts sm bn (.call "computeStateOutput" [pre, stateBs, amt]) rawSlots insideBranch arrayElems =
     (let p := Lower.lowerComputeStateOutputOps sm bn pre stateBs amt idx lastUses outerProtected
+        (Lower.hasStateSection props)
      (p.1, p.2, localBindings)) := by
   unfold Lower.lowerValueP Lower.isExtractor
   simp only [show "computeStateOutput".startsWith "extract" = false by decide +kernel,
@@ -1265,6 +1267,7 @@ theorem runOps_addRawOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags'
 theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags' : List STag}
     {γB : List (String × ValType)} {anf : ANF.Eval.State} {stk : StackState}
     {bn preRef stateRef amtRef : String} {ci : Nat} {lu : List (String × Nat)} {outerProt : List String}
+    (hasState : Bool := true)
     (hInv : StatefulInv cp sm tags anf stk)
     (hTB : TypedBind γB anf)
     (hChk : checkComputeStateOutput ci lu outerProt γB sm tags preRef stateRef amtRef bn = some (sm', tags')) :
@@ -1272,15 +1275,15 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
       anf.lookupBinding preRef = some preV ∧
       anf.lookupBinding stateRef = some (.vBytes stateBs) ∧
       anf.lookupBinding amtRef = some (.vBigint amtI) ∧
-      sm' = (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt).2 ∧
-      match ANF.Eval.computeStateOutputChecked cp stateBs amtI with
+      sm' = (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt hasState).2 ∧
+      match ANF.Eval.computeStateOutputChecked cp stateBs amtI hasState with
       | .ok outBs =>
           ∃ stk',
-            runOps (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt).1 stk = .ok stk' ∧
+            runOps (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt hasState).1 stk = .ok stk' ∧
             stk'.altstack = stk.altstack ∧
             StatefulInv cp sm' tags' (anf.addBinding bn (.vBytes outBs)) stk'
       | .error _ =>
-          ∃ e, runOps (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt).1 stk = .error e := by
+          ∃ e, runOps (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt hasState).1 stk = .error e := by
   unfold checkComputeStateOutput at hChk
   cases hD1 : sm.depth? preRef with | none => simp [hD1] at hChk | some dPre =>
   cases hT1 : lookupType γB preRef with | none => simp [hD1, hT1] at hChk | some tPre =>
@@ -1322,13 +1325,13 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
                   | vBigint amtI =>
                       cases vSt with
                       | vBytes stateBs =>
-                          have hRun := runOps_computeStateOutput_stateful (bn := bn) hInv hLPre hLSt hLAmt
+                          have hRun := runOps_computeStateOutput_stateful (bn := bn) hasState hInv hLPre hLSt hLAmt
                             hD1 (beq_iff_eq.mp hTg1) hD2 (beq_iff_eq.mp hTg2)
                             hD3 (beq_iff_eq.mp hTg3) hDCp (beq_iff_eq.mp hTg4)
                           have hSmD : (Lower.bringToTop smC "_codePart" false).2 = smC.push "_codePart" := by
                             unfold Lower.bringToTop; rw [hDCp]
                             rcases dCp with _ | _ | _ | _ <;> rfl
-                          have hSmDef : (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt).2 =
+                          have hSmDef : (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt hasState).2 =
                               (smC.popN 1).push bn := by
                             unfold lowerComputeStateOutputOpsStruct
                             dsimp only [allOps, smA', smB', smC] at hSmD ⊢
@@ -1358,7 +1361,7 @@ theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
       match ANF.Eval.serializeAddOutputValsChecked argVs (props.filter (fun p => !p.readonly)) ByteArray.empty with
       | .error _ => ∃ e, runOps (lowerAddOutputOpsLiveStruct sm bn sat vs props ci lu outerProt).1 stk = .error e
       | .ok stateBs =>
-          match ANF.Eval.computeStateOutputChecked cp stateBs satI with
+          match ANF.Eval.computeStateOutputChecked cp stateBs satI (Lower.hasStateSection props) with
           | .error _ => ∃ e, runOps (lowerAddOutputOpsLiveStruct sm bn sat vs props ci lu outerProt).1 stk = .error e
           | .ok outBs =>
               ∃ stk',
@@ -1462,9 +1465,9 @@ theorem evalExtractor?_valMatchesType (func : String) (v res : Value)
           subst hEval; trivial
 
 theorem callBuiltinStateful?_of_simple (cp : ByteArray) (func : String) (args : List Value)
-    (txCtx : ByteArray := ByteArray.empty)
+    (txCtx : ByteArray := ByteArray.empty) {hasState : Bool}
     {sig : List ValType × ValType} (hSig : simpleBuiltinSig? func = some sig) :
-    ANF.Eval.callBuiltinStateful? cp func args txCtx = ANF.Eval.callBuiltin? func args txCtx := by
+    ANF.Eval.callBuiltinStateful? cp func args txCtx hasState = ANF.Eval.callBuiltin? func args txCtx := by
   have hFunc :
       func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
       func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
@@ -1536,7 +1539,7 @@ private theorem evalValuePSNoCall_txCtx_eq (props : List ANFProperty) (uc : Bool
       unfold ANF.Eval.evalValuePSNoCall at h
       cases h1 : args.mapM (ANF.Eval.lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
       rw [h1] at h; simp only [Bind.bind, Except.bind] at h
-      cases h2 : ANF.Eval.callBuiltinStateful? cp fn vs s.txCtx with | error _ => rw [h2] at h; cases h | ok opt =>
+      cases h2 : ANF.Eval.callBuiltinStateful? cp fn vs s.txCtx (props.any (fun p => !p.readonly)) with | error _ => rw [h2] at h; cases h | ok opt =>
       rw [h2] at h; dsimp only at h
       cases opt with | none => cases h | some res => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
   | assert ref =>
@@ -1590,7 +1593,7 @@ private theorem evalValuePSNoCall_txCtx_eq (props : List ANFProperty) (uc : Bool
       rw [h3] at h; dsimp only at h
       cases h4 : ANF.Eval.serializeAddOutputValsChecked svs (props.filter (!·.readonly)) ByteArray.empty with | error _ => rw [h4] at h; cases h | ok sb =>
       rw [h4] at h; dsimp only at h
-      cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI with | error _ => rw [h5] at h; cases h | ok ob =>
+      cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI (props.any (fun p => !p.readonly)) with | error _ => rw [h5] at h; cases h | ok ob =>
       rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
   | addRawOutput sats sb =>
       unfold ANF.Eval.evalValuePSNoCall at h
@@ -2050,7 +2053,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
       | error _ => simp [h1, Bind.bind, Except.bind] at hEv
       | ok avs =>
           simp only [h1, Bind.bind, Except.bind] at hEv
-          cases h2 : ANF.Eval.callBuiltinStateful? cp func avs s.txCtx with
+          cases h2 : ANF.Eval.callBuiltinStateful? cp func avs s.txCtx (props.any (fun p => !p.readonly)) with
           | error _ => simp [h2] at hEv
           | ok ov =>
               cases ov <;> simp [h2, Pure.pure, Except.pure] at hEv; rw [← hEv.2]
@@ -2106,7 +2109,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
                   | error _ => simp [h4] at hEv
                   | ok sb =>
                       simp only [h4] at hEv
-                      cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI <;> simp [h5] at hEv
+                      cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI (props.any (fun p => !p.readonly)) <;> simp [h5] at hEv
                       rw [← hEv.2]
   | addRawOutput sats sb | addDataOutput sats sb =>
       unfold ANF.Eval.evalValuePSNoCall at hEv
@@ -2537,7 +2540,8 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
     (budget idx : Nat) (lu : List (String × Nat)) (outerProt : List String)
     (constInts : List (String × Int)) (insideBranch : Bool)
     (arrayElems : List (String × List String))
-    (st : SCheckState) : ANFBinding → Option SCheckState
+    (st : SCheckState) (b : ANFBinding) (stateProt : List String := []) : Option SCheckState :=
+  match b with
   | ⟨bn, val, _⟩ =>
   let sm := st.sm
   let tags := st.tags
@@ -2750,7 +2754,8 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
             else none
         | _, _ => none
   | .getStateScript =>
-      match checkGetStateScript props st.γProp outerProt sm tags st.untouched bn with
+      let gssProt := if stateProt.isEmpty then outerProt else outerProt ++ stateProt
+      match checkGetStateScript props st.γProp gssProt sm tags st.untouched bn with
       | some (sm', tags') =>
           some { st with sm := sm', tags := tags', γB := (bn, .tBytes) :: st.γB }
       | none => none
@@ -2881,8 +2886,8 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                     ++ results.filter (fun n => (smBranch.depth? n).isSome)
             let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
             let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
-            match checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn,
-                  checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els with
+            match checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn stateProt,
+                  checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els stateProt with
             | some stThn, some stEls =>
                 checkStatefulIfValPost smBranch tBranch st stThn stEls bn thn els results
             | _, _ => none
@@ -2900,8 +2905,10 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
           | [] => naturalLU
           | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
         let loopLocal := st.localBindings ++ body.map (·.name)
+        let loopStateProt :=
+          if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
         match checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar insideBranch arrayElems st count with
+                loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt with
         | none => none
         | some stEnd =>
             some { stEnd with
@@ -2915,7 +2922,8 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
           match Lower.lookupMethod progMethods method with
           | none => none
           | some m =>
-              if !distinctNamesH (m.params.map (·.name)) then none
+              if m.isPublic then none
+              else if !distinctNamesH (m.params.map (·.name)) then none
               else if !(Lower.collectRawSlots m.body).isEmpty then none
               else
                 match initialParamTypes? m.params, m.body.reverse with
@@ -2957,12 +2965,14 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                                   γB := []
                                   γProp := γPropCallee
                                   localBindings := innerLocal }
+                              let bodyStateProt :=
+                                if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
                               match checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body with
+                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt with
                               | none => none
                               | some stCalleeOut =>
                                   let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU outerProt
-                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems).1
+                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems bodyStateProt).1
                                   match structureFlatIfs bodyOps with
                                   | none => none
                                   | some bodyOpsS =>
@@ -3017,7 +3027,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                                       | _, _ => none
                 | _, _ => none
   | _ => none
-termination_by b => (budget, sizeOf b, 0)
+termination_by (budget, sizeOf b, 0)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 def checkStatefulBindings (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -3025,26 +3035,31 @@ def checkStatefulBindings (progMethods : List ANFMethod) (props : List ANFProper
     (budget idx : Nat) (lu : List (String × Nat)) (outerProt : List String)
     (constInts : List (String × Int)) (insideBranch : Bool)
     (arrayElems : List (String × List String))
-    (st : SCheckState) : List ANFBinding → Option SCheckState
+    (st : SCheckState) (bs : List ANFBinding) (stateProt : List String := []) : Option SCheckState :=
+  match bs with
   | [] => some st
   | b :: rest =>
-      match checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b with
+      let stateProtHere :=
+        if Lower.valueHasGetStateScript b.value then
+          Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt
+        else []
+      match checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProtHere with
       | none => none
       | some st' =>
           match rest with
           | [] =>
-              checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' []
+              checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' [] stateProt
           | b2 :: rest' =>
               match b.value, b2.value with
               | .loadConst (.int di), .call mFunc mArgs =>
                   match checkStatefulMerkle (idx + 1) lu outerProt constInts st' b2.name mFunc mArgs b.name di with
                   | some st2 =>
-                      checkStatefulBindings progMethods props uc γP budget (idx + 2) lu outerProt constInts insideBranch arrayElems st2 rest'
+                      checkStatefulBindings progMethods props uc γP budget (idx + 2) lu outerProt constInts insideBranch arrayElems st2 rest' stateProt
                   | none =>
-                      checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest')
+                      checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest') stateProt
               | _, _ =>
-                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest')
-termination_by bs => (budget, sizeOf bs, 0)
+                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest') stateProt
+termination_by (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 def checkStatefulLoopIters (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -3053,17 +3068,18 @@ def checkStatefulLoopIters (progMethods : List ANFMethod) (props : List ANFPrope
     (loopLocal : List String) (constInts : List (String × Int))
     (body : List ANFBinding) (iterVar : String)
     (insideBranch : Bool) (arrayElems : List (String × List String))
-    (st : SCheckState) : Nat → Option SCheckState
+    (st : SCheckState) (rem : Nat) (stateProt : List String := []) : Option SCheckState :=
+  match rem with
   | 0 => some st
-  | rem + 1 =>
-      let luIter := if rem == 0 then finalLU else nonFinalLU
+  | rem' + 1 =>
+      let luIter := if rem' == 0 then finalLU else nonFinalLU
       let stIter : SCheckState :=
         { st with
           sm := st.sm.push iterVar
           tags := .param :: maskParamTags st.sm st.tags iterVar
           localBindings := loopLocal }
       match checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
-              budget 0 luIter [] constInts insideBranch arrayElems stIter body with
+              budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt with
       | none => none
       | some stAfter =>
           let (_, smClean) := Lower.iterVarCleanup stAfter.sm iterVar
@@ -3074,8 +3090,8 @@ def checkStatefulLoopIters (progMethods : List ANFMethod) (props : List ANFPrope
           let stClean : SCheckState :=
             { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
           checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-            loopLocal constInts body iterVar insideBranch arrayElems stClean rem
-termination_by rem => (budget, sizeOf body + 1, rem + 1)
+            loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt
+termination_by (budget, sizeOf body + 1, rem + 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 end
@@ -3160,11 +3176,19 @@ private theorem evalValuePS_assert (props : List ANFProperty) (uc : Bool) (cp : 
           | _ => .error (.typeError "assert expects boolean")) := by
   unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
 
+private theorem hasStateSection_eq_any (props : List ANFProperty) :
+    Lower.hasStateSection props = props.any (fun p => !p.readonly) := by
+  unfold Lower.hasStateSection Lower.mutableProperties
+  induction props with
+  | nil => rfl
+  | cons p ps ih =>
+      cases hr : p.readonly <;> simp [hr, ih]
+
 private theorem evalValuePS_call (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     (fuel : Nat) (methods : List ANFMethod) (s : ANF.Eval.State) (func : String) (args : List String) :
     ANF.Eval.evalValuePSFuel props uc cp fuel methods s (.call func args) =
       (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
-          match ← ANF.Eval.callBuiltinStateful? cp func argVals s.txCtx with
+          match ← ANF.Eval.callBuiltinStateful? cp func argVals s.txCtx (props.any (fun p => !p.readonly)) with
           | some v => return (v, s)
           | none => .error (.unsupported s!"call {func}")) := by
   unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
@@ -3204,7 +3228,7 @@ private theorem evalValuePS_addOutput (props : List ANFProperty) (uc : Bool) (cp
           | some satI =>
               let stateProps := props.filter (fun p => !p.readonly)
               let stateBytes ← ANF.Eval.serializeAddOutputValsChecked svs stateProps ByteArray.empty
-              let outBytes ← ANF.Eval.computeStateOutputChecked cp stateBytes satI
+              let outBytes ← ANF.Eval.computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly))
               let s' := { s with outputs := s.outputs ++ [.state satI svs] }
               .ok (.vBytes outBytes, s')) := by
   unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
@@ -3392,18 +3416,20 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
     (budget idx : Nat) (lu : List (String × Nat))
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
-    (st st' : SCheckState) (b : ANFBinding)
-    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b = some st') :
+    (st st' : SCheckState) (b : ANFBinding) (stateProt : List String := [])
+    (hSp : Lower.valueHasGetStateScript b.value = false → stateProt = [])
+    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt = some st') :
     let res := Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm b.name b.value [] insideBranch arrayElems
+      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt
     res.2.1 = st'.sm ∧ res.2.2 = st'.localBindings ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
   cases b; rename_i bn val loc
   dsimp only
   let localBindings := st.localBindings
   unfold checkStatefulBinding at hChk
-  dsimp only [ANFBinding.name, ANFBinding.value] at hChk ⊢
+  dsimp only [ANFBinding.name, ANFBinding.value] at hSp hChk ⊢
   cases val with
   | loadParam n =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? n with | none => simp [hD] at hChk | some d =>
       cases hTy : lookupType γP n with | none => simp [hD, hTy] at hChk | some t =>
       simp only [hD, hTy] at hChk
@@ -3413,6 +3439,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
         exact ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefLiveParam ..)⟩
       · simp at hChk
   | loadProp n =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? n with
       | some d =>
           simp only [hD] at hChk
@@ -3447,6 +3474,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
             | refAlias _ | thisRef => simp [checkSConstVal] at hTy
           · simp at hChk
   | loadConst c =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases c with
       | int i =>
           simp only [Option.some.injEq] at hChk; subst hChk
@@ -3474,6 +3502,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
           rw [lowerValueP_loadConst_thisRef]
           exact ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])⟩
   | binOp op l r rt =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hDl : st.sm.depth? l with | none => simp [hDl] at hChk | some dl =>
       cases hTyl : lookupType st.γB l with | none => simp [hDl, hTyl] at hChk | some tl =>
       simp only [hDl, hTyl] at hChk
@@ -3501,6 +3530,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
         · simp at hChk
       · simp at hChk
   | unaryOp op operand rt =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? operand with | none => simp [hD] at hChk | some d =>
       cases hTy : lookupType st.γB operand with | none => simp [hD, hTy] at hChk | some to =>
       simp only [hD, hTy] at hChk
@@ -3518,6 +3548,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
         exact ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf⟩
       · simp at hChk
   | assert ref =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? ref with | none => simp [hD] at hChk | some d =>
       cases hTy : lookupType st.γB ref with
       | none => simp [hD, hTy] at hChk
@@ -3535,6 +3566,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                 exact ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf⟩
               · simp at hChk
   | deserializeState pre =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       rw [lowerValueP_deserializeState]
       unfold Lower.lowerDeserializeStateOpsLive
       cases hSP : props.filter (fun p => !p.readonly) with
@@ -3627,6 +3659,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                     · simp at hChk
                   · simp at hChk
   | updateProp propName ref =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       by_cases hRO : props.any (fun q => q.readonly && q.name == propName) = true
       · simp [hRO] at hChk
       · simp only [hRO, Bool.false_eq_true, ↓reduceIte] at hChk
@@ -3660,14 +3693,19 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
               exact structureFlatIfs_of_noFlatIfTokens hNoIf
         · simp [hTag] at hChk
   | getStateScript =>
-      cases hG : checkGetStateScript props st.γProp outerProt st.sm st.tags st.untouched bn with
-      | none => simp [hG] at hChk
+      let gssProt := if stateProt.isEmpty then outerProt else outerProt ++ stateProt
+      cases hG : checkGetStateScript props st.γProp gssProt st.sm st.tags st.untouched bn with
+      | none =>
+          have hG' := hG; dsimp only [gssProt] at hG'
+          rw [hG'] at hChk; cases hChk
       | some resG =>
           rcases resG with ⟨sm', tags'⟩
-          simp only [hG, Option.some.injEq] at hChk; subst hChk
-          rw [lowerValueP_getStateScript]
-          have hStruct := structureFlatIfs_lowerGetStateScriptOpsLive st.sm bn props idx lu outerProt
-          have hSmEq : sm' = (lowerGetStateScriptOpsLiveStruct st.sm bn props outerProt).2 := by
+          have hG' := hG; dsimp only [gssProt] at hG'
+          rw [hG'] at hChk
+          simp only [Option.some.injEq] at hChk; subst hChk
+          rw [lowerValueP_getStateScript (stateProt := stateProt)]
+          have hStruct := structureFlatIfs_lowerGetStateScriptOpsLive st.sm bn props idx lu gssProt
+          have hSmEq : sm' = (lowerGetStateScriptOpsLiveStruct st.sm bn props gssProt).2 := by
             unfold checkGetStateScript at hG
             unfold lowerGetStateScriptOpsLiveStruct
             cases hSP : props.filter (fun p => !p.readonly) with
@@ -3675,10 +3713,10 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
             | cons first rest =>
                 simp only [hSP] at hG ⊢
                 have hG' :
-                    (match checkGetStateProp outerProt st.sm st.tags st.untouched first with
+                    (match checkGetStateProp gssProt st.sm st.tags st.untouched first with
                      | none => none
                      | some (sm1, t1) =>
-                         match checkGetStatePropsRest outerProt st.untouched rest sm1 t1 with
+                         match checkGetStatePropsRest gssProt st.untouched rest sm1 t1 with
                          | none => none
                          | some (smRest, tRest) =>
                              some (match smRest with | _ :: tl => some bn :: tl | [] => [some bn],
@@ -3688,18 +3726,18 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                     · simp at hG
                     · exact hG
                   · simpa using hG
-                cases hP1 : checkGetStateProp outerProt st.sm st.tags st.untouched first with
+                cases hP1 : checkGetStateProp gssProt st.sm st.tags st.untouched first with
                 | none => simp [hP1] at hG'
                 | some r1 =>
                     rcases r1 with ⟨sm1, t1⟩
                     simp only [hP1] at hG'
-                    cases hR : checkGetStatePropsRest outerProt st.untouched rest sm1 t1 with
+                    cases hR : checkGetStatePropsRest gssProt st.untouched rest sm1 t1 with
                     | none => simp [hR] at hG'
                     | some rR =>
                         rcases rR with ⟨smRest, tRest⟩
                         simp only [hR, Option.some.injEq, Prod.mk.injEq] at hG'
                         rw [← hG'.1, foldl_getStateScriptRest]
-                        have hSm1 : sm1 = (getStateScriptPropLiveStruct outerProt st.sm first).2 := by
+                        have hSm1 : sm1 = (getStateScriptPropLiveStruct gssProt st.sm first).2 := by
                           unfold checkGetStateProp at hP1
                           split at hP1
                           · simp at hP1
@@ -3707,17 +3745,17 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                             | none => simp only [hD] at hP1; split at hP1 <;> simp at hP1; exact hP1.1.symm
                             | some _ => simp only [hD] at hP1; split at hP1 <;> simp at hP1; exact hP1.1.symm
                         have hLenSm : ∀ (qs : List ANFProperty) (s1 s2 : StackMap) (t1 t2 : List STag),
-                            checkGetStatePropsRest outerProt st.untouched qs s1 t1 = some (s2, t2) →
-                            s2 = (getStateScriptRestStruct outerProt qs s1).2 := by
+                            checkGetStatePropsRest gssProt st.untouched qs s1 t1 = some (s2, t2) →
+                            s2 = (getStateScriptRestStruct gssProt qs s1).2 := by
                           intro qs; induction qs with
                           | nil => intro s1 s2 t1 t2 h; simp only [checkGetStatePropsRest, Option.some.injEq, Prod.mk.injEq] at h; exact h.1.symm
                           | cons q qs ih =>
                               intro s1 s2 t1 t2 h; unfold checkGetStatePropsRest at h
-                              cases hq : checkGetStateProp outerProt s1 t1 st.untouched q with
+                              cases hq : checkGetStateProp gssProt s1 t1 st.untouched q with
                               | none => simp [hq] at h
                               | some rq =>
                                   rcases rq with ⟨sq, tq⟩; simp only [hq] at h
-                                  have hSq : sq = (getStateScriptPropLiveStruct outerProt s1 q).2 := by
+                                  have hSq : sq = (getStateScriptPropLiveStruct gssProt s1 q).2 := by
                                     unfold checkGetStateProp at hq; split at hq
                                     · simp at hq
                                     · cases hDq : s1.depth? q.name with
@@ -3727,6 +3765,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                         rw [hLenSm rest sm1 smRest t1 tRest hR, hSm1]; rfl
           exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
   | addOutput sat vs pre =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0; clear hSp
       cases hA : checkAddOutput props idx lu outerProt st.γB st.sm st.tags sat vs bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -3787,6 +3826,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
             · simp at hA
           exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
   | addRawOutput sat scr =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hA : checkAddRawOutput idx lu outerProt st.γB st.sm st.tags sat scr bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -3816,6 +3856,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                 · simp at hA
           exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
   | addDataOutput sat scr =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hA : checkAddRawOutput idx lu outerProt st.γB st.sm st.tags sat scr bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -3845,6 +3886,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                 · simp at hA
           exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
   | call func args =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       by_cases hExt : isPreimageExtractor func = true
       · simp only [hExt, ↓reduceIte] at hChk
         cases args with
@@ -3927,8 +3969,8 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                 rcases resC with ⟨sm', tags'⟩
                                 simp only [hC, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
                                 rw [lowerValueP_call_computeStateOutput]
-                                have hStruct := structureFlatIfs_lowerComputeStateOutputOps st.sm bn pre stateBs amt idx lu outerProt
-                                have hSmEq : sm' = (lowerComputeStateOutputOpsStruct st.sm bn pre stateBs amt idx lu outerProt).2 := by
+                                have hStruct := structureFlatIfs_lowerComputeStateOutputOps st.sm bn pre stateBs amt idx lu outerProt (Lower.hasStateSection props)
+                                have hSmEq : sm' = (lowerComputeStateOutputOpsStruct st.sm bn pre stateBs amt idx lu outerProt (Lower.hasStateSection props)).2 := by
                                   unfold checkComputeStateOutput at hC; unfold lowerComputeStateOutputOpsStruct
                                   cases hD1 : st.sm.depth? pre with | none => simp [hD1] at hC | some d1 =>
                                   cases hT1 : lookupType st.γB pre with | none => simp [hD1, hT1] at hC | some _ =>
@@ -4152,13 +4194,13 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                     ++ results.filter (fun n => (smBranch.depth? n).isSome)
             let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
             let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
-            cases hThn : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn with
+            cases hThn : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn stateProt with
             | none =>
                 have hThn' := hThn
                 dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, ANFBinding.name] at hThn'
                 rw [hThn'] at hChk; simp at hChk
             | some stThn =>
-                cases hEls : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els with
+                cases hEls : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els stateProt with
                 | none =>
                     have hThn' := hThn; have hEls' := hEls
                     dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, ANFBinding.name] at hThn' hEls'
@@ -4169,11 +4211,11 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                     rw [hThn', hEls'] at hChk; dsimp only at hChk
                     have ⟨hSmThn, thnS, hStructThn⟩ :=
                       lowerStateful_sm_struct_bindings progMethods props uc γP budget 0
-                        (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn stThn thn hThn
+                        (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn stThn thn stateProt hThn
                     have ⟨hSmEls, elsS, hStructEls⟩ :=
                       lowerStateful_sm_struct_bindings progMethods props uc γP budget 0
-                        (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn stEls els hEls
-                    rw [lowerValueP_ifVal]
+                        (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn stEls els stateProt hEls
+                    rw [lowerValueP_ifVal (stateProtected := stateProt)]
                     dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
                       Bool.false_eq_true, ↓reduceIte]
                     cases results <;>
@@ -4184,6 +4226,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                       hSmThn hSmEls ⟨thnS, hStructThn⟩ ⟨elsS, hStructEls⟩ hChk
           · simp at hChk
   | loop count body iterVar start step =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       by_cases hIn : γP.any (·.1 == iterVar) = true
       · simp [hIn] at hChk
       · have hInF : γP.any (·.1 == iterVar) = false := Bool.eq_false_iff.mpr hIn
@@ -4197,23 +4240,26 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
           | [] => naturalLU
           | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
         let loopLocal := st.localBindings ++ body.map (·.name)
+        let loopStateProt :=
+          if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
         cases hLoop : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-            loopLocal constInts body iterVar insideBranch arrayElems st count with
+            loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt with
         | none =>
             have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, ANFBinding.name] at hLoop'
+            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
             rw [hLoop'] at hChk; cases hChk
         | some stEnd =>
             have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, ANFBinding.name] at hLoop'
+            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
             rw [hLoop'] at hChk
             simp only [Option.some.injEq] at hChk; subst hChk
             rw [lowerValueP_loop_stateful]
             have ⟨hSmEnd, opsS, hStructEnd⟩ :=
               lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar count insideBranch arrayElems start step st stEnd count hLoop
+                loopLocal constInts body iterVar count insideBranch arrayElems start step st stEnd count loopStateProt hLoop
             exact ⟨hSmEnd, rfl, opsS, hStructEnd⟩
   | methodCall obj method args =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases budget with
       | zero => simp at hChk
       | succ budget' =>
@@ -4221,6 +4267,10 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
           | none => simp [hFind] at hChk
           | some m =>
               simp only [hFind] at hChk
+              cases hPriv : m.isPublic with
+              | true => simp [hPriv] at hChk
+              | false =>
+              simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
               by_cases hDistC : distinctNamesH (m.params.map (·.name)) = true
               ·   simp only [hDistC, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                   by_cases hRawE : (Lower.collectRawSlots m.body).isEmpty = true
@@ -4269,26 +4319,28 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                               let stCalleeIn : SCheckState :=
                                 { sm := smArgs, tags := tagsArgs, untouched := st.untouched,
                                   γB := [], γProp := γPropCallee, localBindings := innerLocal }
+                              let bodyStateProt :=
+                                if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
                               cases hBody : checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                  bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body with
+                                  bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt with
                               | none =>
                                   have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, ANFBinding.name] at hBody'
+                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
                                   rw [hBody'] at hChk; cases hChk
                               | some stCalleeOut =>
                                   have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, ANFBinding.name] at hBody'
+                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
                                   rw [hBody'] at hChk; dsimp only at hChk
                                   let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU outerProt
-                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems).1
+                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems bodyStateProt).1
                                   cases hStructB : structureFlatIfs bodyOps with
                                   | none =>
                                       have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, ANFBinding.name] at hStructB'
+                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
                                       rw [hStructB'] at hChk; cases hChk
                                   | some bodyOpsS =>
                                       have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, ANFBinding.name] at hStructB'
+                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
                                       rw [hStructB'] at hChk; dsimp only at hChk
                                       cases hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) with
                                       | none => simp [hDep] at hChk
@@ -4405,10 +4457,10 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                   simpa [smArgs, ← hSpA.1, List.append_assoc] using hR
                                                 have ⟨hSmBody, bodyOpsS2, hStructB2⟩ :=
                                                   lowerStateful_sm_struct_bindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body hBody
-                                                dsimp only [bodyLU, innerLocal, bodyConstInts, bodyArrayElems, smArgs, stCalleeIn] at hSmBody hStructB2
+                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body bodyStateProt hBody
+                                                dsimp only [bodyLU, innerLocal, bodyConstInts, bodyArrayElems, smArgs, stCalleeIn, bodyStateProt] at hSmBody hStructB2
                                                 have hLow := lowerValueP_methodCall_some_stateful progMethods props budget' idx lu outerProt
-                                                  st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m hFind
+                                                  st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m hFind hPriv
                                                 have hNoArgs := noFlatIfTokens_loadAndBindArgsLive idx lu outerProt args args (m.params.map (·.name)) smPostObj
                                                 have hLowRes :
                                                     ∃ objOps,
@@ -4419,7 +4471,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                         (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args (m.params.map (·.name))).1 ++
                                                         (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
                                                           (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-                                                          ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)).1,
+                                                          ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body) bodyStateProt).1,
                                                        (match stCalleeOut.sm with
                                                         | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
                                                         | [] => stCalleeOut.sm),
@@ -4428,13 +4480,13 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                   | none =>
                                                       refine ⟨[], by simp [noFlatIfTokens], ?_⟩
                                                       rw [hLow, hDO]; dsimp only
-                                                      simp only [hSmPostEq hDO, hArgsSm, smArgs, hRawNil, List.nil_append, hRev, hSmBody]
+                                                      simp only [hSmPostEq hDO, hArgsSm, smArgs, hRawNil, List.nil_append, hRev, bodyStateProt, hSmBody]
                                                       rcases lastB with ⟨_, _, _⟩; rfl
                                                   | some dObj =>
                                                       refine ⟨(Lower.bringToTop st.sm obj true).1 ++ [StackOp.drop],
                                                         by simp [noFlatIfTokens_append, noFlatIfTokens_bringToTop, noFlatIfTokens], ?_⟩
                                                       rw [hLow, hDO]; dsimp only
-                                                      simp only [hSmPostEqSome dObj hDO, hArgsSm, smArgs, hRawNil, List.nil_append, hRev, hSmBody]
+                                                      simp only [hSmPostEqSome dObj hDO, hArgsSm, smArgs, hRawNil, List.nil_append, hRev, bodyStateProt, hSmBody]
                                                       rcases lastB with ⟨_, _, _⟩; rfl
                                                 obtain ⟨objOps, hNoObj, hLowEq⟩ := hLowRes
                                                 rw [hLowEq]
@@ -4481,10 +4533,10 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
     (budget idx : Nat) (lu : List (String × Nat))
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
-    (st st' : SCheckState) (bs : List ANFBinding)
-    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs = some st') :
+    (st st' : SCheckState) (bs : List ANFBinding) (stateProt : List String := [])
+    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt = some st') :
     let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm bs [] insideBranch arrayElems
+      constInts st.sm bs [] insideBranch arrayElems stateProt
     res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
   cases bs with
   | nil =>
@@ -4494,59 +4546,64 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
   | cons b rest =>
       cases b; rename_i bn bv bl
       unfold checkStatefulBindings at hChk
-      cases hB : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st ⟨bn, bv, bl⟩ with
-      | none => simp [hB] at hChk
-      | some st1 =>
-          simp only [hB] at hChk
-          have ⟨hSm1, hLB1, ops1S, hS1⟩ :=
-            lowerStateful_sm_struct_binding progMethods props uc γP budget idx lu outerProt
-              constInts insideBranch arrayElems st st1 ⟨bn, bv, bl⟩ hB
-          dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1
-          cases rest with
-          | nil =>
+      dsimp only [ANFBinding.value] at hChk
+      split at hChk
+      · cases hChk
+      · rename_i st1 hB
+        have ⟨hSm1, hLB1, ops1S, hS1⟩ :=
+          lowerStateful_sm_struct_binding progMethods props uc γP budget idx lu outerProt
+            constInts insideBranch arrayElems st st1 ⟨bn, bv, bl⟩
+            (stateProt := if Lower.valueHasGetStateScript bv then
+              Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
+            (fun h => by dsimp only [ANFBinding.value] at h; simp only [h, Bool.false_eq_true, ↓reduceIte]) hB
+        dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1
+        cases rest with
+        | nil =>
+            have ⟨hSm2, ops2S, hS2⟩ :=
+              lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
+                constInts insideBranch arrayElems st1 st' [] stateProt hChk
+            unfold Lower.lowerBindingsP
+            simp only [hSm1, hLB1]
+            exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
+        | cons b2 rest' =>
+            cases b2; rename_i mBn mBv mBl
+            dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+            have hFallback :
+                checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
+                  insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt = some st' →
+                let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
+                  constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems stateProt
+                res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
+              intro hRest
               have ⟨hSm2, ops2S, hS2⟩ :=
                 lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                  constInts insideBranch arrayElems st1 st' [] hChk
+                  constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') stateProt hRest
               unfold Lower.lowerBindingsP
               simp only [hSm1, hLB1]
               exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
-          | cons b2 rest' =>
-              cases b2; rename_i mBn mBv mBl
-              dsimp only [ANFBinding.name, ANFBinding.value] at hChk
-              have hFallback :
-                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
-                    insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') = some st' →
-                  let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-                    constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems
-                  res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
-                intro hRest
-                have ⟨hSm2, ops2S, hS2⟩ :=
-                  lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                    constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') hRest
-                unfold Lower.lowerBindingsP
-                simp only [hSm1, hLB1]
-                exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
-              split at hChk
-              · rename_i di mFunc mArgs
-                cases hMk : checkStatefulMerkle (idx + 1) lu outerProt constInts st1 mBn mFunc mArgs bn di with
-                | none =>
-                    rw [hMk] at hChk
-                    exact hFallback hChk
-                | some st2 =>
-                    rw [hMk] at hChk
-                    have ⟨hSm2, hLB2, ops2S, hS2⟩ :=
-                      lowerStateful_sm_struct_merkle progMethods props budget (idx + 1) lu outerProt
-                        constInts insideBranch arrayElems hMk
-                    have ⟨hSm3, ops3S, hS3⟩ :=
-                      lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
-                        constInts insideBranch arrayElems st2 st' rest' hChk
-                    unfold Lower.lowerBindingsP
-                    simp only [hSm1, hLB1]
-                    unfold Lower.lowerBindingsP
-                    simp only [hSm2, hLB2, Nat.add_assoc]
-                    exact ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
-                      structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3)⟩
-              · exact hFallback hChk
+            split at hChk
+            · rename_i di mFunc mArgs
+              cases hMk : checkStatefulMerkle (idx + 1) lu outerProt constInts st1 mBn mFunc mArgs bn di with
+              | none =>
+                  rw [hMk] at hChk
+                  exact hFallback hChk
+              | some st2 =>
+                  rw [hMk] at hChk
+                  have ⟨hSm2, hLB2, ops2S, hS2⟩ :=
+                    lowerStateful_sm_struct_merkle progMethods props budget (idx + 1) lu outerProt
+                      constInts insideBranch arrayElems hMk
+                  have ⟨hSm3, ops3S, hS3⟩ :=
+                    lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
+                      constInts insideBranch arrayElems st2 st' rest' stateProt hChk
+                  unfold Lower.lowerBindingsP
+                  simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte] at hSm1 hLB1 hS1 ⊢
+                  simp only [hSm1, hLB1]
+                  unfold Lower.lowerBindingsP
+                  simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte]
+                  simp only [hSm2, hLB2, Nat.add_assoc]
+                  exact ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
+                    structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3)⟩
+            · exact hFallback hChk
 termination_by (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; subst_vars; simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -4556,16 +4613,16 @@ theorem lowerStateful_sm_struct_loopIters (progMethods : List ANFMethod) (props 
     (loopLocal : List String) (constInts : List (String × Int))
     (body : List ANFBinding) (iterVar : String) (totalCount : Nat)
     (insideBranch : Bool) (arrayElems : List (String × List String))
-    (start step : Int) (st st' : SCheckState) (rem : Nat)
+    (start step : Int) (st st' : SCheckState) (rem : Nat) (stateProt : List String := [])
     (hChk : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-      loopLocal constInts body iterVar insideBranch arrayElems st rem = some st') :
+      loopLocal constInts body iterVar insideBranch arrayElems st rem stateProt = some st') :
     let res := Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
-      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step
+      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step stateProt
     res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
   cases rem with
   | zero =>
       simp only [checkStatefulLoopIters, Option.some.injEq] at hChk; subst hChk
-      rw [lowerLoopItersP_zero]
+      rw [lowerLoopItersP_zero (stateProt := stateProt)]
       exact ⟨rfl, [], structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])⟩
   | succ rem' =>
       unfold checkStatefulLoopIters at hChk
@@ -4574,14 +4631,14 @@ theorem lowerStateful_sm_struct_loopIters (progMethods : List ANFMethod) (props 
       let stIter : SCheckState :=
         { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, localBindings := loopLocal }
       cases hB : checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
-          budget 0 luIter [] constInts insideBranch arrayElems stIter body with
+          budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt with
       | none =>
           have hB' := hB; dsimp only [luIter, stIter] at hB'; rw [hB'] at hChk; cases hChk
       | some stAfter =>
           have hB' := hB; dsimp only [luIter, stIter] at hB'; rw [hB'] at hChk; dsimp only at hChk
           have ⟨hSmAfter, bodyOpsS, hStructBody⟩ :=
             lowerStateful_sm_struct_bindings progMethods props uc ((iterVar, .tInt) :: γP)
-              budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter body hB
+              budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter body stateProt hB
           let smClean := (Lower.iterVarCleanup stAfter.sm iterVar).2
           let tagsClean :=
             match stAfter.sm with
@@ -4590,8 +4647,8 @@ theorem lowerStateful_sm_struct_loopIters (progMethods : List ANFMethod) (props 
           let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
           have ⟨hSmRest, restOpsS, hStructRest⟩ :=
             lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
-              loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' hChk
-          rw [lowerLoopItersP_succ]
+              loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' stateProt hChk
+          rw [lowerLoopItersP_succ (stateProt := stateProt)]
           dsimp only [luIter, stIter] at hSmAfter hStructBody
           simp only [hSmAfter]
           have hNoDrop : noFlatIfTokens (Lower.iterVarCleanup stAfter.sm iterVar).1 = true := by
@@ -5022,6 +5079,7 @@ private theorem sim_statefulMethodCall_post
     (tagsPostObj tagsOuter tagsMut tagsTail : List STag)
     (bodyOpsS : List StackOp) (h' : Nat) (retTy : ValType)
     (hFind : Lower.lookupMethod progMethods method = some m)
+    (hPriv : m.isPublic = false)
     (hDistC : distinctNamesH (m.params.map (·.name)) = true)
     (hRawNil : Lower.collectRawSlots m.body = [])
     (hΓC : initialParamTypes? m.params = some ΓC)
@@ -5039,10 +5097,12 @@ private theorem sim_statefulMethodCall_post
                (List.zip smOuter tagsOuter).all (fun p => p.1 != some "txPreimage" || p.2 != .prop) = true))
     (hSmBody : (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
         (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)).2 = stCalleeOut.sm)
+        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).2 = stCalleeOut.sm)
     (hStructB : structureFlatIfs (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
         (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)).1 = some bodyOpsS)
+        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).1 = some bodyOpsS)
     (hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) = some h')
     (hLastTy : lookupType stCalleeOut.γB lastB.name = some retTy)
     (hTailSm : stCalleeOut.sm.drop h' = smTail)
@@ -5211,7 +5271,7 @@ private theorem sim_statefulMethodCall_post
     simpa [hPushSmEq, calleeState, calleeProps, stkArgs] using hCalleeInInv
   -- Step 4: structure & lowering rewrite
   have hLow := lowerValueP_methodCall_some_stateful progMethods props budget' idx lu outerProt
-    st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m hFind
+    st.localBindings constInts st.sm bn obj method args [] insideBranch arrayElems m hFind hPriv
   let argLoadOps := (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args (m.params.map (·.name))).1
   have hLow2 :
       Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt st.localBindings
@@ -5219,7 +5279,8 @@ private theorem sim_statefulMethodCall_post
       (objDropOps ++ argLoadOps ++
         (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
           (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-          ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)).1,
+          ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+          (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).1,
        (match stCalleeOut.sm with
         | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
         | [] => stCalleeOut.sm),
@@ -5247,7 +5308,8 @@ private theorem sim_statefulMethodCall_post
   have hStructAll : structureFlatIfs (objDropOps ++ argLoadOps ++
       (Lower.lowerBindingsP progMethods props budget' 0 (Lower.computeLastUses m.body) outerProt
         (m.body.map (·.name)) (constInts ++ Lower.collectConstInts m.body)
-        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)).1) =
+        ((pushedSm ++ smMut) ++ smTail) m.body [] insideBranch (arrayElems ++ Lower.arrayElemsOf m.body)
+        (if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else [])).1) =
       some (objDropOps ++ argLoadOps ++ bodyOpsS) := by
     have h1 := structureFlatIfs_append (structureFlatIfs_of_noFlatIfTokens hNoObj)
       (structureFlatIfs_append (structureFlatIfs_of_noFlatIfTokens hNoArgs) hStructB)
@@ -5508,11 +5570,13 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState) (b : ANFBinding)
+    (stateProt : List String := [])
+    (hSp : Lower.valueHasGetStateScript b.value = false → stateProt = [])
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
     (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
-    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b = some st') :
+    (hChk : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b stateProt = some st') :
     let res := Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm b.name b.value [] insideBranch arrayElems
+      constInts st.sm b.name b.value [] insideBranch arrayElems stateProt
     res.2.1 = st'.sm ∧
     res.2.2 = st'.localBindings ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
@@ -5524,9 +5588,10 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
   dsimp only
   let localBindings := st.localBindings
   unfold checkStatefulBinding at hChk
-  dsimp only [ANFBinding.name, ANFBinding.value] at hChk ⊢
+  dsimp only [ANFBinding.name, ANFBinding.value] at hSp hChk ⊢
   cases val with
   | loadParam n =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? n with
       | none => simp [hD] at hChk
       | some d =>
@@ -5555,6 +5620,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                   typedBind_addBinding hInv.tBind bn v t hMatch, hInv.tParam, hInv.tProp⟩
               · simp [hTag] at hChk
   | loadProp n =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? n with
       | some d =>
           simp only [hD] at hChk
@@ -5653,6 +5719,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                         | refAlias _ | thisRef => simp [checkSConstVal] at hTy
               · simp only [hAllow] at hChk; cases hChk
   | loadConst c =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases c with
       | int i =>
           simp only [Option.some.injEq] at hChk; subst hChk
@@ -5725,6 +5792,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
             ⟨statefulInv_push_dead hNoPush.stkInv bn (.vBigint 0),
              hNoPush.altEmpty, hNoPush.propsInv, hNoPush.tBind, hNoPush.tParam, hNoPush.tProp⟩⟩
   | binOp op l r rt =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hDl : st.sm.depth? l with
       | none => simp [hDl] at hChk
       | some dl =>
@@ -5804,6 +5872,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                         · simp [t1, cl, hTagr] at hChk
               · simp [hTagl] at hChk
   | unaryOp op operand rt =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? operand with
       | none => simp [hD] at hChk
       | some d =>
@@ -5847,6 +5916,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                       typedBind_addBinding hInv.tBind bn v resT hMatchV, hInv.tParam, hInv.tProp⟩
               · simp [hTag] at hChk
   | assert ref =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hD : st.sm.depth? ref with
       | none => simp [hD] at hChk
       | some d =>
@@ -5899,10 +5969,12 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               by simp [runOps, stepNonIf, runOpcode, StackState.pop?, asBool?]⟩
                   · simp [hTag] at hChk
   | deserializeState pre =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       exact sim_statefulBinding_deserializeState progMethods props uc cp γP hDistProps
         budget idx lu outerProt constInts insideBranch arrayElems
         st st' anf stk bn pre loc hInv (by unfold checkStatefulBinding; exact hChk)
   | updateProp propName ref =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       by_cases hRO : props.any (fun q => q.readonly && q.name == propName) = true
       · simp [hRO] at hChk
       · simp only [hRO, Bool.false_eq_true, ↓reduceIte] at hChk
@@ -6042,15 +6114,20 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                       by simpa [smRenamed, sm1, hSm1C, tl0, hRestD] using hSInv2⟩
         · simp [hTag] at hChk
   | getStateScript =>
-      cases hG : checkGetStateScript props st.γProp outerProt st.sm st.tags st.untouched bn with
-      | none => simp [hG] at hChk
+      let gssProt := if stateProt.isEmpty then outerProt else outerProt ++ stateProt
+      cases hG : checkGetStateScript props st.γProp gssProt st.sm st.tags st.untouched bn with
+      | none =>
+          have hG' := hG; dsimp only [gssProt] at hG'
+          rw [hG'] at hChk; cases hChk
       | some resG =>
           rcases resG with ⟨sm', tags'⟩
-          simp only [hG, Option.some.injEq] at hChk; subst hChk
+          have hG' := hG; dsimp only [gssProt] at hG'
+          rw [hG'] at hChk
+          simp only [Option.some.injEq] at hChk; subst hChk
           have hLow := lowerValueP_getStateScript progMethods props budget idx lu outerProt
-            localBindings constInts st.sm bn [] insideBranch arrayElems
+            localBindings constInts st.sm bn [] insideBranch arrayElems stateProt
           rw [hLow]
-          have hStruct := structureFlatIfs_lowerGetStateScriptOpsLive st.sm bn props idx lu outerProt
+          have hStruct := structureFlatIfs_lowerGetStateScriptOpsLive st.sm bn props idx lu gssProt
           have hRun := runOps_getStateScript_stateful hInv.stkInv hInv.propsInv hInv.tProp hG
           refine ⟨hStruct.2.trans hRun.1.symm, rfl, _, hStruct.1, ?_⟩
           cases hSer : ANF.Eval.serializeStatePropsChecked props anf with
@@ -6069,6 +6146,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                  typedBind_addBinding hInv.tBind bn (.vBytes stateBs) .tBytes trivial,
                  hInv.tParam, hInv.tProp⟩⟩
   | addOutput sat vs pre =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hA : checkAddOutput props idx lu outerProt st.γB st.sm st.tags sat vs bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -6091,20 +6169,21 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
               simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, Bind.bind, Except.bind]
           | ok stateBs =>
               simp only [hSer] at hBody
-              cases hOut : ANF.Eval.computeStateOutputChecked cp stateBs satI with
+              have hHasEq := hasStateSection_eq_any props
+              cases hOut : ANF.Eval.computeStateOutputChecked cp stateBs satI (Lower.hasStateSection props) with
               | error e =>
                   simp only [hOut] at hBody
                   obtain ⟨eStk, hE⟩ := hBody
                   right
                   refine ⟨e, eStk, ?_, hE⟩
-                  rw [evalValuePS_addOutput]
+                  rw [evalValuePS_addOutput, ← hHasEq]
                   simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind]
               | ok outBs =>
                   simp only [hOut] at hBody
                   obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
                   left
                   refine ⟨({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.state satI argVs] }).addBinding bn (.vBytes outBs), stk',
-                    by rw [evalValuePS_addOutput]; simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                    by rw [evalValuePS_addOutput, ← hHasEq]; simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                     hRunStk, ?_⟩
                   have hInvOut : StatefulInv cp sm' tags'
                       (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.state satI argVs] }).addBinding bn (.vBytes outBs)) stk' := by
@@ -6115,6 +6194,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                     typedBind_addBinding hInv.tBind bn (.vBytes outBs) .tBytes trivial,
                     hInv.tParam, hInv.tProp⟩
   | addRawOutput sat scr =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hA : checkAddRawOutput idx lu outerProt st.γB st.sm st.tags sat scr bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -6152,6 +6232,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                 typedBind_addBinding hInv.tBind bn (.vBytes outBs) .tBytes trivial,
                 hInv.tParam, hInv.tProp⟩
   | addDataOutput sat scr =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases hA : checkAddRawOutput idx lu outerProt st.γB st.sm st.tags sat scr bn with
       | none => simp [hA] at hChk
       | some resA =>
@@ -6189,6 +6270,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                 typedBind_addBinding hInv.tBind bn (.vBytes outBs) .tBytes trivial,
                 hInv.tParam, hInv.tProp⟩
   | call func args =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       by_cases hExt : isPreimageExtractor func = true
       · simp only [hExt, ↓reduceIte] at hChk
         cases args with
@@ -6319,18 +6401,19 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                 have hLow := lowerValueP_call_computeStateOutput progMethods props budget idx lu
                                   outerProt localBindings constInts st.sm bn pre stateBs amt [] insideBranch arrayElems
                                 rw [hLow]
-                                have hStruct := structureFlatIfs_lowerComputeStateOutputOps st.sm bn pre stateBs amt idx lu outerProt
-                                have hRun := runOps_computeStateOutput_chk hInv.stkInv hInv.tBind hC
+                                have hStruct := structureFlatIfs_lowerComputeStateOutputOps st.sm bn pre stateBs amt idx lu outerProt (Lower.hasStateSection props)
+                                have hRun := runOps_computeStateOutput_chk (Lower.hasStateSection props) hInv.stkInv hInv.tBind hC
                                 obtain ⟨preV, stBs, amtI, hPreL, hStL, hAmtL, hSm', hBody⟩ := hRun
+                                have hHasEq := hasStateSection_eq_any props
                                 have hNotExtCSO : String.startsWith "computeStateOutput" "extract" = false := by decide +kernel
                                 refine ⟨hStruct.2.trans hSm'.symm, rfl, _, hStruct.1, ?_⟩
-                                cases hOut : ANF.Eval.computeStateOutputChecked cp stBs amtI with
+                                cases hOut : ANF.Eval.computeStateOutputChecked cp stBs amtI (Lower.hasStateSection props) with
                                 | error e =>
                                     simp only [hOut] at hBody
                                     obtain ⟨eStk, hE⟩ := hBody
                                     right
                                     refine ⟨e, eStk, ?_, hE⟩
-                                    rw [evalValuePS_call]
+                                    rw [evalValuePS_call, ← hHasEq]
                                     simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPreL,
                                       lookupRef_of_lookupBinding hStL, lookupRef_of_lookupBinding hAmtL,
                                       ANF.Eval.callBuiltinStateful?, hNotExtCSO,
@@ -6341,7 +6424,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                     obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
                                     left
                                     refine ⟨anf.addBinding bn (.vBytes outBs), stk',
-                                      by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPreL, lookupRef_of_lookupBinding hStL, lookupRef_of_lookupBinding hAmtL, ANF.Eval.callBuiltinStateful?, hNotExtCSO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                      by rw [evalValuePS_call, ← hHasEq]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPreL, lookupRef_of_lookupBinding hStL, lookupRef_of_lookupBinding hAmtL, ANF.Eval.callBuiltinStateful?, hNotExtCSO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                       hRunStk,
                                       ⟨hInv', hAlt'.trans hInv.altEmpty, hInv.propsInv,
                                        typedBind_addBinding hInv.tBind bn (.vBytes outBs) .tBytes trivial,
@@ -6740,13 +6823,13 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                     ++ results.filter (fun n => (smBranch.depth? n).isSome)
             let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
             let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
-            cases hThn : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn with
+            cases hThn : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn thn stateProt with
             | none =>
                 have hThn' := hThn
                 dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, ANFBinding.name] at hThn'
                 rw [hThn'] at hChk; simp at hChk
             | some stThn =>
-                cases hEls : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els with
+                cases hEls : checkStatefulBindings progMethods props uc γP budget 0 (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn els stateProt with
                 | none =>
                     have hThn' := hThn; have hEls' := hEls
                     dsimp only [cC, sm1, smBranch, tBranch, innerProt, stThnIn, stElsIn, ANFBinding.name] at hThn' hEls'
@@ -6768,11 +6851,11 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                            hInv.altEmpty, hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
                         have ⟨hSmThn, thnS, hStructThn, hSimThn⟩ :=
                           sim_statefulBindings progMethods props uc cp γP hDistProps budget 0
-                            (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn stThn anf stkBranch thn hInvBranch hPreNone hThn
+                            (Lower.computeLastUses thn) innerProt constInts true arrayElems stThnIn stThn anf stkBranch thn stateProt hInvBranch hPreNone hThn
                         have ⟨hSmEls, elsS, hStructEls, hSimEls⟩ :=
                           sim_statefulBindings progMethods props uc cp γP hDistProps budget 0
-                            (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn stEls anf stkBranch els hInvBranch hPreNone hEls
-                        rw [lowerValueP_ifVal]
+                            (Lower.computeLastUses els) innerProt constInts true arrayElems stElsIn stEls anf stkBranch els stateProt hInvBranch hPreNone hEls
+                        rw [lowerValueP_ifVal (stateProtected := stateProt)]
                         dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
                           Bool.false_eq_true, ↓reduceIte]
                         have hCondRun : runOps (Lower.loadRefLive st.sm cond idx lu outerProt).1 stk = .ok stk1 := hLoadC.1
@@ -6785,6 +6868,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                           hSmThn hSmEls ⟨thnS, hStructThn, hSimThn⟩ ⟨elsS, hStructEls, hSimEls⟩ hChk
           · simp [hTagC] at hChk
   | loop count body iterVar start step =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       by_cases hIn : γP.any (·.1 == iterVar) = true
       · simp [hIn] at hChk
       · have hInF : γP.any (·.1 == iterVar) = false := Bool.eq_false_iff.mpr hIn
@@ -6799,22 +6883,24 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
           | [] => naturalLU
           | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
         let loopLocal := st.localBindings ++ body.map (·.name)
+        let loopStateProt :=
+          if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
         cases hLoop : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-            loopLocal constInts body iterVar insideBranch arrayElems st count with
+            loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt with
         | none =>
             have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, ANFBinding.name] at hLoop'
+            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
             rw [hLoop'] at hChk; cases hChk
         | some stEnd =>
             have hLoop' := hLoop
-            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, ANFBinding.name] at hLoop'
+            dsimp only [outerRefs, naturalLU, nonFinalLU, usedAfterLoop, finalLU, loopLocal, loopStateProt, ANFBinding.name] at hLoop'
             rw [hLoop'] at hChk
             simp only [Option.some.injEq] at hChk; subst hChk
             rw [lowerValueP_loop_stateful]
             have ⟨hSmEnd, opsS, hStructEnd, hSimEnd⟩ :=
               sim_statefulLoopIters progMethods props uc cp γP hDistProps budget finalLU nonFinalLU
                 loopLocal constInts body iterVar hNoIter count insideBranch arrayElems start step st stEnd anf stk count
-                (Nat.le_refl count) hInv hPreNone hLoop
+                (Nat.le_refl count) loopStateProt hInv hPreNone hLoop
             refine ⟨hSmEnd, rfl, opsS, hStructEnd, ?_⟩
             rcases hSimEnd with ⟨anfEnd, stkEnd, hAnfEnd, hStkEnd, hInvEnd⟩ | ⟨e1, e2, hErrA, hErrS⟩
             · left
@@ -6828,6 +6914,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
               rw [hCur0] at hErrA
               refine ⟨e1, e2, by rw [evalValuePS_loop]; simp [hErrA, Bind.bind, Except.bind], hErrS⟩
   | methodCall obj method args =>
+      have hSp0 : stateProt = [] := hSp rfl; subst hSp0
       cases budget with
       | zero => simp at hChk
       | succ budget' =>
@@ -6835,6 +6922,10 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
           | none => simp [hFind] at hChk
           | some m =>
               simp only [hFind] at hChk
+              cases hPriv : m.isPublic with
+              | true => simp [hPriv] at hChk
+              | false =>
+              simp only [hPriv, Bool.false_eq_true, ↓reduceIte] at hChk
               by_cases hDistC : distinctNamesH (m.params.map (·.name)) = true
               ·   simp only [hDistC, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                   by_cases hRawE : (Lower.collectRawSlots m.body).isEmpty = true
@@ -6883,26 +6974,28 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               let stCalleeIn : SCheckState :=
                                 { sm := smArgs, tags := tagsArgs, untouched := st.untouched,
                                   γB := [], γProp := γPropCallee, localBindings := innerLocal }
+                              let bodyStateProt :=
+                                if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
                               cases hBody : checkStatefulBindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                  bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body with
+                                  bodyConstInts insideBranch bodyArrayElems stCalleeIn m.body bodyStateProt with
                               | none =>
                                   have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, ANFBinding.name] at hBody'
+                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
                                   rw [hBody'] at hChk; cases hChk
                               | some stCalleeOut =>
                                   have hBody' := hBody
-                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, ANFBinding.name] at hBody'
+                                  dsimp only [innerLocal, bodyLU, bodyConstInts, bodyArrayElems, γPropCallee, smArgs, tagsArgs, stCalleeIn, exposePre, bodyStateProt, ANFBinding.name] at hBody'
                                   rw [hBody'] at hChk; dsimp only at hChk
                                   let bodyOps := (Lower.lowerBindingsP progMethods props budget' 0 bodyLU outerProt
-                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems).1
+                                    innerLocal bodyConstInts smArgs m.body [] insideBranch bodyArrayElems bodyStateProt).1
                                   cases hStructB : structureFlatIfs bodyOps with
                                   | none =>
                                       have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, ANFBinding.name] at hStructB'
+                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
                                       rw [hStructB'] at hChk; cases hChk
                                   | some bodyOpsS =>
                                       have hStructB' := hStructB
-                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, ANFBinding.name] at hStructB'
+                                      dsimp only [bodyOps, innerLocal, bodyLU, bodyConstInts, bodyArrayElems, smArgs, bodyStateProt, ANFBinding.name] at hStructB'
                                       rw [hStructB'] at hChk; dsimp only at hChk
                                       cases hDep : opsDepthSafe bodyOpsS (pushedSm.length + smMut.length) with
                                       | none => simp [hDep] at hChk
@@ -6945,7 +7038,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                   · exact hT
                                                 have ⟨hSmBody, bodyOpsS2, hStructB2⟩ :=
                                                   lowerStateful_sm_struct_bindings progMethods props uc ΓC budget' 0 bodyLU outerProt
-                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body hBody
+                                                    bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut m.body bodyStateProt hBody
                                                 have hBodySim : ∀ anfC stkC,
                                                     SStateInv props cp ΓC γPropCallee smArgs tagsArgs st.untouched [] anfC stkC →
                                                     (((!props.any (·.name == "txPreimage")) = true) → lookupType ΓC "txPreimage" = none → anfC.lookupParam "txPreimage" = none) →
@@ -6955,13 +7048,13 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                   intro anfC stkC hInvC hPreC
                                                   have ⟨_, opsS', hS', hSim'⟩ :=
                                                     sim_statefulBindings progMethods props uc cp ΓC hDistProps budget' 0 bodyLU outerProt
-                                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut anfC stkC m.body hInvC hPreC hBody
+                                                      bodyConstInts insideBranch bodyArrayElems stCalleeIn stCalleeOut anfC stkC m.body bodyStateProt hInvC hPreC hBody
                                                   have hEqOps : opsS' = bodyOpsS := Option.some.inj (hS'.symm.trans hStructB)
                                                   rw [← hEqOps]; exact hSim'
                                                 exact sim_statefulMethodCall_post progMethods props uc cp γP budget' idx lu outerProt
                                                   constInts insideBranch arrayElems st st' stCalleeOut anf stk bn obj method args
                                                   m ΓC lastB revRest smPostObj pushedSm smOuter smMut smTail tagsPostObj tagsOuter tagsMut tagsTail
-                                                  bodyOpsS h' retTy hFind hDistC hRawNil hΓC hRev hObj hArgs hSplit hExpParts.1 hExpParts.2
+                                                  bodyOpsS h' retTy hFind hPriv hDistC hRawNil hΓC hRev hObj hArgs hSplit hExpParts.1 hExpParts.2
                                                   hSmBody hStructB hDep hLastTy hTailSm hTailTags hPropSafe hPreOutOk hInv hPreNone hBodySim hChk
                                               · have hGF :
                                                     (((stCalleeOut.sm.drop h' == smTail) &&
@@ -6992,11 +7085,12 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState) (bs : List ANFBinding)
+    (stateProt : List String := [])
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
     (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
-    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs = some st') :
+    (hChk : checkStatefulBindings progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt = some st') :
     let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-      constInts st.sm bs [] insideBranch arrayElems
+      constInts st.sm bs [] insideBranch arrayElems stateProt
     res.2 = st'.sm ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
       SimResultS props cp γP st'
@@ -7011,16 +7105,68 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
   | cons b rest =>
       cases b; rename_i bn bv bl
       unfold checkStatefulBindings at hChk
-      cases hB : checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st ⟨bn, bv, bl⟩ with
-      | none => simp [hB] at hChk
-      | some st1 =>
-          simp only [hB] at hChk
-          have ⟨hSm1, hLB1, ops1S, hS1, hSim1⟩ :=
-            sim_statefulBinding progMethods props uc cp γP hDistProps budget idx lu outerProt
-              constInts insideBranch arrayElems st st1 anf stk ⟨bn, bv, bl⟩ hInv hPreNone hB
-          dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1 hSim1
-          cases rest with
-          | nil =>
+      dsimp only [ANFBinding.value] at hChk
+      split at hChk
+      · cases hChk
+      · rename_i st1 hB
+        have ⟨hSm1, hLB1, ops1S, hS1, hSim1⟩ :=
+          sim_statefulBinding progMethods props uc cp γP hDistProps budget idx lu outerProt
+            constInts insideBranch arrayElems st st1 anf stk ⟨bn, bv, bl⟩
+            (stateProt := if Lower.valueHasGetStateScript bv then
+              Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
+            (fun h => by dsimp only [ANFBinding.value] at h; simp only [h, Bool.false_eq_true, ↓reduceIte]) hInv hPreNone hB
+        dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1 hSim1
+        cases rest with
+        | nil =>
+            unfold Lower.lowerBindingsP
+            simp only [hSm1, hLB1]
+            rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
+            · have hPre1 : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf1.lookupParam "txPreimage" = none := by
+                intro hEx hN
+                cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
+                | error _ => simp [hV, Bind.bind, Except.bind] at hAnf1
+                | ok p =>
+                    rcases p with ⟨v, s1⟩
+                    simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
+                    subst hAnf1
+                    exact evalValuePSFuel_lookupParam_none props uc cp progMethods "txPreimage" budget anf s1 bv v (hPreNone hEx hN) hV
+              have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
+                sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
+                  constInts insideBranch arrayElems st1 st' anf1 stk1 [] stateProt hInv1 hPre1 hChk
+              refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
+              rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]
+              dsimp only at hAnf1 ⊢
+              cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
+              | error e => simp [hV, Bind.bind, Except.bind] at hAnf1
+              | ok p =>
+                  rcases p with ⟨v, s1⟩
+                  simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
+                  subst hAnf1
+                  exact hSim2
+            · have ⟨hSm2, ops2S, hS2⟩ :=
+                lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
+                  constInts insideBranch arrayElems st1 st' [] stateProt hChk
+              refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
+              rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hErrS]
+              cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
+              | error e => exact ⟨e, e2, rfl, rfl⟩
+              | ok p =>
+                  rcases p with ⟨v, s1⟩
+                  simp [hV, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
+        | cons b2 rest' =>
+            cases b2; rename_i mBn mBv mBl
+            dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+            have hFallback :
+                checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
+                  insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt = some st' →
+                let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
+                  constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems stateProt
+                res.2 = st'.sm ∧
+                ∃ opsS, structureFlatIfs res.1 = some opsS ∧
+                  SimResultS props cp γP st'
+                    (ANF.Eval.evalBindingsPSFuel props uc cp budget progMethods anf (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest'))
+                    (runOps opsS stk) := by
+              intro hRest
               unfold Lower.lowerBindingsP
               simp only [hSm1, hLB1]
               rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
@@ -7035,7 +7181,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                       exact evalValuePSFuel_lookupParam_none props uc cp progMethods "txPreimage" budget anf s1 bv v (hPreNone hEx hN) hV
                 have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
                   sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
-                    constInts insideBranch arrayElems st1 st' anf1 stk1 [] hInv1 hPre1 hChk
+                    constInts insideBranch arrayElems st1 st' anf1 stk1 (⟨mBn, mBv, mBl⟩ :: rest') stateProt hInv1 hPre1 hRest
                 refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
                 rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]
                 dsimp only at hAnf1 ⊢
@@ -7048,7 +7194,7 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                     exact hSim2
               · have ⟨hSm2, ops2S, hS2⟩ :=
                   lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                    constInts insideBranch arrayElems st1 st' [] hChk
+                    constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') stateProt hRest
                 refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
                 rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hErrS]
                 cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
@@ -7056,130 +7202,83 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
                 | ok p =>
                     rcases p with ⟨v, s1⟩
                     simp [hV, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
-          | cons b2 rest' =>
-              cases b2; rename_i mBn mBv mBl
-              dsimp only [ANFBinding.name, ANFBinding.value] at hChk
-              have hFallback :
-                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
-                    insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') = some st' →
-                  let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
-                    constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems
-                  res.2 = st'.sm ∧
-                  ∃ opsS, structureFlatIfs res.1 = some opsS ∧
-                    SimResultS props cp γP st'
-                      (ANF.Eval.evalBindingsPSFuel props uc cp budget progMethods anf (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest'))
-                      (runOps opsS stk) := by
-                intro hRest
-                unfold Lower.lowerBindingsP
-                simp only [hSm1, hLB1]
-                rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
-                · have hPre1 : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf1.lookupParam "txPreimage" = none := by
-                    intro hEx hN
-                    cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
-                    | error _ => simp [hV, Bind.bind, Except.bind] at hAnf1
-                    | ok p =>
-                        rcases p with ⟨v, s1⟩
-                        simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
-                        subst hAnf1
-                        exact evalValuePSFuel_lookupParam_none props uc cp progMethods "txPreimage" budget anf s1 bv v (hPreNone hEx hN) hV
-                  have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
-                    sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
-                      constInts insideBranch arrayElems st1 st' anf1 stk1 (⟨mBn, mBv, mBl⟩ :: rest') hInv1 hPre1 hRest
-                  refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
-                  rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]
-                  dsimp only at hAnf1 ⊢
-                  cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
-                  | error e => simp [hV, Bind.bind, Except.bind] at hAnf1
-                  | ok p =>
-                      rcases p with ⟨v, s1⟩
-                      simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
-                      subst hAnf1
-                      exact hSim2
-                · have ⟨hSm2, ops2S, hS2⟩ :=
-                    lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                      constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') hRest
-                  refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
-                  rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hErrS]
-                  cases hV : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf bv with
-                  | error e => exact ⟨e, e2, rfl, rfl⟩
-                  | ok p =>
-                      rcases p with ⟨v, s1⟩
-                      simp [hV, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
-              split at hChk
-              · rename_i di mFunc mArgs
-                cases hMk : checkStatefulMerkle (idx + 1) lu outerProt constInts st1 mBn mFunc mArgs bn di with
-                | none =>
-                    rw [hMk] at hChk
-                    exact hFallback hChk
-                | some st2 =>
-                    rw [hMk] at hChk
-                    unfold Lower.lowerBindingsP
-                    simp only [hSm1, hLB1]
-                    unfold Lower.lowerBindingsP
-                    rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
-                    · have hVal1 : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.loadConst (.int di)) =
-                          .ok (.vBigint di, anf) := by
-                        unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
-                      simp only [hVal1, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
-                      subst hAnf1
-                      have hDepthRes : (anf.addBinding bn (.vBigint di)).resolveRef bn = some (.vBigint di) := by
-                        simp [ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
-                      have ⟨hSm2, hLB2, ops2S, hS2, hSim2⟩ :=
-                        sim_statefulBinding_merkle progMethods props uc cp γP budget (idx + 1) lu outerProt
-                          constInts insideBranch arrayElems hDepthRes hMk hInv1
-                      simp only [hSm2, hLB2, Nat.add_assoc]
-                      have hMkCallEq : ANF.Eval.evalValuePSFuel props uc cp budget progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) =
-                          ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) := by
-                        unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePS ANF.Eval.evalValuePSNoCall; rfl
-                      rcases hSim2 with ⟨anf2, stk2, hAnf2, hStk2, hInv2⟩ | ⟨e1, e2, hErrA2, hErrS2⟩
-                      · have hPre2 : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf2.lookupParam "txPreimage" = none := by
-                          intro hEx hN
-                          cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
-                          | error _ => simp [hV2, Bind.bind, Except.bind] at hAnf2
-                          | ok p =>
-                              rcases p with ⟨v2, s2⟩
-                              simp only [hV2, Bind.bind, Except.bind, Except.ok.injEq] at hAnf2
-                              subst hAnf2
-                              have hV2' : ANF.Eval.evalValuePSNoCall props uc cp (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) = .ok (v2, s2) := by
-                                unfold ANF.Eval.evalValuePS at hV2; unfold ANF.Eval.evalValuePSNoCall; exact hV2
-                              have hP := evalValuePSNoCall_params_eq_nonNest props uc cp (anf.addBinding bn (.vBigint di)) s2 (.call mFunc mArgs) v2
-                                (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hV2'
-                              unfold ANF.Eval.State.lookupParam at hPreNone ⊢
-                              simpa [ANF.Eval.State.addBinding, hP] using hPreNone hEx hN
-                        have ⟨hSm3, ops3S, hS3, hSim3⟩ :=
-                          sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 2) lu outerProt
-                            constInts insideBranch arrayElems st2 st' anf2 stk2 rest' hInv2 hPre2 hChk
-                        refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
-                          structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), ?_⟩
-                        rw [ANF.Eval.evalBindingsPSFuel.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
-                        rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]; dsimp only
-                        rw [runOps_append, hStk2]; dsimp only
-                        rw [hMkCallEq]
+            split at hChk
+            · rename_i di mFunc mArgs
+              cases hMk : checkStatefulMerkle (idx + 1) lu outerProt constInts st1 mBn mFunc mArgs bn di with
+              | none =>
+                  rw [hMk] at hChk
+                  exact hFallback hChk
+              | some st2 =>
+                  rw [hMk] at hChk
+                  unfold Lower.lowerBindingsP
+                  simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte] at hSm1 hLB1 hS1 ⊢
+                  simp only [hSm1, hLB1]
+                  unfold Lower.lowerBindingsP
+                  simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte]
+                  rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
+                  · have hVal1 : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.loadConst (.int di)) =
+                        .ok (.vBigint di, anf) := by
+                      unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
+                    simp only [hVal1, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
+                    subst hAnf1
+                    have hDepthRes : (anf.addBinding bn (.vBigint di)).resolveRef bn = some (.vBigint di) := by
+                      simp [ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
+                    have ⟨hSm2, hLB2, ops2S, hS2, hSim2⟩ :=
+                      sim_statefulBinding_merkle progMethods props uc cp γP budget (idx + 1) lu outerProt
+                        constInts insideBranch arrayElems hDepthRes hMk hInv1
+                    simp only [hSm2, hLB2, Nat.add_assoc]
+                    have hMkCallEq : ANF.Eval.evalValuePSFuel props uc cp budget progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) =
+                        ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) := by
+                      unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePS ANF.Eval.evalValuePSNoCall; rfl
+                    rcases hSim2 with ⟨anf2, stk2, hAnf2, hStk2, hInv2⟩ | ⟨e1, e2, hErrA2, hErrS2⟩
+                    · have hPre2 : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf2.lookupParam "txPreimage" = none := by
+                        intro hEx hN
                         cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
-                        | error e => simp [hV2, Bind.bind, Except.bind] at hAnf2
+                        | error _ => simp [hV2, Bind.bind, Except.bind] at hAnf2
                         | ok p =>
                             rcases p with ⟨v2, s2⟩
                             simp only [hV2, Bind.bind, Except.bind, Except.ok.injEq] at hAnf2
                             subst hAnf2
-                            exact hSim3
-                      · have ⟨hSm3, ops3S, hS3⟩ :=
-                          lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
-                            constInts insideBranch arrayElems st2 st' rest' hChk
-                        refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
-                          structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), Or.inr ?_⟩
-                        rw [ANF.Eval.evalBindingsPSFuel.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
-                        rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]; dsimp only
-                        rw [runOps_append, hErrS2, hMkCallEq]
-                        cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
-                        | error e => exact ⟨e, e2, rfl, rfl⟩
-                        | ok p =>
-                            rcases p with ⟨v2, s2⟩
-                            simp [hV2, Bind.bind, Except.bind] at hErrA2
-                    · have hVal1 : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.loadConst (.int di)) =
-                          .ok (.vBigint di, anf) := by
-                        unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
-                      simp [hVal1, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
-              · exact hFallback hChk
+                            have hV2' : ANF.Eval.evalValuePSNoCall props uc cp (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) = .ok (v2, s2) := by
+                              unfold ANF.Eval.evalValuePS at hV2; unfold ANF.Eval.evalValuePSNoCall; exact hV2
+                            have hP := evalValuePSNoCall_params_eq_nonNest props uc cp (anf.addBinding bn (.vBigint di)) s2 (.call mFunc mArgs) v2
+                              (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hV2'
+                            unfold ANF.Eval.State.lookupParam at hPreNone ⊢
+                            simpa [ANF.Eval.State.addBinding, hP] using hPreNone hEx hN
+                      have ⟨hSm3, ops3S, hS3, hSim3⟩ :=
+                        sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 2) lu outerProt
+                          constInts insideBranch arrayElems st2 st' anf2 stk2 rest' stateProt hInv2 hPre2 hChk
+                      refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
+                        structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), ?_⟩
+                      rw [ANF.Eval.evalBindingsPSFuel.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
+                      rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]; dsimp only
+                      rw [runOps_append, hStk2]; dsimp only
+                      rw [hMkCallEq]
+                      cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
+                      | error e => simp [hV2, Bind.bind, Except.bind] at hAnf2
+                      | ok p =>
+                          rcases p with ⟨v2, s2⟩
+                          simp only [hV2, Bind.bind, Except.bind, Except.ok.injEq] at hAnf2
+                          subst hAnf2
+                          exact hSim3
+                    · have ⟨hSm3, ops3S, hS3⟩ :=
+                        lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
+                          constInts insideBranch arrayElems st2 st' rest' stateProt hChk
+                      refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
+                        structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), Or.inr ?_⟩
+                      rw [ANF.Eval.evalBindingsPSFuel.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
+                      rw [ANF.Eval.evalBindingsPSFuel.eq_2, runOps_append, hStk1]; dsimp only
+                      rw [runOps_append, hErrS2, hMkCallEq]
+                      cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
+                      | error e => exact ⟨e, e2, rfl, rfl⟩
+                      | ok p =>
+                          rcases p with ⟨v2, s2⟩
+                          simp [hV2, Bind.bind, Except.bind] at hErrA2
+                  · have hVal1 : ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.loadConst (.int di)) =
+                        .ok (.vBigint di, anf) := by
+                      unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
+                    simp [hVal1, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
+            · exact hFallback hChk
 termination_by (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; subst_vars; simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -7193,13 +7292,13 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
     (totalCount : Nat)
     (insideBranch : Bool) (arrayElems : List (String × List String))
     (start step : Int) (st st' : SCheckState) (anf : ANF.Eval.State) (stk : StackState)
-    (rem : Nat) (hRemLe : rem ≤ totalCount)
+    (rem : Nat) (hRemLe : rem ≤ totalCount) (stateProt : List String := [])
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk)
     (hPreNone : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none → anf.lookupParam "txPreimage" = none)
     (hChk : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
-      loopLocal constInts body iterVar insideBranch arrayElems st rem = some st') :
+      loopLocal constInts body iterVar insideBranch arrayElems st rem stateProt = some st') :
     let res := Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
-      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step
+      loopLocal constInts body iterVar totalCount st.sm rem [] insideBranch arrayElems start step stateProt
     res.2 = st'.sm ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
       SimResultS props cp γP st'
@@ -7208,7 +7307,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
   cases rem with
   | zero =>
       simp only [checkStatefulLoopIters, Option.some.injEq] at hChk; subst hChk
-      rw [lowerLoopItersP_zero]
+      rw [lowerLoopItersP_zero (stateProt := stateProt)]
       refine ⟨rfl, [], structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens]), Or.inl ?_⟩
       exact ⟨anf, stk, by unfold ANF.Eval.runLoopPSFuel; rfl, by simp [runOps], hInv⟩
   | succ rem' =>
@@ -7218,7 +7317,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
       let stIter : SCheckState :=
         { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, localBindings := loopLocal }
       cases hB : checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
-          budget 0 luIter [] constInts insideBranch arrayElems stIter body with
+          budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt with
       | none =>
           have hB' := hB; dsimp only [luIter, stIter] at hB'; rw [hB'] at hChk; cases hChk
       | some stAfter =>
@@ -7246,7 +7345,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
           have ⟨hSmAfter, bodyOpsS, hStructBody, hSimBody⟩ :=
             sim_statefulBindings progMethods props uc cp ((iterVar, .tInt) :: γP) hDistProps
               budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter
-              { anf with params := (iterVar, .vBigint cur) :: anf.params } (stk.push (.vBigint cur)) body hInvIter hPreIter hB
+              { anf with params := (iterVar, .vBigint cur) :: anf.params } (stk.push (.vBigint cur)) body stateProt hInvIter hPreIter hB
           let smClean := (Lower.iterVarCleanup stAfter.sm iterVar).2
           let tagsClean :=
             match stAfter.sm with
@@ -7260,7 +7359,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
             | some d => cases d <;> simp [noFlatIfTokens]
           have hStructPush := structureFlatIfs_of_noFlatIfTokens (ops := [StackOp.push (.bigint iVal)]) (by simp [noFlatIfTokens])
           have hStructDrop := structureFlatIfs_of_noFlatIfTokens hNoDrop
-          rw [lowerLoopItersP_succ]
+          rw [lowerLoopItersP_succ (stateProt := stateProt)]
           dsimp only [luIter, stIter] at hSmAfter hStructBody
           simp only [hSmAfter]
           have hRunPush : runOps [StackOp.push (.bigint iVal)] stk = .ok (stk.push (.vBigint cur)) := by
@@ -7362,7 +7461,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
               sim_statefulLoopIters progMethods props uc cp γP hDistProps budget finalLU nonFinalLU
                 loopLocal constInts body iterVar hNoIter totalCount insideBranch arrayElems start step stClean st'
                 { anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } stkClean rem' (by omega)
-                hInvClean hPreClean hChk
+                stateProt hInvClean hPreClean hChk
             refine ⟨hSmRest, _, structureFlatIfs_append (structureFlatIfs_append (structureFlatIfs_append hStructPush hStructBody) hStructDrop) hStructRest, ?_⟩
             rw [runOps_append, runOps_append, runOps_append, hRunPush]; dsimp only
             rw [hStkAfter]; dsimp only; rw [hRunClean]; dsimp only
@@ -7372,7 +7471,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
             rw [← hNextCur]; exact hSimRest
           · have ⟨hSmRest, restOpsS, hStructRest⟩ :=
               lowerStateful_sm_struct_loopIters progMethods props uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' hChk
+                loopLocal constInts body iterVar totalCount insideBranch arrayElems start step stClean st' rem' stateProt hChk
             refine ⟨hSmRest, _, structureFlatIfs_append (structureFlatIfs_append (structureFlatIfs_append hStructPush hStructBody) hStructDrop) hStructRest, Or.inr ?_⟩
             rw [runOps_append, runOps_append, runOps_append, hRunPush]; dsimp only
             rw [hErrS]

@@ -2522,8 +2522,8 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                    bnA (.assert bnW) rawSlots false arrayElems
                                                                                                                  (wOps ++ aOps, aSm)) := by
                                                                                                               intro sm' lb'
-                                                                                                              rw [Lower.lowerBindingsP]; dsimp only
-                                                                                                              rw [Lower.lowerBindingsP]; dsimp only
+                                                                                                              rw [Lower.lowerBindingsP]; simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte]
+                                                                                                              rw [Lower.lowerBindingsP]; simp only [Lower.valueHasGetStateScript, Bool.false_eq_true, ↓reduceIte]
                                                                                                               rw [Lower.lowerBindingsP]; simp
                                                                                                             -- Split `lowerBindingsP ... (prefixBs ++ [bW, bA])`.
                                                                                                             have hApp2 : ∀ (bs1 bs2 : List ANFBinding) (idx0 : Nat) (lb0 : List String) (smStart : StackMap) (tgStart : List SlotTag) (G0 GP0 : List (String × ValType)) (st1 : CFAbstract),
@@ -2554,9 +2554,12 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                       have ⟨hSm0, hLb0⟩ := lowerValueP_sm_eq_of_checkCF p.methods p.properties paramNames
                                                                                                                         Lower.defaultInlineBudget idx0 lastUses [] lb0 constInts rawSlots false arrayElems
                                                                                                                         smStart tgStart G0 GP0 n0 v0 stMid0 hcv
+                                                                                                                      have hNoGss := valueHasGetStateScript_eq_false_of_checkCF p.methods p.properties paramNames
+                                                                                                                        Lower.defaultInlineBudget idx0 lastUses [] lb0 constInts rawSlots false arrayElems
+                                                                                                                        smStart tgStart G0 GP0 n0 v0 stMid0 hcv
                                                                                                                       simp only [List.cons_append, List.length_cons]
                                                                                                                       rw [Lower.lowerBindingsP, Lower.lowerBindingsP]
-                                                                                                                      dsimp only
+                                                                                                                      simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
                                                                                                                       rw [hSm0, hLb0, ih bs2 (idx0 + 1) stMid0.lb stMid0.sm stMid0.tags stMid0.Γ stMid0.ΓP st1 hc]
                                                                                                                       simp [Nat.add_assoc, Nat.add_comm 1, List.append_assoc]
                                                                                                             have hWotsLow := lowerValueP_call_verifyWOTSPlus p.methods p.properties

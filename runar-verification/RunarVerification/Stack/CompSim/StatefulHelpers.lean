@@ -75,32 +75,32 @@ theorem structureFlatIfs_ifOp_none_of_noFlat {thn : List StackOp}
             | succ _ => rfl
           simp [hNil]
 
-@[local simp] private theorem callBuiltinStateful?_safediv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "safediv" args t = ANF.Eval.callBuiltinStateful? cp "safediv" args ByteArray.empty := rfl
-@[local simp] private theorem callBuiltinStateful?_safemod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "safemod" args t = ANF.Eval.callBuiltinStateful? cp "safemod" args ByteArray.empty := rfl
-@[local simp] private theorem callBuiltinStateful?_divmod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "divmod" args t = ANF.Eval.callBuiltinStateful? cp "divmod" args ByteArray.empty := rfl
-@[local simp] private theorem callBuiltinStateful?_percentOf_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "percentOf" args t = ANF.Eval.callBuiltinStateful? cp "percentOf" args ByteArray.empty := rfl
-@[local simp] private theorem callBuiltinStateful?_mulDiv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "mulDiv" args t = ANF.Eval.callBuiltinStateful? cp "mulDiv" args ByteArray.empty := rfl
-@[local simp] private theorem callBuiltinStateful?_clamp_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "clamp" args t = ANF.Eval.callBuiltinStateful? cp "clamp" args ByteArray.empty := rfl
-@[local simp] private theorem callBuiltinStateful?_sign_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "sign" args t = ANF.Eval.callBuiltinStateful? cp "sign" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_safediv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "safediv" args t hs = ANF.Eval.callBuiltinStateful? cp "safediv" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_safemod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "safemod" args t hs = ANF.Eval.callBuiltinStateful? cp "safemod" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_divmod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "divmod" args t hs = ANF.Eval.callBuiltinStateful? cp "divmod" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_percentOf_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "percentOf" args t hs = ANF.Eval.callBuiltinStateful? cp "percentOf" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_mulDiv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "mulDiv" args t hs = ANF.Eval.callBuiltinStateful? cp "mulDiv" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_clamp_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "clamp" args t hs = ANF.Eval.callBuiltinStateful? cp "clamp" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_sign_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
+    ANF.Eval.callBuiltinStateful? cp "sign" args t hs = ANF.Eval.callBuiltinStateful? cp "sign" args ByteArray.empty := rfl
 
 private theorem callBuiltinStateful_of_not_extract {cp : ByteArray} {func : String} {args : List Value}
-    {txCtx : ByteArray}
+    {txCtx : ByteArray} {hs : Bool}
     (h : ANF.Eval.isStatefulBuiltinOverride func = false) :
-    ANF.Eval.callBuiltinStateful? cp func args txCtx = ANF.Eval.callBuiltin? func args txCtx :=
+    ANF.Eval.callBuiltinStateful? cp func args txCtx hs = ANF.Eval.callBuiltin? func args txCtx :=
   ANF.Eval.callBuiltinStateful?_of_not_override h
 
 theorem evalValuePS_call_helper (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     (methods : List ANFMethod) (s : ANF.Eval.State) (func : String) (args : List String) :
     ANF.Eval.evalValuePS props uc cp methods s (.call func args) =
       (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
-          match ← ANF.Eval.callBuiltinStateful? cp func argVals s.txCtx with
+          match ← ANF.Eval.callBuiltinStateful? cp func argVals s.txCtx (props.any (fun p => !p.readonly)) with
           | some v => return (v, s)
           | none => .error (.unsupported s!"call {func}")) := by
   unfold ANF.Eval.evalValuePS; rfl
@@ -963,9 +963,9 @@ theorem lowerValueP_loop_stateful (progMethods : List ANFMethod) (props : List A
     (sm : StackMap) (bn : String)
     (count : Nat) (body : List ANFBinding) (iterVar : String) (start step : Int)
     (rawSlots : List String) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) :
+    (arrayElems : List (String × List String)) (stateProt : List String := []) :
     Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
-      constInts sm bn (.loop count body iterVar start step) rawSlots insideBranch arrayElems =
+      constInts sm bn (.loop count body iterVar start step) rawSlots insideBranch arrayElems stateProt =
     (let outerRefs := Lower.bodyOuterRefs body iterVar
      let naturalLU := Lower.computeLastUses body
      let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
@@ -975,10 +975,12 @@ theorem lowerValueP_loop_stateful (progMethods : List ANFMethod) (props : List A
        | []     => naturalLU
        | _ :: _ => Lower.clampLastUsesForOuter naturalLU usedAfterLoop body.length
      let loopLocal := localBindings ++ body.map (fun b => b.name)
+     let loopStateProt :=
+       if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames props else []
      let (ops, smPostLoop) :=
        Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
          loopLocal constInts body iterVar count sm count rawSlots insideBranch
-         arrayElems start step
+         arrayElems start step loopStateProt
      (ops, smPostLoop, localBindings)) := by
   unfold Lower.lowerValueP; rfl
 
@@ -987,10 +989,11 @@ theorem lowerLoopItersP_zero (progMethods : List ANFMethod) (props : List ANFPro
     (loopLocal : List String) (constInts : List (String × Int))
     (body : List ANFBinding) (iterVar : String) (totalCount : Nat) (sm : StackMap)
     (rawSlots : List String) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) (start step : Int) :
+    (arrayElems : List (String × List String)) (start step : Int)
+    (stateProt : List String := []) :
     Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
       loopLocal constInts body iterVar totalCount sm 0 rawSlots insideBranch
-      arrayElems start step = ([], sm) := by
+      arrayElems start step stateProt = ([], sm) := by
   unfold Lower.lowerLoopItersP; rfl
 
 theorem lowerLoopItersP_succ (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -998,10 +1001,11 @@ theorem lowerLoopItersP_succ (progMethods : List ANFMethod) (props : List ANFPro
     (loopLocal : List String) (constInts : List (String × Int))
     (body : List ANFBinding) (iterVar : String) (totalCount : Nat) (sm : StackMap)
     (rem : Nat) (rawSlots : List String) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) (start step : Int) :
+    (arrayElems : List (String × List String)) (start step : Int)
+    (stateProt : List String := []) :
     Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
       loopLocal constInts body iterVar totalCount sm (rem + 1) rawSlots insideBranch
-      arrayElems start step =
+      arrayElems start step stateProt =
     (let i : Nat := totalCount - (rem + 1)
      let iVal : Int :=
        if start == 0 && step == 1 then Int.ofNat i
@@ -1010,12 +1014,12 @@ theorem lowerLoopItersP_succ (progMethods : List ANFMethod) (props : List ANFPro
      let smIter := sm.push iterVar
      let (iterBodyOps, smAfter) :=
        Lower.lowerBindingsP progMethods props budget 0 lu [] loopLocal constInts
-         smIter body rawSlots insideBranch arrayElems
+         smIter body rawSlots insideBranch arrayElems stateProt
      let (dropOps, smClean) := Lower.iterVarCleanup smAfter iterVar
      let (restOps, smEnd) :=
        Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
          loopLocal constInts body iterVar totalCount smClean rem rawSlots insideBranch
-         arrayElems start step
+         arrayElems start step stateProt
      ([StackOp.push (.bigint iVal)] ++ iterBodyOps ++ dropOps ++ restOps, smEnd)) := by
   conv => lhs; unfold Lower.lowerLoopItersP
 
@@ -1207,9 +1211,11 @@ theorem lowerValueP_methodCall_some_stateful (progMethods : List ANFMethod) (pro
     (sm : StackMap) (bn obj method : String) (args : List String)
     (rawSlots : List String) (insideBranch : Bool)
     (arrayElems : List (String × List String)) (m : ANFMethod)
-    (hFind : Lower.lookupMethod progMethods method = some m) :
+    (hFind : Lower.lookupMethod progMethods method = some m)
+    (hPriv : m.isPublic = false)
+    (stateProt : List String := []) :
     Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt localBindings
-      constInts sm bn (.methodCall obj method args) rawSlots insideBranch arrayElems =
+      constInts sm bn (.methodCall obj method args) rawSlots insideBranch arrayElems stateProt =
     (let (objDropOps, smPostObj) : (List StackOp × StackMap) :=
        match sm.depth? obj with
        | some _ =>
@@ -1224,10 +1230,12 @@ theorem lowerValueP_methodCall_some_stateful (progMethods : List ANFMethod) (pro
      let bodyConstInts := constInts ++ Lower.collectConstInts m.body
      let bodyRawSlots := rawSlots ++ Lower.collectRawSlots m.body
      let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
+     let bodyStateProt :=
+       if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
      let (bodyOps, smAfterBody) :=
        Lower.lowerBindingsP progMethods props budget' 0 bodyLastUses outerProt
          innerLocalBindings bodyConstInts smArgs m.body bodyRawSlots insideBranch
-         bodyArrayElems
+         bodyArrayElems bodyStateProt
      let smFinal : StackMap :=
        match m.body.reverse with
        | (.mk lastName _ _) :: _ =>
@@ -1239,7 +1247,7 @@ theorem lowerValueP_methodCall_some_stateful (progMethods : List ANFMethod) (pro
        | [] => smAfterBody
      (objDropOps ++ argLoads ++ bodyOps, smFinal, innerLocalBindings)) := by
   unfold Lower.lowerValueP
-  simp only [hFind]
+  simp only [hFind, hPriv, Bool.false_eq_true, ↓reduceIte]
   rfl
 
 /-- Decidable argument loader for stateful private `.methodCall` matching
@@ -2097,7 +2105,7 @@ theorem evalValuePSNoCall_props_eq (props : List ANFProperty) (uc : Bool) (cp : 
   | s, s', .call func args, _, _, h => by
       unfold ANF.Eval.evalValuePSNoCall at h
       cases h1 : args.mapM (ANF.Eval.lookupRef s) with | error _ => simp [h1, Bind.bind, Except.bind] at h | ok vs =>
-      cases h2 : ANF.Eval.callBuiltinStateful? cp func vs s.txCtx with
+      cases h2 : ANF.Eval.callBuiltinStateful? cp func vs s.txCtx (props.any (fun p => !p.readonly)) with
       | error _ => simp [h1, h2, Bind.bind, Except.bind] at h
       | ok opt =>
           cases opt with
@@ -2193,7 +2201,7 @@ theorem evalValuePSNoCall_props_eq (props : List ANFProperty) (uc : Bool) (cp : 
       | error _ => simp [h4] at h
       | ok sb =>
           simp only [h4] at h
-          cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI with
+          cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI (props.any (fun p => !p.readonly)) with
           | error _ => simp [h5] at h
           | ok _ => simp only [h5, Except.ok.injEq, Prod.mk.injEq] at h; rw [← h.2]
   | s, s', .addRawOutput sat sb, _, _, h => by
