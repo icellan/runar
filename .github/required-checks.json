@@ -1,19 +1,22 @@
 {
   "_comment": [
     "R-104. Branch protection lives in GitHub settings, not in the checkout, so",
-    "from the repository alone every gate in ci.yml is advisory: nothing here",
+    "from the repository alone every gate in CI is advisory: nothing here",
     "could prove that a red conformance run stops a merge.",
     "",
-    "This file is the project's CLAIM about which ci.yml jobs must be required",
-    "status checks on the protected branch. Two things check it:",
+    "This file is the project's CLAIM about which jobs must be required status",
+    "checks on the protected branch. `workflow` is the file under",
+    ".github/workflows that holds the job; without it the job is in ci.yml",
+    "(F-0089). Two things check the claim:",
     "",
     "  * .github/scripts/check-required-checks.mjs, run by the",
     "    'required-checks' workflow, asks the GitHub API for the branch's",
     "    ACTUAL required checks and fails if any name below is missing;",
     "  * tests/required-checks-manifest.test.ts keeps the claim honest without",
-    "    any network: every `job` must exist in ci.yml, every `check` must match",
-    "    that job's display name, and every job in ci.yml must appear in exactly",
-    "    one of the two lists.",
+    "    any network: every `job` must exist in its workflow, every `check` must",
+    "    match that job's display name, every job in every workflow must appear",
+    "    in exactly one of the two lists, and every required job must run on",
+    "    every pull request and in the merge queue.",
     "",
     "`check` is the name GitHub shows (a job's `name:` if it has one, otherwise",
     "its id) — that string, not the job id, is what branch protection matches.",
@@ -126,6 +129,16 @@
     {
       "job": "integration",
       "check": "Integration Tests"
+    },
+    {
+      "workflow": "differential.yml",
+      "job": "differential",
+      "check": "Differential vs external Bitcoin Script reference"
+    },
+    {
+      "workflow": "cross-compiler-bytewise.yml",
+      "job": "cross-compiler-bytewise",
+      "check": "Cross-compiler bytewise diff (full corpus x 7 tiers + Lean)"
     }
   ],
   "not_required": [
@@ -138,6 +151,120 @@
       "job": "conformance",
       "check": "Conformance Tests",
       "reason": "Runs nightly only (ci.yml `schedule`, plus manual workflow_dispatch), guarded by `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`, so it never reports on a pull request and cannot be a required status check. Moved off PRs by the maintainer's decision (2026-12-08): the job takes ~170 min. A regression it would catch reaches main and fails the next nightly run."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "go-audit",
+      "check": "Go - govulncheck",
+      "reason": "A newly published advisory turns it red without any change in this repository, so as a required check it would block unrelated pull requests. The workflow also has no `merge_group` trigger, so it never reports in the merge queue. It still runs, and fails visibly, on every pull request and weekly."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "rust-audit",
+      "check": "Rust - cargo audit",
+      "reason": "A newly published advisory turns it red without any change in this repository, so as a required check it would block unrelated pull requests. The workflow also has no `merge_group` trigger, so it never reports in the merge queue. It still runs, and fails visibly, on every pull request and weekly."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "python-audit",
+      "check": "Python - pip-audit",
+      "reason": "A newly published advisory turns it red without any change in this repository, so as a required check it would block unrelated pull requests. The workflow also has no `merge_group` trigger, so it never reports in the merge queue. It still runs, and fails visibly, on every pull request and weekly."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "java-audit",
+      "check": "Java - osv-scanner (Gradle lockfiles)",
+      "reason": "A newly published advisory turns it red without any change in this repository, so as a required check it would block unrelated pull requests. The workflow also has no `merge_group` trigger, so it never reports in the merge queue. It still runs, and fails visibly, on every pull request and weekly."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "ruby-audit",
+      "check": "Ruby - bundler-audit",
+      "reason": "A newly published advisory turns it red without any change in this repository, so as a required check it would block unrelated pull requests. The workflow also has no `merge_group` trigger, so it never reports in the merge queue. It still runs, and fails visibly, on every pull request and weekly."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "zig-audit",
+      "check": "Zig - manual review surface (no canonical scanner)",
+      "reason": "Lists the declared Zig dependencies for a manual review and always exits 0, because Zig has no vulnerability scanner. It can never block anything, so requiring it would claim a gate that does not exist."
+    },
+    {
+      "workflow": "dependency-audit.yml",
+      "job": "ts-audit",
+      "check": "TypeScript - pnpm audit",
+      "reason": "A newly published advisory turns it red without any change in this repository, so as a required check it would block unrelated pull requests. The workflow also has no `merge_group` trigger, so it never reports in the merge queue. It still runs, and fails visibly, on every pull request and weekly."
+    },
+    {
+      "workflow": "fuzzer-nightly.yml",
+      "job": "fuzz",
+      "check": "ANF differential (7 tiers x N random programs)",
+      "reason": "Runs on every pull request with a fixed seed, but the workflow has no `merge_group` trigger, and its fixed-seed steps are conditional on the pull_request event, so it cannot report in the merge queue. Making it blocking needs that trigger and adds about 45 minutes to every merge, so it is not required for now (F-0089)."
+    },
+    {
+      "workflow": "fuzzer-nightly.yml",
+      "job": "fuzz-canonical",
+      "check": "canonicalJson differential (7 SDK tiers x N random JSON values)",
+      "reason": "Runs on every pull request with a fixed seed, but the workflow has no `merge_group` trigger, and its fixed-seed steps are conditional on the pull_request event, so it cannot report in the merge queue. Making it blocking needs that trigger and adds about 45 minutes to every merge, so it is not required for now (F-0089)."
+    },
+    {
+      "workflow": "fuzzer-nightly.yml",
+      "job": "fuzz-metamorphic",
+      "check": "Metamorphic / EMI fuzz (semantics-preserving transforms)",
+      "reason": "Runs on every pull request with a fixed seed, but the workflow has no `merge_group` trigger, and its fixed-seed steps are conditional on the pull_request event, so it cannot report in the merge queue. Making it blocking needs that trigger and adds about 45 minutes to every merge, so it is not required for now (F-0089)."
+    },
+    {
+      "workflow": "fuzzer-nightly.yml",
+      "job": "spend-oracle",
+      "check": "Spend-oracle fuzz (real Spend + independent post-state pin)",
+      "reason": "Runs on every pull request with a fixed seed, but the workflow has no `merge_group` trigger, and its fixed-seed steps are conditional on the pull_request event, so it cannot report in the merge queue. Making it blocking needs that trigger and adds about 45 minutes to every merge, so it is not required for now (F-0089)."
+    },
+    {
+      "workflow": "fuzzer-nightly.yml",
+      "job": "mutation-score",
+      "check": "Mutation score (safety-net detection power)",
+      "reason": "Guarded by `if: github.event_name != 'pull_request'`, so it does not run on a pull request. It measures the test suite after a push to main and nightly."
+    },
+    {
+      "workflow": "fuzzer-nightly.yml",
+      "job": "lean-verify-fuzz",
+      "check": "Lean translation-validator suite & differential fuzz",
+      "reason": "Runs on every pull request with a fixed seed, but the workflow has no `merge_group` trigger, and its fixed-seed steps are conditional on the pull_request event, so it cannot report in the merge queue. Making it blocking needs that trigger and adds about 45 minutes to every merge, so it is not required for now (F-0089)."
+    },
+    {
+      "workflow": "script-size-benchmark.yml",
+      "job": "script-size-check",
+      "check": "conformance/script-size-baseline.json (>10% growth = fail)",
+      "reason": "The workflow has no `merge_group` trigger, so it never reports in the merge queue, and a required check that never reports blocks the merge. It runs on every pull request; it can be required once that trigger exists."
+    },
+    {
+      "workflow": "required-checks.yml",
+      "job": "verify-branch-protection",
+      "check": "Verify branch protection matches the manifest",
+      "reason": "Its pull_request trigger has a `paths` filter, so it does not report on most pull requests. A required check that does not report blocks the merge."
+    },
+    {
+      "workflow": "required-checks.yml",
+      "job": "verify-branch-protection-credentialed",
+      "check": "Verify branch protection matches the manifest (credentialed)",
+      "reason": "Guarded by `if: github.event_name != 'pull_request'`: it reads a credential that a pull request must not reach (F-0874), so it never reports on one."
+    },
+    {
+      "workflow": "runar-verification-full.yml",
+      "job": "runar-verification-full",
+      "check": "Runar Verification (full, cryptoAxiomPending included)",
+      "reason": "Runs on workflow_dispatch only and can exceed the 6-hour job limit. The per-pull-request Lean gate is the `runar-verification` job in ci.yml."
+    },
+    {
+      "workflow": "runar-verification-regen.yml",
+      "job": "runar-verification-regen",
+      "check": "Runar Verification (regen anti-paste, cryptoAxiomPending)",
+      "reason": "Runs on workflow_dispatch only and can exceed the 6-hour job limit. The per-pull-request Lean gate is the `runar-verification` job in ci.yml."
+    },
+    {
+      "workflow": "teranode-nightly.yml",
+      "job": "integration-teranode",
+      "check": "Integration Tests (Teranode — nightly)",
+      "reason": "Runs on a nightly schedule and workflow_dispatch only: the Teranode stack is too heavy for every pull request, so it never reports on one."
     }
   ]
 }
