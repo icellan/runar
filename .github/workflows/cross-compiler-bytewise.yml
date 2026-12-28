@@ -91,9 +91,7 @@ jobs:
 
       # ----- Lean toolchain (elan + lake) -----
       - name: Install elan
-        run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install-elan.sh
       - name: Cache elan + Lake build
         uses: actions/cache@v4
         with:

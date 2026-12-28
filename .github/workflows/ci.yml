@@ -1400,9 +1400,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install elan
-        run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install-elan.sh
       - name: Cache elan toolchain
         uses: actions/cache@v4
         with:
