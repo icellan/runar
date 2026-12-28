@@ -1000,9 +1000,9 @@ Extract coordinate as integer.
 
 secp256k1 generator (64-byte Point), curve order, and field prime.
 
-#### `ecdsa_sign(priv_key: int, msg_hash: bytes) -> bytes` / `ecdsa_verify(sig_bytes: bytes, pk_bytes: bytes, msg_hash: bytes, sighash_byte: bool = True) -> bool`
+#### `ecdsa_sign(priv_key: int, msg_hash: bytes) -> bytes` / `ecdsa_verify(sig_bytes: bytes, pk_bytes: bytes, msg_hash: bytes, sighash_byte: bool = True, low_s: bool = True) -> bool`
 
-Pure-Python secp256k1 ECDSA (RFC 6979 deterministic `k`; `ecdsa_sign` returns a DER signature). Used by the bundled fallback in `LocalSigner`.
+Pure-Python secp256k1 ECDSA (RFC 6979 deterministic `k`; `ecdsa_sign` returns a DER signature). Used by the bundled fallback in `LocalSigner`. `ecdsa_verify` refuses a high S unless `low_s=False`.
 
 #### `extract_amount(preimage: bytes) -> int` / `extract_locktime` / `extract_output_hash` / `extract_version` / `extract_sequence` / `extract_hash_prevouts` / `extract_outpoint`
 
