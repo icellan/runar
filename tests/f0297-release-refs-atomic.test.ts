@@ -109,7 +109,7 @@ fi
 exec "${realGit}" "$@"
 `,
     );
-    for (const t of ['pnpm', 'npm', 'cargo', 'twine', 'python3', 'sleep']) stub(t, 'exit 0\n');
+    for (const t of ['pnpm', 'npm', 'cargo', 'twine', 'python3', 'sleep', 'node']) stub(t, 'exit 0\n');
     stub('gem', '[ "$1" = "build" ] && : > runar-stub.gem\nexit 0\n');
     writeFileSync(this.log, '');
   }

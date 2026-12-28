@@ -861,7 +861,7 @@ public final class Cli {
     }
 
     /** Artifact schema version. Matches the Go tier's {@code schemaVersion}. */
-    private static final String SCHEMA_VERSION = "runar-v1.0.0-rc.1";
+    private static final String SCHEMA_VERSION = "runar-v" + Version.VALUE;
 
     private static boolean hasParam(AnfMethod m, String name) {
         for (var p : m.params()) {

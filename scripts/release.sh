@@ -4,8 +4,8 @@ set -euo pipefail
 # Usage: ./scripts/release.sh [--dry-run | --check] [--skip-tests] [--skip rust|python|ruby]... <new-version>
 #
 # Full release flow: verify, bump versions, tag the Go modules, push, publish.
-# Set RUNAR_RELEASE_REVIEWER=gh:<handle>: it signs the provenance entries of the
-# golden artifacts that the bump regenerates (F-0086).
+# Set RUNAR_RELEASE_REVIEWER=gh:<handle>: the bump names that person in the
+# provenance entries of the goldens it regenerates (F-0086).
 #
 # --- Composition contract with scripts/bump-version.sh -----------------------
 # bump-version.sh OWNS `git add -u` (after refusing a tree with tracked
@@ -529,22 +529,22 @@ gate_script_size() {
 }
 
 # --- Gate: provenance sign-off -----------------------------------------------
-# F-0086: bump-version.sh regenerates the sdk-vertical golden artifacts and signs
-# their provenance entries with RUNAR_RELEASE_REVIEWER. It refuses without one, but
-# only after the long gates have run, so ask here.
+# F-0086: bump-version.sh regenerates the goldens that carry the version. It names
+# RUNAR_RELEASE_REVIEWER in their provenance entries, and refuses an entry that no
+# one has really reviewed. It does so only after the long gates have run, so both
+# are checked here too.
 gate_release_reviewer() {
   local REVIEWER_ERE='^(gh:[A-Za-z0-9][A-Za-z0-9-]*|[Ss]iggi)$'
-  if [ -n "$RESUME" ] || printf '%s\n' "${RUNAR_RELEASE_REVIEWER:-}" | grep -Eq "$REVIEWER_ERE"; then
-    return 0
-  fi
-  if [ -n "$DRY_RUN" ] || [ -n "$CHECK" ]; then
+  if [ -n "$RESUME" ]; then return 0; fi
+  if ! [[ "${RUNAR_RELEASE_REVIEWER:-}" =~ $REVIEWER_ERE ]]; then
+    if [ -z "$DRY_RUN" ] && [ -z "$CHECK" ]; then
+      echo "FAIL: set RUNAR_RELEASE_REVIEWER=gh:<handle> to the person who makes this release." >&2
+      echo "      The version bump names them in the provenance entries it re-pins." >&2
+      return 1
+    fi
     echo "  note: a real release needs RUNAR_RELEASE_REVIEWER=gh:<handle>"
-    return 0
   fi
-  echo "FAIL: set RUNAR_RELEASE_REVIEWER=gh:<handle> to the person who signs this release." >&2
-  echo "      The version bump regenerates golden artifacts whose provenance entries" >&2
-  echo "      need a human sign-off." >&2
-  return 1
+  gate node "$ROOT/scripts/bump-provenance.mjs" --preflight "$OLD"
 }
 
 # Sourcing this file with RUNAR_RELEASE_LIB=1 defines the helpers above and

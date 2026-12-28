@@ -57,16 +57,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes the compiler IR, still accepts integers of any size.
 - New shared vectors: `conformance/sdk-envelope/integer-domain-vectors.json`.
 
-### Release: the bumped tree passes its own version check (F-0086)
+### Release: the bumped tree passes its own version checks (F-0086)
 
-- `scripts/bump-version.sh` committed and tagged a tree that failed `bump-version.sh --check`. It now regenerates the
-  `conformance/sdk-vertical` fixtures with the rebuilt compiler, updates the Go and Zig SDK test pins, re-pins the
-  provenance entries, and runs `--check` before it stages anything. It stops if the regeneration changes more than the
-  version strings.
-- `scripts/bump-version.sh` and `scripts/release.sh` now need `RUNAR_RELEASE_REVIEWER=gh:<handle>`. It names the person
-  who signs the provenance entries. There is no default.
-- The fixtures that `conformance/frozen-fixture-sources/regenerate.mjs --check` covers are not part of the bump. That
-  check fails after a bump until they are regenerated.
+- `scripts/bump-version.sh` committed and tagged a tree that failed `bump-version.sh --check` and other CI checks. It
+  now rebuilds the TypeScript, Zig and Java compilers at the new version and regenerates the fixtures that carry it:
+  `conformance/sdk-vertical`, `conformance/sdk-call`, `conformance/sdk-matches-artifact`, the frozen SDK fixtures and
+  the WOTS+ wallet template of the SDKs. It updates the Go and Zig SDK test pins and runs `--check` before it stages
+  anything. It stops if a fixture changes in more than the version strings.
+- The bump re-pins the provenance entries of these goldens. An entry keeps its reviewer and its review status. The bump
+  and `scripts/release.sh` refuse to start if such an entry names no real review or if its pin is stale.
+- Both scripts now need `RUNAR_RELEASE_REVIEWER=gh:<handle>`. The entries name this person as the one who made the
+  bump. There is no default.
+- `conformance/frozen-fixture-sources/regenerate.mjs` uses the newest Java compiler jar and refuses a compiler that is
+  not at the version of the checkout.
+- The Java compiler wrote a fixed `version` in its artifacts that the bump did not change. It now follows the release.
 
 ### Documentation: IR input and the demo webapps (F-0001, F-0164, F-0099)
 

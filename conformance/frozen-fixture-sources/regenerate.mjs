@@ -25,7 +25,7 @@
 // rewrite keeps the existing timestamp when nothing else changed.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
 const args = process.argv.slice(2);
 const CHECK = args.includes('--check');
+const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 
 function need(path, how) {
@@ -50,8 +51,11 @@ const { compile } = await import(
 const { RunarContract } = await import(need(join(ROOT, 'packages/runar-sdk/dist/index.js'), 'pnpm build'));
 const ZIG = need(join(ROOT, 'compilers/zig/zig-out/bin/runar-zig'), 'cd compilers/zig && zig build');
 const JAVA_LIBS = join(ROOT, 'compilers/java/build/libs');
+// A version bump leaves the old jar beside the new one: take the newest.
 const JAVA_JAR = existsSync(JAVA_LIBS)
-  ? readdirSync(JAVA_LIBS).find((f) => /^runar-java-compiler-.*\.jar$/.test(f))
+  ? readdirSync(JAVA_LIBS)
+      .filter((f) => /^runar-java-compiler-.*\.jar$/.test(f))
+      .sort((a, b) => statSync(join(JAVA_LIBS, b)).mtimeMs - statSync(join(JAVA_LIBS, a)).mtimeMs)[0]
   : undefined;
 need(JAVA_JAR ? join(JAVA_LIBS, JAVA_JAR) : join(JAVA_LIBS, 'runar-java-compiler-*.jar'),
   'cd conformance/sdk-output/tools/java-driver && gradle fatJar');
@@ -255,6 +259,11 @@ for (const [rel, build] of Object.entries(JOBS)) {
   }
   const a = render(maskTs(JSON.parse(onDiskText)), onDiskText);
   const b = render(maskTs(fresh), onDiskText);
+  if (!b.includes(`"runar-v${VERSION}"`)) {
+    failed.push(`${rel}: its compiler is not at version ${VERSION}; rebuild it from this checkout`);
+    console.error(`  FAILED ${rel}`);
+    continue;
+  }
   if (a === b) {
     console.log(`  ok ${rel}`);
     continue;

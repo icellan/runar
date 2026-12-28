@@ -39,7 +39,7 @@ const PKG_DIRS = [
   'compilers/python',
   'packages/runar-rb',
 ];
-const TOOLS = ['pnpm', 'npm', 'cargo', 'twine', 'gem', 'python3', 'sleep'];
+const TOOLS = ['pnpm', 'npm', 'cargo', 'twine', 'gem', 'python3', 'sleep', 'node'];
 
 let base: string;
 let counter = 0;

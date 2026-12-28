@@ -38,9 +38,9 @@
  * clean in-sync checkout still releases end to end (as far as the stubs).
  *
  * F-0086 (last describe): the bumped tree passes `--check` before it is staged,
- * and the provenance entries it re-pins carry the sign-off the operator gave.
- * `cargo update` and sdk-vertical/generate.ts are stubs that only move the version
- * strings, as the real ones do for a pure version bump.
+ * and the provenance entries it re-pins keep the reviewer they had. `cargo update`
+ * and the fixture generators are stubs that only move the version strings, as the
+ * real ones do for a pure version bump.
  *
  * What it does not prove: anything about the real registries (all publish
  * tools are stubs), that the gates themselves pass, what the real compiler
@@ -79,6 +79,32 @@ const sedIsGnu = spawnSync(realSed, ['--version'], { encoding: 'utf8' }).status 
 let base: string; // temp root for everything below
 let template: string; // file tree copied into every origin repo
 let counter = 0;
+
+/** One pretty-printed and one compact SDK fixture of frozen-fixture-sources/regenerate.mjs. */
+const FROZEN = [
+  'packages/runar-java/src/test/resources/artifacts/raw-output.runar.json',
+  'packages/runar-zig/src/fixtures/n189-sclen-artifact.json',
+];
+// The same generator writes these. Their synthetic artifacts stay at 0.1.0.
+const MATCHES = ['fixtures', 'codesep'].map((n) => `conformance/sdk-matches-artifact/${n}.json`);
+const FROZEN_STUB = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+appendFileSync(process.env.STUB_LOG, 'regenerate-frozen\\n');
+for (const f of ${JSON.stringify([...FROZEN, ...MATCHES])}) {
+  writeFileSync(f, readFileSync(f, 'utf8')
+    .replace(/("version": ?"runar-v)(?!0\\.1\\.0")[^"]*"/g, '$1' + process.env.STUB_VERSION + '"')
+    .replace(/("compilerVersion": ?")(?!0\\.1\\.0")[0-9.]+(?:-rc\\.\\d+)?(-[a-z]+)?"/g, (_, a, tier = '') => a + process.env.STUB_VERSION + tier + '"')
+    .replace(/("buildTimestamp": ?")[^"]*"/g, '$1' + '2030-01-01T00:00:00.000Z"')
+    .replace(process.env.STUB_FROZEN_CHANGED || /$^/, 'Moved'));
+}
+`;
+
+type Entry = Record<string, string | undefined>;
+function editEntries(dir: string, which: (e: Entry) => boolean, edit: (e: Entry) => void): void {
+  const p = join(dir, ALLOWLIST);
+  const doc = JSON.parse(readFileSync(p, 'utf8')) as { entries: Entry[] };
+  doc.entries.filter(which).forEach(edit);
+  writeFileSync(p, `${JSON.stringify(doc, null, 2)}\n`);
+}
 
 /** Every file bump-version.sh names as `$ROOT/<path>`, reduced to what it reads/writes. */
 function bumpPaths(): string[] {
@@ -121,10 +147,15 @@ if [ "$1" = "update" ] && [ -f Cargo.lock ]; then
 fi
 exit 0
 `,
+  // Every generator moves the version strings only, unless STUB_COMPILER_CHANGED.
   npx: `#!/bin/sh
-printf 'npx %s\n' "$*" >> "$STUB_LOG"
-[ "$2" = "generate.ts" ] || exit 0
-exec perl -pi -e 's/"version": "runar-v[^"]*"/"version": "runar-v$ENV{STUB_VERSION}"/; s/"compilerVersion": "[^"]*"/"compilerVersion": "$ENV{STUB_VERSION}"/; s/"contractName": "SlotBool"/"contractName": "Moved"/ if $ENV{STUB_COMPILER_CHANGED}' artifacts/*.json cases/*/input.json
+printf 'npx %s\\n' "$*" >> "$STUB_LOG"
+case "$2" in
+  generate.ts) set -- artifacts/*.json cases/*/input.json ;;
+  sdk-call/generate.ts) set -- sdk-call/*.json ;;
+  *) exit 0 ;;
+esac
+exec perl -pi -e 's/("version": ?"runar-v)[^"]*"/$1$ENV{STUB_VERSION}"/g; s/("compilerVersion": ?")[^"]*"/$1$ENV{STUB_VERSION}"/g; s/"contractName": "$ENV{STUB_COMPILER_CHANGED}"/"contractName": "Moved"/ if $ENV{STUB_COMPILER_CHANGED}' "$@"
 `,
   gem: `#!/bin/sh
 printf 'gem %s\\n' "$*" >> "$STUB_LOG"
@@ -132,7 +163,7 @@ printf 'gem %s\\n' "$*" >> "$STUB_LOG"
 exit 0
 `,
 };
-for (const t of ['pnpm', 'npm', 'twine', 'python3', 'sleep']) {
+for (const t of ['pnpm', 'npm', 'twine', 'python3', 'sleep', 'zig']) {
   STUBS[t] = `#!/bin/sh\nprintf '${t} %s\\n' "$*" >> "$STUB_LOG"\nexit 0\n`;
 }
 if (sedIsGnu) {
@@ -242,10 +273,28 @@ beforeAll(() => {
     mkdirSync(join(template, 'scripts'), { recursive: true });
     copyFileSync(join(ROOT, 'scripts', s), join(template, 'scripts', s));
   }
-  for (const f of ['scripts/bump-provenance.mjs', 'conformance/scripts/check-golden-provenance.mjs', ALLOWLIST]) {
+  const generators = readdirSync(join(ROOT, 'conformance/sdk-call')).filter((f) => /^generate.*\.ts$/.test(f));
+  for (const f of [
+    'scripts/bump-provenance.mjs',
+    'conformance/scripts/check-golden-provenance.mjs',
+    ALLOWLIST,
+    ...FROZEN,
+    ...generators.map((g) => `conformance/sdk-call/${g}`),
+  ]) {
     mkdirSync(dirname(join(template, f)), { recursive: true });
     copyFileSync(join(ROOT, f), join(template, f));
   }
+  // The real frozen-fixture generator needs four built compilers.
+  mkdirSync(join(template, 'conformance/frozen-fixture-sources'), { recursive: true });
+  writeFileSync(join(template, 'conformance/frozen-fixture-sources/regenerate.mjs'), FROZEN_STUB);
+  mkdirSync(join(template, 'compilers/java'), { recursive: true });
+  writeFileSync(join(template, 'compilers/java/gradlew'), '#!/bin/sh\nprintf \'gradlew %s\\n\' "$*" >> "$STUB_LOG"\n');
+  chmodSync(join(template, 'compilers/java/gradlew'), 0o755);
+  // Some current entries would rightly block a release. Give every entry a review here.
+  editEntries(template, () => true, (e) => {
+    if (!e.deleted) e['review-status'] = 'reviewed';
+    if (/fix-session/.test(e.reviewer!) && !/reviews\//.test(e.reviewer!)) e.reviewer += '; independent review: reviews/template.md';
+  });
   writeFileSync(join(template, 'NOTES.txt'), 'an unrelated tracked file\n');
 });
 
@@ -501,13 +550,20 @@ describe('F-0088 (c): publish-all.sh publishes only the tagged commit', () => {
 });
 
 describe('F-0086: the bumped tree passes --check before it is staged', () => {
-  const ARTIFACTS = ['CodeSepMatrix', 'SlotBool', 'SlotMatrix'].map((n) => `conformance/sdk-vertical/artifacts/${n}.json`);
-  const entries = (r: Repo): Array<Record<string, string>> =>
-    JSON.parse(readFileSync(join(r.work, ALLOWLIST), 'utf8')).entries;
+  const VERTICAL = ['CodeSepMatrix', 'SlotBool', 'SlotMatrix'].map((n) => `conformance/sdk-vertical/artifacts/${n}.json`);
+  const REPINNED = [
+    ...['array-outputs-then-call', 'change-pkh', 'merge-null-args', 'outputs-then-call', 'preimage-param-call',
+      'script-code-params', 'sighash-single-stateful', 'stateful-merge-prepared', 'stateless-witness', 'terminal-call',
+    ].map((n) => `conformance/sdk-call/${n}.json`),
+    ...VERTICAL,
+  ];
+  const entries = (r: Repo): Entry[] => JSON.parse(readFileSync(join(r.work, ALLOWLIST), 'utf8')).entries;
+  const commit = (r: Repo): void => void git(r.work, 'commit', '-q', '-am', 'setup');
 
-  it('regenerates the pins, signs their provenance entries, and then commits', () => {
+  it('regenerates the fixtures, keeps who reviewed them on record, and then commits', () => {
     const r = makeRepo();
     const before = entries(r);
+    const frozenBefore = FROZEN.map((f) => readFileSync(join(r.work, f), 'utf8'));
     const res = run(r, 'bump-version.sh', [NEW]);
     expect(res.status, res.out).toBe(0);
     const check = run(r, 'bump-version.sh', ['--check']);
@@ -515,21 +571,43 @@ describe('F-0086: the bumped tree passes --check before it is staged', () => {
 
     const log = res.log.split('\n');
     const at = (re: RegExp): number => log.findIndex((l) => re.test(l));
-    expect(at(/^pnpm --filter runar-compiler run build/)).toBeGreaterThan(-1);
-    expect(at(/^npx tsx generate\.ts/)).toBeGreaterThan(at(/^pnpm --filter runar-compiler run build/));
-    expect(at(/^git -C \S+ add -u/)).toBeGreaterThan(at(/^npx tsx generate\.ts/));
+    const order = [
+      /^pnpm --filter runar-compiler run build/,
+      /^npx tsx generate\.ts/,
+      /^npx tsx sdk-call\/generate\.ts/,
+      /^regenerate-frozen/,
+      /^git -C \S+ add -u/,
+    ].map(at);
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // The frozen fixtures come from these compilers, so both are rebuilt first.
+    for (const build of [/^zig build/, /^gradlew jar/]) {
+      expect(at(build)).toBeGreaterThan(-1);
+      expect(at(build)).toBeLessThan(at(/^regenerate-frozen/));
+    }
+    const generators = readdirSync(join(r.work, 'conformance/sdk-call')).filter((f) => /^generate.*\.ts$/.test(f));
+    for (const g of generators) expect(res.log).toContain(`npx tsx sdk-call/${g}\n`);
+    expect(res.log).toContain('npx tsx packages/runar-sdk/scripts/generate-wots-plus-wallet-template.ts\n');
+
+    // Only version strings moved, not the build time.
+    FROZEN.forEach((f, i) => {
+      expect(readFileSync(join(r.work, f), 'utf8')).toBe(frozenBefore[i]!.split(OLD).join(NEW));
+    });
+    const slots = readFileSync(join(r.work, 'conformance/sdk-matches-artifact/slot-values.json'), 'utf8');
+    expect(slots).not.toContain(OLD);
+    expect(slots).toContain(`"runar-v${NEW}"`);
 
     const after = entries(r);
     expect(after.map((e) => e.path)).toEqual(before.map((e) => e.path));
     const changed = after.filter((e, i) => JSON.stringify(e) !== JSON.stringify(before[i]));
-    expect(changed.map((e) => e.path).sort()).toEqual(ARTIFACTS);
+    expect(changed.map((e) => e.path).sort()).toEqual(REPINNED);
     for (const e of changed) {
-      expect(e.reviewer).toBe(REVIEWER);
-      expect(e['review-status']).toBe('reviewed');
-      expect(e.reason).toContain(`Release bump ${OLD} -> ${NEW}`);
-      // The releaser signs the version change only: who reviewed the artifact stays on record.
       const old = before.find((b) => b.path === e.path)!;
-      expect(e.reason).toContain(`|| PREVIOUS (reviewer ${old.reviewer}, ${old.date}): ${old.reason}`);
+      expect(e.reason).toContain(`Release bump ${OLD} -> ${NEW} by ${REVIEWER}`);
+      expect(e.reason!.endsWith(` || PREVIOUS: ${old.reason}`)).toBe(true);
+      // The releaser is not the reviewer: everything but the pin and the reason stays.
+      expect({ ...e, sha256: '', reason: '' }).toEqual({ ...old, sha256: '', reason: '' });
+      expect(e.sha256).not.toBe(old.sha256);
     }
     // The gate, on the release commit as CI sees it.
     const gate = spawnSync(
@@ -539,40 +617,78 @@ describe('F-0086: the bumped tree passes --check before it is staged', () => {
     );
     expect(gate.status, `${gate.stdout}${gate.stderr}`).toBe(0);
 
-    // A second bump replaces the first bump's note and keeps the same review on record.
+    // A second bump replaces the note of the first one.
     const again = run(r, 'bump-version.sh', ['9.9.10'], '', { STUB_VERSION: '9.9.10' });
     expect(again.status, again.out).toBe(0);
-    for (const e of entries(r).filter((x) => ARTIFACTS.includes(x.path!))) {
-      const first = changed.find((c) => c.path === e.path)!;
+    for (const e of entries(r).filter((x) => REPINNED.includes(x.path!))) {
       expect(e.reason).toContain(`Release bump ${NEW} -> 9.9.10`);
-      expect(e.reason!.split(' || PREVIOUS (').slice(1)).toEqual(first.reason!.split(' || PREVIOUS (').slice(1));
+      expect(e.reason!.match(/Release bump/g)).toHaveLength(1);
+      expect(e.reason!.endsWith(` || PREVIOUS: ${before.find((b) => b.path === e.path)!.reason}`)).toBe(true);
     }
   });
 
-  const refuses = (ctx: string, env: NodeJS.ProcessEnv, reason: RegExp): void => {
+  const refuses = (ctx: string, reason: RegExp, env: NodeJS.ProcessEnv, setup?: (r: Repo) => void, rewrites = true): void => {
     it(`refuses ${ctx}, with nothing staged, committed or tagged`, () => {
       const r = makeRepo();
+      setup?.(r);
       Object.assign(r.env, env);
+      writeFileSync(r.log, '');
       const res = run(r, 'bump-version.sh', [NEW]);
       expect(res.status, res.out).not.toBe(0);
       expect(res.out).toMatch(reason);
       expectNothingIrreversible(res.log, ctx);
       expect(git(r.work, 'diff', '--cached', '--name-only')).toBe('');
+      if (!rewrites) expect(git(r.work, 'status', '--porcelain'), 'refused only after rewriting').toBe('');
     });
   };
-  refuses('a file that the bump left at the old version', { STUB_STALE_LOCK: '1' }, /Cargo\.lock \(runar-compiler-rust/);
-  refuses('a regeneration that moves more than the version', { STUB_COMPILER_CHANGED: '1' }, /changed more than the version strings/);
-  refuses('a missing sign-off', { RUNAR_RELEASE_REVIEWER: '' }, /set RUNAR_RELEASE_REVIEWER/);
-  refuses('a sign-off that names no person', { RUNAR_RELEASE_REVIEWER: 'fix-session: bump' }, /set RUNAR_RELEASE_REVIEWER/);
+  refuses('a file that the bump left at the old version', /Cargo\.lock \(runar-compiler-rust/, { STUB_STALE_LOCK: '1' });
+  const MORE = (f: string): RegExp => new RegExp(`changed more than the version strings[\\s\\S]*${f}`);
+  refuses('a regeneration that changes a vertical artifact', MORE('SlotBool\\.json'), { STUB_COMPILER_CHANGED: 'SlotBool' });
+  refuses('a regeneration that changes a call vector', MORE('merge-null-args\\.json'), { STUB_COMPILER_CHANGED: 'TwoKeyMerge' });
+  refuses('a regeneration that changes a frozen fixture', MORE('n189-sclen'), { STUB_FROZEN_CHANGED: 'ScLen' });
+  refuses('a missing sign-off', /set RUNAR_RELEASE_REVIEWER/, { RUNAR_RELEASE_REVIEWER: '' }, undefined, false);
+  refuses('a sign-off that names no person', /set RUNAR_RELEASE_REVIEWER/, { RUNAR_RELEASE_REVIEWER: 'fix-session: bump' }, undefined, false);
+  refuses('a sign-off of two lines', /set RUNAR_RELEASE_REVIEWER/, { RUNAR_RELEASE_REVIEWER: 'gh:x\nanything' }, undefined, false);
 
-  it('release.sh refuses a missing sign-off before it builds', () => {
-    const r = makeRepo();
-    r.env.RUNAR_RELEASE_REVIEWER = '';
-    const res = run(r, 'release.sh', ['--skip-tests', NEW], '123456\n');
-    expect(res.status, res.out).not.toBe(0);
-    expect(res.out).toMatch(/set RUNAR_RELEASE_REVIEWER/);
-    expect(res.log).not.toMatch(/^pnpm run build/m);
-    expectNothingIrreversible(res.log, 'a missing sign-off');
+  const UNREVIEWED = /has no real review[\s\S]*CodeSepMatrix\.json[\s\S]*SlotMatrix\.json/;
+  const unreview = (r: Repo): void => {
+    editEntries(r.work, (e) => e.path === VERTICAL[0], (e) => (e.reviewer = 'fix-session: F-0182 ctorParamIndex'));
+    editEntries(r.work, (e) => e.path === VERTICAL[2], (e) => delete e['review-status']);
+    commit(r);
+  };
+  refuses('entries without a real review', UNREVIEWED, {}, unreview, false);
+  refuses('a pin that was stale before the bump', /stale[\s\S]*SlotBool\.json/, {}, (r) => {
+    const f = join(r.work, VERTICAL[1]!);
+    writeFileSync(f, readFileSync(f, 'utf8').replace('"SlotBool"', '"Unreviewed"'));
+    commit(r);
+  }, false);
+
+  for (const [ctx, reason, env, setup] of [
+    ['a missing sign-off', /set RUNAR_RELEASE_REVIEWER/, { RUNAR_RELEASE_REVIEWER: '' }, undefined],
+    ['a sign-off of two lines', /set RUNAR_RELEASE_REVIEWER/, { RUNAR_RELEASE_REVIEWER: 'gh:x\nanything' }, undefined],
+    ['entries without a real review', UNREVIEWED, {}, unreview],
+  ] as Array<[string, RegExp, NodeJS.ProcessEnv, ((r: Repo) => void) | undefined]>) {
+    it(`release.sh refuses ${ctx} before it builds`, () => {
+      const r = makeRepo();
+      if (setup) {
+        setup(r);
+        git(r.work, 'push', '-q', '--force', r.origin, 'HEAD:refs/heads/tmp');
+        git(r.origin, 'reset', '-q', '--hard', 'tmp');
+      }
+      Object.assign(r.env, env);
+      writeFileSync(r.log, '');
+      const res = run(r, 'release.sh', ['--skip-tests', NEW], '123456\n');
+      expect(res.status, res.out).not.toBe(0);
+      expect(res.out).toMatch(reason);
+      expect(res.log).not.toMatch(/^pnpm run build/m);
+      expectNothingIrreversible(res.log, ctx);
+    });
+  }
+
+  // The bump rewrites Version.java. A second literal in Cli.java kept the old version.
+  it('the Java compiler has one version literal', () => {
+    const cli = readFileSync(join(ROOT, 'compilers/java/src/main/java/runar/compiler/Cli.java'), 'utf8');
+    expect(cli).not.toMatch(/"runar-v\d/);
   });
 
   it('release.sh and bump-version.sh accept the same sign-offs', () => {

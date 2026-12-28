@@ -257,7 +257,7 @@ check_versions() {
   # N-172 (R87 user decision 2026-10-12): the "frozen" version pins carried
   # by the sdk-vertical conformance fixtures and the Go/Zig SDK pin-test
   # fixtures. The sdk-vertical fixtures are golden-like: bump_version does not
-  # find-and-replace them, it regenerates them and signs their provenance
+  # find-and-replace them, it regenerates them and re-pins their provenance
   # entries (F-0086, user decision 2026-12-28). --check reads them all here.
   # Read the file list via a here-string, not `< <(find ...)`: bash 3.2
   # (macOS's /bin/bash) corrupts its process-substitution fd table once
@@ -531,16 +531,19 @@ bump_version() {
     exit 1
   fi
 
-  # F-0086: the bump re-pins the provenance entries of the sdk-vertical
-  # artifacts. The person who releases signs them, so there is no default and
-  # nothing is taken from the git config. release.sh carries the same
+  # F-0086: the bump re-pins the provenance entries of the goldens that carry
+  # the version, and names the person who releases in them. There is no default
+  # and nothing is taken from the git config. release.sh carries the same
   # REVIEWER_ERE (tests/f0088-release-integrity.test.ts pins that they match).
+  # `[[ =~ ]]` matches the whole value; grep would accept one good line of many.
   local REVIEWER_ERE='^(gh:[A-Za-z0-9][A-Za-z0-9-]*|[Ss]iggi)$'
-  if ! printf '%s\n' "${RUNAR_RELEASE_REVIEWER:-}" | grep -Eq "$REVIEWER_ERE"; then
-    echo "Error: set RUNAR_RELEASE_REVIEWER=gh:<handle> to the person who signs this release."
-    echo "The bump regenerates golden artifacts, and their provenance entries need a human sign-off."
+  if ! [[ "${RUNAR_RELEASE_REVIEWER:-}" =~ $REVIEWER_ERE ]]; then
+    echo "Error: set RUNAR_RELEASE_REVIEWER=gh:<handle> to the person who makes this release."
+    echo "The bump regenerates goldens, and their provenance entries record who did it."
     exit 1
   fi
+  # The entries keep their reviewer, so each must already name a real review.
+  node "$ROOT/scripts/bump-provenance.mjs" --preflight "$OLD"
 
   # Until the commit below, a failure leaves only unstaged rewrites.
   trap 'echo "FAIL: the bump stopped. Nothing was staged, committed or tagged. Discard the rewrites with: git restore ." >&2' EXIT
@@ -746,13 +749,28 @@ bump_version() {
     "$ROOT/packages/runar-zig/src/sdk_contract.zig"
   echo "  ✓ Go / Zig SDK pin-test fixtures"
 
-  # F-0086: the sdk-vertical fixtures carry the version of the compiler that made
-  # them. Regenerate them with the compiler rebuilt at the new version, then
-  # re-pin and sign their provenance entries.
+  # The six artifacts here are copies or synthetic, so no generator owns them.
+  sed -i '' \
+    -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
+    -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/" \
+    "$ROOT/conformance/sdk-matches-artifact/slot-values.json"
+
+  # F-0086: these fixtures carry the version of the compiler that made them, and
+  # CI compares them with a fresh compile. Rebuild the compilers at the new
+  # version (regenerate.mjs builds the Go one itself), regenerate, then check
+  # that only the version moved and re-pin the provenance entries.
   (cd "$ROOT" && pnpm --filter runar-compiler run build)
+  (cd "$ROOT/compilers/zig" && zig build -Doptimize=ReleaseSafe)
+  (cd "$ROOT/compilers/java" && ./gradlew jar)
   (cd "$ROOT/conformance/sdk-vertical" && npx tsx generate.ts)
+  local gen
+  for gen in "$ROOT"/conformance/sdk-call/generate*.ts; do
+    (cd "$ROOT/conformance" && npx tsx "sdk-call/${gen##*/}")
+  done
+  (cd "$ROOT" && npx tsx packages/runar-sdk/scripts/generate-wots-plus-wallet-template.ts)
+  (cd "$ROOT" && node conformance/frozen-fixture-sources/regenerate.mjs)
   node "$ROOT/scripts/bump-provenance.mjs" "$OLD" "$NEW"
-  echo "  ✓ sdk-vertical fixtures and their provenance entries"
+  echo "  ✓ version-carrying fixtures and their provenance entries"
 
   # The tree must pass its own check before it is committed and tagged. A
   # separate process, so that the check keeps its own `set -e`.
