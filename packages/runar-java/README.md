@@ -1858,14 +1858,15 @@ public record Inscription(String contentType, String data) {
 ### `runar.lang.sdk.LocalSigner`
 
 ```java
-public LocalSigner(String privKeyHex);                    // 64-char hex
-public static LocalSigner fromWIF(String wif);            // throws IllegalArgumentException
+public LocalSigner(String privKeyHex);                    // 64-char hex, mainnet address
+public LocalSigner(String privKeyHex, String network);    // "mainnet", "testnet" or "regtest"
+public static LocalSigner fromWIF(String wif);            // network from the WIF; throws IllegalArgumentException
 public static LocalSigner random(SecureRandom rng);
 
 // Signer
 public byte[] sign(byte[] sighash, String derivationKey); // ignores derivationKey
 public byte[] pubKey();
-public String address();                                  // mainnet P2PKH Base58Check
+public String address();                                  // P2PKH Base58Check for the signer's network
 ```
 
 Signatures are RFC 6979 deterministic ECDSA (HMAC-SHA-256) with

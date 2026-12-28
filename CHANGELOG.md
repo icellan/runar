@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDK (Java): a testnet WIF gives a testnet address (F-0074)
+
+- **BREAKING (Java):** `LocalSigner.fromWIF` keeps the network of the WIF. A testnet key (version byte `0xef`) used to
+  give a signer with a mainnet `1...` address, so its funding coins were looked up at the wrong address and a user could
+  be told to pay a mainnet address. It now gives the `m...`/`n...` address. Mainnet keys are unchanged.
+
 ### Compilers and off-chain code (all seven): `sha256Finalize` checks `msgBitLen` against the tail (F-0389)
 
 - **BREAKING:** `sha256Finalize(state, remaining, msgBitLen)` fails the script unless `msgBitLen` is `8 * len(remaining)`
