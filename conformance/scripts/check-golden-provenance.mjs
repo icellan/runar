@@ -36,9 +36,10 @@
 //       sha256 pin is content-addressed, so the entry self-invalidates on any
 //       later, different regeneration of the same file.
 //       An entry that is new or changed against the merge-base must also carry
-//       `"review-status": "reviewed"`, and a `fix-session` reviewer must name a
-//       review file (F-0288). Entries identical to the merge-base are not
-//       re-judged.
+//       `"review-status": "reviewed"`, and its `reviewer` must start with a
+//       known human sign-off (`gh:<handle>` or `siggi`) or name a review file
+//       (`reviews/<name>.md`) (F-0288). Entries identical to the merge-base are
+//       not re-judged.
 //
 // DELETIONS count too (F-0123). Every runner golden read sits behind
 // `existsSync`, so deleting a golden silently turns its fixture's comparison
@@ -220,11 +221,15 @@ const UNREVIEWED_STATUS = 'unreviewed';
 const REVIEW_OUTSTANDING_RE =
   /\bunreviewed\b|\bnot (yet )?(been )?reviewed\b|\breview\b[^;.]{0,40}\b(pending|outstanding)\b|\b(pending|outstanding|awaiting)\b[^;.]{0,40}\breview\b/i;
 
-// F-0288: `fix-session: ...` names the session that wrote the fix, so alone it is
-// a self sign-off. It is accepted beside the review file that somebody else wrote.
-// The review files are not in this repository, so only the name can be checked.
+// F-0288: a new or changed entry is signed by a known human, or names the review
+// file that somebody else wrote. Every other text is refused, because a list of
+// self sign-off spellings can never be complete (`fix_session`, `self`, `author`).
+// `fix-session` names the session that wrote the fix, so it needs the file even
+// behind a human prefix. The review files are not in this repository, so only the
+// name can be checked.
+const HUMAN_SIGNOFF_RE = /^(?:gh:[A-Za-z\d][A-Za-z\d-]*|[Ss]iggi)(?![\w-])/;
 const FIX_SESSION_RE = /\bfix-session\b/i;
-const REVIEW_FILE_RE = /\breviews\/[\w.-]+\.md\b/i;
+const REVIEW_FILE_RE = /\breviews\/[\w.-]+\.md(?![\w-]|\.\w)/i;
 
 const ALLOWLIST_REL = 'conformance/golden-provenance-allowlist.json';
 
@@ -350,14 +355,14 @@ function newEntryProblems(entry) {
   if (entry['review-status'] === undefined && entry.deleted !== true) {
     problems.push('a new or changed entry must carry "review-status": "reviewed"');
   }
-  if (
-    typeof entry.reviewer === 'string' &&
-    FIX_SESSION_RE.test(entry.reviewer) &&
-    !REVIEW_FILE_RE.test(entry.reviewer)
-  ) {
+  // A missing or empty reviewer is already reported by entryProblems.
+  const reviewer = typeof entry.reviewer === 'string' ? entry.reviewer.trim() : '';
+  const humanSignoff = HUMAN_SIGNOFF_RE.test(reviewer) && !FIX_SESSION_RE.test(reviewer);
+  if (reviewer !== '' && !humanSignoff && !REVIEW_FILE_RE.test(reviewer)) {
     problems.push(
-      `"reviewer" is a fix-session self sign-off ("${entry.reviewer.trim()}") — a new or changed ` +
-        'entry must name the review file of an independent review (".../reviews/<name>.md")',
+      `"reviewer" is not a known sign-off ("${reviewer}") — a new or changed entry must start ` +
+        'with "gh:<handle>" or "siggi" (and not be a fix-session), or name the review file of an ' +
+        'independent review (".../reviews/<name>.md")',
     );
   }
   return problems;
@@ -793,7 +798,7 @@ function selfTest() {
   }
 
   // (b1-new-*) F-0288: the same entry, new or changed against the merge-base,
-  //   needs review-status, and a fix-session reviewer needs a named review file.
+  //   needs review-status, and a known human sign-off or a named review file.
   const withStatus = { ...statusless, 'review-status': 'reviewed' };
   for (const [name, entry, baseEntries, expectFail] of [
     ['b1-new-statusless) new entry without review-status', statusless, [], true],
@@ -803,6 +808,22 @@ function selfTest() {
       { ...withStatus, reviewer: 'fix-session: demo' }, [], true],
     ['b1-new-review-file) fix-session entry that names a review file',
       { ...withStatus, reviewer: 'fix-session: demo; independent review: remediation/reviews/demo.md' }, [], false],
+    // Any other text is refused too: a rule keyed on the token alone let every
+    // other spelling through.
+    ...[
+      'fix_session: demo', 'fixsession: demo', 'fix session: demo', 'fix\u2011session: demo',
+      'author', 'self', 'claude (same session)', 'reviewed by siggi', 'siggi-bot', 'siggibot',
+      'gh:', 'gh: somebody', 'gh:somebody (fix-session)', 'fix_session: demo; see reports/demo.md',
+      'fix_session: demo; reviews/demo.md.bak',
+    ].map((reviewer) => [`b1-new-unknown-signoff) new entry signed "${reviewer}"`,
+      { ...withStatus, reviewer }, [], true]),
+    ...[
+      'siggi', 'Siggi (repository owner)', 'gh:selftest', 'gh:self-test, second pass',
+      'fix_session: demo; independent review: remediation/reviews/demo.md (somebody)',
+    ].map((reviewer) => [`b1-new-known-signoff) new entry signed "${reviewer}"`,
+      { ...withStatus, reviewer }, [], false]),
+    ['b1-old-unknown-signoff) entry as at the merge-base, signed "author"',
+      { ...withStatus, reviewer: 'author' }, [{ ...withStatus, reviewer: 'author' }], false],
   ]) {
     writeAllowlist([entry]);
     const r = checkProvenance({ changedFiles: [goldenRel], root: tmp, baseEntries });

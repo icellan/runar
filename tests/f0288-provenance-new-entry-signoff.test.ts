@@ -4,8 +4,9 @@
  * fix (`fix-session: ...`), so an author could sign off their own golden.
  *
  * Entries that are new or changed against the merge-base must carry
- * `"review-status": "reviewed"`, and a `fix-session` reviewer must also name a
- * review file (`reviews/<name>.md`). Entries that are identical to one at the
+ * `"review-status": "reviewed"`, and a `reviewer` that starts with a known human
+ * sign-off (`gh:<handle>` or `siggi`) or names a review file
+ * (`reviews/<name>.md`). A `fix-session` reviewer always needs the file. Entries that are identical to one at the
  * merge-base are left alone: requiring the fields everywhere would be a bulk
  * sign-off without a review.
  *
@@ -114,6 +115,10 @@ describe('F-0288: new and changed allowlist entries need a real sign-off', () =>
     'Fix-Session: F-0000 demo; independent review done',
     'gh:somebody (fix-session)',
     'fix-session: F-0000 demo; see remediation/reports/f0000.md',
+    'fix_session: F-0000 demo',
+    'author',
+    'self',
+    'reviewed by siggi',
   ])('a new entry signed only by %j is refused', (reviewer) => {
     const r = runGate([], [entry(NEW, { ...REVIEWED, reviewer })], NEW);
     expect(r.out).toMatch(/review file/);
@@ -123,6 +128,13 @@ describe('F-0288: new and changed allowlist entries need a real sign-off', () =>
   it('a fix-session entry that names a review file passes', () => {
     expect(runGate([], [entry(NEW, { ...REVIEWED, reviewer: REVIEW_FILE })], NEW).code).toBe(0);
   });
+
+  it.each(['siggi', 'Siggi (repository owner)', 'gh:somebody'])(
+    'a new entry signed by the known human sign-off %j passes',
+    (reviewer) => {
+      expect(runGate([], [entry(NEW, { ...REVIEWED, reviewer })], NEW).code).toBe(0);
+    },
+  );
 
   it('an entry identical to the merge-base is left alone, whatever the key order', () => {
     const legacy = entry(OLD, { reviewer: 'fix-session: legacy' });
