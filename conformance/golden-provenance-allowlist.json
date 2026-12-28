@@ -4334,18 +4334,18 @@
       "sha256": "4c2ca8bbb5a5b146714797c6a8e7d5bba1dfe509805b526d32df8722798cea21",
       "verified-against": "second-implementation",
       "reason": "F-0056 (user decision 2026-12-28): NEW shared envelope vectors, no existing golden moved. Written by a script from the rule (an integer token outside -(2^53-1)..2^53-1 is refused) and signed with private key 1 by packages/runar-py/runar/ecdsa.py. Verified against: the TS, Go, Rust, Python, Ruby and Java SDKs each replay every row, and @bsv/sdk accepts the signatures of the accept rows. Zig 0.16.0 was not run; the Zig SDK replayed the file on a scratch copy adapted to Zig 0.17.1. The path is not one of the gate's golden patterns; the entry records where the file comes from.",
-      "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally",
+      "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally; independent review: remediation/reviews/sdk-wire.md (Fable)",
       "date": "2026-12-28",
-      "review-status": "pending"
+      "review-status": "reviewed"
     },
     {
       "path": "conformance/sdk-envelope/outer-type-vectors.json",
       "sha256": "ca3b0c950775cd087999187f7734696dc7bc41f8e5de4f1bcc380666634f67dc",
       "verified-against": "second-implementation",
       "reason": "F-0061 (user decision 2026-12-28): NEW shared envelope vectors, no existing golden moved. Written by a script from the rule (a wrong-typed outer field is refused; N.0 is accepted; a decode error counts as the refusal) and signed with private key 1 by packages/runar-py/runar/ecdsa.py. Verified against: the TS, Go and Rust SDKs, which are unchanged, replay every row; so do the Python, Ruby and Java SDKs after the fix. Zig has no envelope decoder. The path is not one of the gate's golden patterns; the entry records where the file comes from.",
-      "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally",
+      "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally; independent review: remediation/reviews/sdk-wire.md (Fable)",
       "date": "2026-12-28",
-      "review-status": "pending"
+      "review-status": "reviewed"
     }
   ]
 }
