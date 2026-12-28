@@ -121,10 +121,8 @@ RSpec.describe 'Runar::SDK deployment helpers' do
       expect(fee_high).to be > fee_low
     end
 
-    it 'clamps fee_rate to a minimum of 1' do
-      fee_zero = Runar::SDK.estimate_deploy_fee(1, LOCKING_BYTE_LEN, 0)
-      fee_one  = Runar::SDK.estimate_deploy_fee(1, LOCKING_BYTE_LEN, 1)
-      expect(fee_zero).to eq(fee_one)
+    it 'charges nothing at fee_rate 0' do
+      expect(Runar::SDK.estimate_deploy_fee(1, LOCKING_BYTE_LEN, 0)).to eq(0)
     end
 
     it 'uses ceiling division for sat/KB calculation' do

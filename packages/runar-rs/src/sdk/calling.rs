@@ -173,7 +173,7 @@ pub fn build_call_transaction_ext(
         outputs_size += 34; // P2PKH change
     }
     let estimated_size = 10 + inputs_size + outputs_size;
-    let rate = fee_rate.filter(|&r| r > 0).unwrap_or(100);
+    let rate = fee_rate.filter(|&r| r >= 0).unwrap_or(100);
     let fee = (estimated_size * rate + 999) / 1000;
 
     let change = total_input - contract_output_sats - fee;
@@ -300,7 +300,8 @@ fn varint_byte_size(n: usize) -> i64 {
 /// unlocking-script byte length (with correct varint prefix size) and the
 /// actual locking-script byte length for the new contract output, plus
 /// `num_funding_inputs` P2PKH funding inputs and a single P2PKH change
-/// output. Fee rate is in sat/KB (default 100, i.e. 0.1 sat/byte).
+/// output. Fee rate is in sat/KB (`None` gives 100, i.e. 0.1 sat/byte; 0 is a
+/// valid rate). A negative rate counts as 100, see `estimate_deploy_fee`.
 pub fn estimate_call_fee(
     locking_script_byte_len: usize,
     unlocking_script_byte_len: usize,
@@ -311,7 +312,7 @@ pub fn estimate_call_fee(
     const P2PKH_OUTPUT_SIZE: i64 = 34;
     const TX_OVERHEAD: i64 = 10;
 
-    let rate = fee_rate.filter(|&r| r > 0).unwrap_or(100);
+    let rate = fee_rate.filter(|&r| r >= 0).unwrap_or(100);
     let contract_input_size = 32 + 4
         + varint_byte_size(unlocking_script_byte_len)
         + unlocking_script_byte_len as i64
@@ -802,8 +803,8 @@ mod tests {
         let with_default = estimate_call_fee(1, 1, 0, None);
         let with_explicit = estimate_call_fee(1, 1, 0, Some(100));
         assert_eq!(with_default, with_explicit);
-        // Non-positive rate should also fall back to 100.
-        assert_eq!(estimate_call_fee(1, 1, 0, Some(0)), with_default);
+        assert_eq!(estimate_call_fee(1, 1, 0, Some(0)), 0);
+        // A negative rate falls back to 100; the builders refuse it.
         assert_eq!(estimate_call_fee(1, 1, 0, Some(-1)), with_default);
     }
 

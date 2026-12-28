@@ -631,7 +631,7 @@ Runar::SDK.estimate_deploy_fee(num_inputs, locking_script_byte_len, fee_rate)
 Runar::SDK.estimate_call_fee(locking_script_byte_len, unlocking_script_byte_len, num_funding_inputs, fee_rate)
 ```
 
-The size model accounts for: 10-byte tx overhead, 148-byte P2PKH inputs, the contract input's actual unlocking script, the contract output's actual locking script (with varint), data outputs, and one P2PKH change output. `fee_rate` is in satoshis per kilobyte (minimum 1).
+The size model accounts for: 10-byte tx overhead, 148-byte P2PKH inputs, the contract input's actual unlocking script, the contract output's actual locking script (with varint), data outputs, and one P2PKH change output. `fee_rate` is in satoshis per kilobyte. `0` is a valid rate and gives a fee of 0; a negative, NaN or infinite rate raises `ArgumentError`.
 
 ### 9.3 Change output
 

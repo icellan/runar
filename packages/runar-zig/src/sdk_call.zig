@@ -84,6 +84,8 @@ pub fn buildCallTransaction(
     fee_rate_in: i64,
     opts: ?*const CallBuildOptions,
 ) !CallResult {
+    if (fee_rate_in < 0) return error.InvalidFeeRate;
+
     // Determine contract outputs
     var contract_outputs: std.ArrayListUnmanaged(types.ContractOutput) = .empty;
     defer contract_outputs.deinit(allocator);
@@ -136,9 +138,8 @@ pub fn buildCallTransaction(
         outputs_size += 34; // P2PKH change
     }
     const estimated_size: i64 = std.math.cast(i64, 10 + inputs_size + outputs_size) orelse return error.FeeOverflow;
-    const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
     // F-0639: a caller-supplied fee rate times the size overflowed i64.
-    const fee_numerator = std.math.mul(i64, estimated_size, rate) catch return error.FeeOverflow;
+    const fee_numerator = std.math.mul(i64, estimated_size, fee_rate_in) catch return error.FeeOverflow;
     const fee = @divTrunc(std.math.add(i64, fee_numerator, 999) catch return error.FeeOverflow, 1000);
 
     const change = std.math.sub(i64, std.math.sub(i64, total_input, contract_output_sats) catch return error.InvalidSatoshis, fee) catch return error.InvalidSatoshis;
@@ -352,7 +353,8 @@ fn varIntByteSize(n: usize) usize {
 /// `estimateCallFee` semantics: accounts for the contract spending input
 /// (including its unlocking script), any P2PKH funding inputs (148 bytes each),
 /// each contract continuation output, and an optional P2PKH change output.
-/// `fee_rate_in` is satoshis per KB (0 defaults to 100).
+/// `fee_rate_in` is satoshis per KB; 0 is a valid rate, and a negative one counts
+/// as 100 (see `estimateDeployFee`).
 pub fn estimateCallFee(
     unlocking_script_byte_len: usize,
     continuation_script_byte_lens: []const usize,
@@ -369,7 +371,7 @@ pub fn estimateCallFee(
     }
     if (has_change) outputs_size += 34;
     const total: i64 = std.math.cast(i64, tx_overhead + input0_size + p2pkh_inputs_size + outputs_size) orelse return std.math.maxInt(i64);
-    const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
+    const rate: i64 = if (fee_rate_in >= 0) fee_rate_in else 100;
     // F-0639: an estimate that does not fit in i64 saturates rather than
     // panicking or wrapping; no funding set can cover maxInt(i64), so the
     // caller's selection then fails closed.
@@ -646,9 +648,9 @@ test "estimateCallFee mirrors TS semantics" {
     const fee3 = estimateCallFee(1, &.{}, 0, true, 100);
     try std.testing.expect(fee3 > fee0);
 
-    // Default fee rate (0 → 100)
+    // Fee rate 0 is a rate of its own
     const fee4 = estimateCallFee(1, &.{}, 0, false, 0);
-    try std.testing.expectEqual(fee0, fee4);
+    try std.testing.expectEqual(@as(i64, 0), fee4);
 }
 
 // E2E: deploy → broadcast via MockProvider → consume deploy output in a call tx.

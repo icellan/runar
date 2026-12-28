@@ -2821,7 +2821,9 @@ impl RunarContract {
         if fee > TERMINAL_FEE_FLOOR_SATS && !options.is_some_and(|o| o.allow_high_fee) {
             // The fee input is still unsigned: 41 of its 148 bytes are in the tx.
             let size_bytes = term_tx.len() / 2 + if fee_utxo.is_some() { 107 } else { 0 };
-            let bound = terminal_fee_bound(size_bytes, provider.get_fee_rate()?);
+            let fee_rate = provider.get_fee_rate()?;
+            super::deployment::check_fee_rate("RunarContract.prepareCall terminal", Some(fee_rate))?;
+            let bound = terminal_fee_bound(size_bytes, fee_rate);
             if fee > bound {
                 return Err(format!(
                     "RunarContract.prepareCall({}): refusing to pay {} sats as miner fee; the limit for this \

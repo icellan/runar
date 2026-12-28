@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 from runar._ripemd160 import ripemd160_digest
@@ -11,6 +12,14 @@ from runar.sdk.types import Utxo
 _P2PKH_INPUT_SIZE = 148   # prevTxid(32) + index(4) + scriptSig(~107) + sequence(4) + varint(1)
 _P2PKH_OUTPUT_SIZE = 34   # satoshis(8) + varint(1) + P2PKH script(25)
 _TX_OVERHEAD = 10          # version(4) + input varint(1) + output varint(1) + locktime(4)
+
+
+def fee_for_size(tx_size: int, fee_rate: float) -> int:
+    """``ceil(tx_size * fee_rate / 1000)``. 0 is a valid rate; a negative, NaN or
+    infinite one is a ValueError."""
+    if not math.isfinite(fee_rate) or fee_rate < 0:
+        raise ValueError(f"invalid fee rate {fee_rate}: expected a finite non-negative number of sats/KB")
+    return int(-(-tx_size * fee_rate // 1000))
 
 
 def build_deploy_transaction(
@@ -126,12 +135,11 @@ def estimate_deploy_fee(
     outputs. Both default to 0, so pure-deploy and funding-only selection are
     byte-for-byte unaffected.
     """
-    rate = max(1, fee_rate)
     inputs_size = num_inputs * _P2PKH_INPUT_SIZE + extra_input_bytes
     contract_output_size = 8 + _varint_byte_size(locking_script_byte_len) + locking_script_byte_len
     change_output_size = _P2PKH_OUTPUT_SIZE
     tx_size = _TX_OVERHEAD + inputs_size + contract_output_size + extra_output_bytes + change_output_size
-    return (tx_size * rate + 999) // 1000
+    return fee_for_size(tx_size, fee_rate)
 
 
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"

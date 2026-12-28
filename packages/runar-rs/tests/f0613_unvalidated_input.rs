@@ -57,8 +57,8 @@ fn deploy_builder_refuses_no_utxos_without_a_panic() {
 }
 
 #[test]
-fn builders_refuse_a_fee_rate_that_is_not_positive() {
-    for rate in [0, -1] {
+fn builders_refuse_a_negative_fee_rate() {
+    for rate in [-1, i64::MIN] {
         refused(build_deploy_transaction("51", &[utxo(100_000)], 1000, "", &change_script(), Some(rate)), "invalid fee rate");
         refused(
             build_call_transaction(&utxo(100_000), "51", None, None, None, Some(&change_script()), None, Some(rate)),

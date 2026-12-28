@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -78,7 +79,7 @@ type WalletProviderOptions struct {
 	OverlayUrl    string // optional
 	OverlayTopics []string
 	Network       string  // "mainnet" or "testnet"
-	FeeRate       float64 // default 100
+	FeeRate       float64 // sat/KB; 0 means not set and gives 100
 	// ArcTimeout bounds the ARC broadcast HTTP request (N-040). Without it, a
 	// hung ARC deployment (accepts the connection, never responds) blocks
 	// Broadcast forever. Default: 30s.
@@ -164,9 +165,13 @@ func (p *WalletProvider) GetNetwork() string {
 	return p.network
 }
 
-// GetFeeRate returns the configured fee rate in satoshis per KB.
+// GetFeeRate returns the configured fee rate in satoshis per KB, rounded up. A
+// negative, NaN or infinite rate is an error.
 func (p *WalletProvider) GetFeeRate() (int64, error) {
-	return int64(p.feeRate), nil
+	if !(p.feeRate >= 0 && p.feeRate < math.MaxInt64) {
+		return 0, fmt.Errorf("WalletProvider: invalid fee rate %v: expected a finite non-negative number of sats/KB", p.feeRate)
+	}
+	return int64(math.Ceil(p.feeRate)), nil
 }
 
 // GetUtxos returns spendable P2PKH UTXOs from the wallet that match the

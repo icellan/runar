@@ -92,6 +92,9 @@ func BuildCallTransaction(
 	feeRate int64,
 	opts ...*BuildCallOptions,
 ) (tx *transaction.Transaction, inputCount int, changeAmount int64, err error) {
+	if err := checkFeeRate("buildCallTransaction", feeRate); err != nil {
+		return nil, 0, 0, err
+	}
 	var extraContractInputs []AdditionalContractInput
 	var contractOutputs []ContractOutput
 	var dataOutputs []ContractOutput
@@ -165,11 +168,7 @@ func BuildCallTransaction(
 		outputsSize += 34 // P2PKH change
 	}
 	estimatedSize := 10 + inputsSize + outputsSize
-	rate := feeRate
-	if rate <= 0 {
-		rate = 100
-	}
-	fee := (int64(estimatedSize)*rate + 999) / 1000
+	fee := (int64(estimatedSize)*feeRate + 999) / 1000
 
 	change := totalInput - contractOutputSats - fee
 

@@ -29,6 +29,9 @@ const (
 // places the contract output first, and sends any remaining value (minus fees)
 // to a change address.
 //
+// feeRate defaults to 100 sat/KB when omitted; 0 is a valid rate and a negative
+// rate is an error.
+//
 // Returns the unsigned Transaction object and the number of inputs.
 func BuildDeployTransaction(
 	lockingScript string,
@@ -40,6 +43,11 @@ func BuildDeployTransaction(
 ) (tx *transaction.Transaction, inputCount int, err error) {
 	if len(utxos) == 0 {
 		return nil, 0, fmt.Errorf("buildDeployTransaction: no UTXOs provided")
+	}
+	if len(feeRate) > 0 {
+		if err := checkFeeRate("buildDeployTransaction", feeRate[0]); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	var totalInput int64
@@ -95,6 +103,15 @@ func BuildDeployTransaction(
 	return tx, len(utxos), nil
 }
 
+// checkFeeRate refuses a negative fee rate. The estimators return a plain number
+// and cannot report one, so everything that builds a transaction checks first.
+func checkFeeRate(who string, feeRate int64) error {
+	if feeRate < 0 {
+		return fmt.Errorf("%s: invalid fee rate %d: expected a non-negative number of sats/KB", who, feeRate)
+	}
+	return nil
+}
+
 // SelectUtxos selects the minimum set of UTXOs needed to fund a deployment,
 // using a largest-first strategy.
 //
@@ -135,7 +152,9 @@ func SelectUtxos(utxos []UTXO, targetSatoshis int64, lockingScriptByteLen int, o
 // tuple (Go has no default args; the pre-existing variadic feeRate is kept so
 // every existing caller — including the 4-arg examples/go one — compiles
 // unchanged, and the C2/C15 terms are appended as opts[1]/opts[2]):
-//   - opts[0] feeRate          — satoshis per KB (0 or omitted defaults to 100).
+//   - opts[0] feeRate          — satoshis per KB. Omitted defaults to 100; 0 is
+//     a valid rate. A negative rate counts as 100 here: this function cannot
+//     return an error, and the transaction builders refuse the rate.
 //   - opts[1] extraInputBytes  — serialized byte size of any NON-P2PKH inputs
 //     the same tx also spends (the contract/covenant input). Deploy omits it
 //     (0); PrepareCall passes the real contract-input unlock bytes so funding
@@ -151,7 +170,7 @@ func SelectUtxos(utxos []UTXO, targetSatoshis int64, lockingScriptByteLen int, o
 // byte-for-byte unchanged.
 func EstimateDeployFee(numInputs int, lockingScriptByteLen int, opts ...int64) int64 {
 	rate := int64(100)
-	if len(opts) > 0 && opts[0] > 0 {
+	if len(opts) > 0 && opts[0] >= 0 {
 		rate = opts[0]
 	}
 	var extraInputBytes, extraOutputBytes int64
@@ -173,12 +192,14 @@ func EstimateDeployFee(numInputs int, lockingScriptByteLen int, opts ...int64) i
 // transaction consumes the previous contract UTXO (with an unlocking script
 // of unlockingScriptByteLen bytes), numFundingInputs P2PKH funding inputs,
 // emits a stateful continuation output with the given lockingScriptByteLen,
-// and a P2PKH change output. feeRate is in satoshis per KB (0 defaults to 100).
+// and a P2PKH change output. feeRate is in satoshis per KB: omitted defaults to
+// 100, 0 is a valid rate, and a negative rate counts as 100 (see
+// EstimateDeployFee).
 //
 // Mirrors the TS estimateCallFee in packages/runar-sdk/src/calling.ts.
 func EstimateCallFee(lockingScriptByteLen int, unlockingScriptByteLen int, numFundingInputs int, feeRate ...int64) int64 {
 	rate := int64(100)
-	if len(feeRate) > 0 && feeRate[0] > 0 {
+	if len(feeRate) > 0 && feeRate[0] >= 0 {
 		rate = feeRate[0]
 	}
 	// Contract input: prevTxid(32) + index(4) + varint + script + sequence(4).

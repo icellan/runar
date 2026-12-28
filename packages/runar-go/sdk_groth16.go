@@ -252,6 +252,9 @@ func (g *Groth16WAContract) CallWithWitness(
 	if err != nil {
 		return "", nil, fmt.Errorf("Groth16WAContract.CallWithWitness: get fee rate: %w", err)
 	}
+	if err := checkFeeRate("Groth16WAContract.CallWithWitness", feeRate); err != nil {
+		return "", nil, err
+	}
 
 	// Build the spend TX with a placeholder output value and a 72-byte
 	// placeholder signature (the DER maximum plus the sighash byte) so the

@@ -3891,6 +3891,9 @@ func (c *RunarContract) prepareCallTerminal(
 		if feeErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: getting fee rate: %w", feeErr)
 		}
+		if err := checkFeeRate("RunarContract.PrepareCall terminal", feeRate); err != nil {
+			return nil, err
+		}
 		// The funding inputs are still unsigned: 41 of their 148 bytes are in the tx.
 		sizeBytes := len(termTx)/2 + 107*len(fundingUtxos)
 		if bound := TerminalFeeBound(sizeBytes, feeRate); fee > bound {

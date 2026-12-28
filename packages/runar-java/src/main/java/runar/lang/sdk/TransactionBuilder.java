@@ -324,7 +324,6 @@ public final class TransactionBuilder {
         int locktime,
         List<ContractInput> extraContractInputs
     ) {
-        long rate = feeRate > 0 ? feeRate : FeeEstimator.DEFAULT_FEE_RATE;
         if (dataOutputs == null) dataOutputs = List.of();
         if (extraContractInputs == null) extraContractInputs = List.of();
 
@@ -372,7 +371,7 @@ public final class TransactionBuilder {
         while (true) {
             fee = FeeEstimator.estimateCallFee(
                 contractInputScriptLen, extraInputBytes, selected.size(),
-                contractOutputLens, /*withChange*/ true, rate
+                contractOutputLens, /*withChange*/ true, feeRate
             );
             change = contractIn + totalFunding - contractOutSats - dataOutSats - fee;
             // N-292 (TS parity): TS's selectUtxos takes the largest candidate
@@ -486,7 +485,6 @@ public final class TransactionBuilder {
         int locktime,
         List<ContractInput> extraContractInputs
     ) {
-        long rate = feeRate > 0 ? feeRate : FeeEstimator.DEFAULT_FEE_RATE;
         if (dataOutputs == null) dataOutputs = List.of();
         if (contractOutputs == null) contractOutputs = List.of();
         if (extraContractInputs == null) extraContractInputs = List.of();
@@ -521,7 +519,7 @@ public final class TransactionBuilder {
         while (true) {
             fee = FeeEstimator.estimateCallFee(
                 contractInputScriptLen, extraInputBytes, selected.size(),
-                contractOutputLens, /*withChange*/ true, rate
+                contractOutputLens, /*withChange*/ true, feeRate
             );
             change = contractIn + totalFunding - contractOutSats - dataOutSats - fee;
             // N-292 (TS parity): TS's selectUtxos takes the largest candidate

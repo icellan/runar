@@ -1055,8 +1055,9 @@ shapes for non-P2PKH outputs):
   — largest-first selection that re-estimates fees as it iterates so it
   stops as soon as `total >= target + fee`.
 
-Fee rate is satoshis per KB (the SDK divides by 1000 internally). Pass
-`0` to fall back to the default of `100`.
+Fee rate is satoshis per KB (the SDK divides by 1000 internally). `0`
+is a valid rate: the transaction pays no fee. The builders return
+`error.InvalidFeeRate` for a negative rate.
 
 `MockProvider.fee_rate` defaults to `100` and is exposed as a public
 field for tests that want to model rate spikes.
@@ -1984,6 +1985,7 @@ pub fn opPushTxPubKeyHex(allocator: std.mem.Allocator) ![]u8;
 ```zig
 pub const DeployError = error{
     InsufficientFunds, NoUtxos, InvalidScript, OutOfMemory, BuildFailed,
+    InvalidFeeRate,
 };
 
 pub const DeployResult = struct { tx_hex: []u8, input_count: usize, pub fn deinit(self: *DeployResult, allocator: std.mem.Allocator) void; };
@@ -2250,7 +2252,7 @@ failure modes without a catch-all.
 | `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `FundingSignerNeedsChangeAddress`, `TerminalFeeTooHigh`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
 | `OpPushTxError` | [src/sdk_oppushtx.zig](src/sdk_oppushtx.zig) | `InvalidKey`, `InvalidTransaction`, `SigningFailed`, `InvalidEncoding`, `OutOfMemory` |
 | `WalletError` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | `WalletUnavailable`, `ActionFailed`, `SigningFailed`, `KeyDerivationFailed`, `InsufficientFunds`, `OutOfMemory`, `InvalidOutpoint` |
-| `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed` |
+| `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed`, `InvalidFeeRate` |
 | `RPCError` | [src/sdk_rpc_provider.zig](src/sdk_rpc_provider.zig) | `TransportError`, `ProtocolError`, `RPCError`, `OutOfMemory`, `InvalidResponse` |
 | `InterpreterError` | [src/sdk_anf_interpreter.zig](src/sdk_anf_interpreter.zig) | `MethodNotFound`, `OutOfMemory`; the strict entry points return `StrictError`: `MethodNotFound`, `OutOfMemory`, `AssertionFailure`, `MissingWitness`, `ScriptNumberError`, `NotModelled` |
 | `TokenWalletError` | [src/sdk_token_wallet.zig](src/sdk_token_wallet.zig) | `NoUtxos`, `ProviderError`, `SignerError`, `OutOfMemory`, `InsufficientBalance` |

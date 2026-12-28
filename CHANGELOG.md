@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDKs (Go, Rust, Python, Zig, Ruby, Java): fee rate 0 is valid, a negative rate is refused
+
+- **BREAKING (Go, Java, Zig):** an explicit fee rate of 0 gives a fee of 0. It used to be replaced with 100 sat/KB. Leave
+  the argument out (Go) or pass 100 (Java, Zig) for the standard rate. This also applies to a provider that reports 0. In
+  Go, `WalletProviderOptions.FeeRate: 0` still means not set and gives 100.
+- **BREAKING (Rust):** the transaction builders accept `Some(0)`, which they refused, and the estimators return 0 for it.
+- **BREAKING (Python, Ruby):** rate 0 gives a fee of 0. It used to count as 1 sat/KB.
+- **BREAKING (Go, Python, Zig, Ruby, Java):** a negative rate is refused where a transaction is built, also when the
+  provider reports it. It used to count as 100 (Go, Zig, Java) or 1 (Python, Ruby) sat/KB. The Python, Ruby and Java
+  estimators and coin selection refuse it too. The Go, Rust and Zig ones cannot return an error and still count it as 100.
+- Python and Ruby also refuse a NaN or infinite rate, and a fractional rate gives a whole fee, rounded up. The Go
+  `WalletProvider` rounds a fractional rate up and refuses a negative, NaN or infinite one.
+- TypeScript is unchanged; it already worked this way. A transaction without a fee is relayed only by a node that allows it.
+
 ### SDKs (Go, Java, Zig): a one-byte inscription field is pushed as `01 <byte>` (F-0060)
 
 - **BREAKING (Go, Java, Zig):** the inscription envelope builder writes a one-byte content type or data value in

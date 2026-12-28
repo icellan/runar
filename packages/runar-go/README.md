@@ -383,11 +383,11 @@ fee := runar.EstimateDeployFee(/*numInputs*/ 1, /*lockingScriptByteLen*/ 800, /*
 fee = runar.EstimateCallFee(/*lockingScriptByteLen*/ 800, /*unlockingScriptByteLen*/ 250, /*numFundingInputs*/ 1, /*feeRate*/ 100)
 ```
 
-`feeRate` is variadic on all three helpers — omit it to use the default 100 sat/KB.
+`feeRate` is variadic on all three helpers — omit it to use the default 100 sat/KB. An explicit `0` is a valid rate and gives a fee of 0. The transaction builders return an error for a negative rate; the estimators and `SelectUtxos` cannot, and count it as 100.
 
 To pay with another key's coins, set `FundingSigner`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `ChangeAddress`: the SDK returns an error without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `ChangePubKey` is not needed. A call with `TerminalOutputs` has no change output and needs no `ChangeAddress`.
 
-The provider determines the live fee rate. `MockProvider.SetFeeRate` overrides it for tests; `WhatsOnChainProvider` and `GorillaPoolProvider` both return a hardcoded 100. `WalletProvider.GetFeeRate` returns the value passed to `WalletProviderOptions.FeeRate` (defaults to 100).
+The provider determines the live fee rate. `MockProvider.SetFeeRate` overrides it for tests; `WhatsOnChainProvider` and `GorillaPoolProvider` both return a hardcoded 100. `WalletProvider.GetFeeRate` returns the value passed to `WalletProviderOptions.FeeRate`, rounded up to a whole sat/KB; `0` there means not set and gives 100, and a negative or non-finite value is an error.
 
 For a step-by-step look at how `Call` builds a transaction, see [`BuildCallTransaction` in sdk_calling.go](sdk_calling.go) — it is the single function that lays out inputs, contract outputs, data outputs, and the change output, and it returns the parsed `*transaction.Transaction` from `go-sdk` so you can inspect or modify before signing.
 
@@ -1656,7 +1656,7 @@ type WalletProviderOptions struct {
 	OverlayUrl    string
 	OverlayTopics []string
 	Network       string  // default "mainnet"
-	FeeRate       float64 // default 100
+	FeeRate       float64 // sat/KB; 0 means not set and gives 100
 }
 type WalletProvider struct { /* unexported */ }
 func NewWalletProvider(opts WalletProviderOptions) *WalletProvider
