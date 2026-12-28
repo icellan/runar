@@ -990,20 +990,6 @@ export class Neg extends SmartContract {
     ),
   },
   {
-    target: 'pays out under SIGHASH_SINGLE, but method',
-    name: 'f0163-single-output-claimable-by-sibling',
-    source: stateful(
-      `    this.addRawOutput(1000n, toByteString('51'));
-    assert(x > 0n);
-  }
-
-  /** @sighash SINGLE|FORKID */
-  public pay() {
-    this.addRawOutput(1000n, toByteString('51'));`,
-      { imports: 'StatefulSmartContract, assert, toByteString' },
-    ),
-  },
-  {
     target: 'compares extractLocktime against a lower bound without pinning the locktime domain',
     name: 'd26-unpinned-height-gate',
     source: stateful(

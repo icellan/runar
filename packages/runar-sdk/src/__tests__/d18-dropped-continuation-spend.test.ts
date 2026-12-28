@@ -25,7 +25,7 @@
  * GREEN legs: the real compiler refuses `Lock` with the shared D18 diagnostic;
  * the `addOutput` twin (same body plus `this.addOutput(...)`) still spends with
  * its state carried in a contract output; and a twin that writes nothing and
- * only emits the raw output (terminal by design) is still accepted.
+ * only emits the raw output is refused by F-0163 instead of D18.
  *
  * Does not prove: anything about the six native tiers (their corpus tests and
  * conformance/negatives/gk-frontend-parity.test.ts carry the refusal) or the
@@ -77,9 +77,7 @@ ${RAW}    this.n = this.n + 1n;
   }
 }
 `;
-// SIGHASH_SINGLE: under any other mode F-0163 refuses the raw-only path.
 const LOCK_TERMINAL = `${HEADER}
-  /** @sighash SINGLE|FORKID */
   public lock(p: Point) {
 ${RAW}  }
 }
@@ -185,9 +183,11 @@ describe('D18 — a state write with only raw outputs drops the continuation', (
     expect(cont!.satoshis).toBe(DEPLOY_SATS);
   }, 120_000);
 
-  it('GREEN: a twin that writes nothing and emits only the raw output still spends', async () => {
-    const { deployTx, callTx } = await deployAndCall(artifactOf(LOCK_TERMINAL), 'lock', [POINT]);
-    expect(validateSpend(callTx, 0, deployTx, 0)).toBe(true);
-    expect(callTx.outputs[0]!.lockingScript.toHex()).toBe(RAW_SCRIPT);
-  }, 120_000);
+  it('GREEN: a twin that writes nothing and emits only the raw output gets the F-0163 error, not D18', () => {
+    const r = compile(LOCK_TERMINAL, { fileName: 'Lock.runar.ts' });
+    expect(r.success).toBe(false);
+    const errors = r.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("method 'lock' declares a raw or data output on a path that reaches no addOutput()");
+  });
 });

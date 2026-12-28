@@ -1747,9 +1747,6 @@ const TypeChecker = struct {
             if (continuation == .unbound_output) {
                 self.addError(continuation_rules.UNBOUND_OUTPUT_FMT, .{method.name});
             }
-            if (continuation == .aliased_output) {
-                self.addError(continuation_rules.ALIASED_OUTPUT_FMT, .{ method.name, continuation_rules.aliasingMethod(self.contract).? });
-            }
         }
 
         // D26: a lower-bound locktime gate needs an asserted domain pin on its

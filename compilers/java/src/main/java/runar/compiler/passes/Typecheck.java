@@ -923,11 +923,6 @@ public final class Typecheck {
                     // F-0163: an output that names no input.
                     errors.add(format(ContinuationRules.unboundOutputMessage(m.name()), m.sourceLocation()));
                 }
-                if (continuation == ContinuationRules.Verdict.ALIASED_OUTPUT) {
-                    errors.add(format(
-                        ContinuationRules.aliasedOutputMessage(m.name(), ContinuationRules.aliasingMethod(contract)),
-                        m.sourceLocation()));
-                }
             }
 
             // D26: a lower-bound locktime gate needs an asserted domain pin on

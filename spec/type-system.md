@@ -736,11 +736,8 @@ For each method:
   `addRawOutput` / `addDataOutput` and reaches no `addOutput`: such an output
   names no input, so two UTXOs of the contract could share that output list
   (docs/language-reference.md, "An output list that names no input"). A
-  signature check does not exempt it. A method whose sighash base is SINGLE (with
-  or without ANYONECANPAY) is exempt, unless another public method declares a raw
-  or data output under a base other than SINGLE; that case is refused with its own
-  diagnostic. D18 and D27 are reported instead when they apply. The `--ir` path
-  reads the mode from the method's `sigHashType` (absent = ALL|FORKID).
+  signature check does not exempt it, and neither does any sighash mode. D18 and
+  D27 are reported instead when they apply.
 - D26: in every public method (stateless or stateful), refuse a path that
   compares a locktime read (`extractLocktime` through locals, helper
   parameters and arithmetic; not `currentBlockHeight()`, which asserts its own

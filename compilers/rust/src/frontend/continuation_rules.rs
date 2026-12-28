@@ -25,16 +25,13 @@
 //!
 //! F-0163 (error, typecheck; `--ir` likewise), PER PATH: in such a method a path
 //! that declares a raw or data output and reaches no addOutput names no input,
-//! so two UTXOs could share its output list. A method under a SIGHASH_SINGLE
-//! base is exempt (each input commits to its own output index), unless another
-//! public method declares a raw or data output under another mode and can claim
-//! that output. D18 and D27 win over it.
+//! so two UTXOs could share its output list. It holds under every sighash mode.
+//! D18 and D27 win over it.
 
 use std::collections::{HashMap, HashSet};
 
 use super::ast::{ContractNode, Expression, MethodNode, Statement, Visibility};
 use super::side_effect_summary::{ContinuationShape, MethodEffects, SideEffectSummary};
-use super::sighash_directive::{BASE_SINGLE, BASE_TYPE_MASK, SIGHASH_DEFAULT};
 
 /// #199: the shared warning text.
 pub fn release_trap_message(contract: &str) -> String {
@@ -69,29 +66,12 @@ refuses. Pass the new value to addOutput(...) instead, or remove the write"
 pub fn unbound_output_message(method: &str) -> String {
     format!(
         "method '{method}' declares a raw or data output on a path that reaches no addOutput(): such an output does \
-not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied \
-by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a \
-method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a \
-method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a \
+not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied \
+by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under \
+every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. \
+Calling addOutput() on the path fixes it only in a \
 contract that also has a method with a compiler-made continuation"
     )
-}
-
-/// F-0163: the shared error text for a SINGLE method whose output another
-/// method can also claim.
-pub fn aliased_output_message(method: &str, sibling: &str) -> String {
-    format!(
-        "method '{method}' pays out under SIGHASH_SINGLE, but method '{sibling}' declares a raw or data output under \
-another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both \
-be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). \
-Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a \
-method that declares no outputs and checks a signature"
-    )
-}
-
-/// Whether a method's sighash mode (`None` = the default) has a SIGHASH_SINGLE base.
-pub(crate) fn is_single(mode: Option<i64>) -> bool {
-    mode.unwrap_or(SIGHASH_DEFAULT) & BASE_TYPE_MASK == BASE_SINGLE
 }
 
 /// Path-state bits: state written / addOutput reached / state written since
@@ -106,7 +86,6 @@ pub enum ContinuationVerdict {
     Dropped,
     DeadWrite,
     UnboundOutput,
-    AliasedOutput,
 }
 
 /// Run a callee's exit state `y` after the caller's `x`: an addOutput in the
@@ -159,10 +138,6 @@ impl PathSet {
     pub(crate) fn dropped(self) -> bool {
         self.states().any(|x| x & PATH_W != 0 && x & PATH_A == 0)
     }
-    /// F-0163 walk (`unbound`): some path declares a raw or data output.
-    pub(crate) fn declares_unbound(self) -> bool {
-        self.states().any(|x| x & PATH_W != 0)
-    }
     /// D27: some path reached an addOutput and wrote state after its last one.
     pub(crate) fn dead_write(self) -> bool {
         self.states().any(|x| x & PATH_A != 0 && x & PATH_D != 0)
@@ -187,8 +162,7 @@ impl PathSet {
 /// output somewhere (so it gets no auto-continuation): `Dropped` when some
 /// path writes state and reaches no addOutput, else `DeadWrite` when some path
 /// writes state after its last addOutput, else (F-0163) `UnboundOutput` when some
-/// path declares a raw or data output and reaches no addOutput, or, in a
-/// SIGHASH_SINGLE method, `AliasedOutput` when there is an [`aliasing_method`].
+/// path declares a raw or data output and reaches no addOutput.
 /// Mirrors `continuationVerdict` / `SourcePaths` in continuation-rules.ts.
 pub fn continuation_verdict(
     contract: &ContractNode,
@@ -201,29 +175,10 @@ pub fn continuation_verdict(
     if let Some(v) = SourcePaths::new(contract, false).exits(&method.body).verdict() {
         return Some(v);
     }
-    if !SourcePaths::new(contract, true).exits(&method.body).dropped() {
-        return None;
-    }
-    if !is_single(method.sighash_type) {
-        return Some(ContinuationVerdict::UnboundOutput);
-    }
-    aliasing_method(contract).map(|_| ContinuationVerdict::AliasedOutput)
-}
-
-/// F-0163: the first public method that declares a raw or data output without a
-/// SIGHASH_SINGLE base. Its input commits to the whole output list, which can
-/// include a SINGLE method's output.
-pub fn aliasing_method(contract: &ContractNode) -> Option<&str> {
-    let paths = SourcePaths::new(contract, true);
-    contract
-        .methods
-        .iter()
-        .find(|m| {
-            m.visibility == Visibility::Public
-                && !is_single(m.sighash_type)
-                && paths.exits(&m.body).declares_unbound()
-        })
-        .map(|m| m.name.as_str())
+    SourcePaths::new(contract, true)
+        .exits(&method.body)
+        .dropped()
+        .then_some(ContinuationVerdict::UnboundOutput)
 }
 
 struct SourcePaths<'a> {

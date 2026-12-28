@@ -122,8 +122,7 @@ SHAPES = [
     assert(x == 7n);
     assert(checkSig(sig, this.owner));
   }""")),
-    ("ShadowGoblin: inlined helper local reusing a caller local name", "valid", _payout("""  /** @sighash SINGLE|FORKID */
-  public withdraw(sig: Sig, destination: ByteString) {
+    ("ShadowGoblin: inlined helper local reusing a caller local name", "valid", _payout("""  public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
     assert(valid);
@@ -133,9 +132,9 @@ SHAPES = [
     const $L = len(destination) > 0n;
     assert($L);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }""")),
-    ("inlined helper local reusing a caller parameter name", "sig", _payout("""  /** @sighash SINGLE|FORKID */
-  public withdraw(sig: Sig, destination: ByteString) {
+    ("inlined helper local reusing a caller parameter name", "sig", _payout("""  public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));
   }
@@ -144,6 +143,7 @@ SHAPES = [
     const $L = len(destination);
     assert($L > 0n);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }""")),
 ]
 

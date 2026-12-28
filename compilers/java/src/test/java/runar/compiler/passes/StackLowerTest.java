@@ -451,9 +451,9 @@ class StackLowerTest {
      *
      * <p>Note: a method that calls {@code addRawOutput} declares its own
      * outputs, so no state continuation is auto-injected (D18). The
-     * stateful preamble alone already emits OP_SIZE and well over 30 ops,
-     * so of the three assertions only OP_NUM2BIN (absent from that
-     * preamble) is specific to the raw output.
+     * stateful preamble and the addOutput already emit OP_SIZE, OP_NUM2BIN
+     * and well over 30 ops, so the two opcode counts are compared with the
+     * same method without the raw output.
      */
     @Test
     void addRawOutputEmitsSizeAndNum2BinForSatoshis() {
@@ -461,31 +461,31 @@ class StackLowerTest {
             package fix.rawonly;
             import runar.lang.StatefulSmartContract;
             import runar.lang.annotations.Public;
-            import runar.lang.annotations.Sighash;
             import runar.lang.types.Bigint;
             import runar.lang.types.ByteString;
             class R extends StatefulSmartContract {
                 Bigint count;
                 R(Bigint count) { super(count); this.count = count; }
                 @Public
-                @Sighash("SINGLE|FORKID")
                 void send(ByteString scriptBytes) {
-                    // Terminal raw-output method: no state write (a state
-                    // write here without addOutput is the D18 refusal), under
-                    // SINGLE (under ALL it is the F-0163 refusal).
+                    // The addOutput is there because a path with a raw
+                    // output alone is the F-0163 refusal.
                     this.addRawOutput(1000L, scriptBytes);
+                    this.addOutput(1000L, this.count);
                 }
             }
             """;
         StackProgram p = compile(src, "R.runar.java");
         StackMethod m = findMethod(p, "send");
         List<StackOp> ops = m.ops();
+        List<StackOp> bare = findMethod(
+            compile(src.replace("this.addRawOutput(1000L, scriptBytes);", ""), "R.runar.java"), "send").ops();
 
         // OP_SIZE for the varint-length prefix; OP_NUM2BIN for the
         // 8-byte satoshis prefix.
-        assertTrue(countOpcode(ops, "OP_SIZE") >= 1,
+        assertTrue(countOpcode(ops, "OP_SIZE") > countOpcode(bare, "OP_SIZE"),
             "addRawOutput must emit OP_SIZE for scriptBytes length prefix");
-        assertTrue(countOpcode(ops, "OP_NUM2BIN") >= 1,
+        assertTrue(countOpcode(ops, "OP_NUM2BIN") > countOpcode(bare, "OP_NUM2BIN"),
             "addRawOutput must emit OP_NUM2BIN for satoshis prefix");
         // The method should produce a non-trivial sequence (the empty
         // baseline of 0 ops would mean dispatch failed).

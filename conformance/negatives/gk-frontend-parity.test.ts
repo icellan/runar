@@ -38,10 +38,8 @@ import { isCiEnv } from '../env.js';
  *   refused with D18's sibling text. Corpus: dropped-continuation-cases.json
  *   (`refuse_after_last`).
  * - F-0163: a path that declares a raw or data output and reaches no addOutput
- *   names no input and is refused, unless the method is under a SIGHASH_SINGLE
- *   base and no other-mode method declares a raw or data output. Same corpus
- *   (`refuse_unbound_output`, `refuse_unbound_output_explicit`,
- *   `refuse_aliased_output`).
+ *   names no input and is refused, under every sighash mode. Same corpus
+ *   (`refuse_unbound_output`, `refuse_unbound_output_explicit`).
  * - D26: a lower-bound compare on extractLocktime with no asserted domain pin
  *   on its path is refused; either pin (height or timestamp) is accepted.
  *   Corpus: locktime-domain-cases.json.
@@ -371,7 +369,7 @@ describe('Grok v1 frontend findings (all 7 tiers)', () => {
   describe('D18 / D27 / F-0163: a method path whose outputs lose state or bind no input is refused', () => {
     interface DcCase { name: string; file: string; src: string; error?: string }
     const data = corpus<Record<
-      'refuse' | 'refuse_after_last' | 'refuse_unbound_output' | 'refuse_unbound_output_explicit' | 'refuse_aliased_output' | 'accept',
+      'refuse' | 'refuse_after_last' | 'refuse_unbound_output' | 'refuse_unbound_output_explicit' | 'accept',
       DcCase[]
     >>(
       'dropped-continuation-cases.json',
@@ -390,32 +388,21 @@ describe('Grok v1 frontend findings (all 7 tiers)', () => {
       '...) on every path that writes state, or stop writing state on a path meant to end the contract';
     const F0163 = (m: string): string =>
       `method '${m}' declares a raw or data output on a path that reaches no addOutput(): such an output does not ` +
-      'name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied by ' +
-      "ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a method " +
-      'under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a method ' +
-      'that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a contract ' +
-      'that also has a method with a compiler-made continuation';
-    const F0163_ALIASED = (m: string, sibling: string): string =>
-      `method '${m}' pays out under SIGHASH_SINGLE, but method '${sibling}' declares a raw or data output under ` +
-      'another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both ' +
-      "be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input " +
-      'theft). Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract ' +
-      'in a method that declares no outputs and checks a signature';
+      'name the input it pays for, so two UTXOs spent in one transaction would both be satisfied by ' +
+      "ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under " +
+      'every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. ' +
+      'Calling addOutput() on the path fixes it only in a contract that also has a method with a compiler-made ' +
+      'continuation';
     const unbound = [...data.refuse_unbound_output, ...data.refuse_unbound_output_explicit];
     it('the corpus carries the pinned text', () => {
       for (const c of unbound) expect(c.error, c.name).toBe(F0163(/^method '(\w+)'/.exec(c.error!)![1]!));
-      for (const c of data.refuse_aliased_output) {
-        const [, m, sibling] = /^method '(\w+)' .*? but method '(\w+)'/.exec(c.error!)!;
-        expect(c.error, c.name).toBe(F0163_ALIASED(m!, sibling!));
-      }
-      expect(data.refuse_unbound_output.length).toBeGreaterThanOrEqual(8);
-      expect(data.refuse_unbound_output_explicit.length).toBeGreaterThanOrEqual(8);
-      expect(data.refuse_aliased_output.length).toBeGreaterThanOrEqual(5);
+      expect(data.refuse_unbound_output.length).toBeGreaterThanOrEqual(13);
+      expect(data.refuse_unbound_output_explicit.length).toBeGreaterThanOrEqual(14);
       for (const c of data.refuse) expect(c.error, c.name).toBe(D18(/^method '(\w+)'/.exec(c.error!)![1]!));
       for (const c of data.refuse_after_last) expect(c.error, c.name).toBe(D27(/^method '(\w+)'/.exec(c.error!)![1]!));
       expect(data.refuse_after_last.length).toBeGreaterThanOrEqual(5);
     });
-    for (const c of [...data.refuse, ...data.refuse_after_last, ...unbound, ...data.refuse_aliased_output]) {
+    for (const c of [...data.refuse, ...data.refuse_after_last, ...unbound]) {
       for (const tier of TIERS) {
         it(`${tier.id} refuses ${c.name} with the shared diagnostic`, () => {
           const { status, out, diag } = run(tier, writeFile(c.file, c.src));

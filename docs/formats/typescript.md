@@ -166,7 +166,7 @@ this.addRawOutput(satoshis, scriptBytes);
 ```
 
 - `this.addOutput(satoshis, ...values)` — multi-output intrinsic. The first argument is the output amount in satoshis; subsequent arguments are values matching the contract's mutable properties in declaration order. The compiler synthesises an output whose locking script is the contract's own `codePart` parameterised with those values.
-- `this.addRawOutput(satoshis, scriptBytes)` — emits an output with caller-supplied locking script bytes (not a stateful continuation). Use this when the next-state output is an unrelated script (P2PKH, OP_RETURN, etc.). A path that calls it must reach an `addOutput` too, or the method must be under `@sighash SINGLE|FORKID` (F-0163, `docs/language-reference.md`).
+- `this.addRawOutput(satoshis, scriptBytes)` — emits an output with caller-supplied locking script bytes (not a stateful continuation). Use this when the next-state output is an unrelated script (P2PKH, OP_RETURN, etc.). A path that calls it must reach an `addOutput` too (F-0163, `docs/language-reference.md`).
 
 ---
 

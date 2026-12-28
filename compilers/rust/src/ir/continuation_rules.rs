@@ -11,8 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
 use crate::frontend::continuation_rules::{
-    aliased_output_message, dead_state_write_message, dropped_continuation_message, is_single, unbound_output_message,
-    ContinuationVerdict, PathSet,
+    dead_state_write_message, dropped_continuation_message, unbound_output_message, ContinuationVerdict, PathSet,
 };
 
 pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String> {
@@ -22,19 +21,11 @@ pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String
         .filter(|m| !m.is_public && m.name != "constructor")
         .map(|m| (m.name.as_str(), m))
         .collect();
-    let publics = || program.methods.iter().filter(|m| m.is_public && m.name != "constructor");
-    // F-0163: `frontend::continuation_rules::aliasing_method`, read off the IR.
-    let aliasing = publics()
-        .find(|m| !is_single(m.sighash_type) && exits(m, &privates, true).declares_unbound())
-        .map(|m| m.name.as_str());
-    for m in publics() {
-        match verdict(m, &privates, aliasing) {
+    for m in program.methods.iter().filter(|m| m.is_public && m.name != "constructor") {
+        match verdict(m, &privates) {
             Some(ContinuationVerdict::Dropped) => return Err(dropped_continuation_message(&m.name)),
             Some(ContinuationVerdict::DeadWrite) => return Err(dead_state_write_message(&m.name)),
             Some(ContinuationVerdict::UnboundOutput) => return Err(unbound_output_message(&m.name)),
-            Some(ContinuationVerdict::AliasedOutput) => {
-                return Err(aliased_output_message(&m.name, aliasing.unwrap_or_default()))
-            }
             None => {}
         }
     }
@@ -47,24 +38,14 @@ pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String
 /// skipping it, a `method_call` to a private method composes with that
 /// method's exits. F-0163 is a second walk, in which `add_raw_output` /
 /// `add_data_output` take the place of `update_prop`.
-fn verdict(
-    method: &ANFMethod,
-    privates: &HashMap<&str, &ANFMethod>,
-    aliasing: Option<&str>,
-) -> Option<ContinuationVerdict> {
+fn verdict(method: &ANFMethod, privates: &HashMap<&str, &ANFMethod>) -> Option<ContinuationVerdict> {
     if !declares(&method.body, privates, &mut HashSet::new()) {
         return None;
     }
     if let Some(v) = exits(method, privates, false).verdict() {
         return Some(v);
     }
-    if !exits(method, privates, true).dropped() {
-        return None;
-    }
-    if !is_single(method.sighash_type) {
-        return Some(ContinuationVerdict::UnboundOutput);
-    }
-    aliasing.map(|_| ContinuationVerdict::AliasedOutput)
+    exits(method, privates, true).dropped().then_some(ContinuationVerdict::UnboundOutput)
 }
 
 fn exits(method: &ANFMethod, privates: &HashMap<&str, &ANFMethod>, unbound: bool) -> PathSet {

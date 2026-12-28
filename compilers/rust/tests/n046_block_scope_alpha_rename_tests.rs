@@ -160,8 +160,7 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
             "ShadowGoblin: inlined helper local reusing a caller local name",
             "valid",
             payout(
-                r#"  /** @sighash SINGLE|FORKID */
-  public withdraw(sig: Sig, destination: ByteString) {
+                r#"  public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
     assert(valid);
@@ -171,6 +170,7 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
     const $L = len(destination) > 0n;
     assert($L);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }"#,
             ),
         ),
@@ -178,8 +178,7 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
             "inlined helper local reusing a caller parameter name",
             "sig",
             payout(
-                r#"  /** @sighash SINGLE|FORKID */
-  public withdraw(sig: Sig, destination: ByteString) {
+                r#"  public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));
   }
@@ -188,6 +187,7 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
     const $L = len(destination);
     assert($L > 0n);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }"#,
             ),
         ),

@@ -131,7 +131,6 @@ const SHAPES = [_]Shape{
         \\  }
     ++ TAIL },
     .{ .name = "ShadowGoblin: inlined helper local reusing a caller local name", .outer = "valid", .template = PAYOUT_HEAD ++
-        \\  /** @sighash SINGLE|FORKID */
         \\  public withdraw(sig: Sig, destination: ByteString) {
         \\    const valid = checkSig(sig, this.owner);
         \\    this.pay(destination);
@@ -142,10 +141,10 @@ const SHAPES = [_]Shape{
         \\    const $L = len(destination) > 0n;
         \\    assert($L);
         \\    this.addRawOutput(50000n, destination);
+        \\    this.addOutput(1000n, this.nonce);
         \\  }
     ++ TAIL },
     .{ .name = "inlined helper local reusing a caller parameter name", .outer = "sig", .template = PAYOUT_HEAD ++
-        \\  /** @sighash SINGLE|FORKID */
         \\  public withdraw(sig: Sig, destination: ByteString) {
         \\    this.pay(destination);
         \\    assert(checkSig(sig, this.owner));
@@ -155,6 +154,7 @@ const SHAPES = [_]Shape{
         \\    const $L = len(destination);
         \\    assert($L > 0n);
         \\    this.addRawOutput(50000n, destination);
+        \\    this.addOutput(1000n, this.nonce);
         \\  }
     ++ TAIL },
 };

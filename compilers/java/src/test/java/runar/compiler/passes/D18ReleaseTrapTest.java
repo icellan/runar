@@ -145,9 +145,9 @@ class D18ReleaseTrapTest {
     }
 
     @Test
-    void irPathAcceptsSingleRawOutput() throws Exception {
+    void irPathAcceptsRawOutputBesideAddOutput() throws Exception {
         Path ir = repo().resolve(
-            "compilers/java/src/test/java/runar/compiler/passes/f0163_single_raw_output.ir.json");
+            "compilers/java/src/test/java/runar/compiler/passes/f0163_raw_and_add_output.ir.json");
         Result r = run("--ir", ir.toString(), "--hex");
         assertEquals(0, r.exit(), r.diag());
         assertFalse(r.stdout().isBlank());
@@ -194,15 +194,14 @@ class D18ReleaseTrapTest {
 
     /**
      * F-0163: a path that declares a raw or data output and reaches no addOutput
-     * names no input; a SIGHASH_SINGLE method is exempt unless another method can
-     * claim its output.
+     * names no input, under every sighash mode.
      */
     @Test
     void unboundOutputIsRefused() throws Exception {
         List<Map<String, Object>> cases = new ArrayList<>();
-        for (String key : List.of("refuse_unbound_output", "refuse_unbound_output_explicit", "refuse_aliased_output")) {
+        for (String key : List.of("refuse_unbound_output", "refuse_unbound_output_explicit")) {
             List<Map<String, Object>> some = list(corpus("dropped-continuation-cases.json"), key);
-            assertTrue(some.size() >= 5, key);
+            assertTrue(some.size() >= 13, key);
             cases.addAll(some);
         }
         for (Map<String, Object> c : cases) {
@@ -213,13 +212,13 @@ class D18ReleaseTrapTest {
         }
     }
 
-    /** No hidden spent-outpoint field, and a SINGLE method whose output another method can claim. */
+    /** A program with no hidden spent-outpoint field, and a SIGHASH_SINGLE method. */
     @Test
-    void irPathRefusesUnboundAndAliasedOutputs() throws Exception {
+    void irPathRefusesExplicitAndSingleOutputs() throws Exception {
         irRefused("d18_terminal_branch_writes_nothing.ir.json", corpusError(
             "dropped-continuation-cases.json", "refuse_unbound_output_explicit", "terminal-branch-writes-nothing"));
-        irRefused("f0163_aliased_single_raw_output.ir.json", corpusError(
-            "dropped-continuation-cases.json", "refuse_aliased_output", "single-raw-output-beside-raw-and-add-output"));
+        irRefused("f0163_single_raw_output.ir.json", corpusError(
+            "dropped-continuation-cases.json", "refuse_unbound_output", "single-sighash-raw-output"));
     }
 
     @Test

@@ -47,8 +47,6 @@ from runar_compiler.frontend.side_effect_summary import (
     compute_side_effect_summary,
 )
 from runar_compiler.frontend.continuation_rules import (
-    aliased_output_message,
-    aliasing_method,
     continuation_verdict,
     dead_state_write_message,
     dropped_continuation_message,
@@ -1357,8 +1355,6 @@ class _TypeChecker:
             # F-0163: an output that names no input (see continuation_rules.py).
             if continuation == "unbound-output":
                 self._add_error(unbound_output_message(method.name))
-            if continuation == "aliased-output":
-                self._add_error(aliased_output_message(method.name, aliasing_method(self.contract) or ""))
 
         # D26: a lower-bound locktime gate needs an asserted domain pin on its
         # path (locktime_domain.py), in stateless and stateful contracts alike.

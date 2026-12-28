@@ -19,7 +19,7 @@ import type {
 import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { computeSideEffectSummary } from './side-effect-summary.js';
-import { aliasingMethod, continuationVerdict } from './continuation-rules.js';
+import { continuationVerdict } from './continuation-rules.js';
 import { isBuiltinName } from '../ir/builtin-arity.js';
 import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate, lowersAsIntrinsic } from './locktime-domain.js';
 import type { MethodEffects, SideEffectSummary } from './side-effect-summary.js';
@@ -1303,27 +1303,15 @@ class TypeChecker {
         ));
       }
       // F-0163: an output that names no input (see continuation-rules.ts). Same
-      // texts as unboundOutputMessage / aliasedOutputMessage, spelled out here
-      // for the extractor.
+      // text as unboundOutputMessage, spelled out here for the extractor.
       if (continuation === 'unbound-output') {
         this.errors.push(makeDiagnostic(
           `method '${method.name}' declares a raw or data output on a path that reaches no addOutput(): such an output does ` +
-            `not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied ` +
-            `by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a ` +
-            `method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a ` +
-            `method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a ` +
+            `not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied ` +
+            `by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under ` +
+            `every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. ` +
+            `Calling addOutput() on the path fixes it only in a ` +
             `contract that also has a method with a compiler-made continuation`,
-          'error',
-          method.sourceLocation,
-        ));
-      }
-      if (continuation === 'aliased-output') {
-        this.errors.push(makeDiagnostic(
-          `method '${method.name}' pays out under SIGHASH_SINGLE, but method '${aliasingMethod(this.contract)}' declares a raw or data output under ` +
-            `another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both ` +
-            `be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). ` +
-            `Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a ` +
-            `method that declares no outputs and checks a signature`,
           'error',
           method.sourceLocation,
         ));

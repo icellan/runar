@@ -12,8 +12,7 @@
 //! skipping it, a method_call to a private method composes with that method's
 //! exit states. F-0163 is a second walk (`unbound`): W marks an add_raw_output /
 //! add_data_output instead of an update_prop, so a path with one and no
-//! add_output is refused, unless the method commits under a SIGHASH_SINGLE base
-//! and no other-mode method can claim its output.
+//! add_output is refused, under every sighash mode.
 //! Run after the N-101 stateful-scaffolding check.
 
 const std = @import("std");
@@ -140,13 +139,11 @@ fn helperExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANF
     return exits;
 }
 
-fn verdictOf(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, aliasing: ?[]const u8) Allocator.Error!continuation_rules.Verdict {
+fn verdictOf(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod) Allocator.Error!continuation_rules.Verdict {
     if (!try declaresOutput(a, method, methods)) return .none;
     const v = continuation_rules.verdict(try methodExits(a, method, methods, false));
     if (v != .none) return v;
-    if (!continuation_rules.droppedState(try methodExits(a, method, methods, true))) return .none;
-    if (!continuation_rules.isSingle(method.sighash_type)) return .unbound_output;
-    return if (aliasing != null) .aliased_output else .none;
+    return if (continuation_rules.droppedState(try methodExits(a, method, methods, true))) .unbound_output else .none;
 }
 
 fn methodExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, unbound: bool) Allocator.Error!u8 {
@@ -160,14 +157,9 @@ fn methodExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANF
 pub fn check(allocator: Allocator, methods: []const types.ANFMethod) Error!void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    // F-0163: continuation_rules.aliasingMethod, read off the IR.
-    const aliasing: ?[]const u8 = for (methods) |m| {
-        if (!m.is_public or eql(m.name, "constructor") or continuation_rules.isSingle(m.sighash_type)) continue;
-        if (continuation_rules.declaresUnbound(try methodExits(arena.allocator(), m, methods, true))) break m.name;
-    } else null;
     for (methods) |m| {
         if (!m.is_public or eql(m.name, "constructor")) continue;
-        switch (try verdictOf(arena.allocator(), m, methods, aliasing)) {
+        switch (try verdictOf(arena.allocator(), m, methods)) {
             .dropped => {
                 required_fields.setDiag("IR validation: " ++ continuation_rules.DROPPED_CONTINUATION_FMT, .{m.name});
                 return error.DroppedContinuation;
@@ -179,10 +171,6 @@ pub fn check(allocator: Allocator, methods: []const types.ANFMethod) Error!void 
             },
             .unbound_output => {
                 required_fields.setDiag("IR validation: " ++ continuation_rules.UNBOUND_OUTPUT_FMT, .{m.name});
-                return error.DroppedContinuation;
-            },
-            .aliased_output => {
-                required_fields.setDiag("IR validation: " ++ continuation_rules.ALIASED_OUTPUT_FMT, .{ m.name, aliasing.? });
                 return error.DroppedContinuation;
             },
             .none => {},

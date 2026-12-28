@@ -825,43 +825,35 @@ leaves as anyone's change. Every compiler refuses the path (on the `--ir` path
 too):
 
 ```
-method 'm' declares a raw or data output on a path that reaches no addOutput(): such an output does not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a contract that also has a method with a compiler-made continuation
+method 'm' declares a raw or data output on a path that reaches no addOutput(): such an output does not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. Calling addOutput() on the path fixes it only in a contract that also has a method with a compiler-made continuation
 ```
 
 A signature check does not exempt the path: the signer can be the one who takes
 the change.
 
-A method under `@sighash SINGLE|FORKID` or `SINGLE|ANYONECANPAY|FORKID` is
-exempt. Each input then commits to the output at its own index only, so two
-inputs need two outputs. Such a method may contain one output call. Make that
-output carry the full input value (`extractAmount(this.txPreimage)`): nothing
-else in the transaction is committed, so anyone can take what the output leaves.
+The rule holds under every sighash mode. Under `@sighash SINGLE|FORKID` each
+input commits to the output at its own index, so two inputs of one method need
+two outputs. But another input in the transaction can commit to a whole output
+list, through a sibling method or in another contract that pays the same script,
+and the output of the SINGLE method can be one entry of that list. One output
+then again pays for two inputs. The compiler sees one contract at a time and
+cannot rule this out.
+
+End the contract in a method that declares no outputs and checks a signature.
+Sign with `ALL|FORKID`, so that the signer commits to the whole transaction and
+its outputs:
 
 ```ts
-/** @sighash SINGLE|FORKID */
-public payout(sig: Sig) {
+public close(sig: Sig) {
   assert(checkSig(sig, this.owner));
-  this.addRawOutput(extractAmount(this.txPreimage), this.payoutScript);
 }
 ```
 
-The exemption is lost when another public method of the contract declares a raw
-or data output under any other mode. That method commits to a whole output list,
-and the output of the SINGLE method can be one entry of it, so one output again
-pays for two inputs:
-
-```
-method 'm' pays out under SIGHASH_SINGLE, but method 'n' declares a raw or data output under another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a method that declares no outputs and checks a signature
-```
-
-Three ways out are safe. Pay out under SINGLE, as above. End the contract in a
-method that declares no outputs and checks a signature under `ALL|FORKID`, so
-the signer commits to the whole transaction. Or, in a contract that also has a
-method with a default continuation, call `addOutput` on the path: there it
-carries the hidden `_spentOutpointHash` field (see "One continuation per input"
-above). In a contract without that field `addOutput` names no input either. The
-compiler accepts such a path, but conserving its value across inputs is the
-author's job.
+A contract that also has a method with a default continuation can instead call
+`addOutput` on the path: there it carries the hidden `_spentOutpointHash` field
+(see "One continuation per input" above). In a contract without that field
+`addOutput` names no input either. The compiler accepts such a path, but
+conserving its value across inputs is the author's job.
 
 A method whose only output calls are `addDataOutput` keeps the default
 continuation, which names its input, and this rule accepts it.
@@ -869,9 +861,8 @@ continuation, which names its input, and this rule accepts it.
 The rule sees declared outputs only. A method that checks the outputs itself
 (with `extractOutputHash` or `requireOutputP2PKH`) can have the same flaw: two
 UTXOs, each of which only requires that output 0 pays the owner, are both
-satisfied by one output 0, and so is such a UTXO beside a SINGLE payout. The
-compiler does not detect this. In such a method, require a signature under
-`ALL|FORKID` from the party the coins are owed to.
+satisfied by one output 0. The compiler does not detect this. In such a method,
+require a signature under `ALL|FORKID` from the party the coins are owed to.
 
 #### A locktime gate without a domain pin (error, D26)
 

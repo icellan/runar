@@ -36,11 +36,11 @@ class RawOutputContract extends StatefulSmartContract {
 }
 `;
 
-const rawOutputOnlySource = `
+const rawOutputFirstSource = `
 import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
 import type { PubKey, Sig, ByteString } from 'runar-lang';
 
-class RawOnly extends StatefulSmartContract {
+class RawFirst extends StatefulSmartContract {
   owner: PubKey;
   value: bigint;
 
@@ -50,13 +50,16 @@ class RawOnly extends StatefulSmartContract {
     this.value = value;
   }
 
-  /** @sighash SINGLE|FORKID */
   public cancel(sig: Sig, payoutScript: ByteString) {
     assert(checkSig(sig, this.owner));
     this.addRawOutput(this.value, payoutScript);
+    this.addOutput(1n, this.owner, 0n);
   }
 }
 `;
+
+// F-0163: a raw output with no addOutput on its path names no input.
+const rawOutputOnlySource = rawOutputFirstSource.replace('    this.addOutput(1n, this.owner, 0n);\n', '');
 
 // F-0379: the intrinsic comes BEFORE the final assert on purpose. With the
 // intrinsic last, the validator's "must end with an assert() call" error fires
@@ -89,11 +92,20 @@ describe('addRawOutput', () => {
       expect(result.success).toBe(true);
     });
 
-    it('compiles a contract with only addRawOutput', () => {
-      const result = compile(rawOutputOnlySource, { fileName: 'RawOnly.runar.ts' });
+    it('compiles a contract with addRawOutput before addOutput', () => {
+      const result = compile(rawOutputFirstSource, { fileName: 'RawFirst.runar.ts' });
       const errors = result.diagnostics.filter(d => d.severity === 'error');
       expect(errors).toHaveLength(0);
       expect(result.success).toBe(true);
+    });
+
+    it.each(['', '  /** @sighash SINGLE|FORKID */\n'])('refuses a contract with only addRawOutput (%j)', (directive) => {
+      const source = rawOutputOnlySource.replace('  public cancel', `${directive}  public cancel`);
+      const result = compile(source, { fileName: 'RawFirst.runar.ts' });
+      const errors = result.diagnostics.filter(d => d.severity === 'error').map(d => d.message);
+      expect(result.success).toBe(false);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("method 'cancel' declares a raw or data output on a path that reaches no addOutput()");
     });
 
     it('rejects addRawOutput in a stateless SmartContract', () => {
@@ -126,19 +138,20 @@ describe('addRawOutput', () => {
       expect(result.outputs![1]).toHaveProperty('_rawScript');
     });
 
-    it('cancel with only raw output: interpreter succeeds', () => {
+    it('cancel with the raw output first: interpreter succeeds and keeps the order', () => {
       const contract = TestContract.fromSource(
-        rawOutputOnlySource,
+        rawOutputFirstSource,
         { owner: ALICE.pubKey, value: 1000n },
-        'RawOnly.runar.ts',
+        'RawFirst.runar.ts',
       );
       const result = contract.call('cancel', {
         sig: aliceSig,
         payoutScript: '76a914' + '00'.repeat(20) + '88ac',
       });
       expect(result.success).toBe(true);
-      expect(result.outputs).toHaveLength(1);
+      expect(result.outputs).toHaveLength(2);
       expect(result.outputs![0]).toHaveProperty('_rawScript');
+      expect(result.outputs![1]).not.toHaveProperty('_rawScript');
     });
   });
 });

@@ -23,29 +23,18 @@ func checkIRNoDroppedContinuation(program *ir.ANFProgram) error {
 			privates[m.Name] = m
 		}
 	}
-	aliasing := "" // F-0163: frontend.AliasingMethod, read off the IR
-	for i := range program.Methods {
-		m := &program.Methods[i]
-		if m.IsPublic && m.Name != "constructor" && !frontend.IsSingleSighash(m.SigHashType) &&
-			frontend.PathsDeclareUnbound(irExits(m, privates, true)) {
-			aliasing = m.Name
-			break
-		}
-	}
 	for i := range program.Methods {
 		m := &program.Methods[i]
 		if !m.IsPublic || m.Name == "constructor" {
 			continue
 		}
-		switch irContinuationVerdict(m, privates, aliasing) {
+		switch irContinuationVerdict(m, privates) {
 		case frontend.VerdictDropped:
 			return errors.New(frontend.DroppedContinuationMessage(m.Name))
 		case frontend.VerdictDeadWrite:
 			return errors.New(frontend.DeadStateWriteMessage(m.Name))
 		case frontend.VerdictUnboundOutput:
 			return errors.New(frontend.UnboundOutputMessage(m.Name))
-		case frontend.VerdictAliasedOutput:
-			return errors.New(frontend.AliasedOutputMessage(m.Name, aliasing))
 		}
 	}
 	return nil
@@ -56,8 +45,8 @@ func checkIRNoDroppedContinuation(program *ir.ANFProgram) error {
 // add_output = addOutput, add_raw_output / add_output = a declared output
 // (suppresses the auto-continuation). `if` unions its arms, a loop body unions
 // with skipping it, a method_call to a private method composes with that
-// method's exits. aliasing: the program's frontend.AliasingMethod (F-0163).
-func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMethod, aliasing string) string {
+// method's exits.
+func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMethod) string {
 	var declares func(bindings []ir.ANFBinding, seen map[string]bool) bool
 	declares = func(bindings []ir.ANFBinding, seen map[string]bool) bool {
 		for i := range bindings {
@@ -85,14 +74,8 @@ func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMeth
 	if v := frontend.PathVerdict(irExits(method, privates, false)); v != "" {
 		return v
 	}
-	if !frontend.PathsDropped(irExits(method, privates, true)) {
-		return ""
-	}
-	if !frontend.IsSingleSighash(method.SigHashType) {
+	if frontend.PathsDropped(irExits(method, privates, true)) {
 		return frontend.VerdictUnboundOutput
-	}
-	if aliasing != "" {
-		return frontend.VerdictAliasedOutput
 	}
 	return ""
 }

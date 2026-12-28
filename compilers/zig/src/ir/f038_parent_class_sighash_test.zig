@@ -113,10 +113,10 @@ test "F-0631 IR without parentClass keeps a StatefulSmartContract its nodes prov
         \\class RawPay extends StatefulSmartContract {
         \\  readonly owner: PubKey;
         \\  constructor(owner: PubKey) { super(owner); this.owner = owner; }
-        \\  /** @sighash SINGLE|FORKID */
         \\  public pay(sig: Sig, dest: ByteString) {
         \\    assert(checkSig(sig, this.owner));
-        \\    this.addRawOutput(extractAmount(this.txPreimage), dest);
+        \\    this.addRawOutput(1000n, dest);
+        \\    this.addOutput(extractAmount(this.txPreimage) - 1000n);
         \\  }
         \\  public claim(sig: Sig) { assert(checkSig(sig, this.owner)); }
         \\}

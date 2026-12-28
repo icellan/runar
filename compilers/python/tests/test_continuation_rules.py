@@ -161,13 +161,12 @@ def test_d27_ir_refuses(case):
 
 # ---------------------------------------------------------------------------
 # F-0163: a path that declares a raw or data output and reaches no addOutput names
-# no input; a SIGHASH_SINGLE method is exempt unless another method can claim its
-# output.
+# no input, under every sighash mode.
 # ---------------------------------------------------------------------------
 
 _F0163 = [
     c
-    for key in ("refuse_unbound_output", "refuse_unbound_output_explicit", "refuse_aliased_output")
+    for key in ("refuse_unbound_output", "refuse_unbound_output_explicit")
     for c in _D18[key]
 ]
 

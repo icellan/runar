@@ -35,9 +35,7 @@ import { isCiEnv } from '../env.js';
  * F-0163 (`refuse_unbound_output`, `refuse_unbound_output_explicit`): a path that
  * reaches an add_raw_output / add_data_output and no add_output, in a method that
  * declares its own outputs, is refused, with or without the hidden
- * spent-outpoint field. A method whose sigHashType has a SINGLE base is exempt
- * unless another public method declares a raw or data output under another mode
- * (`refuse_aliased_output`).
+ * spent-outpoint field and under every sigHashType.
  *
  * D26 (locktime-domain-cases.json): a lower-bound bin_op on an extractLocktime
  * call (through `@ref:` aliases) on a path with no asserted domain pin is
@@ -54,7 +52,6 @@ const corpus = JSON.parse(readFileSync(join(__dirname, 'dropped-continuation-cas
   refuse_after_last: Case[];
   refuse_unbound_output: Case[];
   refuse_unbound_output_explicit: Case[];
-  refuse_aliased_output: Case[];
   accept: Case[];
 };
 const ltCorpus = JSON.parse(readFileSync(join(__dirname, 'locktime-domain-cases.json'), 'utf8')) as {
@@ -171,8 +168,7 @@ const unchecked = (cases: Case[], prefix: string) =>
   cases.map((c) => ({ name: `${prefix}-${c.name}`, ir: loweredUnchecked(c.src, c.file), error: c.error! }));
 const UNBOUND = unchecked(corpus.refuse_unbound_output, 'unbound');
 const UNBOUND_EXPLICIT = unchecked(corpus.refuse_unbound_output_explicit, 'unbound-explicit');
-const ALIASED = unchecked(corpus.refuse_aliased_output, 'aliased');
-const F0163 = [...UNBOUND, ...UNBOUND_EXPLICIT, ...ALIASED];
+const F0163 = [...UNBOUND, ...UNBOUND_EXPLICIT];
 
 /** D26: the frontend's own ANF of each locktime accept case, and the unchecked ANF of each refuse case. */
 const LT_ACCEPT = ltCorpus.accept.map((c) => ({ name: c.name, ir: irOf(c.src, c.file) }));
@@ -242,8 +238,8 @@ describe('D18 / D27 / F-0163: --ir refuses a method path whose outputs lose stat
     for (const c of UNBOUND) expect(JSON.stringify(c.ir), c.name).toContain('"_spentOutpointHash"');
     expect(UNBOUND_EXPLICIT.length).toBeGreaterThanOrEqual(8);
     for (const c of UNBOUND_EXPLICIT) expect(JSON.stringify(c.ir), c.name).not.toContain('"_spentOutpointHash"');
-    expect(ALIASED.length).toBeGreaterThanOrEqual(5);
-    for (const c of ALIASED) expect(JSON.stringify(c.ir), c.name).toMatch(/"sigHashType":(67|195)\b/);
+    const single = F0163.filter((c) => /"sigHashType":(67|195)\b/.test(JSON.stringify(c.ir)));
+    expect(single.length).toBeGreaterThanOrEqual(10);
   });
 
   for (const a of ACCEPT) {

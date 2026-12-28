@@ -191,12 +191,11 @@ fn d27_refuses_a_write_after_the_last_add_output() {
 }
 
 /// F-0163: a path that declares a raw or data output and reaches no addOutput
-/// names no input; a SIGHASH_SINGLE method is exempt unless another method can
-/// claim its output.
+/// names no input, under every sighash mode.
 #[test]
 fn f0163_refuses_a_path_whose_outputs_bind_no_input() {
     let c = corpus("dropped-continuation-cases.json");
-    for (key, least) in [("refuse_unbound_output", 8), ("refuse_unbound_output_explicit", 8), ("refuse_aliased_output", 5)] {
+    for (key, least) in [("refuse_unbound_output", 13), ("refuse_unbound_output_explicit", 14)] {
         let refuse = cases(&c, key);
         assert!(refuse.len() >= least, "{key}");
         refuse_and_accept(refuse, cases(&c, "accept"));

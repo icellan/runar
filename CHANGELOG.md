@@ -167,12 +167,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method could spend two UTXOs of the contract in one transaction with one set of outputs and take the second UTXO's
   value as change. The documentation said the hidden `_spentOutpointHash` field prevented this, but only `addOutput`
   carries it.
-- A method under `@sighash SINGLE|FORKID` or `SINGLE|ANYONECANPAY|FORKID` still compiles: each input commits to the
-  output at its own index. It is refused, with its own message, when another public method of the contract declares a raw
-  or data output under another mode, because one output could then pay for an input of each method. A signature check
-  does not exempt a path.
-- To fix a refused contract, pay out under `@sighash SINGLE|FORKID` with one output that carries the full input value
-  (`extractAmount(this.txPreimage)`), or end it in a method that declares no outputs and checks a signature. Adding
+- No sighash mode and no signature check exempts a path. Under `SINGLE` each input commits to the output at its own
+  index, but an input of a sibling method, or of another contract that pays the same script, can have that output in its
+  own list, and one output then pays for both.
+- To fix a refused contract, end it in a method that declares no outputs and checks a signature. Adding
   `addOutput` to the path helps only in a contract that also has a method with a compiler-made continuation. Contracts
   that still compile keep the same bytes. Check outputs already locked by a contract that is now refused: spend them
   one per transaction, before anyone pairs them.

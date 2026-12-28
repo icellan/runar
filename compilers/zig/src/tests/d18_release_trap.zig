@@ -147,11 +147,11 @@ test "D18: the IR loader refuses a write on the raw-output branch" {
     try refusedIr("src/tests/d18_write_on_raw_branch.ir.json", "write-on-raw-branch-sibling-add-output");
 }
 
-test "F-0163: the IR loader accepts a raw output under SIGHASH_SINGLE" {
+test "F-0163: the IR loader accepts a raw output beside an addOutput" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const ir = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/tests/f0163_single_raw_output.ir.json", a, .limited(1 << 20));
+    const ir = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/tests/f0163_raw_and_add_output.ir.json", a, .limited(1 << 20));
     _ = try json.parseANFProgram(a, ir);
 }
 
@@ -244,9 +244,9 @@ test "F-0163: every raw or data output that names no input is refused with the s
     const a = arena.allocator();
     const c = try corpus(a, "dropped-continuation-cases.json");
     var failed: usize = 0;
-    for ([_][]const u8{ "refuse_unbound_output", "refuse_unbound_output_explicit", "refuse_aliased_output" }) |key| {
+    for ([_][]const u8{ "refuse_unbound_output", "refuse_unbound_output_explicit" }) |key| {
         const cases = c.object.get(key).?.array.items;
-        try std.testing.expect(cases.len >= 5);
+        try std.testing.expect(cases.len >= 13);
         for (cases) |case| {
             const fe = try frontend(a, str(case, "src"), str(case, "file"));
             if (!contains(fe.errors, str(case, "error"))) {
@@ -258,13 +258,13 @@ test "F-0163: every raw or data output that names no input is refused with the s
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
-// No hidden spent-outpoint field, and a SINGLE method whose output another method can claim.
-test "F-0163: the IR loader refuses an explicit raw arm and an aliased SINGLE output" {
+// A program with no hidden spent-outpoint field, and a SIGHASH_SINGLE method.
+test "F-0163: the IR loader refuses an explicit raw arm and a SINGLE raw output" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     try irRefusedWith("src/tests/d18_terminal_branch_writes_nothing.ir.json", try corpusText(a, "dropped-continuation-cases.json", "refuse_unbound_output_explicit", "terminal-branch-writes-nothing"));
-    try irRefusedWith("src/tests/f0163_aliased_single_raw_output.ir.json", try corpusText(a, "dropped-continuation-cases.json", "refuse_aliased_output", "single-raw-output-beside-raw-and-add-output"));
+    try irRefusedWith("src/tests/f0163_single_raw_output.ir.json", try corpusText(a, "dropped-continuation-cases.json", "refuse_unbound_output", "single-sighash-raw-output"));
 }
 
 test "F-0163: the IR loader refuses a raw arm beside an add_output arm" {

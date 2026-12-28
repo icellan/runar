@@ -1720,10 +1720,11 @@ class Vault(StatefulSmartContract):
         self.owner = owner
         self.balance = balance
 
-    @public(sighash="SINGLE|FORKID")
+    @public
     def withdraw(self, sig: Sig, script: ByteString, sats: Bigint):
         assert_(check_sig(sig, self.owner))
         self.add_raw_output(sats, script)
+        self.add_output(sats, self.owner, self.balance)
 `;
       const contract = parseContract(py, 'Vault.runar.py');
       const result = typecheck(contract);

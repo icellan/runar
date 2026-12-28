@@ -1,15 +1,20 @@
 /**
  * F-0163: a raw or data output names no input.
  *
- * Every spend below is one transaction with two or three UTXOs of one contract,
- * built by `assembleMultiContractCall`, each input replayed on @bsv/sdk's Spend.
- * The owner should be paid once per input.
+ * Every spend below is one transaction with two contract UTXOs, built by
+ * `assembleMultiContractCall`, each input replayed on @bsv/sdk's Spend. The owner
+ * should be paid once per input. The two UTXOs are of one contract, or of two
+ * contracts that pay the same owner: a SIGHASH_SINGLE payout gives each input of
+ * its own contract an output of its own, but another contract's output list can
+ * still hold that output, so no sighash mode is exempt.
  *
  * Each refused shape is compiled twice: by the real compiler, which must refuse
  * it, and with the F-0163 verdict switched off through a module mock (D18 and D27
  * stay on, nothing else changes), where the drain must verify on every input. So a
  * row here fails both when the rule misses a drain and when it refuses a shape
- * for no reason. Each accepted shape must pay honestly and refuse the twin.
+ * for no reason. The other contract of a cross-contract row is compiled with the
+ * rule on. The shapes the error text offers instead must pay honestly and refuse
+ * the attack.
  *
  * Does not prove: the native tiers or --ir (conformance/negatives), a node's
  * relay rules, or anything about a method that pins its outputs by hand.
@@ -33,7 +38,7 @@ vi.mock('../../../runar-compiler/src/passes/continuation-rules.js', async (impor
     ...real,
     continuationVerdict: (...a: Parameters<typeof real.continuationVerdict>) => {
       const v = real.continuationVerdict(...a);
-      return gate.off && (v === 'unbound-output' || v === 'aliased-output') ? undefined : v;
+      return gate.off && v === 'unbound-output' ? undefined : v;
     },
   };
 });
@@ -44,8 +49,8 @@ const p2pkh = (pkh: string) => `76a914${pkh}88ac`;
 
 const OWNER_SCRIPT = "cat(cat(toByteString('76a914'), this.owner), toByteString('88ac'))";
 const potSrc = (...methods: string[]) => `
-import { StatefulSmartContract, assert, extractAmount, cat, toByteString } from 'runar-lang';
-import type { Addr } from 'runar-lang';
+import { StatefulSmartContract, assert, checkSig, hash160, extractAmount, cat, toByteString } from 'runar-lang';
+import type { Addr, PubKey, Sig } from 'runar-lang';
 
 class Pot extends StatefulSmartContract {
   count: bigint;
@@ -76,6 +81,9 @@ const INCREMENT = `
 /** Auto-continuation plus a data output to the owner. */
 const LOG = `
   public log(amount: bigint) { this.count++; this.addDataOutput(amount, ${OWNER_SCRIPT}); }`;
+/** What the error text offers: a signed method that declares no outputs. */
+const CLOSE = `
+  public close(sig: Sig, pk: PubKey) { assert(hash160(pk) == this.owner); assert(checkSig(sig, pk)); }`;
 const ARM = (arm: string) => `
   public payout() {
     if (this.count > 0n) { this.addOutput(extractAmount(this.txPreimage), this.count); }
@@ -115,13 +123,14 @@ function next(art: RunarArtifact, count: bigint, spent: UTXO): string {
   return c.getLockingScript();
 }
 
-interface In { method: string; args?: unknown[]; sats: number; changePKH?: string; change?: bigint }
+interface In { art?: RunarArtifact; method: string; args?: unknown[]; sats: number; changePKH?: string; change?: bigint }
 type Outs = (art: RunarArtifact, utxos: UTXO[]) => MultiContractCallOutput[];
 
 async function spend(art: RunarArtifact, ins: In[], outs: Outs): Promise<string[]> {
   const inputs = ins.map((i, k): MultiContractCallInput => {
-    const contract = new RunarContract(art, [0n, OWNER]);
-    const hasChange = art.abi.methods.find((m) => m.name === i.method)!.params.some((p) => p.name === '_changePKH');
+    const a = i.art ?? art;
+    const contract = new RunarContract(a, [0n, OWNER]);
+    const hasChange = a.abi.methods.find((m) => m.name === i.method)!.params.some((p) => p.name === '_changePKH');
     return {
       contract, method: i.method, args: i.args ?? [],
       utxo: { txid: (0xc0 + k).toString(16).repeat(32), outputIndex: k, satoshis: i.sats, script: contract.getLockingScript() },
@@ -153,10 +162,9 @@ const LOG_AND_PAYOUT: [In[], Outs] = [
 ];
 
 const UNBOUND = "method 'payout' declares a raw or data output on a path that reaches no addOutput()";
-const aliased = (sibling: string) => `method 'payout' pays out under SIGHASH_SINGLE, but method '${sibling}' declares a raw or data output`;
 const SINGLES = ['SINGLE|FORKID', 'SINGLE|ANYONECANPAY|FORKID'];
 
-describe('F-0163: refused, and a drain verifies on every input when the rule is off', () => {
+describe('F-0163: refused, and a drain of one contract verifies on every input when the rule is off', () => {
   const rows: [string, string, string, [In[], Outs]][] = [];
   for (const [cls, extra] of [['no auto-continuation', ''], ['beside an auto-continuation', INCREMENT]] as const) {
     for (const mode of ['', 'ALL|FORKID', 'ALL|ANYONECANPAY|FORKID']) {
@@ -168,10 +176,10 @@ describe('F-0163: refused, and a drain verifies on every input when the rule is 
       for (const sib of ['', 'ALL|ANYONECANPAY|FORKID']) {
         rows.push([
           `${mode} raw only beside split() under ${sib || 'the default mode'}, ${cls}`,
-          potSrc(payout(mode), extra, split(sib)), aliased('split'), PAYOUT_AND_SPLIT,
+          potSrc(payout(mode), extra, split(sib)), UNBOUND, PAYOUT_AND_SPLIT,
         ]);
       }
-      rows.push([`${mode} raw only beside a data output, ${cls}`, potSrc(payout(mode), extra, LOG), aliased('log'), LOG_AND_PAYOUT]);
+      rows.push([`${mode} raw only beside a data output, ${cls}`, potSrc(payout(mode), extra, LOG), UNBOUND, LOG_AND_PAYOUT]);
     }
   }
   for (const [name, src, error, [ins, outs]] of rows) {
@@ -185,55 +193,74 @@ describe('F-0163: refused, and a drain verifies on every input when the rule is 
   }
 });
 
-describe('F-0163: a SINGLE payout is accepted, and each input needs its own output', () => {
+describe('F-0163: refused, and another contract that pays the same owner drains it when the rule is off', () => {
   for (const mode of SINGLES) {
     for (const [cls, extra] of [['no auto-continuation', ''], ['beside an auto-continuation', INCREMENT]] as const) {
-      const art = () => {
-        const r = tryCompile(potSrc(payout(mode), extra));
-        expect(r.errors).toEqual([]);
-        return r.art!;
-      };
-      const pay = (sats: number): In => ({ method: 'payout', sats });
-      it(`${mode}, ${cls}: twin, triple and missing output are refused; a batch with two payouts is accepted`, async () => {
-        const a = art();
-        expect(await spend(a, ...TWIN)).toEqual(['ACCEPT', 'reject']);
-        expect(await spend(a, [pay(10_000), pay(10_000), pay(10_000)], TWIN[1])).toEqual(['ACCEPT', 'reject', 'reject']);
-        expect(await spend(a, [pay(10_000), pay(10_000)], () => [{ satoshis: 10_000, script: p2pkh(OWNER) }]))
-          .toEqual(['ACCEPT', 'reject']);
-        expect(await spend(a, [pay(10_000), pay(7_000)], () => [
-          { satoshis: 10_000, script: p2pkh(OWNER) }, { satoshis: 7_000, script: p2pkh(OWNER) },
+      it(`payout() under ${mode}, split() of another contract, ${cls}`, async () => {
+        const src = potSrc(payout(mode));
+        const { art, errors } = tryCompile(src);
+        expect(art).toBeFalsy();
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toContain(UNBOUND);
+
+        // The other contract needs no rule switched off.
+        const other = tryCompile(potSrc(split(), extra));
+        expect(other.errors).toEqual([]);
+        const b = other.art!;
+        // 30,000 sat in; the owner is owed 10,000 by each contract and gets 10,000 in all.
+        expect(await spend(withGateOff(src), [
+          { method: 'payout', sats: 10_000 },
+          { art: b, method: 'split', args: [10_000n], sats: 20_000, change: 9_000n },
+        ], (_a, u) => [
+          { satoshis: 10_000, script: p2pkh(OWNER) },
+          { satoshis: 10_000, script: next(b, 0n, u[1]!) },
+          { satoshis: 9_000, script: p2pkh(ATTACKER) },
         ])).toEqual(['ACCEPT', 'ACCEPT']);
       });
-      it(`${mode}, ${cls}: an honest call() passes the validating MockProvider`, async () => {
-        const provider = new MockProvider();
-        const signer = new LocalSigner('11'.repeat(32));
-        provider.addUtxo(await signer.getAddress(), {
-          txid: 'ab'.repeat(32), outputIndex: 0, satoshis: 500_000, script: buildP2PKHScript(await signer.getPublicKey()),
-        });
-        const c = new RunarContract(art(), [0n, OWNER]);
-        await c.deploy(provider, signer, { satoshis: 10_000 });
-        const { txid } = await c.call('payout', [], provider, signer, {});
-        expect(txid).toMatch(/^[0-9a-f]{64}$/);
-      });
-      if (extra === '') continue;
-      it(`${mode}: increment()@0 beside payout()@1 cannot take the payout`, async () => {
-        const a = art();
-        // The change output of increment() is the only one that can stand in for the payout, and
-        // then both values are out: 10,000 back in the contract, 10,000 with the owner.
-        expect(await spend(a,
-          [{ method: 'increment', sats: 10_000, change: 9_000n }, pay(10_000)],
-          (x, u) => [{ satoshis: 10_000, script: next(x, 1n, u[0]!) }, { satoshis: 9_000, script: p2pkh(ATTACKER) }],
-        )).toEqual(['ACCEPT', 'reject']);
-        expect(await spend(a,
-          [{ method: 'increment', sats: 10_000, changePKH: OWNER, change: 10_000n }, pay(10_000)],
-          (x, u) => [{ satoshis: 10_000, script: next(x, 1n, u[0]!) }, { satoshis: 10_000, script: p2pkh(OWNER) }],
-        )).toEqual(['ACCEPT', 'ACCEPT']);
-        // Swapped order: the continuation is not at a payout index, so nothing is shared.
-        expect(await spend(a,
-          [pay(10_000), { method: 'increment', sats: 10_000, change: 9_000n }],
-          (x, u) => [{ satoshis: 10_000, script: next(x, 1n, u[1]!) }, { satoshis: 9_000, script: p2pkh(ATTACKER) }],
-        )).toEqual(['reject', 'ACCEPT']);
-      });
     }
+  }
+
+  // Control: a SINGLE payout holds against its own twin, so the rows above are the reason to refuse it.
+  for (const mode of SINGLES) {
+    it(`${mode}: two payouts of one contract cannot share an output`, async () => {
+      expect(await spend(withGateOff(potSrc(payout(mode))), ...TWIN)).toEqual(['ACCEPT', 'reject']);
+    });
+  }
+});
+
+describe('F-0163: the shapes the error text offers', () => {
+  it('addOutput beside the raw output, in a contract with an auto-continuation: a twin cannot share the outputs', async () => {
+    const { art, errors } = tryCompile(potSrc(split(), INCREMENT));
+    expect(errors).toEqual([]);
+    const pay: In = { method: 'split', args: [5_000n], sats: 10_000, change: 4_000n };
+    const outs: Outs = (a, u) => [
+      { satoshis: 5_000, script: p2pkh(OWNER) }, { satoshis: 5_000, script: next(a, 0n, u[0]!) }, { satoshis: 4_000, script: p2pkh(ATTACKER) },
+    ];
+    expect(await spend(art!, [pay], outs)).toEqual(['ACCEPT']);
+    expect(await spend(art!, [pay, pay], outs)).toEqual(['ACCEPT', 'reject']);
+  });
+
+  for (const [cls, extra] of [['no auto-continuation', split()], ['an auto-continuation', INCREMENT]] as const) {
+    it(`a signed method that declares no outputs, in a contract with ${cls}: the owner closes, a stranger does not`, async () => {
+      const { art, errors } = tryCompile(potSrc(extra, CLOSE));
+      expect(errors).toEqual([]);
+      const provider = new MockProvider();
+      const fund = async (key: string) => {
+        const signer = new LocalSigner(key);
+        provider.addUtxo(await signer.getAddress(), {
+          txid: key.slice(0, 64), outputIndex: 0, satoshis: 500_000, script: buildP2PKHScript(await signer.getPublicKey()),
+        });
+        return signer;
+      };
+      const owner = await fund('11'.repeat(32));
+      const stranger = await fund('22'.repeat(32));
+      const ownerPk = await owner.getPublicKey();
+      const pkh = createHash('ripemd160').update(createHash('sha256').update(Buffer.from(ownerPk, 'hex')).digest()).digest('hex');
+      const c = new RunarContract(art!, [0n, pkh]);
+      await c.deploy(provider, owner, { satoshis: 10_000 });
+      await expect(c.call('close', [null, ownerPk], provider, stranger, {})).rejects.toThrow(/refusing to broadcast invalid transaction/);
+      const { txid } = await c.call('close', [null, ownerPk], provider, owner, {});
+      expect(txid).toMatch(/^[0-9a-f]{64}$/);
+    });
   }
 });

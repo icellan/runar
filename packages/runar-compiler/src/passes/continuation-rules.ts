@@ -41,13 +41,12 @@
  * carries the spent-outpoint hash; elsewhere the author owns conservation, see
  * continuation-binding.ts.) A signature does not help: the signer is one spender.
  *
- * A method under a SIGHASH_SINGLE base (with or without ANYONECANPAY) is exempt:
- * hashOutputs covers output[inputIndex] alone, so each input needs its own
- * output. The exemption is lost when another public method declares a raw or data
- * output under another mode: that input commits to the whole list, the SINGLE
- * input's output can be one of its outputs, and one output pays for both
- * ('aliased-output'). D18 and D27 win over both. (In a method with addDataOutput
- * alone the compiler adds the bound continuation.)
+ * The rule holds under every sighash mode. SIGHASH_SINGLE gives each input an
+ * output of its own, but an input that commits to a whole list (through a sibling
+ * method, or in another contract that pays the same script) can have that output
+ * in its list too, and one output again pays for both. No rule on one contract
+ * can see the other one. D18 and D27 win over F-0163. (In a method with
+ * addDataOutput alone the compiler adds the bound continuation.)
  *
  * The analysis tracks, per path, three flags (state written, addOutput
  * reached, written since the last addOutput; an addOutput clears the third,
@@ -64,7 +63,6 @@ import type { ANFBinding, ANFMethod, ANFProgram } from '../ir/index.js';
 import type { ContractNode, Expression, MethodNode, Statement } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
-import { BASE_SINGLE, BASE_TYPE_MASK, SIGHASH_DEFAULT } from './sighash-directive.js';
 import { continuationShape } from './side-effect-summary.js';
 import type { MethodEffects, SideEffectSummary } from './side-effect-summary.js';
 
@@ -101,22 +99,11 @@ export function deadStateWriteMessage(method: string): string {
 export function unboundOutputMessage(method: string): string {
   return (
     `method '${method}' declares a raw or data output on a path that reaches no addOutput(): such an output does ` +
-    `not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied ` +
-    `by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a ` +
-    `method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a ` +
-    `method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a ` +
+    `not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied ` +
+    `by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under ` +
+    `every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. ` +
+    `Calling addOutput() on the path fixes it only in a ` +
     `contract that also has a method with a compiler-made continuation`
-  );
-}
-
-/** F-0163: the shared error text for a SINGLE method whose output another method can also claim. */
-export function aliasedOutputMessage(method: string, sibling: string): string {
-  return (
-    `method '${method}' pays out under SIGHASH_SINGLE, but method '${sibling}' declares a raw or data output under ` +
-    `another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both ` +
-    `be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). ` +
-    `Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a ` +
-    `method that declares no outputs and checks a signature`
   );
 }
 
@@ -131,9 +118,6 @@ const D = 4;
 const dropped = (states: Iterable<number>): boolean => [...states].some((x) => (x & W) !== 0 && (x & A) === 0);
 /** D27: a path that reached an addOutput and wrote state after its last one. */
 const deadWrite = (states: Iterable<number>): boolean => [...states].some((x) => (x & A) !== 0 && (x & D) !== 0);
-/** F-0163 walk (`unbound`): a path that declares a raw or data output. */
-const declaresUnbound = (states: Iterable<number>): boolean => [...states].some((x) => (x & W) !== 0);
-const isSingle = (mode: number | undefined): boolean => ((mode ?? SIGHASH_DEFAULT) & BASE_TYPE_MASK) === BASE_SINGLE;
 const orAll = (states: Set<number>, bits: number): Set<number> => new Set([...states].map((x) => x | bits));
 const write = (states: Set<number>): Set<number> => orAll(states, W | D);
 const addOutput = (states: Set<number>): Set<number> => new Set([...states].map((x) => (x | A) & ~D));
@@ -146,7 +130,7 @@ const compose = (xs: Set<number>, ys: Set<number>): Set<number> => {
 };
 
 /** D18 / D27 / F-0163 verdict of a method, in that order of precedence. */
-export type ContinuationVerdict = 'dropped' | 'dead-write' | 'unbound-output' | 'aliased-output' | undefined;
+export type ContinuationVerdict = 'dropped' | 'dead-write' | 'unbound-output' | undefined;
 const verdict = (states: Set<number>): ContinuationVerdict =>
   dropped(states) ? 'dropped' : deadWrite(states) ? 'dead-write' : undefined;
 
@@ -154,7 +138,7 @@ const verdict = (states: Set<number>): ContinuationVerdict =>
  * D18 + D27 (source path): 'dropped' when some path writes state and reaches
  * no addOutput, else 'dead-write' when some path writes state after its last
  * addOutput, in a method that declares a state output somewhere; else
- * 'unbound-output' / 'aliased-output' (F-0163).
+ * 'unbound-output' (F-0163).
  */
 export function continuationVerdict(
   contract: ContractNode,
@@ -164,20 +148,7 @@ export function continuationVerdict(
   if (!effects.hasStateOutput) return undefined;
   const v = verdict(new SourcePaths(contract).exits(method.body));
   if (v !== undefined) return v;
-  if (!dropped(new SourcePaths(contract, true).exits(method.body))) return undefined;
-  if (!isSingle(method.sighashType)) return 'unbound-output';
-  return aliasingMethod(contract) !== undefined ? 'aliased-output' : undefined;
-}
-
-/**
- * F-0163: the first public method that declares a raw or data output without a
- * SIGHASH_SINGLE base, so that its input can claim a SINGLE method's output.
- */
-export function aliasingMethod(contract: ContractNode): string | undefined {
-  const paths = new SourcePaths(contract, true);
-  return contract.methods.find(
-    (m) => m.visibility === 'public' && !isSingle(m.sighashType) && declaresUnbound(paths.exits(m.body)),
-  )?.name;
+  return dropped(new SourcePaths(contract, true).exits(method.body)) ? 'unbound-output' : undefined;
 }
 
 class SourcePaths {
@@ -346,16 +317,12 @@ export function assertIrNoDroppedContinuation(program: ANFProgram): void {
   const privates = new Map(
     program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => [m.name, m]),
   );
-  const publics = program.methods.filter((m) => m.isPublic && m.name !== 'constructor');
-  const aliasing = publics.find(
-    (m) => !isSingle(m.sigHashType) && declaresUnbound(irExits(m, privates, true)),
-  )?.name;
-  for (const method of publics) {
-    const v = irContinuationVerdict(method, privates, aliasing);
+  for (const method of program.methods) {
+    if (!method.isPublic || method.name === 'constructor') continue;
+    const v = irContinuationVerdict(method, privates);
     if (v === 'dropped') throw new Error(droppedContinuationMessage(method.name));
     if (v === 'dead-write') throw new Error(deadStateWriteMessage(method.name));
     if (v === 'unbound-output') throw new Error(unboundOutputMessage(method.name));
-    if (v === 'aliased-output') throw new Error(aliasedOutputMessage(method.name, aliasing!));
   }
 }
 
@@ -364,11 +331,8 @@ export function assertIrNoDroppedContinuation(program: ANFProgram): void {
  * add_raw_output / add_output = a declared output (suppresses the
  * auto-continuation). `if` unions its arms, a loop body unions with skipping
  * it, a method_call to a private method composes with that method's exits.
- * `aliasing`: the program's `aliasingMethod` (F-0163).
  */
-function irContinuationVerdict(
-  method: ANFMethod, privates: Map<string, ANFMethod>, aliasing: string | undefined,
-): ContinuationVerdict {
+function irContinuationVerdict(method: ANFMethod, privates: Map<string, ANFMethod>): ContinuationVerdict {
   const declares = (bs: ANFBinding[], seen: Set<string>): boolean =>
     bs.some((b) => {
       const v = b.value;
@@ -385,9 +349,8 @@ function irContinuationVerdict(
     });
   if (!declares(method.body, new Set())) return undefined;
   const found = verdict(irExits(method, privates, false));
-  if (found !== undefined || !dropped(irExits(method, privates, true))) return found;
-  if (!isSingle(method.sigHashType)) return 'unbound-output';
-  return aliasing !== undefined ? 'aliased-output' : undefined;
+  if (found !== undefined) return found;
+  return dropped(irExits(method, privates, true)) ? 'unbound-output' : undefined;
 }
 
 /** Exit states of an ANF method body. `unbound`: see SourcePaths. */

@@ -18,8 +18,7 @@ require_relative "../frontend/continuation_rules"
 # D18's sibling text; D18 wins when a method has both.
 # F-0163 is a second walk (+unbound+): W marks an add_raw_output / add_data_output
 # instead of an update_prop, so a path with one and no add_output is refused,
-# unless the method commits under a SIGHASH_SINGLE base and no other-mode method
-# can claim its output.
+# under every sighash mode.
 module RunarCompiler
   module IR
     module ContinuationRules
@@ -28,18 +27,13 @@ module RunarCompiler
         (program.methods || []).each do |m|
           privates[m.name] = m if !m.is_public && m.name != "constructor"
         end
-        publics = (program.methods || []).select { |m| m.is_public && m.name != "constructor" }
-        # Frontend::ContinuationRules.aliasing_method, read off the IR.
-        aliasing = publics.find do |m|
-          !Frontend::ContinuationRules.single?(m.sighash_type) &&
-            Frontend::ContinuationRules.declares_unbound?(method_exits(m, privates, true))
-        end&.name
-        publics.each do |m|
-          case verdict(m, privates, aliasing)
+        (program.methods || []).each do |m|
+          next if !m.is_public || m.name == "constructor"
+
+          case verdict(m, privates)
           when :dropped then return Frontend::ContinuationRules.dropped_continuation_message(m.name)
           when :dead_write then return Frontend::ContinuationRules.dead_state_write_message(m.name)
           when :unbound_output then return Frontend::ContinuationRules.unbound_output_message(m.name)
-          when :aliased_output then return Frontend::ContinuationRules.aliased_output_message(m.name, aliasing)
           end
         end
         nil
@@ -47,17 +41,14 @@ module RunarCompiler
 
       ZERO = Frontend::ContinuationRules::ZERO
 
-      # :dropped (D18), :dead_write (D27), :unbound_output or
-      # :aliased_output (F-0163), or nil.
-      def self.verdict(method, privates, aliasing)
+      # :dropped (D18), :dead_write (D27), :unbound_output (F-0163), or nil.
+      def self.verdict(method, privates)
         return nil unless declares_output?(method, privates)
 
         found = Frontend::ContinuationRules.verdict(method_exits(method, privates, false))
         return found if found
-        return nil unless Frontend::ContinuationRules.dropped_state?(method_exits(method, privates, true))
-        return :unbound_output unless Frontend::ContinuationRules.single?(method.sighash_type)
 
-        aliasing.nil? ? nil : :aliased_output
+        :unbound_output if Frontend::ContinuationRules.dropped_state?(method_exits(method, privates, true))
       end
 
       def self.method_exits(method, privates, unbound)

@@ -332,12 +332,11 @@ func TestDeadStateWriteD27(t *testing.T) {
 }
 
 // F-0163: a path that declares a raw or data output and reaches no addOutput
-// names no input; a SIGHASH_SINGLE method is exempt unless another method can
-// claim its output. Source and --ir paths.
+// names no input, under every sighash mode. Source and --ir paths.
 func TestUnboundOutputF0163(t *testing.T) {
 	corpus := continuationCorpus(t, "dropped-continuation-cases.json")
 	for key, least := range map[string]int{
-		"refuse_unbound_output": 8, "refuse_unbound_output_explicit": 8, "refuse_aliased_output": 5,
+		"refuse_unbound_output": 13, "refuse_unbound_output_explicit": 14,
 	} {
 		if len(corpus[key]) < least {
 			t.Fatalf("corpus too small: %d %s", len(corpus[key]), key)
