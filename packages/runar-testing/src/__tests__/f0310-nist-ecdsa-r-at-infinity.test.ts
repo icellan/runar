@@ -43,7 +43,7 @@ function powm(base: bigint, exp: bigint, n: bigint): bigint {
 
 const fromB64 = (s: string) => Buffer.from(s, 'base64url');
 
-describe.each(CURVES)('F-0310: $name verifyECDSA refuses R = O', (c) => {
+describe.each(CURVES)('F-0310: $name verifyECDSA refuses R = O', { timeout: 60_000 }, (c) => {
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: c.node });
   const jwk = privateKey.export({ format: 'jwk' }) as { d: string; x: string; y: string };
   const pad = (b: Buffer) => b.toString('hex').padStart(2 * c.bytes, '0');

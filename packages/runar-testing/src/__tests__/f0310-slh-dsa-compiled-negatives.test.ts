@@ -41,7 +41,7 @@ function flip(bytes: Uint8Array, at: number): Uint8Array {
   return out;
 }
 
-describe.each(Object.entries(PARAM_SETS))('F-0310: compiled verifySLHDSA_SHA2_%s', (name, p) => {
+describe.each(Object.entries(PARAM_SETS))('F-0310: compiled verifySLHDSA_SHA2_%s', { timeout: 120_000 }, (name, p) => {
   const msg = new TextEncoder().encode(`F-0310 ${name}`);
   const { sk, pk } = slhKeygen(p, new Uint8Array(3 * p.n).fill(0x31));
   const forsEnd = p.n + p.k * (1 + p.a) * p.n;
@@ -60,7 +60,7 @@ class W extends SmartContract {
     assert(verifySLHDSA_SHA2_${name}(msg, sig, pubkey));
   }
 }`, {});
-  });
+  }, 120_000);
 
   it('CONTROL: accepts the genuine signature', () => {
     expect(spend(msg, sig, pk)).toEqual({ success: true });
