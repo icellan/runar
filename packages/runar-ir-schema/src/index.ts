@@ -145,6 +145,8 @@ export type { AbiValueEncoding } from './abi-type-encoding.js';
 // Canonical JSON
 export {
   canonicalJsonStringify,
+  canonicalWireJson,
+  hasUnsafeIntegerToken,
   canonicalise,
 } from './canonical-json.js';
 

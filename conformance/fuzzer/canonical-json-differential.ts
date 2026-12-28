@@ -124,7 +124,7 @@ export function normaliseOutcome(s: string): string {
 type GenValue =
   | { t: 'null' }
   | { t: 'bool'; v: boolean }
-  | { t: 'int'; v: number } // integer-valued, |v| <= 2^53 (safe across tiers)
+  | { t: 'int'; v: number } // integer-valued, |v| <= 2^53-1 (the wire domain)
   | { t: 'float'; v: number } // non-integer / boundary double
   | { t: 'str'; v: string } // well-formed (no lone surrogates)
   | { t: 'array'; v: GenValue[] }
@@ -198,9 +198,16 @@ export function mulberry32(a: number): Rng {
 // JSON parser lands them in its float branch and exercises the ECMA-262
 // formatter (audit D5).
 const FLOAT_BOUNDARIES: readonly number[] = [
-  1e21, 9.999e20, 1e20, 1e-6, 1e-7, 1.5e-10, 1e100, 1e-300, 5e-324,
+  1e21, 1e-6, 1e-7, 1.5e-10, 1e100, 1e-300, 5e-324,
   -0, 0.5, 1.5, 123.456, -123.456, 3.141592653589793, 2.5e-8, 9.999999999999999e22,
   1e-1, 100.0001, 0.1, 0.2, 0.3,
+];
+
+// Values that canonicalJson would write as an integer token outside
+// -(2^53-1)..2^53-1. Every tier must refuse them (F-0056). They stay out of the
+// random trees, where one of them would turn the whole case into a rejection.
+const UNSAFE_INTEGERS: readonly number[] = [
+  2 ** 53, -(2 ** 53), 2 ** 53 + 2, 2 ** 63, 2 ** 64, 1e20, -1e20, 9.999e20,
 ];
 
 // Object keys that stress UTF-16 code-unit ordering: astral (surrogate-pair)
@@ -233,10 +240,7 @@ function genValue(rng: Rng, depth: number): GenValue {
     case 1:
       return { t: 'bool', v: rng.nextBool() };
     case 2: {
-      // Integers within the cross-tier-safe range. Larger integer LITERALS
-      // are parser-type-dependent (Go/Rust/Zig → float64, Python/Java →
-      // bigint), which is a structural type difference, not a canonicalJson
-      // bug, so we stay within +-2^53.
+      // Integers inside the wire domain. genCase covers the ones outside it.
       const mag = rng.pick([0, 1, -1, 42, -7, 1000, -1000, 2 ** 31, -(2 ** 31), 9007199254740991, -9007199254740991]);
       return { t: 'int', v: mag };
     }
@@ -272,8 +276,9 @@ function genValue(rng: Rng, depth: number): GenValue {
   }
 }
 
-/** Generate one test case. ~8% of cases are the lone-surrogate utf16 case so
- *  the identical-rejection path is exercised regularly. */
+/** Generate one test case. ~8% of cases are the lone-surrogate utf16 case and
+ *  ~8% carry an integer past 2^53-1, so the identical-rejection path is
+ *  exercised regularly. */
 export function genCase(rng: Rng): GenCase {
   if (rng.nextInt(0, 11) === 0) {
     // Lone-surrogate object: a high or low surrogate with no partner, or a
@@ -285,6 +290,10 @@ export function genCase(rng: Rng): GenCase {
     else if (variant === 2) units = [0xdfff, 0xd800]; // reversed pair
     else units = [0x0041, 0xd83d, 0x0042]; // high surrogate between ASCII
     return { mode: 'utf16', key: rng.pick(TRICKY_KEYS), units };
+  }
+  if (rng.nextInt(0, 11) === 0) {
+    const n: GenValue = { t: 'float', v: rng.pick(UNSAFE_INTEGERS) };
+    return { mode: 'json', value: { t: 'object', v: [{ key: 'n', val: { t: 'array', v: [n] } }] } };
   }
   return { mode: 'json', value: genValue(rng, 0) };
 }
@@ -410,9 +419,9 @@ export async function loadCanonical(): Promise<CanonicalJsonFn> {
   if (_cachedCanon) return _cachedCanon;
   const entry = resolve(ROOT, 'packages/runar-ir-schema/src/index.ts');
   const mod = (await import(pathToFileURL(entry).href)) as Record<string, unknown>;
-  const fn = mod.canonicalJsonStringify;
+  const fn = mod.canonicalWireJson;
   if (typeof fn !== 'function') {
-    throw new Error('runar-ir-schema does not export canonicalJsonStringify');
+    throw new Error('runar-ir-schema does not export canonicalWireJson');
   }
   _cachedCanon = fn as CanonicalJsonFn;
   return _cachedCanon;

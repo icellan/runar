@@ -32,10 +32,10 @@ import { fileURLToPath } from 'node:url';
 import { BigNumber, Hash, PrivateKey, PublicKey, Signature, Utils } from '@bsv/sdk';
 import { verify as ecdsaVerifyRaw, sign as ecdsaSign } from '@bsv/sdk/primitives/ECDSA';
 // The SDK's wire `canonicalJson` (runar-sdk/src/envelope.ts) is a literal
-// re-export of this `canonicalJsonStringify`, so importing the source here
+// re-export of this `canonicalWireJson`, so importing the source here
 // tests the identical function while avoiding a build of runar-ir-schema's
 // dist — this guard stays install-only in CI.
-import { canonicalJsonStringify as canonicalJson } from '../../packages/runar-ir-schema/src/canonical-json.js';
+import { canonicalWireJson as canonicalJson } from '../../packages/runar-ir-schema/src/canonical-json.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ALICE_PUB_HEX = new PrivateKey(1).toPublicKey().toDER('hex') as string;

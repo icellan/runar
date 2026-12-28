@@ -49,8 +49,9 @@ def canonical_json(value: Any) -> str:
     """Serialize ``value`` to RFC 8785 / JCS canonical JSON.
 
     :raises ValueError: if nesting exceeds :data:`MAX_WIRE_NESTING`, a single
-        string exceeds ``MAX_ENVELOPE_FIELD_BYTES``, or the finished document
-        exceeds ``MAX_ENVELOPE_PAYLOAD_BYTES``.
+        string exceeds ``MAX_ENVELOPE_FIELD_BYTES``, the finished document
+        exceeds ``MAX_ENVELOPE_PAYLOAD_BYTES``, or an integer lies outside
+        ``-(2**53-1)..2**53-1`` (pass a larger value as a string, F-0056).
     """
     parts: List[str] = []
     _canonical_append(parts, value, 1)
@@ -61,7 +62,48 @@ def canonical_json(value: Any) -> str:
         raise ValueError(
             f"canonical JSON: output exceeds {MAX_ENVELOPE_PAYLOAD_BYTES} bytes (actual {n})"
         )
+    if _has_unsafe_integer_token(out):
+        raise ValueError(
+            "canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed"
+            " on the wire; pass it as a string"
+        )
     return out
+
+
+_MAX_SAFE_INTEGER_DIGITS = str(2**53 - 1)
+
+
+def _has_unsafe_integer_token(text: str) -> bool:
+    """Does JSON text hold an integer token outside -(2^53-1)..2^53-1 (I-JSON,
+    RFC 7493 section 2.2)? An integer token is an optional '-' and digits, with
+    no fraction and no exponent; digits inside a string do not count. The text
+    must be valid JSON. F-0056."""
+    limit = len(_MAX_SAFE_INTEGER_DIGITS)
+    n = len(text)
+    i = 0
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+        elif c in "-0123456789":
+            start = i + 1 if c == "-" else i
+            i = start
+            while i < n and text[i] in "0123456789":
+                i += 1
+            end = i
+            while i < n and text[i] in "0123456789+-.eE":
+                i += 1
+            if i > end:
+                continue  # a fraction or an exponent: not an integer token
+            digits = text[start:end]
+            if len(digits) > limit or (len(digits) == limit and digits > _MAX_SAFE_INTEGER_DIGITS):
+                return True
+        else:
+            i += 1
+    return False
 
 
 def _canonical_append(out: List[str], value: Any, depth: int) -> None:
@@ -452,10 +494,6 @@ def _payload_has_lone_surrogate(text: str) -> bool:
     return False
 
 
-_I64_MIN = -(2**63)
-_I64_MAX = 2**63 - 1
-
-
 class _RejectedJsonError(ValueError):
     """Payload text json.loads would accept but the wire protocol does not:
     a duplicate key (R2-DUPKEY) or a NaN / Infinity literal."""
@@ -485,9 +523,10 @@ def _reject_non_json_constant(name: str) -> Any:
     raise _RejectedJsonError(f"non-JSON constant {name}")
 
 
-def _is_i64_int(v: object) -> bool:
-    """GK-BUG-009: a parsed JSON integer token inside the signed 64-bit range."""
-    return type(v) is int and _I64_MIN <= v <= _I64_MAX
+def _parse_json_int(token: str) -> Any:
+    """``json.loads`` parse_int hook. ``int()`` raises for more than 4300 digits.
+    An integer that long is refused anyway (F-0056), so a float stands in."""
+    return int(token) if len(token) <= 40 else float(token)
 
 
 def verify_envelope(
@@ -554,6 +593,7 @@ def verify_envelope(
             envelope.payload,
             object_pairs_hook=_object_without_duplicate_keys,
             parse_constant=_reject_non_json_constant,
+            parse_int=_parse_json_int,
         )
     except (json.JSONDecodeError, _RejectedJsonError):
         return VerifyEnvelopeResult(False, VerifyEnvelopeReason.BAD_JSON, None)
@@ -561,15 +601,17 @@ def verify_envelope(
         return VerifyEnvelopeResult(False, VerifyEnvelopeReason.BAD_JSON, None)
 
     # 4. Inner nonce / expiresAt must match outer fields. GK-BUG-009: and
-    # each must be a JSON integer token in i64 range. json.loads gives an
-    # exact int only for an integer token, so `type(v) is int` excludes
-    # 1.0 / 1e3 (float) and True (bool, an int subclass that == 1); Python
-    # ints are unbounded, so the i64 range is checked explicitly.
+    # each must be a JSON integer token. json.loads gives an int only for an
+    # integer token, so `type(v) is int` excludes 1.0 / 1e3 (float) and True
+    # (bool, an int subclass that == 1). F-0056: no integer anywhere in the
+    # payload may lie outside -(2^53-1)..2^53-1, where TypeScript reads a
+    # rounded value and the other tiers the exact one.
     inner_nonce = parsed.get("nonce")
     inner_expires = parsed.get("expiresAt")
     if (
-        not _is_i64_int(inner_nonce)
-        or not _is_i64_int(inner_expires)
+        _has_unsafe_integer_token(envelope.payload)
+        or type(inner_nonce) is not int
+        or type(inner_expires) is not int
         or inner_nonce != envelope.nonce
         or inner_expires != envelope.expiresAt
     ):

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDKs (all seven): integers past 2^53-1 are refused in signed envelopes (F-0056)
+
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** `canonicalJson` and `signEnvelope` refuse a value that would be
+  written as an integer outside `-(2^53-1)..2^53-1`, and `verifyEnvelope` refuses a payload that holds one in any field,
+  with `envelope-mismatch`. TypeScript rounded such an integer and the other SDKs kept it, so the same data gave
+  different signed bytes. For one envelope TypeScript said `ok` and Python `envelope-mismatch`. Pass a larger value as a
+  string. Signed envelopes that carry such an integer no longer verify.
+- The rule is on the text. A float such as `1e20` is written as `100000000000000000000` and is refused too. From `1e21` a
+  float is written with an exponent and is still accepted.
+- The TypeScript SDK's `canonicalJson` is now `canonicalWireJson` from `runar-ir-schema`. `canonicalJsonStringify`, which
+  writes the compiler IR, still accepts integers of any size.
+- New shared vectors: `conformance/sdk-envelope/integer-domain-vectors.json`.
+
 ### Compilers (TS, Go, Rust, Python, Zig, Ruby): BN254 point builtins (F-0063, F-0084)
 
 - **BREAKING:** `bn254G1ScalarMul` accepted a point that is not on the curve and returned a different point. For a point

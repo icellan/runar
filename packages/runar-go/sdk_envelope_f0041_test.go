@@ -30,11 +30,8 @@ import (
 // packages/runar-ir-schema/src/canonical-json.ts.
 //
 // What this does NOT prove / deliberately leaves alone:
-//   - An integer-spelled json.Number ("9007199254740993", 2^64+1) stays EXACT,
-//     the same as Go's int64/uint64 arms and the Python/Java/Ruby tiers. TS
-//     rounds such a token to a double. Which integer domain the wire carries
-//     is a separate cross-tier policy item (split off from F-0041), not
-//     decided here; the pin below only records today's Go behaviour.
+//   - The integer domain: a value written as an integer outside
+//     -(2^53-1)..2^53-1 is refused (F-0056, sdk_envelope_f0056_test.go).
 //   - It does not run the seven-tier differential harness; the other tiers
 //     were probed by hand for the float edges (see the F-0041 report).
 //
@@ -86,19 +83,17 @@ func TestF0041_JSONNumberIsCanonicalised(t *testing.T) {
 		{"0.000001", "0.000001"},
 		{"2.5E+2", "250"},
 		{"-1.25e-10", "-1.25e-10"},
-		{"1e20", "100000000000000000000"},
 		{"1.5e308", "1.5e+308"},
 		{"1.7976931348623157e308", "1.7976931348623157e+308"},
 		{"1e-400", "0"},
 		{"-1e-400", "0"},
 		{"5e-324", "5e-324"},
-		{"9007199254740993.0", "9007199254740992"},
-		// Integer tokens: exact digits, unchanged (see header).
+		{"9007199254740991.0", "9007199254740991"},
+		// Integer tokens: exact digits.
 		{"42", "42"},
 		{"-7", "-7"},
 		{"0", "0"},
-		{"9007199254740993", "9007199254740993"},
-		{"18446744073709551617", "18446744073709551617"},
+		{"9007199254740991", "9007199254740991"},
 	}
 	for _, c := range cases {
 		got, err := CanonicalJSON(json.Number(c.in))
@@ -115,6 +110,8 @@ func TestF0041_JSONNumberIsCanonicalised(t *testing.T) {
 func TestF0041_JSONNumberRefusals(t *testing.T) {
 	bad := []string{
 		"1e400", "-1e400", // overflow to +-Inf: TS refuses Infinity
+		// written as an integer past 2^53-1 (F-0056)
+		"1e20", "9007199254740993.0", "9007199254740993", "18446744073709551617",
 		`1,"admin":true`, // injection: was spliced into the signed bytes
 		"", "abc", "NaN", "Inf", "+1", ".5", "5.", "01", "-", "1e", "1e+",
 		"0x10", " 1", "1 ", "1_000",

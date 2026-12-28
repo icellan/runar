@@ -4328,6 +4328,15 @@
       "reviewer": "fix-session: multisig array locals; independent review: remediation/reviews/multisig.md (Fable); Zig not verified locally",
       "date": "2026-12-26",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-envelope/integer-domain-vectors.json",
+      "sha256": "f6f111e01a842ee2edeb6dbeac6540b29b5ae66b2f64b63d61b4e25ff17b472a",
+      "verified-against": "second-implementation",
+      "reason": "F-0056 (user decision 2026-12-28): NEW shared envelope vectors, no existing golden moved. Written by a script from the rule (an integer token outside -(2^53-1)..2^53-1 is refused) and signed with private key 1 by packages/runar-py/runar/ecdsa.py. Verified against: the TS, Go, Rust, Python, Ruby and Java SDKs each replay every row, and @bsv/sdk accepts the signatures of the accept rows. Zig 0.16.0 was not run; the Zig SDK replayed the file on a scratch copy adapted to Zig 0.17.1. The path is not one of the gate's golden patterns; the entry records where the file comes from.",
+      "reviewer": "fix-session: sdk wire decisions; author report: remediation/reports/sdk-wire.md; Zig not verified locally",
+      "date": "2026-12-28",
+      "review-status": "pending"
     }
   ]
 }

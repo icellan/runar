@@ -6,14 +6,16 @@ import { Hash, Utils, PublicKey, Signature, BigNumber } from '@bsv/sdk';
 import { hasLoneSurrogate } from './lone-surrogate.js';
 import { isStrictDerSignature } from './der.js';
 import { verify as ecdsaVerifyRaw } from '@bsv/sdk/primitives/ECDSA';
-import { canonicalJsonStringify, InputLimits } from 'runar-ir-schema';
+import { canonicalWireJson, hasUnsafeIntegerToken, InputLimits } from 'runar-ir-schema';
 
 /**
  * Deterministic JSON stringification (RFC 8785 / JCS). Sorted object keys,
  * recursive over arrays/objects. Used to canonicalize payloads before
  * hashing so different key-insertion orders produce identical signatures.
+ *
+ * Throws for an integer outside -(2^53-1)..2^53-1: pass it as a string. F-0056.
  */
-export const canonicalJson = canonicalJsonStringify;
+export const canonicalJson = canonicalWireJson;
 
 /**
  * Wire format for a signed broadcast payload. `payload` is the canonical
@@ -189,20 +191,15 @@ function payloadHasDuplicateKey(payload: string): boolean {
 /**
  * GK-BUG-009: the payload's own `nonce` / `expiresAt` must be a JSON INTEGER
  * TOKEN -- optional '-', then 0 or a non-zero digit followed by digits; no
- * '.', no exponent, inside the signed 64-bit range -- or the envelope is
- * `envelope-mismatch`. JSON.parse erases the spelling (1.0, 1e0 and 1 are all
+ * '.', no exponent -- or the envelope is `envelope-mismatch`. JSON.parse erases the spelling (1.0, 1e0 and 1 are all
  * the number 1), so, like R-115 / R-260, this is decided on the payload TEXT.
- * Every tier applies the same rule: Go/Rust/Java/Zig by the type their parser
- * gives an integer token, Python/Ruby by type plus an explicit i64 bound.
+ * Every tier applies the same rule, the other six by the type their parser
+ * gives an integer token.
  */
 const JSON_INTEGER_TOKEN = /^-?(?:0|[1-9][0-9]*)$/;
-const I64_MIN = -(2n ** 63n);
-const I64_MAX = 2n ** 63n - 1n;
 
-function isI64IntegerToken(tok: string | undefined): boolean {
-  if (tok === undefined || !JSON_INTEGER_TOKEN.test(tok)) return false;
-  const v = BigInt(tok);
-  return v >= I64_MIN && v <= I64_MAX;
+function isIntegerToken(tok: string | undefined): boolean {
+  return tok !== undefined && JSON_INTEGER_TOKEN.test(tok);
 }
 
 /**
@@ -400,11 +397,14 @@ export function verifyEnvelope(opts: VerifyEnvelopeOpts): VerifyEnvelopeResult {
   // 4. Payload's own nonce/expiresAt must match the envelope's outer
   //    fields, so a forwarder can't strip the lifetime guarantee by
   //    rewriting outer fields while keeping the inner sig. GK-BUG-009: and
-  //    each must be a JSON integer token in i64 range, decided on the text.
+  //    each must be a JSON integer token, decided on the text. F-0056: no
+  //    integer anywhere in the payload may lie outside -(2^53-1)..2^53-1,
+  //    where this tier reads a rounded value and the others the exact one.
   const tokens = topLevelMemberTokens(env.payload);
   if (
-    !isI64IntegerToken(tokens.get('nonce')) ||
-    !isI64IntegerToken(tokens.get('expiresAt')) ||
+    hasUnsafeIntegerToken(env.payload) ||
+    !isIntegerToken(tokens.get('nonce')) ||
+    !isIntegerToken(tokens.get('expiresAt')) ||
     parsed.nonce !== env.nonce ||
     parsed.expiresAt !== env.expiresAt
   ) {

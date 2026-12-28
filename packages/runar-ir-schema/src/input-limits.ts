@@ -147,6 +147,15 @@ export const InputLimits = {
 
 export type InputLimitsKey = keyof typeof InputLimits;
 
+type CanonicalJsonErrorCode =
+  | 'depth'
+  | 'bytes'
+  | 'string-bytes'
+  | 'circular'
+  | 'invalid'
+  | 'lone-surrogate'
+  | 'unsafe-integer';
+
 /**
  * Thrown when a public canonical-JSON / IR-loading entry point detects
  * input that exceeds a documented InputLimits bound. Distinct typed
@@ -154,12 +163,12 @@ export type InputLimitsKey = keyof typeof InputLimits;
  * RangeError / SyntaxError.
  */
 export class CanonicalJsonError extends Error {
-  readonly code: 'depth' | 'bytes' | 'string-bytes' | 'circular' | 'invalid' | 'lone-surrogate';
+  readonly code: CanonicalJsonErrorCode;
   readonly limit?: number;
   readonly actual?: number;
 
   constructor(
-    code: 'depth' | 'bytes' | 'string-bytes' | 'circular' | 'invalid' | 'lone-surrogate',
+    code: CanonicalJsonErrorCode,
     message: string,
     info?: { limit?: number; actual?: number },
   ) {

@@ -70,8 +70,9 @@ public final class Envelope {
      *
      * @throws IllegalArgumentException if nesting exceeds
      *     {@link #MAX_WIRE_NESTING}, a single string exceeds
-     *     {@link #MAX_ENVELOPE_FIELD_BYTES}, or the finished document exceeds
-     *     {@link #MAX_ENVELOPE_PAYLOAD_BYTES}.
+     *     {@link #MAX_ENVELOPE_FIELD_BYTES}, the finished document exceeds
+     *     {@link #MAX_ENVELOPE_PAYLOAD_BYTES}, or an integer lies outside
+     *     -(2^53-1)..2^53-1 (pass a larger value as a string, F-0056).
      */
     public static String canonicalJson(Object value) {
         StringBuilder sb = new StringBuilder();
@@ -83,7 +84,51 @@ public final class Envelope {
             throw new IllegalArgumentException(
                 "canonical JSON: output exceeds " + MAX_ENVELOPE_PAYLOAD_BYTES + " bytes (actual " + n + ")");
         }
+        if (hasUnsafeIntegerToken(out)) {
+            throw new IllegalArgumentException(
+                "canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire;"
+                    + " pass it as a string");
+        }
         return out;
+    }
+
+    private static final String MAX_SAFE_INTEGER_DIGITS = "9007199254740991";
+
+    /**
+     * Does JSON text hold an integer token outside -(2^53-1)..2^53-1 (I-JSON,
+     * RFC 7493 section 2.2)? An integer token is an optional '-' and digits,
+     * with no fraction and no exponent; digits inside a string do not count.
+     * The text must be valid JSON. F-0056.
+     */
+    private static boolean hasUnsafeIntegerToken(String text) {
+        int limit = MAX_SAFE_INTEGER_DIGITS.length();
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                i++;
+                while (i < n && text.charAt(i) != '"') {
+                    i += text.charAt(i) == '\\' ? 2 : 1;
+                }
+                i++;
+            } else if (c == '-' || (c >= '0' && c <= '9')) {
+                int start = c == '-' ? i + 1 : i;
+                i = start;
+                while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+                int end = i;
+                while (i < n && "0123456789+-.eE".indexOf(text.charAt(i)) >= 0) i++;
+                if (i > end) continue; // a fraction or an exponent: not an integer token
+                String digits = text.substring(start, end);
+                if (digits.length() > limit
+                        || (digits.length() == limit && digits.compareTo(MAX_SAFE_INTEGER_DIGITS) > 0)) {
+                    return true;
+                }
+            } else {
+                i++;
+            }
+        }
+        return false;
     }
 
     /**
@@ -637,10 +682,14 @@ public final class Envelope {
             return new VerifyEnvelopeResult(false, VerifyEnvelopeReason.BAD_JSON, null);
         }
 
-        // 4. Inner nonce / expiresAt must match outer fields.
+        // 4. Inner nonce / expiresAt must match outer fields. F-0056: no
+        // integer anywhere in the payload may lie outside -(2^53-1)..2^53-1,
+        // where TypeScript reads a rounded value and the other tiers the exact
+        // one.
         Long innerNonce = readLong(parsed.get("nonce"));
         Long innerExpiresAt = readLong(parsed.get("expiresAt"));
-        if (innerNonce == null || innerExpiresAt == null
+        if (hasUnsafeIntegerToken(env.payload)
+                || innerNonce == null || innerExpiresAt == null
                 || innerNonce != env.nonce || innerExpiresAt != env.expiresAt) {
             return new VerifyEnvelopeResult(false, VerifyEnvelopeReason.ENVELOPE_MISMATCH, parsed);
         }
@@ -706,8 +755,8 @@ public final class Envelope {
     }
 
     /**
-     * GK-BUG-009: the inner nonce / expiresAt must be a JSON INTEGER TOKEN in
-     * i64 range. {@link Json#parse} returns a Long for exactly that, a Double
+     * GK-BUG-009: the inner nonce / expiresAt must be a JSON INTEGER TOKEN.
+     * {@link Json#parse} returns a Long for exactly that, a Double
      * for any '.' / exponent token and a BigInteger past i64 — so only Long
      * (and Integer) qualify. The old {@code ((Number) o).longValue()} fallback
      * truncated 1.5 to 1 and wrapped 2^64+1 to 1, and accepted both.

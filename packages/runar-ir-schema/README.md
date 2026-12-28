@@ -212,15 +212,20 @@ This ensures byte-identical output across implementations. The SHA-256 of the se
 sha256(canonical_json(compiler_A(source))) === sha256(canonical_json(compiler_B(source)))
 ```
 
-The package exports two functions for canonical serialization:
+The package exports three functions for canonical serialization:
 
 ```typescript
-import { canonicalJsonStringify, canonicalise } from 'runar-ir-schema';
+import { canonicalJsonStringify, canonicalWireJson, canonicalise } from 'runar-ir-schema';
 
 // Serialise any JSON-compatible value to canonical JSON (RFC 8785 / JCS).
 // Throws TypeError if the value contains undefined, functions, symbols, or circular references.
 // BigInt values are serialised as bare integers (no quotes).
 const json = canonicalJsonStringify(anfProgram);
+
+// The same for the signed-envelope wire (the SDK's canonicalJson). Throws
+// CanonicalJsonError (code 'unsafe-integer') for an integer outside
+// -(2^53-1)..2^53-1, which must travel as a string.
+const payload = canonicalWireJson(data);
 
 // Parse a JSON string and re-serialise it to canonical form.
 // Useful for normalising IR that was stored with pretty-printing.

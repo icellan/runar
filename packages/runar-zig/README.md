@@ -2488,6 +2488,13 @@ mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
 
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `canonicalJson` and `signEnvelope` return `error.UnsafeInteger`
+for one, and `verifyEnvelope` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
+
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay
 backend). Every SDK must accept the same envelope, produce signatures every other

@@ -186,8 +186,9 @@ module Runar
       MAX_WIRE_NESTING = 100
 
       # Raises ArgumentError if nesting exceeds MAX_WIRE_NESTING, a single
-      # string exceeds MAX_ENVELOPE_FIELD_BYTES, or the finished document
-      # exceeds MAX_ENVELOPE_PAYLOAD_BYTES.
+      # string exceeds MAX_ENVELOPE_FIELD_BYTES, the finished document exceeds
+      # MAX_ENVELOPE_PAYLOAD_BYTES, or an integer lies outside
+      # -(2^53-1)..2^53-1 (pass a larger value as a string, F-0056).
       def self.canonical_json(value)
         out = String.new
         canonical_append(out, value, 1)
@@ -196,8 +197,49 @@ module Runar
           raise ArgumentError,
                 "canonical JSON: output exceeds #{MAX_ENVELOPE_PAYLOAD_BYTES} bytes (actual #{out.bytesize})"
         end
+        if unsafe_integer_token?(out)
+          raise ArgumentError,
+                'canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire; pass it as a string'
+        end
         out
       end
+
+      MAX_SAFE_INTEGER_DIGITS = ((2**53) - 1).to_s.freeze
+      private_constant :MAX_SAFE_INTEGER_DIGITS
+
+      # Does JSON text hold an integer token outside -(2^53-1)..2^53-1 (I-JSON,
+      # RFC 7493 section 2.2)? An integer token is an optional '-' and digits,
+      # with no fraction and no exponent; digits inside a string do not count.
+      # The text must be valid JSON. F-0056.
+      def self.unsafe_integer_token?(text)
+        limit = MAX_SAFE_INTEGER_DIGITS.length
+        n = text.bytesize
+        i = 0
+        while i < n
+          b = text.getbyte(i)
+          if b == 0x22 # quote: skip the string
+            i += 1
+            while i < n && (c = text.getbyte(i)) != 0x22
+              i += c == 0x5c ? 2 : 1
+            end
+            i += 1
+          elsif b == 0x2d || b.between?(0x30, 0x39) # - or a digit
+            start = b == 0x2d ? i + 1 : i
+            i = start
+            i += 1 while i < n && text.getbyte(i).between?(0x30, 0x39)
+            finish = i
+            i += 1 while i < n && '0123456789+-.eE'.include?(text.getbyte(i).chr)
+            next if i > finish # a fraction or an exponent: not an integer token
+
+            digits = text.byteslice(start, finish - start)
+            return true if digits.length > limit || (digits.length == limit && digits > MAX_SAFE_INTEGER_DIGITS)
+          else
+            i += 1
+          end
+        end
+        false
+      end
+      private_class_method :unsafe_integer_token?
 
       # +depth+ is the 1-based nesting level of the container being written
       # (outermost = 1); scalars ignore it.
@@ -417,15 +459,6 @@ module Runar
         SignedEnvelope.new(payload, sig_bytes.unpack1('H*'), pubkey, nonce, expires_at)
       end
 
-      I64_MIN = -(2**63)
-      I64_MAX = (2**63) - 1
-
-      # GK-BUG-009: a parsed JSON integer token inside the signed 64-bit range.
-      def self.i64_integer?(value)
-        value.is_a?(Integer) && value >= I64_MIN && value <= I64_MAX
-      end
-      private_class_method :i64_integer?
-
       # Verify a signed envelope. Returns a Hash with :ok (bool),
       # :reason (one of VERIFY_REASONS or nil), and :data (parsed payload
       # or nil).
@@ -494,11 +527,13 @@ module Runar
         return { ok: false, reason: 'bad-json', data: nil } if payload_has_duplicate_key?(envelope.payload)
 
         # 4. Inner nonce / expiresAt must match outer fields. GK-BUG-009: and
-        #    each must be a JSON integer token in i64 range. JSON.parse gives
-        #    an Integer only for an integer token (1.0 / 1e3 are Floats that
-        #    compare == to the Integer), and Ruby Integers are unbounded, so
-        #    both the type and the i64 range are checked explicitly.
-        if !i64_integer?(parsed['nonce']) || !i64_integer?(parsed['expiresAt']) ||
+        #    each must be a JSON integer token. JSON.parse gives an Integer
+        #    only for an integer token (1.0 / 1e3 are Floats that compare == to
+        #    the Integer). F-0056: no integer anywhere in the payload may lie
+        #    outside -(2^53-1)..2^53-1, where TypeScript reads a rounded value
+        #    and the other tiers the exact one.
+        if unsafe_integer_token?(envelope.payload) ||
+           !parsed['nonce'].is_a?(Integer) || !parsed['expiresAt'].is_a?(Integer) ||
            parsed['nonce'] != envelope.nonce || parsed['expiresAt'] != envelope.expiresAt
           return { ok: false, reason: 'envelope-mismatch', data: parsed }
         end
