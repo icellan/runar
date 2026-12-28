@@ -50,7 +50,8 @@ pub fn canonical_json(value: &Value) -> Result<String, String> {
 /// Byte ranges of the integer tokens outside -(2^53-1)..2^53-1 in JSON text
 /// (I-JSON, RFC 7493 section 2.2). An integer token is an optional '-' and
 /// digits, with no fraction and no exponent; digits inside a string do not
-/// count. The text must be valid JSON. F-0056.
+/// count, and neither does a leading zero, which is not JSON: replacing such a
+/// token in `verify_envelope` would turn bad JSON into good. F-0056.
 fn unsafe_integer_tokens(text: &str) -> Vec<std::ops::Range<usize>> {
     const MAX_SAFE: &[u8] = b"9007199254740991";
     let b = text.as_bytes();
@@ -82,6 +83,9 @@ fn unsafe_integer_tokens(text: &str) -> Vec<std::ops::Range<usize>> {
                     continue; // a fraction or an exponent: not an integer token
                 }
                 let digits = &b[start..end];
+                if digits.first() == Some(&b'0') {
+                    continue;
+                }
                 if digits.len() > MAX_SAFE.len()
                     || (digits.len() == MAX_SAFE.len() && digits > MAX_SAFE)
                 {

@@ -369,6 +369,67 @@
         "nonce": 1700000000000,
         "expiresAt": 1700000030000
       }
+    },
+    {
+      "_vector_id": "vr15-data-leading-zeros-17-digits",
+      "expect_ok": false,
+      "reason": "bad-json",
+      "_notes": "A leading zero is not valid JSON, so the token is not an integer token and the reason is bad-json, not envelope-mismatch.",
+      "envelope": {
+        "payload": "{\"expiresAt\":1700000030000,\"n\":00000000000000001,\"nonce\":1700000000000}",
+        "sig": "3045022100b4f1832bf0585ddcb67ae5c1a9c814903f0b91f85fdddd7f363c429c47ff1adc0220248538fd3e922b13169b742783a54d6d53f9a980d2c5e995dbef6c5d3a5841b8",
+        "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "nonce": 1700000000000,
+        "expiresAt": 1700000030000
+      }
+    },
+    {
+      "_vector_id": "vr16-data-leading-zeros-25-digits",
+      "expect_ok": false,
+      "reason": "bad-json",
+      "envelope": {
+        "payload": "{\"expiresAt\":1700000030000,\"n\":0000000000000000000000001,\"nonce\":1700000000000}",
+        "sig": "3044022065032fb01372d09c2146c7952168881da5b153032787856daf42dce8727fafcd02201982c317bd03c48841c50cb9f6db1a372749c6b11e62d94a76713d13f251987b",
+        "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "nonce": 1700000000000,
+        "expiresAt": 1700000030000
+      }
+    },
+    {
+      "_vector_id": "vr17-data-minus-zeros",
+      "expect_ok": false,
+      "reason": "bad-json",
+      "envelope": {
+        "payload": "{\"expiresAt\":1700000030000,\"n\":-00000000000000000000,\"nonce\":1700000000000}",
+        "sig": "3045022100946d2831e9e12caa9f77629a94573beb6c907e433f9582a1e9361e3386e534f202204c7df8a7e87e7b8dbd1b85bfaa17b6098ca68f87e9601389f836cd92b94c9b5c",
+        "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "nonce": 1700000000000,
+        "expiresAt": 1700000030000
+      }
+    },
+    {
+      "_vector_id": "vr18-data-minus-leading-zero",
+      "expect_ok": false,
+      "reason": "bad-json",
+      "envelope": {
+        "payload": "{\"expiresAt\":1700000030000,\"n\":-012345678901234567890,\"nonce\":1700000000000}",
+        "sig": "304402201e470423c7f45a29b94634e25815e4cc45cf3f85a963a5c5675a8b76103453ee02200808246dd64a30c6d4f3a5d4511742844648ace8424c92b55626131ff42c5294",
+        "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "nonce": 1700000000000,
+        "expiresAt": 1700000030000
+      }
+    },
+    {
+      "_vector_id": "vr19-data-leading-zeros-and-2^64+1",
+      "expect_ok": false,
+      "reason": "bad-json",
+      "envelope": {
+        "payload": "{\"expiresAt\":1700000030000,\"n\":[00000000000000001,18446744073709551617],\"nonce\":1700000000000}",
+        "sig": "304402202598c174f918437cdb154af9ea48e1979b812f1a0d31c72068f1ea5c8605726002202fea82c1d9c8bb7770f92463fd67237941de25c4517af62a42f61dede55a641f",
+        "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "nonce": 1700000000000,
+        "expiresAt": 1700000030000
+      }
     }
   ]
 }
