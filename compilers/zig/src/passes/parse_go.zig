@@ -1350,6 +1350,10 @@ const Parser = struct {
                 // function.
                 continue;
             }
+            if (std.mem.eql(u8, f.method.name, "init") and !std.mem.eql(u8, f.go_name, "init") and f.method.params.len == 0) {
+                self.addErrorAtLoc(f.method.source_loc orelse self.currentSourceLoc(), constructor_writes.INIT_EXPORTED_MESSAGE);
+                continue;
+            }
             methods.append(self.allocator, f.method) catch {};
         }
 

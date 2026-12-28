@@ -57,6 +57,14 @@ INIT_STATEMENT_MESSAGE = (
 )
 
 
+# An exported ``Init()`` without parameters in .runar.go. It lowers to the name of
+# the init() hook and would be consumed as one, not kept as a public method (F-0093).
+INIT_EXPORTED_MESSAGE = (
+    "exported Init() is not the property-initializer hook: name it init() (unexported) to set "
+    "property defaults, or give it parameters to make it a public method"
+)
+
+
 def ignored_constructor_write_message(name: str) -> str:
     return (
         f"The constructor's write to '{name}' would be ignored: the constructor body is not compiled "

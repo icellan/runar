@@ -68,6 +68,14 @@ public final class ConstructorWrites {
         "init() may contain only 'property = value' assignments to declared properties; "
             + "any other statement in it would be ignored";
 
+    /**
+     * An exported {@code Init()} without parameters in {@code .runar.go}. It lowers to the name
+     * of the {@code init()} hook and would be consumed as one, not kept as a public method (F-0093).
+     */
+    public static final String INIT_EXPORTED_MESSAGE =
+        "exported Init() is not the property-initializer hook: name it init() (unexported) to set "
+            + "property defaults, or give it parameters to make it a public method";
+
     private static final Set<String> OUTPUT_INTRINSICS = Set.of("addOutput", "addRawOutput", "addDataOutput");
 
     public record Ignored(String message, SourceLocation loc) {}

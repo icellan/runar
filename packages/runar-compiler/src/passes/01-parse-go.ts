@@ -37,7 +37,7 @@ import { identifierCollisionMessage } from './snake-to-camel.js';
 import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
-import { INIT_STATEMENT_MESSAGE } from './constructor-writes.js';
+import { INIT_EXPORTED_MESSAGE, INIT_STATEMENT_MESSAGE } from './constructor-writes.js';
 import { lostDirectiveMessage, resolveNativeSighash, unknownGoDirectiveMessage } from './sighash-directive.js';
 
 // ---------------------------------------------------------------------------
@@ -751,6 +751,10 @@ class GoParser extends ParserCore<GoToken> {
       // which can never be called as a function; the Go/Rust/Python/Java
       // tiers already skip it here (see their equivalent loop).
       if (f.receiverType === null && (f.goName === 'init' || f.goName === 'main')) {
+        continue;
+      }
+      if (f.method.name === 'init' && f.goName !== 'init' && f.method.params.length === 0) {
+        this.errors.push(makeDiagnostic(INIT_EXPORTED_MESSAGE, 'error', f.method.sourceLocation));
         continue;
       }
       methods.push(f.method);

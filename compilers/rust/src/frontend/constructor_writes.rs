@@ -34,6 +34,11 @@ use super::ast::{ContractNode, Expression, SourceLocation, Statement};
 pub const INIT_STATEMENT_MESSAGE: &str = "init() may contain only 'property = value' assignments to declared properties; \
      any other statement in it would be ignored";
 
+/// An exported `Init()` without parameters in `.runar.go`. It lowers to the name of
+/// the `init()` hook and would be consumed as one, not kept as a public method (F-0093).
+pub const INIT_EXPORTED_MESSAGE: &str = "exported Init() is not the property-initializer hook: name it init() (unexported) to set \
+     property defaults, or give it parameters to make it a public method";
+
 fn ignored_constructor_write_message(name: &str) -> String {
     format!(
         "The constructor's write to '{}' would be ignored: the constructor body is not compiled into the locking script, \

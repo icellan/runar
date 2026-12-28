@@ -43,7 +43,7 @@ type P2PKH struct {
 
 ### Property Initializers
 
-Properties can have default values using a private `init()` method on the struct. The `init()` method must be unexported (lowercase), take no parameters, and contain only `self.Property = value` assignments with literal values. Any other statement in it is a compile error:
+Properties can have default values using a private `init()` method on the struct. The `init()` method must be unexported (lowercase), take no parameters, and contain only `self.Property = value` assignments with literal values. Any other statement in it is a compile error. An exported `Init()` without parameters is a compile error too, because Rúnar gives both spellings the same name; an exported `Init` with parameters is a normal public method:
 
 ```go
 type GameBoard struct {

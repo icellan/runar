@@ -43,7 +43,7 @@ pub struct P2PKH {
 
 ### Property Initializers
 
-Properties can have default values using a private `init()` method in the `impl` block. The `init()` method must take only `&mut self`, must not be `pub`, and contain only `self.property = value` assignments with literal values. Any other statement in it is a compile error:
+Properties can have default values using an `init()` method in the `impl` block. The `init()` method must take only `&mut self` and contain only `self.property = value` assignments with literal values. Any other statement in it is a compile error:
 
 ```rust
 #[runar::contract]
@@ -67,7 +67,7 @@ impl GameBoard {
 }
 ```
 
-Properties assigned in `init()` are excluded from the auto-generated constructor. Only properties without defaults (`owner` above) need to be passed as constructor arguments. The `init()` method is consumed by the parser and does not appear in the compiled output.
+Properties assigned in `init()` are excluded from the auto-generated constructor. Only properties without defaults (`owner` above) need to be passed as constructor arguments. The `init()` method is consumed by the parser and does not appear in the compiled output. This is also true for `pub fn init(&mut self)`: `pub` does not make it a spending method.
 
 ### Method Blocks
 

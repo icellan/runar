@@ -34,6 +34,14 @@ import type { ContractNode, Expression, SourceLocation, Statement } from '../ir/
 export const INIT_STATEMENT_MESSAGE =
   "init() may contain only 'property = value' assignments to declared properties; any other statement in it would be ignored";
 
+/**
+ * An exported `Init()` without parameters in `.runar.go`. It lowers to the name of
+ * the `init()` hook and would be consumed as one, not kept as a public method (F-0093).
+ */
+export const INIT_EXPORTED_MESSAGE =
+  'exported Init() is not the property-initializer hook: name it init() (unexported) to set ' +
+  'property defaults, or give it parameters to make it a public method';
+
 const OUTPUT_INTRINSICS: ReadonlySet<string> = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
 
 export interface IgnoredConstructorStatement {

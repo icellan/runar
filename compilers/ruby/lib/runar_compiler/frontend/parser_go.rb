@@ -942,6 +942,12 @@ module RunarCompiler
           # point, which can never be called as a function.
           next if f[:receiver_type].nil? && %w[init main].include?(f[:go_name])
 
+          if f[:method].name == "init" && f[:go_name] != "init" && f[:method].params.empty?
+            @errors << Diagnostic.new(message: ConstructorWrites::INIT_EXPORTED_MESSAGE,
+                                      severity: Severity::ERROR, loc: f[:method].source_location)
+            next
+          end
+
           methods << f[:method]
         end
 

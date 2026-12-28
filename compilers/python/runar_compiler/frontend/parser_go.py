@@ -22,7 +22,7 @@ from runar_compiler.frontend.ast_nodes import (
     ReturnStmt, Expression, Statement, is_primitive_type,
 )
 from runar_compiler.frontend.parser_dispatch import ParseResult
-from runar_compiler.frontend.constructor_writes import INIT_STATEMENT_MESSAGE
+from runar_compiler.frontend.constructor_writes import INIT_EXPORTED_MESSAGE, INIT_STATEMENT_MESSAGE
 from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
@@ -1059,6 +1059,11 @@ class _GoParser:
         for method, go_name, recv_type in funcs:
             if recv_type is not None and recv_type != contract_name:
                 self.add_error(go_foreign_receiver_message(go_name, recv_type, contract_name))
+                continue
+            if method.name == "init" and go_name != "init" and not method.params:
+                self.errors.append(Diagnostic(
+                    message=INIT_EXPORTED_MESSAGE,
+                    severity=Severity.ERROR, loc=method.source_location))
                 continue
             methods.append(method)
 

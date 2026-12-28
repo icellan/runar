@@ -1301,6 +1301,12 @@ impl<'a> GoParser<'a> {
                         None,
                     ));
                 }
+                _ if method.name == "init" && go_name != "init" && method.params.is_empty() => {
+                    self.errors.push(Diagnostic::error(
+                        super::constructor_writes::INIT_EXPORTED_MESSAGE,
+                        Some(method.source_location.clone()),
+                    ));
+                }
                 _ => raw_methods.push(method),
             }
         }

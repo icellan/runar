@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes the compiler IR, still accepts integers of any size.
 - New shared vectors: `conformance/sdk-envelope/integer-domain-vectors.json`.
 
+### Compilers (all seven tiers): an exported Go `Init()` is refused (F-0093, F-0042)
+
+- **BREAKING:** in `.runar.go`, `func (c *C) Init()` was read as the unexported `init()` hook. Its assignments became
+  property defaults, and the method was not in the ABI, without an error. All seven compilers now refuse an exported
+  `Init()` without parameters. Name it `init()` to set defaults. `Init` with parameters stays a public method, and
+  Rust `pub fn init(&mut self)` stays the hook.
+
 ### Testing: a failed `TestContract` call leaves the state unchanged (F-0482, F-1149)
 
 - `TestContract.call` kept the state that a method wrote before a failing `assert`. A test could pass on a state that no

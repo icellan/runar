@@ -1159,7 +1159,13 @@ public final class GoParser {
                     addError(goForeignReceiverMessage(f.goName(), f.receiverType(), contractName));
                     continue;
                 }
-                methods.add(f.method());
+                MethodNode m = f.method();
+                if (m.name().equals("init") && !f.goName().equals("init") && m.params().isEmpty()) {
+                    addError(LexDiag.at(m.sourceLocation().file(), m.sourceLocation().line(), m.sourceLocation().column(),
+                        ConstructorWrites.INIT_EXPORTED_MESSAGE));
+                    continue;
+                }
+                methods.add(m);
             }
 
             // Fold init() into property initializers.

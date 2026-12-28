@@ -737,6 +737,9 @@ func (p *goContractParser) extractContract() *ContractNode {
 		body := p.extractStatements(funcDecl.Body)
 
 		pos := p.fset.Position(funcDecl.Pos())
+		if p.refuseExportedInit(funcDecl, methodName, params, p.locAt(pos)) {
+			continue
+		}
 		methods = append(methods, MethodNode{
 			Name:           methodName,
 			Params:         params,
@@ -778,6 +781,9 @@ func (p *goContractParser) extractContract() *ContractNode {
 		body := p.extractStatements(funcDecl.Body)
 
 		pos := p.fset.Position(funcDecl.Pos())
+		if p.refuseExportedInit(funcDecl, methodName, params, p.locAt(pos)) {
+			continue
+		}
 		methods = append(methods, MethodNode{
 			Name:           methodName,
 			Params:         params,
@@ -962,6 +968,16 @@ func (p *goContractParser) extractParams(fieldList *ast.FieldList) []ParamNode {
 		}
 	}
 	return params
+}
+
+// refuseExportedInit reports a parameterless func that is spelled `Init` but
+// lowers to the name of the init() hook. It returns true when it did (F-0093).
+func (p *goContractParser) refuseExportedInit(fd *ast.FuncDecl, methodName string, params []ParamNode, loc SourceLocation) bool {
+	if methodName != "init" || fd.Name.Name == "init" || len(params) != 0 {
+		return false
+	}
+	p.errors = append(p.errors, Diagnostic{Message: InitExportedMessage, Severity: SeverityError, Loc: &loc})
+	return true
 }
 
 // checkReturnTypes (N-331): a result whose type names something that is not

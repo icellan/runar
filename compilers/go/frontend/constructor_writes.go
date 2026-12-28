@@ -32,6 +32,11 @@ import "fmt"
 // InitStatementMessage refuses a statement in init() other than `property = value`.
 const InitStatementMessage = "init() may contain only 'property = value' assignments to declared properties; any other statement in it would be ignored"
 
+// InitExportedMessage refuses an exported `Init()` without parameters in
+// .runar.go: it lowers to the name of the init() hook and would be consumed as
+// one, not kept as a public method (F-0093).
+const InitExportedMessage = "exported Init() is not the property-initializer hook: name it init() (unexported) to set property defaults, or give it parameters to make it a public method"
+
 func ignoredConstructorWriteMessage(name string) string {
 	return fmt.Sprintf(
 		"The constructor's write to '%s' would be ignored: the constructor body is not compiled into the locking script, "+
