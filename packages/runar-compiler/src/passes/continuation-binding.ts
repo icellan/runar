@@ -30,13 +30,13 @@
  *               carries `sha256(extractOutpoint(txPreimage))` in a hidden last
  *               state field, so two inputs can never rebuild the same output
  *               list. +32 bytes of state on every UTXO. Raw and data outputs
- *               carry no such field, so a path that declares only those is
- *               refused (F-0163, continuation-rules.ts).
+ *               carry no such field (F-0163, continuation-rules.ts).
  *   'explicit'  every continuation-producing method sizes its own outputs
- *               (addOutput / addRawOutput). The author owns conservation there
- *               (as `FungibleToken.merge`'s deliberate many-to-one shows); the
- *               aliasing is documented and an unsigned
- *               `addOutput(extractAmount(...))` is warned about.
+ *               (addOutput / addRawOutput). A path that declares only raw or
+ *               data outputs is refused, as in 'bind' (F-0163). On an addOutput
+ *               path the author owns conservation (`FungibleToken.merge` is
+ *               many-to-one on purpose); the aliasing is documented and an
+ *               unsigned `addOutput(extractAmount(...))` is warned about.
  *   'none'      stateless, or no public method produces a continuation.
  *
  * The six native tiers carry the same classification, the same field name and

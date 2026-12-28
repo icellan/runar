@@ -58,13 +58,25 @@ func DeadStateWriteMessage(method string) string {
 // UnboundOutputMessage is the shared F-0163 error text.
 func UnboundOutputMessage(method string) string {
 	return fmt.Sprintf(
-		"method '%s' declares a raw or data output on a path that reaches no addOutput(): in a contract "+
-			"that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it "+
-			"spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output "+
-			"and the other input's value would leave as anyone's change (twin-input theft). Call "+
-			"this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs "+
-			"and checks a signature",
+		"method '%s' declares a raw or data output on a path that reaches no addOutput(): such an output does "+
+			"not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied "+
+			"by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a "+
+			"method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a "+
+			"method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a "+
+			"contract that also has a method with a compiler-made continuation",
 		method)
+}
+
+// AliasedOutputMessage is the shared F-0163 error text for a SINGLE method
+// whose output another method can also claim.
+func AliasedOutputMessage(method, sibling string) string {
+	return fmt.Sprintf(
+		"method '%s' pays out under SIGHASH_SINGLE, but method '%s' declares a raw or data output under "+
+			"another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both "+
+			"be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). "+
+			"Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a "+
+			"method that declares no outputs and checks a signature",
+		method, sibling)
 }
 
 // Path-state bits: state written / addOutput reached / state written since
@@ -137,6 +149,22 @@ func (s pathSet) compose(o pathSet) pathSet {
 	return out
 }
 
+// PathsDeclareUnbound: in an F-0163 walk (unbound), some path declares a raw or
+// data output.
+func PathsDeclareUnbound(s map[int]bool) bool {
+	for x := range s {
+		if x&pathW != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSingleSighash: the mode (nil = the default) has a SIGHASH_SINGLE base.
+func IsSingleSighash(mode *int) bool {
+	return mode != nil && *mode&sighashBaseTypeMask == sighashBaseSingle
+}
+
 // PathsDropped is pathsDropped for the --ir walk (package compiler).
 func PathsDropped(s map[int]bool) bool { return pathsDropped(s) }
 
@@ -165,6 +193,7 @@ const (
 	VerdictDropped       = "dropped"
 	VerdictDeadWrite     = "dead-write"
 	VerdictUnboundOutput = "unbound-output"
+	VerdictAliasedOutput = "aliased-output"
 )
 
 // PathVerdict is the D18 / D27 verdict of a set of exit states: VerdictDropped,
@@ -183,9 +212,11 @@ func PathVerdict(s map[int]bool) string {
 // declares a state output somewhere (so it gets no auto-continuation):
 // VerdictDropped when some path writes state and reaches no addOutput, else
 // VerdictDeadWrite when some path writes state after its last addOutput, else
-// VerdictUnboundOutput (F-0163) when, in a "bind" contract, some path declares
-// a raw or data output and reaches no addOutput: only addOutput carries the
-// spent-outpoint hash, so two UTXOs could share that output list. Else "".
+// (F-0163) VerdictUnboundOutput when some path declares a raw or data output and
+// reaches no addOutput, because such an output names no input and two UTXOs could
+// share it. A SIGHASH_SINGLE method is exempt (each input commits to its own
+// output index) unless AliasingMethod names a method whose input can claim that
+// output too: VerdictAliasedOutput. Else "".
 // Mirrors continuationVerdict / SourcePaths in continuation-rules.ts.
 func ContinuationVerdict(contract *ContractNode, method MethodNode, eff MethodEffects) string {
 	if !eff.HasStateOutput {
@@ -196,8 +227,28 @@ func ContinuationVerdict(contract *ContractNode, method MethodNode, eff MethodEf
 	}
 	sp := newSourcePaths(contract)
 	sp.unbound = true
-	if pathsDropped(sp.exits(method.Body)) && ContinuationClassOf(contract) == ContinuationBind {
+	if !pathsDropped(sp.exits(method.Body)) {
+		return ""
+	}
+	if !IsSingleSighash(method.SighashType) {
 		return VerdictUnboundOutput
+	}
+	if AliasingMethod(contract) != "" {
+		return VerdictAliasedOutput
+	}
+	return ""
+}
+
+// AliasingMethod (F-0163) is the first public method that declares a raw or data
+// output without a SIGHASH_SINGLE base, or "". Its input commits to the whole
+// output list, which can include a SINGLE method's output.
+func AliasingMethod(contract *ContractNode) string {
+	sp := newSourcePaths(contract)
+	sp.unbound = true
+	for _, m := range contract.Methods {
+		if m.Visibility == "public" && !IsSingleSighash(m.SighashType) && PathsDeclareUnbound(sp.exits(m.Body)) {
+			return m.Name
+		}
 	}
 	return ""
 }

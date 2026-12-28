@@ -1216,8 +1216,11 @@ module RunarCompiler
           # D27: a write after a path's last addOutput is dead on chain (see
           # continuation_rules.rb).
           add_error(ContinuationRules.dead_state_write_message(method.name)) if continuation == :dead_write
-          # F-0163: an output list that names no input (see continuation_rules.rb).
+          # F-0163: an output that names no input (see continuation_rules.rb).
           add_error(ContinuationRules.unbound_output_message(method.name)) if continuation == :unbound_output
+          if continuation == :aliased_output
+            add_error(ContinuationRules.aliased_output_message(method.name, ContinuationRules.aliasing_method(@contract)))
+          end
         end
 
         # D26: a lower-bound locktime gate needs an asserted domain pin on its

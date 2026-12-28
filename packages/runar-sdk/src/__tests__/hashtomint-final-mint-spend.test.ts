@@ -1,20 +1,20 @@
 /**
- * compilers/zig/examples/HashToMint.runar.zig after D18 (per path): the
- * example used to write `supply` and then call `addOutput` only when supply
- * stayed positive, so the final mint's path wrote state and reached no
- * addOutput, which every compiler now refuses. It now computes the remainder
- * in a local and carries it in `addOutput(1, rest)` on the continuing branch
- * only. It also reads the outpoint txid through extractOutpoint instead of a
- * raw substr of the preimage (same bytes on chain: BIP-143 offset 68), since
- * the SDK's off-chain derivation cannot evaluate a raw preimage substr and
- * the example could not be called through the SDK at all before. This test
- * drives both mints under @bsv/sdk Spend (difficulty 0, so the
- * proof-of-work gates pass for any nonce):
- *  - a non-final mint (supply 2 * reward) is accepted and continues the
- *    covenant with supply = reward in a 1-sat contract output, after the
- *    reward inscription output;
- *  - the final mint (supply == reward) is accepted and creates NO contract
- *    output: the covenant ends, as the example intends.
+ * compilers/zig/examples/HashToMint.runar.zig after D18 and F-0163. The example
+ * paid the reward with addRawOutput beside an `addOutput(1, rest)` that the final
+ * mint skipped, so nothing in the final mint's outputs named the input it spent
+ * and one reward output satisfied two final mints in one transaction. It now
+ * writes `supply` and pays the reward with addDataOutput: the compiler makes the
+ * continuation on every mint and binds it to the spent outpoint. It also reads
+ * the outpoint txid through extractOutpoint instead of a raw substr of the
+ * preimage (same bytes on chain: BIP-143 offset 68), since the SDK's off-chain
+ * derivation cannot evaluate a raw preimage substr. This test drives the mints
+ * under @bsv/sdk Spend (difficulty 0, so the proof-of-work gates pass for any
+ * nonce):
+ *  - a non-final mint (supply 2 * reward) and the final mint (supply == reward)
+ *    are accepted, pay the reward, and continue the covenant with the remaining
+ *    supply and its full value;
+ *  - the covenant the final mint leaves (supply 0) refuses another mint;
+ *  - two final mints in one transaction cannot share outputs.
  * Does not prove: the proof-of-work gates (difficulty 0 here) or other tiers'
  * bytes (the example compiles to the same hex in every tier).
  */
@@ -26,6 +26,7 @@ import { RunarContract } from '../contract.js';
 import { MockProvider } from '../providers/mock.js';
 import { LocalSigner } from '../signers/local.js';
 import { buildP2PKHScript } from '../script-utils.js';
+import { assembleMultiContractCall, dryRunMultiContractInput } from '../multi-contract.js';
 import { Spend, LockingScript, Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 
@@ -96,24 +97,46 @@ async function mint(supply: bigint) {
   const callTx = Transaction.fromHex(provider.getBroadcastedTxs()[1]!);
   const contractPrefix = deployTx.outputs[0]!.lockingScript.toHex().slice(0, 200);
   const continuations = callTx.outputs.filter((o) => o.lockingScript.toHex().startsWith(contractPrefix));
-  return { c, deployTx, callTx, continuations };
+  return { c, deployTx, callTx, continuations, provider, miner };
 }
 
-describe('HashToMint: a non-final mint continues, the final mint ends the covenant', () => {
-  it('non-final mint: accepted, continues with supply = reward', async () => {
-    const { c, deployTx, callTx, continuations } = await mint(2n * REWARD);
-    expect(validateSpend(callTx, 0, deployTx, 0)).toBe(true);
-    expect(continuations).toHaveLength(1);
-    expect(continuations[0]!.satoshis).toBe(1);
-    expect(c.state.supply).toBe(REWARD);
-    const raw = callTx.outputs.find((o) => o.lockingScript.toHex() === `${INSCRIPTION}76a914${PKH}88ac`);
-    expect(raw?.satoshis).toBe(1);
+describe('HashToMint: every mint continues the covenant and names the input it spends', () => {
+  for (const [name, supply] of [['non-final', 2n * REWARD], ['final', REWARD]] as const) {
+    it(`${name} mint: accepted, pays the reward, continues with the remaining supply`, async () => {
+      const { c, deployTx, callTx, continuations } = await mint(supply);
+      expect(validateSpend(callTx, 0, deployTx, 0)).toBe(true);
+      expect(continuations).toHaveLength(1);
+      expect(continuations[0]!.satoshis).toBe(DEPLOY_SATS);
+      expect(c.state.supply).toBe(supply - REWARD);
+      const reward = callTx.outputs.find((o) => o.lockingScript.toHex() === `${INSCRIPTION}76a914${PKH}88ac`);
+      expect(reward?.satoshis).toBe(1);
+    }, 120_000);
+  }
+
+  it('the covenant the final mint leaves refuses another mint', async () => {
+    const { c, provider, miner } = await mint(REWARD);
+    await expect(c.call('redeem', ['00'.repeat(8), PKH], provider, miner))
+      .rejects.toThrow(/refusing to broadcast invalid transaction[\s\S]*OP_VERIFY requires the top stack value to be truthy/);
   }, 120_000);
 
-  it('final mint: accepted, and no output carries the contract', async () => {
-    const { deployTx, callTx, continuations } = await mint(REWARD);
-    expect(validateSpend(callTx, 0, deployTx, 0)).toBe(true);
-    expect(continuations).toHaveLength(0);
-    expect(callTx.outputs.some((o) => o.lockingScript.toHex() === `${INSCRIPTION}76a914${PKH}88ac`)).toBe(true);
+  it('two final mints in one transaction: at most one input verifies', async () => {
+    const { c, callTx, continuations } = await mint(REWARD);
+    const spent = { txid: callTx.inputs[0]!.sourceTXID!, outputIndex: 0 };
+    const art = artifact();
+    const inputs = [spent, { txid: 'c1'.repeat(32), outputIndex: 1 }].map((o) => {
+      const contract = new RunarContract(art, [REWARD, 10n * REWARD, REWARD, 0n, 0n, INSCRIPTION]);
+      return {
+        contract, method: 'redeem', args: ['00'.repeat(8), PKH], newAmount: BigInt(DEPLOY_SATS),
+        utxo: { ...o, satoshis: DEPLOY_SATS, script: contract.getLockingScript() },
+        changePKH: '22'.repeat(20), changeAmount: 9_000n,
+      };
+    });
+    expect(c.state.supply).toBe(0n);
+    const { txHex } = await assembleMultiContractCall(inputs, [
+      { satoshis: DEPLOY_SATS, script: continuations[0]!.lockingScript.toHex() },
+      { satoshis: 1, script: `${INSCRIPTION}76a914${PKH}88ac` },
+      { satoshis: 9_000, script: buildP2PKHScript('22'.repeat(20)) },
+    ], { dryRun: false });
+    expect(inputs.map((i, k) => dryRunMultiContractInput(txHex, k, i.utxo.script, i.utxo.satoshis).valid)).toEqual([true, false]);
   }, 120_000);
 });

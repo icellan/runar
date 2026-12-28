@@ -461,15 +461,18 @@ class StackLowerTest {
             package fix.rawonly;
             import runar.lang.StatefulSmartContract;
             import runar.lang.annotations.Public;
+            import runar.lang.annotations.Sighash;
             import runar.lang.types.Bigint;
             import runar.lang.types.ByteString;
             class R extends StatefulSmartContract {
                 Bigint count;
                 R(Bigint count) { super(count); this.count = count; }
                 @Public
+                @Sighash("SINGLE|FORKID")
                 void send(ByteString scriptBytes) {
                     // Terminal raw-output method: no state write (a state
-                    // write here without addOutput is the D18 refusal).
+                    // write here without addOutput is the D18 refusal), under
+                    // SINGLE (under ALL it is the F-0163 refusal).
                     this.addRawOutput(1000L, scriptBytes);
                 }
             }

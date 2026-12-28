@@ -1180,13 +1180,17 @@ terminal (no state mutation)",
             // continuation_rules.rs).
             if method.visibility == Visibility::Public {
                 use super::continuation_rules::{
-                    continuation_verdict, dead_state_write_message, dropped_continuation_message, unbound_output_message,
-                    ContinuationVerdict,
+                    aliased_output_message, aliasing_method, continuation_verdict, dead_state_write_message,
+                    dropped_continuation_message, unbound_output_message, ContinuationVerdict,
                 };
                 match continuation_verdict(self.contract, method, &effects) {
                     Some(ContinuationVerdict::Dropped) => self.add_error(dropped_continuation_message(&method.name)),
                     Some(ContinuationVerdict::DeadWrite) => self.add_error(dead_state_write_message(&method.name)),
                     Some(ContinuationVerdict::UnboundOutput) => self.add_error(unbound_output_message(&method.name)),
+                    Some(ContinuationVerdict::AliasedOutput) => {
+                        let sibling = aliasing_method(self.contract).unwrap_or_default();
+                        self.add_error(aliased_output_message(&method.name, sibling));
+                    }
                     None => {}
                 }
             }

@@ -50,6 +50,7 @@ class RawOnly extends StatefulSmartContract {
     this.value = value;
   }
 
+  /** @sighash SINGLE|FORKID */
   public cancel(sig: Sig, payoutScript: ByteString) {
     assert(checkSig(sig, this.owner));
     this.addRawOutput(this.value, payoutScript);

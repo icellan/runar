@@ -160,7 +160,8 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
             "ShadowGoblin: inlined helper local reusing a caller local name",
             "valid",
             payout(
-                r#"  public withdraw(sig: Sig, destination: ByteString) {
+                r#"  /** @sighash SINGLE|FORKID */
+  public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
     assert(valid);
@@ -177,7 +178,8 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
             "inlined helper local reusing a caller parameter name",
             "sig",
             payout(
-                r#"  public withdraw(sig: Sig, destination: ByteString) {
+                r#"  /** @sighash SINGLE|FORKID */
+  public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));
   }

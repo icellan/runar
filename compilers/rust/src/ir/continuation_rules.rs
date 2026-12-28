@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
 use crate::frontend::continuation_rules::{
-    dead_state_write_message, dropped_continuation_message, unbound_output_message, ContinuationVerdict, PathSet,
+    aliased_output_message, dead_state_write_message, dropped_continuation_message, is_single, unbound_output_message,
+    ContinuationVerdict, PathSet,
 };
-use crate::frontend::continuation_binding::TWIN_BINDING_FIELD;
 
 pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String> {
     let privates: HashMap<&str, &ANFMethod> = program
@@ -22,15 +22,19 @@ pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String
         .filter(|m| !m.is_public && m.name != "constructor")
         .map(|m| (m.name.as_str(), m))
         .collect();
-    let binds = program.properties.iter().any(|p| p.name == TWIN_BINDING_FIELD);
-    for m in &program.methods {
-        if !m.is_public || m.name == "constructor" {
-            continue;
-        }
-        match verdict(m, &privates, binds) {
+    let publics = || program.methods.iter().filter(|m| m.is_public && m.name != "constructor");
+    // F-0163: `frontend::continuation_rules::aliasing_method`, read off the IR.
+    let aliasing = publics()
+        .find(|m| !is_single(m.sighash_type) && exits(m, &privates, true).declares_unbound())
+        .map(|m| m.name.as_str());
+    for m in publics() {
+        match verdict(m, &privates, aliasing) {
             Some(ContinuationVerdict::Dropped) => return Err(dropped_continuation_message(&m.name)),
             Some(ContinuationVerdict::DeadWrite) => return Err(dead_state_write_message(&m.name)),
             Some(ContinuationVerdict::UnboundOutput) => return Err(unbound_output_message(&m.name)),
+            Some(ContinuationVerdict::AliasedOutput) => {
+                return Err(aliased_output_message(&m.name, aliasing.unwrap_or_default()))
+            }
             None => {}
         }
     }
@@ -41,18 +45,30 @@ pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String
 /// addOutput, `add_raw_output` / `add_output` = a declared output (suppresses
 /// the auto-continuation). `if` unions its arms, a loop body unions with
 /// skipping it, a `method_call` to a private method composes with that
-/// method's exits. `binds`: the program carries the hidden outpoint field, so
-/// F-0163 applies too (a second walk in which `add_raw_output` /
-/// `add_data_output` take the place of `update_prop`).
-fn verdict(method: &ANFMethod, privates: &HashMap<&str, &ANFMethod>, binds: bool) -> Option<ContinuationVerdict> {
+/// method's exits. F-0163 is a second walk, in which `add_raw_output` /
+/// `add_data_output` take the place of `update_prop`.
+fn verdict(
+    method: &ANFMethod,
+    privates: &HashMap<&str, &ANFMethod>,
+    aliasing: Option<&str>,
+) -> Option<ContinuationVerdict> {
     if !declares(&method.body, privates, &mut HashSet::new()) {
         return None;
     }
-    let exits = |unbound| run(&method.body, PathSet::FRESH, privates, unbound, &mut HashMap::new(), &mut HashSet::new());
-    if let Some(v) = exits(false).verdict() {
+    if let Some(v) = exits(method, privates, false).verdict() {
         return Some(v);
     }
-    (binds && exits(true).dropped()).then_some(ContinuationVerdict::UnboundOutput)
+    if !exits(method, privates, true).dropped() {
+        return None;
+    }
+    if !is_single(method.sighash_type) {
+        return Some(ContinuationVerdict::UnboundOutput);
+    }
+    aliasing.map(|_| ContinuationVerdict::AliasedOutput)
+}
+
+fn exits(method: &ANFMethod, privates: &HashMap<&str, &ANFMethod>, unbound: bool) -> PathSet {
+    run(&method.body, PathSet::FRESH, privates, unbound, &mut HashMap::new(), &mut HashSet::new())
 }
 
 fn declares<'a>(bindings: &'a [ANFBinding], privates: &HashMap<&str, &'a ANFMethod>, seen: &mut HashSet<&'a str>) -> bool {

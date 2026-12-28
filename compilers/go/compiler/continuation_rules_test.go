@@ -158,12 +158,12 @@ func TestDroppedContinuationD18IR(t *testing.T) {
 			}
 		})
 	}
-	// The per-path shape only a hand-written IR can carry: the accepted
+	// The per-path shape only a hand-written IR can carry: the unchecked
 	// terminal-branch-writes-nothing program with an update_prop added to its
 	// raw-output branch (mirrors writeOnRawBranchIr in ir-release-trap.test.ts).
 	t.Run("refuse/ir-write-on-raw-branch-sibling-add-output", func(t *testing.T) {
 		var base, want continuationCase
-		for _, c := range corpus["accept"] {
+		for _, c := range corpus["refuse_unbound_output_explicit"] {
 			if c.Name == "terminal-branch-writes-nothing" {
 				base = c
 			}
@@ -176,13 +176,9 @@ func TestDroppedContinuationD18IR(t *testing.T) {
 		if base.Src == "" || want.Error == "" {
 			t.Fatal("corpus cases missing")
 		}
-		r := CompileFromSourceStrWithResult(base.Src, base.File, CompileOptions{DisableConstantFolding: true})
-		if !r.Success || r.ANF == nil {
-			t.Fatalf("source refused: %v", contDiags(r.Diagnostics, frontend.SeverityError))
-		}
-		raw, err := json.Marshal(r.ANF)
-		if err != nil {
-			t.Fatal(err)
+		raw, ok := uncheckedIR(t, base.Src, base.File)
+		if !ok {
+			t.Fatal("base case does not lower")
 		}
 		var prog map[string]any
 		if err := json.Unmarshal(raw, &prog); err != nil {
@@ -335,15 +331,19 @@ func TestDeadStateWriteD27(t *testing.T) {
 	refuseAndAccept(t, corpus["refuse_after_last"], corpus["accept"])
 }
 
-// F-0163: in a contract that carries the hidden spent-outpoint field, a path
-// that declares a raw or data output and reaches no addOutput binds no input.
-// Source and --ir paths.
+// F-0163: a path that declares a raw or data output and reaches no addOutput
+// names no input; a SIGHASH_SINGLE method is exempt unless another method can
+// claim its output. Source and --ir paths.
 func TestUnboundOutputF0163(t *testing.T) {
 	corpus := continuationCorpus(t, "dropped-continuation-cases.json")
-	if len(corpus["refuse_unbound_output"]) < 8 {
-		t.Fatalf("corpus too small: %d refuse_unbound_output", len(corpus["refuse_unbound_output"]))
+	for key, least := range map[string]int{
+		"refuse_unbound_output": 8, "refuse_unbound_output_explicit": 8, "refuse_aliased_output": 5,
+	} {
+		if len(corpus[key]) < least {
+			t.Fatalf("corpus too small: %d %s", len(corpus[key]), key)
+		}
+		refuseAndAccept(t, corpus[key], corpus["accept"])
 	}
-	refuseAndAccept(t, corpus["refuse_unbound_output"], corpus["accept"])
 }
 
 // D26: a lower-bound compare on extractLocktime needs an asserted locktime

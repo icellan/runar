@@ -77,8 +77,9 @@ ${RAW}    this.n = this.n + 1n;
   }
 }
 `;
-// No auto-continuation method: beside one, F-0163 refuses the raw-only path.
+// SIGHASH_SINGLE: under any other mode F-0163 refuses the raw-only path.
 const LOCK_TERMINAL = `${HEADER}
+  /** @sighash SINGLE|FORKID */
   public lock(p: Point) {
 ${RAW}  }
 }

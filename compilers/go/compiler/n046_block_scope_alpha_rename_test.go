@@ -129,7 +129,8 @@ func n046Shapes() []n046Shape {
     assert(x == 7n);
     assert(checkSig(sig, this.owner));
   }`)},
-		{"ShadowGoblin: inlined helper local reusing a caller local name", "valid", n046Payout(`  public withdraw(sig: Sig, destination: ByteString) {
+		{"ShadowGoblin: inlined helper local reusing a caller local name", "valid", n046Payout(`  /** @sighash SINGLE|FORKID */
+  public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
     assert(valid);
@@ -140,7 +141,8 @@ func n046Shapes() []n046Shape {
     assert($L);
     this.addRawOutput(50000n, destination);
   }`)},
-		{"inlined helper local reusing a caller parameter name", "sig", n046Payout(`  public withdraw(sig: Sig, destination: ByteString) {
+		{"inlined helper local reusing a caller parameter name", "sig", n046Payout(`  /** @sighash SINGLE|FORKID */
+  public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));
   }

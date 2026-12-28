@@ -1259,6 +1259,8 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 				tc.addError(DeadStateWriteMessage(method.Name))
 			case VerdictUnboundOutput:
 				tc.addError(UnboundOutputMessage(method.Name))
+			case VerdictAliasedOutput:
+				tc.addError(AliasedOutputMessage(method.Name, AliasingMethod(tc.contract)))
 			}
 		}
 	}

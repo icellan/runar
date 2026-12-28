@@ -101,14 +101,13 @@ def test_d18_ir_refuses(case):
     assert case["error"] in str(exc.value)
 
 
-def test_d18_ir_refuses_write_on_raw_branch(tmp_path):
-    """The per-path shape only a hand-written IR can carry: the accepted
+def test_d18_ir_refuses_write_on_raw_branch():
+    """The per-path shape only a hand-written IR can carry: the unchecked
     terminal-branch-writes-nothing program with an update_prop added to its
     raw-output branch (mirrors writeOnRawBranchIr in ir-release-trap.test.ts)."""
-    base = next(c for c in _D18["accept"] if c["name"] == "terminal-branch-writes-nothing")
+    base = next(c for c in _D18["refuse_unbound_output_explicit"] if c["name"] == "terminal-branch-writes-nothing")
     want = next(c for c in _D18["refuse"] if c["name"] == "write-on-raw-branch-sibling-add-output")
-    program = compile_source_to_ir(_write(tmp_path, base), disable_constant_folding=True)
-    ir = json.loads(_ir_bytes(program))
+    ir = json.loads(_unchecked_ir(base))
     pay = next(m for m in ir["methods"] if m["name"] == "pay")
     ifb = next(
         b for b in pay["body"]
@@ -161,11 +160,16 @@ def test_d27_ir_refuses(case):
 
 
 # ---------------------------------------------------------------------------
-# F-0163: in a contract that carries the hidden spent-outpoint field, a path that
-# declares a raw or data output and reaches no addOutput binds no input.
+# F-0163: a path that declares a raw or data output and reaches no addOutput names
+# no input; a SIGHASH_SINGLE method is exempt unless another method can claim its
+# output.
 # ---------------------------------------------------------------------------
 
-_F0163 = _D18["refuse_unbound_output"]
+_F0163 = [
+    c
+    for key in ("refuse_unbound_output", "refuse_unbound_output_explicit", "refuse_aliased_output")
+    for c in _D18[key]
+]
 
 
 @pytest.mark.parametrize("case", _F0163, ids=[c["name"] for c in _F0163])

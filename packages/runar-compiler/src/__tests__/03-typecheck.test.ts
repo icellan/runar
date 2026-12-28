@@ -1720,7 +1720,7 @@ class Vault(StatefulSmartContract):
         self.owner = owner
         self.balance = balance
 
-    @public
+    @public(sighash="SINGLE|FORKID")
     def withdraw(self, sig: Sig, script: ByteString, sats: Bigint):
         assert_(check_sig(sig, self.owner))
         self.add_raw_output(sats, script)

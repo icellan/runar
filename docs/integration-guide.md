@@ -150,7 +150,7 @@ this.addRawOutput(satoshis, scriptBytes);
 
 Unlike `addOutput`, which wraps the contract's own code with updated state, `addRawOutput` uses the caller-specified script bytes directly. This enables protocols that need heterogeneous outputs (e.g., paying to a P2PKH address alongside a contract continuation).
 
-In a contract that also has a method with a compiler-made continuation, every path that calls `addRawOutput` must also reach an `addOutput`; the compiler refuses it otherwise. See "An output list that names no input" in `docs/language-reference.md`.
+A path that calls `addRawOutput` must also reach an `addOutput`, or the method must be under `@sighash SINGLE|FORKID`; the compiler refuses it otherwise. See "An output list that names no input" in `docs/language-reference.md`.
 
 ---
 

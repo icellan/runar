@@ -920,8 +920,13 @@ public final class Typecheck {
                     errors.add(format(ContinuationRules.deadStateWriteMessage(m.name()), m.sourceLocation()));
                 }
                 if (continuation == ContinuationRules.Verdict.UNBOUND_OUTPUT) {
-                    // F-0163: an output list that names no input.
+                    // F-0163: an output that names no input.
                     errors.add(format(ContinuationRules.unboundOutputMessage(m.name()), m.sourceLocation()));
+                }
+                if (continuation == ContinuationRules.Verdict.ALIASED_OUTPUT) {
+                    errors.add(format(
+                        ContinuationRules.aliasedOutputMessage(m.name(), ContinuationRules.aliasingMethod(contract)),
+                        m.sourceLocation()));
                 }
             }
 

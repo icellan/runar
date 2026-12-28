@@ -23,22 +23,29 @@ func checkIRNoDroppedContinuation(program *ir.ANFProgram) error {
 			privates[m.Name] = m
 		}
 	}
-	binds := false
-	for _, p := range program.Properties {
-		binds = binds || p.Name == frontend.TwinBindingField
+	aliasing := "" // F-0163: frontend.AliasingMethod, read off the IR
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.IsPublic && m.Name != "constructor" && !frontend.IsSingleSighash(m.SigHashType) &&
+			frontend.PathsDeclareUnbound(irExits(m, privates, true)) {
+			aliasing = m.Name
+			break
+		}
 	}
 	for i := range program.Methods {
 		m := &program.Methods[i]
 		if !m.IsPublic || m.Name == "constructor" {
 			continue
 		}
-		switch irContinuationVerdict(m, privates, binds) {
+		switch irContinuationVerdict(m, privates, aliasing) {
 		case frontend.VerdictDropped:
 			return errors.New(frontend.DroppedContinuationMessage(m.Name))
 		case frontend.VerdictDeadWrite:
 			return errors.New(frontend.DeadStateWriteMessage(m.Name))
 		case frontend.VerdictUnboundOutput:
 			return errors.New(frontend.UnboundOutputMessage(m.Name))
+		case frontend.VerdictAliasedOutput:
+			return errors.New(frontend.AliasedOutputMessage(m.Name, aliasing))
 		}
 	}
 	return nil
@@ -49,9 +56,8 @@ func checkIRNoDroppedContinuation(program *ir.ANFProgram) error {
 // add_output = addOutput, add_raw_output / add_output = a declared output
 // (suppresses the auto-continuation). `if` unions its arms, a loop body unions
 // with skipping it, a method_call to a private method composes with that
-// method's exits. binds: the program carries the hidden outpoint field, so
-// F-0163 applies too (see sourcePaths.unbound).
-func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMethod, binds bool) string {
+// method's exits. aliasing: the program's frontend.AliasingMethod (F-0163).
+func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMethod, aliasing string) string {
 	var declares func(bindings []ir.ANFBinding, seen map[string]bool) bool
 	declares = func(bindings []ir.ANFBinding, seen map[string]bool) bool {
 		for i := range bindings {
@@ -76,8 +82,24 @@ func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMeth
 	if !declares(method.Body, map[string]bool{}) {
 		return ""
 	}
+	if v := frontend.PathVerdict(irExits(method, privates, false)); v != "" {
+		return v
+	}
+	if !frontend.PathsDropped(irExits(method, privates, true)) {
+		return ""
+	}
+	if !frontend.IsSingleSighash(method.SigHashType) {
+		return frontend.VerdictUnboundOutput
+	}
+	if aliasing != "" {
+		return frontend.VerdictAliasedOutput
+	}
+	return ""
+}
 
-	unbound := false
+// irExits is the set of exit states of an ANF method body. unbound: see
+// frontend's sourcePaths.unbound.
+func irExits(method *ir.ANFMethod, privates map[string]*ir.ANFMethod, unbound bool) map[int]bool {
 	exitsOf := map[string]map[int]bool{}
 	inProgress := map[string]bool{}
 	orAll := func(s map[int]bool, bits int) map[int]bool {
@@ -155,15 +177,7 @@ func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMeth
 		}
 		return s
 	}
-	if v := frontend.PathVerdict(run(method.Body, map[int]bool{0: true})); v != "" || !binds {
-		return v
-	}
-	unbound = true
-	exitsOf = map[string]map[int]bool{}
-	if frontend.PathsDropped(run(method.Body, map[int]bool{0: true})) {
-		return frontend.VerdictUnboundOutput
-	}
-	return ""
+	return run(method.Body, map[int]bool{0: true})
 }
 
 // Must match frontend's pathW / pathA / pathD (frontend.PathThen and

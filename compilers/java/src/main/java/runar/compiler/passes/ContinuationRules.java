@@ -12,7 +12,6 @@ import runar.compiler.ir.anf.AddOutput;
 import runar.compiler.ir.anf.AddRawOutput;
 import runar.compiler.ir.anf.AnfBinding;
 import runar.compiler.ir.anf.AnfMethod;
-import runar.compiler.ir.anf.AnfProperty;
 import runar.compiler.ir.anf.If;
 import runar.compiler.ir.anf.Loop;
 import runar.compiler.ir.anf.MethodCall;
@@ -82,16 +81,30 @@ public final class ContinuationRules {
 
     /** F-0163: the shared error text. */
     public static String unboundOutputMessage(String method) {
-        return "method '" + method + "' declares a raw or data output on a path that reaches no addOutput(): in a contract "
-            + "that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it "
-            + "spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output "
-            + "and the other input's value would leave as anyone's change (twin-input theft). Call "
-            + "this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs "
-            + "and checks a signature";
+        return "method '" + method + "' declares a raw or data output on a path that reaches no addOutput(): such an output does "
+            + "not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied "
+            + "by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a "
+            + "method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a "
+            + "method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a "
+            + "contract that also has a method with a compiler-made continuation";
+    }
+
+    /** F-0163: the shared error text for a SINGLE method whose output another method can also claim. */
+    public static String aliasedOutputMessage(String method, String sibling) {
+        return "method '" + method + "' pays out under SIGHASH_SINGLE, but method '" + sibling + "' declares a raw or data output under "
+            + "another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both "
+            + "be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). "
+            + "Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a "
+            + "method that declares no outputs and checks a signature";
+    }
+
+    /** Whether a method's sighash mode (null = the default) has a SIGHASH_SINGLE base. */
+    private static boolean isSingle(Integer mode) {
+        return mode != null && (mode & SighashDirective.BASE_TYPE_MASK) == SighashDirective.BASE_SINGLE;
     }
 
     /** D18 / D27 / F-0163 verdict of a method, in that order of precedence. */
-    enum Verdict { NONE, DROPPED, DEAD_WRITE, UNBOUND_OUTPUT }
+    enum Verdict { NONE, DROPPED, DEAD_WRITE, UNBOUND_OUTPUT, ALIASED_OUTPUT }
 
     static Verdict verdict(int states) {
         if (dropped(states)) return Verdict.DROPPED;
@@ -104,8 +117,9 @@ public final class ContinuationRules {
      * (any addOutput / addRawOutput, so it gets no auto-continuation): DROPPED
      * when some path writes state without reaching an addOutput, else
      * DEAD_WRITE when some path writes state after its last addOutput; else
-     * (F-0163, 'bind' contracts) UNBOUND_OUTPUT when some path declares a raw
-     * or data output and reaches no addOutput.
+     * (F-0163) UNBOUND_OUTPUT when some path declares a raw or data output and
+     * reaches no addOutput, or, in a SIGHASH_SINGLE method, ALIASED_OUTPUT when
+     * there is an {@link #aliasingMethod}.
      */
     static Verdict continuationVerdict(MethodNode m, ContractNode contract) {
         if (!AnfLower.methodHasAddOutput(m, contract)) return Verdict.NONE;
@@ -115,9 +129,24 @@ public final class ContinuationRules {
         if (v != Verdict.NONE) return v;
         SourcePaths u = new SourcePaths(contract, true);
         u.prepare(m.body());
-        boolean unbound = dropped(u.exits(m.body()))
-            && ContinuationBinding.continuationClass(contract) == ContinuationBinding.ContinuationClass.BIND;
-        return unbound ? Verdict.UNBOUND_OUTPUT : Verdict.NONE;
+        if (!dropped(u.exits(m.body()))) return Verdict.NONE;
+        if (!isSingle(m.sighashType())) return Verdict.UNBOUND_OUTPUT;
+        return aliasingMethod(contract) != null ? Verdict.ALIASED_OUTPUT : Verdict.NONE;
+    }
+
+    /**
+     * F-0163: the first public method that declares a raw or data output without
+     * a SIGHASH_SINGLE base, or null. Its input commits to the whole output list,
+     * which can include a SINGLE method's output.
+     */
+    static String aliasingMethod(ContractNode contract) {
+        SourcePaths u = new SourcePaths(contract, true);
+        for (MethodNode m : contract.methods()) {
+            if (m.visibility() != Visibility.PUBLIC || isSingle(m.sighashType())) continue;
+            u.prepare(m.body());
+            if (declaresUnbound(u.exits(m.body()))) return m.name();
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------
@@ -171,6 +200,12 @@ public final class ContinuationRules {
     /** Some path wrote state (W) and reached no addOutput (not A). */
     static boolean dropped(int states) {
         for (int x = 0; x < 8; x++) if ((states >> x & 1) != 0 && (x & W) != 0 && (x & A) == 0) return true;
+        return false;
+    }
+
+    /** F-0163 walk ({@code unbound}): some path declares a raw or data output (W). */
+    static boolean declaresUnbound(int states) {
+        for (int x = 0; x < 8; x++) if ((states >> x & 1) != 0 && (x & W) != 0) return true;
         return false;
     }
 
@@ -513,19 +548,25 @@ public final class ContinuationRules {
      * a public method that declares an output (add_output / add_raw_output, at
      * any depth and through method_calls to private methods) and has a path
      * that reaches an update_prop but no add_output is refused with the source
-     * path's text. F-0163 is a second walk, for programs that carry the hidden
-     * spent-outpoint field. Called for StatefulSmartContract programs after the
+     * path's text. F-0163 is a second walk. Called for StatefulSmartContract programs after the
      * N-101 scaffolding check.
      */
-    static void checkIr(List<AnfProperty> props, List<AnfMethod> methods) {
-        boolean binds = props.stream().anyMatch(p -> ContinuationBinding.TWIN_BINDING_FIELD.equals(p.name()));
+    static void checkIr(List<AnfMethod> methods) {
         Map<String, AnfMethod> privates = new HashMap<>();
         for (AnfMethod m : methods) {
             if (!m.isPublic() && !"constructor".equals(m.name())) privates.put(m.name(), m);
         }
+        String aliasing = null; // F-0163: aliasingMethod, read off the IR
+        for (AnfMethod m : methods) {
+            if (m.isPublic() && !"constructor".equals(m.name()) && !isSingle(m.sighashType())
+                    && declaresUnbound(irExits(m, privates, true))) {
+                aliasing = m.name();
+                break;
+            }
+        }
         for (AnfMethod m : methods) {
             if (!m.isPublic() || "constructor".equals(m.name())) continue;
-            Verdict v = irContinuationVerdict(m, privates, binds);
+            Verdict v = irContinuationVerdict(m, privates, aliasing);
             if (v == Verdict.DROPPED) {
                 throw new RuntimeException("IR validation: " + droppedContinuationMessage(m.name()));
             }
@@ -535,14 +576,18 @@ public final class ContinuationRules {
             if (v == Verdict.UNBOUND_OUTPUT) {
                 throw new RuntimeException("IR validation: " + unboundOutputMessage(m.name()));
             }
+            if (v == Verdict.ALIASED_OUTPUT) {
+                throw new RuntimeException("IR validation: " + aliasedOutputMessage(m.name(), aliasing));
+            }
         }
     }
 
-    private static Verdict irContinuationVerdict(AnfMethod method, Map<String, AnfMethod> privates, boolean binds) {
+    private static Verdict irContinuationVerdict(AnfMethod method, Map<String, AnfMethod> privates, String aliasing) {
         if (!irDeclaresOutput(method, privates)) return Verdict.NONE;
         Verdict v = verdict(irExits(method, privates, false));
-        if (v != Verdict.NONE || !binds) return v;
-        return dropped(irExits(method, privates, true)) ? Verdict.UNBOUND_OUTPUT : Verdict.NONE;
+        if (v != Verdict.NONE || !dropped(irExits(method, privates, true))) return v;
+        if (!isSingle(method.sighashType())) return Verdict.UNBOUND_OUTPUT;
+        return aliasing != null ? Verdict.ALIASED_OUTPUT : Verdict.NONE;
     }
 
     private static int irExits(AnfMethod method, Map<String, AnfMethod> privates, boolean unbound) {

@@ -237,7 +237,7 @@ public final class AnfLoader {
             StatefulScaffold.check(props, methods);
             // D18: IR input skips typecheck's dropped-continuation rule
             // (shared rule and diagnostic, 7 tiers; see ContinuationRules).
-            ContinuationRules.checkIr(props, methods);
+            ContinuationRules.checkIr(methods);
         }
         // N-096: a syntheticArrayChain must be one expand-fixed-arrays could
         // have written (shared rule and diagnostic, 7 tiers).

@@ -12,7 +12,7 @@
 const std = @import("std");
 const types = @import("../ir/types.zig");
 const anf_lower = @import("anf_lower.zig");
-const continuation_binding = @import("continuation_binding.zig");
+const sighash_directive = @import("../frontend/sighash_directive.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 
 const Allocator = std.mem.Allocator;
@@ -45,12 +45,26 @@ pub const DEAD_STATE_WRITE_FMT =
 
 /// F-0163: the shared error text (method name).
 pub const UNBOUND_OUTPUT_FMT =
-    "method '{s}' declares a raw or data output on a path that reaches no addOutput(): in a contract " ++
-    "that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it " ++
-    "spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output " ++
-    "and the other input's value would leave as anyone's change (twin-input theft). Call " ++
-    "this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs " ++
-    "and checks a signature";
+    "method '{s}' declares a raw or data output on a path that reaches no addOutput(): such an output does " ++
+    "not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied " ++
+    "by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a " ++
+    "method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a " ++
+    "method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a " ++
+    "contract that also has a method with a compiler-made continuation";
+
+/// F-0163: the shared error text for a SINGLE method whose output another method
+/// can also claim (method name, the other method's name).
+pub const ALIASED_OUTPUT_FMT =
+    "method '{s}' pays out under SIGHASH_SINGLE, but method '{s}' declares a raw or data output under " ++
+    "another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both " ++
+    "be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). " ++
+    "Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a " ++
+    "method that declares no outputs and checks a signature";
+
+/// Whether a method's sighash mode (null = the default) has a SIGHASH_SINGLE base.
+pub fn isSingle(mode: ?i32) bool {
+    return if (mode) |m| m & sighash_directive.BASE_TYPE_MASK == sighash_directive.BASE_SINGLE else false;
+}
 
 const MAX_DEPTH: u32 = @intCast(input_limits.MAX_CALL_DEPTH);
 
@@ -251,8 +265,17 @@ pub fn deadWriteState(states: u8) bool {
     return false;
 }
 
+/// F-0163 walk (`unbound`): some path declares a raw or data output (W).
+pub fn declaresUnbound(states: u8) bool {
+    for (0..8) |x| {
+        const v: u3 = @intCast(x);
+        if ((states >> v) & 1 != 0 and v & W != 0) return true;
+    }
+    return false;
+}
+
 /// D18 / D27 / F-0163 verdict of a method, in that order of precedence.
-pub const Verdict = enum { none, dropped, dead_write, unbound_output };
+pub const Verdict = enum { none, dropped, dead_write, unbound_output, aliased_output };
 pub fn verdict(states: u8) Verdict {
     if (droppedState(states)) return .dropped;
     if (deadWriteState(states)) return .dead_write;
@@ -438,8 +461,9 @@ const Paths = struct {
 /// (any addOutput / addRawOutput, so it gets no auto-continuation): .dropped
 /// when some path writes state without reaching an addOutput, else
 /// .dead_write when some path writes state after its last addOutput, else
-/// (F-0163, `bind` contracts) .unbound_output when some path declares a raw or
-/// data output and reaches no addOutput.
+/// (F-0163) .unbound_output when some path declares a raw or data output and
+/// reaches no addOutput, or, in a SIGHASH_SINGLE method, .aliased_output when
+/// there is an `aliasingMethod`.
 pub fn continuationVerdict(method: MethodNode, contract: ContractNode) Verdict {
     if (!anf_lower.methodHasAddOutput(method, contract)) return .none;
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -451,8 +475,23 @@ pub fn continuationVerdict(method: MethodNode, contract: ContractNode) Verdict {
     var u: Paths = .{ .allocator = arena.allocator(), .contract = contract, .unbound = true };
     u.prepare(method.body, method.params);
     if (!droppedState(u.bodyExits(method.body, method.params))) return .none;
-    const class = continuation_binding.continuationClass(arena.allocator(), contract) catch @panic("out of memory");
-    return if (class == .bind) .unbound_output else .none;
+    if (!isSingle(method.sighash_type)) return .unbound_output;
+    return if (aliasingMethod(contract) != null) .aliased_output else .none;
+}
+
+/// F-0163: the first public method that declares a raw or data output without a
+/// SIGHASH_SINGLE base. Its input commits to the whole output list, which can
+/// include a SINGLE method's output.
+pub fn aliasingMethod(contract: ContractNode) ?[]const u8 {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    for (contract.methods) |m| {
+        if (!m.is_public or isSingle(m.sighash_type)) continue;
+        var u: Paths = .{ .allocator = arena.allocator(), .contract = contract, .unbound = true };
+        u.prepare(m.body, m.params);
+        if (declaresUnbound(u.bodyExits(m.body, m.params))) return m.name;
+    }
+    return null;
 }
 
 /// #199: the contract-level warning, when it applies (stateful contracts only).

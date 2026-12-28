@@ -44,12 +44,27 @@ module RunarCompiler
 
       # F-0163: the shared error text.
       def self.unbound_output_message(method)
-        "method '#{method}' declares a raw or data output on a path that reaches no addOutput(): in a contract " \
-          "that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it " \
-          "spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output " \
-          "and the other input's value would leave as anyone's change (twin-input theft). Call " \
-          "this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs " \
-          "and checks a signature"
+        "method '#{method}' declares a raw or data output on a path that reaches no addOutput(): such an output does " \
+          "not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied " \
+          "by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a " \
+          "method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a " \
+          "method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a " \
+          "contract that also has a method with a compiler-made continuation"
+      end
+
+      # F-0163: the shared error text for a SINGLE method whose output another
+      # method can also claim.
+      def self.aliased_output_message(method, sibling)
+        "method '#{method}' pays out under SIGHASH_SINGLE, but method '#{sibling}' declares a raw or data output under " \
+          "another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both " \
+          "be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). " \
+          "Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a " \
+          "method that declares no outputs and checks a signature"
+      end
+
+      # Whether a method's sighash mode (nil = the default) has a SIGHASH_SINGLE base.
+      def self.single?(mode)
+        !mode.nil? && (mode & 0x1F) == 0x03
       end
 
       def self.fe
@@ -114,9 +129,9 @@ module RunarCompiler
       # somewhere (any addOutput / addRawOutput, so it gets no
       # auto-continuation): :dropped when some path writes state without
       # reaching an addOutput, else :dead_write when some path writes state
-      # after its last addOutput (D27), else :unbound_output (F-0163) when, in a
-      # contract that carries the hidden spent-outpoint field, some path declares
-      # a raw or data output and reaches no addOutput, else nil.
+      # after its last addOutput (D27), else (F-0163) :unbound_output when some path
+      # declares a raw or data output and reaches no addOutput, or, in a
+      # SIGHASH_SINGLE method, :aliased_output when there is an aliasing_method.
       def self.continuation_verdict(method, contract)
         return nil unless fe.send(:_method_has_add_output, method, contract)
 
@@ -125,8 +140,19 @@ module RunarCompiler
         return found if found
         return nil unless dropped_state?(SourcePaths.new(contract, unbound: true).body_exits(body))
 
-        require_relative "continuation_binding"
-        ContinuationBinding.continuation_class(contract) == "bind" ? :unbound_output : nil
+        return :unbound_output unless single?(method.sighash_type)
+
+        aliasing_method(contract).nil? ? nil : :aliased_output
+      end
+
+      # F-0163: the first public method that declares a raw or data output without
+      # a SIGHASH_SINGLE base. Its input commits to the whole output list, which
+      # can include a SINGLE method's output.
+      def self.aliasing_method(contract)
+        paths = SourcePaths.new(contract, unbound: true)
+        contract.methods.find do |m|
+          m.visibility == "public" && !single?(m.sighash_type) && declares_unbound?(paths.body_exits(m.body || []))
+        end&.name
       end
 
       W = 1 # path wrote state
@@ -137,6 +163,11 @@ module RunarCompiler
       # True iff some path state wrote state and reached no addOutput.
       def self.dropped_state?(states)
         states.any? { |x| (x & W) != 0 && (x & A).zero? }
+      end
+
+      # F-0163 walk (+unbound+): some path declares a raw or data output.
+      def self.declares_unbound?(states)
+        states.any? { |x| (x & W) != 0 }
       end
 
       # D27: some path reached an addOutput and wrote state after its last one.

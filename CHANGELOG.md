@@ -161,17 +161,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Compilers (all seven tiers): an output list must name the input it spends (F-0163)
 
-- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** in a stateful contract that has both a method with a
-  compiler-made continuation and a method that calls `addOutput` or `addRawOutput`, a path through the second kind of
-  method that declares a raw or data output and reaches no `addOutput` is a compile error, on `--source` and `--ir`.
-  Such a path committed to an output list that did not depend on the input. Anyone who may call the method could spend
-  two UTXOs of the contract in one transaction with one set of outputs and take the second UTXO's value as change. The
-  documentation said the hidden `_spentOutpointHash` field prevented this, but only `addOutput` carries it.
-- `@sighash` modes and signature checks do not exempt a path. Call `addOutput` on it too, or end the contract in a
-  method that declares no outputs and checks a signature. Contracts that still compile keep the same bytes. Check
-  outputs already locked by a contract that is now refused: spend them one per transaction, before anyone pairs them.
-- Not covered: contracts in which every continuation method sizes its own outputs. Their authors conserve value
-  themselves, as before.
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** in a stateful contract, a path that declares a raw or data
+  output and reaches no `addOutput` is a compile error, on `--source` and `--ir`, in any method that calls `addOutput`
+  or `addRawOutput`. Such a path committed to an output list that did not depend on the input. Anyone who may call the
+  method could spend two UTXOs of the contract in one transaction with one set of outputs and take the second UTXO's
+  value as change. The documentation said the hidden `_spentOutpointHash` field prevented this, but only `addOutput`
+  carries it.
+- A method under `@sighash SINGLE|FORKID` or `SINGLE|ANYONECANPAY|FORKID` still compiles: each input commits to the
+  output at its own index. It is refused, with its own message, when another public method of the contract declares a raw
+  or data output under another mode, because one output could then pay for an input of each method. A signature check
+  does not exempt a path.
+- To fix a refused contract, pay out under `@sighash SINGLE|FORKID` with one output that carries the full input value
+  (`extractAmount(this.txPreimage)`), or end it in a method that declares no outputs and checks a signature. Adding
+  `addOutput` to the path helps only in a contract that also has a method with a compiler-made continuation. Contracts
+  that still compile keep the same bytes. Check outputs already locked by a contract that is now refused: spend them
+  one per transaction, before anyone pairs them.
+- The example `compilers/zig/examples/HashToMint.runar.zig` now keeps the covenant after the final mint, with supply 0.
+- Not covered: `addOutput` in a contract in which every continuation method sizes its own outputs. It carries no
+  outpoint hash there, and the authors conserve value across inputs themselves, as before.
 
 ### Compilers (all seven tiers): `super(...)` only in a constructor
 

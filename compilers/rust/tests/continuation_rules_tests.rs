@@ -112,15 +112,14 @@ fn d18_ir_path_refuses_dropped_continuation() {
         let err = compile_from_ir_str(&json).err().unwrap_or_else(|| panic!("{} --ir accepted", s(case, "name")));
         assert!(err.contains(s(case, "error")), "{}: {err}", s(case, "name"));
     }
-    // The per-path shape only a hand-written IR can carry: the accepted
+    // The per-path shape only a hand-written IR can carry: the unchecked
     // terminal-branch-writes-nothing program with an update_prop added to its
     // raw-output branch (mirrors writeOnRawBranchIr in ir-release-trap.test.ts).
     {
-        let base = cases(&c, "accept").iter().find(|x| s(x, "name") == "terminal-branch-writes-nothing").unwrap();
+        let base = cases(&c, "refuse_unbound_output_explicit").iter().find(|x| s(x, "name") == "terminal-branch-writes-nothing").unwrap();
         let want = cases(&c, "refuse").iter().find(|x| s(x, "name") == "write-on-raw-branch-sibling-add-output").unwrap();
-        let r = compile_from_source_str_with_result(s(base, "src"), Some(s(base, "file")), &opts());
-        let anf = r.anf.expect("terminal-branch-writes-nothing source refused");
-        let mut ir: Value = serde_json::to_value(&anf).unwrap();
+        let json = unchecked_ir(s(base, "src"), s(base, "file"), s(base, "name")).expect("base case does not lower");
+        let mut ir: Value = serde_json::from_str(&json).unwrap();
         let pay = ir["methods"].as_array_mut().unwrap().iter_mut().find(|m| m["name"] == "pay").unwrap();
         let has_raw = |bs: &Value| bs.as_array().is_some_and(|a| a.iter().any(|b| b["value"]["kind"] == "add_raw_output"));
         let ifb = pay["body"]
@@ -191,14 +190,17 @@ fn d27_refuses_a_write_after_the_last_add_output() {
     refuse_and_accept(refuse, cases(&c, "accept"));
 }
 
-/// F-0163: in a contract that carries the hidden spent-outpoint field, a path
-/// that declares a raw or data output and reaches no addOutput binds no input.
+/// F-0163: a path that declares a raw or data output and reaches no addOutput
+/// names no input; a SIGHASH_SINGLE method is exempt unless another method can
+/// claim its output.
 #[test]
 fn f0163_refuses_a_path_whose_outputs_bind_no_input() {
     let c = corpus("dropped-continuation-cases.json");
-    let refuse = cases(&c, "refuse_unbound_output");
-    assert!(refuse.len() >= 8);
-    refuse_and_accept(refuse, cases(&c, "accept"));
+    for (key, least) in [("refuse_unbound_output", 8), ("refuse_unbound_output_explicit", 8), ("refuse_aliased_output", 5)] {
+        let refuse = cases(&c, key);
+        assert!(refuse.len() >= least, "{key}");
+        refuse_and_accept(refuse, cases(&c, "accept"));
+    }
 }
 
 /// D26: a lower-bound compare on extractLocktime needs an asserted locktime

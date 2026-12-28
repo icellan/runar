@@ -132,6 +132,7 @@ class N046BlockScopeAlphaRenameTest {
   }
 """)),
         new Shape("ShadowGoblin: inlined helper local reusing a caller local name", "valid", payout("""
+  /** @sighash SINGLE|FORKID */
   public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
@@ -145,6 +146,7 @@ class N046BlockScopeAlphaRenameTest {
   }
 """)),
         new Shape("inlined helper local reusing a caller parameter name", "sig", payout("""
+  /** @sighash SINGLE|FORKID */
   public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));

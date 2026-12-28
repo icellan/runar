@@ -10,16 +10,16 @@
 //! reached, D = update_prop since the last add_output} as a u8 mask (see
 //! passes/continuation_rules.zig): `if` unions its arms, a loop unions with
 //! skipping it, a method_call to a private method composes with that method's
-//! exit states. F-0163 is a second walk (`unbound`), for programs that carry the
-//! hidden spent-outpoint field: W marks an add_raw_output / add_data_output
-//! instead of an update_prop, so a path with one and no add_output is refused.
+//! exit states. F-0163 is a second walk (`unbound`): W marks an add_raw_output /
+//! add_data_output instead of an update_prop, so a path with one and no
+//! add_output is refused, unless the method commits under a SIGHASH_SINGLE base
+//! and no other-mode method can claim its output.
 //! Run after the N-101 stateful-scaffolding check.
 
 const std = @import("std");
 const types = @import("types.zig");
 const required_fields = @import("required_fields.zig");
 const continuation_rules = @import("../passes/continuation_rules.zig");
-const continuation_binding = @import("../passes/continuation_binding.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -140,28 +140,34 @@ fn helperExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANF
     return exits;
 }
 
-fn verdictOf(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, binds: bool) Allocator.Error!continuation_rules.Verdict {
+fn verdictOf(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, aliasing: ?[]const u8) Allocator.Error!continuation_rules.Verdict {
     if (!try declaresOutput(a, method, methods)) return .none;
-    var exits = try helperExits(a, method, methods, false);
-    const v = continuation_rules.verdict(run(method.body, continuation_rules.ZERO, methods, &exits, false));
-    if (v != .none or !binds) return v;
-    exits = try helperExits(a, method, methods, true);
-    const unbound = continuation_rules.droppedState(run(method.body, continuation_rules.ZERO, methods, &exits, true));
-    return if (unbound) .unbound_output else .none;
+    const v = continuation_rules.verdict(try methodExits(a, method, methods, false));
+    if (v != .none) return v;
+    if (!continuation_rules.droppedState(try methodExits(a, method, methods, true))) return .none;
+    if (!continuation_rules.isSingle(method.sighash_type)) return .unbound_output;
+    return if (aliasing != null) .aliased_output else .none;
+}
+
+fn methodExits(a: Allocator, method: types.ANFMethod, methods: []const types.ANFMethod, unbound: bool) Allocator.Error!u8 {
+    const exits = try helperExits(a, method, methods, unbound);
+    return run(method.body, continuation_rules.ZERO, methods, &exits, unbound);
 }
 
 /// Refuses the first public method that drops its state write, or (F-0163)
-/// declares outputs that bind no input
+/// declares an output that names no input
 /// (error.DroppedContinuation, message in the required_fields diagnostic channel).
-pub fn check(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
-    const binds = for (properties) |p| {
-        if (eql(p.name, continuation_binding.TWIN_BINDING_FIELD)) break true;
-    } else false;
+pub fn check(allocator: Allocator, methods: []const types.ANFMethod) Error!void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
+    // F-0163: continuation_rules.aliasingMethod, read off the IR.
+    const aliasing: ?[]const u8 = for (methods) |m| {
+        if (!m.is_public or eql(m.name, "constructor") or continuation_rules.isSingle(m.sighash_type)) continue;
+        if (continuation_rules.declaresUnbound(try methodExits(arena.allocator(), m, methods, true))) break m.name;
+    } else null;
     for (methods) |m| {
         if (!m.is_public or eql(m.name, "constructor")) continue;
-        switch (try verdictOf(arena.allocator(), m, methods, binds)) {
+        switch (try verdictOf(arena.allocator(), m, methods, aliasing)) {
             .dropped => {
                 required_fields.setDiag("IR validation: " ++ continuation_rules.DROPPED_CONTINUATION_FMT, .{m.name});
                 return error.DroppedContinuation;
@@ -173,6 +179,10 @@ pub fn check(allocator: Allocator, properties: []const types.ANFProperty, method
             },
             .unbound_output => {
                 required_fields.setDiag("IR validation: " ++ continuation_rules.UNBOUND_OUTPUT_FMT, .{m.name});
+                return error.DroppedContinuation;
+            },
+            .aliased_output => {
+                required_fields.setDiag("IR validation: " ++ continuation_rules.ALIASED_OUTPUT_FMT, .{ m.name, aliasing.? });
                 return error.DroppedContinuation;
             },
             .none => {},

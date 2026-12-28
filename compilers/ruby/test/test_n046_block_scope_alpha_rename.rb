@@ -138,6 +138,7 @@ SRC
   }
 SRC
     ["ShadowGoblin: inlined helper local reusing a caller local name", "valid", payout(<<'SRC')],
+  /** @sighash SINGLE|FORKID */
   public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
@@ -151,6 +152,7 @@ SRC
   }
 SRC
     ["inlined helper local reusing a caller parameter name", "sig", payout(<<'SRC')],
+  /** @sighash SINGLE|FORKID */
   public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));

@@ -21,10 +21,11 @@ write that no later addOutput on its path observes (a write after the path's
 last addOutput) is dead on chain: the script commits only the values its
 addOutput calls carry. D18 wins when a method has both.
 
-F-0163 (error, same placement), PER PATH, in a contract that carries the hidden
-spent-outpoint field (D25 class 'bind'): in such a method a path that declares a
-raw or data output and reaches no addOutput binds no input, so two UTXOs could
-share its output list. D18 and D27 win over it.
+F-0163 (error, same placement), PER PATH: in such a method a path that declares a
+raw or data output and reaches no addOutput names no input, so two UTXOs could
+share its output list. A method under a SIGHASH_SINGLE base is exempt (each input
+commits to its own output index), unless another public method declares a raw or
+data output under another mode and can claim that output. D18 and D27 win over it.
 """
 
 from __future__ import annotations
@@ -48,7 +49,11 @@ from runar_compiler.frontend.ast_nodes import (
     UnaryExpr,
     VariableDeclStmt,
 )
-from runar_compiler.frontend.continuation_binding import continuation_class
+from runar_compiler.frontend.sighash_directive import (
+    BASE_SINGLE,
+    BASE_TYPE_MASK,
+    SIGHASH_DEFAULT,
+)
 from runar_compiler.frontend.side_effect_summary import (
     MethodEffects,
     continuation_shape_for,
@@ -85,13 +90,29 @@ def dead_state_write_message(method: str) -> str:
 def unbound_output_message(method: str) -> str:
     """F-0163: the shared error text."""
     return (
-        f"method '{method}' declares a raw or data output on a path that reaches no addOutput(): in a contract "
-        "that also has a compiler-made continuation, only addOutput() ties a method's outputs to the input it "
-        "spends, so two UTXOs of the contract spent in one transaction would both be satisfied by ONE such output "
-        "and the other input's value would leave as anyone's change (twin-input theft). Call "
-        "this.addOutput(satoshis, ...) on that path too, or end the contract in a method that declares no outputs "
-        "and checks a signature"
+        f"method '{method}' declares a raw or data output on a path that reaches no addOutput(): such an output does "
+        "not name the input it pays for, so two UTXOs of the contract spent in one transaction would both be satisfied "
+        "by ONE output and the other input's value would leave as anyone's change (twin-input theft). Pay out in a "
+        "method under @sighash SINGLE|FORKID whose only output carries the full input value, or end the contract in a "
+        "method that declares no outputs and checks a signature. Calling addOutput() on the path fixes it only in a "
+        "contract that also has a method with a compiler-made continuation"
     )
+
+
+def aliased_output_message(method: str, sibling: str) -> str:
+    """F-0163: the shared error text for a SINGLE method whose output another method can also claim."""
+    return (
+        f"method '{method}' pays out under SIGHASH_SINGLE, but method '{sibling}' declares a raw or data output under "
+        "another sighash mode: two UTXOs of the contract spent in one transaction, one through each method, would both "
+        "be satisfied by ONE such output and the other input's value would leave as anyone's change (twin-input theft). "
+        "Put every method that declares a raw or data output under @sighash SINGLE|FORKID, or end the contract in a "
+        "method that declares no outputs and checks a signature"
+    )
+
+
+def is_single(mode: int | None) -> bool:
+    """Whether a method's sighash mode (None = the default) has a SIGHASH_SINGLE base."""
+    return ((SIGHASH_DEFAULT if mode is None else mode) & BASE_TYPE_MASK) == BASE_SINGLE
 
 
 # Path-state bits: state written / addOutput reached / state written since the
@@ -130,6 +151,11 @@ def paths_dropped(states) -> bool:
     return any(x & PATH_W and not x & PATH_A for x in states)
 
 
+def paths_declare_unbound(states) -> bool:
+    """F-0163 walk (unbound): some path declares a raw or data output."""
+    return any(x & PATH_W for x in states)
+
+
 def paths_dead_write(states) -> bool:
     """D27: some path reached an addOutput and wrote state after its last one."""
     return any(x & PATH_A and x & PATH_D for x in states)
@@ -152,15 +178,30 @@ def continuation_verdict(contract, method, effects: MethodEffects) -> str | None
     """D18 + D27 (source path), per path, in a method that declares a state
     output somewhere (so it gets no auto-continuation): 'dropped' when some
     path writes state and reaches no addOutput, else 'dead-write' when some
-    path writes state after its last addOutput, else 'unbound-output' (F-0163).
+    path writes state after its last addOutput, else 'unbound-output' /
+    'aliased-output' (F-0163).
     Mirrors continuationVerdict / SourcePaths in continuation-rules.ts."""
     if not effects.has_state_output:
         return None
     v = verdict(_SourcePaths(contract).exits(method.body))
     if v is not None:
         return v
-    unbound = paths_dropped(_SourcePaths(contract, unbound=True).exits(method.body))
-    return "unbound-output" if unbound and continuation_class(contract) == "bind" else None
+    if not paths_dropped(_SourcePaths(contract, unbound=True).exits(method.body)):
+        return None
+    if not is_single(method.sighash_type):
+        return "unbound-output"
+    return "aliased-output" if aliasing_method(contract) is not None else None
+
+
+def aliasing_method(contract) -> str | None:
+    """F-0163: the first public method that declares a raw or data output without
+    a SIGHASH_SINGLE base. Its input commits to the whole output list, which can
+    include a SINGLE method's output."""
+    paths = _SourcePaths(contract, unbound=True)
+    for m in contract.methods:
+        if m.visibility == "public" and not is_single(m.sighash_type) and paths_declare_unbound(paths.exits(m.body)):
+            return m.name
+    return None
 
 
 def _callee_name(callee) -> tuple[str | None, bool]:

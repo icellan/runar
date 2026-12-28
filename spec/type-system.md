@@ -732,14 +732,15 @@ For each method:
   observes): the script commits only the values its `addOutput` calls carry,
   so the write never reaches the chain (docs/language-reference.md, "A state
   write after the last addOutput"). D18 is reported instead when both apply.
-- F-0163: in the same kind of method, when the contract also has a method with
-  an auto-injected continuation, refuse a path that declares an `addRawOutput` /
-  `addDataOutput` and reaches no `addOutput`: only `addOutput` carries the spent
-  outpoint, so two UTXOs of the contract could share that output list
-  (docs/language-reference.md, "An output list that names no input"). It holds
-  under every sighash mode and with or without a signature check. D18 and D27
-  are reported instead when they apply. The `--ir` path applies it to programs
-  that carry the `_spentOutpointHash` property.
+- F-0163: in the same kind of method, refuse a path that declares an
+  `addRawOutput` / `addDataOutput` and reaches no `addOutput`: such an output
+  names no input, so two UTXOs of the contract could share that output list
+  (docs/language-reference.md, "An output list that names no input"). A
+  signature check does not exempt it. A method whose sighash base is SINGLE (with
+  or without ANYONECANPAY) is exempt, unless another public method declares a raw
+  or data output under a base other than SINGLE; that case is refused with its own
+  diagnostic. D18 and D27 are reported instead when they apply. The `--ir` path
+  reads the mode from the method's `sigHashType` (absent = ALL|FORKID).
 - D26: in every public method (stateless or stateful), refuse a path that
   compares a locktime read (`extractLocktime` through locals, helper
   parameters and arithmetic; not `currentBlockHeight()`, which asserts its own

@@ -144,7 +144,8 @@ const SHAPES: Record<string, { template: string; outer: string }> = {
   },
   'ShadowGoblin: inlined helper local reusing a caller local name': {
     outer: 'valid',
-    template: PAYOUT(`  public withdraw(sig: Sig, destination: ByteString) {
+    template: PAYOUT(`  /** @sighash SINGLE|FORKID */
+  public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);
     assert(valid);
@@ -158,7 +159,8 @@ const SHAPES: Record<string, { template: string; outer: string }> = {
   },
   'inlined helper local reusing a caller parameter name': {
     outer: 'sig',
-    template: PAYOUT(`  public withdraw(sig: Sig, destination: ByteString) {
+    template: PAYOUT(`  /** @sighash SINGLE|FORKID */
+  public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
     assert(checkSig(sig, this.owner));
   }

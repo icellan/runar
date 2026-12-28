@@ -1743,9 +1743,12 @@ const TypeChecker = struct {
             if (continuation == .dead_write) {
                 self.addError(continuation_rules.DEAD_STATE_WRITE_FMT, .{method.name});
             }
-            // F-0163: an output list that names no input.
+            // F-0163: an output that names no input.
             if (continuation == .unbound_output) {
                 self.addError(continuation_rules.UNBOUND_OUTPUT_FMT, .{method.name});
+            }
+            if (continuation == .aliased_output) {
+                self.addError(continuation_rules.ALIASED_OUTPUT_FMT, .{ method.name, continuation_rules.aliasingMethod(self.contract).? });
             }
         }
 

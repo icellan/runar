@@ -109,6 +109,7 @@ class OwnerPayout extends StatefulSmartContract {
     this.owner = owner;
   }
 
+  /** @sighash SINGLE|FORKID */
   public withdraw(sig: Sig, destination: ByteString) {
     const valid = checkSig(sig, this.owner);
     this.pay(destination);

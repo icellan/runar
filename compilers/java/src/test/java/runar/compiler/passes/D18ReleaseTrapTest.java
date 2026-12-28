@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -144,9 +145,9 @@ class D18ReleaseTrapTest {
     }
 
     @Test
-    void irPathAcceptsTerminalBranchWritesNothing() throws Exception {
+    void irPathAcceptsSingleRawOutput() throws Exception {
         Path ir = repo().resolve(
-            "compilers/java/src/test/java/runar/compiler/passes/d18_terminal_branch_writes_nothing.ir.json");
+            "compilers/java/src/test/java/runar/compiler/passes/f0163_single_raw_output.ir.json");
         Result r = run("--ir", ir.toString(), "--hex");
         assertEquals(0, r.exit(), r.diag());
         assertFalse(r.stdout().isBlank());
@@ -192,19 +193,33 @@ class D18ReleaseTrapTest {
     }
 
     /**
-     * F-0163: beside an auto-continuation, a path that declares a raw or data
-     * output and reaches no addOutput binds no input.
+     * F-0163: a path that declares a raw or data output and reaches no addOutput
+     * names no input; a SIGHASH_SINGLE method is exempt unless another method can
+     * claim its output.
      */
     @Test
     void unboundOutputIsRefused() throws Exception {
-        List<Map<String, Object>> cases = list(corpus("dropped-continuation-cases.json"), "refuse_unbound_output");
-        assertTrue(cases.size() >= 8);
+        List<Map<String, Object>> cases = new ArrayList<>();
+        for (String key : List.of("refuse_unbound_output", "refuse_unbound_output_explicit", "refuse_aliased_output")) {
+            List<Map<String, Object>> some = list(corpus("dropped-continuation-cases.json"), key);
+            assertTrue(some.size() >= 5, key);
+            cases.addAll(some);
+        }
         for (Map<String, Object> c : cases) {
             String name = (String) c.get("name");
             Result r = cli((String) c.get("file"), (String) c.get("src"));
             assertNotEquals(0, r.exit(), name + " accepted: " + r.stdout());
             assertTrue(r.diag().contains((String) c.get("error")), name + ": " + r.diag());
         }
+    }
+
+    /** No hidden spent-outpoint field, and a SINGLE method whose output another method can claim. */
+    @Test
+    void irPathRefusesUnboundAndAliasedOutputs() throws Exception {
+        irRefused("d18_terminal_branch_writes_nothing.ir.json", corpusError(
+            "dropped-continuation-cases.json", "refuse_unbound_output_explicit", "terminal-branch-writes-nothing"));
+        irRefused("f0163_aliased_single_raw_output.ir.json", corpusError(
+            "dropped-continuation-cases.json", "refuse_aliased_output", "single-raw-output-beside-raw-and-add-output"));
     }
 
     @Test

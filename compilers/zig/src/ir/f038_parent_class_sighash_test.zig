@@ -109,13 +109,14 @@ test "F-0631 IR without parentClass keeps a StatefulSmartContract its nodes prov
     const work = arena.allocator();
 
     const src =
-        \\import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
+        \\import { StatefulSmartContract, assert, checkSig, extractAmount } from 'runar-lang';
         \\class RawPay extends StatefulSmartContract {
         \\  readonly owner: PubKey;
         \\  constructor(owner: PubKey) { super(owner); this.owner = owner; }
+        \\  /** @sighash SINGLE|FORKID */
         \\  public pay(sig: Sig, dest: ByteString) {
         \\    assert(checkSig(sig, this.owner));
-        \\    this.addRawOutput(1000n, dest);
+        \\    this.addRawOutput(extractAmount(this.txPreimage), dest);
         \\  }
         \\  public claim(sig: Sig) { assert(checkSig(sig, this.owner)); }
         \\}

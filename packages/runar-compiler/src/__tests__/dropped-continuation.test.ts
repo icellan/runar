@@ -20,7 +20,7 @@ const REPO = resolve(__dirname, '../../../..');
 interface Case { name: string; file: string; src: string; error?: string }
 const corpus = JSON.parse(
   readFileSync(join(REPO, 'conformance/negatives/dropped-continuation-cases.json'), 'utf8'),
-) as { refuse: Case[]; refuse_unbound_output: Case[]; accept: Case[]; error_template: string };
+) as { refuse: Case[]; refuse_unbound_output: Case[]; refuse_unbound_output_explicit: Case[]; refuse_aliased_output: Case[]; accept: Case[]; error_template: string };
 
 const bySeverity = (r: ReturnType<typeof compile>, s: string): string[] =>
   r.diagnostics.filter((d) => d.severity === s).map((d) => d.message);
@@ -43,8 +43,8 @@ describe('D18: a state write with no state continuation is refused', () => {
   }
 });
 
-describe('F-0163: a path whose outputs name no input is refused in a contract with an auto-continuation', () => {
-  for (const c of corpus.refuse_unbound_output) {
+describe('F-0163: a raw or data output that names no input is refused', () => {
+  for (const c of [...corpus.refuse_unbound_output, ...corpus.refuse_unbound_output_explicit, ...corpus.refuse_aliased_output]) {
     it(`refuses ${c.name} with that one error`, () => {
       const r = compile(c.src, { fileName: c.file });
       expect(r.success).toBe(false);

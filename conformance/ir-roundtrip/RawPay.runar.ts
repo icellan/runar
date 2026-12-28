@@ -1,4 +1,4 @@
-import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
+import { StatefulSmartContract, assert, checkSig, extractAmount } from 'runar-lang';
 import type { PubKey, Sig, ByteString } from 'runar-lang';
 
 /** F-0631: zero mutable properties, one output intrinsic, one terminal method. */
@@ -10,9 +10,10 @@ class RawPay extends StatefulSmartContract {
     this.owner = owner;
   }
 
+  /** @sighash SINGLE|FORKID */
   public pay(sig: Sig, dest: ByteString) {
     assert(checkSig(sig, this.owner));
-    this.addRawOutput(1000n, dest);
+    this.addRawOutput(extractAmount(this.txPreimage), dest);
   }
 
   public claim(sig: Sig) {
