@@ -1193,9 +1193,16 @@ pub fn pqPubKeyParams(
 // ANF IR JSON serialization (for inclusion in artifact)
 // ---------------------------------------------------------------------------
 
+/// The `anf` of an artifact, which the SDK interpreters replay. F-0207: it
+/// carries every field `ir/json.zig` writes for --emit-ir, by the same omit
+/// rules, plus source locations. `tests/f0207_artifact_anf.zig` compares them.
 fn emitANFProgramJson(w: anytype, program: types.ANFProgram) !void {
     try w.writeAll("{\"contractName\":");
     try writeJsonString(w, program.contract_name);
+    if (program.parent_class) |pc| {
+        try w.writeAll(",\"parentClass\":");
+        try writeJsonString(w, pc.toTsString());
+    }
 
     // properties
     try w.writeAll(",\"properties\":[");
@@ -1210,6 +1217,16 @@ fn emitANFProgramJson(w: anytype, program: types.ANFProgram) !void {
         if (prop.initial_value) |iv| {
             try w.writeAll(",\"initialValue\":");
             try emitConstValueJson(w, iv);
+        }
+        if (prop.synthetic_array_chain) |chain| {
+            try w.writeAll(",\"syntheticArrayChain\":[");
+            for (chain, 0..) |level, j| {
+                if (j > 0) try w.writeByte(',');
+                try w.writeAll("{\"base\":");
+                try writeJsonString(w, level.base);
+                try w.print(",\"index\":{d},\"length\":{d}}}", .{ level.index, level.length });
+            }
+            try w.writeByte(']');
         }
         try w.writeByte('}');
     }
@@ -1263,12 +1280,24 @@ fn emitANFProgramJson(w: anytype, program: types.ANFProgram) !void {
             }
             try w.writeAll("],\"isPublic\":");
             try w.writeAll(if (method.is_public) "true" else "false");
+            if (method.sighash_type) |st| {
+                if (st != sighash_directive.SIGHASH_DEFAULT) try w.print(",\"sigHashType\":{d}", .{st});
+            }
             try w.writeByte('}');
         }
     }
     try w.writeAll("]");
 
     try w.writeByte('}');
+}
+
+fn emitNameArrayJson(w: anytype, names: []const []const u8) !void {
+    try w.writeByte('[');
+    for (names, 0..) |name, i| {
+        if (i > 0) try w.writeByte(',');
+        try writeJsonString(w, name);
+    }
+    try w.writeByte(']');
 }
 
 fn emitANFBindingJson(w: anytype, binding: types.ANFBinding) error{OutOfMemory}!void {
@@ -1338,7 +1367,9 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
             try w.writeAll("]}");
         },
         .method_call => |mc| {
-            try w.writeAll("{\"kind\":\"method_call\",\"method\":");
+            try w.writeAll("{\"kind\":\"method_call\",\"object\":");
+            try writeJsonString(w, mc.object);
+            try w.writeAll(",\"method\":");
             try writeJsonString(w, mc.method);
             try w.writeAll(",\"args\":[");
             for (mc.args, 0..) |arg, j| {
@@ -1360,13 +1391,22 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
                 if (j > 0) try w.writeByte(',');
                 try emitANFBindingJson(w, binding);
             }
-            try w.writeAll("]}");
+            try w.writeByte(']');
+            if (ifn.results.len > 0) {
+                try w.writeAll(",\"results\":");
+                try emitNameArrayJson(w, ifn.results);
+            }
+            try w.writeByte('}');
         },
         .loop => |ln| {
             try w.writeAll("{\"kind\":\"loop\",\"count\":");
             try w.print("{d}", .{ln.count});
             try w.writeAll(",\"iterVar\":");
             try writeJsonString(w, ln.iter_var);
+            // Iteration i binds start + i * step (issue #121).
+            try w.writeAll(",\"start\":");
+            try emitConstValueJson(w, .{ .integer = ln.start });
+            try w.print(",\"step\":{d}", .{ln.step});
             try w.writeAll(",\"body\":[");
             for (ln.body, 0..) |binding, j| {
                 if (j > 0) try w.writeByte(',');
@@ -1377,6 +1417,7 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
         .assert => |a| {
             try w.writeAll("{\"kind\":\"assert\",\"value\":");
             try writeJsonString(w, a.value);
+            if (a.is_auto_injected_state_check) try w.writeAll(",\"isAutoInjectedStateCheck\":true");
             try w.writeByte('}');
         },
         .update_prop => |up| {
@@ -1389,14 +1430,10 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
         .add_output => |ao| {
             try w.writeAll("{\"kind\":\"add_output\",\"satoshis\":");
             try writeJsonString(w, ao.satoshis);
-            if (ao.state_values.len > 0) {
-                try w.writeAll(",\"stateValues\":[");
-                for (ao.state_values, 0..) |sv, j| {
-                    if (j > 0) try w.writeByte(',');
-                    try writeJsonString(w, sv);
-                }
-                try w.writeByte(']');
-            }
+            try w.writeAll(",\"stateValues\":");
+            try emitNameArrayJson(w, ao.state_values);
+            try w.writeAll(",\"preimage\":");
+            try writeJsonString(w, ao.preimage);
             try w.writeByte('}');
         },
         .add_raw_output => |aro| {
@@ -1435,8 +1472,10 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
             try writeJsonString(w, ds.preimage);
             try w.writeByte('}');
         },
-        .array_literal => {
-            try w.writeAll("{\"kind\":\"array_literal\"}");
+        .array_literal => |al| {
+            try w.writeAll("{\"kind\":\"array_literal\",\"elements\":");
+            try emitNameArrayJson(w, al.elements);
+            try w.writeByte('}');
         },
         .raw_script => |rs| {
             try w.writeAll("{\"kind\":\"raw_script\",\"bytes\":");

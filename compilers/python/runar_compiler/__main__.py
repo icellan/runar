@@ -614,6 +614,10 @@ def _anf_to_camel_dict(obj: object) -> object:
             if f.name == "initial_value":
                 d["initialValue"] = initial_value_to_json(v)
                 continue
+            # F-0207: a loop start past 2**53 - 1 is an "Nn" string.
+            if f.name == "start":
+                d["start"] = initial_value_to_json(v)
+                continue
             key = _snake_key(f.name)
             d[key] = _anf_to_camel_dict(v)
         return d

@@ -2071,14 +2071,13 @@ fn writeANFValue(writer: anytype, value: types.ANFValue, depth: usize) anyerror!
             try writeJsonString(writer, "loop");
             try writer.writeAll(",\n");
 
-            // Issue #121: iterator start value and step direction. `start` is an
-            // int64 loop start, emitted as a bare JSON number — byte-identical
-            // to the TypeScript ANF JSON, whose reviver collapses int64-range
-            // `Nn` strings back to plain numbers.
+            // Issue #121: iterator start value and step direction. `start` is
+            // written as every other integer is: bare up to 2^53 - 1, and as an
+            // "Nn" string past it (F-0207), as Go, Rust and Python write it.
             try writeIndent(writer, depth + 1);
             try writeJsonString(writer, "start");
             try writer.writeAll(": ");
-            try writer.print("{d}", .{lp.start});
+            try writeConstValue(writer, .{ .integer = lp.start });
             try writer.writeAll(",\n");
 
             try writeIndent(writer, depth + 1);

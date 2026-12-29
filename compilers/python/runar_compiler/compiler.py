@@ -1475,6 +1475,8 @@ def _serialize_anf_program(program: ANFProgram) -> dict[str, Any]:
             d["stateValues"] = v.state_values
         if v.script_bytes is not None:
             d["scriptBytes"] = v.script_bytes
+        if v.elements is not None:
+            d["elements"] = v.elements
         if v.kind == "raw_script":
             # Opaque opcode-byte span -- emit bytes + arities explicitly so
             # in_arity 0 / out_arity 0 survive the round-trip.

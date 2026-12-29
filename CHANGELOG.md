@@ -45,6 +45,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry (or, at the top level of `sign_envelope`, the earlier one) and signed the rest; the second wrote the key twice.
 - A Hash without such a pair gives the same bytes as before.
 
+### Zig, Python and Ruby compilers: the `anf` of an artifact is complete (F-0207)
+
+- The SDKs replay an artifact's `anf` to compute the next state. Zig left out a loop's `start` and `step`, so an SDK
+  replayed `for (let i = 10n; i > 7n; i--)` as 0, 1, 2 and built a continuation the script refuses. Zig also left out
+  `isAutoInjectedStateCheck`, `parentClass`, `sigHashType`, `syntheticArrayChain`, `object`, `results`, `preimage` and
+  the `elements` of an array literal. Python left out `elements`.
+- Ruby writes a small loop `start` in the artifact as a number, as its `--emit-ir` does.
+- The `--emit-ir` of all three writes a loop `start` past 2^53 - 1 as an `"<n>n"` string, as the Go, Rust and TypeScript
+  compilers do.
+- Scripts do not change. Recompile a stateful contract with a loop that was built with Zig to get a complete `anf`.
+
 ### Zig compiler: `FixedArray` nested three or more levels (F-0210)
 
 - A `FixedArray` property nested three or more levels now compiles to the same script as in the other six compilers. The

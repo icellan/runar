@@ -594,6 +594,12 @@ module RunarCompiler
             next unless v == true && kind_val == "assert"
           end
 
+          # F-0207: a loop start past 2**53 - 1 is an "Nn" string.
+          if name_str == "start"
+            d["start"] = RunarCompiler._initial_value_to_json(v)
+            next
+          end
+
           key = _snake_key(name_str)
           d[key] = _anf_to_camel_dict(v)
         end

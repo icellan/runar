@@ -157,8 +157,8 @@ def validate_program(program: ANFProgram) -> None:
     order. The size and nesting bounds are not run: they guard the JSON
     decoder, which the object path never enters.
     """
-    # The --emit-ir serializer, not compiler._serialize_anf_program (the
-    # artifact's copy), which omits array_literal ``elements``.
+    # The --emit-ir serializer, not compiler._serialize_anf_program, the
+    # artifact's copy.
     from runar_compiler.__main__ import _anf_to_camel_dict
 
     from .input_limits import IRFloatValueError, reject_json_constant, reject_json_float

@@ -1635,9 +1635,9 @@ module RunarCompiler
       d["results"] = v.results unless v.results.nil? || v.results.empty?
       d["count"] = v.count unless v.count.nil?
       d["iterVar"] = v.iter_var unless v.iter_var.nil?
-      # Loop start/step (#121). Match the TS reference byte-for-byte: start is
-      # emitted as a JS-style "Nn" bigint string, step as a plain integer.
-      d["start"] = "#{v.start}n" unless v.start.nil?
+      # Loop start/step (#121). F-0207: start is encoded as --emit-ir encodes
+      # it, a bare number up to 2**53 - 1 and an "Nn" string past it.
+      d["start"] = Frontend._bigint_json_value(v.start) unless v.start.nil?
       d["step"] = v.step unless v.step.nil?
       d["body"] = v.body.map { |b| ser_binding.call(b) } unless v.body.nil?
       d["value"] = v.value_ref unless v.value_ref.nil?

@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from runar_compiler import __main__ as cli_main
+from runar_compiler.compiler import _serialize_anf_program
 from runar_compiler.ir import types as ir_types
 
 PYTHON_COMPILER_DIR = Path(__file__).resolve().parent.parent
@@ -287,7 +288,7 @@ def _sentinel(name: str, kind: str) -> object:
     if name == "kind":
         return kind
     if name in {
-        "then", "else_", "body", "args", "results", "state_values", "elements",
+        "then", "else_", "body", "args", "state_values", "elements",
         "params", "properties", "methods",
     }:
         return []
@@ -298,6 +299,9 @@ def _sentinel(name: str, kind: str) -> object:
     # different ways.
     if name == "synthetic_array_chain":
         return [{"base": "grid", "index": 0, "length": 2}]
+    # Non-empty for the same reason: the artifact serializer omits an empty list.
+    if name == "results":
+        return ["r"]
     if name in {"count", "start", "step", "in_arity", "out_arity", "sighash_flag",
                 "sighash_type", "line", "column"}:
         return 1
@@ -312,16 +316,48 @@ def _sentinel(name: str, kind: str) -> object:
     return "x"
 
 
-def _assert_fields_accounted_for(node_type: type, label: str, wire_keys: set[str]) -> None:
+def _artifact_dict(node: object) -> dict:
+    """``node`` as the artifact's ``anf`` serializer writes it (F-0207)."""
+    prop = ir_types.ANFProperty(name="p", type="bigint", readonly=True)
+    param = ir_types.ANFParam(name="x", type="bigint")
+    value = ir_types.ANFValue(kind="get_state_script")
+    binding = ir_types.ANFBinding(name="t0", value=value)
+    method = ir_types.ANFMethod(name="m", params=[param], body=[binding], is_public=True)
+    program = ir_types.ANFProgram(contract_name="C", properties=[prop], methods=[method])
+    pick = {
+        ir_types.ANFProgram: lambda d: d,
+        ir_types.ANFProperty: lambda d: d["properties"][0],
+        ir_types.ANFMethod: lambda d: d["methods"][0],
+        ir_types.ANFParam: lambda d: d["methods"][0]["params"][0],
+        ir_types.ANFBinding: lambda d: d["methods"][0]["body"][0],
+        ir_types.ANFValue: lambda d: d["methods"][0]["body"][0]["value"],
+    }[type(node)]
+    if isinstance(node, ir_types.ANFProgram):
+        program = node
+    elif isinstance(node, ir_types.ANFProperty):
+        program.properties = [node]
+    elif isinstance(node, ir_types.ANFMethod):
+        program.methods = [node]
+    elif isinstance(node, ir_types.ANFParam):
+        method.params = [node]
+    elif isinstance(node, ir_types.ANFBinding):
+        method.body = [node]
+    else:
+        binding.value = node
+    return pick(_serialize_anf_program(program))
+
+
+def _assert_fields_accounted_for(node_type: type, label: str, wire_keys: set[str], serialize) -> None:
     fields = [f.name for f in dataclasses.fields(node_type)]
 
     # A few fields are emitted only for one `kind` (isAutoInjectedStateCheck
-    # rides on `assert`, sighashFlag on `check_preimage`), so serialize the
+    # rides on `assert`, sighashFlag on `check_preimage`, and in the artifact
+    # the arities on `raw_script`), so serialize the
     # fully-populated node once per discriminator and union the wire keys.
     emitted: set[str] = set()
-    for kind in ("assert", "check_preimage"):
+    for kind in ("assert", "check_preimage", "raw_script"):
         node = node_type(**{name: _sentinel(name, kind) for name in fields})
-        out = cli_main._anf_to_camel_dict(node)
+        out = serialize(node)
         assert isinstance(out, dict)
         emitted |= set(out)
 
@@ -339,7 +375,8 @@ def _assert_fields_accounted_for(node_type: type, label: str, wire_keys: set[str
         )
 
 
-def test_every_anf_field_is_either_emitted_or_explicitly_excluded() -> None:
+@pytest.mark.parametrize("serialize", [cli_main._anf_to_camel_dict, _artifact_dict], ids=["emit-ir", "artifact"])
+def test_every_anf_field_is_either_emitted_or_explicitly_excluded(serialize) -> None:
     wire_keys = _schema_wire_keys()
 
     declared = {f.name for f in dataclasses.fields(ir_types.ANFValue)}
@@ -353,4 +390,4 @@ def test_every_anf_field_is_either_emitted_or_explicitly_excluded() -> None:
         (ir_types.ANFParam, "ANFParam"),
         (ir_types.ANFBinding, "ANFBinding"),
     ):
-        _assert_fields_accounted_for(node_type, label, wire_keys)
+        _assert_fields_accounted_for(node_type, label, wire_keys, serialize)

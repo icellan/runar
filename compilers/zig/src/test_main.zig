@@ -219,6 +219,7 @@ test {
     _ = @import("tests/f0189_loop_endpoint_overflow.zig");
     _ = @import("tests/f0190_java_biginteger_radix.zig");
     _ = @import("tests/f0195_readonly_nested_index_write.zig");
+    _ = @import("tests/f0207_artifact_anf.zig");
     _ = @import("tests/f0209_ir_constructor_abi.zig");
     _ = @import("tests/f0210_deep_fixed_array.zig");
     _ = @import("tests/f0467_nested_fixed_array_leaf_type.zig");
