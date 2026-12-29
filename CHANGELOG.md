@@ -45,6 +45,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry (or, at the top level of `sign_envelope`, the earlier one) and signed the rest; the second wrote the key twice.
 - A Hash without such a pair gives the same bytes as before.
 
+### Zig compiler: `FixedArray` nested three or more levels (F-0210)
+
+- A `FixedArray` property nested three or more levels now compiles to the same script as in the other six compilers. The
+  Zig compiler recorded two levels and dropped element writes to a deeper one. A three-level property with an
+  initializer that fits two levels compiled to a method without a state continuation, which **anyone could spend**; it is
+  now refused, as in the other compilers. Recompile and compare any contract with such a property that was built with Zig.
+- Wrongly typed values and `SigHashPreimage` elements are refused at every depth.
+- A nested `FixedArray` with an element type Rúnar does not know is refused. It compiled as `bigint`.
+
 ### Zig compiler (`compile-ir`): the constructor ABI follows the properties (F-0209)
 
 - `abi.constructor.params` and `pqPubKeyParams` of an artifact compiled from an ANF IR list the properties without an

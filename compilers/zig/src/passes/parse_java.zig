@@ -1283,9 +1283,16 @@ const Parser = struct {
         const type_info = types.typeNodeToRunarType(type_node);
         var fixed_length: u32 = 0;
         var fixed_element: RunarType = .unknown;
+        var fixed_nested_length: u32 = 0;
+        var fixed_leaf: RunarType = .unknown;
         if (type_node == .fixed_array_type) {
             fixed_length = type_node.fixed_array_type.length;
-            fixed_element = types.typeNodeToRunarType(type_node.fixed_array_type.element.*);
+            const inner = type_node.fixed_array_type.element.*;
+            fixed_element = types.typeNodeToRunarType(inner);
+            if (inner == .fixed_array_type) {
+                fixed_nested_length = inner.fixed_array_type.length;
+                fixed_leaf = types.fixedArrayLeaf(inner);
+            }
         }
 
         properties.append(self.allocator, .{
@@ -1300,6 +1307,9 @@ const Parser = struct {
             .source_loc = self.tokenSourceLoc(name_tok),
             .fixed_array_length = fixed_length,
             .fixed_array_element = fixed_element,
+            .fixed_array_nested_length = fixed_nested_length,
+            .fixed_array_leaf = fixed_leaf,
+            .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, type_node),
             .fixed_array_depth = types.fixedArrayDepth(type_node),
         }) catch {};
     }

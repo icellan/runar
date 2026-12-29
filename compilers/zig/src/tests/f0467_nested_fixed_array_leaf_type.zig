@@ -13,12 +13,10 @@
 //! What this proves: NestOut and NestW (TS surface) and the Solidity bare
 //! spelling `g[0][1] = b` draw the peers' diagnostic from `typeCheck`; the
 //! same shapes with bigint values draw none.
-//! What it does NOT prove: nesting deeper than two levels (no leaf type is
-//! recorded; still unchecked), or other surfaces' parsers beyond TS and Sol
-//! (eight of the nine record `fixed_array_leaf`, D12 FE-F1; `parse_java.zig`
-//! records neither the nested length nor the leaf, so a nested grid in a
-//! `.runar.java` source stays unchecked: a residual, and the Java surface has
-//! no working FixedArray spelling, see docs/formats/java.md). The 7-tier shape is
+//! What it does NOT prove: nesting deeper than two levels
+//! (f0210_deep_fixed_array.zig), or other surfaces' parsers beyond TS and Sol
+//! (the Java surface has no working FixedArray spelling, see
+//! docs/formats/java.md). The 7-tier shape is
 //! conformance/negatives/f0467-nested-fixedarray-leaf-type-parity.test.ts.
 
 const std = @import("std");

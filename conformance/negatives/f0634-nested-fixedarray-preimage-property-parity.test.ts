@@ -17,9 +17,8 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
  * What this proves: every tier refuses NestPre2 with that sentence, fold ON
  * and fold OFF; the control (the same grid of bigint) compiles to `519c` in
  * all seven tiers.
- * What it does NOT prove: three or more nesting levels (Zig records no leaf
- * there and still compiles a 3-level grid of preimages: a residual, not
- * covered here), or surfaces other than `.runar.ts`.
+ * What it does NOT prove: three or more nesting levels
+ * (f0210-deep-fixed-array-parity.test.ts), or surfaces other than `.runar.ts`.
  *
  * Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
  * rebuilt from this source (CI pins Zig 0.16.0).

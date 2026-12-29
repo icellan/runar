@@ -1312,30 +1312,42 @@ const TypeChecker = struct {
                 out.append(self.allocator, .{ .name = p.name, .type_info = p.type_info }) catch return;
                 continue;
             }
+            // F-0467 / F-0210: the parsers record the leaf type and every
+            // level's length of a nested array.
             const nested = p.fixed_array_element == .fixed_array and p.fixed_array_nested_length > 0;
-            var i: u32 = 0;
-            while (i < p.fixed_array_length) : (i += 1) {
-                if (nested) {
-                    var j: u32 = 0;
-                    while (j < p.fixed_array_nested_length) : (j += 1) {
-                        const nm = std.fmt.allocPrint(self.allocator, "{s}__{d}__{d}", .{ p.name, i, j }) catch return;
-                        owned.append(self.allocator, nm) catch {
-                            self.allocator.free(nm);
-                            return;
-                        };
-                        // F-0467: the parsers record a two-level grid's leaf
-                        // type; deeper nesting stays `.unknown` (unchecked).
-                        const leaf: RunarType = if (p.fixed_array_leaf == .fixed_array) .unknown else p.fixed_array_leaf;
-                        out.append(self.allocator, .{ .name = nm, .type_info = leaf }) catch return;
-                    }
-                    continue;
-                }
-                const nm = std.fmt.allocPrint(self.allocator, "{s}__{d}", .{ p.name, i }) catch return;
-                owned.append(self.allocator, nm) catch {
-                    self.allocator.free(nm);
-                    return;
-                };
-                out.append(self.allocator, .{ .name = nm, .type_info = p.fixed_array_element }) catch return;
+            const leaf = if (nested) p.fixed_array_leaf else p.fixed_array_element;
+            var lengths: std.ArrayListUnmanaged(u32) = .empty;
+            defer lengths.deinit(self.allocator);
+            lengths.append(self.allocator, p.fixed_array_length) catch return;
+            if (nested) {
+                lengths.append(self.allocator, p.fixed_array_nested_length) catch return;
+                lengths.appendSlice(self.allocator, p.fixed_array_deeper_lengths) catch return;
+            }
+            self.appendArraySlots(out, owned, p.name, lengths.items, leaf) catch return;
+        }
+    }
+
+    /// The leaves of the array `name`, in declaration order. `lengths` holds
+    /// one length per level, outermost first.
+    fn appendArraySlots(
+        self: *TypeChecker,
+        out: *std.ArrayListUnmanaged(StateSlot),
+        owned: *std.ArrayListUnmanaged([]u8),
+        name: []const u8,
+        lengths: []const u32,
+        leaf: RunarType,
+    ) error{OutOfMemory}!void {
+        var i: u32 = 0;
+        while (i < lengths[0]) : (i += 1) {
+            const nm = try std.fmt.allocPrint(self.allocator, "{s}__{d}", .{ name, i });
+            owned.append(self.allocator, nm) catch |err| {
+                self.allocator.free(nm);
+                return err;
+            };
+            if (lengths.len > 1) {
+                try self.appendArraySlots(out, owned, nm, lengths[1..], leaf);
+            } else {
+                try out.append(self.allocator, .{ .name = nm, .type_info = leaf });
             }
         }
     }
@@ -1363,14 +1375,19 @@ const TypeChecker = struct {
         if (depth > nesting) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
     }
 
-    /// F-0467: the leaf type of a two-level index-chain write target
+    /// F-0467: the leaf type of an index-chain write target
     /// `this.<prop>[i][j]` (or the bare `<prop>[i][j]` some surfaces parse
     /// when no local or parameter shadows the name) on a nested FixedArray
-    /// property, or null when the chain is anything else. Deeper chains are
-    /// refused by `refuseOverIndexedTarget` or carry no recorded leaf type.
+    /// property, or null when the chain is anything else. F-0210: at any
+    /// depth, when the chain has one index per declared level.
     fn nestedWriteLeafType(self: *TypeChecker, target: types.IndexAccess, env: *TypeEnv) ?RunarType {
         if (target.object != .index_access) return null;
-        const root = target.object.index_access.object;
+        var levels: u32 = 1;
+        var root = target.object;
+        while (root == .index_access) {
+            levels += 1;
+            root = root.index_access.object;
+        }
         const name = switch (root) {
             .property_access => |pa| blk: {
                 if (!std.mem.eql(u8, pa.object, "this")) return null;
@@ -1382,6 +1399,7 @@ const TypeChecker = struct {
             },
             else => return null,
         };
+        if ((self.prop_array_depths.get(name) orelse 2) != levels) return null;
         return self.prop_leaf_types.get(name);
     }
 
@@ -1902,7 +1920,7 @@ const TypeChecker = struct {
                             }
                         }
                     }
-                    // F-0467: a two-level chain (`this.g[i][j] = v`) on a
+                    // F-0467: a full chain (`this.g[i][j] = v`) on a
                     // nested FixedArray property is checked against the leaf
                     // type the parsers record, as the six peer tiers do.
                     if (self.nestedWriteLeafType(assign.index_target.?.*, env)) |leaf_type| {
@@ -2324,25 +2342,31 @@ const TypeChecker = struct {
     ///
     /// Only a `this.<prop>` base is resolved. A local that merely shares the
     /// array's name parses as `.identifier`, not `.property_access`, so
-    /// shadowing cannot borrow the property's element type. A two-level chain
+    /// shadowing cannot borrow the property's element type. A full chain
     /// (`this.grid[0][1]`) on a nested FixedArray property resolves to the
-    /// leaf type the parsers now record (`fixed_array_leaf`, D12 FE-F1);
-    /// deeper nesting stays `.unknown` (the R-073 residual gap).
+    /// leaf type the parsers now record (`fixed_array_leaf`, D12 FE-F1).
     fn operandElementType(self: *TypeChecker, expr: Expression, env: *TypeEnv) ?RunarType {
         const ia = switch (expr) {
             .index_access => |p| p.*,
             else => return null,
         };
         // D12 FE-F1: `this.grid[a][b]` on a nested FixedArray property is its
-        // leaf type, as TS types `T[][]` indexing twice.
+        // leaf type, as TS types `T[][]` indexing twice. F-0210: at any depth,
+        // when the chain has one index per declared level.
         if (ia.object == .index_access) {
-            const outer = ia.object.index_access.*;
-            const nested_base = switch (outer.object) {
+            var levels: u32 = 1;
+            var root = ia.object;
+            while (root == .index_access) {
+                levels += 1;
+                root = root.index_access.object;
+            }
+            const nested_base = switch (root) {
                 .property_access => |pa| pa,
                 else => return null,
             };
             if (!std.mem.eql(u8, nested_base.object, "this")) return null;
             if (env.lookup(nested_base.property) != null) return null;
+            if ((self.prop_array_depths.get(nested_base.property) orelse 2) != levels) return null;
             return self.prop_leaf_types.get(nested_base.property);
         }
         const base = switch (ia.object) {
@@ -2682,10 +2706,9 @@ const TypeChecker = struct {
                 const arg_type = self.inferExprType(arg, env);
                 if (i >= slots.items.len) continue;
                 const slot = slots.items[i];
-                // `.unknown` marks a leaf of a FixedArray nested deeper than
-                // two levels, whose scalar type this tier's AST does not
-                // record (F-0467: a two-level grid's slots now carry the
-                // parser-recorded `fixed_array_leaf` and are checked). The
+                // `.unknown` marks a slot whose scalar type is not a Rúnar
+                // type (every nested FixedArray leaf carries the
+                // parser-recorded `fixed_array_leaf`, F-0467 / F-0210). The
                 // ARITY is still checked for those slots — that is the part
                 // that decides how many values the continuation commits to —
                 // and only the per-slot type check is skipped, deliberately,

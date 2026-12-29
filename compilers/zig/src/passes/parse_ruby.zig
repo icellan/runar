@@ -1320,6 +1320,7 @@ const Parser = struct {
         nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         leaf: RunarType = .unknown,
+        deeper_lengths: []const u32 = &.{},
         /// F-0034: FixedArray nesting depth (see PropertyNode).
         depth: u32 = 0,
     };
@@ -1351,13 +1352,16 @@ const Parser = struct {
             _ = self.expect(.rbracket);
 
             const element_info = if (inner.info == .fixed_array) RunarType.fixed_array else inner.info;
+            // F-0210: three or more levels.
+            const deep = inner.info == .fixed_array and inner.element == .fixed_array;
             return .{
                 .info = .fixed_array,
                 .name = "FixedArray",
                 .length = size,
                 .element = element_info,
                 .nested_length = if (inner.info == .fixed_array) inner.length else 0,
-                .leaf = if (inner.info == .fixed_array) inner.element else .unknown,
+                .leaf = if (deep) inner.leaf else if (inner.info == .fixed_array) inner.element else .unknown,
+                .deeper_lengths = if (deep) types.prependDeeperLength(self.allocator, inner.nested_length, inner.deeper_lengths) else &.{},
                 .depth = 1 + inner.depth,
             };
         }
@@ -1478,6 +1482,7 @@ const Parser = struct {
             .fixed_array_element = rb_type.element,
             .fixed_array_nested_length = rb_type.nested_length,
             .fixed_array_leaf = rb_type.leaf,
+            .fixed_array_deeper_lengths = rb_type.deeper_lengths,
             .fixed_array_depth = rb_type.depth,
         };
     }

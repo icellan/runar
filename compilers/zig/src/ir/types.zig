@@ -201,9 +201,14 @@ pub const PropertyNode = struct {
     /// Nested element length for `FixedArray<FixedArray<T, M>, N>`. Zero for flat arrays.
     fixed_array_nested_length: u32 = 0,
     /// D12 FE-F1: the leaf type `T` of a nested `FixedArray<FixedArray<T, M>, N>`,
-    /// so the type checker can type `this.grid[a][b]` as the TS reference does.
-    /// `.unknown` for flat arrays and for deeper nesting.
+    /// at any depth, so the type checker can type `this.grid[a][b]` as the TS
+    /// reference does. `.unknown` for flat arrays.
     fixed_array_leaf: RunarType = .unknown,
+    /// F-0210: the lengths of the levels below the second, outermost first
+    /// (`{4, 5}` for `FixedArray<FixedArray<FixedArray<FixedArray<T, 5>, 4>, M>, N>`).
+    /// Empty for one or two levels. expand_fixed_arrays refuses a property whose
+    /// `fixed_array_depth` says it has more levels than are recorded here.
+    fixed_array_deeper_lengths: []const u32 = &.{},
     /// F-0034: how many `FixedArray` levels the declared type nests (1 for
     /// `FixedArray<T, N>`, 2 for a grid, and so on, at any depth); 0 when the
     /// property is not a FixedArray. Populated by every surface parser. The
@@ -307,6 +312,37 @@ pub fn fixedArrayDepth(tn: TypeNode) u32 {
         node = node.fixed_array_type.element.*;
     }
     return depth;
+}
+
+/// F-0210: the innermost element type of a FixedArray type.
+pub fn fixedArrayLeaf(tn: TypeNode) RunarType {
+    var node = tn;
+    while (node == .fixed_array_type) node = node.fixed_array_type.element.*;
+    return typeNodeToRunarType(node);
+}
+
+/// F-0210: see `PropertyNode.fixed_array_deeper_lengths`. Allocates only for
+/// three or more levels. An allocation failure gives an empty list, which
+/// expand_fixed_arrays refuses against the recorded depth.
+pub fn fixedArrayDeeperLengths(allocator: std.mem.Allocator, tn: TypeNode) []const u32 {
+    const depth = fixedArrayDepth(tn);
+    if (depth <= 2) return &.{};
+    const lengths = allocator.alloc(u32, depth - 2) catch return &.{};
+    var node = tn.fixed_array_type.element.fixed_array_type.element.*;
+    for (lengths) |*len| {
+        len.* = node.fixed_array_type.length;
+        node = node.fixed_array_type.element.*;
+    }
+    return lengths;
+}
+
+/// F-0210: the same list for a parser that has no TypeNode (Go, Ruby), built
+/// from the element array's own nested length and deeper lengths.
+pub fn prependDeeperLength(allocator: std.mem.Allocator, element_nested: u32, element_deeper: []const u32) []const u32 {
+    const lengths = allocator.alloc(u32, element_deeper.len + 1) catch return &.{};
+    lengths[0] = element_nested;
+    @memcpy(lengths[1..], element_deeper);
+    return lengths;
 }
 
 /// D12 FE-F4: as `declaredReturnType`, for a parser that has the TypeNode, so

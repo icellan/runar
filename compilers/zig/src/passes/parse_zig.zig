@@ -796,7 +796,7 @@ const Parser = struct {
             fa_elem = typeNodeToRunarType(inner);
             if (inner == .fixed_array_type) {
                 fa_nested_len = inner.fixed_array_type.length;
-                fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                fa_leaf = types.fixedArrayLeaf(inner);
             }
         }
 
@@ -814,6 +814,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, parsed_type.type_node),
             .fixed_array_depth = types.fixedArrayDepth(parsed_type.type_node),
         };
     }

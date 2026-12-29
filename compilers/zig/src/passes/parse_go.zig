@@ -1733,6 +1733,7 @@ const Parser = struct {
                 .fixed_array_element = parsed_type.fixed_array_element,
                 .fixed_array_nested_length = parsed_type.fixed_array_nested_length,
                 .fixed_array_leaf = parsed_type.fixed_array_leaf,
+                .fixed_array_deeper_lengths = parsed_type.fixed_array_deeper_lengths,
                 .fixed_array_depth = parsed_type.fixed_array_depth,
             }) catch {};
         }
@@ -1850,6 +1851,7 @@ const Parser = struct {
         fixed_array_nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         fixed_array_leaf: RunarType = .unknown,
+        fixed_array_deeper_lengths: []const u32 = &.{},
         /// F-0034: FixedArray nesting depth (see PropertyNode).
         fixed_array_depth: u32 = 0,
     };
@@ -1892,9 +1894,15 @@ const Parser = struct {
             // needs to recursively expand into a 2-D synthetic grid.
             var nested: u32 = 0;
             var leaf: RunarType = .unknown;
+            var deeper: []const u32 = &.{};
             if (inner.type_info == .fixed_array) {
                 nested = inner.fixed_array_length;
                 leaf = inner.fixed_array_element;
+                // F-0210: three or more levels.
+                if (inner.fixed_array_element == .fixed_array) {
+                    leaf = inner.fixed_array_leaf;
+                    deeper = types.prependDeeperLength(self.allocator, inner.fixed_array_nested_length, inner.fixed_array_deeper_lengths);
+                }
             }
             return .{
                 .type_info = .fixed_array,
@@ -1903,6 +1911,7 @@ const Parser = struct {
                 .fixed_array_element = inner.type_info,
                 .fixed_array_nested_length = nested,
                 .fixed_array_leaf = leaf,
+                .fixed_array_deeper_lengths = deeper,
                 .fixed_array_depth = 1 + inner.fixed_array_depth,
             };
         }
