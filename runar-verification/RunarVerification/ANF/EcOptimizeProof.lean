@@ -4395,6 +4395,10 @@ private theorem noOpaque64_evalUnaryOp (op : String) (a : Value) (rt : Option St
     (h : evalUnaryOp op a rt = .ok v) : NoOpaque64Val v :=
   fun b hb => absurd hb (evalUnaryOp_not_vOpaque op a rt h b)
 
+private theorem noOpaque64_evalUnaryOpStateful (op : String) (a : Value) (rt : Option String) {v : Value}
+    (h : evalUnaryOpStateful op a rt = .ok v) : NoOpaque64Val v :=
+  fun b hb => absurd hb (evalUnaryOpStateful_not_vOpaque op a rt h b)
+
 private theorem noOpaque64_callBuiltin (fn : String) (args : List Value)
     (txCtx : ByteArray := ByteArray.empty) {v : Value}
     (h : callBuiltin? fn args txCtx = .ok (some v)) : NoOpaque64Val v :=
@@ -4426,6 +4430,18 @@ private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (a
                 obtain ⟨_, _, h3⟩ := bindOk h; cases h3
             | cons _ _ => cases h
           | nil => cases h
+        | nil => cases h
+      | nil => cases h
+    · intro b hb; subst hb
+      cases args with
+      | cons preV r1 => cases r1 with
+        | cons stateV r2 => cases r2 with
+          | nil =>
+              dsimp only at h
+              cases h1 : valueAsBytesNum? preV <;> cases h2 : valueAsBytesNum? stateV <;>
+                simp only [h1, h2] at h <;> try (cases h)
+              obtain ⟨_, _, h3⟩ := bindOk h; cases h3
+          | cons _ _ => cases h
         | nil => cases h
       | nil => cases h
     · intro b hb; subst hb
@@ -5023,7 +5039,8 @@ private theorem callBuiltinStateful?_eq_core (cp : ByteArray) (fn : String) (vs 
     (txCtx : ByteArray := ByteArray.empty) {hasState : Bool}
     (h1 : fn.startsWith "extract" = false) (h2 : fn ≠ "computeStateOutput")
     (h3 : fn ≠ "buildChangeOutput") (h4 : fn ≠ "len") (h5 : fn ≠ "pow")
-    (h6 : fn ≠ "sqrt") (h7 : fn ≠ "gcd") (h8 : fn ≠ "log2") :
+    (h6 : fn ≠ "sqrt") (h7 : fn ≠ "gcd") (h8 : fn ≠ "log2")
+    (h2b : fn ≠ "computeStateOutputHash" := by decide) :
     callBuiltinStateful? cp fn vs txCtx hasState = callBuiltin? fn vs txCtx := by
   unfold callBuiltinStateful?
   simp only [h1, Bool.false_eq_true, ↓reduceIte]
@@ -5143,8 +5160,12 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
       exact coreLeafFrame s v val s' hNN hEv
     · cases v with
       | ifVal _ _ _ _ | loop _ _ _ _ _ => simp [isNonNest] at hNN
-      | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
+      | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
           simp [isCoreLeafNC] at hC
+      | unaryOp _ _ _ =>
+          unfold evalValuePSNoCall at hEv
+          obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
+          injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
       | methodCall _ _ _ => unfold evalValuePSNoCall at hEv; cases hEv
       | call fn args =>
           unfold evalValuePSNoCall at hEv
@@ -5228,8 +5249,14 @@ private theorem ncLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : By
     exact coreLeafNoOpaque64 s v val s' hNN hNoArr hNo hEv
   · cases v with
     | ifVal _ _ _ _ | loop _ _ _ _ _ => simp [isNonNest] at hNN
-    | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
+    | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
         simp [isCoreLeafNC] at hC
+    | unaryOp op _ rt =>
+        unfold evalValuePSNoCall at hEv
+        obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨res, hRes, h2⟩ := bindOk h1
+        injection h2 with hEq
+        have hV : val = res := (congrArg Prod.fst hEq).symm; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst val s'
+        exact ⟨noOpaque64_evalUnaryOpStateful op _ rt hRes, hNo⟩
     | methodCall _ _ _ => unfold evalValuePSNoCall at hEv; cases hEv
     | call fn args =>
         unfold evalValuePSNoCall at hEv
@@ -6436,6 +6463,170 @@ theorem compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
   exact acceptAgrees_of_isSome_eq_ec
     (evalBindingsP_foldConstantsAndPrune_isSome_eq p _ _ initialAnf hFoldSafe hMFold) hBase
 
+/-- **7. Pass 4.25 (ConstantFold) + Pass 4.5 (EcOptimize) + Straight-Line End-to-End Soundness (Wave 84).** -/
+theorem compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType)) (bytes : ByteArray)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hFoldSafe : checkFoldPruneSafeB p = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune p) = true)
+    (hVer : compSimStraightLineVerifiedB (optimizeEcProgram (foldConstantsAndPrune p)) = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (foldConstantsAndPrune p)) = .ok bytes)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  obtain ⟨mFold, hPubF, _, hParamsEq, _, hMFold⟩ :=
+    foldConstantsAndPrune_single_public p m hFoldSafe hPub
+  have hBase := compileSafe_ecOpt_compSim_straightLine_acceptAgrees
+    (foldConstantsAndPrune p) mFold Γ0 bytes initialAnf initialStack
+    hGL hNo hEcSafe hVer hPubF (by rw [hParamsEq]; exact hΓ0) hComp
+    (by rw [hParamsEq]; exact hInv) hT hProps (by rw [hParamsEq]; exact hParams)
+  exact acceptAgrees_of_isSome_eq_ec
+    (evalBindingsP_foldConstantsAndPrune_isSome_eq p m mFold initialAnf hFoldSafe hMFold) hBase
+
+/-- **8. Pass 4.5 (EcOptimize) + Stateful Multi-Method Dispatch End-to-End Soundness (`lowS`, Wave 84).** -/
+theorem compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hEcSafe : checkEcOptSafeB p = true)
+    (hVer : compSimStatefulDispatchVerifiedB (optimizeEcProgram p) = true)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram p) = .ok bytes)
+    (hSplit : splitStatefulBody
+      (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram p)
+      (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel))
+      (methodUsesCodePart (optimizeEcProgram p).methods (optimizeEcProgram p).properties
+        (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel)))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart (optimizeEcProgram p).methods (optimizeEcProgram p).properties
+          (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel)))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelO : sel < ((optimizeEcProgram p).methods.filter (·.isPublic)).length := by
+    rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel
+  obtain ⟨_, hParamsEq, _, _, hEqPS⟩ :=
+    evalBindingsP_optimizeEcProgram_public_getElem p hGL hEcSafe sel hSel
+  have hPropsEq := optimizeEcProgram_properties p hGL hEcSafe
+  have hBase := compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
+    (optimizeEcProgram p) bytes sel hSelO Γ0 codePart sp initialAnf initialStack
+    hVer hComp hSplit (by rw [hParamsEq]; exact hΓ0) hOracle hEntry
+  rw [hPropsEq] at hBase ⊢
+  exact acceptAgrees_of_isSome_eq_ec
+    (hEqPS p.properties
+      (methodUsesCodePart (optimizeEcProgram p).methods p.properties
+        (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'hSelO))
+      codePart initialAnf hNo) hBase
+
+/-- **9. Pass 4.25 (ConstantFold) + Pass 4.5 (EcOptimize) + Stateful Single-Method Soundness (`lowS`, Wave 84).** -/
+theorem compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS
+    (p : ANFProgram) (m mOpt : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart bytes : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hFoldSafe : checkFoldPruneSafeB p = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune p) = true)
+    (hVer : compSimStatefulLowSVerifiedB (optimizeEcProgram (foldConstantsAndPrune p)) = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hPubOpt : (optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic) = [mOpt])
+    (hSplit : splitStatefulBody mOpt.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (foldConstantsAndPrune p)) = .ok bytes)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram (foldConstantsAndPrune p)) mOpt
+      (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+        (optimizeEcProgram (foldConstantsAndPrune p)).properties mOpt)
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+          (optimizeEcProgram (foldConstantsAndPrune p)).properties mOpt)
+        codePart p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  obtain ⟨mFold, hPubF, _, hParamsEq, _, hMFold⟩ :=
+    foldConstantsAndPrune_single_public p m hFoldSafe hPub
+  have hBase := compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+    (foldConstantsAndPrune p) mFold mOpt Γ0 codePart bytes sp initialAnf initialStack
+    hGL hNo hEcSafe hVer hPubF hPubOpt hSplit (by rw [hParamsEq]; exact hΓ0) hComp hOracle hEntry
+  exact acceptAgrees_of_isSome_eq_ec
+    (evalBindingsPS_foldConstantsAndPrune_isSome_eq p.properties
+      (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+        (optimizeEcProgram (foldConstantsAndPrune p)).properties mOpt)
+      codePart p m mFold initialAnf hFoldSafe hMFold) hBase
+
+/-- **10. Pass 4.25 (ConstantFold) + Pass 4.5 (EcOptimize) + Stateful Multi-Method Dispatch Soundness (`lowS`, Wave 84).** -/
+theorem compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hFoldSafe : checkFoldPruneSafeB p = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune p) = true)
+    (hVer : compSimStatefulDispatchVerifiedB (optimizeEcProgram (foldConstantsAndPrune p)) = true)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (foldConstantsAndPrune p)) = .ok bytes)
+    (hSplit : splitStatefulBody
+      (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram (foldConstantsAndPrune p))
+      (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel))
+      (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+        (optimizeEcProgram (foldConstantsAndPrune p)).properties
+        (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel)))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+          (optimizeEcProgram (foldConstantsAndPrune p)).properties
+          (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel)))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelF : sel < ((foldConstantsAndPrune p).methods.filter (·.isPublic)).length := by
+    rw [foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel
+  have hSelO : sel < ((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic)).length := by
+    rw [optimizeEcProgram_public_length _ hGL hEcSafe]; exact hSelF
+  obtain ⟨_, hParamsEq, _, hMFold⟩ := foldConstantsAndPrune_public_getElem p hFoldSafe sel hSel
+  let uc := methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+    (optimizeEcProgram (foldConstantsAndPrune p)).properties
+    (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'hSelO)
+  have hBase := compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (foldConstantsAndPrune p) bytes sel hSelF Γ0 codePart sp initialAnf initialStack
+    hGL hNo hEcSafe hVer hComp hSplit (by rw [hParamsEq]; exact hΓ0) hOracle hEntry
+  have hFoldEq := evalBindingsPS_foldConstantsAndPrune_isSome_eq p.properties uc codePart
+    p ((p.methods.filter (·.isPublic))[sel]'hSel)
+    (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'hSelF)
+    initialAnf hFoldSafe hMFold
+  exact acceptAgrees_of_isSome_eq_ec hFoldEq hBase
+
 /-! ### Zero-Axiom Audits (`#audit_axioms`) -/
 
 #audit_axioms rule1_ecAdd_zeroRight
@@ -6450,8 +6641,12 @@ theorem compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
 #audit_axioms compileSafe_ecOpt_compSim_cf_acceptAgrees
 #audit_axioms compileSafe_ecOpt_compSim_dispatch_acceptAgrees
 #audit_axioms compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+#audit_axioms compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+#audit_axioms compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees
 #audit_axioms compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees
 #audit_axioms compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
+#audit_axioms compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS
+#audit_axioms compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
 
 end EcOptimize
 end RunarVerification.ANF

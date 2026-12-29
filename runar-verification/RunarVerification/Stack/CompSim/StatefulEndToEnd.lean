@@ -1131,7 +1131,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
       | error _ => trivial
       | ok vx =>
           simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
-          cases ANF.Eval.evalUnaryOp op vx rt <;> simp [hRel]
+          cases ANF.Eval.evalUnaryOpStateful op vx rt <;> simp [hRel]
   | call fn args =>
       simp only [noShadowSlotRefValue] at hNo
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall

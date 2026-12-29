@@ -506,7 +506,7 @@ variable (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
 
 /-- Leaves on which the stateful no-call evaluator coincides with the core one. -/
 def isCoreLeafNC : ANFValue → Bool
-  | .loadParam _ | .loadProp _ | .loadConst _ | .binOp _ _ _ _ | .unaryOp _ _ _
+  | .loadParam _ | .loadProp _ | .loadConst _ | .binOp _ _ _ _
   | .assert _ | .updateProp _ _ | .rawScript _ _ _ | .arrayLiteral _ => true
   | _ => false
 
@@ -531,7 +531,10 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
   | loadProp _ => simp [isCoreLeafNC] at hC
   | loadConst _ => simp [isCoreLeafNC] at hC
   | binOp _ _ _ _ => simp [isCoreLeafNC] at hC
-  | unaryOp _ _ _ => simp [isCoreLeafNC] at hC
+  | unaryOp op operand rt =>
+      have h1 := hP.lookupRef_eq (x := operand) (by simp [collectRefsFromValue])
+      unfold evalValuePSNoCall; rw [← h1]
+      exact LeafRel.bind fun _ => LeafRel.bind fun v => okS v
   | assert _ => simp [isCoreLeafNC] at hC
   | updateProp _ _ => simp [isCoreLeafNC] at hC
   | rawScript _ _ _ => simp [isCoreLeafNC] at hC

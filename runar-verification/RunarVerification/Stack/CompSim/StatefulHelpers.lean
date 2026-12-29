@@ -76,19 +76,33 @@ theorem structureFlatIfs_ifOp_none_of_noFlat {thn : List StackOp}
           simp [hNil]
 
 @[local simp] private theorem callBuiltinStateful?_safediv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "safediv" args t hs = ANF.Eval.callBuiltinStateful? cp "safediv" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "safediv" args t hs = ANF.Eval.callBuiltinStateful? cp "safediv" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 @[local simp] private theorem callBuiltinStateful?_safemod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "safemod" args t hs = ANF.Eval.callBuiltinStateful? cp "safemod" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "safemod" args t hs = ANF.Eval.callBuiltinStateful? cp "safemod" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 @[local simp] private theorem callBuiltinStateful?_divmod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "divmod" args t hs = ANF.Eval.callBuiltinStateful? cp "divmod" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "divmod" args t hs = ANF.Eval.callBuiltinStateful? cp "divmod" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 @[local simp] private theorem callBuiltinStateful?_percentOf_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "percentOf" args t hs = ANF.Eval.callBuiltinStateful? cp "percentOf" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "percentOf" args t hs = ANF.Eval.callBuiltinStateful? cp "percentOf" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 @[local simp] private theorem callBuiltinStateful?_mulDiv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "mulDiv" args t hs = ANF.Eval.callBuiltinStateful? cp "mulDiv" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "mulDiv" args t hs = ANF.Eval.callBuiltinStateful? cp "mulDiv" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 @[local simp] private theorem callBuiltinStateful?_clamp_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "clamp" args t hs = ANF.Eval.callBuiltinStateful? cp "clamp" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "clamp" args t hs = ANF.Eval.callBuiltinStateful? cp "clamp" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 @[local simp] private theorem callBuiltinStateful?_sign_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) (hs : Bool) :
-    ANF.Eval.callBuiltinStateful? cp "sign" args t hs = ANF.Eval.callBuiltinStateful? cp "sign" args ByteArray.empty := rfl
+    ANF.Eval.callBuiltinStateful? cp "sign" args t hs = ANF.Eval.callBuiltinStateful? cp "sign" args ByteArray.empty := by
+  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel),
+      ANF.Eval.callBuiltinStateful?_of_not_override (by decide +kernel)]; rfl
 
 private theorem callBuiltinStateful_of_not_extract {cp : ByteArray} {func : String} {args : List Value}
     {txCtx : ByteArray} {hs : Bool}
@@ -2150,7 +2164,7 @@ theorem evalValuePSNoCall_props_eq (props : List ANFProperty) (uc : Bool) (cp : 
   | s, s', .unaryOp op operand rt, _, _, h => by
       unfold ANF.Eval.evalValuePSNoCall at h
       cases h1 : ANF.Eval.lookupRef s operand with | error _ => simp [h1, Bind.bind, Except.bind] at h | ok ov =>
-      cases h2 : ANF.Eval.evalUnaryOp op ov rt with
+      cases h2 : ANF.Eval.evalUnaryOpStateful op ov rt with
       | error _ => simp [h1, h2, Bind.bind, Except.bind] at h
       | ok _ => simp only [h1, h2, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rw [← h.2]
   | s, s', .call func args, _, _, h => by

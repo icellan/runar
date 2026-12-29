@@ -1154,7 +1154,7 @@ private theorem evalBindingsPSNoCall_preserves_lookupParam
         unfold ANF.Eval.evalValuePSNoCall at h
         cases h1 : ANF.Eval.lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
         rw [h1] at h; dsimp only [Bind.bind, Except.bind] at h
-        cases h2 : ANF.Eval.evalUnaryOp op ov rt with
+        cases h2 : ANF.Eval.evalUnaryOpStateful op ov rt with
         | error _ => rw [h2] at h; cases h
         | ok _ => rw [h2] at h; simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rw [← h.2]
     | call fn args =>

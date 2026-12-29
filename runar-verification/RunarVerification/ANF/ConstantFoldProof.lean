@@ -1896,7 +1896,7 @@ theorem evalValuePSNoCall_foldValue_eq :
               obtain ⟨v, hv, hUn⟩ := evalUnaryOp_foldUnaryOp op oc res rt ov hov hf
               refine ⟨?_, hPost⟩
               rw [(eval_loadConst_of_constValToValue s hv).2.2.1]
-              simp [evalValuePSNoCall, hRefO, hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
+              simp [evalValuePSNoCall, hRefO, evalUnaryOpStateful_of_evalUnaryOp hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .call func args, env, s, h => by
       have hPost : ∀ val s', evalValuePSNoCall props uc cp s (.call func args) = .ok (val, s') → ConstEnvAgrees env s' :=
         fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val
@@ -2282,7 +2282,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
               obtain ⟨v, hv, hUn⟩ := evalUnaryOp_foldUnaryOp op oc res rt ov hov hf
               refine ⟨?_, hPost⟩
               rw [(eval_loadConst_of_constValToValue s hv).2.2.2]
-              simp [evalValuePS, hRefO, hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
+              simp [evalValuePS, hRefO, evalUnaryOpStateful_of_evalUnaryOp hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .call func args, env, s, h => by
       have hPost : ∀ val s', evalValuePS props uc cp p.methods s (.call func args) = .ok (val, s') → ConstEnvAgrees env s' :=
         fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val

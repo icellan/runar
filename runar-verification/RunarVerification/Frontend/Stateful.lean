@@ -824,7 +824,7 @@ def evalSExprNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
       evalBinOp op lv rv rt
   | .unaryOp op o rt => do
       let ov ← evalSExprNoCall props usesCodePart codePart s o
-      evalUnaryOp op ov rt
+      evalUnaryOpStateful op ov rt
   | .call func args => do
       let vs ← evalSExprsNoCall props usesCodePart codePart s args
       match ← callBuiltinStateful? codePart func vs s.txCtx (props.any (fun p => !p.readonly)) with
@@ -1071,7 +1071,7 @@ def evalSExpr (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
       evalBinOp op lv rv rt
   | .unaryOp op o rt => do
       let ov ← evalSExpr props usesCodePart codePart methods s o
-      evalUnaryOp op ov rt
+      evalUnaryOpStateful op ov rt
   | .call func args => do
       let vs ← evalSExprs props usesCodePart codePart methods s args
       match ← callBuiltinStateful? codePart func vs s.txCtx (props.any (fun p => !p.readonly)) with

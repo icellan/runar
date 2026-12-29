@@ -2994,7 +2994,7 @@ private theorem eval_buildLiftEffs_ok (props : List ANFProperty) (uc : Bool) (cp
               .ok (none, s1) := by
             have hSub : condBase + (i' + 1) - 1 = condBase + i' := by omega
             rw [hSub]
-            simp [evalSStmt, evalSExpr, hPrevC, evalUnaryOp, Bind.bind, Except.bind, Pure.pure, Except.pure, s1, negVal]
+            simp [evalSStmt, evalSExpr, hPrevC, evalUnaryOpStateful, evalUnaryOp, Bind.bind, Except.bind, Pure.pure, Except.pure, s1, negVal]
           have hNegs1Len : (negNames ++ [luName nextId]).length = i' + 1 := by
             simp at hNegLen ⊢; omega
           let negBools := (allBs.take (i' + 1)).map (fun b => !decide (nVal = b.1))

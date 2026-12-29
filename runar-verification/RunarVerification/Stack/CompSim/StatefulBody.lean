@@ -1041,6 +1041,20 @@ theorem lowerValueP_call_computeStateOutput (progMethods : List ANFMethod) (prop
   simp only [show "computeStateOutput".startsWith "extract" = false by decide +kernel,
     String.reduceEq, Bool.false_eq_true, ↓reduceIte]
 
+theorem lowerValueP_call_computeStateOutputHash (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget idx : Nat) (lastUses : List (String × Nat))
+    (outerProtected localBindings : List String) (constInts : List (String × Int))
+    (sm : StackMap) (bn pre stateBs : String)
+    (rawSlots : List String) (insideBranch : Bool) (arrayElems : List (String × List String)) :
+    Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
+      constInts sm bn (.call "computeStateOutputHash" [pre, stateBs]) rawSlots insideBranch arrayElems =
+    (let p := Lower.lowerComputeStateOutputHashOps sm bn pre stateBs idx lastUses outerProtected
+        (Lower.hasStateSection props)
+     (p.1, p.2, localBindings)) := by
+  unfold Lower.lowerValueP Lower.isExtractor
+  simp only [show "computeStateOutputHash".startsWith "extract" = false by decide +kernel,
+    String.reduceEq, Bool.false_eq_true, ↓reduceIte]
+
 /-! ## 6. Extractor Return Type, Intrinsic Checkers & `callBuiltinStateful?` Alignment -/
 
 def checkBuildChangeOutput (ci : Nat) (lu : List (String × Nat)) (outerProt : List String)
@@ -1126,6 +1140,62 @@ def checkComputeStateOutput (ci : Nat) (lu : List (String × Nat)) (outerProt : 
         | _, _ => none
       else none
   | _, _ => none
+
+def checkComputeStateOutputHash (ci : Nat) (lu : List (String × Nat)) (outerProt : List String)
+    (γB : List (String × ValType)) (sm : StackMap) (tags : List STag)
+    (preRef stateRef bn : String) : Option (StackMap × List STag) :=
+  let allOps := [preRef, stateRef]
+  match sm.depth? stateRef, lookupType γB stateRef with
+  | some dState, some .tBytes =>
+      if tags[dState]? == some .bind then
+        let cA := Lower.operandConsume lu outerProt stateRef allOps ci
+        let smA := (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).2
+        let tA := bringToTopSTags tags dState cA
+        match smA.depth? preRef, lookupType γB preRef with
+        | some dPre, some .tBytes =>
+            if tA[dPre]? == some .bind then
+              let cB := Lower.operandConsume lu outerProt preRef allOps ci
+              let smB' := (Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1
+              let tB' := (bringToTopSTags tA dPre cB).drop 1
+              match smB'.depth? "_codePart" with
+              | some dCp =>
+                  if tB'[dCp]? == some .codePart then
+                    let smTail := smB'.popN 1
+                    some (smTail.push bn, .bind :: maskBindTags smTail (tB'.drop 1) bn)
+                  else none
+              | none => none
+            else none
+        | _, _ => none
+      else none
+  | _, _ => none
+
+/-- Stateful unary operator result type (Wave 84 / F-0048): extends `unaryOpResultType?`
+so `!` also accepts `.tInt` (1-byte mutable `boolean` props decoded via `OP_BIN2NUM`). -/
+def unaryOpResultTypeS? (op : String) (to : ValType) : Option ValType :=
+  match op, to with
+  | "!", .tInt => some .tBool
+  | _, _ => unaryOpResultType? op to
+
+theorem step_unaryOp_exec_stateful (op : String) (rt : Option String) (ov : Value)
+    (to resT : ValType) (hMo : valMatchesType ov to) (hResT : unaryOpResultTypeS? op to = some resT)
+    (stk : StackState) (rest : List Value) (hStk : stk.stack = ov :: rest) :
+    ∃ v,
+      ANF.Eval.evalUnaryOpStateful op ov rt = .ok v ∧
+      runOps [.opcode (Lower.unaryOpcode op)] stk = .ok { stk with stack := v :: rest } ∧
+      valMatchesType v resT := by
+  unfold unaryOpResultTypeS? at hResT
+  by_cases hBangInt : op = "!" ∧ to = .tInt
+  · obtain ⟨rfl, rfl⟩ := hBangInt
+    simp only [Option.some.injEq] at hResT; subst hResT
+    rcases ov with i | _ | _ | _ | _ <;> try exact False.elim hMo
+    refine ⟨.vBool (decide (i == 0)), rfl, ?_, trivial⟩
+    cases stk; simp only at hStk; subst hStk
+    simp [Lower.unaryOpcode, runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push,
+      Stack.Eval.asBool?]
+  · have hBase : unaryOpResultType? op to = some resT := by
+      cases op <;> cases to <;> simp_all
+    obtain ⟨v, hAnf, hStkOp, hMv⟩ := step_unaryOp_exec op rt ov to resT hMo hBase stk rest hStk
+    exact ⟨v, ANF.Eval.evalUnaryOpStateful_of_evalUnaryOp hAnf, hStkOp, hMv⟩
 
 def checkAddOutput (props : List ANFProperty) (ci : Nat) (lu : List (String × Nat))
     (outerProt : List String) (γB : List (String × ValType))
@@ -1347,6 +1417,79 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
         · simp only [tA', allOps, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
   · simp only [hTg1, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
 
+theorem runOps_computeStateOutputHash_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags' : List STag}
+    {γB : List (String × ValType)} {anf : ANF.Eval.State} {stk : StackState}
+    {bn preRef stateRef : String} {ci : Nat} {lu : List (String × Nat)} {outerProt : List String}
+    (hasState : Bool := true)
+    (hInv : StatefulInv cp sm tags anf stk)
+    (hTB : TypedBind γB anf)
+    (hChk : checkComputeStateOutputHash ci lu outerProt γB sm tags preRef stateRef bn = some (sm', tags')) :
+    ∃ preBs stateBs,
+      ANF.Eval.lookupRef anf preRef = .ok (.vBytes preBs) ∧
+      ANF.Eval.lookupRef anf stateRef = .ok (.vBytes stateBs) ∧
+      sm' = (lowerComputeStateOutputHashOpsStruct sm bn preRef stateRef ci lu outerProt hasState).2 ∧
+      match ANF.Eval.computeStateOutputHashChecked cp preBs stateBs hasState with
+      | .ok hashBs =>
+          ∃ stk',
+            runOps (lowerComputeStateOutputHashOpsStruct sm bn preRef stateRef ci lu outerProt hasState).1 stk = .ok stk' ∧
+            stk'.altstack = stk.altstack ∧
+            StatefulInv cp sm' tags' (anf.addBinding bn (.vBytes hashBs)) stk'
+      | .error _ =>
+          ∃ e, runOps (lowerComputeStateOutputHashOpsStruct sm bn preRef stateRef ci lu outerProt hasState).1 stk = .error e := by
+  unfold checkComputeStateOutputHash at hChk
+  cases hD1 : sm.depth? stateRef with | none => simp [hD1] at hChk | some dState =>
+  cases hT1 : lookupType γB stateRef with | none => simp [hD1, hT1] at hChk | some ty1 =>
+  cases ty1 with
+  | tInt | tBool => simp [hD1, hT1] at hChk
+  | tBytes =>
+      simp only [hD1, hT1] at hChk
+      by_cases hTg1 : (tags[dState]? == some .bind) = true
+      · simp only [hTg1, ↓reduceIte] at hChk
+        let allOps := [preRef, stateRef]
+        let smA := (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).2
+        let tA := bringToTopSTags tags dState (Lower.operandConsume lu outerProt stateRef allOps ci)
+        cases hD2 : smA.depth? preRef with | none => simp [allOps, smA, hD2] at hChk | some dPre =>
+        cases hT2 : lookupType γB preRef with | none => simp [allOps, smA, hD2, hT2] at hChk | some ty2 =>
+        cases ty2 with
+        | tInt | tBool => simp [allOps, smA, hD2, hT2] at hChk
+        | tBytes =>
+            simp only [allOps, smA, hD2, hT2] at hChk
+            by_cases hTg2 : (tA[dPre]? == some .bind) = true
+            · simp only [tA, allOps, hTg2, ↓reduceIte] at hChk
+              let smB' := (Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1
+              let tB' := (bringToTopSTags tA dPre (Lower.operandConsume lu outerProt preRef allOps ci)).drop 1
+              cases hDCp : smB'.depth? "_codePart" with | none => simp [allOps, smA, smB', hDCp] at hChk | some dCp =>
+              simp only [allOps, smA, smB', hDCp] at hChk
+              by_cases hTg3 : (tB'[dCp]? == some .codePart) = true
+              · simp only [tB', tA, allOps, hTg3, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
+                obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
+                obtain ⟨vSt, hLSt, hShSt, hMSt⟩ := hTB stateRef .tBytes hT1
+                obtain ⟨vPre, hLPre, hShPre, hMPre⟩ := hTB preRef .tBytes hT2
+                cases vSt with
+                | vBytes stateBs =>
+                    cases vPre with
+                    | vBytes preBs =>
+                        have hRun := runOps_computeStateOutputHash_stateful (bn := bn) hasState hInv hLSt hLPre
+                          hD1 (beq_iff_eq.mp hTg1) hD2 (beq_iff_eq.mp hTg2) hDCp (beq_iff_eq.mp hTg3)
+                        have hSmDEq : (smB'.push "_amount").popN 1 = smB' := by simp [StackMap.push, StackMap.popN]
+                        have hSmE : (Lower.bringToTop smB' "_codePart" false).2 = smB'.push "_codePart" := by
+                          unfold Lower.bringToTop; rw [hDCp]
+                          rcases dCp with _ | _ | _ | _ <;> rfl
+                        have hSmDef : (lowerComputeStateOutputHashOpsStruct sm bn preRef stateRef ci lu outerProt hasState).2 =
+                            (smB'.popN 1).push bn := by
+                          unfold lowerComputeStateOutputHashOpsStruct
+                          dsimp only [allOps, smA, smB'] at hSmDEq hSmE ⊢
+                          rw [hSmDEq, hSmE]
+                          simp only [StackMap.push, StackMap.popN]
+                        dsimp only at hRun
+                        refine ⟨preBs, stateBs, lookupRef_of_lookupBinding hLPre hShPre, lookupRef_of_lookupBinding hLSt hShSt, hSmDef.symm, ?_⟩
+                        simpa [hSmDef] using hRun
+                    | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMPre
+                | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMSt
+              · simp only [tB', tA, allOps, hTg3, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+            · simp only [tA, allOps, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+      · simp only [hTg1, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+
 theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
     {sm sm' : StackMap} {tags tags' : List STag}
     {γB : List (String × ValType)} {anf : ANF.Eval.State} {stk : StackState}
@@ -1533,7 +1676,7 @@ private theorem evalValuePSNoCall_txCtx_eq (props : List ANFProperty) (uc : Bool
       unfold ANF.Eval.evalValuePSNoCall at h
       cases h1 : ANF.Eval.lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
       rw [h1] at h; simp only [Bind.bind, Except.bind] at h
-      cases h2 : ANF.Eval.evalUnaryOp op ov rt with | error _ => rw [h2] at h; cases h | ok res =>
+      cases h2 : ANF.Eval.evalUnaryOpStateful op ov rt with | error _ => rw [h2] at h; cases h | ok res =>
       rw [h2] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
   | call fn args =>
       unfold ANF.Eval.evalValuePSNoCall at h
@@ -2045,7 +2188,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
       | error _ => simp [h1, Bind.bind, Except.bind] at hEv
       | ok ov =>
           simp only [h1, Bind.bind, Except.bind] at hEv
-          cases h2 : ANF.Eval.evalUnaryOp op ov rt <;> simp [h2, Pure.pure, Except.pure] at hEv
+          cases h2 : ANF.Eval.evalUnaryOpStateful op ov rt <;> simp [h2, Pure.pure, Except.pure] at hEv
           rw [← hEv.2]
   | call func args =>
       unfold ANF.Eval.evalValuePSNoCall at hEv
@@ -2759,7 +2902,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
       match sm.depth? operand, lookupType st.γB operand with
       | some d, some to =>
           if tags[d]? == some .bind then
-            match unaryOpResultType? op to with
+            match unaryOpResultTypeS? op to with
             | some resT =>
                 let c := !Lower.listContains outerProt operand && Lower.isLastUse lu operand idx
                 let (_, sm1) := Lower.loadRefLive sm operand idx lu outerProt
@@ -2915,6 +3058,14 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
         match args with
         | [pre, stateBs, amt] =>
             match checkComputeStateOutput idx lu outerProt st.γB sm tags pre stateBs amt bn with
+            | some (sm', tags') =>
+                some { st with sm := sm', tags := tags', γB := (bn, .tBytes) :: st.γB }
+            | none => none
+        | _ => none
+      else if func == "computeStateOutputHash" then
+        match args with
+        | [pre, stateBs] =>
+            match checkComputeStateOutputHash idx lu outerProt st.γB sm tags pre stateBs bn with
             | some (sm', tags') =>
                 some { st with sm := sm', tags := tags', γB := (bn, .tBytes) :: st.γB }
             | none => none
@@ -3293,7 +3444,7 @@ private theorem evalValuePS_unaryOp (props : List ANFProperty) (uc : Bool) (cp :
     (fuel : Nat) (methods : List ANFMethod) (s : ANF.Eval.State) (op operand : String) (rt : Option String) :
     ANF.Eval.evalValuePSFuel props uc cp fuel methods s (.unaryOp op operand rt) =
       (do let ov ← ANF.Eval.lookupRef s operand
-          let v ← ANF.Eval.evalUnaryOp op ov rt; return (v, s)) := by
+          let v ← ANF.Eval.evalUnaryOpStateful op ov rt; return (v, s)) := by
   unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
 
 private theorem evalValuePS_assert (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
@@ -3839,7 +3990,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
       cases hTy : lookupType st.γB operand with | none => simp [hD, hTy] at hChk | some to =>
       simp only [hD, hTy] at hChk
       split at hChk
-      · cases hRT : unaryOpResultType? op to with | none => simp [hRT] at hChk | some resT =>
+      · cases hRT : unaryOpResultTypeS? op to with | none => simp [hRT] at hChk | some resT =>
         simp only [hRT, Option.some.injEq] at hChk; subst hChk
         rw [lowerValueP_unaryOp]
         have hUnOp : Lower.unaryOpcode op ≠ "OP_IF" ∧
@@ -4315,6 +4466,58 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                 | nil => simp at hChk
             | nil => simp at hChk
           · simp only [hCSO] at hChk
+            by_cases hCSOH : (func == "computeStateOutputHash") = true
+            · simp only [hCSOH, ↓reduceIte] at hChk
+              have hFunc : func = "computeStateOutputHash" := beq_iff_eq.mp hCSOH; subst hFunc
+              cases args with
+              | cons pre r1 =>
+                  cases r1 with
+                  | cons stateBs r2 =>
+                      cases r2 with
+                      | nil =>
+                          cases hC : checkComputeStateOutputHash idx lu outerProt st.γB st.sm st.tags pre stateBs bn with
+                          | none => simp [hC] at hChk
+                          | some resC =>
+                              rcases resC with ⟨sm', tags'⟩
+                              simp only [hC, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
+                              rw [lowerValueP_call_computeStateOutputHash]
+                              have hStruct := structureFlatIfs_lowerComputeStateOutputHashOps st.sm bn pre stateBs idx lu outerProt (Lower.hasStateSection props)
+                              have hSmEq : sm' = (lowerComputeStateOutputHashOpsStruct st.sm bn pre stateBs idx lu outerProt (Lower.hasStateSection props)).2 := by
+                                unfold checkComputeStateOutputHash at hC; unfold lowerComputeStateOutputHashOpsStruct
+                                cases hD1 : st.sm.depth? stateBs with | none => simp [hD1] at hC | some d1 =>
+                                cases hT1 : lookupType st.γB stateBs with
+                                | none => simp [hD1, hT1] at hC
+                                | some __ty => cases __ty with
+                                | tInt | tBool => simp [hD1, hT1] at hC
+                                | tBytes =>
+                                    simp only [hD1, hT1] at hC; split at hC
+                                    · let smA := (Lower.loadRefOperand st.sm stateBs [pre, stateBs] idx lu outerProt).2
+                                      cases hD2 : smA.depth? pre with | none => simp [smA, hD2] at hC | some d2 =>
+                                      cases hT2 : lookupType st.γB pre with
+                                      | none => simp [smA, hD2, hT2] at hC
+                                      | some __ty => cases __ty with
+                                      | tInt | tBool => simp [smA, hD2, hT2] at hC
+                                      | tBytes =>
+                                          simp only [smA, hD2, hT2] at hC; split at hC
+                                          · let smB' := (Lower.loadRefOperand smA pre [pre, stateBs] idx lu outerProt).2.popN 1
+                                            cases hDCp : smB'.depth? "_codePart" with | none => simp [smA, smB', hDCp] at hC | some dCp =>
+                                            simp only [smA, smB', hDCp] at hC; split at hC
+                                            · simp only [Option.some.injEq, Prod.mk.injEq] at hC
+                                              have hSmDEq : (smB'.push "_amount").popN 1 = smB' := by simp [StackMap.push, StackMap.popN]
+                                              have hSmE : (Lower.bringToTop smB' "_codePart" false).2 = smB'.push "_codePart" := by
+                                                unfold Lower.bringToTop; rw [hDCp]; rcases dCp with _ | _ | _ | _ <;> rfl
+                                              rw [← hC.1]
+                                              dsimp only [smA, smB'] at hSmDEq hSmE ⊢
+                                              rw [hSmDEq, hSmE]
+                                              simp only [StackMap.push, StackMap.popN]
+                                            · simp at hC
+                                          · simp at hC
+                                    · simp at hC
+                              exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
+                      | cons _ _ => simp at hChk
+                  | nil => simp at hChk
+              | nil => simp at hChk
+            simp only [hCSOH] at hChk
             by_cases hLen : (func == "len") = true
             · simp only [hLen, ↓reduceIte] at hChk
               have hFunc : func = "len" := beq_iff_eq.mp hLen; subst hFunc
@@ -6550,7 +6753,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
               simp only [hD, hTy] at hChk
               by_cases hTag : (st.tags[d]? == some .bind) = true
               · simp only [hTag, ↓reduceIte] at hChk
-                cases hResT : unaryOpResultType? op to with
+                cases hResT : unaryOpResultTypeS? op to with
                 | none => simp [hResT] at hChk
                 | some resT =>
                     simp only [hResT, Option.some.injEq] at hChk
@@ -6572,7 +6775,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                     have hLoad := runOps_loadBind c hInv.stkInv hD hTagEq hLo
                     let rest1 := if c then stk.stack.eraseIdx d else stk.stack
                     obtain ⟨v, hAnfOp, hStkOp, hMatchV⟩ :=
-                      step_unaryOp_exec op rt ov to resT hMo hResT { stk with stack := ov :: rest1 } rest1 rfl
+                      step_unaryOp_exec_stateful op rt ov to resT hMo hResT { stk with stack := ov :: rest1 } rest1 rfl
                     left
                     refine ⟨anf.addBinding bn v, { stk with stack := v :: rest1 },
                       by rw [evalValuePS_unaryOp]; simp [lookupRef_of_lookupBinding hLo hSho, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
@@ -7102,6 +7305,54 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                 | nil => simp at hChk
             | nil => simp at hChk
           · simp only [hCSO] at hChk
+            by_cases hCSOH : (func == "computeStateOutputHash") = true
+            · simp only [hCSOH, ↓reduceIte] at hChk
+              have hFunc : func = "computeStateOutputHash" := beq_iff_eq.mp hCSOH; subst hFunc
+              cases args with
+              | cons pre r1 =>
+                  cases r1 with
+                  | cons stateBs r2 =>
+                      cases r2 with
+                      | nil =>
+                          cases hC : checkComputeStateOutputHash idx lu outerProt st.γB st.sm st.tags pre stateBs bn with
+                          | none => simp [hC] at hChk
+                          | some resC =>
+                              rcases resC with ⟨sm', tags'⟩
+                              simp only [hC, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
+                              have hLow := lowerValueP_call_computeStateOutputHash progMethods props budget idx lu
+                                outerProt localBindings constInts st.sm bn pre stateBs [] insideBranch arrayElems
+                              rw [hLow]
+                              have hStruct := structureFlatIfs_lowerComputeStateOutputHashOps st.sm bn pre stateBs idx lu outerProt (Lower.hasStateSection props)
+                              have hRun := runOps_computeStateOutputHash_chk (Lower.hasStateSection props) hInv.stkInv hInv.tBind hC
+                              obtain ⟨preBs, stBs, hPreL, hStL, hSm', hBody⟩ := hRun
+                              have hHasEq := hasStateSection_eq_any props
+                              have hNotExtCSOH : String.startsWith "computeStateOutputHash" "extract" = false := by decide +kernel
+                              refine ⟨hStruct.2.trans hSm'.symm, rfl, _, hStruct.1, ?_⟩
+                              cases hOut : ANF.Eval.computeStateOutputHashChecked cp preBs stBs (Lower.hasStateSection props) with
+                              | error e =>
+                                  simp only [hOut] at hBody
+                                  obtain ⟨eStk, hE⟩ := hBody
+                                  right
+                                  refine ⟨e, eStk, ?_, hE⟩
+                                  rw [evalValuePS_call, ← hHasEq]
+                                  simp [List.mapM_cons, List.mapM_nil, hPreL, hStL,
+                                    ANF.Eval.callBuiltinStateful?, hNotExtCSOH,
+                                    ANF.Eval.valueAsBytesNum?, hOut,
+                                    Bind.bind, Except.bind, Pure.pure, Except.pure]
+                              | ok hashBs =>
+                                  simp only [hOut] at hBody
+                                  obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
+                                  left
+                                  refine ⟨anf.addBinding bn (.vBytes hashBs), stk',
+                                    by rw [evalValuePS_call, ← hHasEq]; simp [List.mapM_cons, List.mapM_nil, hPreL, hStL, ANF.Eval.callBuiltinStateful?, hNotExtCSOH, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                    hRunStk,
+                                    ⟨hInv', hAlt'.trans hInv.altEmpty, hInv.propsInv,
+                                     typedBind_addBinding hInv.tBind bn (.vBytes hashBs) .tBytes trivial,
+                                     hInv.tParam, hInv.tProp⟩⟩
+                      | cons _ _ => simp at hChk
+                  | nil => simp at hChk
+              | nil => simp at hChk
+            simp only [hCSOH] at hChk
             by_cases hLen : (func == "len") = true
             · simp only [hLen, ↓reduceIte] at hChk
               have hFunc : func = "len" := beq_iff_eq.mp hLen; subst hFunc

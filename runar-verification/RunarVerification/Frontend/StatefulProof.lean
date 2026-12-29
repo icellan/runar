@@ -1922,7 +1922,7 @@ private theorem evalValuePSNoCall_txCtx_eq_s (props : List ANFProperty) (uc : Bo
       unfold evalValuePSNoCall at h
       cases h1 : lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
       rw [h1] at h; simp only [Bind.bind, Except.bind] at h
-      cases h2 : evalUnaryOp op ov rt with | error _ => rw [h2] at h; cases h | ok res =>
+      cases h2 : evalUnaryOpStateful op ov rt with | error _ => rw [h2] at h; cases h | ok res =>
       rw [h2] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; exact ⟨rfl, rfl⟩
   | call fn args =>
       unfold evalValuePSNoCall at h
@@ -2755,7 +2755,7 @@ theorem evalSExpr_lowerSExpr_eq
           obtain ⟨anf1, hEvB1, hLkO, hP1, hPr1, hOut1, hSf1, hTmp1, hShO1⟩ := hIH
           have hLkORef : lookupRef anf1 (lowerSExpr ctx o).1 = .ok ov := lookupRef_of_lookupBinding_s hLkO hShO1
           simp only [Bind.bind, Except.bind]
-          cases hUn : evalUnaryOp op ov rt with
+          cases hUn : evalUnaryOpStateful op ov rt with
           | error err =>
               simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1,
                 evalBindingsPS, evalValuePS, hLkORef, hUn]

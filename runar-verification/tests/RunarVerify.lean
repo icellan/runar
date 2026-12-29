@@ -66,12 +66,18 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false
     if fold then
       match q.methods.filter (·.isPublic) with
       | [_] =>
-          if CompSim.compSimCFVerifiedB q then
+          if CompSim.compSimStraightLineVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees"
+          else if CompSim.compSimCFVerifiedB q then
             some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees"
+          else if CompSim.compSimStatefulLowSVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS"
           else none
       | _ :: _ :: _ =>
           if CompSim.compSimDispatchVerifiedB q then
             some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees"
+          else if CompSim.compSimStatefulDispatchVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS"
           else none
       | [] => none
     else
@@ -87,6 +93,8 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false
       | _ :: _ :: _ =>
           if CompSim.compSimDispatchVerifiedB q then
             some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_dispatch_acceptAgrees"
+          else if CompSim.compSimStatefulDispatchVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS"
           else none
       | [] => none
   else
@@ -160,8 +168,12 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_cf_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_dispatch_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_nestedCall_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_wotsTail_acceptAgreesClean

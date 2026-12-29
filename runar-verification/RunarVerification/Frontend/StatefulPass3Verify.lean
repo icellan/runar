@@ -964,6 +964,17 @@ private theorem evalSExprsNoCall_forall2_types
                         (evalSExprsNoCall_forall2_types props uc cp es τs vs'
                           (fun e' he' => hElem e' (.tail _ he')) h2 he2)
 
+theorem typecheckUnaryOp_sound_stateful {op : String} {to tout : BaseType} {rt : Option String}
+    {ov out : Value}
+    (hTy : typecheckUnaryOp op to = some tout)
+    (ho : ValueHasType ov to)
+    (hEval : evalUnaryOpStateful op ov rt = .ok out) :
+    ValueHasType out tout := by
+  unfold evalUnaryOpStateful at hEval
+  split at hEval
+  · unfold typecheckUnaryOp at hTy; split at hTy <;> simp_all [ValueHasType]
+  · exact typecheckUnaryOp_sound hTy ho hEval
+
 theorem typecheckSExprNoCall_sound
     (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     {Γp Γprop Γl : TyCtx} {s : SASTState}
@@ -1036,7 +1047,7 @@ theorem typecheckSExprNoCall_sound
           | error _ => rw [heo] at hEval; cases hEval
           | ok ov =>
               rw [heo] at hEval
-              exact typecheckUnaryOp_sound hTy
+              exact typecheckUnaryOp_sound_stateful hTy
                 (typecheckSExprNoCall_sound props uc cp hState o to ov hto heo) hEval
   | .call fn args, τ, v, hTy, hEval => by
       simp only [typecheckSExprNoCall] at hTy
@@ -2265,7 +2276,7 @@ theorem typecheckSExpr_sound
           | error _ => rw [heo] at hEval; cases hEval
           | ok ov =>
               rw [heo] at hEval
-              exact typecheckUnaryOp_sound hTy
+              exact typecheckUnaryOp_sound_stateful hTy
                 (typecheckSExpr_sound props uc cp methods hCons hState o to ov hto heo) hEval
   | .call fn args, τ, v, hTy, hEval => by
       simp only [typecheckSExpr] at hTy

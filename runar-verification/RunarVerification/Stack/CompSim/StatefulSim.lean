@@ -1102,6 +1102,228 @@ theorem runOps_computeStateOutput_stateful {cp : ByteArray} {sm : StackMap} {tag
                 have hPushC := statefulInv_push_bind hPopC bn (.vBytes (amt8 ++ vi ++ (cp ++ stateBs)))
                 simpa [stkC, stkB', smC, smB', smA', tB', tA', cA, cB, cC, allOps, StackState.push] using hPushC
 
+private theorem runOps_tailSlice_csoh (fromEnd len : Nat) (hFL : len ≤ fromEnd)
+    (v : Value) (pre : ByteArray) (rest : List Value) (s : StackState)
+    (hV : asBytesNum? v = some pre) (hStk : s.stack = v :: rest) :
+    (fromEnd ≤ pre.size →
+      runOps [.opcode "OP_SIZE", .push (.bigint (fromEnd : Int)), .opcode "OP_SUB",
+              .opcode "OP_SPLIT", .nip,
+              .push (.bigint (len : Int)), .opcode "OP_SPLIT", .drop] s =
+        .ok { s with stack := .vBytes (pre.extract (pre.size - fromEnd) (pre.size - (fromEnd - len))) :: rest }) ∧
+    (pre.size < fromEnd →
+      ∃ e, runOps [.opcode "OP_SIZE", .push (.bigint (fromEnd : Int)), .opcode "OP_SUB",
+                   .opcode "OP_SPLIT", .nip,
+                   .push (.bigint (len : Int)), .opcode "OP_SPLIT", .drop] s = .error e) := by
+  cases s with | mk st alt out pr preImg =>
+  simp only at hStk; subst hStk
+  have hNN2 : ¬((len : Int) < 0) := by omega
+  have hTN2 : (len : Int).toNat = len := rfl
+  constructor
+  · intro hLe
+    have hDiffNN : ¬(((pre.size : Int) - (fromEnd : Int)) < 0) := by omega
+    have hDiffTN : ((pre.size : Int) - (fromEnd : Int)).toNat = pre.size - fromEnd := by omega
+    have hNG1 : ¬(pre.size < pre.size - fromEnd) := by omega
+    have hNG2 : ¬(pre.size - (pre.size - fromEnd) < len) := by omega
+    have hEx : (pre.extract (pre.size - fromEnd) pre.size).extract 0 len =
+        pre.extract (pre.size - fromEnd) (pre.size - (fromEnd - len)) := by
+      have h1 := byteArray_extract_extract_zero pre (pre.size - fromEnd) len (by omega)
+      have hArith : pre.size - fromEnd + len = pre.size - (fromEnd - len) := by omega
+      rw [hArith] at h1; exact h1
+    simp [runOps, stepNonIf, runOpcode, popN, liftIntBinNum, applyNip, applyDrop,
+      StackState.push, StackState.pop?, asNonNegativeNatNum?,
+      asNum?, asInt?, hV, hDiffNN, hDiffTN, hNG1, hNN2, hTN2, hNG2, hEx]
+  · intro hLt
+    have hNeg : ((pre.size : Int) - (fromEnd : Int)) < 0 := by omega
+    exact ⟨EvalError.typeError "OP_SPLIT expects bytes and non-negative index", by
+      simp [runOps, stepNonIf, runOpcode, popN, liftIntBinNum,
+        StackState.push, StackState.pop?, asNonNegativeNatNum?,
+        asNum?, asInt?, hV, hNeg]⟩
+
+/-- Exact stack execution of `lowerComputeStateOutputHashOpsStruct` (Wave 84 / F-0052). -/
+theorem runOps_computeStateOutputHash_stateful {cp : ByteArray} {sm : StackMap} {tags : List STag}
+    {anf : ANF.Eval.State} {stk : StackState}
+    {bn preRef stateRef : String} {ci : Nat} {lu : List (String × Nat)} {outerProt : List String}
+    {preBs stateBs : ByteArray}
+    {dState dPre dCp : Nat} (hasState : Bool := true)
+    (hInv : StatefulInv cp sm tags anf stk)
+    (hStateV : anf.lookupBinding stateRef = some (.vBytes stateBs))
+    (hPreV : anf.lookupBinding preRef = some (.vBytes preBs))
+    (hDState : sm.depth? stateRef = some dState)
+    (hTState : tags[dState]? = some .bind)
+    (hDPre : let ops := [preRef, stateRef]
+             let smA := (Lower.loadRefOperand sm stateRef ops ci lu outerProt).2
+             smA.depth? preRef = some dPre)
+    (hTPre : let ops := [preRef, stateRef]
+             let cA := Lower.operandConsume lu outerProt stateRef ops ci
+             (bringToTopSTags tags dState cA)[dPre]? = some .bind)
+    (hDCp : let ops := [preRef, stateRef]
+            let smA := (Lower.loadRefOperand sm stateRef ops ci lu outerProt).2
+            let smB' := (Lower.loadRefOperand smA preRef ops ci lu outerProt).2.popN 1
+            smB'.depth? "_codePart" = some dCp)
+    (hTCp : let ops := [preRef, stateRef]
+            let cA := Lower.operandConsume lu outerProt stateRef ops ci
+            let cB := Lower.operandConsume lu outerProt preRef ops ci
+            let tA := bringToTopSTags tags dState cA
+            ((bringToTopSTags tA dPre cB).drop 1)[dCp]? = some .codePart) :
+    let (ops, smF) := lowerComputeStateOutputHashOpsStruct sm bn preRef stateRef ci lu outerProt hasState
+    let allOps := [preRef, stateRef]
+    let cA := Lower.operandConsume lu outerProt stateRef allOps ci
+    let cB := Lower.operandConsume lu outerProt preRef allOps ci
+    let tA := bringToTopSTags tags dState cA
+    let tB' := (bringToTopSTags tA dPre cB).drop 1
+    let smA := (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).2
+    let smB' := (Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1
+    let smTail := smB'.popN 1
+    match computeStateOutputHashChecked cp preBs stateBs hasState with
+    | .ok hashBs =>
+        ∃ stk',
+          runOps ops stk = .ok stk' ∧
+          stk'.altstack = stk.altstack ∧
+          StatefulInv cp smF (.bind :: maskBindTags smTail (tB'.drop 1) bn) (anf.addBinding bn (.vBytes hashBs)) stk'
+    | .error _ =>
+        ∃ e, runOps ops stk = .error e := by
+  unfold lowerComputeStateOutputHashOpsStruct
+  dsimp only
+  let allOps := [preRef, stateRef]
+  let cA := Lower.operandConsume lu outerProt stateRef allOps ci
+  let cB := Lower.operandConsume lu outerProt preRef allOps ci
+  have hLA := runOps_loadBind cA hInv hDState hTState hStateV
+  let restA := if cA then stk.stack.eraseIdx dState else stk.stack
+  let stkA : StackState := { stk with stack := .vBytes stateBs :: restA }
+  have hRunA : runOps (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).1 stk = .ok stkA := hLA.1
+  have hInvA : StatefulInv cp (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).2
+      (bringToTopSTags tags dState cA) anf stkA := hLA.2.2
+  let smA := (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).2
+  let tA := bringToTopSTags tags dState cA
+  have hLB := runOps_loadBind cB hInvA hDPre hTPre hPreV
+  let restB := if cB then stkA.stack.eraseIdx dPre else stkA.stack
+  let stkB : StackState := { stkA with stack := .vBytes preBs :: restB }
+  have hRunB : runOps (Lower.loadRefOperand smA preRef allOps ci lu outerProt).1 stkA = .ok stkB := hLB.1
+  let smB' := (Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1
+  let tB' := (bringToTopSTags tA dPre cB).drop 1
+  have hSmDEq : (((Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1).push "_amount").popN 1 = smB' := by
+    simp [smB', StackMap.push, StackMap.popN]
+  let sF : List StackOp := if hasState then [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] else []
+  have hReass :
+      (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).1 ++
+      (Lower.loadRefOperand smA preRef allOps ci lu outerProt).1 ++
+      [.opcode "OP_SIZE", .push (.bigint 52), .opcode "OP_SUB", .opcode "OP_SPLIT", .nip,
+       .push (.bigint 8), .opcode "OP_SPLIT", .drop] ++
+      [.opcode "OP_TOALTSTACK"] ++
+      (Lower.bringToTop ((((Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1).push "_amount").popN 1) "_codePart" false).1 ++
+      sF ++ [.swap, .opcode "OP_CAT"] ++
+      ([.opcode "OP_SIZE"] ++ varintEncodingOpsStruct) ++
+      [.swap, .opcode "OP_CAT"] ++
+      [.opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"] ++
+      [.opcode "OP_HASH256"] =
+      (Lower.loadRefOperand sm stateRef allOps ci lu outerProt).1 ++
+      (Lower.loadRefOperand smA preRef allOps ci lu outerProt).1 ++
+      [.opcode "OP_SIZE", .push (.bigint 52), .opcode "OP_SUB", .opcode "OP_SPLIT", .nip,
+       .push (.bigint 8), .opcode "OP_SPLIT", .drop] ++
+      [.opcode "OP_TOALTSTACK"] ++
+      (Lower.bringToTop smB' "_codePart" false).1 ++
+      (sF ++ [.swap, .opcode "OP_CAT", .opcode "OP_SIZE"] ++
+       varintEncodingOpsStruct ++
+       [.swap, .opcode "OP_CAT", .opcode "OP_FROMALTSTACK", .swap, .opcode "OP_CAT"]) ++
+      [.opcode "OP_HASH256"] := by
+    rw [hSmDEq]; simp [List.append_assoc]
+  rw [hReass]
+  unfold computeStateOutputHashChecked
+  have hT := runOps_tailSlice_csoh 52 8 (by omega) (.vBytes preBs) preBs restB stkB rfl rfl
+  simp only [show ((52 : Nat) : Int) = 52 from rfl, show ((8 : Nat) : Int) = 8 from rfl] at hT
+  by_cases hLt52 : preBs.size < 52
+  · simp only [hLt52, ↓reduceIte]
+    obtain ⟨e, he⟩ := hT.2 hLt52
+    refine ⟨e, ?_⟩
+    rw [runOps_append, runOps_append, runOps_append, runOps_append, runOps_append, runOps_append, hRunA]; dsimp only
+    rw [hRunB]; dsimp only
+    rw [he]
+  · simp only [hLt52, ↓reduceIte, Bind.bind, Except.bind]
+    have hGe52 : 52 ≤ preBs.size := Nat.le_of_not_lt hLt52
+    let amt8 := preBs.extract (preBs.size - 52) (preBs.size - 44)
+    have hRunSlice :
+        runOps [.opcode "OP_SIZE", .push (.bigint 52), .opcode "OP_SUB", .opcode "OP_SPLIT", .nip,
+                .push (.bigint 8), .opcode "OP_SPLIT", .drop] stkB =
+          .ok { stkB with stack := .vBytes amt8 :: restB } := by
+      have hSub : preBs.size - 52 + 8 = preBs.size - 44 := by omega
+      simpa [amt8, hSub] using hT.1 hGe52
+    let stkB' : StackState := { stk with stack := restB, altstack := .vBytes amt8 :: stk.altstack }
+    have hRunAlt : runOps [.opcode "OP_TOALTSTACK"] { stkB with stack := .vBytes amt8 :: restB } = .ok stkB' := by
+      simp [stkB, stkA, stkB', runOps, stepNonIf, runOpcode, StackState.pop?]
+    have hInvB' : StatefulInv cp smB' tB' anf stkB' := by
+      have hP := statefulInv_withAlt (statefulInv_popN hLB.2.2 1) (.vBytes amt8 :: stk.altstack)
+      simpa [stkB', stkA, smB', tB', tA, smA, restB, cA, cB, allOps] using hP
+    have hTopB' : ∃ restC, restB = .vBytes stateBs :: restC := by
+      by_cases hEqRef : preRef = stateRef
+      · subst hEqRef
+        have hCBFalse : cB = false := by
+          unfold cB Lower.operandConsume
+          simp [allOps]
+        exact ⟨restA, by simp [restB, stkA, hCBFalse]⟩
+      · have hDPreNe0 : dPre ≠ 0 := by
+          intro h0; subst h0
+          have hSmA : smA = some stateRef :: (if cA then sm.eraseIdx dState else sm) := hLA.2.1
+          have hHd : smA.depth? preRef = some 0 := hDPre
+          have ⟨_, hGet⟩ := depth?_some_getElem? hHd
+          rw [hSmA] at hGet; simp at hGet
+          exact hEqRef hGet.symm
+        cases dPre with
+        | zero => exact absurd rfl hDPreNe0
+        | succ d' =>
+            refine ⟨if cB then restA.eraseIdx d' else restA, ?_⟩
+            cases hcB : cB <;> simp [restB, stkA, hcB]
+    obtain ⟨restC, hRestB⟩ := hTopB'
+    have hLD := runOps_loadCodePart hInvB' hDCp hTCp
+    have hSmTailEq :
+        ((((((Lower.bringToTop ((((Lower.loadRefOperand smA preRef allOps ci lu outerProt).2.popN 1).push "_amount").popN 1)
+          "_codePart" false).2.popN 1).push "_codeRet").popN 1).push "_varint").popN 1).popN 1 =
+        smB'.popN 1 := by
+      rw [hSmDEq, hLD.2.1]; simp [StackMap.push, StackMap.popN]
+    rw [runOps_append, runOps_append, runOps_append, runOps_append, runOps_append, runOps_append, hRunA]; dsimp only
+    rw [hRunB]; dsimp only
+    rw [hRunSlice]; dsimp only
+    rw [hRunAlt]; dsimp only
+    rw [hLD.1]; dsimp only
+    cases hasState with
+    | true =>
+        simp only [sF, ↓reduceIte]
+        have hListEq : ([StackOp.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT"] ++
+            [.swap, .opcode "OP_CAT", .opcode "OP_SIZE"]) =
+            [.push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT", .swap, .opcode "OP_CAT", .opcode "OP_SIZE"] := rfl
+        rw [hListEq]
+        have hTail := runOps_computeStateOutputTail cp (.vBytes stateBs) stateBs amt8 restC stk.altstack
+          (stkB'.push (.vBytes cp)) rfl (by simp [stkB', StackState.push, hRestB]) rfl
+        cases hVi : encodeVarIntChecked (cp ++ ByteArray.mk #[0x6a] ++ stateBs).size with
+        | error e =>
+            simp only [hVi] at hTail ⊢
+            obtain ⟨e', he'⟩ := hTail
+            exact ⟨e', by rw [he']⟩
+        | ok vi =>
+            simp only [hVi] at hTail ⊢
+            rw [hSmTailEq]
+            refine ⟨{ stk with stack := .vBytes (Crypto.hash256 (amt8 ++ vi ++ (cp ++ ByteArray.mk #[0x6a] ++ stateBs))) :: restC }, ?_, rfl, ?_⟩
+            · rw [hTail]; simp [stkB', runOps, stepNonIf, runOpcode, liftBytesNumUnary, StackState.push, StackState.pop?, asBytesNum?, asBytes?]
+            · have hPopB := statefulInv_withAlt (statefulInv_popN hInvB' 1) stk.altstack
+              have hPushB := statefulInv_push_bind hPopB bn (.vBytes (Crypto.hash256 (amt8 ++ vi ++ (cp ++ ByteArray.mk #[0x6a] ++ stateBs))))
+              simpa [stkB', hRestB, smB', smA, tB', tA, cA, cB, allOps, StackState.push] using hPushB
+    | false =>
+        simp only [sF, Bool.false_eq_true, ↓reduceIte, List.nil_append]
+        have hTail := runOps_computeStateOutputTail_noState cp (.vBytes stateBs) stateBs amt8 restC stk.altstack
+          (stkB'.push (.vBytes cp)) rfl (by simp [stkB', StackState.push, hRestB]) rfl
+        cases hVi : encodeVarIntChecked (cp ++ stateBs).size with
+        | error e =>
+            simp only [hVi] at hTail ⊢
+            obtain ⟨e', he'⟩ := hTail
+            exact ⟨e', by rw [he']⟩
+        | ok vi =>
+            simp only [hVi] at hTail ⊢
+            rw [hSmTailEq]
+            refine ⟨{ stk with stack := .vBytes (Crypto.hash256 (amt8 ++ vi ++ (cp ++ stateBs))) :: restC }, ?_, rfl, ?_⟩
+            · rw [hTail]; simp [stkB', runOps, stepNonIf, runOpcode, liftBytesNumUnary, StackState.push, StackState.pop?, asBytesNum?, asBytes?]
+            · have hPopB := statefulInv_withAlt (statefulInv_popN hInvB' 1) stk.altstack
+              have hPushB := statefulInv_push_bind hPopB bn (.vBytes (Crypto.hash256 (amt8 ++ vi ++ (cp ++ stateBs))))
+              simpa [stkB', hRestB, smB', smA, tB', tA, cA, cB, allOps, StackState.push] using hPushB
+
 /-- Single-property step of `getStateScriptPropLiveStruct`. -/
 def checkGetStateProp (outerProt : List String) (sm : StackMap) (tags : List STag)
     (untouched : List String) (prop : ANFProperty) :
