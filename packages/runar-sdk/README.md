@@ -48,7 +48,7 @@ npm install runar-sdk
 yarn add runar-sdk
 ```
 
-The SDK requires Node.js 18 or newer (uses native `fetch` and Web Crypto). It is published as ESM only. `@bsv/sdk` is a runtime dependency and is installed automatically.
+The SDK requires Node.js 22.12 or newer (uses native `fetch` and Web Crypto). It is published as ESM only. `@bsv/sdk` is a runtime dependency and is installed automatically.
 
 If you also want to compile contracts in-process, install the compiler:
 

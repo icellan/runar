@@ -50,9 +50,9 @@ keeps the script it was created with. This list is not complete.
 - `runar init` (TypeScript) depends on the `runar-*` release line of the CLI that wrote the project, not `^0.5.0`, and
   takes the CLI's own `vitest` range.
 - `scripts/bump-version.sh` and `scripts/release.sh` run under GNU `sed` and `mktemp` as well as BSD.
-- The repository needs Node.js 22.12 or newer (`engines.node` said 20).
-- A version bump now moves the `compilers/go` requirement in `packages/runar-go/go.mod`. It stayed at the previous
-  version. `go get` of the Go modules is still not supported.
+- The repository needs Node.js 22.12 or newer (`engines.node` said 20). The READMEs and `CONTRIBUTING.md` say the same.
+- A version bump now moves the `compilers/go` requirement in `packages/runar-go/go.mod` and `integration/go/go.mod`.
+  It stayed at the previous version. `go get` of the Go modules is still not supported.
 - `runar-zig` is installed as a path dependency on a checkout. The documented release archive URL named a tag that no
   release creates, and the repository root is not a Zig package.
 

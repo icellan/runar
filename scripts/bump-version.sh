@@ -587,9 +587,13 @@ bump_version() {
 
   # Go: runar-go requires compilers/go, and release.sh tags both on the release
   # commit, so the required version is the one being released (F-0295).
-  sed_i "s|\(github\.com/icellan/runar/compilers/go\) v$OLD\$|\1 v$NEW|" \
-    "$ROOT/packages/runar-go/go.mod"
-  echo "  ✓ packages/runar-go/go.mod (compilers/go requirement)"
+  # integration/go requires it too and reaches runar-go through a replace: left
+  # behind, its GOWORK=off build stops at "updates to go.mod needed".
+  local gomod
+  for gomod in "$ROOT/packages/runar-go/go.mod" "$ROOT/integration/go/go.mod"; do
+    sed_i "s|\(github\.com/icellan/runar/compilers/go\) v$OLD\$|\1 v$NEW|" "$gomod"
+    echo "  ✓ ${gomod#"$ROOT"/} (compilers/go requirement)"
+  done
 
   # Regenerate all Cargo.lock files
   sync_locks

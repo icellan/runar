@@ -561,7 +561,7 @@ docs/                 # Documentation + format guides
 
 ### Prerequisites
 
-- **Node.js** >= 20, **pnpm** 9.15+
+- **Node.js** >= 22.12, **pnpm** 9.15+
 - **Go** 1.26+ (for Go compiler and Go contract tests)
 - **Rust** 1.75+ (for Rust compiler and Rust contract tests)
 - **Ruby** 3.0+ (for the Ruby compiler and Ruby contract tests)

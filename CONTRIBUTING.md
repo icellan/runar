@@ -35,7 +35,7 @@ non-negotiable:
 
 ## Build & Test
 
-Set up the repo (Node >= 20, pnpm 9.15+; plus Go 1.26+, Rust 1.75+, Python
+Set up the repo (Node >= 22.12, pnpm 9.15+; plus Go 1.26+, Rust 1.75+, Python
 3.10+, and the Zig/Ruby/Java toolchains for those tiers):
 
 ```bash

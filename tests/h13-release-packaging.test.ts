@@ -40,6 +40,15 @@ describe('F-0287: the root engines.node floor covers the locked dependencies', (
     const declared = (JSON.parse(read('package.json')) as { engines: { node: string } }).engines.node;
     expect(read('docs/getting-started.md')).toContain(`| **Node.js** | ${declared.replace('>=', '')}+`);
   });
+
+  it.each([
+    ['README.md', (v: string) => `**Node.js** >= ${v},`],
+    ['CONTRIBUTING.md', (v: string) => `(Node >= ${v},`],
+    ['packages/runar-sdk/README.md', (v: string) => `requires Node.js ${v} or newer`],
+  ])('%s states the same floor', (file, sentence) => {
+    const declared = (JSON.parse(read('package.json')) as { engines: { node: string } }).engines.node;
+    expect(read(file)).toContain(sentence(declared.replace('>=', '').replace(/\.0$/, '')));
+  });
 });
 
 describe('F-0295: release messages and the Zig install instructions', () => {

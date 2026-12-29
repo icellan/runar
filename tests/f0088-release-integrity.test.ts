@@ -265,7 +265,7 @@ function expectNothingIrreversible(log: string, ctx: string): void {
 beforeAll(() => {
   base = mkdtempSync(join(tmpdir(), 'f0088-'));
   template = join(base, 'template');
-  for (const rel of new Set([...bumpPaths(), 'packages/runar-go/go.mod'])) {
+  for (const rel of new Set([...bumpPaths(), 'packages/runar-go/go.mod', 'integration/go/go.mod'])) {
     mkdirSync(dirname(join(template, rel)), { recursive: true });
     copyFileSync(join(ROOT, rel), join(template, rel));
   }
@@ -418,6 +418,10 @@ describe('F-0295: the bump moves the compilers/go requirement of runar-go', () =
     const gomod = readFileSync(join(r.work, 'packages/runar-go/go.mod'), 'utf8');
     expect(gomod).toMatch(/^\tgithub\.com\/icellan\/runar\/compilers\/go v9\.9\.9$/m);
     expect(git(r.work, 'show', '--name-only', '--format=', 'HEAD')).toContain('packages/runar-go/go.mod');
+    // integration/go requires compilers/go too and reaches runar-go through a
+    // replace; left behind, its GOWORK=off build asks for `go mod tidy`.
+    const integration = readFileSync(join(r.work, 'integration/go/go.mod'), 'utf8');
+    expect(integration).toMatch(/^\tgithub\.com\/icellan\/runar\/compilers\/go v9\.9\.9$/m);
   });
 });
 
