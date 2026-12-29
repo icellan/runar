@@ -46,4 +46,18 @@ RSpec.describe 'F-0248 object keys with the same JSON form' do
   it 'still refuses a key that is not a String or Symbol' do
     expect { envelope.canonical_json({ 1 => 2 }) }.to raise_error(KeyError)
   end
+
+  [nil, false].each do |key|
+    it "refuses the key #{key.inspect}, also when nested" do
+      [{ key => 1 }, { 'a' => { key => 1, 'b' => 2 } }, [{ key => 1 }]].each do |v|
+        expect { envelope.canonical_json(v) }.to raise_error(KeyError)
+      end
+    end
+
+    it "sign_envelope refuses a nested key #{key.inspect} without calling the signer" do
+      signer = ->(_digest) { raise 'signer was called' }
+      expect { envelope.sign_envelope(data: { 'a' => { key => 1 } }, signer: signer, pubkey: '02', now_ms: 1) }
+        .to raise_error(KeyError)
+    end
+  end
 end

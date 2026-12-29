@@ -279,8 +279,11 @@ module Runar
           # G1: depth guard on entry to the container, before children.
           raise ArgumentError, "canonical JSON: nesting exceeds #{MAX_WIRE_NESTING}" if depth > MAX_WIRE_NESTING
 
-          bad = value.keys.find { |k| !k.is_a?(String) && !k.is_a?(Symbol) }
-          raise KeyError, "canonical JSON: object key #{bad.inspect} is not a String or Symbol" if bad
+          # any?, not find: a nil or false key is itself falsy.
+          bad_key = ->(k) { !k.is_a?(String) && !k.is_a?(Symbol) }
+          if value.keys.any?(&bad_key)
+            raise KeyError, "canonical JSON: object key #{value.keys.find(&bad_key).inspect} is not a String or Symbol"
+          end
 
           # Sort keys by UTF-16 code-unit order.
           entries = unique_string_keys(value).sort_by { |k, _| k.encode('UTF-16BE').bytes }

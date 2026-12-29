@@ -17,15 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An output deployed from another version of the contract, or compiled by another compiler version with a different script,
   is refused too. Reconnect with the artifact it was deployed from.
 
-### SDKs: ordinal and token outputs are not spent as fee inputs (F-0198)
+### SDKs: funding listings hold bare P2PKH outputs only (F-0198)
 
 - **BREAKING:** `getUtxos` of the WhatsOnChain, RPC and GorillaPool providers returns only outputs whose script is exactly
-  a 25-byte P2PKH, in all seven SDKs. It returned everything the service listed for the address, so `deploy` and `call`
-  could spend an inscription or a BSV-20/BSV-21 output for fees and destroy it. GorillaPool already left out outputs with
-  an `origin`; an inscription without one was still returned.
-- An address that holds only such outputs now has no funds: `deploy` and `call` refuse instead of spending them.
-- Not covered: an ordinal in a bare P2PKH output has the script of a plain coin. Keep ordinals on a separate address. A
-  provider of your own has to filter its own listing.
+  a 25-byte P2PKH, in all seven SDKs. They returned every output the service listed for the address, and `deploy` and
+  `call` take their fee inputs from that list.
+- On GorillaPool this closes a real case: an inscription around a P2PKH without an `origin` could be spent for fees, which
+  destroys it. For WhatsOnChain and RPC it is a precaution; they are not known to list such outputs for an address.
+- An address that holds only other outputs now has no funds: `deploy` and `call` refuse instead of spending them.
+- **Not covered:** an ordinal in a bare P2PKH output, where a transferred 1-sat ordinal normally sits. Its script is that
+  of a plain coin, so WhatsOnChain and RPC still list it and it can still be spent for fees. Keep ordinals on a separate
+  address. A provider of your own has to filter its own listing.
 
 ### Ruby SDK: `LocalSigner` loads no `bsv-sdk` gem (F-0261)
 
