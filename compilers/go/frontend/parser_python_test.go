@@ -191,3 +191,38 @@ class HashCheck(SmartContract):
 		t.Errorf("expected method name checkHash (camelCase), got %s", c.Methods[0].Name)
 	}
 }
+
+// F-0216: a backslash escapes the next character in a triple-quoted string, as
+// in CPython, so an escaped quote never closes it. The string used to end at
+// the escaped quote, and the next docstring then swallowed the check_sig.
+func TestParsePython_F0216_EscapedQuoteDoesNotCloseDocstring(t *testing.T) {
+	head := `from runar import SmartContract, PubKey, Sig, public, assert_, check_sig
+
+class T(SmartContract):
+    pk: PubKey
+
+    def __init__(self, pk: PubKey):
+        super().__init__(pk)
+        self.pk = pk
+
+    @public
+    def unlock(self, sig: Sig):
+`
+	for _, doc := range []string{
+		"        \"\"\"a \\\"\"\" \"\"\"\n",
+		"        \"\"\"a\n        b \\\"\"\"\n        \"\"\"\n",
+	} {
+		src := head + doc + "        assert_(check_sig(sig, self.pk))\n        \"\"\"# end\"\"\"\n"
+		r := ParseSource([]byte(src), "T.runar.py")
+		if len(r.Errors) > 0 {
+			t.Fatalf("%q: %v", doc, r.ErrorStrings())
+		}
+		if n := len(r.Contract.Methods[0].Body); n != 1 {
+			t.Errorf("%q: %d statements, want the check_sig assert", doc, n)
+		}
+	}
+	r := ParseSource([]byte(head+"        \"\"\"a \\\"\"\"\n        assert_(check_sig(sig, self.pk))\n"), "T.runar.py")
+	if len(r.Errors) == 0 || !strings.Contains(r.ErrorStrings()[0], UnterminatedStringLiteralMsg) {
+		t.Errorf("an escaped quote closed the string: %v", r.ErrorStrings())
+	}
+}

@@ -335,6 +335,12 @@ func (p *pyParser) tokenizeRaw(source string) []pyToken {
 					if source[i] == quote && source[i+1] == quote && source[i+2] == quote {
 						break
 					}
+					// F-0216: a backslash escapes the next character, so an
+					// escaped quote never closes the string (CPython).
+					if source[i] == '\\' {
+						i++
+						col++
+					}
 					if source[i] == '\n' {
 						line++
 						col = 0

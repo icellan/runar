@@ -468,6 +468,11 @@ def _tokenize_raw(source: str, lex: list | None = None, file_name: str = "") -> 
                 while i + 2 < n:
                     if source[i] == quote and source[i + 1] == quote and source[i + 2] == quote:
                         break
+                    # F-0216: a backslash escapes the next character, so an
+                    # escaped quote never closes the string (CPython).
+                    if source[i] == "\\":
+                        i += 1
+                        col += 1
                     if source[i] == "\n":
                         line += 1
                         col = 0

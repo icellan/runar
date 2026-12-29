@@ -586,6 +586,12 @@ public final class PyParser {
                             && source.charAt(i + 2) == quote) {
                             break;
                         }
+                        // F-0216: a backslash escapes the next character, so an
+                        // escaped quote never closes the string (CPython).
+                        if (source.charAt(i) == '\\') {
+                            i++;
+                            col++;
+                        }
                         if (source.charAt(i) == '\n') {
                             line++;
                             col = 0;

@@ -25,7 +25,7 @@ import { PY_STATEMENT_LINE_BREAK } from '../errors.js';
  * `# comment` or trailing whitespace, multi-line) still compile and keep the
  * check_sig (`7600ad827700a0`).
  * What it does NOT prove: anything about the other six tiers (their own
- * f0185 tests), nor escaped quotes inside triple-quoted strings (F-0216).
+ * f0185 tests).
  */
 
 const HEAD =
@@ -94,6 +94,9 @@ const ACCEPTED: Array<[string, string]> = [
   ["''' docstring + trailing spaces", claim(`        '''Verify.'''   \n        ${CHECK}\n`)],
   ['two-line docstring + comment', claim(`        """Verify\n        more."""  # c\n        ${CHECK}\n`)],
   ['two-line docstring alone', claim(`        """Verify\n        more."""\n        ${CHECK}\n`)],
+  // F-0216: an escaped quote does not close the string.
+  ['escaped quotes, one line', claim(`        """a \\""" """\n        ${CHECK}\n        """# end"""\n`)],
+  ['escaped quotes, later line', claim(`        """a\n        b \\"""\n        """\n        ${CHECK}\n        """# end"""\n`)],
 ];
 
 describe('F-0185: no statement after a closing triple quote is dropped (.runar.py)', () => {

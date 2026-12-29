@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (Go compiler):** a length that is not an integer literal (`[1+1]T{...}`) is refused, as in the other compilers.
 - Accepted literals compile to the same bytes.
 
+### Compilers (`.runar.py`): an escaped quote no longer ends a docstring (F-0216)
+
+- **BREAKING:** in a triple-quoted string a backslash escapes the next character, as in Python. All seven compilers ended
+  the string at `\"""`. A later docstring could then swallow the statements in between without an error, a
+  `check_sig` among them, and the compiled script did not check the signature.
+- A source whose only closing quotes are escaped is now refused as an unterminated string.
+- No contract in this repository uses these shapes, and other programs compile to the same bytes.
+
 ### SDK (Go, Python, Ruby): the loopback check for RPC credentials matches ASCII only
 
 - `http://localho\u017ft` (U+017F, long s) passed as `localhost` through Unicode case folding, so `RPCProvider` did not

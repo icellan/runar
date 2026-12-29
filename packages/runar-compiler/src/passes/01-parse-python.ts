@@ -177,6 +177,17 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     errors.push(makeDiagnostic(UNTERMINATED_STRING_LITERAL, 'error', { file, line, column }));
   }
 
+  // F-0216: the index of the closing triple quote at or after `from`, or -1. A
+  // backslash escapes the next character, so an escaped quote never closes the
+  // string (CPython); one at the end of the line escapes the line break.
+  function findTripleClose(line: string, quote: string, from: number): number {
+    for (let i = from; i < line.length; i++) {
+      if (line[i] === '\\') i++;
+      else if (line.startsWith(quote, i)) return i;
+    }
+    return -1;
+  }
+
   // F-0185: only whitespace or a `#` comment may follow a closing triple
   // quote on its line. These lines are skipped whole, so any code there would
   // otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
@@ -203,7 +214,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
 
     // If we're inside a multi-line triple-quoted string, skip until closing.
     if (inTripleQuote !== null) {
-      const closeAt = line.indexOf(inTripleQuote);
+      const closeAt = findTripleClose(line, inTripleQuote, 0);
       if (closeAt !== -1) {
         refuseCodeAfterClose(line, closeAt + 3, lineNum);
         inTripleQuote = null;
@@ -223,7 +234,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     if (stripped.startsWith('"""') || stripped.startsWith("'''")) {
       const quote = stripped.substring(0, 3);
       // Check if the closing triple-quote is on the same line (after position 3)
-      const closeIdx = stripped.indexOf(quote, 3);
+      const closeIdx = findTripleClose(stripped, quote, 3);
       if (closeIdx === -1) {
         // Multi-line docstring: skip until closing quote found
         inTripleQuote = quote;
@@ -402,7 +413,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
           const tripleQuote = ch + ch + ch;
           pos += 3; // skip opening triple-quote
           // Check if closing triple-quote is on this same line
-          const closeIdx = line.indexOf(tripleQuote, pos);
+          const closeIdx = findTripleClose(line, tripleQuote, pos);
           if (closeIdx !== -1) {
             pos = closeIdx + 3; // skip to after closing triple-quote
           } else {

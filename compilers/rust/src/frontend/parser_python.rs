@@ -556,6 +556,21 @@ fn refuse_code_after_close(line: &str, after_close: usize, file: &str, line_num:
     }
 }
 
+/// F-0216: the byte offset of the closing triple quote `needle` in `text`. A
+/// backslash escapes the next character, so an escaped quote never closes the
+/// string (CPython); one at the end of the line escapes the line break.
+fn find_triple_close(text: &str, needle: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if text[i..].starts_with(needle) {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// X-0006: replace every `\r` not followed by `\n` with `\n`.
 fn normalize_lone_cr(source: &str) -> std::borrow::Cow<'_, str> {
     if !source.contains('\r') {
@@ -606,7 +621,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
         // until we find the closing triple-quote.
         if let Some(q) = in_triple_quote {
             let needle: String = std::iter::repeat(q).take(3).collect();
-            if let Some(close_at) = line.find(&needle) {
+            if let Some(close_at) = find_triple_close(line, &needle) {
                 refuse_code_after_close(line, close_at + 3, file, line_num, errors);
                 in_triple_quote = None;
             }
@@ -625,7 +640,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
             let needle: String = std::iter::repeat(q).take(3).collect();
             // Check for closing triple-quote on the same line (after the opener)
             let after_open = &stripped[3..];
-            if let Some(close_rel) = after_open.find(&needle) {
+            if let Some(close_rel) = find_triple_close(after_open, &needle) {
                 // Single-line docstring
                 let after_close = (line.len() - stripped.len()) + 3 + close_rel + 3;
                 refuse_code_after_close(line, after_close, file, line_num, errors);
@@ -928,6 +943,10 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
                             && chars[pos + 2] == quote
                         {
                             break;
+                        }
+                        // F-0216: see find_triple_close.
+                        if chars[pos] == '\\' {
+                            pos += 1;
                         }
                         pos += 1;
                     }

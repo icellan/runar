@@ -341,6 +341,22 @@ module RunarCompiler
     # NEWLINE tokens are emitted at the end of each significant line.
     # -----------------------------------------------------------------------
 
+    # F-0216: the index of the closing triple quote at or after `from`, or nil. A
+    # backslash escapes the next character, so an escaped quote never closes the
+    # string (CPython); one at the end of the line escapes the line break.
+    def self.find_triple_close(line, quote, from)
+      i = from
+      while i < line.length
+        if line[i] == "\\"
+          i += 1
+        elsif line[i, 3] == quote
+          return i
+        end
+        i += 1
+      end
+      nil
+    end
+
     # F-0185: only whitespace or a `#` comment may follow a closing triple
     # quote on its line. The tokenizer skips such lines whole, so any code
     # there would otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
@@ -374,7 +390,7 @@ module RunarCompiler
 
         # If inside a multi-line triple-quoted string, skip until closing
         if in_triple_quote
-          close_at = line.index(in_triple_quote)
+          close_at = find_triple_close(line, in_triple_quote, 0)
           if close_at
             refuse_code_after_close(line, close_at + 3, lex, file_name, line_num)
             in_triple_quote = nil
@@ -389,7 +405,7 @@ module RunarCompiler
         # Skip standalone triple-quoted docstrings
         if stripped.start_with?('"""') || stripped.start_with?("'''")
           quote = stripped[0, 3]
-          close_idx = stripped.index(quote, 3)
+          close_idx = find_triple_close(stripped, quote, 3)
           if close_idx.nil?
             in_triple_quote = quote
             triple_start = [line_num, line.length - stripped.length + 1]
@@ -478,7 +494,7 @@ module RunarCompiler
             if pos + 2 < line.length && line[pos + 1] == ch && line[pos + 2] == ch
               triple = ch * 3
               pos += 3
-              close_idx = line.index(triple, pos)
+              close_idx = find_triple_close(line, triple, pos)
               if close_idx
                 pos = close_idx + 3
               else

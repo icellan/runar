@@ -299,6 +299,12 @@ fn tokenizeRawLex(allocator: Allocator, source: []const u8, unterminated: *?lex_
                 const open_line = line;
                 while (i + 2 < source.len) {
                     if (source[i] == quote and source[i + 1] == quote and source[i + 2] == quote) break;
+                    // F-0216: a backslash escapes the next character, so an
+                    // escaped quote never closes the string (CPython).
+                    if (source[i] == '\\') {
+                        i += 1;
+                        col += 1;
+                    }
                     if (source[i] == '\n') {
                         line += 1;
                         col = 0;
@@ -3013,6 +3019,36 @@ test "python parse integer division" {
         },
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "F-0216 python escaped quote does not close a triple-quoted string" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head =
+        \\from runar import SmartContract, PubKey, Sig, public, assert_, check_sig
+        \\
+        \\class T(SmartContract):
+        \\    pk: PubKey
+        \\
+        \\    def __init__(self, pk: PubKey):
+        \\        super().__init__(pk)
+        \\        self.pk = pk
+        \\
+        \\    @public
+        \\    def unlock(self, sig: Sig):
+        \\
+    ;
+    const check = "        assert_(check_sig(sig, self.pk))\n";
+    inline for (.{
+        "        \"\"\"a \\\"\"\" \"\"\"\n",
+        "        \"\"\"a\n        b \\\"\"\"\n        \"\"\"\n",
+    }) |doc| {
+        const r = parsePython(arena.allocator(), head ++ doc ++ check ++ "        \"\"\"# end\"\"\"\n", "T.runar.py");
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+        try std.testing.expectEqual(@as(usize, 1), r.contract.?.methods[0].body.len);
+    }
+    const open = parsePython(arena.allocator(), head ++ "        \"\"\"a \\\"\"\"\n" ++ check, "T.runar.py");
+    try std.testing.expect(open.errors.len > 0);
 }
 
 test "python byte string to hex" {
