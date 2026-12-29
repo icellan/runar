@@ -1631,6 +1631,10 @@ module RunarCompiler::Codegen
       # Such a span finds its operands by position, so an inlined helper may
       # leave only its result. See _drop_helper_leftovers.
       @slots_read_by_position = false
+      # Names of slots that hold an output of an `asm()` span, in the method being
+      # lowered. A call or an `if` whose result is such a slot adds its own name,
+      # so the output is still known after it was renamed.
+      @span_outputs = Set.new
       @live_at_end = {}
       @parent_counts = Hash.new(0)
       @current_source_loc = nil
@@ -2288,6 +2292,16 @@ module RunarCompiler::Codegen
     # shallower slot's depth-from-top.
     #
     # @param pre_if_names [Set<String>] parent named slots before the branch
+    # The call or `if` +b+ has just been lowered as a statement: drop the value
+    # it left on top when nothing reads that value (the last local of a helper or an
+    # arm). An `asm()` span would pop it as an operand. An output of a span stays.
+    def _drop_unread_result(b, last_uses)
+      return unless @slots_read_by_position && %w[method_call if].include?(b.value.kind)
+      return if last_uses.key?(b.name) || @sm.depth.zero? || @sm.peek_at_depth(0) != b.name
+
+      drop_slot_at_depth(0) unless _leaves_span_output?
+    end
+
     # Physically remove the stack slot +depth+ places below the top.
     def drop_slot_at_depth(depth)
       if depth == 0
@@ -2324,6 +2338,11 @@ module RunarCompiler::Codegen
       end
       return if drain_depths.empty?
 
+      if @slots_read_by_position && drain_depths.any? { |at| _span_output?(@sm.peek_at_depth(at)) }
+        raise "an asm() span in an arm of an `if` leaves an output below a later value of that arm. " \
+              "A conditional leaves at most one value, so the output would be dropped and a later " \
+              "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
+      end
       drain_depths.sort! { |a, b| b <=> a }
       drain_depths.each do |depth|
         if depth == 1
@@ -2601,6 +2620,7 @@ module RunarCompiler::Codegen
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
+          _drop_unread_result(bindings[i], last_uses) if i < bindings.length - 1
           @current_source_loc = nil
           i += 1
         end
@@ -3398,6 +3418,7 @@ module RunarCompiler::Codegen
       # the helper's names left here, each of them was copied and the original
       # stayed on the stack.
       prev_local_bindings = @local_bindings
+      prev_span_outputs = @span_outputs
       protected_refs = Set.new(prev_protected || [])
       _helper_reads(method).each do |n|
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
@@ -3414,6 +3435,7 @@ module RunarCompiler::Codegen
           @live_at_end = {}
           @array_elements = {}
           @array_lengths = {}
+          @span_outputs = Set.new
           _lower_bindings_task(method.body, false)
         end,
         lambda do
@@ -3423,19 +3445,22 @@ module RunarCompiler::Codegen
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
-          _inline_method_call_tail(binding_name, method, hidden, caller_slots)
+          _inline_method_call_tail(binding_name, method, hidden, caller_slots, prev_span_outputs)
           nil
         end
       )
     end
 
-    def _inline_method_call_tail(binding_name, method, hidden, caller_slots)
+    def _inline_method_call_tail(binding_name, method, hidden, caller_slots, prev_span_outputs)
       hidden_names, suffix = hidden
       # The last binding's result should be on top of the stack. It is
       # identified here, by position, before any renaming below.
       result_on_top = method.body && !method.body.empty? && @sm.depth > 0 &&
                       @sm.peek_at_depth(0) == method.body.last.name
-      _drop_helper_leftovers(method, caller_slots, result_on_top) if @slots_read_by_position
+      top_is_span_output = _leaves_span_output?
+      _drop_helper_leftovers(caller_slots, result_on_top) if @slots_read_by_position
+      @span_outputs = prev_span_outputs
+      @span_outputs.add(binding_name) if result_on_top && top_is_span_output
 
       # X-0004 / X-0005: what the helper left below its result under a name it
       # hid from the caller (an unread parameter, an unread local) must not
@@ -3460,6 +3485,18 @@ module RunarCompiler::Codegen
       end
     end
 
+    # Whether the slot +name+ holds an output of an `asm()` span.
+    def _span_output?(name)
+      name.is_a?(String) && (name.end_with?(SPAN_OUTPUT_SUFFIX) || @span_outputs.include?(name))
+    end
+
+    # Whether the top slot, the result an +if+ arm or a helper leaves, is a span
+    # output.
+    def _leaves_span_output?
+      @sm.depth.positive? && _span_output?(@sm.peek_at_depth(0))
+    end
+    protected :_leaves_span_output?
+
     # The slot names, bottom first.
     def _slot_names
       (0...@sm.depth).map { |d| @sm.peek_at_depth(d) }.reverse
@@ -3474,7 +3511,7 @@ module RunarCompiler::Codegen
     # +caller_slots+ are the slots below the helper's arguments when its body
     # started. The body can consume some of them; what is left of them is still
     # at the bottom, in the same order.
-    def _drop_helper_leftovers(method, caller_slots, result_on_top)
+    def _drop_helper_leftovers(caller_slots, result_on_top)
       slots = _slot_names
       own = 0
       c = 0
@@ -3485,14 +3522,12 @@ module RunarCompiler::Codegen
         c += 1
         own += 1
       end
-      spans = RunarCompiler::Codegen.flatten_bindings(method.body)
-                                    .select { |b| b.value.kind == "raw_script" }.map(&:name).to_set
       (own...(slots.length - (result_on_top ? 1 : 0))).each do |i|
         depth = slots.length - 1 - i
         n = slots[i].to_s
         next if n.end_with?(SPAN_OUTPUT_SUFFIX)
 
-        if spans.include?(n.sub(/#[0-9]+\z/, ""))
+        if _span_output?(n)
           @sm.rename_at_depth(depth, n + SPAN_OUTPUT_SUFFIX)
         else
           drop_slot_at_depth(depth)
@@ -4387,6 +4422,11 @@ module RunarCompiler::Codegen
                 "or unspendable; binding=#{binding_name.inspect}"
         end
 
+        if @sm.depth.positive? && @sm.peek_at_depth(0) == binding_name &&
+           (then_ctx._leaves_span_output? || else_ctx._leaves_span_output?)
+          @span_outputs.add(binding_name)
+        end
+
         _track_depth
 
         @max_depth = then_ctx.max_depth if then_ctx.max_depth > @max_depth
@@ -4512,6 +4552,7 @@ module RunarCompiler::Codegen
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
+          _drop_unread_result(body[j], lu)
           drop_rebind_predecessors(body[j].name) # F-0130
           drop_superseded_slots(body[j].name, drop_superseded[body[j].name]) if drop_superseded.key?(body[j].name) # F-0032
           @current_source_loc = loop_loc
@@ -6354,6 +6395,7 @@ module RunarCompiler::Codegen
       out_arity.times do |i|
         slot_name = out_arity == 1 ? binding_name : "#{binding_name}##{i}"
         @sm.push(slot_name)
+        @span_outputs.add(slot_name)
       end
       _track_depth
     end

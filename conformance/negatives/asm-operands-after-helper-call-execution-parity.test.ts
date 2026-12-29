@@ -27,12 +27,16 @@ import { isCiEnv } from '../env.js';
  * between and after the operands, nested calls, calls that return nothing,
  * several returns, leftovers in the called method, and the span in an arm, in a
  * loop and in a private method, the script accepts and rejects what the source
- * says, on `@bsv/sdk` Spend under consensus rules. Every tier emits the bytes
- * of the TS tier. The expected values are derived by hand from the source.
+ * says, on `@bsv/sdk` Spend under consensus rules. The same holds for the output
+ * of a span in a called method, also when it comes through a further call, an
+ * arm or a loop, and for a statement whose value nothing reads. Every tier emits
+ * the bytes of the TS tier. The expected values are derived by hand from the
+ * source. An arm that leaves a span output below a later value is refused.
  *
  * What it does NOT prove: that a span's declared arity is true. Nor that a
  * plain copy holds a slot of its own: `const v = u;` renames `u` when nothing
- * reads `u` again, with and without a call. The last test pins that.
+ * reads `u` again, with and without a call. The last test pins that. Nor
+ * anything about a local that a loop body never reads: it holds a slot per lap.
  */
 
 type N = bigint;
@@ -52,6 +56,13 @@ const HELPERS = `
   private nest(q: bigint): bigint { const a: bigint = this.waste(q, q); const b: bigint = q + 3n; const c: bigint = this.dbl(b); return a - c; }
   private chk(q: bigint): void { const w: bigint = q + 1n; assert(q < 100n); }
   private two(q: bigint): void { const w: bigint = q + 9n; const a: bigint = q + 1n; asm({ body: '76', in_arity: 1, out_arity: 2 }); }
+  private inc(q: bigint): void { const w: bigint = q + 9n; const a: bigint = q + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); }
+  private incNested(q: bigint): void { const w: bigint = q + 7n; this.inc(q); this.chk(q); }
+  private incArm(q: bigint): void { const b: bigint = q + 0n; if (q > 3n) { const a: bigint = b + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } else { const a: bigint = b + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } this.chk(q); }
+  private incArmCall(q: bigint): void { if (q > 3n) { this.inc(q); } else { if (q > 1n) { this.incNested(q); } else { this.incArm(q); } } this.chk(q); }
+  private incLoopCall(q: bigint): void { for (let i: bigint = 0n; i < 1n; i++) { this.inc(q); } this.chk(q); }
+  private tail(q: bigint): void { assert(q < 100n); const w: bigint = q + 9n; }
+  private tailIf(q: bigint): void { if (q > 3n) { const w: bigint = q + 9n; } else { const v: bigint = q + 8n; } }
   private span(q: bigint, y: bigint): void { const e: bigint = y + 0n; const u: bigint = this.waste(q, q); this.chk(q); const v: bigint = q + 3n; asm({ body: '949d', in_arity: 3, out_arity: 0 }); }`;
 
 /** e === u - v, as the script result: OP_SUB OP_NUMEQUAL on the top three slots. */
@@ -81,6 +92,30 @@ const SHAPES: Shape[] = [
   { name: 'the span in a loop', body: `for (let i: bigint = 0n; i < 2n; i++) { const e: bigint = y + i; const u: bigint = this.waste(x + i, i); const v: bigint = this.dbl(x + i); ${SUB_VERIFY} } assert(x < 50n);`, want: (x) => x },
   { name: 'the span in a private method', body: `const z: bigint = this.dbl(x); this.span(z, y); assert(x < 50n);`, want: (x) => x * 6n - (x * 2n + 3n) },
   { name: 'the outputs of a span in the called method stay', body: `${E} this.two(x); const v: bigint = this.waste(x, x); asm({ body: '94939c', in_arity: 4, out_arity: 1 });`, want: (x) => (x + 1n) * 2n - x * 3n },
+  // The span output is one operand; `d` below it is what a span reads if the output is lost.
+  ...[
+    ['the last statement of the called method', 'inc'],
+    ['the last statement of a method two calls down', 'incNested'],
+    ['in both arms of an if of the called method', 'incArm'],
+    ['behind calls in nested arms', 'incArmCall'],
+    ['behind a call in a loop', 'incLoopCall'],
+  ].map(([where, m]) => ({
+    name: `a span output kept: ${where}`,
+    body: `const d: bigint = x + 5n; ${E} this.${m}(x); const v: bigint = this.dbl(x); ${SUB}`,
+    want: (x: N) => x + 1n - x * 2n,
+  })),
+  // A statement whose value nothing reads leaves no operand.
+  ...[
+    ['a called method that ends with an unread local', 'this.tail(x);'],
+    ['a called method that ends with an if whose arms declare locals', 'this.tailIf(x);'],
+    ['a call whose returned value is not used', 'this.dbl(x);'],
+    ['such calls in the arms of an if', 'if (x > 2n) { this.tail(x); } else { this.dbl(x); }'],
+    ['such a call in a loop', 'for (let i: bigint = 0n; i < 2n; i++) { this.tail(x + i); }'],
+  ].map(([where, stmt]) => ({
+    name: `no operand from ${where}`,
+    body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; ${stmt} const v: bigint = this.dbl(x); ${SUB}`,
+    want: (x: N) => x + 3n - x * 2n,
+  })),
 ];
 const SOURCE = `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
 class AfterCall extends UnsafeSmartContract {
@@ -182,6 +217,29 @@ describe('the operands of an asm() span after a call to a private method -- seve
       }, 240_000);
     }
   }
+
+  // An `if` leaves at most one value, so these outputs would be lost.
+  describe('a span output below a later value of an if arm is refused', () => {
+    const one = (v: string): string => `const ${v}: bigint = x + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 });`;
+    const src = (arm: string, other: string): string => `import { UnsafeSmartContract, asm } from 'runar-lang';
+class Lost extends UnsafeSmartContract {
+  constructor() { super(); }
+  public m(x: bigint, y: bigint) {
+    const d: bigint = x + 5n; const e: bigint = y + 0n;
+    if (x > 3n) { ${arm} } else { ${other} }
+    asm({ body: '949c', in_arity: 3, out_arity: 1 });
+  }
+}
+`;
+    for (const tier of TIERS) {
+      it(`${tier.id}: two outputs, and an output before a local`, () => {
+        const two = write('Lost', src(`${one('a')} ${one('b')}`, `${one('f')} ${one('g')}`));
+        expect(() => compileHex(tier, two)).toThrow(/leaves an output below a later value of that arm/);
+        const local = write('Lost', src(`${one('a')} const w: bigint = x + 9n;`, one('b')));
+        expect(() => compileHex(tier, local)).toThrow(/leaves an output below a later value of that arm/);
+      }, 240_000);
+    }
+  });
 
   // The same three locals, once with the product inline and once in a method.
   describe('a call and the same expression written inline give one stack', () => {

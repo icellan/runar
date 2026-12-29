@@ -88,10 +88,14 @@ leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 }
   parameter of the method is checked to be 33 bytes at entry;
 - with `in_arity` above 0 the span pops the top stack slots, and names none of the
   values. With `in_arity: 1` that is the value of the statement right before it.
-  With more, each `const` or `let` with a computed value holds one slot, and a
-  private method leaves its result and nothing else, except the outputs of a span
-  inside it. A plain copy (`const v = u;`) holds no slot of its own when `u` is
-  not read again: it renames the slot of `u`;
+  With more, each `const` with a computed value holds one slot, and a private
+  method leaves its result and nothing else, except the outputs of a span inside
+  it. A plain copy (`const v = u;`) holds no slot of its own when `u` is not read
+  again: it renames the slot of `u`. A `let` that is assigned again without being
+  read keeps the slot of its old value, and a local that a loop body never reads
+  holds one slot per lap;
+- in a method with such a span, an arm of an `if` can leave one span output, as its
+  last value. An output below a later value of the arm is refused;
 - the method the span is in, and every private method that one calls, is
   compiled as written: no constant folding, no EC rewrites, no dead-code
   elimination. An EC expression the compiler would rewrite away costs its full

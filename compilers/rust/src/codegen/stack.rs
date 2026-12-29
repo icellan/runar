@@ -1561,6 +1561,9 @@ impl<'a> BindingsTask<'a> {
     fn step(&mut self, ctx: &mut LoweringContext, arena: &'a HashMap<String, ANFMethod>) -> LowerStep<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
+            if self.i + 1 < self.bindings.len() {
+                ctx.drop_unread_result(&self.bindings[self.i], &self.last_uses);
+            }
             ctx.current_source_loc = None;
             self.i += 1;
         }
@@ -1701,6 +1704,7 @@ struct InlineTask<'a> {
     /// the helper's names left here, each of them was copied and the original
     /// stayed on the stack.
     prev_local_bindings: HashSet<String>,
+    prev_span_outputs: HashSet<String>,
     /// The slots below the helper's arguments (see `drop_helper_leftovers`).
     caller_slots: Vec<String>,
 }
@@ -1721,6 +1725,7 @@ impl<'a> InlineTask<'a> {
             self.prev_live_at_end = std::mem::take(&mut ctx.live_at_end);
             self.prev_arrays = (std::mem::take(&mut ctx.array_elements), std::mem::take(&mut ctx.array_lengths));
             self.prev_local_bindings = ctx.local_bindings.clone();
+            self.prev_span_outputs = std::mem::take(&mut ctx.span_outputs);
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
@@ -1731,7 +1736,7 @@ impl<'a> InlineTask<'a> {
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
         ctx.local_bindings = std::mem::take(&mut self.prev_local_bindings);
-        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden, &self.caller_slots);
+        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden, &self.caller_slots, std::mem::take(&mut self.prev_span_outputs));
         LowerStep::Done
     }
 }
@@ -1779,6 +1784,7 @@ impl<'a> LoopTask<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
             if let Some(j) = self.j {
+                ctx.drop_unread_result(&self.body[j], &self.last_uses);
                 ctx.drop_rebind_predecessors(&self.body[j].name); // F-0130
                 self.drop_superseded(ctx, j);
             }
@@ -1965,6 +1971,10 @@ struct LoweringContext {
     /// too. Such a span finds its operands by position, so an inlined helper may
     /// leave only its result. See `drop_helper_leftovers`.
     slots_read_by_position: bool,
+    /// Names of slots that hold an output of an `asm()` span, in the method
+    /// being lowered. A call or an `if` whose result is such a slot adds its own
+    /// name, so the output is still known after it was renamed.
+    span_outputs: HashSet<String>,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -2167,6 +2177,7 @@ impl LoweringContext {
             declared_arm: None,
             in_inlined_helper: false,
             slots_read_by_position: false,
+            span_outputs: HashSet::new(),
             live_at_end: HashMap::new(),
             parent_counts: HashMap::new(),
             current_source_loc: None,
@@ -2894,6 +2905,23 @@ impl LoweringContext {
     /// Slots whose name was already in `pre_if_names` are kept — including
     /// duplicates created by reassigning an outer-scope local from inside the
     /// branch. The TOS slot is also kept regardless.
+    /// The call or `if` `b` has just been lowered as a statement: drop the value
+    /// it left on top when nothing reads that value (the last local of a helper or an
+    /// arm). An `asm()` span would pop it as an operand. An output of a span stays.
+    fn drop_unread_result(&mut self, b: &ANFBinding, last_uses: &HashMap<String, usize>) {
+        if !self.slots_read_by_position
+            || !matches!(b.value, ANFValue::MethodCall { .. } | ANFValue::If { .. })
+        {
+            return;
+        }
+        if last_uses.contains_key(&b.name) || self.sm.depth() == 0 || self.sm.peek_at_depth(0) != b.name {
+            return;
+        }
+        if !self.leaves_span_output() {
+            self.drop_slot_at_depth(0);
+        }
+    }
+
     /// Physically remove the stack slot `depth` places below the top.
     fn drop_slot_at_depth(&mut self, depth: usize) {
         if depth == 0 {
@@ -2928,6 +2956,15 @@ impl LoweringContext {
         }
         if drain_depths.is_empty() {
             return;
+        }
+        if self.slots_read_by_position
+            && drain_depths.iter().any(|d| self.is_span_output(self.sm.peek_at_depth(*d)))
+        {
+            panic!(
+                "an asm() span in an arm of an `if` leaves an output below a later value of that arm. \
+                 A conditional leaves at most one value, so the output would be dropped and a later \
+                 asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
+            );
         }
         drain_depths.sort_by(|a, b| b.cmp(a));
         for depth in drain_depths {
@@ -4055,6 +4092,7 @@ impl LoweringContext {
             prev_live_at_end: HashMap::new(),
             prev_arrays: Default::default(),
             prev_local_bindings: HashSet::new(),
+            prev_span_outputs: HashSet::new(),
             caller_slots,
         })
     }
@@ -4066,6 +4104,7 @@ impl LoweringContext {
         method: &ANFMethod,
         hidden: &(HashSet<String>, String),
         caller_slots: &[String],
+        prev_span_outputs: HashSet<String>,
     ) {
         let (hidden_names, suffix) = hidden;
         // The last binding's result should be on top of the stack. It is
@@ -4073,8 +4112,13 @@ impl LoweringContext {
         let result_on_top = !method.body.is_empty()
             && self.sm.depth() > 0
             && self.sm.peek_at_depth(0) == method.body[method.body.len() - 1].name;
+        let top_is_span_output = self.leaves_span_output();
         if self.slots_read_by_position {
-            self.drop_helper_leftovers(method, caller_slots, result_on_top);
+            self.drop_helper_leftovers(caller_slots, result_on_top);
+        }
+        self.span_outputs = prev_span_outputs;
+        if result_on_top && top_is_span_output {
+            self.span_outputs.insert(binding_name.to_string());
         }
 
         // X-0004 / X-0005: what the helper left below its result under a name
@@ -4105,6 +4149,17 @@ impl LoweringContext {
         }
     }
 
+    /// Whether the slot `name` holds an output of an `asm()` span.
+    fn is_span_output(&self, name: &str) -> bool {
+        name.ends_with(SPAN_OUTPUT_SUFFIX) || self.span_outputs.contains(name)
+    }
+
+    /// Whether the top slot, the result an `if` arm or a helper leaves, is a
+    /// span output.
+    fn leaves_span_output(&self) -> bool {
+        self.sm.depth() > 0 && self.is_span_output(self.sm.peek_at_depth(0))
+    }
+
     /// Drop what an inlined helper leaves on the stack besides its result: an
     /// unread parameter or local. Everywhere else the method epilogue removes
     /// it, but an `asm()` span in the caller would pop it as if it were a value
@@ -4114,7 +4169,7 @@ impl LoweringContext {
     /// `caller_slots` are the slots below the helper's arguments when its body
     /// started. The body can consume some of them; what is left of them is still
     /// at the bottom, in the same order.
-    fn drop_helper_leftovers(&mut self, method: &ANFMethod, caller_slots: &[String], result_on_top: bool) {
+    fn drop_helper_leftovers(&mut self, caller_slots: &[String], result_on_top: bool) {
         let slots = self.sm.slots.clone();
         let mut own = 0;
         let mut c = 0;
@@ -4128,13 +4183,6 @@ impl LoweringContext {
             c += 1;
             own += 1;
         }
-        let mut body = Vec::new();
-        flatten_bindings(&method.body, &mut body);
-        let spans: HashSet<&str> = body
-            .iter()
-            .filter(|b| matches!(b.value, ANFValue::RawScript { .. }))
-            .map(|b| b.name.as_str())
-            .collect();
         let end = slots.len() - usize::from(result_on_top);
         for i in own..end {
             let depth = slots.len() - 1 - i;
@@ -4142,12 +4190,7 @@ impl LoweringContext {
             if n.ends_with(SPAN_OUTPUT_SUFFIX) {
                 continue;
             }
-            // A span with several outputs names them `<binding>#<index>`.
-            let base = match n.rsplit_once('#') {
-                Some((base, k)) if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) => base,
-                _ => n,
-            };
-            if spans.contains(base) {
+            if self.is_span_output(n) {
                 self.sm.rename_at_depth(depth, &format!("{}{}", n, SPAN_OUTPUT_SUFFIX));
             } else {
                 self.drop_slot_at_depth(depth);
@@ -4865,6 +4908,8 @@ impl LoweringContext {
                 .then(|| arm.sm.peek_at_depth(0).to_string())
         });
 
+        let arm_leaves_span_output =
+            then_ctx.leaves_span_output() || else_ctx.leaves_span_output();
         let then_ops = then_ctx.ops;
         let else_ops = else_ctx.ops;
 
@@ -5199,6 +5244,10 @@ impl LoweringContext {
                 arm_depth as isize - self.sm.depth() as isize - post_endif_drops as isize,
                 binding_name
             );
+        }
+
+        if arm_leaves_span_output && self.sm.depth() > 0 && self.sm.peek_at_depth(0) == binding_name {
+            self.span_outputs.insert(binding_name.to_string());
         }
 
         self.track_depth();
@@ -5997,6 +6046,7 @@ impl LoweringContext {
                 binding_name.to_string()
             };
             self.sm.push(&slot_name);
+            self.span_outputs.insert(slot_name);
         }
         self.track_depth();
     }

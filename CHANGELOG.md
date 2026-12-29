@@ -296,6 +296,8 @@ keeps the script it was created with. This list is not complete.
   called method did not read stayed on the stack. `const v = this.k(x); const u = x + 3n; asm({ body: '93', in_arity: 2,
   out_arity: 1 })` with `k(q) = q * 2n` computed `u + u`: the script accepted `x = -1`, which the source rejects. Recompile
   a contract that has such a span; a deployed script keeps its bytes.
+- **BREAKING:** in a method with such a span, an arm of an `if` that leaves a span output below a later value is refused. The
+  output was dropped without a word, and the later span popped other values. Let the arm end with the span.
 - Contracts without `asm()` get smaller when a local is copied after a private call, and mean the same. In the examples,
   TicTacToe goes from 8,231 to 8,016 bytes and FunctionPatterns from 2,836 to 2,823, without constant folding. A script
   compiled again no longer matches one deployed before.

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1207,8 +1206,24 @@ func lastReadsReachingEnd(body []ir.ANFBinding) map[string]bool {
 // on the stack.
 const spanOutputSuffix = "#@asm"
 
-// spanOutputIndex is what a span with several outputs adds to its slot names.
-var spanOutputIndex = regexp.MustCompile(`#\d+$`)
+// addSpanOutput records that the slot name holds an output of an asm() span.
+func (ctx *loweringContext) addSpanOutput(name string) {
+	if ctx.spanOutputs == nil {
+		ctx.spanOutputs = map[string]bool{}
+	}
+	ctx.spanOutputs[name] = true
+}
+
+// isSpanOutput reports whether the slot name holds an output of an asm() span.
+func (ctx *loweringContext) isSpanOutput(name string) bool {
+	return strings.HasSuffix(name, spanOutputSuffix) || ctx.spanOutputs[name]
+}
+
+// leavesSpanOutput reports whether the top slot, the result an `if` arm or a
+// helper leaves, is a span output.
+func (ctx *loweringContext) leavesSpanOutput() bool {
+	return ctx.sm.depth() > 0 && ctx.isSpanOutput(ctx.sm.peekAtDepth(0))
+}
 
 // slotNames returns the slot names, bottom first.
 func (ctx *loweringContext) slotNames() []string {
@@ -1228,7 +1243,7 @@ func (ctx *loweringContext) slotNames() []string {
 // callerSlots are the slots below the helper's arguments when its body started.
 // The body can consume some of them; what is left of them is still at the
 // bottom, in the same order.
-func (ctx *loweringContext) dropHelperLeftovers(method *ir.ANFMethod, callerSlots []string, resultOnTop bool) {
+func (ctx *loweringContext) dropHelperLeftovers(callerSlots []string, resultOnTop bool) {
 	slots := ctx.slotNames()
 	own := 0
 	for c := 0; own < len(slots); own++ {
@@ -1240,12 +1255,6 @@ func (ctx *loweringContext) dropHelperLeftovers(method *ir.ANFMethod, callerSlot
 		}
 		c++
 	}
-	spans := map[string]bool{}
-	for _, b := range flattenBindings(method.Body, nil) {
-		if b.Value.Kind == "raw_script" {
-			spans[b.Name] = true
-		}
-	}
 	end := len(slots)
 	if resultOnTop {
 		end--
@@ -1255,11 +1264,26 @@ func (ctx *loweringContext) dropHelperLeftovers(method *ir.ANFMethod, callerSlot
 		if strings.HasSuffix(n, spanOutputSuffix) {
 			continue
 		}
-		if spans[spanOutputIndex.ReplaceAllString(n, "")] {
+		if ctx.isSpanOutput(n) {
 			ctx.sm.renameAtDepth(depth, n+spanOutputSuffix)
 		} else {
 			ctx.dropSlotAtDepth(depth)
 		}
+	}
+}
+
+// dropUnreadResult: the call or `if` b has just been lowered as a statement: drop the value
+// it left on top when nothing reads that value (the last local of a helper or an
+// arm). An `asm()` span would pop it as an operand. An output of a span stays.
+func (ctx *loweringContext) dropUnreadResult(b *ir.ANFBinding, lastUses map[string]int) {
+	if !ctx.slotsReadByPosition || (b.Value.Kind != "method_call" && b.Value.Kind != "if") {
+		return
+	}
+	if _, read := lastUses[b.Name]; read || ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != b.Name {
+		return
+	}
+	if !ctx.leavesSpanOutput() {
+		ctx.dropSlotAtDepth(0)
 	}
 }
 
@@ -1397,6 +1421,10 @@ type loweringContext struct {
 	// position, so an inlined helper may leave only its result. See
 	// dropHelperLeftovers.
 	slotsReadByPosition bool
+	// spanOutputs names the slots that hold an output of an asm() span, in the
+	// method being lowered. A call or an `if` whose result is such a slot adds
+	// its own name, so the output is still known after it was renamed.
+	spanOutputs map[string]bool
 	// F-0032: enclosing-loop locals whose value at the end of the sequence
 	// being lowered is read again, by the next lap or after the loop. The
 	// last-use map does not say so for a name the sequence does not read last,
@@ -2253,6 +2281,15 @@ func (ctx *loweringContext) drainBranchPrivateResidue(preIfNames map[string]bool
 	if len(drainDepths) == 0 {
 		return
 	}
+	if ctx.slotsReadByPosition {
+		for _, d := range drainDepths {
+			if ctx.isSpanOutput(ctx.sm.peekAtDepth(d)) {
+				panic("an asm() span in an arm of an `if` leaves an output below a later value of that arm. " +
+					"A conditional leaves at most one value, so the output would be dropped and a later " +
+					"asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.")
+			}
+		}
+	}
 	sort.Sort(sort.Reverse(sort.IntSlice(drainDepths)))
 	for _, depth := range drainDepths {
 		if depth == 1 {
@@ -2560,6 +2597,9 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 		} else {
 			ctx.currentBody = bindings
 			ctx.lowerBinding(&binding, i, lastUses)
+			if i < len(bindings)-1 {
+				ctx.dropUnreadResult(&binding, lastUses)
+			}
 		}
 		ctx.currentSourceLoc = nil
 	}
@@ -3372,9 +3412,11 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// The caller's own bindings, for its `@ref:` aliases after the call: with
 	// the helper's names left here, each of them was copied and the original
 	// stayed on the stack.
-	prevLocalBindings := ctx.localBindings
+	prevLocalBindings, prevSpanOutputs := ctx.localBindings, ctx.spanOutputs
+	ctx.spanOutputs = nil
 	ctx.lowerBindings(method.Body, false)
 	ctx.localBindings = prevLocalBindings
+	topIsSpanOutput := ctx.leavesSpanOutput()
 	ctx.arrayElements, ctx.arrayLengths = callerElements, callerLengths
 	ctx.liveAtEnd = prevLiveAtEnd
 	ctx.inInlinedHelper = prevInInlinedHelper
@@ -3387,7 +3429,11 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	resultOnTop := len(method.Body) > 0 && ctx.sm.depth() > 0 &&
 		ctx.sm.peekAtDepth(0) == method.Body[len(method.Body)-1].Name
 	if ctx.slotsReadByPosition {
-		ctx.dropHelperLeftovers(method, callerSlots, resultOnTop)
+		ctx.dropHelperLeftovers(callerSlots, resultOnTop)
+	}
+	ctx.spanOutputs = prevSpanOutputs
+	if resultOnTop && topIsSpanOutput {
+		ctx.addSpanOutput(bindingName)
 	}
 
 	// X-0004 / X-0005: what the helper left below its result under a name it
@@ -4439,6 +4485,11 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		panic(fmt.Sprintf("internal codegen error: branch result depth mismatch — the parent stack model does not describe the physical stack after OP_ENDIF (stackMap depth %d + %d post-ENDIF drop(s) != arm depth %d); the arms leave %d more physical slot(s) than the compiler recorded, so every later operand would resolve to the wrong slot and the script would be wrong or unspendable; binding=%q", ctx.sm.depth(), postEndifDrops, armDepth, armDepth-ctx.sm.depth()-postEndifDrops, bindingName))
 	}
 
+	if ctx.sm.depth() > 0 && ctx.sm.peekAtDepth(0) == bindingName &&
+		(thenCtx.leavesSpanOutput() || elseCtx.leavesSpanOutput()) {
+		ctx.addSpanOutput(bindingName)
+	}
+
 	ctx.trackDepth()
 
 	if thenCtx.maxDepth > ctx.maxDepth {
@@ -4636,6 +4687,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 			}
 			ctx.currentBody = body
 			ctx.lowerBinding(&binding, j, lastUses)
+			ctx.dropUnreadResult(&binding, lastUses)
 			ctx.dropRebindPredecessors(binding.Name) // F-0130
 			ctx.dropSupersededSlots(binding.Name, dropSuperseded[binding.Name]) // F-0032
 			ctx.currentSourceLoc = loopLoc
@@ -5651,6 +5703,7 @@ func (ctx *loweringContext) lowerRawScript(bindingName, bytesHex string, inArity
 			slotName = fmt.Sprintf("%s#%d", bindingName, i)
 		}
 		ctx.sm.push(slotName)
+		ctx.addSpanOutput(slotName)
 	}
 	ctx.trackDepth()
 }

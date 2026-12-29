@@ -2050,6 +2050,13 @@ public final class StackLower {
          */
         boolean slotsReadByPosition;
         /**
+         * Names of slots that hold an output of an {@code asm()} span, in the
+         * method being lowered. A call or an {@code if} whose result is such a
+         * slot adds its own name, so the output is still known after it was
+         * renamed.
+         */
+        Set<String> spanOutputs = new java.util.HashSet<>();
+        /**
          * F-0032: enclosing-loop locals whose value at the end of the sequence
          * being lowered is read again, by the next lap or after the loop. The
          * last-use map does not say so for a name the sequence does not read
@@ -2448,6 +2455,16 @@ public final class StackLower {
          * {@code preIfNames} are kept. Process deepest-first so removing a
          * deeper slot doesn't shift a shallower slot's depth-from-top.
          */
+        /** Whether the slot {@code name} holds an output of an {@code asm()} span. */
+        boolean isSpanOutput(String name) {
+            return name != null && (name.endsWith(SPAN_OUTPUT_SUFFIX) || spanOutputs.contains(name));
+        }
+
+        /** Whether the top slot, the result an {@code if} arm or a helper leaves, is a span output. */
+        boolean leavesSpanOutput() {
+            return sm.depth() > 0 && isSpanOutput(sm.peekAtDepth(0));
+        }
+
         /**
          * Drop what an inlined helper leaves on the stack besides its result:
          * an unread parameter or local. Everywhere else the method epilogue
@@ -2459,7 +2476,7 @@ public final class StackLower {
          * its body started. The body can consume some of them; what is left of
          * them is still at the bottom, in the same order.
          */
-        void dropHelperLeftovers(AnfMethod m, List<String> callerSlots, boolean resultOnTop) {
+        void dropHelperLeftovers(List<String> callerSlots, boolean resultOnTop) {
             List<String> slots = new ArrayList<>(sm.slots);
             int own = 0;
             for (int c = 0; own < slots.size(); own++) {
@@ -2467,21 +2484,28 @@ public final class StackLower {
                 if (c >= callerSlots.size()) break;
                 c++;
             }
-            Set<String> spans = new java.util.HashSet<>();
-            for (AnfBinding b : flattenBindings(m.body(), new ArrayList<>())) {
-                if (b.value() instanceof RawScript) spans.add(b.name());
-            }
             int end = slots.size() - (resultOnTop ? 1 : 0);
             for (int i = own; i < end; i++) {
                 int depth = slots.size() - 1 - i;
                 String n = slots.get(i) == null ? "" : slots.get(i);
                 if (n.endsWith(SPAN_OUTPUT_SUFFIX)) continue;
-                if (spans.contains(n.replaceFirst("#[0-9]+$", ""))) {
+                if (isSpanOutput(n)) {
                     sm.renameAtDepth(depth, n + SPAN_OUTPUT_SUFFIX);
                 } else {
                     dropSlotAtDepth(depth);
                 }
             }
+        }
+
+        /**
+         * The call or {@code if} {@code b} has just been lowered as a statement: drop the value
+         * it left on top when nothing reads that value (the last local of a helper or an
+         * arm). An {@code asm()} span would pop it as an operand. An output of a span stays.
+         */
+        void dropUnreadResult(AnfBinding b, Map<String, Integer> lastUses) {
+            if (!slotsReadByPosition || !(b.value() instanceof MethodCall || b.value() instanceof If)) return;
+            if (lastUses.containsKey(b.name()) || sm.depth() == 0 || !b.name().equals(sm.peekAtDepth(0))) return;
+            if (!leavesSpanOutput()) dropSlotAtDepth(0);
         }
 
         /** Physically remove the stack slot {@code depth} places below the top. */
@@ -2517,6 +2541,12 @@ public final class StackLower {
                 }
             }
             if (drainDepths.isEmpty()) return;
+            if (slotsReadByPosition && drainDepths.stream().anyMatch(d -> isSpanOutput(sm.peekAtDepth(d)))) {
+                throw new RuntimeException(
+                    "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
+                    + "A conditional leaves at most one value, so the output would be dropped and a later "
+                    + "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.");
+            }
             drainDepths.sort((a, b) -> b - a);
             for (int depth : drainDepths) {
                 if (depth == 1) {
@@ -2806,6 +2836,7 @@ public final class StackLower {
                     }
                 } else if (awaitingChild) {
                     awaitingChild = false;
+                    if (i < bindings.size() - 1) dropUnreadResult(bindings.get(i), lastUses);
                     currentSourceLoc = prev;
                     i++;
                 }
@@ -4167,6 +4198,7 @@ public final class StackLower {
              * copied and the original stayed on the stack.
              */
             private Map<String, Boolean> prevLocalBindings;
+            private Set<String> prevSpanOutputs;
             /** The slots below the helper's arguments (see {@link #dropHelperLeftovers}). */
             private List<String> callerSlots = List.of();
 
@@ -4214,6 +4246,8 @@ public final class StackLower {
                     prevLiveAtEnd = liveAtEnd; // F-0032
                     liveAtEnd = Map.of();
                     prevLocalBindings = localBindings;
+                    prevSpanOutputs = spanOutputs;
+                    spanOutputs = new java.util.HashSet<>();
                     prevArrayElements = arrayElements;
                     prevArrayLengths = arrayLengths;
                     arrayElements = new HashMap<>();
@@ -4227,7 +4261,7 @@ public final class StackLower {
                 inInlinedHelper = prevInInlinedHelper;
                 declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
-                inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix, callerSlots);
+                inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix, callerSlots, prevSpanOutputs);
                 return null;
             }
         }
@@ -4292,12 +4326,15 @@ public final class StackLower {
 
         void inlineMethodCallTail(String bindingName, AnfMethod m,
                                   Set<String> hiddenNames, String hiddenSuffix,
-                                  List<String> callerSlots) {
+                                  List<String> callerSlots, Set<String> prevSpanOutputs) {
             // The last binding's result should be on top of the stack. It is
             // identified here, by position, before any renaming below.
             boolean resultOnTop = !m.body().isEmpty() && sm.depth() > 0
                 && m.body().get(m.body().size() - 1).name().equals(sm.peekAtDepth(0));
-            if (slotsReadByPosition) dropHelperLeftovers(m, callerSlots, resultOnTop);
+            boolean topIsSpanOutput = leavesSpanOutput();
+            if (slotsReadByPosition) dropHelperLeftovers(callerSlots, resultOnTop);
+            spanOutputs = prevSpanOutputs;
+            if (resultOnTop && topIsSpanOutput) spanOutputs.add(bindingName);
 
             // X-0004 / X-0005: what the helper left below its result under a
             // name it hid from the caller (an unread parameter, an unread
@@ -5280,6 +5317,11 @@ public final class StackLower {
                     + "unspendable. binding='" + bindingName + "'.");
             }
 
+            if (sm.depth() > 0 && bindingName.equals(sm.peekAtDepth(0))
+                && (thenCtx.leavesSpanOutput() || elseCtx.leavesSpanOutput())) {
+                spanOutputs.add(bindingName);
+            }
+
             trackDepth();
 
             if (thenCtx.maxDepth > maxDepth) maxDepth = thenCtx.maxDepth;
@@ -5490,6 +5532,7 @@ public final class StackLower {
                     localBindings = newLocal;
                 } else if (awaitingChild) {
                     awaitingChild = false;
+                    dropUnreadResult(body.get(j), lastUses);
                     dropRebindPredecessors(body.get(j).name()); // F-0130
                     dropSuperseded(body.get(j).name());
                     currentSourceLoc = loopLoc;
@@ -7113,6 +7156,7 @@ public final class StackLower {
                 String slotName = bindingName;
                 if (outArity != 1) slotName = bindingName + "#" + i;
                 sm.push(slotName);
+                spanOutputs.add(slotName);
             }
             trackDepth();
         }

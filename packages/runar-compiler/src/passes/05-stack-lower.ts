@@ -996,6 +996,12 @@ class LoweringContext {
    */
   slotsReadByPosition = false;
   /**
+   * Names of slots that hold an output of an `asm()` span, in the method being
+   * lowered. A call or an `if` whose result is such a slot adds its own name,
+   * so the output is still known after it was renamed.
+   */
+  private spanOutputs = new Set<string>();
+  /**
    * F-0032: enclosing-loop locals whose value at the end of the sequence being
    * lowered is read again, by the next lap or after the loop. `lastUses` does
    * not say so for a name the sequence does not read last, so `lowerIf` checks
@@ -1779,6 +1785,13 @@ class LoweringContext {
       }
     }
     if (drainDepths.length === 0) return;
+    if (this.slotsReadByPosition && drainDepths.some((d) => this.isSpanOutput(this.stackMap.peekAtDepth(d)))) {
+      throw new Error(
+        'an asm() span in an arm of an `if` leaves an output below a later value of that arm. ' +
+        'A conditional leaves at most one value, so the output would be dropped and a later ' +
+        'asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.',
+      );
+    }
     drainDepths.sort((a, b) => b - a);
     for (const depth of drainDepths) {
       if (depth === 1) {
@@ -2028,6 +2041,7 @@ class LoweringContext {
       } else {
         this.currentBody = bindings;
         yield this.lowerBindingTask(binding, i, lastUses);
+        if (i < bindings.length - 1) this.dropUnreadResult(binding, lastUses);
       }
       this.currentSourceLoc = undefined;
     }
@@ -2141,6 +2155,7 @@ class LoweringContext {
     for (let i = 0; i < outArity; i++) {
       const slotName = outArity === 1 ? bindingName : `${bindingName}#${i}`;
       this.stackMap.push(slotName);
+      this.spanOutputs.add(slotName);
     }
     this.trackDepth();
   }
@@ -3076,8 +3091,11 @@ class LoweringContext {
     // the helper's names left here, each of them was copied and the original
     // stayed on the stack.
     const prevLocalBindings = this.localBindings;
+    const prevSpanOutputs = this.spanOutputs;
+    this.spanOutputs = new Set();
     yield this.lowerBindingsTask(method.body);
     this.localBindings = prevLocalBindings;
+    const topIsSpanOutput = this.leavesSpanOutput();
     [this.arrayElements, this.arrayLengths] = callerArrays;
     this.liveAtEnd = prevLiveAtEnd;
     this.inInlinedHelper = prevInInlinedHelper;
@@ -3088,7 +3106,9 @@ class LoweringContext {
     // identified here, by position, before any renaming below.
     const resultOnTop = method.body.length > 0 && this.stackMap.depth > 0 &&
       this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
-    if (this.slotsReadByPosition) this.dropHelperLeftovers(method, callerSlots, resultOnTop);
+    if (this.slotsReadByPosition) this.dropHelperLeftovers(callerSlots, resultOnTop);
+    this.spanOutputs = prevSpanOutputs;
+    if (resultOnTop && topIsSpanOutput) this.spanOutputs.add(bindingName);
 
     // X-0004 / X-0005: what the helper left below its result under a name it
     // hid from the caller (an unread parameter, an unread local) must not
@@ -3164,6 +3184,16 @@ class LoweringContext {
     return { names, suffix };
   }
 
+  /** Whether the slot `name` holds an output of an `asm()` span. */
+  private isSpanOutput(name: string | null): boolean {
+    return name !== null && (name.endsWith(SPAN_OUTPUT_SUFFIX) || this.spanOutputs.has(name));
+  }
+
+  /** Whether the top slot, the result an `if` arm or a helper leaves, is a span output. */
+  private leavesSpanOutput(): boolean {
+    return this.stackMap.depth > 0 && this.isSpanOutput(this.stackMap.peekAtDepth(0));
+  }
+
   /** The slot names, bottom first. */
   private slotNames(): (string | null)[] {
     return Array.from({ length: this.stackMap.depth }, (_u, i) => this.stackMap.peekAtDepth(this.stackMap.depth - 1 - i));
@@ -3180,24 +3210,32 @@ class LoweringContext {
    * started. The body can consume some of them; what is left of them is still
    * at the bottom, in the same order.
    */
-  private dropHelperLeftovers(method: ANFMethod, callerSlots: (string | null)[], resultOnTop: boolean): void {
+  private dropHelperLeftovers(callerSlots: (string | null)[], resultOnTop: boolean): void {
     const slots = this.slotNames();
     let own = 0;
     for (let c = 0; own < slots.length; own++) {
       while (c < callerSlots.length && callerSlots[c] !== slots[own]) c++;
       if (c++ >= callerSlots.length) break;
     }
-    const spans = new Set(
-      flattenBindings(method.body).filter((b) => b.value.kind === 'raw_script').map((b) => b.name),
-    );
     const end = slots.length - (resultOnTop ? 1 : 0);
     for (let i = own; i < end; i++) {
       const depth = slots.length - 1 - i;
       const n = slots[i] ?? '';
       if (n.endsWith(SPAN_OUTPUT_SUFFIX)) continue;
-      if (spans.has(n.replace(/#\d+$/, ''))) this.stackMap.renameAtDepth(depth, n + SPAN_OUTPUT_SUFFIX);
+      if (this.isSpanOutput(n)) this.stackMap.renameAtDepth(depth, n + SPAN_OUTPUT_SUFFIX);
       else this.dropSlotAtDepth(depth);
     }
+  }
+
+  /**
+   * The call or `if` `b` has just been lowered as a statement: drop the value
+   * it left on top when nothing reads that value (the last local of a helper or an
+   * arm). An `asm()` span would pop it as an operand. An output of a span stays.
+   */
+  private dropUnreadResult(b: ANFBinding, lastUses: Map<string, number>): void {
+    if (!this.slotsReadByPosition || (b.value.kind !== 'method_call' && b.value.kind !== 'if')) return;
+    if (lastUses.has(b.name) || this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== b.name) return;
+    if (!this.leavesSpanOutput()) this.dropSlotAtDepth(0);
   }
 
   /** Physically remove the stack slot `depth` places below the top. */
@@ -4206,6 +4244,11 @@ class LoweringContext {
       );
     }
 
+    if (this.stackMap.depth > 0 && this.stackMap.peekAtDepth(0) === bindingName
+      && (thenCtx.leavesSpanOutput() || elseCtx.leavesSpanOutput())) {
+      this.spanOutputs.add(bindingName);
+    }
+
     this.trackDepth();
 
     // Track max depth from sub-contexts
@@ -4360,6 +4403,7 @@ class LoweringContext {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
         this.currentBody = body;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
+        this.dropUnreadResult(body[j]!, lastUses);
         this.dropRebindPredecessors(body[j]!.name); // F-0130
         this.dropSupersededSlots(body[j]!.name, dropSuperseded.get(body[j]!.name)); // F-0032
         this.currentSourceLoc = loopLoc;

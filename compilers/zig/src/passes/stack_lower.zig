@@ -465,6 +465,7 @@ const BindingsTask = struct {
         const terminal_if_idx = t.terminal_if_idx;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            if (t.idx + 1 < t.bindings.len) try self.dropUnreadResult(t.bindings[t.idx]);
             self.current_source_loc = null;
             t.idx += 1;
         }
@@ -544,6 +545,7 @@ const InlineTask = struct {
     /// after the call: with the helper's names left there, each of them was
     /// copied and the original stayed on the stack.
     prev_local_bindings: ?std.StringHashMapUnmanaged(void) = null,
+    prev_span_outputs: std.StringHashMapUnmanaged(void) = .empty,
     /// The slots below the helper's arguments (see `dropHelperLeftovers`).
     caller_slots: []const ?[]const u8 = &.{},
 
@@ -552,6 +554,8 @@ const InlineTask = struct {
         t.ctx.local_bindings.deinit(t.ctx.allocator);
         t.ctx.local_bindings = prev;
         t.prev_local_bindings = null;
+        t.ctx.span_outputs.deinit(t.ctx.allocator);
+        t.ctx.span_outputs = t.prev_span_outputs;
     }
 
     fn restoreArrays(t: *InlineTask) void {
@@ -584,10 +588,11 @@ const InlineTask = struct {
             t.ctx.array_lengths = .empty;
             t.prev_local_bindings = t.ctx.local_bindings;
             t.ctx.local_bindings = .empty;
+            t.prev_span_outputs = t.ctx.span_outputs;
+            t.ctx.span_outputs = .empty;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
         t.restoreArrays();
-        t.restoreLocalBindings();
         t.ctx.live_at_end = t.prev_live_at_end;
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
@@ -731,6 +736,7 @@ const LoopTask = struct {
         const fl = &t.fl;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            try self.dropUnreadResult(fl.body_bindings[t.j.?]);
             try self.dropRebindPredecessors(fl.body_bindings[t.j.?].name); // F-0130
             try t.dropSuperseded(fl.body_bindings[t.j.?].name);
             self.current_source_loc = t.loop_loc;
@@ -1008,6 +1014,10 @@ const LowerCtx = struct {
     /// too. Such a span finds its operands by position, so an inlined helper may
     /// leave only its result. See `dropHelperLeftovers`.
     slots_read_by_position: bool = false,
+    /// Names of slots that hold an output of an `asm()` span, in the method being
+    /// lowered. A call or an `if` whose result is such a slot adds its own name,
+    /// so the output is still known after it was renamed.
+    span_outputs: std.StringHashMapUnmanaged(void) = .empty,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -1087,6 +1097,7 @@ const LowerCtx = struct {
         self.last_uses.deinit(self.allocator);
         self.local_bindings.deinit(self.allocator);
         self.force_copy_bindings.deinit(self.allocator);
+        self.span_outputs.deinit(self.allocator);
         self.array_lengths.deinit(self.allocator);
         // Free the element slice arrays (the inner []const u8 strings are
         // owned by the ANF program, not by us).
@@ -1767,10 +1778,33 @@ const LowerCtx = struct {
             }
         }
         if (drain_depths.items.len == 0) return;
+        if (self.slots_read_by_position) {
+            for (drain_depths.items) |at| {
+                if (!self.isSpanOutput(self.stack.peekAtDepth(at) orelse continue)) continue;
+                std.log.warn("stack lowering: an asm() span in an arm of an `if` leaves an output below a later value of that arm. " ++
+                    "A conditional leaves at most one value, so the output would be dropped and a later " ++
+                    "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.", .{});
+                return LowerError.UnsupportedOperation;
+            }
+        }
         std.mem.sort(usize, drain_depths.items, {}, std.sort.desc(usize));
         for (drain_depths.items) |depth| {
             try removeBranchValueAtDepth(self, depth);
         }
+    }
+
+    /// The call or `if` `b` has just been lowered as a statement: drop the value
+    /// it left on top when nothing reads that value (the last local of a helper or an
+    /// arm). An `asm()` span would pop it as an operand. An output of a span stays.
+    fn dropUnreadResult(self: *LowerCtx, b: types.ANFBinding) !void {
+        if (!self.slots_read_by_position) return;
+        switch (b.value) {
+            .method_call, .@"if" => {},
+            else => return,
+        }
+        const top = self.stack.peekAtDepth(0) orelse return;
+        if (!std.mem.eql(u8, top, b.name) or self.last_uses.contains(b.name)) return;
+        if (!self.leavesSpanOutput()) try removeBranchValueAtDepth(self, 0);
     }
 
     /// F-0130: a loop body in the arm of an `if` that declares results has just
@@ -2254,6 +2288,7 @@ const LowerCtx = struct {
 
         if (out_n == 1) {
             try self.stack.push(self.allocator, bind_name);
+            try self.span_outputs.put(self.allocator, bind_name, {});
         } else {
             var j: usize = 0;
             while (j < out_n) : (j += 1) {
@@ -2263,6 +2298,7 @@ const LowerCtx = struct {
                 // via append on slots list (StackMap stores []const u8 references).
                 try self.owned_push_data.append(self.allocator, slot);
                 try self.stack.push(self.allocator, slot);
+                try self.span_outputs.put(self.allocator, slot, {});
             }
         }
         self.trackDepth();
@@ -2493,6 +2529,17 @@ const LowerCtx = struct {
         return .{ .inline_call = t };
     }
 
+    /// Whether the slot `name` holds an output of an `asm()` span.
+    fn isSpanOutput(self: *const LowerCtx, name: []const u8) bool {
+        return std.mem.endsWith(u8, name, span_output_suffix) or self.span_outputs.contains(name);
+    }
+
+    /// Whether the top slot, the result an `if` arm or a helper leaves, is a
+    /// span output.
+    fn leavesSpanOutput(self: *const LowerCtx) bool {
+        return self.isSpanOutput(self.stack.peekAtDepth(0) orelse return false);
+    }
+
     /// Drop what an inlined helper leaves on the stack besides its result: an
     /// unread parameter or local. Everywhere else the method epilogue removes
     /// it, but an `asm()` span in the caller would pop it as if it were a value
@@ -2504,7 +2551,6 @@ const LowerCtx = struct {
     /// at the bottom, in the same order.
     fn dropHelperLeftovers(
         self: *LowerCtx,
-        method: types.ANFMethod,
         caller_slots: []const ?[]const u8,
         result_on_top: bool,
     ) LowerError!void {
@@ -2517,24 +2563,13 @@ const LowerCtx = struct {
             if (c >= caller_slots.len) break;
             c += 1;
         }
-        var body: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
-        defer body.deinit(self.allocator);
-        try flattenBindings(self.allocator, method.body, &body);
         const end = if (result_on_top) slots.len - 1 else slots.len;
         var i = own;
         while (i < end) : (i += 1) {
             const d = slots.len - 1 - i;
             const n = slots[i] orelse "";
             if (std.mem.endsWith(u8, n, span_output_suffix)) continue;
-            // A span with several outputs names them `<binding>#<index>`.
-            var base = n;
-            if (std.mem.lastIndexOfScalar(u8, n, '#')) |at| {
-                if (at + 1 < n.len and std.mem.indexOfNone(u8, n[at + 1 ..], "0123456789") == null) base = n[0..at];
-            }
-            const is_span_output = for (body.items) |b| {
-                if (b.value == .raw_script and std.mem.eql(u8, b.name, base)) break true;
-            } else false;
-            if (is_span_output) {
+            if (self.isSpanOutput(n)) {
                 const kept = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, span_output_suffix });
                 try self.owned_push_data.append(self.allocator, kept);
                 try self.stack.renameAtDepth(self.allocator, d, kept);
@@ -2559,7 +2594,10 @@ const LowerCtx = struct {
             }
         }
 
-        if (self.slots_read_by_position) try self.dropHelperLeftovers(method, t.caller_slots, result_on_top);
+        const top_is_span_output = self.leavesSpanOutput();
+        if (self.slots_read_by_position) try self.dropHelperLeftovers(t.caller_slots, result_on_top);
+        t.restoreLocalBindings();
+        if (result_on_top and top_is_span_output) try self.span_outputs.put(self.allocator, bind_name, {});
 
         // X-0004 / X-0005: what the helper left below its result under a name
         // it hid from the caller (an unread parameter, an unread local) must
@@ -7354,6 +7392,12 @@ const LowerCtx = struct {
                 .{ self.stack.depth(), post_endif_drops, arm_depth, bind_name },
             );
             return LowerError.BranchResultDepthMismatch;
+        }
+
+        if (self.stack.peekAtDepth(0)) |top| {
+            if (std.mem.eql(u8, top, bind_name) and (then_ctx.leavesSpanOutput() or else_ctx.leavesSpanOutput())) {
+                try self.span_outputs.put(self.allocator, bind_name, {});
+            }
         }
 
         self.trackDepth();

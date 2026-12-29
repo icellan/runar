@@ -1401,6 +1401,10 @@ class _LoweringContext:
         # context too. Such a span finds its operands by position, so an inlined
         # helper may leave only its result. See _drop_helper_leftovers.
         self.slots_read_by_position: bool = False
+        # Names of slots that hold an output of an ``asm()`` span, in the method
+        # being lowered. A call or an ``if`` whose result is such a slot adds
+        # its own name, so the output is still known after it was renamed.
+        self.span_outputs: set[str] = set()
         # F-0032: enclosing-loop locals whose value at the end of the sequence
         # being lowered is read again, by the next lap or after the loop. The
         # last-use map does not say so for a name the sequence does not read
@@ -1989,12 +1993,21 @@ class _LoweringContext:
 
         self._track_depth()
 
+    def _is_span_output(self, name: Optional[str]) -> bool:
+        """Whether the slot ``name`` holds an output of an ``asm()`` span."""
+        return bool(name) and (name.endswith(_SPAN_OUTPUT_SUFFIX) or name in self.span_outputs)
+
+    def _leaves_span_output(self) -> bool:
+        """Whether the top slot, the result an ``if`` arm or a helper leaves, is
+        a span output."""
+        return self.sm.depth() > 0 and self._is_span_output(self.sm.peek_at_depth(0))
+
     def _slot_names(self) -> list[Optional[str]]:
         """The slot names, bottom first."""
         return [self.sm.peek_at_depth(d) for d in reversed(range(self.sm.depth()))]
 
     def _drop_helper_leftovers(
-        self, method: ANFMethod, caller_slots: list[Optional[str]], result_on_top: bool,
+        self, caller_slots: list[Optional[str]], result_on_top: bool,
     ) -> None:
         """Drop what an inlined helper leaves on the stack besides its result:
         an unread parameter or local. Everywhere else the method epilogue
@@ -2016,16 +2029,27 @@ class _LoweringContext:
                 break
             c += 1
             own += 1
-        spans = {b.name for b in _flatten_bindings(method.body) if b.value.kind == "raw_script"}
         for i in range(own, len(slots) - (1 if result_on_top else 0)):
             depth = len(slots) - 1 - i
             n = slots[i] or ""
             if n.endswith(_SPAN_OUTPUT_SUFFIX):
                 continue
-            if re.sub(r"#[0-9]+$", "", n) in spans:
+            if self._is_span_output(n):
                 self.sm.rename_at_depth(depth, n + _SPAN_OUTPUT_SUFFIX)
             else:
                 self.drop_slot_at_depth(depth)
+
+    def _drop_unread_result(self, b: ANFBinding, last_uses: dict[str, int]) -> None:
+        """The call or ``if`` ``b`` has just been lowered as a statement: drop the value
+        it left on top when nothing reads that value (the last local of a helper or an
+        arm). An ``asm()`` span would pop it as an operand. An output of a span stays.
+        """
+        if not self.slots_read_by_position or b.value.kind not in ("method_call", "if"):
+            return
+        if b.name in last_uses or self.sm.depth() == 0 or self.sm.peek_at_depth(0) != b.name:
+            return
+        if not self._leaves_span_output():
+            self.drop_slot_at_depth(0)
 
     def drop_slot_at_depth(self, depth: int) -> None:
         """Physically remove the stack slot ``depth`` places below the top."""
@@ -2071,6 +2095,14 @@ class _LoweringContext:
                 drain_depths.append(d)
         if not drain_depths:
             return
+        if self.slots_read_by_position and any(
+            self._is_span_output(self.sm.peek_at_depth(d)) for d in drain_depths
+        ):
+            raise ValueError(
+                "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
+                "A conditional leaves at most one value, so the output would be dropped and a later "
+                "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
+            )
         drain_depths.sort(reverse=True)
         for depth in drain_depths:
             if depth == 1:
@@ -2345,6 +2377,8 @@ class _LoweringContext:
             else:
                 self.current_body = bindings
                 yield self._lower_binding_task(binding, i, last_uses)
+                if i < len(bindings) - 1:
+                    self._drop_unread_result(binding, last_uses)
             self.current_source_loc = None
 
     def _lower_bindings_protected(self, bindings: list[ANFBinding], protected_names: set[str]) -> None:
@@ -3012,8 +3046,11 @@ class _LoweringContext:
         # with the helper's names left here, each of them was copied and the
         # original stayed on the stack.
         prev_local_bindings = self.local_bindings
+        prev_span_outputs = self.span_outputs
+        self.span_outputs = set()
         yield self._lower_bindings_task(method.body, False)
         self.local_bindings = prev_local_bindings
+        top_is_span_output = self._leaves_span_output()
         self.array_elements, self.array_lengths = caller_arrays
         self.live_at_end = prev_live_at_end
         self.in_inlined_helper = prev_in_inlined_helper
@@ -3025,7 +3062,10 @@ class _LoweringContext:
         result_on_top = bool(method.body) and self.sm.depth() > 0 and \
             self.sm.peek_at_depth(0) == method.body[-1].name
         if self.slots_read_by_position:
-            self._drop_helper_leftovers(method, caller_slots, result_on_top)
+            self._drop_helper_leftovers(caller_slots, result_on_top)
+        self.span_outputs = prev_span_outputs
+        if result_on_top and top_is_span_output:
+            self.span_outputs.add(binding_name)
 
         # X-0004 / X-0005: what the helper left below its result under a name
         # it hid from the caller (an unread parameter, an unread local) must
@@ -3963,6 +4003,11 @@ class _LoweringContext:
                 f"be wrong or unspendable; binding={binding_name!r}"
             )
 
+        if self.sm.depth() > 0 and self.sm.peek_at_depth(0) == binding_name and (
+            then_ctx._leaves_span_output() or else_ctx._leaves_span_output()
+        ):
+            self.span_outputs.add(binding_name)
+
         self._track_depth()
 
         if then_ctx.max_depth > self.max_depth:
@@ -4125,6 +4170,7 @@ class _LoweringContext:
                     self.current_source_loc = binding.source_loc
                 self.current_body = body
                 yield self._lower_binding_task(binding, j, last_uses)
+                self._drop_unread_result(binding, last_uses)
                 self._drop_rebind_predecessors(binding.name)  # F-0130
                 if binding.name in drop_superseded:  # F-0032
                     self._drop_superseded_slots(binding.name, drop_superseded[binding.name])
@@ -5015,6 +5061,7 @@ class _LoweringContext:
             if out_arity != 1:
                 slot_name = f"{binding_name}#{i}"
             self.sm.push(slot_name)
+            self.span_outputs.add(slot_name)
         self._track_depth()
 
     # -----------------------------------------------------------------
