@@ -28,8 +28,9 @@ keeps the script it was created with. This list is not complete.
   could not be spent as intended.
 - **Security, BREAKING (SLH-DSA):** the verifiers for 128f, 192s, 192f, 256s and 256f rejected valid signatures.
   Verification later changed again for all six sets (the signer and the script together): a signature from the
-  1.0.0-rc.1 signer does not verify in a new script, and a new signature does not verify in an rc.1 script. An rc.1
-  128s output needs a signature from the rc.1 signer.
+  1.0.0-rc.1 TypeScript, Go or Rust signer does not verify in a new script, and a new signature does not verify in an
+  rc.1 script. An rc.1 128s output needs its rc.1 key and one of those rc.1 signers; the rc.1 Python signer never
+  matched the rc.1 script.
 - **Security, BREAKING (D25):** two UTXOs of one stateful contract, spent in one transaction and reaching the same next
   state, could share one continuation output, leaving the second input's value as change for anyone. Every default
   continuation is now bound to its input. Some contracts now default to `SIGHASH_SINGLE` and some carry an extra
