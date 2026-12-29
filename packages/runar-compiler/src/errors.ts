@@ -123,6 +123,15 @@ export function unsupportedStatementMessage(token: string): string {
 }
 
 /**
+ * F-0296: an unparenthesised expression that the host language of a surface
+ * groups differently than the shared precedence ladder does.
+ */
+export function hostPrecedenceMessage(ext: string, host: string, expr: string): string {
+  return `ambiguous operator precedence in ${ext}: \`${expr}\` groups differently in ${host} ` +
+    `than in Rúnar's other surfaces; add parentheses`;
+}
+
+/**
  * N-004: a .runar.rb class-body token that is not `prop`, `runar_public`,
  * `params`, `def` or a bare `private` / `public` marker, and the first token
  * after the class's `end`. The parser used to skip both silently, so an

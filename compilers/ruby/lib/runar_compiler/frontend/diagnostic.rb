@@ -118,6 +118,14 @@ module RunarCompiler
       "Unsupported statement starting with '#{token}'"
     end
 
+    # F-0296's refusal of an unparenthesised expression that the host language
+    # of a surface groups differently than the shared precedence ladder does
+    # (the TS reference's hostPrecedenceMessage).
+    def self.host_precedence_message(ext, host, expr)
+      "ambiguous operator precedence in #{ext}: `#{expr}` groups differently in #{host} " \
+        "than in Rúnar's other surfaces; add parentheses"
+    end
+
     # N-004's refusal of a .runar.rb class-body token that is not `prop`,
     # `runar_public`, `params`, `def` or a bare `private` / `public` marker
     # (the TS reference's unexpectedClassBodyTokenMessage). It used to be

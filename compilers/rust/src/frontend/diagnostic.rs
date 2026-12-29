@@ -175,6 +175,16 @@ pub fn unsupported_statement_message(token: &str) -> String {
     format!("Unsupported statement starting with '{}'", token)
 }
 
+/// F-0296's refusal of an unparenthesised expression that the host language of
+/// a surface groups differently than the shared precedence ladder does (the TS
+/// reference's `hostPrecedenceMessage`).
+pub fn host_precedence_message(ext: &str, host: &str, expr: &str) -> String {
+    format!(
+        "ambiguous operator precedence in {ext}: `{expr}` groups differently in {host} \
+         than in Rúnar's other surfaces; add parentheses"
+    )
+}
+
 /// N-004's refusal of a .runar.rb class-body token that is not `prop`,
 /// `runar_public`, `params`, `def` or a bare `private` / `public` marker (the
 /// TS reference's `unexpectedClassBodyTokenMessage`). It used to be skipped,

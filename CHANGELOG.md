@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (Go compiler):** a length that is not an integer literal (`[1+1]T{...}`) is refused, as in the other compilers.
 - Accepted literals compile to the same bytes.
 
+### Compilers (`.runar.rb`, `.runar.zig`): bitwise mixes that the host language groups differently are refused (F-0296, F-0909)
+
+- **BREAKING:** `a | b ^ c` is refused in `.runar.rb`, and `a | b ^ c`, `a | b & c` and `a ^ b & c` in `.runar.zig`. All
+  seven compilers grouped them by the shared precedence, `a | (b ^ c)`. Ruby and Zig read `(a | b) ^ c`, so a contract's
+  native tests and its script could disagree.
+- **BREAKING:** `~a ** b` is refused in `.runar.rb`: Ruby reads `(~a) ** b`, the compilers read `~(a ** b)`.
+- Add parentheses to choose a grouping. Mixes that group the same way in both keep compiling to the same bytes, and no
+  contract in this repository uses the refused ones.
+- `spec/grammar.md` section 10 now states the precedence that all seven compilers use.
+
 ### Compilers (`.runar.rb`): a statement ends at its line break (F-0217)
 
 - **BREAKING:** all seven compilers refuse a second statement or a modifier on the same line: `x = 0 if false`,

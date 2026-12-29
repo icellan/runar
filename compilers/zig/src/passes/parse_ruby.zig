@@ -2583,7 +2583,13 @@ const Parser = struct {
 
     fn parseBitwiseXor(self: *Parser) ?Expression {
         const left_start = self.peek();
+        const at = self.pos;
         var left = self.parseBitwiseAnd() orelse return null;
+        // F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        // there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        if (self.check(.caret) and at > 0 and self.tokens[at - 1].kind == .pipe) {
+            self.addErrorFmt(lex_diag.HOST_PRECEDENCE_FMT, .{ ".runar.rb", "a | b ^ c", "Ruby" });
+        }
         var left_loc = self.operandLocFrom(left_start);
         while (self.check(.caret)) {
             _ = self.bump();
@@ -2733,7 +2739,12 @@ const Parser = struct {
 
     /// parsePower handles ** (right-associative, maps to pow() call)
     fn parsePower(self: *Parser) ?Expression {
+        const at = self.pos;
         const base = self.parsePostfix() orelse return null;
+        // F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        if (self.check(.star_star) and at > 0 and self.tokens[at - 1].kind == .tilde) {
+            self.addErrorFmt(lex_diag.HOST_PRECEDENCE_FMT, .{ ".runar.rb", "~a ** b", "Ruby" });
+        }
         if (self.match(.star_star)) {
             const exp = self.nestedParse(Expression, Parser.parsePower) orelse return null; // right-recursive for right-associativity
             const call = self.allocator.create(CallExpr) catch return null;
@@ -3623,5 +3634,28 @@ test "X-0030 rb keyword or/and/not refused where Ruby precedence differs" {
         const r = parseRuby(arena.allocator(), x0030Source(body), "KwMix.runar.rb");
         for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
         try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// F-0296, F-0909: Ruby gives `^` and `|` one level, Zig gives `&`, `^` and `|`
+// one level, and Ruby binds `~` tighter than `**`. A mix that the shared ladder
+// groups differently is refused at its second operator; the rest still parses.
+// All tiers: conformance/negatives/f0296-rb-zig-bitwise-precedence-parity.test.ts.
+test "F-0296: a bitwise mix that Ruby or Zig groups differently is refused (.runar.rb)" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head = "require 'runar'\n\nclass T < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public a: Bigint, b: Bigint, c: Bigint\n  def unlock(a, b, c)\n    assert((";
+    const tail = ") == @k)\n  end\nend\n";
+    inline for (.{
+        .{ "a | b ^ c", "T.runar.rb:13:18: ambiguous operator precedence in .runar.rb: `a | b ^ c` groups differently in Ruby " },
+        .{ "~a ** 2", "T.runar.rb:13:15: ambiguous operator precedence in .runar.rb: `~a ** b` groups differently in Ruby " },
+        .{ "a ^ b | c", "" },
+        .{ "a | b & c", "" },
+        .{ "a | (b ^ c)", "" },
+        .{ "-a ** 2", "" },
+    }) |row| {
+        const r = parseRuby(arena.allocator(), head ++ row[0] ++ tail, "T.runar.rb");
+        try std.testing.expectEqual(@as(usize, if (row[1].len == 0) 0 else 1), r.errors.len);
+        if (row[1].len != 0) try std.testing.expect(std.mem.startsWith(u8, r.errors[0], row[1]));
     }
 }

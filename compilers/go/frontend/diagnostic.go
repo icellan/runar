@@ -116,6 +116,14 @@ func UnsupportedStatementMsg(token string) string {
 	return fmt.Sprintf("Unsupported statement starting with '%s'", token)
 }
 
+// hostPrecedenceMsg is F-0296's refusal of an unparenthesised expression that
+// the host language of a surface groups differently than the shared precedence
+// ladder does (the TS reference's hostPrecedenceMessage).
+func hostPrecedenceMsg(ext, host, expr string) string {
+	return fmt.Sprintf("ambiguous operator precedence in %s: `%s` groups differently in %s "+
+		"than in Rúnar's other surfaces; add parentheses", ext, expr, host)
+}
+
 // UnexpectedClassBodyTokenMsg and UnexpectedTokenAfterClassMsg are N-004's
 // refusals of a .runar.rb class-body token that is not `prop`, `runar_public`,
 // `params`, `def` or a bare `private` / `public` marker, and of the first

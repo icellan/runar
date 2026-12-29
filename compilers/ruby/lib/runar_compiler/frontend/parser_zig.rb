@@ -1369,6 +1369,21 @@ module RunarCompiler
         left
       end
 
+      # F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an
+      # operator that binds tighter here groups differently after one that binds
+      # looser. +at+ is the first token of the operand just parsed.
+      def check_bitwise_mix(at)
+        tok = @tokens[@pos]
+        expr = case [@tokens[at - 1].kind, tok&.kind]
+               when [TOK_PIPE, TOK_CARET] then "a | b ^ c"
+               when [TOK_PIPE, TOK_AMP]   then "a | b & c"
+               when [TOK_CARET, TOK_AMP]  then "a ^ b & c"
+               else return
+               end
+        @errors << Frontend.lex_error(Frontend.host_precedence_message(".runar.zig", "Zig", expr),
+                                      @file_name, tok.line, tok.col)
+      end
+
       def parse_bitwise_or
         start = loc
         left = parse_bitwise_xor
@@ -1391,7 +1406,9 @@ module RunarCompiler
 
       def parse_bitwise_and
         start = loc
+        at = @pos
         left = parse_equality
+        check_bitwise_mix(at)
         while match_tok(TOK_AMP)
           right = parse_equality
           left = BinaryExpr.new(op: "&", left: left, right: right, source_location: start)

@@ -305,6 +305,11 @@ const Parser = struct {
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
+    /// F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an operator
+    /// that binds tighter here groups differently after one that binds looser.
+    /// This is the `|` or `^` whose right operand starts at the current token
+    /// (`.eof`: none); parseBitwiseAnd clears it.
+    bitwise_before: TokenKind = .eof,
     /// N-448: bare string literals refused so far, withdrawable by
     /// `exemptBareLiteral` (matched by the literal's bytes pointer).
     bare_pending: std.ArrayListUnmanaged(BarePending) = .empty,
@@ -1643,11 +1648,15 @@ const Parser = struct {
         return left;
     }
 
+    fn refuseBitwiseMix(self: *Parser, expr: []const u8) void {
+        self.addErrorFmt(lex_diag.HOST_PRECEDENCE_FMT, .{ ".runar.zig", expr, "Zig" });
+    }
+
     fn parseBitwiseOr(self: *Parser) ?Expression {
         const left_start = self.current;
         var left = self.parseBitwiseXor() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
-        while (self.current.kind == .pipe) { _ = self.bump(); const right_start = self.current; const r = self.parseBitwiseXor() orelse return null; const right_loc = self.operandLocFrom(right_start);
+        while (self.current.kind == .pipe) { _ = self.bump(); self.bitwise_before = .pipe; const right_start = self.current; const r = self.parseBitwiseXor() orelse return null; const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinOp(.bitor, left, left_loc, r, right_loc) orelse return null; left_loc = self.operandLocFrom(left_start); }
         return left;
     }
@@ -1656,15 +1665,20 @@ const Parser = struct {
         const left_start = self.current;
         var left = self.parseBitwiseAnd() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
-        while (self.current.kind == .caret) { _ = self.bump(); const right_start = self.current; const r = self.parseBitwiseAnd() orelse return null; const right_loc = self.operandLocFrom(right_start);
+        while (self.current.kind == .caret) { _ = self.bump(); self.bitwise_before = .caret; const right_start = self.current; const r = self.parseBitwiseAnd() orelse return null; const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinOp(.bitxor, left, left_loc, r, right_loc) orelse return null; left_loc = self.operandLocFrom(left_start); }
         return left;
     }
 
     fn parseBitwiseAnd(self: *Parser) ?Expression {
         const left_start = self.current;
+        const before = self.bitwise_before;
+        self.bitwise_before = .eof;
         var left = self.parseEquality() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
+        if (before == .pipe and self.current.kind == .caret) self.refuseBitwiseMix("a | b ^ c");
+        if (before == .pipe and self.current.kind == .ampersand) self.refuseBitwiseMix("a | b & c");
+        if (before == .caret and self.current.kind == .ampersand) self.refuseBitwiseMix("a ^ b & c");
         while (self.current.kind == .ampersand) { _ = self.bump(); const right_start = self.current; const r = self.parseEquality() orelse return null; const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinOp(.bitand, left, left_loc, r, right_loc) orelse return null; left_loc = self.operandLocFrom(left_start); }
         return left;
@@ -2664,4 +2678,27 @@ fn writesCtxTxPreimage(target: Expression) bool {
     var node = target;
     while (node == .index_access) node = node.index_access.object;
     return node == .property_access and std.mem.eql(u8, node.property_access.property, "txPreimage");
+}
+
+// F-0296, F-0909: Ruby gives `^` and `|` one level, Zig gives `&`, `^` and `|`
+// one level, and Ruby binds `~` tighter than `**`. A mix that the shared ladder
+// groups differently is refused at its second operator; the rest still parses.
+// All tiers: conformance/negatives/f0296-rb-zig-bitwise-precedence-parity.test.ts.
+test "F-0296: a bitwise mix that Ruby or Zig groups differently is refused (.runar.zig)" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head = "const runar = @import(\"runar\");\n\npub const T = struct {\n    pub const Contract = runar.SmartContract;\n\n    k: runar.Bigint,\n\n    pub fn init(k: runar.Bigint) T {\n        return .{ .k = k };\n    }\n\n    pub fn unlock(self: *const T, a: runar.Bigint, b: runar.Bigint, c: runar.Bigint) void {\n        runar.assert((";
+    const tail = ") == self.k);\n    }\n};\n";
+    inline for (.{
+        .{ "a | b ^ c", "T.runar.zig:13:28: ambiguous operator precedence in .runar.zig: `a | b ^ c` groups differently in Zig " },
+        .{ "a | b & c", "T.runar.zig:13:28: ambiguous operator precedence in .runar.zig: `a | b & c` groups differently in Zig " },
+        .{ "a ^ b & c", "T.runar.zig:13:28: ambiguous operator precedence in .runar.zig: `a ^ b & c` groups differently in Zig " },
+        .{ "a & b ^ c", "" },
+        .{ "a ^ b | c", "" },
+        .{ "a | (b & c)", "" },
+    }) |row| {
+        const r = parseZig(arena.allocator(), head ++ row[0] ++ tail, "T.runar.zig");
+        try std.testing.expectEqual(@as(usize, if (row[1].len == 0) 0 else 1), r.errors.len);
+        if (row[1].len != 0) try std.testing.expect(std.mem.startsWith(u8, r.errors[0], row[1]));
+    }
 }

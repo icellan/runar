@@ -101,6 +101,16 @@ def unsupported_statement_message(token: str) -> str:
     return f"Unsupported statement starting with '{token}'"
 
 
+def host_precedence_message(ext: str, host: str, expr: str) -> str:
+    """F-0296's refusal of an unparenthesised expression that the host language
+    of a surface groups differently than the shared precedence ladder does (the
+    TS reference's hostPrecedenceMessage)."""
+    return (
+        f"ambiguous operator precedence in {ext}: `{expr}` groups differently in {host} "
+        "than in Rúnar's other surfaces; add parentheses"
+    )
+
+
 def unexpected_class_body_token_message(token: str) -> str:
     """N-004's refusal of a .runar.rb class-body token that is not ``prop``,
     ``runar_public``, ``params``, ``def`` or a bare ``private`` / ``public``

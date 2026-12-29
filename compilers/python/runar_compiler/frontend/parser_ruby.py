@@ -45,6 +45,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     static_method_message,
     unexpected_class_body_token_message,
     unexpected_token_after_class_message,
+    host_precedence_message,
     unsupported_statement_message,
     with_lex_errors,
 )
@@ -2032,6 +2033,13 @@ class _RbParser:
             return UnaryExpr(op="!", operand=operand, source_location=op_loc)
         return self._parse_bitwise_or()
 
+    def _refuse_precedence(self, expr: str) -> None:
+        """F-0296: refuse ``expr`` at the operator the parser is on."""
+        tok = self._peek()
+        self._errors.append(
+            f"{self._file}:{tok.line}:{tok.col}: {host_precedence_message('.runar.rb', 'Ruby', expr)}"
+        )
+
     def _parse_bitwise_or(self) -> Expression:
         start = self._loc()
         left = self._parse_bitwise_xor()
@@ -2043,7 +2051,12 @@ class _RbParser:
 
     def _parse_bitwise_xor(self) -> Expression:
         start = self._loc()
+        at = self._pos
         left = self._parse_bitwise_and()
+        # F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        # there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        if self._tokens[at - 1].kind == TOK_PIPE and self._peek().kind == TOK_CARET:
+            self._refuse_precedence("a | b ^ c")
         while self._peek().kind == TOK_CARET:
             self._advance()
             right = self._parse_bitwise_and()
@@ -2174,7 +2187,11 @@ class _RbParser:
         return self._parse_power()
 
     def _parse_power(self) -> Expression:
+        at = self._pos
         base = self._parse_postfix()
+        # F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        if self._tokens[at - 1].kind == TOK_TILDE and self._peek().kind == TOK_STARSTAR:
+            self._refuse_precedence("~a ** b")
         # ``**`` is right-associative and maps to ``pow(base, exp)``
         if self._peek().kind == TOK_STARSTAR:
             self._advance()

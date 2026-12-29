@@ -1932,6 +1932,12 @@ public final class RbParser {
             return parseBitOr();
         }
 
+        /** F-0296: refuse {@code expr} at the operator the parser is on. */
+        void refusePrecedence(String expr) {
+            Token t = peek();
+            errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.hostPrecedence(".runar.rb", "Ruby", expr));
+        }
+
         Expression parseBitOr() {
             SourceLocation start = loc();
             Expression left = parseBitXor();
@@ -1945,7 +1951,11 @@ public final class RbParser {
 
         Expression parseBitXor() {
             SourceLocation start = loc();
+            int at = pos;
             Expression left = parseBitAnd();
+            // F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+            // there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+            if (tokens.get(at - 1).kind == TK.PIPE && peek().kind == TK.CARET) refusePrecedence("a | b ^ c");
             while (peek().kind == TK.CARET) {
                 advance();
                 Expression right = parseBitAnd();
@@ -2073,7 +2083,10 @@ public final class RbParser {
         }
 
         Expression parsePower() {
+            int at = pos;
             Expression base = parsePostfix();
+            // F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+            if (tokens.get(at - 1).kind == TK.TILDE && peek().kind == TK.STARSTAR) refusePrecedence("~a ** b");
             if (peek().kind == TK.STARSTAR) {
                 advance();
                 Expression exp = nest.nested(this::parsePower); // right-associative

@@ -483,7 +483,19 @@ LogicalOrExpression
     ;
 
 LogicalAndExpression
-    = EqualityExpression { '&&' EqualityExpression }
+    = BitwiseOrExpression { '&&' BitwiseOrExpression }
+    ;
+
+BitwiseOrExpression
+    = BitwiseXorExpression { '|' BitwiseXorExpression }
+    ;
+
+BitwiseXorExpression
+    = BitwiseAndExpression { '^' BitwiseAndExpression }
+    ;
+
+BitwiseAndExpression
+    = EqualityExpression { '&' EqualityExpression }
     ;
 
 EqualityExpression
@@ -491,11 +503,7 @@ EqualityExpression
     ;
 
 RelationalExpression
-    = BitwiseExpression { RelOp BitwiseExpression }
-    ;
-
-BitwiseExpression
-    = ShiftExpression { ( '&' | '|' | '^' ) ShiftExpression }
+    = ShiftExpression { RelOp ShiftExpression }
     ;
 
 ShiftExpression
@@ -536,6 +544,11 @@ ArgumentList
     = [ Expression { ',' Expression } ]
     ;
 ```
+
+Ruby and Zig group some bitwise operators differently: Ruby gives `^` and `|`
+one level, Zig gives `&`, `^` and `|` one level. The `.runar.rb` and
+`.runar.zig` surfaces refuse an unparenthesised mix that the two readings group
+differently, for example `a | b ^ c`.
 
 ### Expression Restrictions
 

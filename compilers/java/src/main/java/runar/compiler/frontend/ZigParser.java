@@ -1322,6 +1322,23 @@ public final class ZigParser {
             return left;
         }
 
+        /**
+         * F-0296: Zig gives {@code &}, {@code ^} and {@code |} one
+         * left-associative level, so an operator that binds tighter here groups
+         * differently after one that binds looser. {@code at} is the first token
+         * of the operand just parsed.
+         */
+        void checkBitwiseMix(int at) {
+            Kind before = tokens.get(at - 1).kind;
+            Token t = current();
+            String expr;
+            if (before == Kind.PIPE && t.kind == Kind.CARET) expr = "a | b ^ c";
+            else if (before == Kind.PIPE && t.kind == Kind.AMP) expr = "a | b & c";
+            else if (before == Kind.CARET && t.kind == Kind.AMP) expr = "a ^ b & c";
+            else return;
+            errors.add(LexDiag.at(file, t.line, t.col, LexDiag.hostPrecedence(".runar.zig", "Zig", expr)));
+        }
+
         Expression parseBitwiseOr() {
             SourceLocation start = loc();
             Expression left = parseBitwiseXor();
@@ -1346,7 +1363,9 @@ public final class ZigParser {
 
         Expression parseBitwiseAnd() {
             SourceLocation start = loc();
+            int at = pos;
             Expression left = parseEquality();
+            checkBitwiseMix(at);
             while (current().kind == Kind.AMP) {
                 advance();
                 Expression right = parseEquality();

@@ -30,7 +30,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
+import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
@@ -1132,6 +1132,19 @@ class ZigParser extends ParserCore<ZigToken> {
         continue;
       }
       this.advance();
+    }
+  }
+
+  /**
+   * F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an operator
+   * that binds tighter here groups differently after one that binds looser.
+   */
+  protected override checkBitwiseMix(start: number): void {
+    const before = this.tokens[start - 1]?.type;
+    const op = this.current().type;
+    if ((op === '^' && before === '|') || (op === '&' && (before === '|' || before === '^'))) {
+      this.errors.push(makeDiagnostic(
+        hostPrecedenceMessage('.runar.zig', 'Zig', `a ${before} b ${op} c`), 'error', this.loc()));
     }
   }
 

@@ -1522,6 +1522,25 @@ func (p *zigParser) parseAnd() Expression {
 	return left
 }
 
+// checkBitwiseMix is F-0296: Zig gives `&`, `^` and `|` one left-associative
+// level, so an operator that binds tighter here groups differently after one
+// that binds looser. at is the first token of the operand just parsed.
+func (p *zigParser) checkBitwiseMix(at int) {
+	before, op := p.tokens[at-1].kind, p.peek()
+	expr := ""
+	switch {
+	case op.kind == zigTokCaret && before == zigTokPipe:
+		expr = "a | b ^ c"
+	case op.kind == zigTokAmp && before == zigTokPipe:
+		expr = "a | b & c"
+	case op.kind == zigTokAmp && before == zigTokCaret:
+		expr = "a ^ b & c"
+	default:
+		return
+	}
+	p.errors = append(p.errors, lexDiag(hostPrecedenceMsg(".runar.zig", "Zig", expr), p.fileName, op.line, op.col))
+}
+
 func (p *zigParser) parseBitwiseOr() Expression {
 	start := p.loc()
 	left := p.parseBitwiseXor()
@@ -1544,7 +1563,9 @@ func (p *zigParser) parseBitwiseXor() Expression {
 
 func (p *zigParser) parseBitwiseAnd() Expression {
 	start := p.loc()
+	at := p.pos
 	left := p.parseEquality()
+	p.checkBitwiseMix(at)
 	for p.match(zigTokAmp) {
 		right := p.parseEquality()
 		left = BinaryExpr{Op: "&", Left: left, Right: right, SourceLocation: start}

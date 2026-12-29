@@ -40,6 +40,7 @@ import {
   staticMethodMessage,
   unexpectedClassBodyTokenMessage,
   unexpectedTokenAfterClassMessage,
+  hostPrecedenceMessage,
   unsupportedStatementMessage,
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
@@ -2058,6 +2059,11 @@ class RbParser {
     return this.parseBitwiseOr();
   }
 
+  /** F-0296: refuse `expr` at the operator the parser is on. */
+  private refusePrecedence(expr: string): void {
+    this.errors.push(makeDiagnostic(hostPrecedenceMessage('.runar.rb', 'Ruby', expr), 'error', this.loc()));
+  }
+
   private parseBitwiseOr(): Expression {
     // N-491: a binary node is located at its first token, as `.runar.ts` locates it.
     const start = this.loc();
@@ -2073,7 +2079,11 @@ class RbParser {
   private parseBitwiseXor(): Expression {
     // N-491: a binary node is located at its first token, as `.runar.ts` locates it.
     const start = this.loc();
+    const at = this.pos;
     let left = this.parseBitwiseAnd();
+    // F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+    // there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+    if (this.tokens[at - 1]?.type === '|' && this.peek().type === '^') this.refusePrecedence('a | b ^ c');
     while (this.peek().type === '^') {
       this.advance();
       const right = this.parseBitwiseAnd();
@@ -2217,7 +2227,10 @@ class RbParser {
   }
 
   private parsePower(): Expression {
+    const at = this.pos;
     const base = this.parsePostfix();
+    // F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+    if (this.tokens[at - 1]?.type === '~' && this.peek().type === '**') this.refusePrecedence('~a ** b');
 
     // ** is right-associative
     if (this.peek().type === '**') {

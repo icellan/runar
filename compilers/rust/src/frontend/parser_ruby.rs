@@ -48,7 +48,7 @@ use super::ast::{
 };
 use super::diagnostic::{
     dangling_ruby_method_directive_message, lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
-    unexpected_token_after_class_message, unsupported_statement_message,
+    host_precedence_message, unexpected_token_after_class_message, unsupported_statement_message,
     METHOD_NAMED_CONSTRUCTOR, UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -2647,6 +2647,18 @@ impl<'a> RbParser<'a> {
         }
     }
 
+    /// F-0296: refuse `expr` at the operator the parser is on.
+    fn refuse_precedence(&mut self, expr: &str) {
+        let (line, col) = self.pos_at(self.pos);
+        self.errors.push(format!(
+            "{}:{}:{}: {}",
+            self.file,
+            line,
+            col - 1,
+            host_precedence_message(".runar.rb", "Ruby", expr)
+        ));
+    }
+
     fn parse_bit_or(&mut self) -> Expression {
         let start = self.loc();
         let mut left = self.parse_bit_xor();
@@ -2668,7 +2680,13 @@ impl<'a> RbParser<'a> {
 
     fn parse_bit_xor(&mut self) -> Expression {
         let start = self.loc();
+        let at = self.pos;
         let mut left = self.parse_bit_and();
+        // F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        // there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        if *self.peek() == Token::BitXor && self.tokens.get(at.wrapping_sub(1)) == Some(&Token::BitOr) {
+            self.refuse_precedence("a | b ^ c");
+        }
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::BitXor {
             self.advance();
@@ -2961,7 +2979,12 @@ impl<'a> RbParser<'a> {
 
     /// `**` is right-associative and maps to pow() call.
     fn parse_power(&mut self) -> Expression {
+        let at = self.pos;
         let base = self.parse_postfix();
+        // F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        if *self.peek() == Token::DoubleStar && self.tokens.get(at.wrapping_sub(1)) == Some(&Token::Tilde) {
+            self.refuse_precedence("~a ** b");
+        }
 
         if *self.peek() == Token::DoubleStar {
             self.advance();

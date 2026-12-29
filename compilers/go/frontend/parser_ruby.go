@@ -2214,6 +2214,12 @@ func (p *rbParser) parseNot() Expression {
 	return p.parseBitwiseOr()
 }
 
+// refusePrecedence is F-0296: it refuses expr at the operator the parser is on.
+func (p *rbParser) refusePrecedence(expr string) {
+	tok := p.peek()
+	p.errors = append(p.errors, lexDiag(hostPrecedenceMsg(".runar.rb", "Ruby", expr), p.fileName, tok.line, tok.col))
+}
+
 func (p *rbParser) parseBitwiseOr() Expression {
 	start := p.loc()
 	left := p.parseBitwiseXor()
@@ -2226,7 +2232,13 @@ func (p *rbParser) parseBitwiseOr() Expression {
 
 func (p *rbParser) parseBitwiseXor() Expression {
 	start := p.loc()
+	at := p.pos
 	left := p.parseBitwiseAnd()
+	// F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+	// there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+	if p.tokens[at-1].kind == rbTokPipe && p.check(rbTokCaret) {
+		p.refusePrecedence("a | b ^ c")
+	}
 	for p.match(rbTokCaret) {
 		right := p.parseBitwiseAnd()
 		left = BinaryExpr{Op: "^", Left: left, Right: right, SourceLocation: start}
@@ -2357,7 +2369,12 @@ func (p *rbParser) parseUnary() Expression {
 
 // parsePower handles ** (right-associative, maps to pow() call)
 func (p *rbParser) parsePower() Expression {
+	at := p.pos
 	base := p.parsePostfix()
+	// F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+	if p.tokens[at-1].kind == rbTokTilde && p.check(rbTokStarStar) {
+		p.refusePrecedence("~a ** b")
+	}
 	if p.match(rbTokStarStar) {
 		exp := nested(&p.nest, p.loc(), p.parsePower) // right-recursive for right-associativity
 		return CallExpr{Callee: Identifier{Name: "pow"}, Args: []Expression{base, exp}}

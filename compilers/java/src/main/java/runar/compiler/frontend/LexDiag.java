@@ -92,6 +92,16 @@ final class LexDiag {
     }
 
     /**
+     * F-0296: an unparenthesised expression that the host language of a surface
+     * groups differently than the shared precedence ladder does (the TS
+     * reference's hostPrecedenceMessage).
+     */
+    static String hostPrecedence(String ext, String host, String expr) {
+        return "ambiguous operator precedence in " + ext + ": `" + expr + "` groups differently in " + host
+            + " than in Rúnar's other surfaces; add parentheses";
+    }
+
+    /**
      * N-004: a .runar.rb class-body token that is not {@code prop},
      * {@code runar_public}, {@code params}, {@code def} or a bare
      * {@code private} / {@code public} marker (the TS reference's

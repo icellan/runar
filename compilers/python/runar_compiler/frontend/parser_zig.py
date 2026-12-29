@@ -38,6 +38,7 @@ from runar_compiler.frontend.sighash_directive import lost_directive_message, re
 from runar_compiler.frontend.input_limits import NestingCounter, assert_body_nesting, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    host_precedence_message,
     OUTSIDE_CONTRACT,
     ZIG_MISSING_CONTRACT_MARKER,
     ZIG_LIST_COMMA,
@@ -1380,6 +1381,21 @@ class _ZigParser:
             left = BinaryExpr(op="&&", left=left, right=right, source_location=start)
         return left
 
+    def _check_bitwise_mix(self, at: int) -> None:
+        """F-0296: Zig gives ``&``, ``^`` and ``|`` one left-associative level, so
+        an operator that binds tighter here groups differently after one that
+        binds looser. ``at`` is the first token of the operand just parsed."""
+        tok = self._current()
+        expr = {
+            (TOK_PIPE, TOK_CARET): "a | b ^ c",
+            (TOK_PIPE, TOK_AMP): "a | b & c",
+            (TOK_CARET, TOK_AMP): "a ^ b & c",
+        }.get((self._tokens[at - 1].kind, tok.kind))
+        if expr is not None:
+            self._errors.append(
+                f"{self._file}:{tok.line}:{tok.col}: {host_precedence_message('.runar.zig', 'Zig', expr)}"
+            )
+
     def _parse_bitwise_or(self) -> Expression:
         start = self._loc()
         left = self._parse_bitwise_xor()
@@ -1400,7 +1416,9 @@ class _ZigParser:
 
     def _parse_bitwise_and(self) -> Expression:
         start = self._loc()
+        at = self._pos
         left = self._parse_equality()
+        self._check_bitwise_mix(at)
         while self._current().kind == TOK_AMP:
             self._advance()
             right = self._parse_equality()

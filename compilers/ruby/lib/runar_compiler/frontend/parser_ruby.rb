@@ -2048,6 +2048,12 @@ module RunarCompiler
         parse_bitwise_or
       end
 
+      # F-0296: refuse +expr+ at the operator the parser is on.
+      def refuse_precedence(expr)
+        tok = peek
+        @errors << "#{@file}:#{tok.line}:#{tok.col}: #{Frontend.host_precedence_message('.runar.rb', 'Ruby', expr)}"
+      end
+
       def parse_bitwise_or
         start = loc
         left = parse_bitwise_xor
@@ -2061,7 +2067,11 @@ module RunarCompiler
 
       def parse_bitwise_xor
         start = loc
+        at = @pos
         left = parse_bitwise_and
+        # F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        # there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        refuse_precedence("a | b ^ c") if @tokens[at - 1].kind == TOK_PIPE && peek.kind == TOK_CARET
         while peek.kind == TOK_CARET
           advance
           right = parse_bitwise_and
@@ -2212,7 +2222,10 @@ module RunarCompiler
       end
 
       def parse_power
+        at = @pos
         base = parse_postfix
+        # F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        refuse_precedence("~a ** b") if @tokens[at - 1].kind == TOK_TILDE && peek.kind == TOK_STARSTAR
         # +**+ is right-associative and maps to +pow(base, exp)+
         if peek.kind == TOK_STARSTAR
           advance

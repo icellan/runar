@@ -49,7 +49,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
+use super::diagnostic::{char_index_positions, host_precedence_message, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
@@ -1766,6 +1766,26 @@ impl<'a> ZigParser<'a> {
         left
     }
 
+    /// F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an
+    /// operator that binds tighter here groups differently after one that binds
+    /// looser. `at` is the first token of the operand just parsed.
+    fn check_bitwise_mix(&mut self, at: usize) {
+        let expr = match (self.tokens.get(at.wrapping_sub(1)), self.peek()) {
+            (Some(Token::BitOr), Token::BitXor) => "a | b ^ c",
+            (Some(Token::BitOr), Token::BitAnd) => "a | b & c",
+            (Some(Token::BitXor), Token::BitAnd) => "a ^ b & c",
+            _ => return,
+        };
+        let l = self.loc();
+        self.errors.push(format!(
+            "{}:{}:{}: {}",
+            l.file,
+            l.line,
+            l.column - 1,
+            host_precedence_message(".runar.zig", "Zig", expr)
+        ));
+    }
+
     fn parse_bit_or(&mut self) -> Expression {
         let start = self.loc();
         let mut left = self.parse_bit_xor();
@@ -1806,7 +1826,9 @@ impl<'a> ZigParser<'a> {
 
     fn parse_bit_and(&mut self) -> Expression {
         let start = self.loc();
+        let at = self.pos;
         let mut left = self.parse_equality();
+        self.check_bitwise_mix(at);
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::BitAnd {
             self.advance();

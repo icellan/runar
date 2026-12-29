@@ -201,6 +201,9 @@ Types are Ruby constants resolved at class load time. A typo (`Biigint`) raises 
 | `<<` / `>>` | `OP_LSHIFT` / `OP_RSHIFT` |
 | `x ? a : b` | ternary expression |
 
+Two mixes need parentheses, because Ruby groups them differently than Rúnar's
+other surfaces: `a | b ^ c` and `~a ** b`. Every compiler refuses them without.
+
 ---
 
 ## Assertions

@@ -145,6 +145,12 @@ pub const PUBLIC_RETURN_TYPE_FMT = "Public method '{s}' must not declare a retur
 /// unsupportedStatementMessage). The argument is the token's source text.
 pub const UNSUPPORTED_STATEMENT_FMT = "Unsupported statement starting with '{s}'";
 
+/// F-0296's refusal of an unparenthesised expression that the host language of
+/// a surface groups differently than the shared precedence ladder does (the TS
+/// reference's hostPrecedenceMessage). Arguments: extension, expression, host.
+pub const HOST_PRECEDENCE_FMT = "ambiguous operator precedence in {s}: `{s}` groups differently in {s} " ++
+    "than in Rúnar's other surfaces; add parentheses";
+
 /// N-004: a .runar.rb class-body token that is not `prop`, `runar_public`,
 /// `params`, `def` or a bare `private` / `public` marker (the TS reference's
 /// unexpectedClassBodyTokenMessage). It used to be skipped, so an indented
