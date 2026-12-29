@@ -101,6 +101,14 @@ def unsupported_statement_message(token: str) -> str:
     return f"Unsupported statement starting with '{token}'"
 
 
+# F-0916's refusal of a second comparison operator in one .runar.py comparison
+# (the TS reference's PY_CHAINED_COMPARISON).
+PY_CHAINED_COMPARISON = (
+    "chained comparison: Python reads `a == b == c` as `a == b and b == c`; "
+    "add parentheses or `and`"
+)
+
+
 def host_precedence_message(ext: str, host: str, expr: str) -> str:
     """F-0296's refusal of an unparenthesised expression that the host language
     of a surface groups differently than the shared precedence ladder does (the

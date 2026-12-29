@@ -699,6 +699,8 @@ module RunarCompiler
         @tokens = []
         @pos = 0
         @errors = []
+        # F-0916: the first `<`-class operator of the comparison parsed last.
+        @last_relational = nil
         # N-046: the locals already bound in the current method, so a later
         # `name = expr` of one of them is emitted as an AssignmentStmt, not a
         # fresh VariableDeclStmt. Python is function-scoped, so rebinding an
@@ -1789,10 +1791,44 @@ module RunarCompiler
         left
       end
 
+      # F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+      # comparison operators on one level; this parser folds left over two
+      # levels. A second comparison operator in one unparenthesised comparison
+      # is refused. note_relational and note_equality run before every token
+      # of their loops.
+      def note_relational(first)
+        tok = peek
+        unless [TOK_LT, TOK_LTEQ, TOK_GT, TOK_GTEQ].include?(tok.kind)
+          @last_relational = first
+          return first
+        end
+        refuse_chain(tok) if first
+        first || tok
+      end
+
+      def note_equality(count)
+        rel = @last_relational
+        @last_relational = nil
+        tok = peek
+        is_eq = [TOK_EQEQ, TOK_BANGEQ].include?(tok.kind)
+        if is_eq && (count.positive? || rel)
+          refuse_chain(tok)
+        elsif count.positive? && rel
+          refuse_chain(rel)
+        end
+        is_eq ? count + 1 : count
+      end
+
+      def refuse_chain(tok)
+        @errors << Frontend.lex_error(Frontend::PY_CHAINED_COMPARISON, @file_name, tok.line, tok.col)
+      end
+
       def parse_equality
         start = loc
         left = parse_comparison
+        count = 0
         loop do
+          count = note_equality(count)
           if match_tok(TOK_EQEQ)
             right = parse_comparison
             left = BinaryExpr.new(op: "===", left: left, right: right, source_location: start)
@@ -1809,7 +1845,9 @@ module RunarCompiler
       def parse_comparison
         start = loc
         left = parse_shift
+        first = nil
         loop do
+          first = note_relational(first)
           if match_tok(TOK_LT)
             right = parse_shift
             left = BinaryExpr.new(op: "<", left: left, right: right, source_location: start)

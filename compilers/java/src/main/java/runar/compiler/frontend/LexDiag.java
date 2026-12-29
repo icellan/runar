@@ -91,6 +91,10 @@ final class LexDiag {
         return "Unsupported statement starting with '" + token + "'";
     }
 
+    /** F-0916: a second comparison operator in one .runar.py comparison. */
+    static final String PY_CHAINED_COMPARISON =
+        "chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`";
+
     /**
      * F-0296: an unparenthesised expression that the host language of a surface
      * groups differently than the shared precedence ladder does (the TS

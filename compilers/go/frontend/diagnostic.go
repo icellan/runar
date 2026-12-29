@@ -116,6 +116,10 @@ func UnsupportedStatementMsg(token string) string {
 	return fmt.Sprintf("Unsupported statement starting with '%s'", token)
 }
 
+// pyChainedComparisonMsg is F-0916's refusal of a second comparison operator in
+// one .runar.py comparison (the TS reference's PY_CHAINED_COMPARISON).
+const pyChainedComparisonMsg = "chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`"
+
 // hostPrecedenceMsg is F-0296's refusal of an unparenthesised expression that
 // the host language of a surface groups differently than the shared precedence
 // ladder does (the TS reference's hostPrecedenceMessage).

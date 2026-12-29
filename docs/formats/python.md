@@ -174,6 +174,9 @@ port of both (N-093).
 | `<<` / `>>` | `OP_LSHIFT` / `OP_RSHIFT` |
 | `x if cond else y` | ternary expression |
 
+A chained comparison such as `a < b < c` is a **compile error**. Write
+`a < b and b < c`.
+
 ---
 
 ## Assertions

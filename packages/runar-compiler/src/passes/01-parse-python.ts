@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, METHOD_NAMED_CONSTRUCTOR, missingInitializerMessage, PY_IMPORT_ALIAS, pyImportAliasRenames, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_FROMHEX_STRING_LITERAL, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, METHOD_NAMED_CONSTRUCTOR, missingInitializerMessage, PY_IMPORT_ALIAS, pyImportAliasRenames, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_CHAINED_COMPARISON, PY_FROMHEX_STRING_LITERAL, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -1819,11 +1819,47 @@ class PyParser {
     return left;
   }
 
+  /** F-0916: the first `<`-class operator of the comparison parsed last. */
+  private lastRelational: Token | null = null;
+
+  /**
+   * F-0916: Python reads `a == b == c` as `a == b and b == c`, with all comparison
+   * operators on one level; this parser folds left over two levels. A second
+   * comparison operator in one unparenthesised comparison is refused.
+   * noteRelational runs before each token of a parseComparison loop and
+   * noteEquality before each token of a parseEquality loop.
+   */
+  private noteRelational(first: Token | null): Token | null {
+    const t = this.peek();
+    if (t.type !== '<' && t.type !== '<=' && t.type !== '>' && t.type !== '>=') {
+      this.lastRelational = first;
+      return first;
+    }
+    if (first !== null) this.refuseChain(t);
+    return first ?? t;
+  }
+
+  private noteEquality(count: number): number {
+    const rel = this.lastRelational;
+    this.lastRelational = null;
+    const t = this.peek();
+    const isEq = t.type === '==' || t.type === '!=';
+    if (isEq && (count > 0 || rel !== null)) this.refuseChain(t);
+    else if (count > 0 && rel !== null) this.refuseChain(rel);
+    return isEq ? count + 1 : count;
+  }
+
+  private refuseChain(t: Token): void {
+    this.errors.push(makeDiagnostic(PY_CHAINED_COMPARISON, 'error', { file: this.file, line: t.line, column: t.column }));
+  }
+
   private parseEquality(): Expression {
     // N-491: a binary node is located at its first token, as `.runar.ts` locates it.
     const start = this.loc();
     let left = this.parseComparison();
+    let count = 0;
     while (true) {
+      count = this.noteEquality(count);
       if (this.peek().type === '==') {
         this.advance();
         const right = this.parseComparison();
@@ -1843,7 +1879,9 @@ class PyParser {
     // N-491: a binary node is located at its first token, as `.runar.ts` locates it.
     const start = this.loc();
     let left = this.parseShift();
+    let first: Token | null = null;
     while (true) {
+      first = this.noteRelational(first);
       const t = this.peek().type;
       if (t === '<' || t === '<=' || t === '>' || t === '>=') {
         const op = this.advance().type as BinaryOp;

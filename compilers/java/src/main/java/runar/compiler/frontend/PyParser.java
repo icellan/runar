@@ -815,6 +815,8 @@ public final class PyParser {
         final List<String> errors = new ArrayList<>();
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
+        /** F-0916: the first {@code <}-class operator of the comparison parsed last. */
+        Token lastRelational = null;
         /** F-017: declared (spelling, Rúnar name) pairs. */
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
         /**
@@ -1827,10 +1829,44 @@ public final class PyParser {
             return left;
         }
 
+        /**
+         * F-0916: Python reads {@code a == b == c} as {@code a == b and b == c},
+         * with all comparison operators on one level; this parser folds left
+         * over two levels. A second comparison operator in one unparenthesised
+         * comparison is refused. noteRelational and noteEquality run before
+         * every token of their loops.
+         */
+        Token noteRelational(Token first) {
+            Token t = peek();
+            if (t.kind != TokKind.LT && t.kind != TokKind.LTEQ && t.kind != TokKind.GT && t.kind != TokKind.GTEQ) {
+                lastRelational = first;
+                return first;
+            }
+            if (first == null) return t;
+            refuseChain(t);
+            return first;
+        }
+
+        int noteEquality(int count) {
+            Token rel = lastRelational;
+            lastRelational = null;
+            Token t = peek();
+            boolean isEq = t.kind == TokKind.EQEQ || t.kind == TokKind.NOTEQ;
+            if (isEq && (count > 0 || rel != null)) refuseChain(t);
+            else if (count > 0 && rel != null) refuseChain(rel);
+            return isEq ? count + 1 : count;
+        }
+
+        void refuseChain(Token t) {
+            errors.add(LexDiag.at(fileName, t.line, t.col, LexDiag.PY_CHAINED_COMPARISON));
+        }
+
         Expression parseEquality() {
             SourceLocation start = loc();
             Expression left = parseComparison();
+            int count = 0;
             while (true) {
+                count = noteEquality(count);
                 if (match(TokKind.EQEQ)) {
                     Expression right = parseComparison();
                     left = new BinaryExpr(Expression.BinaryOp.EQ, left, right, start);
@@ -1847,7 +1883,9 @@ public final class PyParser {
         Expression parseComparison() {
             SourceLocation start = loc();
             Expression left = parseShift();
+            Token first = null;
             while (true) {
+                first = noteRelational(first);
                 if (match(TokKind.LT)) {
                     Expression right = parseShift();
                     left = new BinaryExpr(Expression.BinaryOp.LT, left, right, start);

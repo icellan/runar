@@ -132,6 +132,9 @@ type pyParser struct {
 	pos      int
 	errors   []Diagnostic
 
+	// lastRelational is F-0916: the first `<`-class operator of the comparison parsed last.
+	lastRelational *pyToken
+
 	// nest is F-213 measure (A): parse nesting.
 	nest nestingCounter
 
@@ -2065,10 +2068,52 @@ func (p *pyParser) parsePyBitwiseAnd() Expression {
 	return left
 }
 
+// noteRelational and noteEquality are F-0916. Python reads `a == b == c` as
+// `a == b and b == c`, with all comparison operators on one level; this parser
+// folds left over two levels. A second comparison operator in one
+// unparenthesised comparison is refused. Each runs before every token of its
+// loop.
+func (p *pyParser) noteRelational(first *pyToken) *pyToken {
+	t := p.peek()
+	switch t.kind {
+	case pyTokLt, pyTokLtEq, pyTokGt, pyTokGtEq:
+	default:
+		p.lastRelational = first
+		return first
+	}
+	if first != nil {
+		p.refuseChain(t)
+		return first
+	}
+	return &t
+}
+
+func (p *pyParser) noteEquality(count int) int {
+	rel := p.lastRelational
+	p.lastRelational = nil
+	t := p.peek()
+	isEq := t.kind == pyTokEqEq || t.kind == pyTokNotEq
+	if isEq && (count > 0 || rel != nil) {
+		p.refuseChain(t)
+	} else if count > 0 && rel != nil {
+		p.refuseChain(*rel)
+	}
+	if isEq {
+		count++
+	}
+	return count
+}
+
+func (p *pyParser) refuseChain(t pyToken) {
+	p.errors = append(p.errors, lexDiag(pyChainedComparisonMsg, p.fileName, t.line, t.col))
+}
+
 func (p *pyParser) parsePyEquality() Expression {
 	start := p.loc()
 	left := p.parsePyComparison()
+	count := 0
 	for {
+		count = p.noteEquality(count)
 		if p.match(pyTokEqEq) {
 			right := p.parsePyComparison()
 			left = BinaryExpr{Op: "===", Left: left, Right: right, SourceLocation: start} // Map == to ===
@@ -2085,7 +2130,9 @@ func (p *pyParser) parsePyEquality() Expression {
 func (p *pyParser) parsePyComparison() Expression {
 	start := p.loc()
 	left := p.parsePyShift()
+	var first *pyToken
 	for {
+		first = p.noteRelational(first)
 		if p.match(pyTokLt) {
 			right := p.parsePyShift()
 			left = BinaryExpr{Op: "<", Left: left, Right: right, SourceLocation: start}

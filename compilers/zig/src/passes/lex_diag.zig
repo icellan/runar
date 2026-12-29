@@ -145,6 +145,10 @@ pub const PUBLIC_RETURN_TYPE_FMT = "Public method '{s}' must not declare a retur
 /// unsupportedStatementMessage). The argument is the token's source text.
 pub const UNSUPPORTED_STATEMENT_FMT = "Unsupported statement starting with '{s}'";
 
+/// F-0916's refusal of a second comparison operator in one .runar.py comparison
+/// (the TS reference's PY_CHAINED_COMPARISON).
+pub const PY_CHAINED_COMPARISON = "chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`";
+
 /// F-0296's refusal of an unparenthesised expression that the host language of
 /// a surface groups differently than the shared precedence ladder does (the TS
 /// reference's hostPrecedenceMessage). Arguments: extension, expression, host.

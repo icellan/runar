@@ -27,6 +27,7 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     PY_BYTES_NON_ASCII,
+    PY_CHAINED_COMPARISON,
     PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
     invalid_escape_sequence_message,
@@ -689,6 +690,8 @@ class _PyParser:
         self.block_depth = 0
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
+        # F-0916: the first `<`-class operator of the comparison parsed last.
+        self._last_relational: Token | None = None
 
     def _bind_local(self, name: str, raw_name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
         """N-046: ``name = init`` is an assignment when the method already
@@ -1615,10 +1618,40 @@ class _PyParser:
             left = BinaryExpr(op="&", left=left, right=right, source_location=start)
         return left
 
+    # F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+    # comparison operators on one level; this parser folds left over two
+    # levels. A second comparison operator in one unparenthesised comparison
+    # is refused. _note_relational and _note_equality run before every token
+    # of their loops.
+    def _note_relational(self, first: Token | None) -> Token | None:
+        tok = self.peek()
+        if tok.kind not in (TOK_LT, TOK_LTEQ, TOK_GT, TOK_GTEQ):
+            self._last_relational = first
+            return first
+        if first is not None:
+            self._refuse_chain(tok)
+            return first
+        return tok
+
+    def _note_equality(self, count: int) -> int:
+        rel, self._last_relational = self._last_relational, None
+        tok = self.peek()
+        is_eq = tok.kind in (TOK_EQEQ, TOK_NOTEQ)
+        if is_eq and (count > 0 or rel is not None):
+            self._refuse_chain(tok)
+        elif count > 0 and rel is not None:
+            self._refuse_chain(rel)
+        return count + is_eq
+
+    def _refuse_chain(self, tok: Token) -> None:
+        self.errors.append(lex_error(PY_CHAINED_COMPARISON, self.file_name, tok.line, tok.col))
+
     def _parse_equality(self) -> Expression:
         start = self.loc()
         left = self._parse_comparison()
+        count = 0
         while True:
+            count = self._note_equality(count)
             if self.match(TOK_EQEQ):
                 right = self._parse_comparison()
                 left = BinaryExpr(op="===", left=left, right=right, source_location=start)
@@ -1632,7 +1665,9 @@ class _PyParser:
     def _parse_comparison(self) -> Expression:
         start = self.loc()
         left = self._parse_shift()
+        first = None
         while True:
+            first = self._note_relational(first)
             if self.match(TOK_LT):
                 right = self._parse_shift()
                 left = BinaryExpr(op="<", left=left, right=right, source_location=start)

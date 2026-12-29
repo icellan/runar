@@ -854,6 +854,8 @@ const Parser = struct {
     operand_locs: operand_loc.OperandLocs(Token) = .{},
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
+    /// F-0916: the first `<`-class operator of the comparison parsed last.
+    last_relational: ?Token = null,
     nest_error: ?[]const u8 = null,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
@@ -2256,10 +2258,46 @@ const Parser = struct {
         return left;
     }
 
+    /// F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+    /// comparison operators on one level; this parser folds left over two
+    /// levels. A second comparison operator in one unparenthesised comparison
+    /// is refused. noteRelational and noteEquality run before every token of
+    /// their loops.
+    fn noteRelational(self: *Parser, first: ?Token) ?Token {
+        switch (self.current.kind) {
+            .lt, .lt_eq, .gt, .gt_eq => {},
+            else => {
+                self.last_relational = first;
+                return first;
+            },
+        }
+        if (first == null) return self.current;
+        self.refuseChain(self.current);
+        return first;
+    }
+
+    fn noteEquality(self: *Parser, count: usize) usize {
+        const rel = self.last_relational;
+        self.last_relational = null;
+        const is_eq = self.current.kind == .eq_eq or self.current.kind == .not_eq;
+        if (is_eq and (count > 0 or rel != null)) {
+            self.refuseChain(self.current);
+        } else if (count > 0) {
+            if (rel) |r| self.refuseChain(r);
+        }
+        return if (is_eq) count + 1 else count;
+    }
+
+    fn refuseChain(self: *Parser, t: Token) void {
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, t.line, t.col, lex_diag.PY_CHAINED_COMPARISON }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     fn parseEquality(self: *Parser) ?Expression {
         const left_start = self.current;
         var left = self.parseComparison() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
+        var count = self.noteEquality(0);
         while (self.current.kind == .eq_eq or self.current.kind == .not_eq) {
             // Python == maps to === in Rúnar, != maps to !==
             const op: BinOperator = if (self.current.kind == .eq_eq) .eq else .neq;
@@ -2273,6 +2311,7 @@ const Parser = struct {
             // `(` included), as the TS reference locates it; `===` / `!==` type
             // errors anchor here.
             left.binary_op.loc = left_loc;
+            count = self.noteEquality(count);
         }
         return left;
     }
@@ -2281,6 +2320,7 @@ const Parser = struct {
         const left_start = self.current;
         var left = self.parseShift() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
+        var first = self.noteRelational(null);
         while (self.current.kind == .lt or self.current.kind == .lt_eq or
             self.current.kind == .gt or self.current.kind == .gt_eq)
         {
@@ -2297,6 +2337,7 @@ const Parser = struct {
             const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinaryExpr(op, left, left_loc, right, right_loc) orelse return null;
             left_loc = self.operandLocFrom(left_start);
+            first = self.noteRelational(first);
         }
         return left;
     }
@@ -3079,4 +3120,28 @@ fn loopStartLiteral(expr: types.Expression) ?i64 {
         },
         else => null,
     };
+}
+
+// F-0916: Python reads `a == b == c` as `a == b and b == c`. A second comparison
+// operator in one unparenthesised comparison is refused.
+// All tiers: conformance/negatives/f0916-py-chained-comparison-parity.test.ts.
+test "F-0916: a chained comparison is refused (.runar.py)" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head = "from runar import SmartContract, Bigint, public, assert_\n\nclass T(SmartContract):\n    k: Bigint\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n\n    @public\n    def unlock(self, a: bool, b: bool, c: bool, n: Bigint):\n        assert_(n == self.k)\n        assert_(";
+    const tail = ")\n";
+    inline for (.{
+        .{ "a == b == c", "T.runar.py:13:23: chained comparison: Python reads " },
+        .{ "a == n < 3", "T.runar.py:13:23: chained comparison: Python reads " },
+        .{ "1 < n == a", "T.runar.py:13:22: chained comparison: Python reads " },
+        .{ "1 < n < 3", "T.runar.py:13:22: chained comparison: Python reads " },
+        .{ "a == (b == c) == a", "T.runar.py:13:30: chained comparison: Python reads " },
+        .{ "(a == b) == c", "" },
+        .{ "a == (n < 3)", "" },
+        .{ "a == b and b == c or 1 < n", "" },
+    }) |row| {
+        const r = parsePython(arena.allocator(), head ++ row[0] ++ tail, "T.runar.py");
+        try std.testing.expectEqual(@as(usize, if (row[1].len == 0) 0 else 1), r.errors.len);
+        if (row[1].len != 0) try std.testing.expect(std.mem.startsWith(u8, r.errors[0], row[1]));
+    }
 }

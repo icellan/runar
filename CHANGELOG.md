@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (Go compiler):** a length that is not an integer literal (`[1+1]T{...}`) is refused, as in the other compilers.
 - Accepted literals compile to the same bytes.
 
+### Compilers (`.runar.py`): a chained comparison is refused (F-0916)
+
+- **BREAKING:** `a == b == c`, `1 < n < 3` and every other second comparison in one unparenthesised comparison are refused.
+  Python reads `a == b and b == c`. All seven compilers read `(a == b) == c`, so a script could accept a spend that the
+  Python contract rejects. Write the `and`, or add parentheses.
+- No contract in this repository uses a chain, and accepted programs compile to the same bytes.
+
 ### Compilers (`.runar.rb`, `.runar.zig`): bitwise mixes that the host language groups differently are refused (F-0296, F-0909)
 
 - **BREAKING:** `a | b ^ c` is refused in `.runar.rb`, and `a | b ^ c`, `a | b & c` and `a ^ b & c` in `.runar.zig`. All

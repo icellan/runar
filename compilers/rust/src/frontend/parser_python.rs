@@ -42,7 +42,7 @@ use super::ast::{
 };
 use super::diagnostic::{
     invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
-    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
+    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_CHAINED_COMPARISON, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -1089,6 +1089,8 @@ struct PyParser<'a> {
     loop_vars: Vec<(String, String, SourceLocation)>,
     /// F-0035: statement-list nesting; 1 is the method body itself.
     block_depth: usize,
+    /// F-0916: the first `<`-class operator of the comparison parsed last.
+    last_relational: Option<SourceLocation>,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
 }
@@ -1111,6 +1113,7 @@ impl<'a> PyParser<'a> {
             method_params: std::collections::HashSet::new(),
             loop_vars: Vec::new(),
             block_depth: 0,
+            last_relational: None,
             nest: NestingCounter::new(),
         }
     }
@@ -2484,11 +2487,47 @@ impl<'a> PyParser<'a> {
         left
     }
 
+    /// F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+    /// comparison operators on one level; this parser folds left over two
+    /// levels. A second comparison operator in one unparenthesised comparison
+    /// is refused. note_relational and note_equality run before every token of
+    /// their loops.
+    fn note_relational(&mut self, first: Option<SourceLocation>) -> Option<SourceLocation> {
+        if !matches!(self.peek(), Token::Lt | Token::Le | Token::Gt | Token::Ge) {
+            self.last_relational = first.clone();
+            return first;
+        }
+        let at = self.loc();
+        if first.is_some() {
+            self.refuse_chain(&at);
+            return first;
+        }
+        Some(at)
+    }
+
+    fn note_equality(&mut self, count: usize) -> usize {
+        let rel = self.last_relational.take();
+        let is_eq = matches!(self.peek(), Token::EqEq | Token::NotEq);
+        if is_eq && (count > 0 || rel.is_some()) {
+            let at = self.loc();
+            self.refuse_chain(&at);
+        } else if let (true, Some(at)) = (count > 0, &rel) {
+            self.refuse_chain(at);
+        }
+        count + usize::from(is_eq)
+    }
+
+    fn refuse_chain(&mut self, at: &SourceLocation) {
+        self.errors.push(lex_error(PY_CHAINED_COMPARISON, self.file, at.line, at.column - 1));
+    }
+
     fn parse_equality(&mut self) -> Expression {
         let start = self.loc();
         let mut left = self.parse_comparison();
         let mut dt = DepthTracker::new();
+        let mut count = 0;
         loop {
+            count = self.note_equality(count);
             match self.peek() {
                 Token::EqEq => {
                     self.advance();
@@ -2526,7 +2565,9 @@ impl<'a> PyParser<'a> {
         let start = self.loc();
         let mut left = self.parse_shift();
         let mut dt = DepthTracker::new();
+        let mut first = None;
         loop {
+            first = self.note_relational(first);
             match self.peek() {
                 Token::Lt => {
                     self.advance();
