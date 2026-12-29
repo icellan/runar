@@ -23,7 +23,7 @@ import (
 // comment, after a statement, at EOF, as first char}, ParseSource refuses with
 // the shared diagnostic at the right position; each direct entry refuses the
 // comment shape and returns no contract; the first offending character wins
-// (a lone CR first keeps its X-0007 message; .go/.py still allow a lone CR);
+// (a lone CR first keeps its X-0007 message; .py still allows a lone CR);
 // the LF copies still parse. What it does NOT prove: end-to-end compiles or
 // the other tiers (conformance/negatives/x0008-line-separator-parity.test.ts).
 
@@ -112,7 +112,7 @@ func TestX0008Position(t *testing.T) {
 		{"X.runar.py", "a\nb\U0001F600\u000c", x0008Msg(0x0c, 2, 6)},
 		{"X.runar.move", "a\rb\u0085", x0007Msg(1, 2)},
 		{"X.runar.move", "a\u0085b\r", x0008Msg(0x85, 1, 2)},
-		{"X.runar.go", "a\rb\u2029", x0008Msg(0x2029, 1, 4)},
+		{"X.runar.go", "a\rb\u2029", x0007Msg(1, 2)},
 		{"X.runar.py", "a\rb\u000b", x0008Msg(0x0b, 1, 4)},
 		{"", "// c\u2028class X {}", x0008Msg(0x2028, 1, 5)},
 		{"X.RUNAR.GO", "\u000b", x0008Msg(0x0b, 1, 1)},

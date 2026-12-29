@@ -195,11 +195,10 @@ module RunarCompiler
 
     # X-0007: a lone CR is refused before any tokenizer sees it (see
     # InputLimits.lone_carriage_return_message). Not on .runar.py (X-0006
-    # reads it as a line break) or .runar.go (N-439/N-440: discarded inside a
-    # raw literal).
+    # reads it as a line break).
     # X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-    # every surface, .runar.py and .runar.go included (same scan, same position
-    # rule; the lone-CR part stays off there).
+    # every surface, .runar.py included (same scan, same position rule; the
+    # lone-CR part stays off there).
     lone_cr_allowed = file_name.downcase.end_with?(*LONE_CR_EXEMPT_SURFACES)
     if lone_cr_allowed || file_name.downcase.end_with?(*LONE_CR_SURFACES)
       lone = Frontend::InputLimits.lone_cr_guard_result(source, lone_cr_allowed)
@@ -273,14 +272,16 @@ module RunarCompiler
   # \n) is refused. Most of their tokenizers ended a +//+ / +#+ comment at \n
   # only, so a lone CR after a comment hid the next statement (a checkSig
   # assert vanished from the script) while an editor showed it on its own
-  # line; the seven tiers disagreed per format. +.runar.py+ is absent (X-0006:
-  # a line break there) and so is +.runar.go+ (N-439/N-440: discarded inside a
-  # backtick raw literal; open for a user decision). Same list and message in
-  # all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
-  LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java].freeze
+  # line; the seven tiers disagreed per format. On +.runar.go+ three tiers
+  # compiled the text behind the comment, a public method included; a lone CR
+  # inside a backtick raw literal, which Go discards, is refused there too
+  # (F-0263, user decision). +.runar.py+ is absent (X-0006: a line break there).
+  # Same list and message in all seven tiers (TS reference: 01-parse.ts
+  # LONE_CR_SURFACES).
+  LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java .runar.go].freeze
   private_constant :LONE_CR_SURFACES
-  # X-0008: a lone CR is allowed on these two surfaces, the separators are not.
-  LONE_CR_EXEMPT_SURFACES = %w[.runar.py .runar.go].freeze
+  # X-0008: a lone CR is allowed on this surface, the separators are not.
+  LONE_CR_EXEMPT_SURFACES = %w[.runar.py].freeze
   private_constant :LONE_CR_EXEMPT_SURFACES
 
   # Non-TS extension -> [human-readable surface name, format doc, native

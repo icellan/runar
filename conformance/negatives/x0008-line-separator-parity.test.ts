@@ -24,10 +24,8 @@ import { isCiEnv } from '../env.js';
  * and accepting.
  *
  * Unchanged, pinned here as CONTROLS:
- *   - `.runar.go`: a lone CR inside a backtick raw literal is still discarded
- *     (N-439/N-440): `HexToBytes(`41\r42`)` pushes 4142 in every tier.
  *   - `.runar.py`: a lone CR is still a line break (X-0006 bytes).
- *   - a lone CR on the seven CR-refusing surfaces keeps its X-0007 message
+ *   - a lone CR on the eight CR-refusing surfaces (`.runar.go` since F-0263) keeps its X-0007 message
  *     even when a separator follows it (the first offending character wins).
  *
  * What this proves, every available tier, fold ON and OFF: for each of the
@@ -144,14 +142,14 @@ describe('X-0008 line separators — one refusal in all seven tiers, all nine fo
   }
 
   // Controls: unchanged by X-0008.
-  const goRaw = write('Bare.runar.go', goBare('`41\r42`'));
+  const goRaw = write('Bare.runar.go', goBare('`41\r42\u2028`'));
   const goSepInRaw = write('Bare.runar.go', goBare('`41\u202842`'));
   const pyCr = write('Escrow.runar.py', PY_SRC);
   const crThenSep = write('X.runar.sol', 'a\rb\u2028');
   for (const [mode, tiers] of MODES) {
     for (const tier of tiers) {
-      it(`${tier.id} (${mode}) controls: .go raw-literal CR, .py lone CR, lone CR before a separator`, () => {
-        expect(compileHex(tier, goRaw)).toBe('0241420087');
+      it(`${tier.id} (${mode}) controls: .go raw literal, .py lone CR, lone CR before a separator`, () => {
+        expect(judge(tier, goRaw).diag).toContain(crMsg(11, 27));
         expect(judge(tier, goSepInRaw).diag).toContain(msg(0x2028, 11, 27));
         expect(compileHex(tier, pyCr)).toBe('7600ad827700a0');
         expect(judge(tier, crThenSep).diag).toContain(crMsg(1, 2));

@@ -33,9 +33,8 @@ func ParseGoContract(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
-	// X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-	// allowed on this surface).
-	if res := separatorGuardResult(source); res != nil {
+	// X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+	if res := loneCRGuardResult(source); res != nil {
 		return res
 	}
 	// F-026: every number token, extended over the [0-9A-Za-z_] characters

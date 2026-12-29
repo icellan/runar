@@ -2099,10 +2099,9 @@ export function parseGoSource(source: string, fileName?: string): ParseResult {
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseGoSource');
   const file = fileName ?? 'contract.runar.go';
-  // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-  // allowed on .runar.go: N-439/N-440).
-  const sep = loneCarriageReturnResult(source, file, true);
-  if (sep) return sep;
+  // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const directives: GoDirective[] = [];
   const tokens = tokenize(source, file, errors, directives);

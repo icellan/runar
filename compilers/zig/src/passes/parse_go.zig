@@ -115,9 +115,8 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
-    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-    // allowed on this surface).
-    if (input_limits.separatorGuardErrors(allocator, source)) |errs| {
+    // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
     var parser = Parser.init(allocator, source, file_name);

@@ -92,10 +92,10 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 
 	// X-0007: a lone CR is refused before any tokenizer sees it (see
 	// LoneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a line
-	// break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+	// break).
 	// X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-	// every surface, .runar.py and .runar.go included (same scan, same position
-	// rule; the lone-CR part stays off there).
+	// every surface, .runar.py included (same scan, same position rule; the
+	// lone-CR part stays off there).
 	loneCRAllowed := hasAnySuffix(lower, loneCRExemptSurfaces)
 	if fileName == "" || loneCRAllowed || hasAnySuffix(lower, loneCRSurfaces) {
 		if msg := lineBreakGuardMessage(source, loneCRAllowed); msg != "" {
@@ -147,15 +147,17 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 // return (\r not followed by \n). Most of their tokenizers ended a `//` / `#`
 // comment at \n only, so a lone CR after a comment hid the next statement (a
 // checkSig assert vanished from the script) while an editor showed it on its
-// own line; the seven tiers disagreed per format. .runar.py is absent (X-0006:
-// a line break there) and so is .runar.go (N-439/N-440: discarded inside a
-// backtick raw literal; open for a user decision). Same list and message in
-// all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
-var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"}
+// own line; the seven tiers disagreed per format. On .runar.go three tiers
+// compiled the text behind the comment, a public method included; a lone CR
+// inside a backtick raw literal, which Go discards, is refused there too
+// (F-0263, user decision). .runar.py is absent (X-0006: a line break there).
+// Same list and message in all seven tiers (TS reference: 01-parse.ts
+// LONE_CR_SURFACES).
+var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go"}
 
 // loneCRExemptSurfaces (X-0008): a lone CR is allowed there, the separators are
 // not.
-var loneCRExemptSurfaces = []string{".runar.py", ".runar.go"}
+var loneCRExemptSurfaces = []string{".runar.py"}
 
 func hasAnySuffix(s string, suffixes []string) bool {
 	for _, x := range suffixes {
@@ -174,8 +176,8 @@ func LoneCarriageReturnMessage(source []byte) string {
 }
 
 // lineBreakGuardMessage scans source once for the first refused character: a
-// lone CR (\r not followed by \n; skipped when loneCRAllowed, i.e. on .runar.py
-// and .runar.go) or one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029
+// lone CR (\r not followed by \n; skipped when loneCRAllowed, i.e. on .runar.py)
+// or one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029
 // (E2 80 A9). Editors may render these as line breaks while the surface
 // tokenizers do not, which hid a statement after a comment (X-0007, X-0008).
 // Line is 1 + the number of '\n' before it; column is 1 + the bytes between
@@ -216,8 +218,8 @@ scan:
 
 // loneCRGuardResult is the X-0007 / X-0008 refusal for the exported
 // per-format parsers of the loneCRSurfaces (Parse, ParseSolidity, ParseMove,
-// ParseRustMacro, ParseRuby, ParseZig, ParseJava), which ParseSource also
-// guards: like the size guard (F-177), a direct call must not get around it.
+// ParseRustMacro, ParseRuby, ParseZig, ParseJava, ParseGoContract), which
+// ParseSource also guards: like the size guard (F-177), a direct call must not get around it.
 // Nil when there is nothing to refuse.
 func loneCRGuardResult(source []byte) *ParseResult {
 	if msg := LoneCarriageReturnMessage(source); msg != "" {
@@ -226,8 +228,8 @@ func loneCRGuardResult(source []byte) *ParseResult {
 	return nil
 }
 
-// separatorGuardResult is the X-0008 refusal for ParseGoContract and
-// ParsePython: the separators only, a lone CR stays allowed there.
+// separatorGuardResult is the X-0008 refusal for ParsePython: the separators
+// only, a lone CR stays allowed there.
 func separatorGuardResult(source []byte) *ParseResult {
 	if msg := lineBreakGuardMessage(source, true); msg != "" {
 		return directiveGuardResult(msg)

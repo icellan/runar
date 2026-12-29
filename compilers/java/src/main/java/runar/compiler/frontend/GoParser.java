@@ -91,11 +91,10 @@ public final class GoParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
-        // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-        // allowed on this surface).
-        String separator = ParserDispatch.lineBreakGuardMessage(source, true);
-        if (separator != null) {
-            throw new ParseException(separator);
+        // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
         }
         List<String> lex = new ArrayList<>();
         List<GoDirective> directives = new ArrayList<>();

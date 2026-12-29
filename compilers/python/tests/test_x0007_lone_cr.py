@@ -1,15 +1,15 @@
 """X-0007 -- a lone carriage return (\\r not followed by \\n) is refused on the
-.runar.ts/.sol/.move/.rs/.zig/.rb/.java surfaces by ``parse_source``, before
-any tokenizer runs, with the diagnostic every tier shares. Line = 1 + the LFs
+.runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go surfaces by ``parse_source``,
+before any tokenizer runs (.runar.go since F-0263), with the diagnostic every tier shares. Line = 1 + the LFs
 before the CR; column = 1 + the UTF-8 bytes since the last LF.
 
-What this proves: the guard fires for each of those seven surfaces (and for no
+What this proves: the guard fires for each of those eight surfaces (and for no
 file name, which means .runar.ts), reports the first lone CR at the right
-position, and stays silent on CRLF, on .runar.go and .runar.py (out of scope:
-N-439/N-440 and X-0006) and on an unknown extension.
+position, and stays silent on CRLF, on .runar.py (X-0006: a line break
+there) and on an unknown extension.
 The per-format entries (``parse_ts``, ``parse_sol``, ``parse_move``,
-``parse_rust``, ``parse_ruby``, ``parse_zig``, ``parse_java``) carry the same
-guard, as they carry the size guard (N-136): called directly on each format's
+``parse_rust``, ``parse_ruby``, ``parse_zig``, ``parse_java``, ``parse_go``)
+carry the same guard, as they carry the size guard (N-136): called directly on each format's
 comment-CR P2PKH they refuse and return no contract.
 What it does NOT prove: end-to-end compiles or the other tiers (see
 conformance/negatives/x0007-lone-cr-parity.test.ts).
@@ -24,7 +24,7 @@ import pytest
 
 from runar_compiler.frontend.parser_dispatch import parse_source
 
-EXTS = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"]
+EXTS = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go"]
 
 
 def msg(line: int, col: int) -> str:
@@ -40,11 +40,13 @@ REFUSED = [
     ("X.runar.java", "x\r\r\ny\r", 1, 2),
     (None, "// c\rclass X {}", 1, 5),
     ("", "// c\rclass X {}", 1, 5),
+    # F-0263: inside a backtick string too, where Go discards the CR.
+    ("X.runar.go", "package p\nvar x = `a\rb`", 2, 11),
 ]
 for _ext in EXTS:
     REFUSED += [("X" + _ext, "\r", 1, 1), ("X" + _ext, "a // c\rb", 1, 7), ("X" + _ext.upper(), "a\rb", 1, 2)]
 
-SILENT = [("X.runar.go", "a // c\rb"), ("X.runar.py", "a  # c\rb"), ("X.txt", "\r")]
+SILENT = [("X.runar.py", "a  # c\rb"), ("X.txt", "\r")]
 SILENT += [("X" + _ext, "a\r\nb\r\n") for _ext in EXTS]
 
 
@@ -71,6 +73,7 @@ DIRECT = [
     ("parser_zig", "parse_zig", "zig/p2pkh/P2PKH.runar.zig", "//"),
     ("parser_ruby", "parse_ruby", "ruby/p2pkh/P2PKH.runar.rb", "#"),
     ("parser_java", "parse_java", "java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java", "//"),
+    ("parser_go", "parse_go", "go/p2pkh/P2PKH.runar.go", "//"),
 ]
 
 

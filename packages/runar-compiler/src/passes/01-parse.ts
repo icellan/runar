@@ -181,14 +181,15 @@ export function unsupportedExtensionMessage(fileName: string): string {
  * `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
  * `\n` only, so a lone CR after a comment hid the next statement (a
  * `checkSig` assert vanished from the script) while an editor showed it on
- * its own line; the seven tiers disagreed per format. `.runar.py` is absent
- * (X-0006: a lone CR is a line break there) and so is `.runar.go` (N-439 /
- * N-440: a lone CR inside a backtick raw literal is discarded; open for a
- * user decision). The same list and message are in all seven tiers.
+ * its own line; the seven tiers disagreed per format. On `.runar.go` three
+ * tiers compiled the text behind the comment, a public method included; a lone
+ * CR inside a backtick raw literal, which Go discards, is refused there too
+ * (F-0263, user decision). `.runar.py` is absent (X-0006: a lone CR is a line
+ * break there). The same list and message are in all seven tiers.
  */
-const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java'];
-/** X-0008: the two surfaces where a lone CR is allowed but the separators are not. */
-const LONE_CR_EXEMPT_SURFACES = ['.runar.py', '.runar.go'];
+const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java', '.runar.go'];
+/** X-0008: the surface where a lone CR is allowed but the separators are not. */
+const LONE_CR_EXEMPT_SURFACES = ['.runar.py'];
 
 function parseDispatch(source: string, fileName?: string): ParseResult {
   const errors: CompilerDiagnostic[] = [];
@@ -213,10 +214,10 @@ function parseDispatch(source: string, fileName?: string): ParseResult {
 
   // X-0007: a lone CR is refused before any tokenizer sees it (see
   // loneCarriageReturnMessage). Not on `.runar.py` (X-0006 reads it as a line
-  // break) or `.runar.go` (N-439/N-440: discarded inside a raw literal).
+  // break).
   // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-  // every surface, `.runar.py` and `.runar.go` included (same scan, same
-  // position rule; the lone-CR part stays off there).
+  // every surface, `.runar.py` included (same scan, same position rule; the
+  // lone-CR part stays off there).
   const loneCrAllowed = LONE_CR_EXEMPT_SURFACES.some((ext) => lower.endsWith(ext));
   if (loneCrAllowed || LONE_CR_SURFACES.some((ext) => lower.endsWith(ext))) {
     const lone = loneCarriageReturnMessage(source, loneCrAllowed);

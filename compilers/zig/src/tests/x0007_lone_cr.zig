@@ -1,15 +1,15 @@
 //! X-0007: a lone carriage return (`\r` not followed by `\n`) is refused on
-//! the .runar.ts/.sol/.move/.rs/.zig/.rb/.java surfaces by
-//! `compiler_api.parseSource`, before any tokenizer runs, with the diagnostic
+//! the .runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go surfaces by
+//! `compiler_api.parseSource`, before any tokenizer runs (.runar.go since F-0263), with the diagnostic
 //! every tier shares. Line = 1 + the LFs before the CR; column = 1 + the
 //! UTF-8 bytes since the last LF.
 //!
-//! What this proves: the guard fires for each of those seven surfaces (and for
+//! What this proves: the guard fires for each of those eight surfaces (and for
 //! no file name, which means .runar.ts), reports the first lone CR at the right
-//! position, and stays silent on CRLF, on .runar.go and .runar.py (out of
-//! scope: N-439/N-440 and X-0006) and on an unknown extension.
+//! position, and stays silent on CRLF, on .runar.py (X-0006: a line
+//! break there) and on an unknown extension.
 //! The per-format entries (`parseTs`, `parseSol`, `parseMove`, `parseRust`,
-//! `parseRuby`, `parseZig`, `parseJava`) carry the same guard, as they carry
+//! `parseRuby`, `parseZig`, `parseJava`, `parseGo`) carry the same guard, as they carry
 //! the size guard (N-136): called directly on each format's comment-CR P2PKH
 //! they refuse and return no contract.
 //! What it does NOT prove: end-to-end compiles or the other tiers (see
@@ -24,9 +24,10 @@ const parse_rust = @import("../passes/parse_rust.zig");
 const parse_zig = @import("../passes/parse_zig.zig");
 const parse_ruby = @import("../passes/parse_ruby.zig");
 const parse_java = @import("../passes/parse_java.zig");
+const parse_go = @import("../passes/parse_go.zig");
 
-const EXTS = [_][]const u8{ ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java" };
-const UPPER = [_][]const u8{ ".RUNAR.TS", ".RUNAR.SOL", ".RUNAR.MOVE", ".RUNAR.RS", ".RUNAR.ZIG", ".RUNAR.RB", ".RUNAR.JAVA" };
+const EXTS = [_][]const u8{ ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go" };
+const UPPER = [_][]const u8{ ".RUNAR.TS", ".RUNAR.SOL", ".RUNAR.MOVE", ".RUNAR.RS", ".RUNAR.ZIG", ".RUNAR.RB", ".RUNAR.JAVA", ".RUNAR.GO" };
 
 fn expectRefused(work: std.mem.Allocator, file: []const u8, src: []const u8, line: usize, col: usize) !void {
     const want = try std.fmt.allocPrint(work, "lone carriage return (\\r not followed by \\n) at line {d}, column {d} is not allowed in a source file; use \\n or \\r\\n line endings", .{ line, col });
@@ -55,6 +56,8 @@ test "X-0007: a lone CR is refused with the shared diagnostic" {
     try expectRefused(work, "X.runar.move", "// \u{e9}\r", 1, 6);
     try expectRefused(work, "X.runar.java", "x\r\r\ny\r", 1, 2);
     try expectRefused(work, "", "// c\rclass X {}", 1, 5);
+    // F-0263: inside a backtick string too, where Go discards the CR.
+    try expectRefused(work, "X.runar.go", "package p\nvar x = `a\rb`", 2, 11);
     for (EXTS, UPPER) |ext, up| {
         const f = try std.fmt.allocPrint(work, "X{s}", .{ext});
         try expectRefused(work, f, "\r", 1, 1);
@@ -63,14 +66,13 @@ test "X-0007: a lone CR is refused with the shared diagnostic" {
     }
 }
 
-test "X-0007: the guard is silent on CRLF, .runar.go, .runar.py and an unknown extension" {
+test "X-0007: the guard is silent on CRLF, .runar.py and an unknown extension" {
     // Expected refusals from the parsers themselves: keep them off stderr.
     std.testing.log_level = .err;
     defer std.testing.log_level = .warn;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const work = arena.allocator();
-    try expectSilent(work, "X.runar.go", "a // c\rb");
     try expectSilent(work, "X.runar.py", "a  # c\rb");
     try expectSilent(work, "X.txt", "\r");
     for (EXTS) |ext| try expectSilent(work, try std.fmt.allocPrint(work, "X{s}", .{ext}), "a\r\nb\r\n");
@@ -95,6 +97,7 @@ test "X-0007: the per-format parse entries refuse the comment-CR P2PKH directly"
         .{ "zig/p2pkh/P2PKH.runar.zig", "//", parse_zig.parseZig },
         .{ "ruby/p2pkh/P2PKH.runar.rb", "#", parse_ruby.parseRuby },
         .{ "java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java", "//", parse_java.parseJava },
+        .{ "go/p2pkh/P2PKH.runar.go", "//", parse_go.parseGo },
     };
     inline for (entries) |e| {
         const path = "../../examples/" ++ e[0];

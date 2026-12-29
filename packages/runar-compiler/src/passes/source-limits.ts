@@ -57,7 +57,7 @@ function isForbiddenSeparator(c: number): boolean {
 /**
  * The first refused line-break character in `source`, as the shared
  * diagnostic, or null: a lone CR (X-0007; not when `loneCrAllowed`, i.e. the
- * `.runar.py` / `.runar.go` surfaces) or one of the X-0008 separators. Line
+ * `.runar.py` surface) or one of the X-0008 separators. Line
  * is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
  * the last `\n` and it. One pass, no copy on a clean source.
  */
@@ -90,8 +90,7 @@ export function loneCarriageReturnMessage(
  * X-0007 / X-0008 for the exported per-format parse functions (the R-146
  * pattern): the dispatcher refuses a lone CR or a separator before
  * dispatching, and these entries refuse it too, so a direct call cannot get
- * around it. Null when there is none. `loneCrAllowed` for `.runar.py` /
- * `.runar.go`.
+ * around it. Null when there is none. `loneCrAllowed` for `.runar.py`.
  */
 export function loneCarriageReturnResult(source: string, file: string, loneCrAllowed = false): ParseResult | null {
   const lone = loneCarriageReturnMessage(source, loneCrAllowed);

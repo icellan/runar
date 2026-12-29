@@ -292,6 +292,10 @@ not a ByteString value. The argument of `runar.HexToBytes` is read with Go's
 string-literal rules (escapes decoded, a backtick literal verbatim) and the
 decoded text must be hex.
 
+A lone carriage return (`\r` without `\n` after it) is refused anywhere in the
+file, comments and backtick literals included. Go accepts it and ignores it
+there, but an editor may show it as a line break. Use `\n` or `\r\n` line endings.
+
 ### Integers wider than int64
 
 Rúnar's `bigint` is arbitrary precision and so is the Script it compiles to. The

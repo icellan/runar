@@ -1,18 +1,18 @@
 # frozen_string_literal: true
 
 # X-0007 -- a lone carriage return ("\r" not followed by "\n") is refused on
-# the .runar.ts/.sol/.move/.rs/.zig/.rb/.java surfaces by the library
-# dispatcher (+_parse_source+), before any tokenizer runs, with the diagnostic
+# the .runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go surfaces by the library
+# dispatcher (+_parse_source+), before any tokenizer runs (.runar.go since F-0263), with the diagnostic
 # every tier shares. Line = 1 + the LFs before the CR; column = 1 + the UTF-8
 # bytes since the last LF.
 #
-# What this proves: the guard fires for each of those seven surfaces (and for
+# What this proves: the guard fires for each of those eight surfaces (and for
 # no file name, which means .runar.ts), reports the first lone CR at the right
-# position, and stays silent on CRLF, on .runar.go and .runar.py (out of scope:
-# N-439/N-440 and X-0006) and on an unknown extension.
+# position, and stays silent on CRLF, on .runar.py (X-0006: a line break
+# there) and on an unknown extension.
 # The per-format entries (Frontend.parse_ts, parse_sol, parse_move,
-# parse_rust, parse_ruby, parse_zig, parse_java) carry the same guard, as they
-# carry the size guard (N-136): called directly on each format's comment-CR
+# parse_rust, parse_ruby, parse_zig, parse_java, parse_go) carry the same guard, as
+# they carry the size guard (N-136): called directly on each format's comment-CR
 # P2PKH they refuse and return no contract.
 # What it does NOT prove: end-to-end compiles or the other tiers (see
 # conformance/negatives/x0007-lone-cr-parity.test.ts).
@@ -26,7 +26,7 @@ require_relative 'test_helper'
 
 class X0007LoneCrTest < Minitest::Test
   DIR = File.expand_path('..', __dir__)
-  EXTS = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java].freeze
+  EXTS = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java .runar.go].freeze
 
   def msg(line, col)
     "lone carriage return (\\r not followed by \\n) at line #{line}, column #{col} " \
@@ -58,11 +58,13 @@ class X0007LoneCrTest < Minitest::Test
     ['X.runar.java', "x\r\r\ny\r", 1, 2],
     [nil, "// c\rclass X {}", 1, 5],
     ['', "// c\rclass X {}", 1, 5],
+    # F-0263: inside a backtick string too, where Go discards the CR.
+    ['X.runar.go', "package p\nvar x = `a\rb`", 2, 11],
   ] + EXTS.flat_map do |ext|
     [["X#{ext}", "\r", 1, 1], ["X#{ext}", "a // c\rb", 1, 7], ["X#{ext.upcase}", "a\rb", 1, 2]]
   end
 
-  SILENT = [['X.runar.go', "a // c\rb"], ['X.runar.py', "a  # c\rb"], ['X.txt', "\r"]] +
+  SILENT = [['X.runar.py', "a  # c\rb"], ['X.txt', "\r"]] +
            EXTS.map { |ext| ["X#{ext}", "a\r\nb\r\n"] }
 
   def test_lone_cr_refused
@@ -88,6 +90,7 @@ class X0007LoneCrTest < Minitest::Test
     %w[parser_zig parse_zig zig/p2pkh/P2PKH.runar.zig //],
     %w[parser_ruby parse_ruby ruby/p2pkh/P2PKH.runar.rb #],
     %w[parser_java parse_java java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java //],
+    %w[parser_go parse_go go/p2pkh/P2PKH.runar.go //],
   ].freeze
 
   # Calls Frontend.<func> directly in a child; prints CONTRACT or the errors.

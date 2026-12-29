@@ -14,7 +14,7 @@
 //! comment, after a statement, at EOF, as first char}, `parseSource` refuses
 //! with the shared diagnostic at the right position; each direct entry refuses
 //! the comment shape and returns no contract; the first offending character
-//! wins (a lone CR first keeps its X-0007 message; .go/.py still allow a lone
+//! wins (a lone CR first keeps its X-0007 message; .py still allows a lone
 //! CR); the LF copies still parse.
 //! What it does NOT prove: end-to-end compiles or the other tiers (see
 //! conformance/negatives/x0008-line-separator-parity.test.ts).
@@ -116,7 +116,7 @@ test "X-0008: parseSource refuses every separator in every shape on all nine sur
     }
 }
 
-test "X-0008: position, first offending character, .go/.py lone CR still allowed" {
+test "X-0008: position, first offending character, .py lone CR still allowed" {
     std.testing.log_level = .err;
     defer std.testing.log_level = .warn;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -128,7 +128,7 @@ test "X-0008: position, first offending character, .go/.py lone CR still allowed
         .{ .file = "X.runar.py", .src = "a\nb\u{1F600}\x0c", .want = try msg(work, 0x0c, 2, 6) },
         .{ .file = "X.runar.move", .src = "a\rb\u{85}", .want = cr },
         .{ .file = "X.runar.move", .src = "a\u{85}b\r", .want = try msg(work, 0x85, 1, 2) },
-        .{ .file = "X.runar.go", .src = "a\rb\u{2029}", .want = try msg(work, 0x2029, 1, 4) },
+        .{ .file = "X.runar.go", .src = "a\rb\u{2029}", .want = cr },
         .{ .file = "X.runar.py", .src = "a\rb\x0b", .want = try msg(work, 0x0b, 1, 4) },
         .{ .file = "", .src = "// c\u{2028}class X {}", .want = try msg(work, 0x2028, 1, 5) },
         .{ .file = "X.RUNAR.GO", .src = "\x0b", .want = try msg(work, 0x0b, 1, 1) },

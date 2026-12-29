@@ -7,7 +7,7 @@ import { isCiEnv } from '../env.js';
 
 /**
  * X-0007 — a lone carriage return (`\r` not followed by `\n`) in a
- * `.runar.ts/.sol/.move/.rs/.zig/.rb/.java` source is refused by all seven
+ * `.runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go` source is refused by all seven
  * tiers with one diagnostic, before any tokenizer runs:
  *
  *   lone carriage return (\r not followed by \n) at line N, column M is not
@@ -21,20 +21,23 @@ import { isCiEnv } from '../env.js';
  * signature check) in 43 of 56 non-Python tier/format cells, while an editor
  * showed the check on its own line. The tiers disagreed per format.
  *
- * Out of scope, pinned here as CONTROLS so the guard cannot spread to them:
- *   - `.runar.go`: a lone CR inside a backtick raw literal is discarded
- *     (N-439/N-440), so `HexToBytes(`41\r42`)` still pushes 4142 in every
- *     tier, and no tier gives this diagnostic for a `.go` source. The rest of
- *     `.go` (a lone CR after a comment) is open for a user decision.
+ * F-0263: `.runar.go` follows the same rule. Python, Ruby and Java ended a `//`
+ * comment at a lone CR, which Go does not, so `// note\rfunc (c *A) Free() {...}`
+ * was a public method anyone could spend in those three and a comment in the
+ * other four. A lone CR in a backtick raw literal is refused too, where
+ * N-439/N-440 used to discard it as Go does.
+ *
+ * Out of scope, pinned here as a CONTROL so the guard cannot spread to it:
  *   - `.runar.py`: a lone CR is a line break (X-0006); three of its rows are
  *     pinned to the bytes go/py/zig/java emit.
  *
  * What this proves, every available tier, fold ON and OFF:
- *   - for each of the seven formats, the P2PKH example with a lone CR after a
+ *   - for each of the eight formats, the P2PKH example with a lone CR after a
  *     comment, after a statement, at EOF and as the first byte is refused with
  *     the shared diagnostic at the CR's line and column;
  *   - the LF and CRLF copies of each example compile to the P2PKH script;
- *   - the `.go` and `.py` controls above.
+ *   - the `.go` method behind a comment and the raw literals are refused;
+ *   - the `.py` control above.
  * What it does NOT prove: other separators (U+2028, NEL, VT, FF), the
  * per-format parse functions of each tier called directly instead of through
  * the tier's dispatcher, or the `--ir` JSON path (not a surface format).
@@ -75,6 +78,7 @@ const FORMATS: Array<[string, string, string]> = [
   ['zig', 'zig/p2pkh/P2PKH.runar.zig', '//'],
   ['rb', 'ruby/p2pkh/P2PKH.runar.rb', '#'],
   ['java', 'java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java', '//'],
+  ['go', 'go/p2pkh/P2PKH.runar.go', '//'],
 ];
 
 /** The four lone-CR variants of `src` and where each CR sits. */
@@ -146,17 +150,20 @@ describe('X-0007 lone CR — one refusal in all seven tiers', () => {
     }
   }
 
-  // .runar.go controls (N-439/N-440): unchanged by X-0007.
-  const goRaw = [write('Bare.runar.go', goBare('`41\r42`')), write('Bare.runar.go', goBare('`4\r1\r\r4\r2`'))];
-  const goExample = readFileSync(join(REPO, 'examples/go/p2pkh/P2PKH.runar.go'), 'utf8');
-  const goComment = write('P2PKH.runar.go', variants(goExample, '//')[0]![1]);
+  // .runar.go (F-0263): the CR inside a raw literal, and the hidden method.
+  const goRows = ([
+    ['raw literal', goBare('`41\r42`'), 11, 27],
+    ['raw literal, several CRs', goBare('`4\r1\r\r4\r2`'), 11, 26],
+    ['method behind a comment', goBare('`4142`') + '// note\rfunc (c *Bare) Free() { runar.Assert(true) }\n', 14, 8],
+  ] as Array<[string, string, number, number]>).map(([name, text, line, col]) => [name, write('Bare.runar.go', text), line, col] as const);
   for (const [mode, tiers] of MODES) {
     for (const tier of tiers) {
-      it(`${tier.id} (${mode}) .go control: a lone CR in a raw literal is still discarded`, () => {
-        for (const p of goRaw) expect(compileHex(tier, p)).toBe('0241420087');
-      });
-      it(`${tier.id} (${mode}) .go control: the X-0007 guard does not fire on .runar.go`, () => {
-        expect(judge(tier, goComment).diag).not.toContain('lone carriage return');
+      it(`${tier.id} (${mode}) .go: a lone CR in a raw literal or before a method is refused`, () => {
+        for (const [name, path, line, col] of goRows) {
+          const j = judge(tier, path);
+          expect(j.verdict, `${name}: ${j.diag.slice(0, 300)}`).toBe('rejected');
+          expect(j.diag, name).toContain(msg(line, col));
+        }
       });
     }
   }

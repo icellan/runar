@@ -94,10 +94,10 @@ public final class ParserDispatch {
 
         // X-0007: a lone CR is refused before any tokenizer sees it (see
         // loneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a
-        // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+        // line break).
         // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-        // every surface, .runar.py and .runar.go included (same scan, same
-        // position rule; the lone-CR part stays off there).
+        // every surface, .runar.py included (same scan, same position rule; the
+        // lone-CR part stays off there).
         if (source != null) {
             boolean loneCrAllowed = false;
             boolean guarded = false;
@@ -195,17 +195,19 @@ public final class ParserDispatch {
      * {@code //} / {@code #} comment at {@code \n} only, so a lone CR after a
      * comment hid the next statement (a checkSig assert vanished from the
      * script) while an editor showed it on its own line; the seven tiers
-     * disagreed per format. {@code .runar.py} is absent (X-0006: a line break
-     * there) and so is {@code .runar.go} (N-439/N-440: discarded inside a
-     * backtick raw literal; open for a user decision). Same list and message
-     * in all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+     * disagreed per format. On {@code .runar.go} three tiers compiled the text
+     * behind the comment, a public method included; a lone CR inside a backtick
+     * raw literal, which Go discards, is refused there too (F-0263, user
+     * decision). {@code .runar.py} is absent (X-0006: a line break there). Same
+     * list and message in all seven tiers (TS reference: 01-parse.ts
+     * LONE_CR_SURFACES).
      */
     private static final String[] LONE_CR_SURFACES = {
-        ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java",
+        ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go",
     };
 
-    /** X-0008: a lone CR is allowed on these two surfaces, the separators are not. */
-    private static final String[] LONE_CR_EXEMPT_SURFACES = {".runar.py", ".runar.go"};
+    /** X-0008: a lone CR is allowed on this surface, the separators are not. */
+    private static final String[] LONE_CR_EXEMPT_SURFACES = {".runar.py"};
 
     /**
      * The shared diagnostic for the first lone CR (X-0007) or line separator
@@ -218,7 +220,7 @@ public final class ParserDispatch {
     /**
      * One scan for the first refused character in {@code source}: a lone CR
      * ({@code \r} not followed by {@code \n}; skipped when
-     * {@code loneCrAllowed}, i.e. on .runar.py / .runar.go) or one of VT, FF,
+     * {@code loneCrAllowed}, i.e. on .runar.py) or one of VT, FF,
      * NEL, U+2028, U+2029 (X-0008). An editor may render these as line breaks
      * while the surface tokenizers do not, which hid a statement after a
      * comment. Line is 1 + the number of {@code \n} before it; column is 1 +

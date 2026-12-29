@@ -1576,8 +1576,8 @@ class CompilationError(Exception):
 def _read_file(path: str) -> str:
     """Read a file as text, without newline translation (N-440).
 
-    A lone CR must reach the tokenizers as CR: a .runar.go backtick raw
-    literal discards it (Go spec), where universal newlines made it an LF.
+    A lone CR must reach the parsers as CR: every surface but .runar.py
+    refuses it (X-0007, F-0263), where universal newlines made it an LF.
     """
     with open(path, "r", encoding="utf-8", newline="") as f:
         return f.read()

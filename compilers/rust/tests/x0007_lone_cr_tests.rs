@@ -1,22 +1,23 @@
 //! X-0007 — a lone carriage return (`\r` not followed by `\n`) is refused on
-//! the .runar.ts/.sol/.move/.rs/.zig/.rb/.java surfaces by `parse_source`,
-//! before any tokenizer runs, with the diagnostic every tier shares. Line =
+//! the .runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go surfaces by `parse_source`,
+//! before any tokenizer runs (.runar.go since F-0263), with the diagnostic every tier shares. Line =
 //! 1 + the LFs before the CR; column = 1 + the UTF-8 bytes since the last LF.
 //!
-//! What this proves: the guard fires for each of those seven surfaces (and for
+//! What this proves: the guard fires for each of those eight surfaces (and for
 //! no file name, which means .runar.ts), reports the first lone CR at the right
-//! position, and stays silent on CRLF, on .runar.go and .runar.py (out of
-//! scope: N-439/N-440 and X-0006) and on an unknown extension.
+//! position, and stays silent on CRLF, on .runar.py (X-0006: a line
+//! break there) and on an unknown extension.
 //! The per-format entries (`parser::parse`, `parser_sol::parse_solidity`,
 //! `parser_move::parse_move`, `parser_rustmacro::parse_rust_dsl`,
-//! `parser_ruby::parse_ruby`, `parser_zig::parse_zig`, `parser_java::parse_java`)
+//! `parser_ruby::parse_ruby`, `parser_zig::parse_zig`, `parser_java::parse_java`,
+//! `parser_gocontract::parse_go_contract`)
 //! carry the same guard, as they carry the size guard (N-136): called directly
 //! on each format's comment-CR P2PKH they refuse and return no contract.
 //! What it does NOT prove: end-to-end compiles or the other tiers (see
 //! conformance/negatives/x0007-lone-cr-parity.test.ts).
 
 use runar_compiler_rust::frontend::parser::{parse_source, ParseResult};
-use runar_compiler_rust::frontend::{parser, parser_java, parser_move, parser_ruby, parser_rustmacro, parser_sol, parser_zig};
+use runar_compiler_rust::frontend::{parser, parser_gocontract, parser_java, parser_move, parser_ruby, parser_rustmacro, parser_sol, parser_zig};
 
 fn msg(line: usize, col: usize) -> String {
     format!(
@@ -24,7 +25,7 @@ fn msg(line: usize, col: usize) -> String {
     )
 }
 
-const EXTS: [&str; 7] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"];
+const EXTS: [&str; 8] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go"];
 
 #[test]
 fn x0007_lone_cr_refused() {
@@ -34,6 +35,8 @@ fn x0007_lone_cr_refused() {
         (Some("X.runar.java".into()), "x\r\r\ny\r".into(), 1, 2),
         (None, "// c\rclass X {}".into(), 1, 5),
         (Some(String::new()), "// c\rclass X {}".into(), 1, 5),
+        // F-0263: inside a backtick string too, where Go discards the CR.
+        (Some("X.runar.go".into()), "package p\nvar x = `a\rb`".into(), 2, 11),
     ];
     for ext in EXTS {
         cases.push((Some(format!("X{ext}")), "\r".into(), 1, 1));
@@ -49,7 +52,6 @@ fn x0007_lone_cr_refused() {
 #[test]
 fn x0007_guard_silent() {
     let mut cases: Vec<(String, String)> = vec![
-        ("X.runar.go".into(), "a // c\rb".into()),
         ("X.runar.py".into(), "a  # c\rb".into()),
         ("X.txt".into(), "\r".into()),
     ];
@@ -65,7 +67,7 @@ fn x0007_guard_silent() {
 
 #[test]
 fn x0007_direct_entries_refuse() {
-    let entries: [(&str, &str, fn(&str, Option<&str>) -> ParseResult); 7] = [
+    let entries: [(&str, &str, fn(&str, Option<&str>) -> ParseResult); 8] = [
         ("ts/p2pkh/P2PKH.runar.ts", "//", parser::parse),
         ("sol/p2pkh/P2PKH.runar.sol", "//", parser_sol::parse_solidity),
         ("move/p2pkh/P2PKH.runar.move", "//", parser_move::parse_move),
@@ -73,6 +75,7 @@ fn x0007_direct_entries_refuse() {
         ("zig/p2pkh/P2PKH.runar.zig", "//", parser_zig::parse_zig),
         ("ruby/p2pkh/P2PKH.runar.rb", "#", parser_ruby::parse_ruby),
         ("java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java", "//", parser_java::parse_java),
+        ("go/p2pkh/P2PKH.runar.go", "//", parser_gocontract::parse_go_contract),
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for (rel, cm, parse) in entries {

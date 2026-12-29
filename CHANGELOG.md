@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (`.runar.go`): a lone carriage return is refused (F-0263)
+
+- **BREAKING:** all seven compilers refuse a `\r` without a `\n` after it in a `.runar.go` file, as they do on the other
+  surfaces except `.runar.py`. The Python, Ruby and Java compilers ended a `//` comment at it, so
+  `// note\rfunc (c *A) Free() { ... }` compiled `Free` as a public method anyone could spend; the other four, like Go,
+  read a comment.
+- **BREAKING:** this includes a backtick string, where Go discards the `\r`. Use `\n` or `\r\n` line endings; a file with
+  either compiles to the same bytes as before.
+
 ### Compilers (`.runar.go`): an array literal must match its declared type (F-0271, F-0278, F-0280)
 
 - **BREAKING:** all seven compilers refuse a `[N]T{...}` literal that does not list exactly `N` elements, at every nesting
