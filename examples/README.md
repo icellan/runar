@@ -68,7 +68,7 @@ remembered — `examples/ts/*/` compared against the eight peer trees:
 
 | Directory | Contracts | Why it is TS-only |
 |---|---|---|
-| `companion-verifier/` | `CompanionVerifier`, `AttributedToken` | A two-input CROSS-CONTRACT covenant: two contracts in one directory, spent together in a single transaction. It does not fit the one-contract-per-directory shape the other trees use, and neither `runStatefulSpend` nor the sdk-output driver protocol can compose a two-input spend — see [testing-guide.md](../docs/testing-guide.md) "UNCOVERED", which carries its close plan. The pattern itself is documented in [cross-covenant-pattern.md](../docs/cross-covenant-pattern.md). |
+| `companion-verifier/` | `CompanionVerifier`, `AttributedToken` | A two-input CROSS-CONTRACT covenant: two contracts in one directory, spent together in a single transaction. It does not fit the one-contract-per-directory shape the other trees use, and neither `runStatefulSpend` nor the sdk-output driver protocol can compose a two-input spend; `tests/f0917-companion-verifier-spend.test.ts` executes it instead. The pattern itself is documented in [cross-covenant-pattern.md](../docs/cross-covenant-pattern.md). |
 | `nested-if-multi-reassign/` | `StackTrackerRepro` | A REGRESSION REPRO for issue #34 (the ANF parameter-type lookup that searched every method's parameters, lowering `1n + x` to OP_CAT instead of OP_ADD). It pins a defect that lived in one pass of one tier; a translation into eight more surfaces would exercise eight more parsers on a contract whose point is what happens AFTER parsing. Its test (added by R-106) asserts the ANF node, a concrete spend, and interpreter/ScriptVM agreement on that spend. |
 
 Neither is TS-only because of anything the other tiers cannot do.

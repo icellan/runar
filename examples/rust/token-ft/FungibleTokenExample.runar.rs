@@ -20,7 +20,7 @@ use runar::prelude::*;
 ///
 /// # Companion-parent merge (W8 / SoloMerge)
 ///
-/// Authenticates the companion via `other_parent_tx` (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Input count is not
+/// Authenticates the companion via `other_parent_tx` (supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes; any other parent fails the walk). Input count is not
 /// identity. Pin:
 /// `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
 ///
@@ -110,26 +110,45 @@ impl FungibleToken {
         }
         let companion_txid = substr(&companion_outpoint, 0, 32);
         let companion_vout = bin2num(cat(substr(&companion_outpoint, 32, 4), pad00.clone()));
-        assert!(companion_vout == 0);
+        // transfer creates outputs 0 and 1; no method creates a token beyond them.
+        assert!(companion_vout <= 1);
         assert!(hash256(&other_parent_tx) == companion_txid);
 
+        // An unlocking script length is 1 byte, or 0xfd + LE16 for 253 to 65535 bytes.
+        // 0xfe and 0xff are refused: read as a length they would put the walk inside
+        // bytes the parent's spender chose.
         let in_count = bin2num(cat(substr(&other_parent_tx, 4, 1), pad00.clone()));
         assert!(in_count >= 1);
         assert!(in_count <= 3);
         let mut off: Bigint = 5;
         if 0 < in_count {
-            let sl = bin2num(cat(substr(&other_parent_tx, off + 36, 1), pad00.clone()));
-            assert!(sl < 253);
+            let mut sl = bin2num(cat(substr(&other_parent_tx, off + 36, 1), pad00.clone()));
+            assert!(sl <= 253);
+            if sl == 253 {
+                sl = bin2num(cat(substr(&other_parent_tx, off + 37, 2), pad00.clone()));
+                assert!(sl >= 253);
+                off = off + 2;
+            }
             off = off + 36 + 1 + sl + 4;
         }
         if 1 < in_count {
-            let sl = bin2num(cat(substr(&other_parent_tx, off + 36, 1), pad00.clone()));
-            assert!(sl < 253);
+            let mut sl = bin2num(cat(substr(&other_parent_tx, off + 36, 1), pad00.clone()));
+            assert!(sl <= 253);
+            if sl == 253 {
+                sl = bin2num(cat(substr(&other_parent_tx, off + 37, 2), pad00.clone()));
+                assert!(sl >= 253);
+                off = off + 2;
+            }
             off = off + 36 + 1 + sl + 4;
         }
         if 2 < in_count {
-            let sl = bin2num(cat(substr(&other_parent_tx, off + 36, 1), pad00.clone()));
-            assert!(sl < 253);
+            let mut sl = bin2num(cat(substr(&other_parent_tx, off + 36, 1), pad00.clone()));
+            assert!(sl <= 253);
+            if sl == 253 {
+                sl = bin2num(cat(substr(&other_parent_tx, off + 37, 2), pad00.clone()));
+                assert!(sl >= 253);
+                off = off + 2;
+            }
             off = off + 36 + 1 + sl + 4;
         }
         let out_count_marker = bin2num(cat(substr(&other_parent_tx, off, 1), pad00.clone()));
@@ -150,8 +169,15 @@ impl FungibleToken {
             assert!(out_count > 4294967295);
             out_count_size = 9;
         }
-        assert!(out_count >= 1);
+        assert!(out_count > companion_vout);
         off = off + out_count_size;
+        if companion_vout == 1 {
+            // The companion is transfer's change output. Skip output 0, a token script.
+            let recipient_marker = bin2num(cat(substr(&other_parent_tx, off + 8, 1), pad00.clone()));
+            assert!(recipient_marker == 253);
+            let recipient_len = bin2num(cat(substr(&other_parent_tx, off + 9, 2), pad00.clone()));
+            off = off + 11 + recipient_len;
+        }
         let marker = bin2num(cat(substr(&other_parent_tx, off + 8, 1), pad00.clone()));
         assert!(marker == 253);
         let script_len = bin2num(cat(substr(&other_parent_tx, off + 9, 2), pad00.clone()));
@@ -159,6 +185,11 @@ impl FungibleToken {
         assert!(len(&other_parent_tx) >= script_start + script_len);
         let companion_script = substr(&other_parent_tx, script_start, script_len);
         assert!(script_len > 49);
+        // scriptCode starts after the OP_NOP OP_CODESEPARATOR prologue, so the companion's
+        // prologue is checked on its own: 0x61ab read as a little-endian number is 43873.
+        // Other bytes there could make a script that anyone can spend.
+        let prologue = bin2num(cat(substr(&companion_script, 0, 2), pad00.clone()));
+        assert!(prologue == 43873);
 
         let sc = extract_script_code(&self.tx_preimage);
         let sc_marker = bin2num(cat(substr(&sc, 0, 1), pad00.clone()));

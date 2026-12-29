@@ -23,7 +23,7 @@ class FungibleToken(StatefulSmartContract):
         merge    -- Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
 
     Companion-parent merge (W8 / SoloMerge):
-        authenticates the companion via other_parent_tx (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Input count is not
+        authenticates the companion via other_parent_tx (supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes; any other parent fails the walk). Input count is not
         identity. Pin:
         packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
 
@@ -92,7 +92,7 @@ class FungibleToken(StatefulSmartContract):
     def merge(self, sig: Sig, other_balance: Bigint, all_prevouts: ByteString, other_parent_tx: ByteString, output_satoshis: Bigint):
         """Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
 
-        Authenticates the companion via other_parent_tx (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Pin:
+        Authenticates the companion via other_parent_tx (supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes; any other parent fails the walk). Pin:
         packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
         """
         assert_(check_sig(sig, self.owner))
@@ -114,24 +114,40 @@ class FungibleToken(StatefulSmartContract):
             assert_(my_outpoint == second_outpoint)
         companion_txid = substr(companion_outpoint, 0, 32)
         companion_vout = bin2num(cat(substr(companion_outpoint, 32, 4), pad00))
-        assert_(companion_vout == 0)
+        # transfer creates outputs 0 and 1; no method creates a token beyond them.
+        assert_(companion_vout <= 1)
         assert_(hash256(other_parent_tx) == companion_txid)
 
+        # An unlocking script length is 1 byte, or 0xfd + LE16 for 253 to 65535 bytes.
+        # 0xfe and 0xff are refused: read as a length they would put the walk inside
+        # bytes the parent's spender chose.
         in_count = bin2num(cat(substr(other_parent_tx, 4, 1), pad00))
         assert_(in_count >= 1)
         assert_(in_count <= 3)
         off = 5
         if 0 < in_count:
             sl = bin2num(cat(substr(other_parent_tx, off + 36, 1), pad00))
-            assert_(sl < 253)
+            assert_(sl <= 253)
+            if sl == 253:
+                sl = bin2num(cat(substr(other_parent_tx, off + 37, 2), pad00))
+                assert_(sl >= 253)
+                off = off + 2
             off = off + 36 + 1 + sl + 4
         if 1 < in_count:
             sl = bin2num(cat(substr(other_parent_tx, off + 36, 1), pad00))
-            assert_(sl < 253)
+            assert_(sl <= 253)
+            if sl == 253:
+                sl = bin2num(cat(substr(other_parent_tx, off + 37, 2), pad00))
+                assert_(sl >= 253)
+                off = off + 2
             off = off + 36 + 1 + sl + 4
         if 2 < in_count:
             sl = bin2num(cat(substr(other_parent_tx, off + 36, 1), pad00))
-            assert_(sl < 253)
+            assert_(sl <= 253)
+            if sl == 253:
+                sl = bin2num(cat(substr(other_parent_tx, off + 37, 2), pad00))
+                assert_(sl >= 253)
+                off = off + 2
             off = off + 36 + 1 + sl + 4
         out_count_marker = bin2num(cat(substr(other_parent_tx, off, 1), pad00))
         out_count = out_count_marker
@@ -148,8 +164,14 @@ class FungibleToken(StatefulSmartContract):
             out_count = bin2num(cat(substr(other_parent_tx, off + 1, 8), pad00))
             assert_(out_count > 4294967295)
             out_count_size = 9
-        assert_(out_count >= 1)
+        assert_(out_count > companion_vout)
         off = off + out_count_size
+        if companion_vout == 1:
+            # The companion is transfer's change output. Skip output 0, a token script.
+            recipient_marker = bin2num(cat(substr(other_parent_tx, off + 8, 1), pad00))
+            assert_(recipient_marker == 253)
+            recipient_len = bin2num(cat(substr(other_parent_tx, off + 9, 2), pad00))
+            off = off + 11 + recipient_len
         marker = bin2num(cat(substr(other_parent_tx, off + 8, 1), pad00))
         assert_(marker == 253)
         script_len = bin2num(cat(substr(other_parent_tx, off + 9, 2), pad00))
@@ -157,6 +179,11 @@ class FungibleToken(StatefulSmartContract):
         assert_(len(other_parent_tx) >= script_start + script_len)
         companion_script = substr(other_parent_tx, script_start, script_len)
         assert_(script_len > 49)
+        # scriptCode starts after the OP_NOP OP_CODESEPARATOR prologue, so the companion's
+        # prologue is checked on its own: 0x61ab read as a little-endian number is 43873.
+        # Other bytes there could make a script that anyone can spend.
+        prologue = bin2num(cat(substr(companion_script, 0, 2), pad00))
+        assert_(prologue == 43873)
 
         sc = extract_script_code(self.tx_preimage)
         sc_marker = bin2num(cat(substr(sc, 0, 1), pad00))

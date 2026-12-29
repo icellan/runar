@@ -6,12 +6,12 @@
  * `< 500000000` height-domain pin (04-anf-lower.ts emits load_const 500000000,
  * bin_op <, assert after the extractLocktime call). The pin changes which values
  * can reach the deadline comparison: a timestamp-domain locktime is refused even
- * when it is below the deadline.
+ * when it is above the deadline.
  *
  * Proves: (1) executed on the interpreter against the real TypeScript source,
- * with a deadline of 2_000_000_000, locktime 499_999_999 is accepted and
- * locktimes 500_000_000 and 1_600_000_000 are refused although both are below
- * the deadline, so the pin, not the `<=` comparison, refuses them; (2) all seven
+ * with a deadline of 100, locktime 499_999_999 is accepted and locktimes
+ * 500_000_000 and 1_600_000_000 are refused although both are above the
+ * deadline, so the pin, not the `>=` comparison, refuses them; (2) all seven
  * sources that explain the shorthand (go, ts, java, move, python, rust, sol)
  * now name the 500000000 height-domain assertion and none says "pure
  * source-level sugar".
@@ -47,16 +47,16 @@ const FILES = [
 
 describe('F-1209: the height-domain pin decides which locktimes reach the deadline comparison (executed)', () => {
   const spendAt = (locktime: bigint) => {
-    const c = TestContract.fromSource(read(TS), { deadline: 2_000_000_000n, count: 0n }, 'IntentCurrentBlockHeight.runar.ts');
+    const c = TestContract.fromSource(read(TS), { deadline: 100n, count: 0n }, 'IntentCurrentBlockHeight.runar.ts');
     c.setMockPreimage({ locktime });
     return c.call('spend', {}).success;
   };
 
-  it('a height-domain locktime below the deadline spends', () => {
+  it('a height-domain locktime above the deadline spends', () => {
     expect(spendAt(499_999_999n)).toBe(true);
   });
 
-  it('a timestamp-domain locktime is refused although it is below the deadline', () => {
+  it('a timestamp-domain locktime is refused although it is above the deadline', () => {
     expect(spendAt(500_000_000n)).toBe(false);
     expect(spendAt(1_600_000_000n)).toBe(false);
   });

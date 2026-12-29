@@ -230,7 +230,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-192s-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive192s);
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-256f-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive256f);
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-256s-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive256s);
-    if (std.mem.eql(u8, probe_case, "intent-current-block-height-past-deadline")) return probeIntentCurrentBlockHeightPastDeadline();
+    if (std.mem.eql(u8, probe_case, "intent-current-block-height-before-deadline")) return probeIntentCurrentBlockHeightBeforeDeadline();
     if (std.mem.eql(u8, probe_case, "intent-current-block-height-timestamp-locktime")) return probeIntentCurrentBlockHeightTimestampLocktime();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-pkh")) return probeIntentOutputP2PKHWrongPkh();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-amount")) return probeIntentOutputP2PKHWrongAmount();
@@ -309,18 +309,24 @@ fn probeP384EncodeNegateNegateThenEncodeWrong() !void {
     c.checkNegateThenEncode(p384_vectors.g);
 }
 
-fn probeIntentCurrentBlockHeightPastDeadline() !void {
-    _ = runar.setMockBlockHeight(101);
+fn probeIntentCurrentBlockHeightBeforeDeadline() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    _ = runar.setMockBlockHeight(99);
     var c = IntentCurrentBlockHeight.init(100, 0);
-    c.spend();
+    c.spend(ctx);
 }
 
 // An nLockTime of 500000000 is a Unix timestamp: currentBlockHeight() refuses
-// it even though it is below the deadline.
+// it even though it is above the deadline.
 fn probeIntentCurrentBlockHeightTimestampLocktime() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
     _ = runar.setMockBlockHeight(500000000);
-    var c = IntentCurrentBlockHeight.init(2000000000, 0);
-    c.spend();
+    var c = IntentCurrentBlockHeight.init(100, 0);
+    c.spend(ctx);
 }
 
 fn probeIntentOutputP2PKHWrongPkh() !void {

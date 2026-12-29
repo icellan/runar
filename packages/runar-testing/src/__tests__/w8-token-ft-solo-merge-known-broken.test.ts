@@ -10,9 +10,9 @@
  *     proves `allPrevouts` is the real prevout list. Input count is not
  *     identity.
  *   - I am the first or second 36-byte outpoint; the other of those two is
- *     the companion; companion vout must be 0; `hash256(otherParentTx)`
+ *     the companion; companion vout must be 0 or 1; `hash256(otherParentTx)`
  *     binds that parent.
- *   - The parent walk requires output 0's script varint to be 0xfd+LE16
+ *   - The parent walk requires the companion output's script varint to be 0xfd+LE16
  *     (token scripts are >252 B), so a P2PKH fee input cannot fill the
  *     companion slot even when `len(allPrevouts) === 72`.
  *   - Prefix `len-49` of that script must equal this input's scriptCode
@@ -74,7 +74,7 @@ function replaceAddressUtxos(provider: MockProvider, address: string, next: UTXO
   for (const u of next) provider.addUtxo(address, u);
 }
 
-/** Broadcast a 1-in/1-out tx whose output 0 is P2PKH (companion vout must be 0). */
+/** Broadcast a 1-in/1-out tx whose output 0 is P2PKH (a companion vout that merge accepts). */
 async function broadcastVout0P2pkh(
   provider: MockProvider,
   signer: LocalSigner,

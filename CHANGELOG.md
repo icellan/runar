@@ -64,6 +64,23 @@ keeps the script it was created with. This list is not complete.
 - `regtest.sh` sets `chronicleactivationheight=1` in a new `bitcoin.conf`, because the script uses opcodes that Chronicle
   re-enabled. With an existing file that lacks it, `start` prints a warning. Delete `regtest/n1` to start a new chain.
 
+### Examples: token merge and block-height gate fixed, companion scripts checked further (F-0229, F-0258, F-0917)
+
+- **BREAKING (bytes):** `FungibleToken` (`token-ft`, all nine formats, and `runar-lang/tokens`),
+  `IntentCurrentBlockHeight` (all nine formats) and `CompanionVerifier` compile to new scripts. An output already
+  deployed keeps its old script, and an old token cannot be merged with a new one.
+- `merge` refused every token that a `send`, `transfer` or `merge` had made, because it accepted only parent
+  transactions with unlocking scripts under 253 bytes, and only output 0. It now reads unlocking scripts of up to 65535
+  bytes and accepts output 0 or 1, so both outputs of a `transfer` can merge. `CompanionVerifier` has the same change.
+- Each merge puts a parent transaction in its unlocking script, so repeated merges of merged tokens reach the
+  65535-byte limit. `send` the token to yourself first; the new output has a short parent.
+- **Security:** `merge` and `CompanionVerifier` did not check the first two bytes of the companion script. A script that
+  starts with `OP_1 OP_RETURN` followed by the token code passed as a token, although anyone can spend it. Both now
+  require the compiled prologue.
+- **Security:** `IntentCurrentBlockHeight` asserted `currentBlockHeight() <= deadline`, which stops nobody: the spender
+  writes an old `nLockTime`. Script cannot enforce "not after". The example now teaches the direction that works:
+  `currentBlockHeight() >= deadline`, with a check that the sequence number is not final.
+
 ### Examples: the covenant and proof examples need the owner's signature (F-0200, F-0201)
 
 - **BREAKING:** `StateCovenant`, `StateCovenantMechanics`, `CrossCovenantRef` and `ConvergenceProof` have a new last

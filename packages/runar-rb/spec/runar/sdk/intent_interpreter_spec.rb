@@ -182,24 +182,24 @@ RSpec.describe 'Runar::SDK::ANFInterpreter intent intrinsics' do
   context 'intent-current-block-height' do
     let(:anf) { load_ir('intent-current-block-height') }
 
-    it 'success: locktime <= deadline → assertion holds' do
+    it 'success: locktime >= deadline → assertion holds' do
       r = call_intent(
         anf, 'spend',
-        { 'deadline' => 1_000_000, 'count' => 0 },
+        { 'deadline' => 100, 'count' => 0 },
         {},
-        mock_preimage: { 'locktime' => 500_000 },
+        mock_preimage: { 'locktime' => 999_999 },
       )
       expect(r[:success]).to be(true)
       expect(r[:error]).to be_nil
       expect(r[:state]['count']).to eq(1)
     end
 
-    it 'failure: locktime > deadline → assertion failure' do
+    it 'failure: locktime < deadline → assertion failure' do
       r = call_intent(
         anf, 'spend',
-        { 'deadline' => 100, 'count' => 0 },
+        { 'deadline' => 1_000_000, 'count' => 0 },
         {},
-        mock_preimage: { 'locktime' => 999_999 },
+        mock_preimage: { 'locktime' => 500_000 },
       )
       expect(r[:success]).to be(false)
       expect(r[:error]).to match(/assert/i)

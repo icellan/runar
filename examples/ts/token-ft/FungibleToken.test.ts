@@ -1,5 +1,6 @@
 // INTERPRETER-ONLY: spendability covered by conformance/witnesses/real-crypto/token-ft.json
 // (real deploy->call->@bsv/sdk Spend on THIS source, with a pinned expectedState).
+// merge runs on Spend in tests/f0229-token-merge-post-genesis.test.ts.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -44,6 +45,7 @@ function u64le(n: bigint): string {
 function compactSizeHex(n: number): string {
   if (n < 253) return n.toString(16).padStart(2, '0');
   if (n <= 0xffff) return 'fd' + u16le(n);
+  if (n === 0x10000) return 'fe00000100';
   throw new Error(`CompactSize ${n} too large for this test`);
 }
 
@@ -233,7 +235,7 @@ describe('FungibleToken', () => {
 
   // F-0863: the merge parent-input walker. The single positive row above uses
   // ONE parent input with an EMPTY unlocking script, so the `1n < inCount` and
-  // `2n < inCount` cursor advances, the sl < 253 scriptSig guard and every
+  // `2n < inCount` cursor advances, the unlocking-script length guard and every
   // companion-identity assert had no row that isolates them. Every row below is
   // derived from one baseline (accepted) by changing exactly ONE thing, so a
   // rejection is attributable to that change and not to a harness fault.
@@ -349,9 +351,13 @@ describe('FungibleToken', () => {
       ['two inputs, distinct unlocking-script lengths [0, 107]', [0, 107]],
       ['two inputs [107, 0]', [107, 0]],
       ['three inputs [71, 0, 107]', [71, 0, 107]],
-      ['three inputs at the supported upper length (252 bytes each)', [252, 252, 252]],
-      ['one input at the supported upper length (252 bytes)', [252]],
-      ['three inputs [0, 252, 0] (boundary in the middle cursor advance)', [0, 252, 0]],
+      ['three inputs at the upper end of a 1-byte length (252 bytes each)', [252, 252, 252]],
+      ['one input at the upper end of a 1-byte length (252 bytes)', [252]],
+      ['one input at the lower end of a 0xfd length (253 bytes)', [253]],
+      ['a 0xfd length in each cursor advance', [253, 300, 4000]],
+      ['a 0xfd length in the middle cursor advance only', [0, 253, 0]],
+      ['a 0xfd length in the last cursor advance only', [0, 0, 300]],
+      ['one input at the supported upper length (65535 bytes)', [65_535]],
     ] as Array<[string, number[]]>)('accepts a parent with %s', (_name, scriptSigLens) => {
       const r = runMerge({ scriptSigLens });
       expect(r.success, r.error).toBe(true);
@@ -360,33 +366,31 @@ describe('FungibleToken', () => {
     });
 
     it.each([
-      ['the only input', [253]],
-      ['the first of two inputs', [253, 0]],
-      ['the second of two inputs', [0, 253]],
-      ['the third of three inputs', [0, 0, 253]],
-      ['a longer script (300 bytes, 0xfd 0x2c 0x01 varint)', [300]],
+      ['the only input', [65_536]],
+      ['the first of two inputs', [65_536, 0]],
+      ['the second of two inputs', [0, 65_536]],
+      ['the third of three inputs', [0, 0, 65_536]],
     ] as Array<[string, number[]]>)(
-      'rejects an unlocking script one past the supported length (253) in %s',
+      'rejects an unlocking script one past the supported length (65535) in %s',
       (_name, scriptSigLens) => {
         // Baseline accepted with the same shape one byte shorter, so the ONLY
-        // change is the length that trips `assert(sl < 253n)`.
-        const ok = runMerge({ scriptSigLens: scriptSigLens.map((n) => Math.min(n, 252)) });
+        // change is the length whose 0xfe varint trips `assert(sl <= 253n)`.
+        const ok = runMerge({ scriptSigLens: scriptSigLens.map((n) => Math.min(n, 65_535)) });
         expect(ok.success, ok.error).toBe(true);
         const r = runMerge({ scriptSigLens });
         expect(r.success).toBe(false);
       },
     );
 
-    it('the sl < 253 guard stops a parent that hides a FAKE output list inside a >=253-byte unlocking script', () => {
-      // The attack the guard exists for. The walker reads ONE byte as the
-      // unlocking-script length. A real >=253-byte script has a 0xfd + LE16
-      // varint, so the walker reads 253 and skips 1 + 253 + 4 bytes — landing
-      // INSIDE the script data. The parent's builder controls that data, so it
-      // can plant `outCount | amount | varint | forged token script` exactly
-      // where the walker lands and claim any balance for the companion. Only
-      // `assert(sl < 253n)` refuses that. The mutation half strips the guard
-      // from the same source and shows the forged balance is then ACCEPTED, so
-      // the rejection is attributable to the guard and not to the misparse.
+    it('a parent cannot hide a FAKE output list inside a >=253-byte unlocking script', () => {
+      // A real >=253-byte script has a 0xfd + LE16 varint. A walker that takes
+      // the 0xfd byte for the length reads 253 and skips 1 + 253 + 4 bytes,
+      // landing INSIDE the script data. The parent's builder controls that
+      // data, so it can plant `outCount | amount | varint | forged token
+      // script` exactly there and claim any balance for the companion. The
+      // contract reads the two length bytes and lands on the real outputs. The
+      // mutation half takes that branch out and shows the forged balance is
+      // then ACCEPTED, so the rejection is attributable to it.
       const FORGED_PRIMARY = 1_000_000n;
       const filler = '51'.repeat(POST_CODE_SEP_LEN - 49);
       const forgedTail = ALICE.pubKey + u64le(FORGED_PRIMARY) + u64le(0n);
@@ -435,9 +439,9 @@ describe('FungibleToken', () => {
       };
 
       const guarded = call(source);
-      expect(guarded.success, 'the guard must refuse the forged companion balance').toBe(false);
+      expect(guarded.success, 'the walk must refuse the forged companion balance').toBe(false);
 
-      const unguarded = source.replaceAll('assert(sl < 253n);', '');
+      const unguarded = source.replaceAll('if (sl === 253n)', 'if (sl === 1253n)');
       expect(unguarded).not.toBe(source);
       const attacked = call(unguarded);
       expect(attacked.success, attacked.error).toBe(true);
@@ -460,9 +464,11 @@ describe('FungibleToken', () => {
       expect(runMerge({ nonTokenCompanion: true }).success).toBe(false);
     });
 
-    it('rejects a companion outpoint with vout != 0', () => {
-      expect(runMerge({}).success).toBe(true);
-      expect(runMerge({ companionVout: 1 }).success).toBe(false);
+    it('rejects a companion outpoint whose output is not a token', () => {
+      // Outputs 1 and 2 of this parent have an empty script.
+      expect(runMerge({ outCount: 3 }).success).toBe(true);
+      expect(runMerge({ outCount: 3, companionVout: 1 }).success).toBe(false);
+      expect(runMerge({ outCount: 3, companionVout: 2 }).success).toBe(false);
     });
 
     it('rejects a forged otherParentTx whose hash is not the companion txid', () => {

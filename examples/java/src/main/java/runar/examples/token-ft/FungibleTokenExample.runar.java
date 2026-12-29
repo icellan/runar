@@ -44,7 +44,7 @@ import static runar.lang.Builtins.substr;
  * </ul>
  *
  * <h2>Companion-parent merge (W8 / SoloMerge)</h2>
- * <p>{@code merge} authenticates the companion via {@code otherParentTx} (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk).
+ * <p>{@code merge} authenticates the companion via {@code otherParentTx} (supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes; any other parent fails the walk).
  * Input count is not identity. Pin:
  * {@code packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts}.
  *
@@ -123,26 +123,45 @@ class FungibleToken extends StatefulSmartContract {
         }
         ByteString companionTxid = substr(companionOutpoint, Bigint.ZERO.value(), Bigint.of(32).value());
         Bigint companionVout = Bigint.of(bin2num(cat(substr(companionOutpoint, Bigint.of(32).value(), Bigint.of(4).value()), pad00)));
-        assertThat(companionVout.eq(Bigint.ZERO));
+        // transfer creates outputs 0 and 1; no method creates a token beyond them.
+        assertThat(companionVout.le(Bigint.ONE));
         assertThat(hash256(otherParentTx).equals(companionTxid));
 
+        // An unlocking script length is 1 byte, or 0xfd + LE16 for 253 to 65535 bytes.
+        // 0xfe and 0xff are refused: read as a length they would put the walk inside
+        // bytes the parent's spender chose.
         Bigint inCount = Bigint.of(bin2num(cat(substr(otherParentTx, Bigint.of(4).value(), Bigint.ONE.value()), pad00)));
         assertThat(inCount.ge(Bigint.ONE));
         assertThat(inCount.le(Bigint.of(3)));
         Bigint off = Bigint.of(5);
         if (Bigint.ZERO.lt(inCount)) {
             Bigint sl = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(36)).value(), Bigint.ONE.value()), pad00)));
-            assertThat(sl.lt(Bigint.of(253)));
+            assertThat(sl.le(Bigint.of(253)));
+            if (sl.eq(Bigint.of(253))) {
+                sl = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(37)).value(), Bigint.of(2).value()), pad00)));
+                assertThat(sl.ge(Bigint.of(253)));
+                off = off.plus(Bigint.of(2));
+            }
             off = off.plus(Bigint.of(36)).plus(Bigint.ONE).plus(sl).plus(Bigint.of(4));
         }
         if (Bigint.ONE.lt(inCount)) {
             Bigint sl = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(36)).value(), Bigint.ONE.value()), pad00)));
-            assertThat(sl.lt(Bigint.of(253)));
+            assertThat(sl.le(Bigint.of(253)));
+            if (sl.eq(Bigint.of(253))) {
+                sl = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(37)).value(), Bigint.of(2).value()), pad00)));
+                assertThat(sl.ge(Bigint.of(253)));
+                off = off.plus(Bigint.of(2));
+            }
             off = off.plus(Bigint.of(36)).plus(Bigint.ONE).plus(sl).plus(Bigint.of(4));
         }
         if (Bigint.of(2).lt(inCount)) {
             Bigint sl = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(36)).value(), Bigint.ONE.value()), pad00)));
-            assertThat(sl.lt(Bigint.of(253)));
+            assertThat(sl.le(Bigint.of(253)));
+            if (sl.eq(Bigint.of(253))) {
+                sl = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(37)).value(), Bigint.of(2).value()), pad00)));
+                assertThat(sl.ge(Bigint.of(253)));
+                off = off.plus(Bigint.of(2));
+            }
             off = off.plus(Bigint.of(36)).plus(Bigint.ONE).plus(sl).plus(Bigint.of(4));
         }
         Bigint outCountMarker = Bigint.of(bin2num(cat(substr(otherParentTx, off.value(), Bigint.ONE.value()), pad00)));
@@ -163,8 +182,15 @@ class FungibleToken extends StatefulSmartContract {
             assertThat(outCount.gt(Bigint.of(4294967295L)));
             outCountSize = Bigint.of(9);
         }
-        assertThat(outCount.ge(Bigint.ONE));
+        assertThat(outCount.gt(companionVout));
         off = off.plus(outCountSize);
+        if (companionVout.eq(Bigint.ONE)) {
+            // The companion is transfer's change output. Skip output 0, a token script.
+            Bigint recipientMarker = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(8)).value(), Bigint.ONE.value()), pad00)));
+            assertThat(recipientMarker.eq(Bigint.of(253)));
+            Bigint recipientLen = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(9)).value(), Bigint.of(2).value()), pad00)));
+            off = off.plus(Bigint.of(11)).plus(recipientLen);
+        }
         Bigint marker = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(8)).value(), Bigint.ONE.value()), pad00)));
         assertThat(marker.eq(Bigint.of(253)));
         Bigint scriptLen = Bigint.of(bin2num(cat(substr(otherParentTx, off.plus(Bigint.of(9)).value(), Bigint.of(2).value()), pad00)));
@@ -172,6 +198,11 @@ class FungibleToken extends StatefulSmartContract {
         assertThat(len(otherParentTx).ge(scriptStart.plus(scriptLen)));
         ByteString companionScript = substr(otherParentTx, scriptStart.value(), scriptLen.value());
         assertThat(scriptLen.gt(Bigint.of(49)));
+        // scriptCode starts after the OP_NOP OP_CODESEPARATOR prologue, so the companion's
+        // prologue is checked on its own: 0x61ab read as a little-endian number is 43873.
+        // Other bytes there could make a script that anyone can spend.
+        Bigint prologue = Bigint.of(bin2num(cat(substr(companionScript, Bigint.ZERO.value(), Bigint.of(2).value()), pad00)));
+        assertThat(prologue.eq(Bigint.of(43873)));
 
         ByteString sc = extractScriptCode(this.txPreimage);
         Bigint scMarker = Bigint.of(bin2num(cat(substr(sc, Bigint.ZERO.value(), Bigint.ONE.value()), pad00)));

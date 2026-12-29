@@ -84,7 +84,7 @@ def test_merge_rejects_noncanonical_fd_output_count():
 # ---------------------------------------------------------------------------
 # F-0863: the merge parent-input walker. merge_fixture above uses ONE parent
 # input with an EMPTY unlocking script, so the `1 < in_count` / `2 < in_count`
-# cursor advances, the `sl < 253` unlocking-script guard and the companion
+# cursor advances, the unlocking-script length guard and the companion
 # identity asserts had no row that isolates them. Every rejection below is
 # derived from an accepted baseline by changing exactly ONE thing.
 # ---------------------------------------------------------------------------
@@ -148,22 +148,26 @@ def _honest_parent(script_sig_lens):
         [71, 0, 107],
         [252],
         [252, 252, 252],
-        [0, 252, 0],
+        [253],
+        [253, 300, 4000],
+        [0, 253, 0],
+        [0, 0, 300],
+        [65535],
     ],
 )
-def test_merge_accepts_parents_with_one_to_three_inputs_up_to_252_byte_unlocking_scripts(script_sig_lens):
+def test_merge_accepts_parents_with_one_to_three_inputs_up_to_65535_byte_unlocking_scripts(script_sig_lens):
     c = _run_merge(_honest_parent(script_sig_lens))
     assert c._outputs[0]["values"] == [ALICE.pub_key, 50, _BODY_PRIMARY + _BODY_MERGE]
 
 
 @pytest.mark.parametrize(
     "script_sig_lens",
-    [[253], [253, 0], [0, 253], [0, 0, 253], [300]],
+    [[65536], [65536, 0], [0, 65536], [0, 0, 65536]],
 )
 def test_merge_rejects_unlocking_script_one_past_the_supported_length(script_sig_lens):
-    # Baseline: the same shape with every script clamped to 252 is accepted, so
-    # the ONLY change is the length that trips `assert_(sl < 253)`.
-    _run_merge(_honest_parent([min(n, 252) for n in script_sig_lens]))
+    # Baseline: the same shape with every script clamped to 65535 is accepted,
+    # so the ONLY change is the length whose 0xfe varint trips `assert_(sl <= 253)`.
+    _run_merge(_honest_parent([min(n, 65535) for n in script_sig_lens]))
     with pytest.raises(AssertionError):
         _run_merge(_honest_parent(script_sig_lens))
 
@@ -187,10 +191,30 @@ def test_merge_rejects_a_non_token_companion_utxo():
         _run_merge(_parent_with_inputs([0], p2pkh))
 
 
-def test_merge_rejects_a_companion_outpoint_with_vout_one():
+def test_merge_rejects_a_companion_outpoint_beyond_the_outputs_of_its_parent():
     _run_merge(_honest_parent([0]), vout=0)
     with pytest.raises(AssertionError):
         _run_merge(_honest_parent([0]), vout=1)
+
+
+def test_merge_reads_the_output_the_companion_spends():
+    # Two token outputs as `transfer` makes them, with totals 12 and 9.
+    scripts = [b'\x61\xab' + _companion_body(), b'\x61\xab' + _companion_body(9, 0)]
+    outs = b''.join((1).to_bytes(8, 'little') + compact_size(len(s)) + s for s in scripts)
+    parent = _parent_with_inputs([8000], b'')
+    parent = parent[: 5 + 36 + 3 + 8000 + 4] + b'\x02' + outs + b'\x00' * 4
+    assert _run_merge(parent, other_balance=12, vout=0)._outputs[0]["values"] == [ALICE.pub_key, 50, 12]
+    assert _run_merge(parent, other_balance=9, vout=1)._outputs[0]["values"] == [ALICE.pub_key, 50, 9]
+    for other_balance, vout in [(9, 0), (12, 1), (9, 2), (12, 2)]:
+        with pytest.raises(AssertionError):
+            _run_merge(parent, other_balance=other_balance, vout=vout)
+
+
+def test_merge_rejects_a_companion_with_another_script_prologue():
+    # The two bytes before the code are not in this input's scriptCode.
+    _run_merge(_honest_parent([0]))
+    with pytest.raises(AssertionError):
+        _run_merge(_parent_with_inputs([0], b'\x51\x6a' + _companion_body()))
 
 
 def test_merge_rejects_a_forged_other_parent_tx():
@@ -210,17 +234,15 @@ def test_merge_rejects_an_other_balance_that_is_not_the_companion_state_tail_sum
         _run_merge(_honest_parent([0]), other_balance=_BODY_PRIMARY + _BODY_MERGE + 1)
 
 
-def test_merge_sl_guard_stops_a_fake_output_list_hidden_in_a_long_unlocking_script(tmp_path):
-    """The attack `assert_(sl < 253)` exists for.
+def test_merge_rejects_a_fake_output_list_hidden_in_a_long_unlocking_script(tmp_path):
+    """A real >=253-byte script has a 0xfd + LE16 varint.
 
-    The walker reads ONE byte as the unlocking-script length. A real >=253-byte
-    script has a 0xfd + LE16 varint, so the walker reads 253 and skips
+    A walker that takes the 0xfd byte for the length reads 253 and skips
     1 + 253 + 4 bytes, landing INSIDE the script data, which the parent's
     builder controls. Planting `outCount | amount | varint | forged token
-    script` there lets the builder claim any companion balance. The mutation
-    half strips the guard from a copy of the contract source and shows the
-    forged balance is then ACCEPTED, so the rejection is attributable to the
-    guard and not to the misparse.
+    script` there lets the builder claim any companion balance. The contract
+    reads the two length bytes instead. The mutation half takes that branch out
+    of a copy of the source and shows the forged balance is then ACCEPTED.
     """
     forged_primary = 1_000_000
     forged_script = b'\x61\xab' + _companion_body(primary=forged_primary, merge=0)
@@ -237,11 +259,11 @@ def test_merge_sl_guard_stops_a_fake_output_list_hidden_in_a_long_unlocking_scri
         _run_merge(parent, other_balance=forged_primary)
 
     src = (Path(__file__).parent / "FungibleTokenExample.runar.py").read_text()
-    assert "assert_(sl < 253)" in src
+    assert src.count("if sl == 253:") == 3
     mutated_dir = tmp_path / "mutated"
     mutated_dir.mkdir()
     mutated_path = mutated_dir / "FungibleTokenExample.runar.py"
-    mutated_path.write_text(src.replace("assert_(sl < 253)", "pass"))
+    mutated_path.write_text(src.replace("if sl == 253:", "if sl == 1253:"))
     mutated = load_contract(str(mutated_path)).FungibleToken
     c = _run_merge(parent, other_balance=forged_primary, contract=mutated)
     assert c._outputs[0]["values"] == [ALICE.pub_key, 50, forged_primary]

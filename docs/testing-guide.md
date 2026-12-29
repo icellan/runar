@@ -295,9 +295,11 @@ Two scope notes, both deliberate:
   For any other path (a Go script-execution test, a regtest suite) it requires
   the file to mention this example or one of its stateful contract classes.
 
-At the time of writing, one example is `UNCOVERED`: `companion-verifier`, a
-two-input cross-contract covenant that neither `runStatefulSpend` nor the
-sdk-output driver protocol can compose. Its banner carries the close plan.
+At the time of writing, no example is `UNCOVERED`. The last one was
+`companion-verifier`, a two-input cross-contract covenant that neither
+`runStatefulSpend` nor the sdk-output driver protocol can compose;
+`tests/f0917-companion-verifier-spend.test.ts` builds its transaction with
+`assembleMultiContractCall` and runs both inputs.
 
 ---
 
