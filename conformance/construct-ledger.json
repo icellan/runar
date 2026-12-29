@@ -301,7 +301,7 @@
       "severity": "fund-critical",
       "coveredBy": [
         {
-          "kind": "negative-compile",
+          "kind": "vm-unit",
           "path": "conformance/negatives/n512-if-sink-stale-copy-lift-execution-parity.test.ts",
           "note": "Every tier, fold ON and OFF, must compile the trigger shapes to bytes that accept exactly the (x, y) the source computes on @bsv/sdk Spend. Neighbouring shapes are executed for both branch directions."
         }
