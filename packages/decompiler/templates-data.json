@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T07:51:04.283Z",
+  "generatedAt": "2026-12-29T14:07:13.266Z",
   "compilerVersion": "0.5.0",
   "entries": [
     {
@@ -231,10 +231,10 @@
       "bytes": 28
     },
     {
-      "hex": "76009c6375012e5379517c52797f777c7f750051807e8102fd00787c9f6958787ca169012f00000054799f6357790137517b7b7f777c7f750051807e8102fd00787c9f69597c93587954797f77787f755879787c87635167537968547a7557797b7c87635167527968537a755379537a9367527968537a7551547a9f6356795852797c93517b7b7f777c7f750051807e8102fd00787c9f69597c93577a52797f77787f75577a787c87635167547968557a75567a7b7c87635167537968547a75537a537a9367567a75557a75547a75687b697c777767519d767c8768",
+      "hex": "76009c6375012e5379517c52797f777c7f750051807e8102fd00787c9f6958787ca169012f00000054799f6357790137517b7b7f777c7f750051807e8102fd00787c9f69597c93587954797f77787f755879787c87635167537968547a7557797b7c87635167527968537a755379537a937653795379537a756752795279527968537a75537a75537a7551547a9f6356795854797c93517b7b7f777c7f750051807e8102fd00787c9f69597c93577a54797f77787f75577a787c87635167537968547a75567a7b7c87635167527968537a755379537a937653795379537a7567527952795279597a75587a75577a7568537a75537a75537a757c69777767519d767c8768",
       "source": "import { SmartContract, assert, substr, bin2num, num2bin, cat } from 'runar-lang';\nimport type { ByteString } from 'runar-lang';\n\nclass StackTrackerReproV10min extends SmartContract {\n  constructor() { super(); }\n\n  public verifyMneeTxContainsBothOutputs(\n    rawTx: ByteString,\n    expectedMneeOutputBytes: ByteString,\n    expectedExtraDataOutputBytes: ByteString,\n  ) {\n    let p: bigint = 46n;\n\n    const outCount: bigint = bin2num(cat(substr(rawTx, p, 1n), num2bin(0n, 1n)));\n    assert(outCount < 0xfdn);\n    assert(outCount <= 8n);\n    p = p + 1n;\n\n    let foundMnee: boolean = false;\n    let foundExtra: boolean = false;\n\n    if (0n < outCount) {\n      const scriptLen: bigint = bin2num(cat(substr(rawTx, p + 8n, 1n), num2bin(0n, 1n)));\n      assert(scriptLen < 0xfdn);\n      const blobLen: bigint = 8n + 1n + scriptLen;\n      const blob: ByteString = substr(rawTx, p, blobLen);\n      if (blob === expectedMneeOutputBytes) { foundMnee = true; }\n      if (blob === expectedExtraDataOutputBytes) { foundExtra = true; }\n      p = p + blobLen;\n    }\n    if (1n < outCount) {\n      const scriptLen: bigint = bin2num(cat(substr(rawTx, p + 8n, 1n), num2bin(0n, 1n)));\n      assert(scriptLen < 0xfdn);\n      const blobLen: bigint = 8n + 1n + scriptLen;\n      const blob: ByteString = substr(rawTx, p, blobLen);\n      if (blob === expectedMneeOutputBytes) { foundMnee = true; }\n      if (blob === expectedExtraDataOutputBytes) { foundExtra = true; }\n      p = p + blobLen;\n    }\n\n    assert(foundMnee);\n    assert(foundExtra);\n  }\n\n  public other(x: ByteString) { assert(x === x); }\n}\n\nexport default StackTrackerReproV10min;\n",
       "origin": "examples/ts/if-without-else-multi-temp/StackTrackerReproV10min.runar.ts",
-      "bytes": 220
+      "bytes": 260
     },
     {
       "hex": "007b00a06351677668777c00a06351787c936776687700a0",
@@ -303,10 +303,10 @@
       "bytes": 17
     },
     {
-      "hex": "76009c6375000000547a9f635379517c53797f777c7f750051807e81547a515279937c547a7f777c7f75537a8763516778687b75517b937c67537a757b756876635167769168777767519d767c8768",
+      "hex": "76009c6375000000547a9f635379517c53797f777c7f750051807e81547a515279937c54797f777c7f75547a8763516778687b75517b937652797b75676e557a75547a75687b757b7576635167769168777767519d767c8768",
       "source": "import { SmartContract, assert, substr, bin2num, num2bin, cat } from 'runar-lang';\nimport type { ByteString } from 'runar-lang';\n\n/**\n * Regression test for issue #34 — cross-method parameter-name shadowing.\n *\n * The local `x: bigint` in `walk` must NOT inherit the byte type of the\n * `x: ByteString` parameter of `other`. Before the fix, the ANF param-type\n * lookup searched ALL methods' params, so `x` matched `other`'s parameter and\n * `1n + x` miscompiled to OP_CAT (byte concat, 0x7e) instead of OP_ADD (0x93),\n * making the compiled script diverge from the interpreter.\n */\nclass StackTrackerRepro extends SmartContract {\n  constructor() { super(); }\n\n  public walk(buf: ByteString, count: bigint, target: ByteString) {\n    let p: bigint = 0n;\n    let found: boolean = false;\n    if (0n < count) {\n      const x: bigint = bin2num(cat(substr(buf, p, 1n), num2bin(0n, 1n)));\n      const blob: ByteString = substr(buf, p, 1n + x);\n      if (blob === target) { found = true; }\n      p = p + 1n + x;\n    }\n    assert(found || !found);\n  }\n\n  public other(x: ByteString) { assert(x === x); }\n}\n",
       "origin": "examples/ts/nested-if-multi-reassign/StackTrackerRepro.runar.ts",
-      "bytes": 79
+      "bytes": 89
     },
     {
       "hex": "53795880537a537a00537a537a537a537a01007e817c01007e81760003000001a5697b01007e817653799f6976959378977ba801007e817b979d7c0350c300a06900ac",

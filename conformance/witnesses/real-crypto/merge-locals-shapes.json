@@ -131,6 +131,6 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "2fcaede42bdda3b7fd184ea3f7332f7ad1637128ff6349c9595a1db1ef350312"
+    "expected-script.hex": "e3afd58d09b315314b44b70112326b12866f3b0670d2c60c519bc2730bb4826d"
   }
 }
