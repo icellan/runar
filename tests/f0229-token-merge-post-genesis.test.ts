@@ -111,6 +111,16 @@ describe('F-0229: tokens made by an earlier token spend can be merged', () => {
     expect(r.verdicts).toEqual([{ ok: true }, { ok: true }]);
   });
 
+  // The walk has separate code for each parent input.
+  it.each([[[300]], [[300, 0]], [[0, 300]], [[300, 0, 0]], [[0, 300, 0]], [[0, 0, 300]], [[253, 300, 65_535]]])(
+    'a parent with unlocking scripts of %j bytes',
+    async (lengths) => {
+      const parent = (balance: bigint) => coin(fundingTx([tokenScript(balance)], lengths.map((n) => 'ab'.repeat(n))));
+      const r = await merge({ c: parent(400n), claimed: 400n }, { c: parent(600n), claimed: 600n });
+      expect(r.verdicts).toEqual([{ ok: true }, { ok: true }]);
+    },
+  );
+
   it('a merged token again, and `send` clears the history once the parent is too long to walk', async () => {
     // Each merge carries the parent of the other input, so the unlocking
     // scripts grow with every merge. Past 65535 bytes the walk refuses.
