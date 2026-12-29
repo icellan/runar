@@ -1025,11 +1025,17 @@ pub fn optimize_ec(program: ANFProgram) -> ANFProgram {
             refs
         })
         .collect();
+    // F-0253: a method whose slots an asm() span reads by position stays as
+    // written: a rewrite moves the last use of its operands.
+    let positional = super::dce::positional_methods(&program);
     let mut any_changed = false;
     let optimized_methods: Vec<ANFMethod> = program
         .methods
         .iter()
         .map(|m| {
+            if positional.contains(&m.name) {
+                return m.clone();
+            }
             let (opt, changed) = optimize_method_ec(m, &program.properties);
             if changed {
                 any_changed = true;
@@ -1050,8 +1056,11 @@ pub fn optimize_ec(program: ANFProgram) -> ANFProgram {
     let cleaned_methods: Vec<ANFMethod> = optimized_methods
         .iter()
         .map(eliminate_dead_bindings_method)
-        .zip(candidates.iter())
-        .map(|(m, refs)| {
+        .zip(program.methods.iter().zip(candidates.iter()))
+        .map(|(m, (original, refs))| {
+            if positional.contains(&m.name) {
+                return original.clone(); // F-0253
+            }
             let mut m = super::dce::eliminate_dead_bindings_among(&m, refs);
             // N-113: drop the inner ecMul/ecMulGen calls a fusion orphaned
             // whose abort is still performed, then prune what that orphans.

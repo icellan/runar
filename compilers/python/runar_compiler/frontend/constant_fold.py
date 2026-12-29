@@ -637,10 +637,17 @@ def fold_constants_and_prune(program: ANFProgram) -> ANFProgram:
     already dead is left exactly as it was. ``fold_constants`` itself stays a
     pure rewrite.
     """
-    from runar_compiler.frontend.dce import collect_refs, eliminate_dead_bindings
+    from runar_compiler.frontend.dce import (
+        collect_refs,
+        eliminate_dead_bindings,
+        positional_methods,
+    )
 
     folded = fold_constants(program)
+    positional = positional_methods(program)
     for before, after in zip(program.methods, folded.methods):
+        if before.name in positional:
+            continue  # F-0253
         candidates: set[str] = set()
         for binding in before.body:
             collect_refs(binding.value, candidates)
@@ -655,9 +662,14 @@ def fold_constants(program: ANFProgram) -> ANFProgram:
     ``load_const`` bindings.  Does NOT run dead binding elimination --
     that is handled separately by the EC optimizer's DCE pass.
     """
+    from runar_compiler.frontend.dce import positional_methods
+
+    # F-0253: a fold drops reads of its operands, which moves the slots that a
+    # positional asm() span pops. Those methods are not folded.
+    positional = positional_methods(program)
     return ANFProgram(
         contract_name=program.contract_name,
         properties=list(program.properties),
-        methods=[_fold_method(m) for m in program.methods],
+        methods=[m if m.name in positional else _fold_method(m) for m in program.methods],
         parent_class=program.parent_class,
     )

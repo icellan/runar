@@ -14,7 +14,7 @@ import type {
   ANFValue,
 } from '../ir/index.js';
 import { UnknownANFKindError } from 'runar-ir-schema';
-import { collectRefsFromValue, eliminateDeadBindingsAmong } from './dce.js';
+import { collectRefsFromValue, eliminateDeadBindingsAmong, positionalMethods } from './dce.js';
 
 // ---------------------------------------------------------------------------
 // Constant value type
@@ -551,7 +551,10 @@ function foldMethod(method: ANFMethod): ANFMethod {
  * the binding chain so that downstream operations can be folded too.
  */
 export function foldConstants(program: ANFProgram): ANFProgram {
-  const foldedMethods = program.methods.map(foldMethod);
+  // F-0253: a fold drops reads of its operands, which moves the slots that a
+  // positional asm() span pops. Those methods are not folded.
+  const positional = positionalMethods(program);
+  const foldedMethods = program.methods.map((m) => (positional.has(m.name) ? m : foldMethod(m)));
 
   return {
     ...program,

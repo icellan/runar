@@ -86,6 +86,14 @@ leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 }
   wrong number silently corrupts the stack shape of everything after it;
 - with `in_arity` above 0 the body may consume any parameter, so every `PubKey`
   parameter of the method is checked to be 33 bytes at entry;
+- with `in_arity` above 0 the span pops the top stack slots, and names none of the
+  values. With `in_arity: 1` that is the value of the statement right before it.
+  With more, do not put a call to a private method between or before the operands:
+  a later local can then hold two slots. The method the span is in, and every private method that one calls, is compiled as
+  written: no constant folding, no EC rewrites, no dead-code elimination. An EC
+  expression the compiler would rewrite away costs its full size there, over
+  400 KB for `ecMulGen(0n)`; keep such expressions in another public method;
+- a value the span popped is gone. Reading that local after the span is refused;
 - no type information crosses it.
 
 This is the one place where the compiler's guarantees stop and the burden of

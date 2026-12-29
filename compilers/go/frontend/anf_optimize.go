@@ -43,7 +43,13 @@ func OptimizeEC(program *ir.ANFProgram) *ir.ANFProgram {
 	// for a method no rule fired in (whose pre-rewrite refs are its refs).
 	candidates := make([]map[string]bool, len(program.Methods))
 	anyChanged := false
+	// F-0253: a method whose slots an asm() span reads by position stays as
+	// written: a rewrite moves the last use of its operands.
+	positional := positionalMethods(program)
 	for mi := range program.Methods {
+		if positional[program.Methods[mi].Name] {
+			continue
+		}
 		if refs, changed := optimizeMethodEC(&program.Methods[mi], program.Properties); changed {
 			candidates[mi] = refs
 			anyChanged = true
@@ -55,6 +61,9 @@ func OptimizeEC(program *ir.ANFProgram) *ir.ANFProgram {
 	if anyChanged {
 		for mi := range program.Methods {
 			method := &program.Methods[mi]
+			if positional[method.Name] {
+				continue // F-0253
+			}
 			// N-201: an untouched method's pre-rewrite refs are its refs
 			// now, taken before the top-level DCE as TS takes them.
 			refs := candidates[mi]

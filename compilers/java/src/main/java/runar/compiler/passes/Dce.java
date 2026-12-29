@@ -76,6 +76,8 @@ import runar.compiler.ir.anf.UpdateProp;
  * <p>N-140 is a deliberate behaviour change since: liveness considers
  * the names a binding DEFINES, not only its own {@code name}. F-108 is the
  * other: a private method's last binding (its return value) is a liveness root.
+ * F-0253 is the third: a method whose slots an {@code asm()} span reads by
+ * position is left alone ({@link #positionalMethods}).
  */
 public final class Dce {
 
@@ -88,11 +90,81 @@ public final class Dce {
     /** Eliminate dead bindings across every method in the program. */
     public static AnfProgram run(AnfProgram program) {
         List<AnfMethod> newMethods = new ArrayList<>(program.methods().size());
+        Set<String> positional = positionalMethods(program);
         for (AnfMethod m : program.methods()) {
+            if (positional.contains(m.name())) { // F-0253
+                newMethods.add(m);
+                continue;
+            }
             List<AnfBinding> cleaned = eliminateDead(m);
             newMethods.add(m.withBody(cleaned));
         }
         return program.withMethods(newMethods);
+    }
+
+    /**
+     * F-0253: the methods whose stack slots a {@code raw_script} reads by
+     * POSITION.
+     *
+     * <p>An {@code asm()} span with {@code in_arity} above 0 pops the top slots
+     * of the stack, whatever bindings hold them, and names none of them.
+     * Deleting a binding, or moving its last use (folding {@code d * 3n} to
+     * {@code 6n} drops the read of {@code d}), changes which value the span
+     * reads. So the constant folder, the EC optimizer and DCE leave these
+     * methods as written.
+     *
+     * <p>Private methods are inlined, so this covers every method that reaches
+     * such a span through calls, and every method those call: a helper's
+     * leftover slots stay on its caller's stack, below the result.
+     */
+    public static Set<String> positionalMethods(AnfProgram program) {
+        Map<String, Set<String>> callees = new HashMap<>();
+        Set<String> positional = new HashSet<>();
+        for (AnfMethod m : program.methods()) {
+            Set<String> calls = new HashSet<>();
+            if (readsByPosition(m.body(), calls)) positional.add(m.name());
+            callees.put(m.name(), calls);
+        }
+        // Callers first, to a fixed point, then everything the set calls. A
+        // callee added in the second step does not make its other callers
+        // positional.
+        boolean grew = !positional.isEmpty();
+        while (grew) {
+            grew = false;
+            for (Map.Entry<String, Set<String>> e : callees.entrySet()) {
+                if (!positional.contains(e.getKey())
+                    && e.getValue().stream().anyMatch(positional::contains)) {
+                    positional.add(e.getKey());
+                    grew = true;
+                }
+            }
+        }
+        List<String> work = new ArrayList<>(positional);
+        while (!work.isEmpty()) {
+            for (String c : callees.getOrDefault(work.remove(work.size() - 1), Set.of())) {
+                if (positional.add(c)) work.add(c);
+            }
+        }
+        return positional;
+    }
+
+    /** Whether {@code bindings} hold a span that pops slots; adds the methods they call to {@code calls}. */
+    private static boolean readsByPosition(List<AnfBinding> bindings, Set<String> calls) {
+        boolean reads = false;
+        for (AnfBinding b : orEmpty(bindings)) {
+            AnfValue v = b.value();
+            if (v instanceof RawScript rs) {
+                reads |= rs.inArity() > 0;
+            } else if (v instanceof MethodCall mc) {
+                calls.add(mc.method());
+            } else if (v instanceof If ifv) {
+                reads |= readsByPosition(ifv.thenBranch(), calls);
+                reads |= readsByPosition(ifv.elseBranch(), calls);
+            } else if (v instanceof Loop loop) {
+                reads |= readsByPosition(loop.body(), calls);
+            }
+        }
+        return reads;
     }
 
     /**

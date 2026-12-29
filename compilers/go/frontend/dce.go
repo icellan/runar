@@ -40,7 +40,9 @@ package frontend
 //
 // N-140 is a deliberate behaviour change since: liveness considers the
 // names a binding DEFINES, not only its own Name. F-108 is the other: a
-// private method's last binding (its return value) is a liveness root.
+// private method's last binding (its return value) is a liveness root. F-0253
+// is the third: a method whose slots an asm() span reads by position is left
+// alone (positionalMethods).
 
 import (
 	"strings"
@@ -55,10 +57,88 @@ import (
 // EliminateDeadCode walks every method in the program and removes
 // unreferenced pure bindings. Mutates the program in place and returns it.
 func EliminateDeadCode(program *ir.ANFProgram) *ir.ANFProgram {
+	positional := positionalMethods(program)
 	for mi := range program.Methods {
+		if positional[program.Methods[mi].Name] {
+			continue // F-0253
+		}
 		EliminateDeadBindings(&program.Methods[mi])
 	}
 	return program
+}
+
+// positionalMethods is F-0253: the methods whose stack slots a raw_script reads
+// by POSITION.
+//
+// An asm() span with in_arity above 0 pops the top slots of the stack, whatever
+// bindings hold them, and names none of them. Deleting a binding, or moving its
+// last use (folding `d * 3n` to `6n` drops the read of `d`), changes which value
+// the span reads. So the constant folder, the EC optimizer and DCE leave these
+// methods as written.
+//
+// Private methods are inlined, so this covers every method that reaches such a
+// span through calls, and every method those call: a helper's leftover slots
+// stay on its caller's stack, below the result.
+func positionalMethods(program *ir.ANFProgram) map[string]bool {
+	callees := make(map[string]map[string]bool, len(program.Methods))
+	positional := make(map[string]bool)
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		calls := make(map[string]bool)
+		var walk func(bindings []ir.ANFBinding)
+		walk = func(bindings []ir.ANFBinding) {
+			for j := range bindings {
+				v := &bindings[j].Value
+				switch v.Kind {
+				case "raw_script":
+					if v.InArity > 0 {
+						positional[m.Name] = true
+					}
+				case "method_call":
+					calls[v.Method] = true
+				case "if":
+					walk(v.Then)
+					walk(v.Else)
+				case "loop":
+					walk(v.Body)
+				}
+			}
+		}
+		walk(m.Body)
+		callees[m.Name] = calls
+	}
+	// Callers first, to a fixed point, then everything the set calls. A callee
+	// added in the second step does not make its other callers positional.
+	for grew := len(positional) > 0; grew; {
+		grew = false
+		for name, calls := range callees {
+			if positional[name] {
+				continue
+			}
+			for c := range calls {
+				if positional[c] {
+					positional[name] = true
+					grew = true
+					break
+				}
+			}
+		}
+	}
+	work := make([]string, 0, len(positional))
+	for name := range positional {
+		work = append(work, name)
+	}
+	for len(work) > 0 {
+		name := work[len(work)-1]
+		work = work[:len(work)-1]
+		for c := range callees[name] {
+			if !positional[c] {
+				positional[c] = true
+				work = append(work, c)
+			}
+		}
+	}
+	return positional
 }
 
 // EliminateDeadBindings removes bindings that are not referenced by any other
@@ -346,7 +426,8 @@ func collectValueRefs(v *ir.ANFValue, refs map[string]bool) {
 			refs[elem] = true
 		}
 	case "get_state_script", "raw_script":
-		// no SSA operand refs.
+		// no SSA operand refs. A raw_script that pops slots makes its whole
+		// method off limits to DCE instead (F-0253, positionalMethods).
 	default:
 		// Exhaustiveness guard. A silent fall-through here would cause
 		// DCE to drop a live binding because its refs go uncollected.

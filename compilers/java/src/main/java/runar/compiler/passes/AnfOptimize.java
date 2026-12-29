@@ -93,7 +93,14 @@ public final class AnfOptimize {
         // program is returned untouched, dead bindings included.
         boolean fired = false;
         List<AnfMethod> opts = new ArrayList<>(program.methods().size());
+        // F-0253: a method whose slots an asm() span reads by position stays as
+        // written: a rewrite moves the last use of its operands.
+        Set<String> positional = Dce.positionalMethods(program);
         for (AnfMethod m : program.methods()) {
+            if (positional.contains(m.name())) {
+                opts.add(m);
+                continue;
+            }
             AnfMethod o = optimizeEcMethod(m, program.properties());
             if (o != m) fired = true;
             opts.add(o);
@@ -103,6 +110,10 @@ public final class AnfOptimize {
         List<AnfMethod> cleaned = new ArrayList<>(opts.size());
         for (int i = 0; i < opts.size(); i++) {
             AnfMethod method = opts.get(i);
+            if (positional.contains(method.name())) { // F-0253
+                cleaned.add(method);
+                continue;
+            }
             AnfMethod dced = method.withBody(eliminateDead(method));
             // N-201: a rewrite inside an if arm or a loop body orphans its
             // operands there, and the DCE above filters only the top level;

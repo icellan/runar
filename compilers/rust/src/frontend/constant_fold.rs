@@ -616,10 +616,17 @@ fn fold_method(method: &ANFMethod) -> ANFMethod {
 /// `load_const` bindings. Does NOT run dead binding elimination —
 /// that is handled separately by the EC optimizer's DCE pass.
 pub fn fold_constants(program: &ANFProgram) -> ANFProgram {
+    // F-0253: a fold drops reads of its operands, which moves the slots that a
+    // positional asm() span pops. Those methods are not folded.
+    let positional = super::dce::positional_methods(program);
     ANFProgram {
         contract_name: program.contract_name.clone(),
         properties: program.properties.clone(),
-        methods: program.methods.iter().map(|m| fold_method(m)).collect(),
+        methods: program
+            .methods
+            .iter()
+            .map(|m| if positional.contains(&m.name) { m.clone() } else { fold_method(m) })
+            .collect(),
         parent_class: program.parent_class.clone(),
     }
 }
@@ -634,11 +641,15 @@ pub fn fold_constants(program: &ANFProgram) -> ANFProgram {
 /// left exactly as it was. `fold_constants` itself stays a pure rewrite.
 pub fn fold_constants_and_prune(program: &ANFProgram) -> ANFProgram {
     let mut folded = fold_constants(program);
+    let positional = super::dce::positional_methods(program);
     folded.methods = program
         .methods
         .iter()
         .zip(folded.methods.iter())
         .map(|(before, after)| {
+            if positional.contains(&before.name) {
+                return after.clone(); // F-0253
+            }
             let mut candidates = std::collections::HashSet::new();
             for b in &before.body {
                 super::dce::collect_refs_from_value(&b.value, &mut candidates);

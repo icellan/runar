@@ -64,11 +64,20 @@ module RunarCompiler
 
         result = deep_copy_program(program)
         fired = false
-        result.methods.each { |m| fired = true if optimize_method(m, result.properties) }
+        # F-0253: a method whose slots an asm() span reads by position stays as
+        # written: a rewrite moves the last use of its operands.
+        positional = DCE.positional_methods(program)
+        result.methods.each do |m|
+          next if positional.include?(m.name)
+
+          fired = true if optimize_method(m, result.properties)
+        end
         return program unless fired
 
         # Dead binding elimination
         result.methods.each_with_index do |method, i|
+          next if positional.include?(method.name) # F-0253
+
           eliminate_dead_bindings(method)
           # N-201: a rewrite inside an if arm or a loop body orphans its
           # operands there, and the DCE above filters only the top level; an

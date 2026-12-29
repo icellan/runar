@@ -62,8 +62,11 @@ public final class ConstantFold {
     /** Apply constant folding to an ANF program. Returns a new program; input is not mutated. */
     public static AnfProgram run(AnfProgram program) {
         List<AnfMethod> folded = new ArrayList<>(program.methods().size());
+        // F-0253: a fold drops reads of its operands, which moves the slots that
+        // a positional asm() span pops. Those methods are not folded.
+        java.util.Set<String> positional = Dce.positionalMethods(program);
         for (AnfMethod m : program.methods()) {
-            folded.add(foldMethod(m));
+            folded.add(positional.contains(m.name()) ? m : foldMethod(m));
         }
         return program.withMethods(folded);
     }
@@ -82,7 +85,12 @@ public final class ConstantFold {
     public static AnfProgram runAndPrune(AnfProgram program) {
         AnfProgram folded = run(program);
         List<AnfMethod> pruned = new ArrayList<>(folded.methods().size());
+        java.util.Set<String> positional = Dce.positionalMethods(program);
         for (int i = 0; i < folded.methods().size(); i++) {
+            if (positional.contains(folded.methods().get(i).name())) { // F-0253
+                pruned.add(folded.methods().get(i));
+                continue;
+            }
             java.util.Set<String> candidates = new java.util.HashSet<>();
             for (AnfBinding b : program.methods().get(i).body()) {
                 Dce.collectRefs(b.value(), candidates);

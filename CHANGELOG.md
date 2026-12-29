@@ -262,6 +262,21 @@ keeps the script it was created with. This list is not complete.
 - An IR with a FixedArray element property that has no initial value is refused. `constructorSlots[].paramIndex` counts
   every element, and an ABI with the array as one parameter would not. No source frontend emits such an IR.
 
+### Compilers: an `asm()` span pops the operand the source put there (F-0253)
+
+- **BREAKING:** a method with an `asm()` span whose `in_arity` is above 0, every method that reaches one through a private
+  call, and every private method those call are compiled as written: no constant folding, no EC rewrites, no dead-code
+  elimination, in all seven compilers. Spans with `in_arity: 0`, and methods that share no private method with such a one,
+  compile to the same bytes as before.
+- The span names no operands, so the optimizers took the value it pops for dead code. In
+  `const v = x - 1n; asm({ body: '61', in_arity: 1, out_arity: 1 })` an EC rewrite anywhere in the contract deleted `v`, and
+  the script accepted `x = 1` and rejected `x = 0`, the reverse of the source. The constant folder did the same to
+  `const d = 2n; asm(...); const e = d * 3n`. Recompile a contract that has such a span; a deployed script keeps its bytes.
+- **BREAKING:** a local read again after the span that popped it is refused with folding ON too. Folding OFF always refused it.
+- An EC expression in such a method is not reduced and costs its full size. Move it to another public method.
+- Not fixed: a span that pops two or more slots after a call to a private method can find two copies of a later local where
+  the source computed two values. Compute the operands without such a call before them.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

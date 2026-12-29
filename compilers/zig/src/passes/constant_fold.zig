@@ -733,7 +733,18 @@ pub fn foldConstants(allocator: Allocator, program: ANFProgram) !ANFProgram {
     var methods: std.ArrayListUnmanaged(ANFMethod) = .empty;
     errdefer methods.deinit(allocator);
 
+    // F-0253: a fold drops reads of its operands, which moves the slots that a
+    // positional asm() span pops. Those methods are not folded.
+    var positional = try dce.positionalMethods(allocator, program);
+    defer positional.deinit();
+
     for (program.methods) |method| {
+        if (positional.contains(method.name)) {
+            var same = method;
+            same.body = try allocator.dupe(ANFBinding, method.body);
+            try methods.append(allocator, same);
+            continue;
+        }
         const folded = try foldMethod(allocator, method);
         try methods.append(allocator, folded);
     }
@@ -758,7 +769,10 @@ pub fn foldConstants(allocator: Allocator, program: ANFProgram) !ANFProgram {
 /// rewrite.
 pub fn foldConstantsAndPrune(allocator: Allocator, program: ANFProgram) !ANFProgram {
     var folded = try foldConstants(allocator, program);
+    var positional = try dce.positionalMethods(allocator, program);
+    defer positional.deinit();
     for (program.methods, 0..) |before, i| {
+        if (positional.contains(before.name)) continue; // F-0253
         var candidates = std.StringHashMap(void).init(allocator);
         defer candidates.deinit();
         for (before.body) |b| try dce.collectRefs(b.value, &candidates);

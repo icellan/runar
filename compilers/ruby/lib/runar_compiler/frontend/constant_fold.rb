@@ -702,10 +702,13 @@ module RunarCompiler
       # @param program [IR::ANFProgram]
       # @return [IR::ANFProgram]
       def self.fold_constants(program)
+        # F-0253: a fold drops reads of its operands, which moves the slots
+        # that a positional asm() span pops. Those methods are not folded.
+        positional = DCE.positional_methods(program)
         IR::ANFProgram.new(
           contract_name: program.contract_name,
           properties: program.properties.dup,
-          methods: program.methods.map { |m| fold_method(m) },
+          methods: program.methods.map { |m| positional.include?(m.name) ? m : fold_method(m) },
           parent_class: program.parent_class
         )
       end
@@ -724,7 +727,10 @@ module RunarCompiler
       # @return [IR::ANFProgram]
       def self.fold_constants_and_prune(program)
         folded = fold_constants(program)
+        positional = DCE.positional_methods(program)
         program.methods.zip(folded.methods).each do |before, after|
+          next if positional.include?(before.name) # F-0253
+
           candidates = Set.new
           before.body.each { |b| DCE.collect_refs(b.value, candidates) }
           DCE.eliminate_dead_bindings(after, candidates)

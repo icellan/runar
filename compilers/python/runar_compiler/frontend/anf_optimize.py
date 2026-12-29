@@ -25,6 +25,7 @@ from runar_compiler.ir.types import (
 # instead of duplicating the dead-binding sweep.
 from runar_compiler.frontend.dce import (
     eliminate_dead_bindings as _eliminate_dead_bindings,
+    positional_methods as _positional_methods,
     collect_refs as _collect_refs,
     has_side_effect as _has_side_effect,
 )
@@ -73,7 +74,12 @@ def optimize_ec(program: ANFProgram) -> ANFProgram:
 
     result = deepcopy(program)
     fired = False
+    # F-0253: a method whose slots an asm() span reads by position stays as
+    # written: a rewrite moves the last use of its operands.
+    positional = _positional_methods(program)
     for method in result.methods:
+        if method.name in positional:
+            continue
         if _optimize_method(method, result.properties):
             fired = True
     if not fired:
@@ -81,6 +87,8 @@ def optimize_ec(program: ANFProgram) -> ANFProgram:
 
     # Dead binding elimination
     for method, refs in zip(result.methods, candidates):
+        if method.name in positional:
+            continue  # F-0253
         _eliminate_dead_bindings(method)
         # N-201: a rewrite inside an if arm or a loop body orphans its
         # operands there, and the DCE above filters only the top level; an
