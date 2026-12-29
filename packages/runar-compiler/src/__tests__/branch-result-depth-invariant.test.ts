@@ -25,8 +25,7 @@
  * NOT COVERED: which value sits in which slot (F-1199). Both checks compare
  * depths and names, so code that swaps a live value with a dead copy of the
  * same name passes them. That happened: two sibling `if`s that each rebind two
- * locals kept the depth right and checked the wrong value. That shape is refused
- * by a separate check (F-0031), and
+ * locals kept the depth right and checked the wrong value (F-0031).
  * conformance/negatives/n512-if-sink-stale-copy-lift-execution-parity.test.ts
  * runs it in all seven tiers on `Spend`. Only execution can show slot identity.
  */

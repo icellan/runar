@@ -4,7 +4,7 @@
  *
  * The guide listed gates that catch the branch-merged-locals bug "as a class".
  * Two neighbours got past them: two sequential ifs that each rebind two locals
- * (refused since F-0031) and a local a loop rebinds without reading it first
+ * (F-0031, fixed) and a local a loop rebinds without reading it first
  * (F-0032, open when this test was written, fixed since).
  *
  * Proves: for one contract per shape, compiled by the TypeScript tier in both

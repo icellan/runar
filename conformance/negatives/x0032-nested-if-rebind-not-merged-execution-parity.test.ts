@@ -14,78 +14,46 @@ import { isCiEnv } from '../env.js';
  * X-0032 — a conditional whose arm reassigns a local only inside a NESTED
  * conditional, when that local is read after the outer conditional.
  *
- * 04-anf-lower collects an `if`'s merged locals from the arm's own bindings,
- * not from the arms of an `if` nested in it. So for
+ * 04-anf-lower used to collect an `if`'s merged locals from the arm's own
+ * bindings only. So for
  *
  *     if (g) { if (e) { x = x + 5n; x = x + 2n; } } else { z = z * 2n; }
  *     assert(x === ex);
  *
- * the outer `if` declares `results: ["z"]` and not `x`. Stack lowering then
- * trims each arm down to its declared results on the premise that every slot
- * beneath them is dead. Here one of those slots is the live new `x`, and an
- * earlier copy of `x` stays deeper (it is protected because `x` is read after
- * the `if`). The trim drops the new value, the read after the `if` lands on an
- * earlier copy, and all seven tiers emit the same wrong bytes: for T1 with
- * (a=2, e=g=true) the source computes x = 9 and the script accepts x = 7 and
- * rejects 9. That is the "loop-free nested-if miscompile" F-0032's review asked
- * to file on its own, and the route by which the Wave 8 Bug B class
- * (NestedIfNoElse) was still live after F-0031 refused the reported program.
+ * the outer `if` declared `results: ["z"]` and not `x`. Stack lowering trims
+ * each arm to its declared results, dropped the live new `x`, and the read
+ * after the `if` took an earlier copy: with (a=2, e=g=true) the source computes
+ * x = 9 and every tier's script accepted 7 and rejected 9. When the outer `if`
+ * declared NO results the same happened at the reconcile's fallback (Z24, Z01,
+ * Z22, ...).
  *
- * The same nested-only reassignment also reaches a second drop site. When the
- * outer `if` declares NO results (its arms assign no outer local directly,
- * e.g. the sibling arm only declares an arm-local), the trim is skipped and
- * the reconcile falls back to registering the arms' top slot under the
- * `if`'s own name. That slot is the new `x`, the parent keeps the earlier `x`
- * under the name, and the read after the `if` takes it (Z24, Z01, Z22, ...:
- * with a=2, e=g=true the script accepts 7 where the source computes 9).
+ * X-0032 first closed this by refusing at both drop sites. The tiers now lower
+ * it: a local reassigned only in a nested `if` and read after the outer one is
+ * one of the outer `if`'s results. The two refusals stay as a backstop (B1).
  *
- * The fix refuses at both sites, with one sentence:
- *   - at the declared-results trim, when the slot about to be dropped carries
- *     a name read after the conditional that is not one of its results while
- *     a deeper copy of the name remains;
- *   - at the zero-result fallback, when an arm's top slot names a local read
- *     after the conditional that the parent still holds.
- * Neither emits an opcode, so no byte moves.
- *
- * Cost (measured): "read after the conditional" is judged by name, so a local
- * assigned afresh after the conditional before any read still counts, and a
- * program that compiled correctly is refused (O1 below; the same cost F-0031
- * accepted for n512's XOverwritten). Measurement, before landing: see the
- * X-0032 report (two independent generators, flags shared and one flag per
- * `if` over all paths; HEAD vs tree, fold ON and OFF, executed on Spend): no
- * generated program compiles wrong in the tree and no byte moved. That bounds
- * the generators' grammar, not every program. No tracked `.runar.*` source
- * hits the new diagnostic.
- *
- * Oracle: `@bsv/sdk` Spend under consensus rules, minimal pushes.
+ * Oracle: `@bsv/sdk` Spend under consensus rules, minimal pushes, against the
+ * hand-written evaluator of each body.
  *
  * What this proves, per available tier, fold OFF and ON:
- *   - TRIGGERS: every tier refuses with the shared diagnostic, or emits bytes
- *     that accept exactly the value the source computes for each asserted
- *     local (0..40, the others held at their source values) and nothing else,
- *     for two (a, b) tuples and all eight (e, f, g);
- *   - the bytes every tier emitted before the fix (pinned, identical in all
- *     seven tiers) contradict the source on that grid;
- *   - KNOWN OVER-REFUSALS: shapes that compiled correctly before the fix
- *     (their pinned bytes execute as the source) are refused with the shared
- *     sentence, or compile to bytes that execute as the source;
- *   - CONTROLS: neighbouring shapes that compiled correctly before the fix
- *     (the rewrite the diagnostic recommends; the name dead after the `if`; a
- *     single reassignment; depth 3; the nested `if` with an else) keep their
- *     pinned bytes in every tier, and those bytes execute as the source.
+ *   - TRIGGERS: every tier compiles the shape, to bytes that accept exactly the
+ *     value the source computes for each asserted local (0..40, the others
+ *     held at their source values) and nothing else, for two (a, b) tuples and
+ *     all eight (e, f, g). The bytes every tier emitted before X-0032 (pinned)
+ *     contradict the source on that grid;
+ *   - FORMER OVER-REFUSALS: shapes the refusal turned away although their old
+ *     bytes were correct compile again and execute as the source;
+ *   - CONTROLS: neighbouring shapes that compiled correctly before the fix.
+ *     C1 and C2 keep their bytes. C3 to C6 move, because `x` (`z` in C6) is now
+ *     a result of the outer `if`; old and new bytes both execute as the source.
+ *     C6 also needs the loop in the inner arm to drop the slot of `z` it
+ *     supersedes, or the program is refused;
+ *   - BACKSTOP: a shape the lowering still cannot represent is refused with the
+ *     shared sentence, or compiles to bytes that execute as the source.
  *
- * What it does NOT prove: that the trigger shapes compile (they are refused;
- * the correct lowering, which adds the nested name to the `if`'s results in
- * ANF, moves bytes of programs compiled correctly today and is left for a
- * user decision); loops (X-0016 / X-0017 stay open; the F-0032.r2 arm-loop
- * shapes C5d, C5c, C4b, Z5n, Z7n, Z2 and F-0048's arm loop already execute
- * correctly and are not refused by this check; the F-0032.r2 ones are pinned in
- * f0032-loop-local-value-execution-parity.test.ts);
- * stateful contracts and property writes; formats other than `.runar.ts`
- * (the check is in stack lowering, after every parser produced the same ANF);
- * hand-built `--ir` programs. The Wave 8 reproducer itself (NestedIfNoElse)
- * was already refused before this change, by F-0031's check at the
- * post-ENDIF lift.
+ * What it does NOT prove: loops (X-0016 / X-0017; f0032-*, f0130); stateful
+ * contracts and property writes (x0032-nested-rebind-stateful-vm.test.ts in
+ * runar-testing); formats other than `.runar.ts` (the merge-locals-shapes and
+ * if-without-else-multi-temp goldens cover the nested shape in all nine).
  */
 
 /** Minimal push of a small non-negative script number. */
@@ -108,6 +76,8 @@ interface Shape {
   ref: (s: State) => void;
   /** What every tier emitted before the fix (HEAD 21e866d81), by fold mode. */
   pre: { off: string; on: string };
+  /** What every tier emits now, for a control whose bytes the fix moved. */
+  now?: { off: string; on: string };
 }
 
 const contract = (s: Shape) =>
@@ -124,7 +94,7 @@ ${s.asserts.map((v) => `    assert(${v} === e${v});`).join('\n')}
 }
 `;
 
-/** Wrong in every tier before the fix; refused (or correct) after it. */
+/** Wrong in every tier before the fix; compiled correctly after it. */
 const TRIGGERS: Shape[] = [
   {
     id: 'T1',
@@ -331,7 +301,7 @@ const TRIGGERS: Shape[] = [
   },
 ];
 
-/** Correct in every tier before the fix; must keep its bytes. */
+/** Correct in every tier before the fix; must emit `now ?? pre`. */
 const CONTROLS: Shape[] = [
   {
     id: 'C1',
@@ -378,6 +348,10 @@ const CONTROLS: Shape[] = [
       off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9367527968537a7578537a537a7b6752787c95765a7a7577687c75567a537a7c9c777777777777',
       on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9367527968537a7578537a537a7b6752765a7a7577687c75567a537a7c9c777777777777',
     },
+    now: {
+      off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9367527968537a756e547a547a537a537a6752787c957654795b7a757b7568547a757b757b567a7b7c9c777777777777',
+      on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9367527968537a756e547a547a537a537a67527654795b7a757b7568547a757b757b567a7b7c9c777777777777',
+    },
   },
   {
     id: 'C4',
@@ -392,6 +366,10 @@ const CONTROLS: Shape[] = [
     pre: {
       off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a63577a635553797c9352787c936752797668547a75537a537a7b67577a75527968537a7578537a537a7b6752787c95765a7a75597a7577687c75567a537a7c9c7777777777',
       on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a63577a635553797c9352787c936752797668547a75537a537a7b67577a75527968537a7578537a537a7b6752765a7a75597a7577687c75567a537a7c9c7777777777',
+    },
+    now: {
+      off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a63577a635553797c9352787c936752797668547a75537a537a7b67577a75527968537a756e547a547a537a537a6752787c957654795b7a755a7a757b7568547a757b757b567a7b7c9c7777777777',
+      on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a63577a635553797c9352787c936752797668547a75537a537a7b67577a75527968537a756e547a547a537a537a67527654795b7a755a7a757b7568547a757b757b567a7b7c9c7777777777',
     },
   },
   {
@@ -408,16 +386,31 @@ const CONTROLS: Shape[] = [
       off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c93767777675253797c9551787c9376777768537a757b7b766752787c95765a7a7577687c75567a537a7c9c777777777777',
       on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c93767777675253797c9551787c9376777768537a757b7b766752765a7a7577687c75567a537a7c9c777777777777',
     },
+    now: {
+      off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c93767777675253797c9551787c9376777768537a757b7b7653796752787c957654795b7a757b7568547a757b757b567a7b7c9c777777777777',
+      on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c93767777675253797c9551787c9376777768537a757b7b76537967527654795b7a757b7568547a757b757b567a7b7c9c777777777777',
+    },
+  },
+  {
+    id: 'C6',
+    name: 'C6: z reassigned by a loop in a nested arm, and by a nested if in the other arm',
+    body: `    if (g) {
+      if (f) { assert(y > 0n); } else { for (let i: bigint = 0n; i < 2n; i++) { z = z + z; } }
+    } else {
+      if (e) { z = z + x; }
+      x = x + y;
+    }`,
+    asserts: ['x', 'z'],
+    ref: (s) => { if (s.g) { if (!s.f) s.z *= 4n; } else { if (s.e) s.z += s.x; s.x += s.y; } },
+    pre: { off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63577a63007b7ca06967007876937b7577517876937b7577776878577a7567587a63765379936776687752797b9376587a7577687b757c557a7b7c9d7b9c7777', on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63577a63007b7ca06967007876937b7577517876937b7577776878577a7567587a63765379936776687752797b9376587a7577687b757c557a7b7c9d7b9c7777' },
+    now: { off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63577a63007b7ca06967007876937b7577517876937b757777686e587a7567587a63765379936776687752797b93765279597a757b75687b757b75557a7b7c9d7b9c7777', on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63577a63007b7ca06967007876937b7577517876937b757777686e587a7567587a63765379936776687752797b93765279597a757b75687b757b75557a7b7c9d7b9c7777' },
   },
 ];
 
 /**
- * KNOWN over-refusals. These compiled CORRECTLY before the fix (their pre-fix
- * bytes are executed below) and every tier refuses them now: the check asks
- * whether the name is READ after the conditional by name (the protected set),
- * so a name assigned afresh after the conditional, before any read, still
- * counts. Same cost F-0031 accepted for XOverwritten (n512). Written "refuse OR
- * execute as the source" so that a correct lowering can take them back.
+ * Compiled CORRECTLY before X-0032 (the pre-fix bytes are executed below) and
+ * refused by it, because its check asks by name whether the local is read after
+ * the conditional and so also counts one assigned afresh before that read.
  */
 const OVER_REFUSALS: Shape[] = [
   {
@@ -436,7 +429,38 @@ const OVER_REFUSALS: Shape[] = [
       on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c936752797668547a755279547a547a537a537a776752765a7a7577687c7554577a9c77777777777777',
     },
   },
+  {
+    id: 'O2',
+    name: "O2: Z24 (the zero-result route) with x assigned afresh after the conditional",
+    body: `    if (g) {
+      if (e) { x = x + 5n; x = x + 2n; }
+    } else {
+      let w: bigint = 3n;
+    }
+    x = 4n;`,
+    asserts: ["x"],
+    ref: (s) => { s.x = 4n; },
+    pre: { off: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c936752797668547a75537a537a7b6753597a756854587a9c7777777777777777', on: '56797600877c51879b6955797600877c51879b6954797600877c51879b69587a587a51577a63587a635553797c9352787c936752797668547a75537a537a7b6753597a756854587a9c7777777777777777' },
+  },
 ];
+
+/**
+ * `x` is dead after the outer `if`, so it is not one of the inner `if`'s
+ * results; the outer `if` still merges it (its else arm assigns it) and so
+ * reads it. Refused before and after the fix.
+ */
+const BACKSTOP: Shape = {
+  id: 'B1',
+  name: 'B1: a dead x that the enclosing if still merges',
+  body: `    if (g) {
+      if (f) { z = z + 1n; } else { if (e) { x = x + 5n; x = x + 2n; } }
+    } else {
+      x = y;
+    }`,
+  asserts: ['z'],
+  ref: (s) => { if (s.g) { if (s.f) { s.z += 1n; } else if (s.e) { s.x += 7n; } } else { s.x = s.y; } },
+  pre: { off: '', on: '' },
+};
 
 const INPUTS: [bigint, bigint][] = [[2n, 3n], [5n, 11n]];
 const FLAGS: [boolean, boolean, boolean][] = [];
@@ -541,16 +565,8 @@ describe('X-0032 a local reassigned only in a nested conditional is never read s
       });
       describe(`trigger: ${s.name} (${mode.label})`, () => {
         for (const tier of TIERS) {
-          it(`${tier.id} refuses with the shared diagnostic, or emits bytes that execute as the source`, () => {
-            const file = write(s);
-            const { verdict, diag } = judge(mode.tier(tier), file);
-            if (verdict === 'accepted') {
-              const hex = compileHex(mode.tier(tier), file);
-              expect(hex, 'the pre-fix bytes are wrong; a tier that still emits them is not fixed').not.toBe(s.pre[mode.key]);
-              expect(disagreements(hex, s)).toEqual([]);
-              return;
-            }
-            expectSharedRefusal(tier.id, diag);
+          it(`${tier.id} emits bytes that execute as the source`, () => {
+            expect(disagreements(compileHex(mode.tier(tier), write(s)), s)).toEqual([]);
           }, 240_000);
         }
       });
@@ -565,34 +581,45 @@ describe('X-0032 a local reassigned only in a nested conditional is never read s
 
   for (const s of OVER_REFUSALS) {
     for (const mode of MODES) {
-      it(`${s.id}: the bytes every tier emitted before the fix execute as the source (${mode.label})`, () => {
+      it(`${s.id}: the bytes every tier emitted before X-0032 execute as the source (${mode.label})`, () => {
         expect(disagreements(s.pre[mode.key], s)).toEqual([]);
       });
-      describe(`known over-refusal: ${s.name} (${mode.label})`, () => {
+      describe(`former over-refusal: ${s.name} (${mode.label})`, () => {
         for (const tier of TIERS) {
-          it(`${tier.id} refuses with the shared diagnostic, or emits bytes that execute as the source`, () => {
-            const file = write(s);
-            const { verdict, diag } = judge(mode.tier(tier), file);
-            if (verdict === 'accepted') {
-              expect(disagreements(compileHex(mode.tier(tier), file), s)).toEqual([]);
-              return;
-            }
-            expectSharedRefusal(tier.id, diag);
+          it(`${tier.id} emits bytes that execute as the source`, () => {
+            expect(disagreements(compileHex(mode.tier(tier), write(s)), s)).toEqual([]);
           }, 240_000);
         }
       });
     }
   }
 
+  for (const mode of MODES) {
+    describe(`backstop: ${BACKSTOP.name} (${mode.label})`, () => {
+      for (const tier of TIERS) {
+        it(`${tier.id} refuses with the shared diagnostic, or emits bytes that execute as the source`, () => {
+          const file = write(BACKSTOP);
+          const { verdict, diag } = judge(mode.tier(tier), file);
+          if (verdict === 'accepted') {
+            expect(disagreements(compileHex(mode.tier(tier), file), BACKSTOP)).toEqual([]);
+            return;
+          }
+          expectSharedRefusal(tier.id, diag);
+        }, 240_000);
+      }
+    });
+  }
+
   for (const s of CONTROLS) {
     for (const mode of MODES) {
       it(`${s.id}: the pinned bytes execute as the source (${mode.label})`, () => {
         expect(disagreements(s.pre[mode.key], s)).toEqual([]);
+        if (s.now) expect(disagreements(s.now[mode.key], s)).toEqual([]);
       });
       describe(`control: ${s.name} (${mode.label})`, () => {
         for (const tier of TIERS) {
-          it(`${tier.id} still emits the pinned bytes`, () => {
-            expect(compileHex(mode.tier(tier), write(s))).toBe(s.pre[mode.key]);
+          it(`${tier.id} emits the pinned bytes`, () => {
+            expect(compileHex(mode.tier(tier), write(s))).toBe((s.now ?? s.pre)[mode.key]);
           }, 240_000);
         }
       });

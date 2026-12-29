@@ -7,7 +7,7 @@ import {
   CONSENSUS_SPEND_CONTEXT,
   newConsensusSpend,
 } from '../../packages/runar-testing/src/consensus-spend.js';
-import { Tier, buildSourceTiers, compileHex, judge } from './tier-harness.js';
+import { Tier, buildSourceTiers, compileHex } from './tier-harness.js';
 import { isCiEnv } from '../env.js';
 
 /**
@@ -29,9 +29,7 @@ import { isCiEnv } from '../env.js';
  *    reference emits, and those bytes accept exactly the (ex, ew) the source
  *    computes and nothing else in 0..20 x 0..20;
  *  - SAME_BYTES shapes, correct before the fix, still compile to the bytes
- *    pinned from the compiler before it, and those execute as the source;
- *  - REFUSED shapes, whose merge cannot carry the new value, are refused with
- *    the X-0032 diagnostic instead of compiled wrong.
+ *    pinned from the compiler before it, and those execute as the source.
  * It also shows that the old bytes of two shapes were wrong as reported.
  *
  * What it does NOT prove: anything about shapes not listed. The differential
@@ -98,11 +96,14 @@ const WRONG_BEFORE: Record<string, Shape> = {
   ReadFirstThenIfUnread: s(lap('acc += 1n; w += acc; if (i > 0n) { acc = step + i; }'), { acc: false }),
 };
 
-/** Shapes refused before the fix with an internal "not found on stack" error. */
+/** Shapes refused before the fix, the first three with an internal "not found on stack" error. */
 const REFUSED_BEFORE: Record<string, Shape> = {
   ElseLoopThenRead: s(lap(`if (step > 5n) { w = w + 1n; } else { ${AL} } w = w + acc;`)),
   IfIfLoopThenRead: s(lap(`if (step > 0n) { if (step > 1n) { ${AL} } } w = w + acc;`)),
   ElseArmIfLoopThenRead: s(lap(`if (step > 5n) { w = w + 1n; } else { if (step > 1n) { ${AL} } w = w + acc; }`)),
+  // Refused by X-0032 until the merge carried a local assigned only in a nested
+  // conditional; the next lap reads it.
+  NestedDoubleAssign: s(lap('if (i < 1n) { if (step >= 0n) { acc = step + 1n; acc = step; } } else { w = acc; }'), { acc: false }),
 };
 
 /**
@@ -220,16 +221,6 @@ const PRE_FOLDED: Record<string, string> = {
   Z7n:
     '0000547a00a063005153797c93537a758b77515152797c937b758b77787b7c67007677687c75537a7b7c9d7c9c',
 };
-
-/**
- * A conditional that assigns the local twice inside a nested conditional, in a
- * loop whose next lap reads the local. The merge cannot carry the new value
- * (X-0032), which the check only knew when the read came after the `if`.
- */
-const REFUSED: Record<string, string> = {
-  NestedDoubleAssign: lap('if (i < 1n) { if (step >= 0n) { acc = step + 1n; acc = step; } } else { w = acc; }'),
-};
-const REFUSAL = /conditional reassigns local 'acc' only inside a nested conditional|ConditionalReassignsLocalOnlyInNestedConditional/;
 
 const contract = (id: string, body: string, acc: boolean) =>
   `import { SmartContract, assert } from 'runar-lang';
@@ -400,20 +391,6 @@ describe('F-0032 shapes that were correct keep their bytes — seven tiers', () 
           expect(compileHex(mode.of(tier), write(id, contract(id, sh.body, sh.acc)))).toBe(
             mode.label === 'fold ON' ? PRE_FOLDED[id] ?? PRE[id] : PRE[id],
           );
-        }, 240_000);
-      }
-    }
-  }
-});
-
-describe('F-0032 a merge that would lose the value for the next lap is refused — seven tiers', () => {
-  for (const [id, body] of Object.entries(REFUSED)) {
-    for (const mode of MODES) {
-      for (const tier of TIERS) {
-        it(`${tier.id} refuses ${id} (${mode.label})`, () => {
-          const { verdict, diag } = judge(mode.of(tier), write(id, contract(id, body, false)));
-          expect(verdict).toBe('rejected');
-          expect(diag).toMatch(REFUSAL);
         }, 240_000);
       }
     }

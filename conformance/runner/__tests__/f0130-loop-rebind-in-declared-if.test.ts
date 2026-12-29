@@ -55,8 +55,8 @@ import { isCiEnv } from '../../env.js';
 // each FIXED and NESTED_FIXED shape to a script that, run on ScriptVM (@bsv/sdk `Spend`),
 // accepts the value the source computes and rejects that value plus one, on
 // both paths; that the tiers agree byte for byte on every shape; that the
-// already-correct shapes keep the exact bytes the pre-fix compiler emitted
-// (stateless ones are executed too, stateful ones are compile-only); that the
+// already-correct shapes keep the exact bytes the pre-fix compiler emitted,
+// except the three in NOW_HEX (stateless ones are executed too, stateful ones are compile-only); that the
 // correct shapes whose bytes the fix does move still execute correctly; and
 // that the out-of-scope shapes at the bottom are refused or compiled
 // correctly, never compiled wrong.
@@ -710,6 +710,20 @@ const PRE_FIX_HEX: Record<string, string> = {
     '52797600877c51879b6952540055796353797ca063007b7c9352938b7c6876675152797c93767b7577687c7551557a63537a7ca063007b7c9352938b7c6876675152797c9376557a757b7577687c750330d82e0164537a7c95937c937c9c',
 };
 
+/**
+ * Three of those moved with X-0032: the first two reassign a local inside an `if`
+ * nested in an arm, which is a result of the outer `if` now, and the third drops
+ * the superseded slot of a result inside the nested arm. Executed below.
+ */
+const NOW_HEX: Record<string, string> = {
+  ElseIfChainLoop:
+    '787600877c51879b690000537a630051537a7c937751517b7c937752517b7c9377787b7c6752790164a06351767767520051547a7c937751517b7c937752517b7c937778537a537a7b77687c7576687c755a52797c957c937b9c77',
+  ReadBackUnderIfInLoop:
+    '787600877c51879b690000537a630000a0635152797c93766e7b757b75676e687b757b755100a0635152797c93766e7b757b75676e687b757b7576527967547653797b7568537a757b755a787c957b937b9c77',
+  InnerRebindsOuterResultOnly:
+    '52797600877c51879b6954537a637c00a0635a775b776876675176537a7577687c7503f8d82e7c937c9c',
+};
+
 function write(name: string, source: string): string {
   const file = join(DIR, `${name}.runar.ts`);
   writeFileSync(file, source);
@@ -812,10 +826,11 @@ describe('F-0130: a local rebound in a loop inside an if arm survives the if (al
   for (const [name, shape] of Object.entries(UNCHANGED)) {
     it(`the pre-fix bytes of ${name} are correct`, () => {
       expectCorrect(PRE_FIX_HEX[name]!, shape);
+      if (NOW_HEX[name]) expectCorrect(NOW_HEX[name]!, shape);
     });
     for (const tier of available) {
       it(`${tier.id} keeps the pre-fix bytes of ${name}`, () => {
-        expect(hexOf(tier, name, stateless(name, shape.body))).toBe(PRE_FIX_HEX[name]);
+        expect(hexOf(tier, name, stateless(name, shape.body))).toBe(NOW_HEX[name] ?? PRE_FIX_HEX[name]);
       }, SPAWN_TIMEOUT);
     }
   }
@@ -855,10 +870,11 @@ describe('F-0130: a local rebound in a loop inside an if arm survives the if (al
   for (const [name, body] of Object.entries(NESTED_UNCHANGED)) {
     it(`the pre-fix bytes of nested ${name} are correct`, () => {
       expectCorrect(PRE_FIX_HEX[name]!, weightedShape(body));
+      if (NOW_HEX[name]) expectCorrect(NOW_HEX[name]!, weightedShape(body));
     });
     for (const tier of available) {
       it(`${tier.id} keeps the pre-fix bytes of nested ${name}`, () => {
-        expect(hexOf(tier, name, weighted(name, body))).toBe(PRE_FIX_HEX[name]);
+        expect(hexOf(tier, name, weighted(name, body))).toBe(NOW_HEX[name] ?? PRE_FIX_HEX[name]);
       }, SPAWN_TIMEOUT);
     }
   }

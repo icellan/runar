@@ -297,13 +297,13 @@
     {
       "id": "sequential-if-rebind-k2",
       "category": "control-flow",
-      "description": "Two sequential `if`s that each rebind the same TWO locals, with one of them also reassigned before each `if`: `x = x + 1n; if (e) { y = y * 2n; x = x + y; } x = x + 1n; if (e) { y = y * 2n; x = x + y; }`. All seven tiers used to emit the same script, which accepted only wrong (x, y) pairs: for a=0, b=1, e=true the source computes (8, 4) and the script accepted (3, 4). The shape is REFUSED now (F-0031), not compiled: the evidence below proves that no tier emits the wrong script, not that the shape works. There is no witness with an expectedState because no script exists to spend. Compiling it correctly is still open.",
+      "description": "Two sequential `if`s that each rebind the same TWO locals, with one of them also reassigned before each `if`: `x = x + 1n; if (e) { y = y * 2n; x = x + y; } x = x + 1n; if (e) { y = y * 2n; x = x + y; }`. All seven tiers used to emit the same script, which accepted only wrong (x, y) pairs: for a=0, b=1, e=true the source computes (8, 4) and the script accepted (3, 4). F-0031 refused the shape; every tier compiles it correctly now. There is no conformance fixture for it: the evidence below compiles and executes it in every tier.",
       "severity": "fund-critical",
       "coveredBy": [
         {
           "kind": "negative-compile",
           "path": "conformance/negatives/n512-if-sink-stale-copy-lift-execution-parity.test.ts",
-          "note": "Every tier, fold ON and OFF, must refuse the trigger shapes with the shared diagnostic or emit bytes that accept exactly the (x, y) the source computes on @bsv/sdk Spend. Neighbouring shapes that compile are executed for both branch directions."
+          "note": "Every tier, fold ON and OFF, must compile the trigger shapes to bytes that accept exactly the (x, y) the source computes on @bsv/sdk Spend. Neighbouring shapes are executed for both branch directions."
         }
       ]
     },
@@ -316,7 +316,7 @@
         {
           "kind": "negative-compile",
           "path": "conformance/negatives/f0032-loop-local-value-execution-parity.test.ts",
-          "note": "Every tier, fold ON and OFF, must compile the shapes that were wrong (single and nested loops, loops in and around conditionals, values lost between laps) to the TS reference's bytes, which accept exactly the (ex, ew) the source computes on @bsv/sdk Spend for three values of step. Shapes that were correct keep pinned bytes. One shape whose merge cannot carry the value must be refused."
+          "note": "Every tier, fold ON and OFF, must compile the shapes that were wrong (single and nested loops, loops in and around conditionals, values lost between laps) to the TS reference's bytes, which accept exactly the (ex, ew) the source computes on @bsv/sdk Spend for three values of step. Shapes that were correct keep pinned bytes."
         },
         {
           "kind": "negative-compile",
