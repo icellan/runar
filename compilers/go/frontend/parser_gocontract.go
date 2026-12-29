@@ -395,6 +395,25 @@ func goSliceTypeMessage(spelled string) string {
 }
 const goArrayLengthMessage = "array length must be an integer literal in .runar.go source (a named or computed length is not supported)"
 
+// F-0271 / F-0278 / F-0280: the type of an array composite literal is checked
+// against its elements, then dropped (ArrayLiteralExpr holds the elements
+// only). Emitted verbatim by every tier's .runar.go parser (TS reference:
+// goArrayLiteral*Message in 01-parse-go.ts).
+func goArrayLiteralCountMessage(declared string, listed int) string {
+	return fmt.Sprintf("array literal type declares length %s but the literal lists %d; "+
+		"list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)", declared, listed)
+}
+
+const goArrayLiteralNestingMessage = "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal"
+
+func goArrayLiteralElementTypeMessage(spelled string) string {
+	return fmt.Sprintf("unsupported array literal element type '%s' in .runar.go source", spelled)
+}
+
+// goArrayLiteralKeyedMessage — F-0278, this tier only: the other tiers refuse
+// the `:` as a syntax error.
+const goArrayLiteralKeyedMessage = "keyed array literal elements are not supported in .runar.go source; list the elements in order"
+
 // goForInitMessage — F-0276: emitted by every tier that reads a .runar.go
 // for-loop initializer as a statement and would otherwise drop it.
 const goForInitMessage = "for-loop initializer must declare the loop variable with := (an assignment or other statement there is not supported)"
@@ -919,6 +938,90 @@ func (p *goContractParser) resolveType(expr ast.Expr) TypeNode {
 		return FixedArrayType{Element: p.resolveType(e.Elt), Length: int(v.Value.Int64())}
 	}
 	return CustomType{Name: "unknown"}
+}
+
+// checkArrayLiteral reports an array composite literal whose elements do not
+// match its declared type: a wrong element count at any nesting level, braces
+// nested deeper or shallower than the type, a keyed element, a length that is
+// not an integer literal, or an element type Rúnar does not have. The AST node
+// keeps the elements only, so `[2]runar.Sig{s1}` used to compile as a
+// one-signature list, where Go has a second, empty signature. At most one
+// error per literal.
+func (p *goContractParser) checkArrayLiteral(lit *ast.CompositeLit, typ *ast.ArrayType) {
+	fail := func(msg string) {
+		loc := p.locAt(p.fset.Position(lit.Pos()))
+		p.errors = append(p.errors, MakeDiagnostic(msg, SeverityError, &loc))
+	}
+	// One entry per nesting level; nil where the source gives no length
+	// (`[]T`, `[...]T`).
+	var dims []*big.Int
+	var elem ast.Expr = typ
+	for {
+		at, ok := elem.(*ast.ArrayType)
+		if !ok {
+			break
+		}
+		elem = at.Elt
+		if at.Len == nil {
+			dims = append(dims, nil)
+			continue
+		}
+		if _, inferred := at.Len.(*ast.Ellipsis); inferred {
+			dims = append(dims, nil)
+			continue
+		}
+		var length *big.Int
+		if l, ok := at.Len.(*ast.BasicLit); ok && l.Kind == token.INT {
+			if v := parseIntLiteralGo(l.Value); v != nil {
+				length = v.Value
+			}
+		}
+		if length == nil {
+			fail(goArrayLengthMessage)
+			return
+		}
+		dims = append(dims, length)
+	}
+	// Go spellings only: resolveType also takes the Rúnar names bigint, boolean
+	// and void, which are not Go.
+	spelled := types.ExprString(elem)
+	_, known := p.resolveType(elem).(PrimitiveType)
+	switch strings.TrimPrefix(spelled, "runar.") {
+	case "bigint", "boolean", "void":
+		known = false
+	}
+	if !known {
+		fail(goArrayLiteralElementTypeMessage(spelled))
+		return
+	}
+	if msg := goArrayLiteralMismatch(lit, dims); msg != "" {
+		fail(msg)
+	}
+}
+
+// goArrayLiteralMismatch compares a literal with the declared lengths, outermost
+// first, and returns the diagnostic for the first mismatch or "".
+func goArrayLiteralMismatch(lit *ast.CompositeLit, dims []*big.Int) string {
+	for _, elt := range lit.Elts {
+		if _, keyed := elt.(*ast.KeyValueExpr); keyed {
+			return goArrayLiteralKeyedMessage
+		}
+	}
+	if dims[0] != nil && dims[0].Cmp(big.NewInt(int64(len(lit.Elts)))) != 0 {
+		return goArrayLiteralCountMessage(dims[0].String(), len(lit.Elts))
+	}
+	for _, elt := range lit.Elts {
+		inner, nested := elt.(*ast.CompositeLit)
+		if nested != (len(dims) > 1) {
+			return goArrayLiteralNestingMessage
+		}
+		if nested {
+			if msg := goArrayLiteralMismatch(inner, dims[1:]); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
 }
 
 func mapGoType(name string) TypeNode {
@@ -1517,7 +1620,11 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		// elided-length variant `[...]T{...}`. Only array-shaped
 		// composites are supported; struct composites are not valid
 		// Rúnar expressions.
-		if _, ok := e.Type.(*ast.ArrayType); ok || e.Type == nil {
+		at, typed := e.Type.(*ast.ArrayType)
+		if typed {
+			p.checkArrayLiteral(e, at)
+		}
+		if typed || e.Type == nil {
 			elements := make([]Expression, 0, len(e.Elts))
 			for _, elt := range e.Elts {
 				ex := p.convertExpression(elt)
