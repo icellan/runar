@@ -1,6 +1,7 @@
 {
   "state": {
-    "digest": "bce0aff19cf5aa6a7469a30d61d04e4376e4bbf6381052ee9e7f33925c954d52"
+    "digest": "bce0aff19cf5aa6a7469a30d61d04e4376e4bbf6381052ee9e7f33925c954d52",
+    "_spentOutpointHash": "6db65fd59fd356f6729140571b5bcd6bb3b83492a16e1bf0a3884442fc3c8a0e"
   },
   "dataOutputs": [],
   "rawOutputs": []

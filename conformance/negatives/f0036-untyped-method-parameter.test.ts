@@ -239,8 +239,9 @@ interface Control {
   preFixSha256: string;
 }
 
-const INCREMENT_SHA = '5458418056cf76819cf45e75ebe4d9b5fa2a9514545e06bb6e4e48ce0e0a09f0';
-const INCREMENT_X_SHA = '27a01e01f96c46d719bec7f02f6434d7c13991c966204ce3f37c607d85224089';
+// The two writers were re-pinned on 2026-12-28 for the `_spentOutpointHash` state field.
+const INCREMENT_SHA = '47ae1d5af3f468032e7c737da72d3083818599e464612d12f6cb0c3cbda7bf0f';
+const INCREMENT_X_SHA = '2677fdc8585cdfbe49c7e78ab15f06ad4c2118df5a4d9d911b1017cea6dba4a0';
 const CHECK_SHA = 'f176cc040e818cd980bb6d84335b956070e46419cab9fd49ec66c0fe76674881';
 const CHECK_XY_SHA = 'bc5479e4f6e1c8e1c242d246e765ca898fb4854c4d1c1c4415012384c2ea5f1b';
 

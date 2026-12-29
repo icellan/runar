@@ -768,13 +768,14 @@ const sha16 = (s: string) => createHash('sha256').update(s).digest('hex').slice(
 /**
  * HEAD (a5da58881, before this fix) for the control shapes: every tier's
  * script hex (sha256 of the hex text) and the canonical ANF, fold ON / OFF.
+ * CtlStProp was re-pinned on 2026-12-28 for the `_spentOutpointHash` state field.
  */
 const HEAD_PINS: Record<string, { hex: { on: string; off: string }; anf: { on: string; off: string } }> = {
   CtlStmt: { hex: { on: 'ed7e67bfbc0a1985', off: 'ed7e67bfbc0a1985' }, anf: { on: '8de282a5cd376f1a', off: '8de282a5cd376f1a' } },
   CtlPrefix: { hex: { on: '831d7b8d3d7d22b4', off: '831d7b8d3d7d22b4' }, anf: { on: 'd082408c372f1b2a', off: 'd082408c372f1b2a' } },
   CtlParam: { hex: { on: '583b506690f317da', off: '583b506690f317da' }, anf: { on: 'ec1d22ef6027e420', off: 'ec1d22ef6027e420' } },
   CtlParamSibling: { hex: { on: 'e7ef2c1ef4bee7e1', off: 'e7ef2c1ef4bee7e1' }, anf: { on: '024a122e3dd1f5d9', off: '024a122e3dd1f5d9' } },
-  CtlStProp: { hex: { on: '0626f49a9fada1d5', off: '0626f49a9fada1d5' }, anf: { on: '1195d03917bf3d8b', off: '1195d03917bf3d8b' } },
+  CtlStProp: { hex: { on: 'eb31bdbb7164a535', off: 'eb31bdbb7164a535' }, anf: { on: '4a35337f56fd73d1', off: '4a35337f56fd73d1' } },
 };
 
 const foldOff = (t: Tier): Tier => ({ ...t, argsFor: (s) => [...t.argsFor(s), '--disable-constant-folding'] });

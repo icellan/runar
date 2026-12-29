@@ -377,7 +377,13 @@ describe('executed on @bsv/sdk Spend', () => {
   const honestOnly = () => artifactOf(HONEST_ONLY, 'HonestOnly.runar.ts');
 
   it('before the fix the script rejected the state the source computes and accepted the old array', async () => {
-    const dropped = { ...honest(), script: DROPPED };
+    // DROPPED was recorded before the compiler added `_spentOutpointHash` to the state.
+    const now = honest();
+    const dropped = {
+      ...now,
+      script: DROPPED,
+      stateFields: now.stateFields!.filter((f) => f.name !== '_spentOutpointHash'),
+    };
     expect(await spend(dropped, { newState: { a: [9n, 9n], c: 9n } })).toMatch(SCRIPT_REJECTION);
     expect(await spend(dropped, { newState: { a: [0n, 0n], c: 9n } })).toBe('accepted');
   }, 120_000);

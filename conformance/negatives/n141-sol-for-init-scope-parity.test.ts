@@ -71,7 +71,8 @@ contract N141Write is StatefulSmartContract {
 `,
     // PR B (#180/#213): re-pinned, +7 B (entry width gate on `_changePKH`; 702 -> 709 B).
     // D25: re-pinned (mutate-only contract -> SIGHASH_SINGLE).
-    sha256: '97b24406310d7dedc06cdc2cd10985454024e226ad11fd6fe10c2920c90c7d01',
+    // Spent-outpoint field (2026-12-28): re-pinned; the state ends with `_spentOutpointHash`.
+    sha256: '825cafb432ea8fc0b29c7b4fa891fa528ea101c02b5290621869006c60e01e44',
   },
   'N141Inside.runar.sol': {
     src: `pragma runar ^0.1.0;

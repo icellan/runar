@@ -1,5 +1,5 @@
 {
-  "_comment": "N-055: a stateful public method (full scaffolding, zero top-level outputs) delegates an output intrinsic to a private method via method_call. D25: bump is a mutate-only continuation, so it commits under SIGHASH_SINGLE|FORKID (sigHashType 67, no change params, no change segment); a pre-D25 ALL scaffold without '_spentOutpointHash' is now refused by the --ir continuation-binding rule before the delegation diagnostic is reached. The add_raw_output case calls add_output in the public method itself and delegates only the raw output: a path with a raw output and no add_output is refused earlier (F-0163).",
+  "_comment": "N-055: a stateful public method (full scaffolding, zero top-level outputs) delegates an output intrinsic to a private method via method_call. D25: bump is a mutate-only continuation, so it commits under SIGHASH_SINGLE|FORKID (sigHashType 67, no change params, no change segment); a pre-D25 ALL scaffold without '_spentOutpointHash' is now refused by the --ir continuation-binding rule before the delegation diagnostic is reached. The add_output and add_raw_output cases call add_output in the public method itself and delegate only the second output: a path with a raw output and no add_output is refused earlier (F-0163). Since 2026-12-28 every SINGLE continuation needs '_spentOutpointHash', so the corpus carries that field.",
   "cases": [
     {
       "name": "add-output-delegated",
@@ -78,6 +78,21 @@
             ]
           },
           {
+            "name": "bump",
+            "params": [
+              {
+                "name": "_changePKH",
+                "type": "Ripemd160"
+              },
+              {
+                "name": "_changeAmount",
+                "type": "bigint"
+              },
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
             "body": [
               {
                 "name": "t0",
@@ -90,8 +105,7 @@
                 "name": "t1",
                 "value": {
                   "kind": "check_preimage",
-                  "preimage": "t0",
-                  "sighashFlag": 67
+                  "preimage": "t0"
                 }
               },
               {
@@ -111,26 +125,26 @@
               {
                 "name": "t4",
                 "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
                   "args": [
                     "t3"
-                  ],
-                  "func": "extractSigHashType",
-                  "kind": "call"
+                  ]
                 }
               },
               {
                 "name": "t5",
                 "value": {
                   "kind": "load_const",
-                  "value": 67
+                  "value": 65
                 }
               },
               {
                 "name": "t6",
                 "value": {
                   "kind": "bin_op",
-                  "left": "t4",
                   "op": "===",
+                  "left": "t4",
                   "right": "t5"
                 }
               },
@@ -181,136 +195,183 @@
                 }
               },
               {
-                "name": "a1",
+                "name": "t10",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1000
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "a"
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "b"
+                }
+              },
+              {
+                "name": "h0",
                 "value": {
                   "kind": "load_param",
                   "name": "txPreimage"
                 }
               },
               {
-                "name": "a2",
+                "name": "h1",
                 "value": {
-                  "kind": "call",
-                  "func": "extractAmount",
                   "args": [
-                    "a1"
-                  ]
+                    "h0"
+                  ],
+                  "func": "extractOutpoint",
+                  "kind": "call"
                 }
               },
               {
-                "name": "a3",
+                "name": "h2",
+                "value": {
+                  "args": [
+                    "h1"
+                  ],
+                  "func": "sha256",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "add_output",
+                  "satoshis": "t10",
+                  "stateValues": [
+                    "t11",
+                    "t12",
+                    "h2"
+                  ],
+                  "preimage": ""
+                }
+              },
+              {
+                "name": "t14",
                 "value": {
                   "kind": "load_param",
-                  "name": "_newAmount"
+                  "name": "_changePKH"
                 }
               },
               {
-                "name": "a4",
+                "name": "t15",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_changeAmount"
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t17",
                 "value": {
                   "kind": "bin_op",
-                  "op": ">=",
-                  "left": "a3",
-                  "right": "a2"
+                  "op": "!==",
+                  "left": "t15",
+                  "right": "t16"
                 }
               },
               {
-                "name": "a5",
+                "name": "t20",
                 "value": {
-                  "kind": "assert",
-                  "value": "a4"
-                }
-              },
-              {
-                "name": "s1",
-                "value": {
-                  "kind": "get_state_script"
-                }
-              },
-              {
-                "name": "s2",
-                "value": {
-                  "kind": "load_param",
-                  "name": "txPreimage"
-                }
-              },
-              {
-                "name": "s3",
-                "value": {
-                  "kind": "load_param",
-                  "name": "_newAmount"
-                }
-              },
-              {
-                "name": "s4",
-                "value": {
-                  "kind": "call",
-                  "func": "computeStateOutput",
-                  "args": [
-                    "s2",
-                    "s1",
-                    "s3"
+                  "kind": "if",
+                  "cond": "t17",
+                  "then": [
+                    {
+                      "name": "t18",
+                      "value": {
+                        "kind": "call",
+                        "func": "buildChangeOutput",
+                        "args": [
+                          "t14",
+                          "t15"
+                        ]
+                      }
+                    }
+                  ],
+                  "else": [
+                    {
+                      "name": "t19",
+                      "value": {
+                        "kind": "load_const",
+                        "value": ""
+                      }
+                    }
                   ]
                 }
               },
               {
-                "name": "s6",
+                "name": "t21",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t13",
+                    "t20"
+                  ]
+                }
+              },
+              {
+                "name": "t22",
                 "value": {
                   "kind": "call",
                   "func": "hash256",
                   "args": [
-                    "s4"
+                    "t21"
                   ]
                 }
               },
               {
-                "name": "s7",
+                "name": "t23",
                 "value": {
                   "kind": "load_param",
                   "name": "txPreimage"
                 }
               },
               {
-                "name": "s8",
+                "name": "t24",
                 "value": {
                   "kind": "call",
                   "func": "extractOutputHash",
                   "args": [
-                    "s7"
+                    "t23"
                   ]
                 }
               },
               {
-                "name": "s9",
+                "name": "t25",
                 "value": {
                   "kind": "bin_op",
                   "op": "===",
-                  "left": "s6",
-                  "right": "s8",
+                  "left": "t22",
+                  "right": "t24",
                   "result_type": "bytes"
                 }
               },
               {
-                "name": "s10",
+                "name": "t26",
                 "value": {
                   "kind": "assert",
-                  "value": "s9",
+                  "value": "t25",
                   "isAutoInjectedStateCheck": true
                 }
               }
             ],
-            "isPublic": true,
-            "name": "bump",
-            "params": [
-              {
-                "name": "txPreimage",
-                "type": "SigHashPreimage"
-              },
-              {
-                "name": "_newAmount",
-                "type": "bigint"
-              }
-            ],
-            "sigHashType": 67
+            "isPublic": true
           },
           {
             "name": "emit",
@@ -323,6 +384,33 @@
             ],
             "body": [
               {
+                "name": "e0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "e1",
+                "value": {
+                  "args": [
+                    "e0"
+                  ],
+                  "func": "extractOutpoint",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "e2",
+                "value": {
+                  "args": [
+                    "e1"
+                  ],
+                  "func": "sha256",
+                  "kind": "call"
+                }
+              },
+              {
                 "name": "o",
                 "value": {
                   "kind": "add_output",
@@ -330,7 +418,8 @@
                   "satoshis": "sat",
                   "stateValues": [
                     "sat",
-                    "sat"
+                    "sat",
+                    "e2"
                   ]
                 }
               }
@@ -347,6 +436,12 @@
             "name": "b",
             "readonly": false,
             "type": "bigint"
+          },
+          {
+            "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "_spentOutpointHash",
+            "readonly": false,
+            "type": "Sha256"
           }
         ]
       }
@@ -365,6 +460,12 @@
             "name": "b",
             "type": "bigint",
             "readonly": false
+          },
+          {
+            "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "_spentOutpointHash",
+            "readonly": false,
+            "type": "Sha256"
           }
         ],
         "methods": [
@@ -578,13 +679,41 @@
                 }
               },
               {
+                "name": "h0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "h1",
+                "value": {
+                  "args": [
+                    "h0"
+                  ],
+                  "func": "extractOutpoint",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "h2",
+                "value": {
+                  "args": [
+                    "h1"
+                  ],
+                  "func": "sha256",
+                  "kind": "call"
+                }
+              },
+              {
                 "name": "t13",
                 "value": {
                   "kind": "add_output",
                   "satoshis": "t10",
                   "stateValues": [
                     "t11",
-                    "t12"
+                    "t12",
+                    "h2"
                   ],
                   "preimage": ""
                 }
@@ -957,6 +1086,41 @@
                 }
               },
               {
+                "name": "h0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "h1",
+                "value": {
+                  "args": [
+                    "h0"
+                  ],
+                  "func": "extractOutpoint",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "h2",
+                "value": {
+                  "args": [
+                    "h1"
+                  ],
+                  "func": "sha256",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "h3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "_spentOutpointHash",
+                  "value": "h2"
+                }
+              },
+              {
                 "name": "s1",
                 "value": {
                   "kind": "get_state_script"
@@ -1086,6 +1250,12 @@
             "name": "b",
             "readonly": false,
             "type": "bigint"
+          },
+          {
+            "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "_spentOutpointHash",
+            "readonly": false,
+            "type": "Sha256"
           }
         ]
       }

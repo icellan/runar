@@ -167,7 +167,7 @@ describe('F-0290: integers past 2^53 - 1 in the artifact', () => {
 
       it(`the TS SDK computes the next state from the ${tier.id} artifact: ${c.name}`, () => {
         const artifact = JSON.parse(artifactText(tier, c)) as RunarArtifact;
-        const current = Object.fromEntries(Object.entries(c.initialState).map(([k, v]) => [k, BigInt(v)]));
+        const current = Object.fromEntries(Object.entries(c.initialState).map(([k, v]) => [k, k === '_spentOutpointHash' ? v : BigInt(v)]));
         const next = computeNewState(artifact.anf!, 'go', current, { x: 0n }, []);
         expect(asStrings(next)).toEqual(c.nextState);
       }, 200_000);

@@ -226,7 +226,8 @@ const STATEFUL: { name: string; src: string; headSha?: { off: string; on: string
     // PR B (#180/#213): re-pinned, +7 B (entry width gate on `_changePKH`; 738 -> 745 B).
     // D25: re-pinned; a mutate-only contract commits under SIGHASH_SINGLE (no change segment or gate).
     // F-0027 (a2f5eb9ff): re-pinned, 703 -> 696 B; ANF no longer lifts arms that rebind a parameter.
-    headSha: { off: 'f3f4f46af02d2a4a', on: 'f3f4f46af02d2a4a' },
+    // Spent-outpoint field (2026-12-28): re-pinned; the state ends with `_spentOutpointHash`.
+    headSha: { off: '8797c4c1b35395d7', on: '8797c4c1b35395d7' },
   },
   {
     name: 'Out',

@@ -52,9 +52,9 @@ function spendInput(tx: Transaction, i: number, prevout: U): boolean {
   }
 }
 
-/** The state section holds two 8-byte LE elements. */
+/** The state section holds two 8-byte LE elements, then the 32-byte `_spentOutpointHash`. */
 const gridOf = (script: string) =>
-  [script.slice(-32, -16), script.slice(-16)].map((w) => Number(Buffer.from(w, 'hex').readBigInt64LE()));
+  [script.slice(-96, -80), script.slice(-80, -64)].map((w) => Number(Buffer.from(w, 'hex').readBigInt64LE()));
 
 describe('F-0448 sdk-call vector: array state after CallOptions.outputs', () => {
   it('matches a fresh TS SDK derivation', async () => {

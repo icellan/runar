@@ -237,7 +237,10 @@ describe('D18 / D27 / F-0163: --ir refuses a method path whose outputs lose stat
     expect(UNBOUND.length).toBeGreaterThanOrEqual(8);
     for (const c of UNBOUND) expect(JSON.stringify(c.ir), c.name).toContain('"_spentOutpointHash"');
     expect(UNBOUND_EXPLICIT.length).toBeGreaterThanOrEqual(8);
-    for (const c of UNBOUND_EXPLICIT) expect(JSON.stringify(c.ir), c.name).not.toContain('"_spentOutpointHash"');
+    // Without a default continuation, only a SINGLE output path brings the field.
+    const boundExplicit = UNBOUND_EXPLICIT.filter((c) => JSON.stringify(c.ir).includes('"_spentOutpointHash"'));
+    expect(boundExplicit).toEqual(UNBOUND_EXPLICIT.filter((c) => c.name.startsWith('unbound-explicit-single-')));
+    expect(boundExplicit.length).toBeGreaterThanOrEqual(6);
     const single = F0163.filter((c) => /"sigHashType":(67|195)\b/.test(JSON.stringify(c.ir)));
     expect(single.length).toBeGreaterThanOrEqual(10);
   });

@@ -40,9 +40,10 @@ import { isCiEnv } from '../env.js';
  * parser refuses `<<= >>= &= |= ^=` independently of this item.
  */
 
+// Spent-outpoint field (2026-12-28): re-pinned; the state ends with `_spentOutpointHash`.
 // D25: re-pinned, -41 B (941 -> 900 B; the mutate-only contract commits under SIGHASH_SINGLE, no change segment or `_changePKH` gate).
 // PR B (#180/#213): re-pinned, +7 B (entry width gate on `_changePKH`; 934 -> 941 B).
-const COMPOUND_SHA256 = 'b5dfecc5b3778c5ba32fc7e2d9a741e54fea41d48aeb2ce15289511e24116117';
+const COMPOUND_SHA256 = 'dc197210964624cd9bad87cd95755aa43195651d7c0394c8c150033cc6636cc8';
 
 const ALL_OPS = ['+=', '-=', '*=', '/=', '%=', '<<=', '>>=', '&=', '|=', '^='] as const;
 
