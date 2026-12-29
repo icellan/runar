@@ -273,7 +273,7 @@ fn f0906_field_builtins_refuse_non_canonical_operands() {
         let body = ops_of(&f);
         run(&items(&[p - 1, 1]), &body, &items(&[p - 1])).expect("p-1 is canonical");
         refused(run(&items(&[p, 1]), &body, &items(&[0])), "operand p");
-        refused(run(&items(&[-1, 1]), &body, &items(&[p - 1])), "operand -1");
+        refused(run(&items(&[-1, 1]), &body, &items(&[-1])), "operand -1");
     }
 }
 
@@ -364,6 +364,26 @@ fn f0906_poseidon2_root_pack_is_base_2_pow_32() {
     run(&items(&limbs), &ops_of(&emit_poseidon2_root_pack), &[Item::Int(packed)]).expect("pack");
 }
 
+#[test]
+fn f0906_poseidon2_limb_gate_and_negative_index() {
+    let p = 2130706433i64;
+    let gate = ops_of(&emit_poseidon2_kb_canonical_limb_gate);
+    for x in [0, p - 1] {
+        run(&items(&[x]), &gate, &items(&[x])).expect("canonical limb");
+    }
+    for x in [p, -1] {
+        refused(run(&items(&[x]), &gate, &items(&[x])), "non-canonical limb");
+    }
+    // -1 walks the same path as index 1, so expect the index-1 root.
+    let body = ops_of(&|e| emit_poseidon2_merkle_root(e, 1));
+    let c = poseidon_vectors("compress");
+    let t = &c[c.len() - 1];
+    let mut inputs = nums(&t["right"]);
+    inputs.extend(nums(&t["left"]));
+    inputs.push(-1);
+    refused(run(&items(&inputs), &body, &items(&nums(&t["expected"]))), "index -1");
+}
+
 // ---------------------------------------------------------------------------
 // SHA-256 Merkle roots
 // ---------------------------------------------------------------------------
@@ -422,6 +442,25 @@ fn f0906_merkle_hash256_matches_sha2_and_bounds_its_inputs() {
     }
 }
 
+/// -1 walks the same path as index 1, so each case expects the index-1 root.
+#[test]
+fn f0906_merkle_negative_index_is_refused() {
+    let leaf = Sha256::digest(b"leaf").to_vec();
+    let sib = Sha256::digest(b"sib").to_vec();
+    let joined = [sib.clone(), leaf.clone()].concat();
+    let single = Sha256::digest(&joined).to_vec();
+    let double = Sha256::digest(&single).to_vec();
+    let cases: [(Vec<StackOp>, Vec<u8>); 2] = [
+        (ops_of(&|e| emit_merkle_root_sha256(e, 1)), single),
+        (ops_of(&|e| emit_merkle_root_hash256(e, 1)), double),
+    ];
+    for (body, root) in cases {
+        let want = [bytes(root)];
+        run(&[bytes(&leaf), bytes(&sib), int(1)], &body, &want).expect("index 1");
+        refused(run(&[bytes(&leaf), bytes(&sib), int(-1)], &body, &want), "index -1");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SHA-256 and BLAKE3
 // ---------------------------------------------------------------------------
@@ -460,6 +499,41 @@ fn f0906_sha256_compress_and_finalize_match_sha2() {
     ops.push(push(&int(800)));
     run(&[], &[ops, finalize].concat(), &[bytes(Sha256::digest(&msg[..100]))])
         .expect("compress then finalize");
+}
+
+/// finalize must refuse a msgBitLen that is not 512k + 8*len(remaining), k >= 0.
+/// The expected digest is built in the same script from the padded blocks an
+/// ungated finalize would hash, so only the gate can fail.
+#[test]
+fn f0906_sha256_finalize_refuses_impossible_bit_lengths() {
+    let compress = ops_of(&emit_sha256_compress);
+    let finalize = ops_of(&emit_sha256_finalize);
+    let pad = |msg: &[u8], bit_len: u64| {
+        let mut b = msg.to_vec();
+        b.push(0x80);
+        while b.len() % 64 != 56 {
+            b.push(0);
+        }
+        b.extend(bit_len.to_be_bytes());
+        b
+    };
+    // (len 3, 32): not a multiple of 512 apart. (len 64, 0): k = -1.
+    for (len, bit_len) in [(3usize, 32u64), (64, 0)] {
+        let msg = vec![0x61u8; len];
+        let mut ops = vec![push(&bytes(unhex(SHA256_IV)))];
+        for block in pad(&msg, bit_len).chunks(64) {
+            ops.push(push(&bytes(block)));
+            ops.extend(compress.clone());
+        }
+        ops.extend([
+            push(&bytes(unhex(SHA256_IV))),
+            push(&bytes(&msg)),
+            push(&int(bit_len)),
+        ]);
+        ops.extend(finalize.clone());
+        ops.extend([op("OP_EQUALVERIFY"), op("OP_1")]);
+        refused(execute(ops), &format!("len {len} bitLen {bit_len}"));
+    }
 }
 
 #[test]
@@ -596,8 +670,21 @@ fn check_group(g: Group) {
     ok(&[c.pt(&p3)], g.negate, c.pt(&neg), "negate");
     ok(&[c.pt(&p2)], g.on_curve, int(1), "on curve");
     ok(&[c.pt(&(p2.0.clone(), &p2.1 + 1))], g.on_curve, int(0), "off curve");
-    ok(&[c.pt(&p2)], g.encode, c.compressed(&p2), "encode 2G");
-    ok(&[c.pt(&p3)], g.encode, c.compressed(&p3), "encode 3G");
+    // The first multiple of G whose last two y bytes differ in parity, so that
+    // reading the neighbouring byte shows. With its negation, both prefixes.
+    let mut q = p2.clone();
+    while (&q.1 % 2u8).is_zero() == (&(&q.1 >> 8u32) % 2u8).is_zero() {
+        q = c.add(&q, &c.g);
+    }
+    for pt in [p2.clone(), p3.clone(), q] {
+        let negated = (pt.0.clone(), &c.p - &pt.1);
+        ok(&[c.pt(&pt)], g.encode, c.compressed(&pt), "encode");
+        ok(&[c.pt(&negated)], g.encode, c.compressed(&negated), "encode negation");
+    }
+    // Coordinate gate: the expected point is what an ungated negate returns.
+    let wide = (c.p.clone(), p3.1.clone());
+    let wide_neg = (c.p.clone(), &c.p - &p3.1);
+    refused(run(&[c.pt(&wide)], &ops_of(&g.negate), &[c.pt(&wide_neg)]), "negate x = p");
 }
 
 #[test]
@@ -620,6 +707,13 @@ fn f0906_ec_secp256k1() {
     one(&[c.pt(&p2)], emit_ec_point_x, x, "point_x");
     one(&[c.pt(&p2)], emit_ec_point_y, y, "point_y");
     one(&[int(-7), int(5)], emit_ec_mod_reduce, int(3), "mod_reduce negative");
+    one(&[int(7), int(5)], emit_ec_mod_reduce, int(2), "mod_reduce non-negative");
+    // Field-element gate: the expected blob is what an ungated make_point returns.
+    let make = ops_of(&emit_ec_make_point);
+    for (x, y) in [(c.p.clone(), p2.1.clone()), (p2.0.clone(), c.p.clone())] {
+        let ungated = c.pt(&(x.clone(), y.clone()));
+        refused(run(&[Item::Int(x), Item::Int(y)], &make, &[ungated]), "make_point coordinate p");
+    }
     check_group(Group {
         c,
         add: emit_ec_add,
@@ -650,8 +744,16 @@ fn f0906_p256_group() {
 
 #[test]
 fn f0906_p384_group() {
+    let c = p384();
+    assert_eq!(
+        c.add(&c.g, &c.g),
+        (
+            big("08d999057ba3d2d969260045c55b97f089025959a6f434d651d207d19fb96e9e4fe0e86ebe0e64f85b96a9c75295df61"),
+            big("8e80f1fa5b1b3cedb7bfe8dffd6dba74b275d875bc6cc43e904e505f256ab4255ffd43e94d39e22d61501e700a940e80"),
+        )
+    );
     check_group(Group {
-        c: p384(),
+        c,
         add: emit_p384_add,
         negate: emit_p384_negate,
         on_curve: emit_p384_on_curve,
@@ -667,7 +769,7 @@ fn f0906_p384_group() {
 ///
 /// A pin says nothing about correctness by itself. Execution of these
 /// primitives lives elsewhere, on TS-compiled bytes that conformance holds
-/// equal across tiers: conformance/witnesses/real-crypto (ec-demo,
+/// equal across tiers: conformance/witnesses/real-crypto (ec-unit,
 /// p256-primitives, p384-primitives, r1-k1-wallet) and runar-testing's
 /// p256-p384-ecdsa-verify.test.ts. A byte-moving change must re-pin these.
 #[test]
@@ -762,5 +864,7 @@ fn f0906_wots_plus_rfc_reference_vectors() {
         bad[0] ^= 1;
         run(&[bytes(&msg), bytes(&bad), bytes(&pk)], &body, &[int(0)])
             .unwrap_or_else(|e| panic!("{} tampered: {e}", t["name"]));
+        let long = [sig.clone(), vec![0]].concat();
+        refused(run(&[bytes(&msg), bytes(&long), bytes(&pk)], &body, &[int(1)]), "over-long sig");
     }
 }
