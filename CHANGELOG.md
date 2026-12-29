@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDK (Go, Python, Ruby): the loopback check for RPC credentials matches ASCII only
+
+- `http://localho\u017ft` (U+017F, long s) passed as `localhost` through Unicode case folding, so `RPCProvider` did not
+  refuse it. TypeScript, Rust, Zig and Java already did. `conformance/sdk-rpc/url-vectors.json` has the case.
+
 ### `scripts/lean-verify.sh` mirrors CI's elan install step
 
 - With `RUNAR_LEAN_INSTALL=1` it runs `.github/scripts/install-elan.sh` when there is no elan, as the CI

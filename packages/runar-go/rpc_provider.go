@@ -69,7 +69,8 @@ func newRPCClient() *http.Client {
 }
 
 // loopbackAuthority is localhost, 127.0.0.0/8 or [::1], and an optional port.
-var loopbackAuthority = regexp.MustCompile(`(?i)^(?:localhost|127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\])(?::\d*)?$`)
+// No (?i): it also folds U+017F (long s) to "s".
+var loopbackAuthority = regexp.MustCompile(`^(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\])(?::\d*)?$`)
 
 // checkRPCURL refuses to send the user and password over plain http, which is
 // not encrypted, to any host but a loopback one (F-0073). Everything before the

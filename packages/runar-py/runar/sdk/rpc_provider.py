@@ -37,7 +37,8 @@ class RPCNodeError(RuntimeError):
 _LOOPBACK_AUTHORITY = re.compile(
     r'(?:localhost|127(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}'
     r'|\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\])(?::[0-9]*)?',
-    re.IGNORECASE,
+    # ASCII: without it IGNORECASE also folds U+017F (long s) to "s".
+    re.IGNORECASE | re.ASCII,
 )
 
 

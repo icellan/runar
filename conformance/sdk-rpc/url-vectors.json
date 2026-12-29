@@ -182,6 +182,11 @@
       "verdict": "scheme"
     },
     {
+      "url": "http://localho\u017ft:18332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
       "url": "http://node.example:8332",
       "credentials": false,
       "verdict": "allowed"

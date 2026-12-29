@@ -667,6 +667,7 @@ test "F-0073: RPCProvider sends credentials over plain http to loopback only" {
         .{ .url = "ftp://localhost:8332", .creds = true, .want = "unsupported URL scheme" },
         .{ .url = "ws://localhost:8332", .creds = true, .want = "unsupported URL scheme" },
         .{ .url = " http://localhost:8332", .creds = true, .want = "unsupported URL scheme" },
+        .{ .url = "http://localho\u{17f}t:18332", .creds = true, .want = "over plaintext http to non-loopback host" },
         .{ .url = "http://node.example:8332", .creds = false, .want = "" },
     };
     for (cases) |c| {

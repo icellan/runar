@@ -223,7 +223,9 @@ module Runar
       # F-0073: HTTP Basic is not encrypted, so the credentials go over plain
       # http to a loopback host only.
       def refuse_plaintext_credentials
-        return if @use_ssl || !@has_credentials || LOOPBACK_HOST.match?(@host.to_s)
+        host = @host.to_s
+        # ascii_only?: /i also folds U+017F (long s) to "s".
+        return if @use_ssl || !@has_credentials || (host.ascii_only? && LOOPBACK_HOST.match?(host))
 
         raise ArgumentError,
               'RPCProvider: refusing to send RPC credentials over plaintext http to non-loopback host ' \
