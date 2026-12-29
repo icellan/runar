@@ -71,6 +71,10 @@ PORT=9090 ./script21
 4. **Dealer Turn** — Dealer draws to 17, outcomes are determined, contracts are settled on-chain using Rabin oracle signatures
 5. **Audit** — The app returns the audit JSON (deck order, salt, hands, transaction IDs, Rabin signatures) as a download (`/api/audit`). The VERIFY button checks that the revealed deck and salt hash to the commitment published before dealing.
 
+## Known limitations
+
+- **A deal that fails partway has no recovery.** If a seat fails to deploy after earlier seats succeeded, the round stays in the `ready` phase. Deal, Dealer, New Round and New Game are all refused, and the app cannot settle or refund them, so the contracts already deployed stay unspent.
+
 ## Trust model
 
 Everything below runs in one server process on a regtest node, so this is a demo of the contract mechanics, not a game a player can rely on against the house.
