@@ -52,9 +52,10 @@ func TestConvergenceProof_Deploy(t *testing.T) {
 
 	artifact := getCPArtifact(t)
 
-	contract := runar.NewRunarContract(artifact, []interface{}{rAHex, rBHex})
-
 	wallet := helpers.NewWallet()
+
+	contract := runar.NewRunarContract(artifact, []interface{}{rAHex, rBHex, wallet.PubKeyHex()})
+
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	_, errF := helpers.FundWallet(wallet, 1.0)
 	if errF != nil {
@@ -97,10 +98,11 @@ func TestConvergenceProof_ValidProof(t *testing.T) {
 	artifact := getCPArtifact(t)
 	t.Logf("ConvergenceProof script: %d bytes", len(artifact.Script)/2)
 
-	// Constructor args in declaration order: rA, rB
-	contract := runar.NewRunarContract(artifact, []interface{}{rAHex, rBHex})
-
 	wallet := helpers.NewWallet()
+
+	// Constructor args in declaration order: rA, rB, owner
+	contract := runar.NewRunarContract(artifact, []interface{}{rAHex, rBHex, wallet.PubKeyHex()})
+
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	_, errF := helpers.FundWallet(wallet, 1.0)
 	if errF != nil {
@@ -120,7 +122,7 @@ func TestConvergenceProof_ValidProof(t *testing.T) {
 	}
 	t.Logf("deployed: %s", deployTxid)
 
-	callTxid, _, err := contract.Call("proveConvergence", []interface{}{deltaO}, provider, signer, nil)
+	callTxid, _, err := contract.Call("proveConvergence", []interface{}{nil, deltaO}, provider, signer, nil)
 	if err != nil {
 		t.Fatalf("call proveConvergence: %v", err)
 	}
@@ -139,9 +141,10 @@ func TestConvergenceProof_WrongDelta_Rejected(t *testing.T) {
 
 	artifact := getCPArtifact(t)
 
-	contract := runar.NewRunarContract(artifact, []interface{}{rAHex, rBHex})
-
 	wallet := helpers.NewWallet()
+
+	contract := runar.NewRunarContract(artifact, []interface{}{rAHex, rBHex, wallet.PubKeyHex()})
+
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	_, errF := helpers.FundWallet(wallet, 1.0)
 	if errF != nil {
@@ -164,7 +167,7 @@ func TestConvergenceProof_WrongDelta_Rejected(t *testing.T) {
 	wrongDelta := big.NewInt(42)
 	rightDelta := new(big.Int).Mod(new(big.Int).Sub(a, b), ecN)
 	helpers.AssertOnlyChangeRejected(t, provider, wrongDelta, rightDelta, func(delta *big.Int) error {
-		_, _, err := contract.Call("proveConvergence", []interface{}{delta}, provider, signer, nil)
+		_, _, err := contract.Call("proveConvergence", []interface{}{nil, delta}, provider, signer, nil)
 		return err
 	})
 }

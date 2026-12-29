@@ -142,7 +142,7 @@ fn buildCallArgs(
     pre_state_root: []const u8,
     new_block_number: i64,
 ) !struct {
-    args: [10]runar.StateValue,
+    args: [11]runar.StateValue,
     new_state_root: []u8,
     batch_data_hash: []u8,
     leaf: []u8,
@@ -163,7 +163,8 @@ fn buildCallArgs(
     const proof_data = try getProof(allocator, tree, SC_LEAF_IDX);
 
     return .{
-        .args = [10]runar.StateValue{
+        .args = [11]runar.StateValue{
+            .{ .int = 0 }, // sig: auto-sign
             .{ .bytes = new_state_root },
             .{ .int = new_block_number },
             .{ .bytes = batch_data_hash },
@@ -193,6 +194,7 @@ fn deployStateCovenant(allocator: std.mem.Allocator) !struct {
     artifact: *runar.RunarArtifact,
     zeros: []u8,
     root_dup: []u8,
+    owner_hex: []const u8,
 } {
     const artifact = try allocator.create(runar.RunarArtifact);
     errdefer allocator.destroy(artifact);
@@ -208,15 +210,19 @@ fn deployStateCovenant(allocator: std.mem.Allocator) !struct {
     const root_dup = try allocator.dupe(u8, tree.root);
     errdefer allocator.free(root_dup);
 
+    var wallet = try helpers.newWallet(allocator);
+    errdefer wallet.deinit();
+    const owner_hex = try wallet.pubKeyHex(allocator);
+    errdefer allocator.free(owner_hex);
+
     var contract = try runar.RunarContract.init(allocator, artifact, &[_]runar.StateValue{
         .{ .bytes = zeros },
         .{ .int = 0 },
         .{ .bytes = root_dup },
+        .{ .bytes = owner_hex },
     });
     errdefer contract.deinit();
 
-    var wallet = try helpers.newWallet(allocator);
-    errdefer wallet.deinit();
 
     const fund_txid = try helpers.fundWallet(allocator, &wallet, 1.0);
     allocator.free(fund_txid);
@@ -237,6 +243,7 @@ fn deployStateCovenant(allocator: std.mem.Allocator) !struct {
         .artifact = artifact,
         .zeros = zeros,
         .root_dup = root_dup,
+        .owner_hex = owner_hex,
     };
 }
 
@@ -257,15 +264,19 @@ test "StateCovenant_Deploy" {
     const root_dup = try allocator.dupe(u8, tree.root);
     defer allocator.free(root_dup);
 
+    var wallet = try helpers.newWallet(allocator);
+    defer wallet.deinit();
+    const owner_hex = try wallet.pubKeyHex(allocator);
+    defer allocator.free(owner_hex);
+
     var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{
         .{ .bytes = zeros },
         .{ .int = 0 },
         .{ .bytes = root_dup },
+        .{ .bytes = owner_hex },
     });
     defer contract.deinit();
 
-    var wallet = try helpers.newWallet(allocator);
-    defer wallet.deinit();
     const fund_txid = try helpers.fundWallet(allocator, &wallet, 1.0);
     defer allocator.free(fund_txid);
 
@@ -293,6 +304,7 @@ test "StateCovenant_AdvanceState" {
     }
     defer allocator.free(ctx.zeros);
     defer allocator.free(ctx.root_dup);
+    defer allocator.free(ctx.owner_hex);
 
     // Build args for first advance: block 0 -> 1
     var call = try buildCallArgs(allocator, &ctx.tree, ctx.zeros, 1);
@@ -332,6 +344,7 @@ test "StateCovenant_ChainAdvances" {
     }
     defer allocator.free(ctx.zeros);
     defer allocator.free(ctx.root_dup);
+    defer allocator.free(ctx.owner_hex);
 
     // Chain 3 state advances: block 0 -> 1 -> 2 -> 3
     var pre_state_root: []u8 = try allocator.dupe(u8, ctx.zeros);
@@ -379,8 +392,9 @@ test "StateCovenant_WrongPreStateRootRejected" {
     }
     defer allocator.free(ctx.zeros);
     defer allocator.free(ctx.root_dup);
+    defer allocator.free(ctx.owner_hex);
 
-    // Build valid args first, then corrupt the preStateRoot (index 3)
+    // Build valid args first, then corrupt the preStateRoot (index 4)
     var call = try buildCallArgs(allocator, &ctx.tree, ctx.zeros, 1);
     defer allocator.free(call.new_state_root);
     defer allocator.free(call.batch_data_hash);
@@ -392,7 +406,7 @@ test "StateCovenant_WrongPreStateRootRejected" {
     defer allocator.free(wrong_pre);
     wrong_pre[0] = 'f';
     wrong_pre[1] = 'f';
-    call.args[3] = .{ .bytes = wrong_pre };
+    call.args[4] = .{ .bytes = wrong_pre };
 
     const probe = ctx.rpc_provider.rejectionProbe();
     const result = ctx.contract.call(
@@ -435,6 +449,7 @@ test "StateCovenant_InvalidBlockNumberRejected" {
     }
     defer allocator.free(ctx.zeros);
     defer allocator.free(ctx.root_dup);
+    defer allocator.free(ctx.owner_hex);
 
     // First advance to block 1
     var call1 = try buildCallArgs(allocator, &ctx.tree, ctx.zeros, 1);
@@ -464,7 +479,7 @@ test "StateCovenant_InvalidBlockNumberRejected" {
     defer allocator.free(call2.proof);
 
     // Force block number to 0
-    call2.args[1] = .{ .int = 0 };
+    call2.args[2] = .{ .int = 0 };
 
     const probe = ctx.rpc_provider.rejectionProbe();
     const result = ctx.contract.call(
@@ -507,8 +522,9 @@ test "StateCovenant_InvalidBabyBearProofRejected" {
     }
     defer allocator.free(ctx.zeros);
     defer allocator.free(ctx.root_dup);
+    defer allocator.free(ctx.owner_hex);
 
-    // Build valid args then corrupt proofFieldC (index 6)
+    // Build valid args then corrupt proofFieldC (index 7)
     var call = try buildCallArgs(allocator, &ctx.tree, ctx.zeros, 1);
     defer allocator.free(call.new_state_root);
     defer allocator.free(call.batch_data_hash);
@@ -516,7 +532,7 @@ test "StateCovenant_InvalidBabyBearProofRejected" {
     defer allocator.free(call.proof);
 
     // Set wrong proofFieldC
-    call.args[6] = .{ .int = 99999 };
+    call.args[7] = .{ .int = 99999 };
 
     const probe = ctx.rpc_provider.rejectionProbe();
     const result = ctx.contract.call(
@@ -559,8 +575,9 @@ test "StateCovenant_InvalidMerkleProofRejected" {
     }
     defer allocator.free(ctx.zeros);
     defer allocator.free(ctx.root_dup);
+    defer allocator.free(ctx.owner_hex);
 
-    // Build valid args then corrupt merkleLeaf (index 7)
+    // Build valid args then corrupt merkleLeaf (index 8)
     var call = try buildCallArgs(allocator, &ctx.tree, ctx.zeros, 1);
     defer allocator.free(call.new_state_root);
     defer allocator.free(call.batch_data_hash);
@@ -572,7 +589,7 @@ test "StateCovenant_InvalidMerkleProofRejected" {
     defer allocator.free(wrong_leaf);
     wrong_leaf[0] = 'a';
     wrong_leaf[1] = 'a';
-    call.args[7] = .{ .bytes = wrong_leaf };
+    call.args[8] = .{ .bytes = wrong_leaf };
 
     const probe = ctx.rpc_provider.rejectionProbe();
     const result = ctx.contract.call(

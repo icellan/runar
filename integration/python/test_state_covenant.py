@@ -81,6 +81,7 @@ def build_call_args(tree_root, get_proof, pre_state_root: str, new_block_number:
     leaf, proof = get_proof(SC_LEAF_IDX)
 
     return [
+        None,                # sig: computed by the SDK
         new_state_root,      # newStateRoot
         new_block_number,    # newBlockNumber
         batch_data_hash,     # batchDataHash
@@ -98,10 +99,10 @@ def deploy_state_covenant():
     artifact = compile_contract('examples/ts/state-covenant/StateCovenant.runar.ts')
     (tree_root, get_proof), _leaves = _build_test_tree()
 
-    contract = RunarContract(artifact, [hex_zeros32(), 0, tree_root])
-
     provider = create_provider()
     wallet = create_funded_wallet(provider)
+
+    contract = RunarContract(artifact, [hex_zeros32(), 0, tree_root, wallet['pubKeyHex']])
 
     txid, _ = contract.deploy(provider, wallet['signer'], DeployOptions(satoshis=10000))
     assert txid
@@ -174,7 +175,7 @@ class TestStateCovenant:
 
         def spend(proof_field_c):
             args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
-            args[6] = proof_field_c
+            args[7] = proof_field_c
             contract.call('advanceState', args, provider, wallet['signer'])
 
         assert_only_change_rejected(provider, spend, bad=99999, good=bb_mul_field(1000000, 2000000))
@@ -186,7 +187,7 @@ class TestStateCovenant:
 
         def spend(merkle_leaf):
             args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
-            args[7] = merkle_leaf
+            args[8] = merkle_leaf
             contract.call('advanceState', args, provider, wallet['signer'])
 
         assert_only_change_rejected(provider, spend, bad='aa' + hex_zeros32()[2:], good=get_proof(SC_LEAF_IDX)[0])

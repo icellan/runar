@@ -1,6 +1,7 @@
 package runar.integration;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.DisplayName;
@@ -53,7 +54,7 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
         String[] td = testData();
 
-        RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
+        RunarContract contract = new RunarContract(a, List.of(td[0], td[1], wallet.pubKeyHex()));
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 5_000L);
         assertEquals(64, out.txid().length());
     }
@@ -66,11 +67,11 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
         String[] td = testData();
 
-        RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
+        RunarContract contract = new RunarContract(a, List.of(td[0], td[1], wallet.pubKeyHex()));
         contract.deploy(provider, wallet.signer(), 5_000L);
 
         RunarContract.CallOutcome call = contract.call(
-            "proveConvergence", List.of(new BigInteger(td[2])), null, provider, wallet.signer()
+            "proveConvergence", Arrays.asList(null, new BigInteger(td[2])), null, provider, wallet.signer()
         );
         assertNotNull(call.txid());
     }
@@ -83,12 +84,12 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
         String[] td = testData();
 
-        RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
+        RunarContract contract = new RunarContract(a, List.of(td[0], td[1], wallet.pubKeyHex()));
         contract.deploy(provider, wallet.signer(), 5_000L);
 
         NodeRejection.assertOnlyChangeRejected(provider, new BigInteger(td[3]), new BigInteger(td[2]), delta ->
             contract.call(
-                "proveConvergence", List.of(delta), null, provider, wallet.signer()
+                "proveConvergence", Arrays.asList(null, delta), null, provider, wallet.signer()
             ));
     }
 

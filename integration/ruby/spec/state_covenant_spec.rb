@@ -77,6 +77,7 @@ def build_call_args(pre_state_root, new_block_number)
   leaf, proof = merkle_get_proof(tree, SC_LEAF_IDX)
 
   [
+    nil,                 # sig: computed by the SDK
     new_state_root,      # newStateRoot
     new_block_number,    # newBlockNumber
     batch_data_hash,     # batchDataHash
@@ -93,10 +94,10 @@ end
 def deploy_state_covenant
   tree = sc_test_tree
   artifact = compile_contract('examples/ts/state-covenant/StateCovenant.runar.ts')
-  contract = Runar::SDK::RunarContract.new(artifact, [hex_zeros32, 0, tree[:root]])
-
   provider = create_provider
   wallet = create_funded_wallet(provider)
+
+  contract = Runar::SDK::RunarContract.new(artifact, [hex_zeros32, 0, tree[:root], wallet[:pub_key_hex]])
 
   txid, _tx = contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 10_000))
   expect(txid).to be_truthy
@@ -166,7 +167,7 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
 
     expect_only_change_rejected(provider, bad: 99_999, good: bb_mul_field(1_000_000, 2_000_000)) do |proof_field_c|
       args = build_call_args(hex_zeros32, 1)
-      args[6] = proof_field_c
+      args[7] = proof_field_c
       contract.call('advanceState', args, provider, wallet[:signer])
     end
   end
@@ -178,7 +179,7 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     right_leaf, = merkle_get_proof(sc_test_tree, SC_LEAF_IDX)
     expect_only_change_rejected(provider, bad: 'aa' + hex_zeros32[2..], good: right_leaf) do |merkle_leaf|
       args = build_call_args(hex_zeros32, 1)
-      args[7] = merkle_leaf
+      args[8] = merkle_leaf
       contract.call('advanceState', args, provider, wallet[:signer])
     end
   end

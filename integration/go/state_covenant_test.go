@@ -106,14 +106,16 @@ func deployStateCovenant(t *testing.T) (*runar.RunarContract, *helpers.Wallet) {
 	}
 	t.Logf("StateCovenant script: %d bytes (%d KB)", len(artifact.Script)/2, len(artifact.Script)/2/1024)
 
-	// Constructor: (stateRoot, blockNumber, verifyingKeyHash)
+	wallet := helpers.NewWallet()
+
+	// Constructor: (stateRoot, blockNumber, verifyingKeyHash, owner)
 	contract := runar.NewRunarContract(artifact, []interface{}{
 		hexZeros32(),       // genesis state root
 		int64(0),           // genesis block number
 		scTestTree.root,    // verifying key hash = Merkle tree root
+		wallet.PubKeyHex(), // owner = the wallet that signs every advance
 	})
 
-	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	_, err = helpers.FundWallet(wallet, 1.0)
 	if err != nil {
@@ -146,6 +148,7 @@ func buildCallArgs(preStateRoot string, newBlockNumber int64) []interface{} {
 	leaf, proof := scTestTree.getProof(scLeafIdx)
 
 	return []interface{}{
+		nil,                      // sig: computed by the SDK
 		newStateRoot,             // newStateRoot
 		int64(newBlockNumber),    // newBlockNumber
 		batchDataHash,            // batchDataHash
@@ -271,7 +274,7 @@ func TestStateCovenant_InvalidBabyBearProof_Rejected(t *testing.T) {
 
 	helpers.AssertOnlyChangeRejected(t, provider, int64(99999), bbMulField(1000000, 2000000), func(proofFieldC int64) error {
 		args := buildCallArgs(hexZeros32(), 1)
-		args[6] = proofFieldC
+		args[7] = proofFieldC
 		_, _, err := contract.Call("advanceState", args, provider, signer, nil)
 		return err
 	})
@@ -291,7 +294,7 @@ func TestStateCovenant_InvalidMerkleProof_Rejected(t *testing.T) {
 
 	helpers.AssertOnlyChangeRejected(t, provider, "aa"+hexZeros32()[2:], rightLeaf, func(merkleLeaf string) error {
 		args := buildCallArgs(hexZeros32(), 1)
-		args[7] = merkleLeaf
+		args[8] = merkleLeaf
 		_, _, err := contract.Call("advanceState", args, provider, signer, nil)
 		return err
 	})

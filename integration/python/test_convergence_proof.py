@@ -46,10 +46,10 @@ class TestConvergenceProof:
         artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts")
         test_data = _generate_test_data()
 
-        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"]])
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
+
+        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"], wallet["pubKeyHex"]])
 
         txid, _ = contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
         assert txid
@@ -60,16 +60,16 @@ class TestConvergenceProof:
         artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts")
         test_data = _generate_test_data()
 
-        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"]])
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
+
+        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"], wallet["pubKeyHex"]])
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
         call_txid, _ = contract.call(
             "proveConvergence",
-            [test_data["deltaO"]],
+            [None, test_data["deltaO"]],
             provider, wallet["signer"],
         )
         assert call_txid
@@ -80,17 +80,17 @@ class TestConvergenceProof:
         artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts")
         test_data = _generate_test_data()
 
-        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"]])
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
+
+        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"], wallet["pubKeyHex"]])
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
         def spend(delta):
             contract.call(
                 "proveConvergence",
-                [delta],
+                [None, delta],
                 provider, wallet["signer"],
             )
 

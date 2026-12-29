@@ -50,10 +50,10 @@ describe('ConvergenceProof', () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
     const { rA, rB } = generateTestData();
 
-    const contract = new RunarContract(artifact, [rA, rB]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [rA, rB, pubKeyHex]);
 
     const { txid: deployTxid } = await contract.deploy(provider, signer, {});
     expect(deployTxid).toBeTruthy();
@@ -64,16 +64,16 @@ describe('ConvergenceProof', () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
     const { rA, rB, deltaO } = generateTestData();
 
-    const contract = new RunarContract(artifact, [rA, rB]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [rA, rB, pubKeyHex]);
 
     await contract.deploy(provider, signer, {});
 
     const { txid: spendTxid } = await contract.call(
       'proveConvergence',
-      [deltaO],
+      [null, deltaO],
       provider,
       signer,
     );
@@ -85,15 +85,15 @@ describe('ConvergenceProof', () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
     const { rA, rB, deltaO, wrongDelta } = generateTestData();
 
-    const contract = new RunarContract(artifact, [rA, rB]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [rA, rB, pubKeyHex]);
 
     await contract.deploy(provider, signer, {});
 
     await expectOnlyChangeRejected(provider, { bad: wrongDelta, good: deltaO }, (delta) =>
-      contract.call('proveConvergence', [delta], provider, signer),
+      contract.call('proveConvergence', [null, delta], provider, signer),
     );
   });
 });

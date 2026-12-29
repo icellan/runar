@@ -27,7 +27,7 @@ fn test_convergence_proof_deploy() {
     let artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts");
 
     let mut provider = create_provider();
-    let (signer, _wallet) = create_funded_wallet(&mut provider);
+    let (signer, wallet) = create_funded_wallet(&mut provider);
 
     // R_A = 12345*G, R_B = 6789*G
     let r_a = ec_mul_gen_point(12345);
@@ -36,6 +36,7 @@ fn test_convergence_proof_deploy() {
     let mut contract = RunarContract::new(artifact, vec![
         SdkValue::Bytes(r_a),
         SdkValue::Bytes(r_b),
+        SdkValue::Bytes(wallet.pub_key_hex.clone()), // owner
     ]);
 
     let (deploy_txid, _tx) = contract
@@ -57,7 +58,7 @@ fn test_convergence_proof_spend_valid() {
     let artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts");
 
     let mut provider = create_provider();
-    let (signer, _wallet) = create_funded_wallet(&mut provider);
+    let (signer, wallet) = create_funded_wallet(&mut provider);
 
     // a=12345, b=6789, deltaO = a - b
     let a = 12345u64;
@@ -70,6 +71,7 @@ fn test_convergence_proof_spend_valid() {
     let mut contract = RunarContract::new(artifact, vec![
         SdkValue::Bytes(r_a),
         SdkValue::Bytes(r_b),
+        SdkValue::Bytes(wallet.pub_key_hex.clone()), // owner
     ]);
 
     contract
@@ -83,7 +85,7 @@ fn test_convergence_proof_spend_valid() {
     let (spend_txid, _tx) = contract
         .call(
             "proveConvergence",
-            &[SdkValue::Int(delta_o)],
+            &[SdkValue::Auto, SdkValue::Int(delta_o)],
             &mut provider,
             &*signer,
             None,
@@ -101,7 +103,7 @@ fn test_convergence_proof_spend_invalid_rejected() {
     let artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts");
 
     let mut provider = create_provider();
-    let (signer, _wallet) = create_funded_wallet(&mut provider);
+    let (signer, wallet) = create_funded_wallet(&mut provider);
 
     let r_a = ec_mul_gen_point(12345);
     let r_b = ec_mul_gen_point(6789);
@@ -109,6 +111,7 @@ fn test_convergence_proof_spend_invalid_rejected() {
     let mut contract = RunarContract::new(artifact, vec![
         SdkValue::Bytes(r_a),
         SdkValue::Bytes(r_b),
+        SdkValue::Bytes(wallet.pub_key_hex.clone()), // owner
     ]);
 
     contract
@@ -123,7 +126,7 @@ fn test_convergence_proof_spend_invalid_rejected() {
     assert_only_change_rejected(&mut provider, 42, 12345 - 6789, |provider, delta_o| {
         contract.call(
             "proveConvergence",
-            &[SdkValue::Int(delta_o)],
+            &[SdkValue::Auto, SdkValue::Int(delta_o)],
             provider,
             &*signer,
             None,

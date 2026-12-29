@@ -30,14 +30,18 @@ test "ConvergenceProof_Deploy" {
     const rb_hex = "0000000000000000000000000000000000000000000000000000000000000005" ++
         "0000000000000000000000000000000000000000000000000000000000000002";
 
+    var wallet = try helpers.newWallet(allocator);
+    defer wallet.deinit();
+    const owner_hex = try wallet.pubKeyHex(allocator);
+    defer allocator.free(owner_hex);
+
     var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{
         .{ .bytes = ra_hex },
         .{ .bytes = rb_hex },
+        .{ .bytes = owner_hex },
     });
     defer contract.deinit();
 
-    var wallet = try helpers.newWallet(allocator);
-    defer wallet.deinit();
     const fund_txid = try helpers.fundWallet(allocator, &wallet, 1.0);
     defer allocator.free(fund_txid);
 
@@ -78,14 +82,18 @@ test "ConvergenceProof_SpendValidDelta" {
     const rb_hex = "1d845594f4686fbb7b0cc62daf790aff3d6000bde26ec1a267766c3d93d1aef3" ++
         "eae11ba6bd9dda02ef1340351847dc6c92450b36cd6a973425c09f9f3134d260";
 
+    var wallet = try helpers.newWallet(allocator);
+    defer wallet.deinit();
+    const owner_hex = try wallet.pubKeyHex(allocator);
+    defer allocator.free(owner_hex);
+
     var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{
         .{ .bytes = ra_hex },
         .{ .bytes = rb_hex },
+        .{ .bytes = owner_hex },
     });
     defer contract.deinit();
 
-    var wallet = try helpers.newWallet(allocator);
-    defer wallet.deinit();
     const fund_txid = try helpers.fundWallet(allocator, &wallet, 1.0);
     defer allocator.free(fund_txid);
 
@@ -100,6 +108,7 @@ test "ConvergenceProof_SpendValidDelta" {
     const call_txid = try contract.call(
         "proveConvergence",
         &[_]runar.StateValue{
+            .{ .int = 0 }, // sig: auto-sign
             .{ .int = 5556 },
         },
         rpc_provider.provider(),

@@ -110,6 +110,7 @@ fn build_call_args(
     let (leaf, proof) = tree.get_proof(SC_LEAF_IDX);
 
     vec![
+        SdkValue::Auto, // sig: computed by the SDK
         SdkValue::Bytes(new_state_root),
         SdkValue::Int(new_block_number),
         SdkValue::Bytes(batch_data_hash),
@@ -127,14 +128,15 @@ fn deploy_state_covenant() -> (RunarContract, Box<dyn runar_lang::sdk::Signer>, 
     let artifact = compile_contract("examples/ts/state-covenant/StateCovenant.runar.ts");
     let tree = build_test_tree();
 
+    let mut provider = create_provider();
+    let (signer, wallet) = create_funded_wallet(&mut provider);
+
     let mut contract = RunarContract::new(artifact, vec![
         SdkValue::Bytes(hex_zeros32()),
         SdkValue::Int(0),
         SdkValue::Bytes(tree.root.clone()),
+        SdkValue::Bytes(wallet.pub_key_hex.clone()), // owner
     ]);
-
-    let mut provider = create_provider();
-    let (signer, wallet) = create_funded_wallet(&mut provider);
 
     let (deploy_txid, _tx) = contract
         .deploy(
@@ -245,7 +247,7 @@ fn test_state_covenant_invalid_babybear_proof_rejected() {
 
     assert_only_change_rejected(&mut provider, 99999, bb_mul_field(1000000, 2000000), |provider, proof_field_c| {
         let mut args = build_call_args(&tree, &hex_zeros32(), 1);
-        args[6] = SdkValue::Int(proof_field_c);
+        args[7] = SdkValue::Int(proof_field_c);
         contract.call("advanceState", &args, provider, &*signer, None)
     });
 }
@@ -263,7 +265,7 @@ fn test_state_covenant_invalid_merkle_proof_rejected() {
 
     assert_only_change_rejected(&mut provider, wrong_leaf, right_leaf, |provider, merkle_leaf| {
         let mut args = build_call_args(&tree, &hex_zeros32(), 1);
-        args[7] = SdkValue::Bytes(merkle_leaf);
+        args[8] = SdkValue::Bytes(merkle_leaf);
         contract.call("advanceState", &args, provider, &*signer, None)
     });
 }
