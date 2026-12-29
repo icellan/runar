@@ -1557,7 +1557,7 @@ Each `examples/ruby/<name>/` directory contains a `.runar.rb` source plus an RSp
 | [`merkle-proof/`](../../examples/ruby/merkle-proof/)                                   | `merkle_root_sha256` / `merkle_root_hash256`, on-chain proof verification     |
 | [`p2blake3pkh/`](../../examples/ruby/p2blake3pkh/)                                     | BLAKE3 hash — `blake3_compress`, `blake3_hash`                                |
 | [`post-quantum-wots-naive-INSECURE/`](../../examples/ruby/post-quantum-wots-naive-INSECURE/) | INSECURE pedagogical: raw `verify_wots` with no transaction binding (do NOT use in production; see `post-quantum-wallet` for the correct pattern) |
-| [`post-quantum-wallet/`](../../examples/ruby/post-quantum-wallet/)                     | SLH-DSA (FIPS 205) — `verify_slh_dsa_sha2_*`                                  |
+| [`post-quantum-wallet/`](../../examples/ruby/post-quantum-wallet/)                     | SLH-DSA — `verify_slh_dsa_sha2_*`; 192/256 are not FIPS 205 (#137)                                  |
 | [`add-raw-output/`](../../examples/ruby/add-raw-output/)                               | `add_raw_output` — output with caller-specified script bytes                  |
 | [`state-covenant/`](../../examples/ruby/state-covenant/)                               | Covenant pattern — restricts how the contract can be spent                    |
 
