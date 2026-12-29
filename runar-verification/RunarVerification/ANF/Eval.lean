@@ -137,11 +137,11 @@ theorem runLoopP_eq_runLoop_of_noMethodCall
       intro hNo
       rw [runLoopP, runLoop]
       rw [evalBindingsP_eq_evalBindings_of_noMethodCall methods _ body hNo]
-      cases evalBindings { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      cases evalBindings (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok s' =>
           exact runLoopP_eq_runLoop_of_noMethodCall methods n body iterVar
-            { s' with params := s'.params.filter (·.fst != iterVar) } (cur + step) step hNo
+            (s'.exitLoopIter iterVar) (cur + step) step hNo
 
 end
 

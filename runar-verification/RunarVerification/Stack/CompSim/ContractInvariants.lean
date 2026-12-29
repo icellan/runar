@@ -319,7 +319,8 @@ private theorem dualAuth_eval0_iff (ownerKey backupKey sig : ByteArray) :
   simp only [evalBindingsP, evalValueP, lookupRef, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.addBinding,
-    List.find?, Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse, String.reduceBEq,
+    List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+    Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
   rw [hCall]
   cases Crypto.checkSig sig ownerKey <;> simp [Except.isOk, Except.toBool]
@@ -342,7 +343,8 @@ private theorem dualAuth_eval1_iff (ownerKey backupKey sig : ByteArray) :
   simp only [evalBindingsP, evalValueP, lookupRef, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.addBinding,
-    List.find?, Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse, String.reduceBEq,
+    List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+    Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
   rw [hCall]
   cases Crypto.checkSig sig backupKey <;> simp [Except.isOk, Except.toBool]

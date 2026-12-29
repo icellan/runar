@@ -39,15 +39,53 @@ open RunarVerification.ANF.Eval
 
 /-! ## Part A: Agreement relations -/
 
+private theorem contains_eq_of_count_eq {xs ys : List String} {x : String}
+    (h : xs.count x = ys.count x) : xs.contains x = ys.contains x := by
+  have h1 : (xs.contains x = true) ↔ 0 < xs.count x := by
+    rw [List.contains_iff_mem, List.count_pos_iff]
+  have h2 : (ys.contains x = true) ↔ 0 < ys.count x := by
+    rw [List.contains_iff_mem, List.count_pos_iff]
+  cases hx : xs.contains x <;> cases hy : ys.contains x
+  · rfl
+  · exfalso
+    have hPos : 0 < ys.count x := h2.mp hy
+    rw [← h] at hPos
+    have hT := h1.mpr hPos
+    rw [hx] at hT; cases hT
+  · exfalso
+    have hPos : 0 < xs.count x := h1.mp hx
+    rw [h] at hPos
+    have hT := h2.mpr hPos
+    rw [hy] at hT; cases hT
+  · rfl
+
+private theorem count_filter_ne_self (xs : List String) (nm : String) :
+    (xs.filter (· != nm)).count nm = 0 := by
+  rw [List.count_eq_zero]
+  simp
+
+private theorem count_filter_ne_other (xs : List String) (nm x : String) (hne : x ≠ nm) :
+    (xs.filter (· != nm)).count x = xs.count x := by
+  induction xs with
+  | nil => rfl
+  | cons a as ih =>
+      by_cases ha : a = nm
+      · subst ha
+        have hne2 : (a == x) = false := beq_false_of_ne (Ne.symm hne)
+        simp [List.count_cons, hne2, ih]
+      · have hne1 : (a != nm) = true := bne_iff_ne.mpr ha
+        simp [hne1, List.count_cons, ih]
+
 /-- `s1` and `s2` agree on everything except possibly bindings, and agree on the
-bindings named in `N`. -/
+bindings and active loop-iterator shadowing multiplicity of names in `N`. -/
 def PRel (N : List String) (s1 s2 : State) : Prop :=
   s1.params = s2.params ∧ s1.props = s2.props ∧ s1.outputs = s2.outputs ∧
   s1.txCtx = s2.txCtx ∧
-  ∀ x ∈ N, s1.lookupBinding x = s2.lookupBinding x
+  ∀ x ∈ N, s1.lookupBinding x = s2.lookupBinding x ∧
+    s1.shadowedIters.count x = s2.shadowedIters.count x
 
 theorem PRel.refl (N : List String) (s : State) : PRel N s s :=
-  ⟨rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+  ⟨rfl, rfl, rfl, rfl, fun _ _ => ⟨rfl, rfl⟩⟩
 
 theorem PRel.mono {N M : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (hsub : ∀ x ∈ M, x ∈ N) : PRel M s1 s2 :=
@@ -55,8 +93,10 @@ theorem PRel.mono {N M : List String} {s1 s2 : State} (h : PRel N s1 s2)
 
 theorem PRel.lookupRef_eq {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     {x : String} (hx : x ∈ N) : lookupRef s1 x = lookupRef s2 x := by
+  have ⟨hb, hc⟩ := h.2.2.2.2 x hx
+  have hs := contains_eq_of_count_eq hc
   unfold lookupRef State.resolveRef State.lookupParam State.lookupProp
-  rw [h.2.2.2.2 x hx, h.1, h.2.1]
+  rw [hb, hs, h.1, h.2.1]
 
 theorem PRel.mapM_lookupRef_eq {N : List String} {s1 s2 : State} (h : PRel N s1 s2) :
     ∀ (xs : List String), (∀ x ∈ xs, x ∈ N) →
@@ -73,10 +113,17 @@ theorem PRel.addBoth {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
   refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => ?_⟩
   rw [lookupBinding_addBinding, lookupBinding_addBinding]
   by_cases hnx : nm = x
-  · subst hnx; simp [hv hx]
+  · subst hnx
+    exact ⟨by simp [hv hx], by
+      show (s1.shadowedIters.filter (· != nm)).count nm = (s2.shadowedIters.filter (· != nm)).count nm
+      rw [count_filter_ne_self, count_filter_ne_self]⟩
   · have hb : (nm == x) = false := beq_false_of_ne hnx
+    have hne : x ≠ nm := Ne.symm hnx
     simp only [hb, Bool.false_eq_true, ↓reduceIte]
-    exact h.2.2.2.2 x hx
+    refine ⟨(h.2.2.2.2 x hx).1, ?_⟩
+    show (s1.shadowedIters.filter (· != nm)).count x = (s2.shadowedIters.filter (· != nm)).count x
+    rw [count_filter_ne_other _ nm x hne, count_filter_ne_other _ nm x hne]
+    exact (h.2.2.2.2 x hx).2
 
 theorem PRel.addLeft {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (nm : String) (v : Value) (hn : nm ∉ N) : PRel N (s1.addBinding nm v) s2 := by
@@ -85,14 +132,28 @@ theorem PRel.addLeft {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
   have hne : nm ≠ x := fun heq => hn (heq ▸ hx)
   have hb : (nm == x) = false := beq_false_of_ne hne
   simp only [hb, Bool.false_eq_true, ↓reduceIte]
-  exact h.2.2.2.2 x hx
+  refine ⟨(h.2.2.2.2 x hx).1, ?_⟩
+  show (s1.shadowedIters.filter (· != nm)).count x = s2.shadowedIters.count x
+  rw [count_filter_ne_other _ nm x (Ne.symm hne)]
+  exact (h.2.2.2.2 x hx).2
 
-theorem PRel.withParams {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
-    (f : List (String × Value) → List (String × Value)) :
-    PRel N { s1 with params := f s1.params } { s2 with params := f s2.params } := by
-  refine ⟨?_, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
-  show f s1.params = f s2.params
-  rw [h.1]
+theorem PRel.enterLoopIter {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
+    (iv : String) (cur : Int) :
+    PRel N (s1.enterLoopIter iv cur) (s2.enterLoopIter iv cur) := by
+  refine ⟨by show (iv, .vBigint cur) :: s1.params = (iv, .vBigint cur) :: s2.params; rw [h.1],
+    h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => ?_⟩
+  refine ⟨(h.2.2.2.2 x hx).1, ?_⟩
+  show (iv :: s1.shadowedIters).count x = (iv :: s2.shadowedIters).count x
+  simp only [List.count_cons, (h.2.2.2.2 x hx).2]
+
+theorem PRel.exitLoopIter {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
+    (iv : String) :
+    PRel N (s1.exitLoopIter iv) (s2.exitLoopIter iv) := by
+  refine ⟨by show s1.params.filter (·.fst != iv) = s2.params.filter (·.fst != iv); rw [h.1],
+    h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => ?_⟩
+  refine ⟨(h.2.2.2.2 x hx).1, ?_⟩
+  show (s1.shadowedIters.erase iv).count x = (s2.shadowedIters.erase iv).count x
+  rw [List.count_erase, List.count_erase, (h.2.2.2.2 x hx).2]
 
 /-- Every name in `B` is bound in `s.bindings`. -/
 def BoundIn (B : List String) (s : State) : Prop :=
@@ -192,10 +253,10 @@ structure EvalFam.Laws (F : EvalFam) : Prop where
     Except.bind (F.runL b iv n s st sp) (fun s' => .ok (.vBool true, s'))
   run0 : ∀ b iv s cur step, F.runL b iv 0 s cur step = .ok s
   runS : ∀ b iv n s cur step, F.runL b iv (n + 1) s cur step =
-    Except.bind (F.evB { s with params := (iv, .vBigint cur) :: s.params } b)
-      (fun s' => F.runL b iv n { s' with params := s'.params.filter (·.fst != iv) } (cur + step) step)
+    Except.bind (F.evB (s.enterLoopIter iv cur) b)
+      (fun s' => F.runL b iv n (s'.exitLoopIter iv) (cur + step) step)
   leafBind : ∀ s v val s', isNonNest v = true → F.evV s v = .ok (val, s') →
-    s'.bindings = s.bindings
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters
   safe : ∀ B s v, isSafeToDrop B v = true → BoundIn B s → ∃ val, F.evV s v = .ok (val, s)
 
 section Prefix
@@ -218,7 +279,7 @@ theorem runL_prefix (b : List ANFBinding) (iv : String)
       refine ⟨p2 ++ p1, ?_⟩
       rw [hp2]
       show p2 ++ s1.bindings = p2 ++ p1 ++ s.bindings
-      rw [hp1]; simp
+      rw [hp1]; simp [State.enterLoopIter]
 
 mutual
 
@@ -258,7 +319,7 @@ theorem evV_prefix : ∀ (v : ANFValue) (s s' : State) (val : Value),
   | .addOutput _ _ _, s, s', val, h | .addRawOutput _ _, s, s', val, h
   | .addDataOutput _ _, s, s', val, h | .arrayLiteral _, s, s', val, h
   | .rawScript _ _ _, s, s', val, h =>
-      ⟨[], by rw [L.leafBind s _ val s' rfl h]; rfl⟩
+      ⟨[], by rw [(L.leafBind s _ val s' rfl h).1]; rfl⟩
 
 /-- Binding-list evaluation only prepends bindings. -/
 theorem evB_prefix : ∀ (bs : List ANFBinding) (s s' : State),
@@ -492,28 +553,28 @@ theorem simLoop (b1 b2 : List ANFBinding) (iv : String) (sp : Int) (B N : List S
       exact ⟨hP, fun h => by cases h⟩
   | n + 1, s1, s2, cur, hP, hB => by
       rw [P.L1.runS, P.L2.runS]
-      have hPw := hP.withParams (fun ps => (iv, .vBigint cur) :: ps)
-      have hBw : BoundIn B { s1 with params := (iv, .vBigint cur) :: s1.params } :=
+      have hPw := hP.enterLoopIter iv cur
+      have hBw : BoundIn B (s1.enterLoopIter iv cur) :=
         hB.of_bindings_eq rfl
       have hR := hBody _ _ (hPw.mono (by
         intro x hx
         rcases List.mem_append.mp hx with h | h
         · exact hN x h
         · exact h)) hBw
-      cases hE1 : F1.evB { s1 with params := (iv, .vBigint cur) :: s1.params } b1 with
+      cases hE1 : F1.evB (s1.enterLoopIter iv cur) b1 with
       | error _ =>
-          cases hE2 : F2.evB { s2 with params := (iv, .vBigint cur) :: s2.params } b2 with
+          cases hE2 : F2.evB (s2.enterLoopIter iv cur) b2 with
           | error _ => simp [Except.bind, ResB]
           | ok _ => rw [hE1, hE2] at hR; simp [ResB] at hR
       | ok st1 =>
-          cases hE2 : F2.evB { s2 with params := (iv, .vBigint cur) :: s2.params } b2 with
+          cases hE2 : F2.evB (s2.enterLoopIter iv cur) b2 with
           | error _ => rw [hE1, hE2] at hR; simp [ResB] at hR
           | ok st2 =>
               rw [hE1, hE2] at hR
               simp only [Except.bind]
-              have hP' := hR.1.withParams (fun ps => ps.filter (·.fst != iv))
+              have hP' := hR.1.exitLoopIter iv
               obtain ⟨pre, hpre⟩ := evB_prefix P.L1 b1 _ st1 hE1
-              have hB' : BoundIn B { st1 with params := st1.params.filter (·.fst != iv) } :=
+              have hB' : BoundIn B (st1.exitLoopIter iv) :=
                 (hBw.of_prefix pre hpre).of_bindings_eq rfl
               exact simLoop b1 b2 iv sp B N hN hBody n _ _ (cur + sp) hP' hB'
 

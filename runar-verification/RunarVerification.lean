@@ -122,6 +122,7 @@ import RunarVerification.Stack.CompSim.FlagshipSecurityInvariants2
 import RunarVerification.Frontend.FullPipelineCapstone
 import RunarVerification.Stack.CompSim.Wave81Remediation
 import RunarVerification.Stack.CompSim.Wave82Remediation
+import RunarVerification.Stack.CompSim.Wave83Remediation
 import RunarVerification.AxiomAuditCmd
 
 /-!

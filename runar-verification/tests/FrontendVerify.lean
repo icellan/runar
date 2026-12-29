@@ -45,6 +45,15 @@ open RunarVerification.Stack.CompSim
 open RunarVerification.Frontend
 open RunarVerification.Frontend.Json
 
+/-- Wave 86: Explicit, narrow allowlist of contracts intentionally excluded from strict
+Pass-3 typecheck enforcement (`OversizeBigintShift` tests NEW-008 bigint bitwise shift
+over `~`/`<<` with non-minimal bigint operands). Every other contract MUST pass Pass 3. -/
+private def pass3IntentionalNegativeAllowlist : List String :=
+  ["OversizeBigintShift"]
+
+private def pass3AllowedToFail (contractName : String) : Bool :=
+  pass3IntentionalNegativeAllowlist.contains contractName
+
 private def initPropsOf (c : ContractAST) : List (String × Value) :=
   c.properties.filterMap fun prop =>
     match prop.initialValue with
@@ -258,6 +267,9 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
             let pass3Ok := Frontend.StatefulPass3MethodsVerify.typecheckSContractStrictM c
+            if !pass3Ok && !pass3AllowedToFail c.contractName then
+              IO.eprintln s!"FAIL [{c.contractName}]: stateful Pass-3 strict typecheck failed (pass3=false)"
+              return 1
             let cleanOk := checkStatefulProgramCleanStack certTarget
             if !cleanOk then
               IO.eprintln s!"FAIL [{c.contractName}]: stateful CLEANSTACK check failed"
@@ -341,6 +353,9 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
             let pass3Ok := Frontend.Pass3MethodsVerify.typecheckContractStrictM c
+            if !pass3Ok && !pass3AllowedToFail c.contractName then
+              IO.eprintln s!"FAIL [{c.contractName}]: stateless Pass-3 strict typecheck failed (pass3=false)"
+              return 1
             let cleanOk := checkStatelessProgramCleanStack certTarget ||
               (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
                | [m], some bs => CompSim.CleanStackParsed.checkCleanStackBytes bs m.params.length

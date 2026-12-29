@@ -1107,18 +1107,17 @@ private theorem evalBindingsPSNoCall_preserves_lookupParam
         intro s cur step s' hSz hNe hNoL h
         unfold ANF.Eval.runLoopPSNoCall at h
         simp only [Bind.bind, Except.bind] at h
-        let withIter : ANF.Eval.State := { s with params := (iv, .vBigint cur) :: s.params }
+        let withIter : ANF.Eval.State := s.enterLoopIter iv cur
         cases hB1 : ANF.Eval.evalBindingsPSNoCall props usesCodePart codePart withIter body with
         | error _ => rw [hB1] at h; cases h
         | ok sNext =>
             rw [hB1] at h
-            have hLkW : withIter.lookupParam nm = s.lookupParam nm := by
-              have hNeB : (iv == nm) = false := beq_false_of_ne hNe
-              simp [withIter, ANF.Eval.State.lookupParam, hNeB]
+            have hLkW : withIter.lookupParam nm = s.lookupParam nm :=
+              ANF.Eval.State.lookupParam_enterLoopIter_ne s iv nm cur (Ne.symm hNe)
             have hLkN : sNext.lookupParam nm = withIter.lookupParam nm :=
               (ih _ hSz).2.1 withIter body sNext (Nat.le_refl _) hNoL hB1
-            have hLkStrip : ({ sNext with params := sNext.params.filter (·.fst != iv) }).lookupParam nm = sNext.lookupParam nm := by
-              unfold ANF.Eval.State.lookupParam; dsimp only; rw [find?_filter_ne nm iv sNext.params hNe]
+            have hLkStrip : (sNext.exitLoopIter iv).lookupParam nm = sNext.lookupParam nm :=
+              ANF.Eval.State.lookupParam_exitLoopIter_ne sNext iv nm (Ne.symm hNe)
             exact (ihK _ (cur + step) step s' hSz hNe hNoL h).trans (hLkStrip.trans (hLkN.trans hLkW))
   have hV : ∀ (s : ANF.Eval.State) (v : ANFValue) (res : Value) (s' : ANF.Eval.State),
       sizeOf v ≤ n →
@@ -1155,7 +1154,7 @@ private theorem evalBindingsPSNoCall_preserves_lookupParam
         unfold ANF.Eval.evalValuePSNoCall at h
         cases h1 : ANF.Eval.lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
         rw [h1] at h; dsimp only [Bind.bind, Except.bind] at h
-        cases h2 : ANF.Eval.evalUnaryOp op ov rt with
+        cases h2 : ANF.Eval.evalUnaryOpStateful op ov rt with
         | error _ => rw [h2] at h; cases h
         | ok _ => rw [h2] at h; simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rw [← h.2]
     | call fn args =>
@@ -1345,18 +1344,17 @@ private theorem evalBindingsPS_preserves_lookupParam
         intro s cur step s' hSz hNe hNoL h
         unfold ANF.Eval.runLoopPS at h
         simp only [Bind.bind, Except.bind] at h
-        let withIter : ANF.Eval.State := { s with params := (iv, .vBigint cur) :: s.params }
+        let withIter : ANF.Eval.State := s.enterLoopIter iv cur
         cases hB1 : ANF.Eval.evalBindingsPS props usesCodePart codePart methods withIter body with
         | error _ => rw [hB1] at h; cases h
         | ok sNext =>
             rw [hB1] at h
-            have hLkW : withIter.lookupParam nm = s.lookupParam nm := by
-              have hNeB : (iv == nm) = false := beq_false_of_ne hNe
-              simp [withIter, ANF.Eval.State.lookupParam, hNeB]
+            have hLkW : withIter.lookupParam nm = s.lookupParam nm :=
+              ANF.Eval.State.lookupParam_enterLoopIter_ne s iv nm cur (Ne.symm hNe)
             have hLkN : sNext.lookupParam nm = withIter.lookupParam nm :=
               (ih _ hSz).2.1 withIter body sNext (Nat.le_refl _) hNoL hB1
-            have hLkStrip : ({ sNext with params := sNext.params.filter (·.fst != iv) }).lookupParam nm = sNext.lookupParam nm := by
-              unfold ANF.Eval.State.lookupParam; dsimp only; rw [find?_filter_ne nm iv sNext.params hNe]
+            have hLkStrip : (sNext.exitLoopIter iv).lookupParam nm = sNext.lookupParam nm :=
+              ANF.Eval.State.lookupParam_exitLoopIter_ne sNext iv nm (Ne.symm hNe)
             exact (ihK _ (cur + step) step s' hSz hNe hNoL h).trans (hLkStrip.trans (hLkN.trans hLkW))
   have hV : ∀ (s : ANF.Eval.State) (v : ANFValue) (res : Value) (s' : ANF.Eval.State),
       sizeOf v ≤ n →
@@ -1694,7 +1692,7 @@ theorem evalBindingsPS_hashOutputsEpilogue_commits
                       simp only [s1, ANF.Eval.State.lookupBinding, ANF.Eval.State.addBinding, List.find?_cons, h1]
                       exact hNoShad
                     have hLP1 : s1.lookupParam "txPreimage" = some (.vBytes pre) := hLkPreParam
-                    rw [hLB1, hLP1]; rfl
+                    rw [hLB1, hLP1]; cases s1.shadowedIters.contains "txPreimage" <;> rfl
                   rw [hLkPre1] at hOk; dsimp only at hOk
                   rw [callBuiltinStateful?_outputHashExt_eq codePart ep.extFn pre s1.txCtx hExtFn] at hOk
                   by_cases hLt40 : pre.size < 40

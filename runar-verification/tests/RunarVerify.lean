@@ -66,12 +66,18 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false
     if fold then
       match q.methods.filter (·.isPublic) with
       | [_] =>
-          if CompSim.compSimCFVerifiedB q then
+          if CompSim.compSimStraightLineVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees"
+          else if CompSim.compSimCFVerifiedB q then
             some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees"
+          else if CompSim.compSimStatefulLowSVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS"
           else none
       | _ :: _ :: _ =>
           if CompSim.compSimDispatchVerifiedB q then
             some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees"
+          else if CompSim.compSimStatefulDispatchVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS"
           else none
       | [] => none
     else
@@ -87,6 +93,8 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false
       | _ :: _ :: _ =>
           if CompSim.compSimDispatchVerifiedB q then
             some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_dispatch_acceptAgrees"
+          else if CompSim.compSimStatefulDispatchVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS"
           else none
       | [] => none
   else
@@ -160,8 +168,12 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_cf_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_dispatch_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees
   let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_nestedCall_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_wotsTail_acceptAgreesClean
@@ -952,6 +964,49 @@ private def parseInscriptionOpt (j : Lean.Json) :
       | some dBytes => return some { contentType := ct.toUTF8, data := dBytes }
       | none => throw s!"invalid hex in inscription.dataHex: {dHex}"
 
+/-- Wave 85: Optional `stateFields` + `stateValues` derivation in `--verify-deployed`
+matching `packages/runar-sdk/src/state.ts` `serializeState`. -/
+private def parseDerivedStateOpt (j : Lean.Json) : Except String (Option ByteArray) := do
+  match getOptJsonField j "stateFields", getOptJsonField j "stateValues" with
+  | some sfJ, some svJ =>
+      let sfArr ← sfJ.getArr?
+      if sfArr.isEmpty then return none
+      let mut fields : List CompSim.DeployedLockingScriptCapstone.SdkStateField := []
+      for item in sfArr do
+        let nm ← (← item.getObjVal? "name").getStr?
+        let ty ← (← item.getObjVal? "type").getStr?
+        let idx ← parseNatField item "index"
+        fields := fields ++ [{ name := nm, type := ty, index := idx }]
+      let mut vals : List (String × CompSim.DeployedLockingScriptCapstone.SdkStateVal) := []
+      for f in fields do
+        let vj ← svJ.getObjVal? f.name
+        let parsed ←
+          if f.type == "bigint" then
+            match vj.getInt? with
+            | .ok i => pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.int i)
+            | .error _ =>
+                let s ← vj.getStr?
+                match s.toInt? with
+                | some i => pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.int i)
+                | none => throw s!"invalid bigint stateValues.{f.name}: {s}"
+          else if f.type == "boolean" then
+            let b ← vj.getBool?
+            pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.bool b)
+          else
+            let s ← vj.getStr?
+            let norm := normalizeHex s
+            if norm.isEmpty then pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.bytes ByteArray.empty)
+            else match ANF.parseHex? norm with
+              | some bs => pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.bytes bs)
+              | none => throw s!"invalid hex in stateValues.{f.name}: {s}"
+        vals := vals ++ [(f.name, parsed)]
+      let lookup (nm : String) : Option CompSim.DeployedLockingScriptCapstone.SdkStateVal :=
+        (vals.find? (fun kv => kv.1 == nm)).map Prod.snd
+      match CompSim.DeployedLockingScriptCapstone.sdkSerializeState fields lookup with
+      | some bs => return some bs
+      | none => throw "sdkSerializeState failed (out-of-range bigint or invalid fixed-width state field)"
+  | _, _ => return none
+
 /-- Translation-validate a concrete deployed locking script specification JSON against Lean's
 verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ template IR certification).
 Wave 77B strictness:
@@ -993,7 +1048,7 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
           if slot.paramIndex ≥ encArgs.size then
             throw s!"missing encodedConstructorArgs[{slot.paramIndex}] (only {encArgs.size} provided)"
         let ins? ← parseInscriptionOpt j
-        let state? ← match getOptJsonField j "stateHex" with
+        let stateRaw? ← match getOptJsonField j "stateHex" with
           | none => pure none
           | some sv =>
               let sh ← sv.getStr?
@@ -1002,6 +1057,13 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
               else match ANF.parseHex? norm with
                 | some sb => pure (some sb)
                 | none => throw "invalid hex in stateHex"
+        let derivedState? ← parseDerivedStateOpt j
+        let state? ← match derivedState?, stateRaw? with
+          | some ds, some rs =>
+              if ds == rs then pure (some ds)
+              else throw s!"stateHex mismatch against derived initial state from stateFields (derived={ANF.toHex ds}, stateHex={ANF.toHex rs})"
+          | some ds, none => pure (some ds)
+          | none, rs? => pure rs?
         pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?)) with
       | .error e => fail nm e
       | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?) =>
@@ -1124,6 +1186,17 @@ private def runVerifyDeployedSelfChecks : Array String := Id.run do
   let rTampered := verifyDeployedJson tamperedSpec false false false false true
   if rTampered.ok || rTampered.deployedByteMatch then
     errs := errs.push "[verify-deployed] tampered deployed script was unexpectedly accepted"
+  -- Wave 85: `stateFields` + `stateValues` derivation & cross-check
+  let stateDerivedValid :=
+    "{\"name\":\"sample-state-derived\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686a2a00000000000000\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":1}],\"stateValues\":{\"count\":\"42\"},\"stateHex\":\"2a00000000000000\"}"
+  let rStateOk := verifyDeployedJson stateDerivedValid false false false false true
+  if !rStateOk.ok || !rStateOk.assemblyMatch then
+    errs := errs.push s!"[verify-deployed] valid stateFields derivation rejected: {rStateOk.error.getD "unknown"}"
+  let stateDerivedTampered :=
+    "{\"name\":\"sample-state-tampered\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686a2b00000000000000\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":1}],\"stateValues\":{\"count\":\"42\"},\"stateHex\":\"2b00000000000000\"}"
+  let rStateBad := verifyDeployedJson stateDerivedTampered false false false false true
+  if rStateBad.ok then
+    errs := errs.push "[verify-deployed] mismatched stateHex vs stateFields+stateValues was unexpectedly accepted"
   return errs
 
 private def constValueEq : ConstValue → ConstValue → Bool
@@ -1181,12 +1254,14 @@ private def anfProgramFoldUnchanged (p pFold : ANFProgram) : Bool :=
 
 private structure SelfTestFixtureOutcome where
   offOk : Bool := false
+  offDirect : Bool := false
   offByteExact : Bool := false
   offCleanStack : Bool := false
   offMinimalData : Bool := false
   offFullWrapper : Bool := false
   offPinAligned : Bool := false
   onOk : Bool := false
+  onDirect : Bool := false
   onCleanStack : Bool := false
   onMinimalData : Bool := false
   onFullWrapper : Bool := false
@@ -1205,7 +1280,7 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
       -- CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned on ALL 102 in-scope fixtures!
       let rOff := verifyParsed name false false p (some hexStr)
       if rOff.ok then
-        out := { out with offOk := true }
+        out := { out with offOk := true, offDirect := (rOff.cert.map (·.deploymentMode == "direct")).getD false }
         if rOff.byteMatch == some true then
           out := { out with offByteExact := true }
         else
@@ -1249,7 +1324,7 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
       if rOff.ok && foldUnchanged && rOn.ok then
         out := { out with foldReused := true }
       if rOn.ok then
-        out := { out with onOk := true }
+        out := { out with onOk := true, onDirect := (rOn.cert.map (·.deploymentMode == "direct")).getD false }
         if let some h := rOn.hardening then
           if h.cleanStack then out := { out with onCleanStack := true }
           else out := { out with failures := out.failures.push s!"[fold-on] {name}: CLEANSTACK check failed" }
@@ -1292,12 +1367,14 @@ def runSelfTest : IO UInt32 := do
   let witnessTask := Task.spawn fun _ => CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
 
   let mut offCertified := 0
+  let mut offDirect := 0
   let mut offByteExact := 0
   let mut offCleanStack := 0
   let mut offMinimalData := 0
   let mut offFullWrapper := 0
   let mut offPinAligned := 0
   let mut onCertified := 0
+  let mut onDirect := 0
   let mut onCleanStack := 0
   let mut onMinimalData := 0
   let mut onFullWrapper := 0
@@ -1309,12 +1386,14 @@ def runSelfTest : IO UInt32 := do
   for t in tasks do
     let o := t.get
     if o.offOk then offCertified := offCertified + 1
+    if o.offOk && o.offDirect then offDirect := offDirect + 1
     if o.offByteExact then offByteExact := offByteExact + 1
     if o.offCleanStack then offCleanStack := offCleanStack + 1
     if o.offMinimalData then offMinimalData := offMinimalData + 1
     if o.offFullWrapper then offFullWrapper := offFullWrapper + 1
     if o.offPinAligned then offPinAligned := offPinAligned + 1
     if o.onOk then onCertified := onCertified + 1
+    if o.onOk && o.onDirect then onDirect := onDirect + 1
     if o.onCleanStack then onCleanStack := onCleanStack + 1
     if o.onMinimalData then onMinimalData := onMinimalData + 1
     if o.onFullWrapper then onFullWrapper := onFullWrapper + 1
@@ -1328,11 +1407,13 @@ def runSelfTest : IO UInt32 := do
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
         failures := failures.push s!"[concrete-witness] {wr.contractName}: {wr.detail}"
-  -- Wave 72B: `--verify-deployed` valid + tampered checks
+  -- Wave 72B & Wave 85: `--verify-deployed` valid + tampered + state-derivation checks
   for dErr in runVerifyDeployedSelfChecks do
     failures := failures.push dErr
 
-  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}, foldReused={foldReused}, foldRecompiled={foldRecompiled}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
+  let offCanonical := offCertified - offDirect
+  let onCanonical := onCertified - onDirect
+  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified (direct={offDirect}, canonical-ctor={offCanonical}, {offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (direct={onDirect}, canonical-ctor={onCanonical}, cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}, foldReused={foldReused}, foldRecompiled={foldRecompiled}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
   for f in failures do
     IO.println s!"  FAIL: {f}"
   return if failures.isEmpty then 0 else 1
@@ -1361,6 +1442,8 @@ def runBatch (manifestPath : String) (fold ecOpt jsonOut allowUncertified requir
   let total := results.size
   let passed := (results.filter (·.ok)).size
   let certified := (results.filter (·.certified)).size
+  let directCertified := (results.filter (fun r => r.certified && (r.cert.map (·.deploymentMode == "direct")).getD false)).size
+  let canonicalCtorCertified := certified - directCertified
   let cleanStacked := (results.filter (fun r => match r.hardening with | some h => h.cleanStack | none => false)).size
   let minimalDataed := (results.filter (fun r => match r.hardening with | some h => h.minimalData | none => false)).size
   let fullWrapped := (results.filter (fun r => match r.hardening with | some h => h.fullWrapper | none => false)).size
@@ -1368,9 +1451,9 @@ def runBatch (manifestPath : String) (fold ecOpt jsonOut allowUncertified requir
   let byteMismatched := (results.filter (fun r => r.byteMatch == some false)).size
   if jsonOut then
     let items := String.intercalate "," (results.toList.map VerifyResult.toJson)
-    IO.println s!"\{\"total\":{total},\"passed\":{passed},\"certified\":{certified},\"cleanStack\":{cleanStacked},\"minimalData\":{minimalDataed},\"fullWrapper\":{fullWrapped},\"byteMatched\":{byteMatched},\"byteMismatched\":{byteMismatched},\"results\":[{items}]}"
+    IO.println s!"\{\"total\":{total},\"passed\":{passed},\"certified\":{certified},\"directCertified\":{directCertified},\"canonicalCtorCertified\":{canonicalCtorCertified},\"cleanStack\":{cleanStacked},\"minimalData\":{minimalDataed},\"fullWrapper\":{fullWrapped},\"byteMatched\":{byteMatched},\"byteMismatched\":{byteMismatched},\"results\":[{items}]}"
   else
-    IO.println s!"runarVerify --batch: {passed}/{total} passed ({certified}/{total} zero-axiom certified, cleanStack={cleanStacked}/{total}, minimalData={minimalDataed}/{total}, fullWrapper={fullWrapped}/{total}, {byteMatched} byte-matched, {byteMismatched} byte-mismatched)"
+    IO.println s!"runarVerify --batch: {passed}/{total} passed ({certified}/{total} zero-axiom certified: direct={directCertified}, canonical-ctor={canonicalCtorCertified}; cleanStack={cleanStacked}/{total}, minimalData={minimalDataed}/{total}, fullWrapper={fullWrapped}/{total}, {byteMatched} byte-matched, {byteMismatched} byte-mismatched)"
     for r in results do
       if !r.ok then
         IO.println s!"  FAIL {r.name}: {r.error.getD "unknown"}"

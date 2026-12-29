@@ -974,15 +974,15 @@ export class TS_AST_StatefulMultiOutput extends StatefulSmartContract {
 ];
 
 /**
- * Wave 17 + Wave 21b + Wave 26a + Wave 28 + Wave 32 + Wave 33 Conformance Corpus Suite:
- * 98 fast/standard + 4 multi-MB (`--include-large`) = **102 real `.runar.ts`
- * conformance fixtures** (100% of all 102 in-scope fixtures) verified BYTE-EXACT
+ * Wave 17 + Wave 21b + Wave 26a + Wave 28 + Wave 32 + Wave 33 + Wave 83 Conformance Corpus Suite:
+ * 99 fast/standard + 4 multi-MB (`--include-large`) = **103 real `.runar.ts`
+ * conformance fixtures** (100% of all 103 in-scope fixtures) verified BYTE-EXACT
  * (`--hex-file`) AND zero-axiom certified (`ast_to_script_*` / `ast_to_script_stateful*`)
  * from real Pass-3 TS ASTs through Lean's verified Pass 4 → Pass 4.25 → Pass 4.5 (EC
  * optimizer, always-on) → Pass 5 → Pass 6 pipeline with default TS compilation.
  */
 const CORPUS_FIXTURES: string[] = [
-  // 51 fast/standard stateless conformance fixtures (byte-exact + zero-axiom certified)
+  // 52 fast/standard stateless conformance fixtures (byte-exact + zero-axiom certified)
   'arithmetic',
   'asm-raw-script',
   'babybear',
@@ -1003,6 +1003,7 @@ const CORPUS_FIXTURES: string[] = [
   'escrow',
   'fixed-array-index',
   'go-dsl-bytestring-literal',
+  'helper-loop-iterator-shadow',
   'hex-to-bytes-initializer',
   'if-else',
   'if-without-else',

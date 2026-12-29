@@ -482,6 +482,47 @@ def computeStateOutputChecked (codePart stateBytes : ByteArray) (newAmount : Int
   let vi ← encodeVarIntChecked script.size
   .ok (amt8 ++ vi ++ script)
 
+/-- Exact `computeStateOutputHash(preimage, stateBytes)` output hash matching
+`Stack.Lower.lowerComputeStateOutputHashOps` (Wave 84 / F-0052). Extracts the
+8-byte LE satoshis from the preimage (`size - 52 .. size - 44`), builds the
+continuation output (omitting `0x6a` when `hasState = false`), and returns
+`hash256` of the serialized output. -/
+def computeStateOutputHashChecked (codePart preBytes stateBytes : ByteArray)
+    (hasState : Bool := true) : EvalResult ByteArray := do
+  if preBytes.size < 52 then
+    .error (.unsupported "OP_SPLIT out of bounds")
+  else
+    let amt8 := preBytes.extract (preBytes.size - 52) (preBytes.size - 44)
+    let script :=
+      if hasState then codePart ++ ByteArray.mk #[0x6a] ++ stateBytes
+      else codePart ++ stateBytes
+    let vi ← encodeVarIntChecked script.size
+    .ok (Crypto.hash256 (amt8 ++ vi ++ script))
+
+/-- Stateful unary operator semantics (Wave 84 / F-0048): extends `evalUnaryOp`
+so logical negation `!` also accepts `.vBigint` values decoded via `OP_BIN2NUM`
+from 1-byte mutable `boolean` state fields (matching Bitcoin Script `OP_NOT`
+via `asBool?`: `0 ↦ true`, non-zero ↦ `false`). -/
+def evalUnaryOpStateful (op : String) (operand : Value) (resultType : Option String) :
+    EvalResult Value :=
+  match op, operand with
+  | "!", .vBigint i => .ok (.vBool (decide (i == 0)))
+  | _, _ => evalUnaryOp op operand resultType
+
+theorem evalUnaryOpStateful_of_evalUnaryOp {op : String} {ov v : Value} {rt : Option String}
+    (h : evalUnaryOp op ov rt = .ok v) : evalUnaryOpStateful op ov rt = .ok v := by
+  unfold evalUnaryOpStateful
+  split
+  · simp [evalUnaryOp] at h
+  · exact h
+
+theorem evalUnaryOpStateful_not_vOpaque (op : String) (a : Value) (rt : Option String) {v : Value}
+    (h : evalUnaryOpStateful op a rt = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  unfold evalUnaryOpStateful at h
+  split at h
+  · injection h with h; subst h; intro b hb; cases hb
+  · exact evalUnaryOp_not_vOpaque op a rt h
+
 /-- Exact `add_raw_output` / `add_data_output` output serialization matching
 `Stack.Lower.lowerAddRawOutputOpsLive`. -/
 def buildRawOutputChecked (satoshis : Int) (scriptBytes : ByteArray) :
@@ -538,13 +579,14 @@ def log2Stateful (n : Int) : EvalResult (Option Value) :=
 `ANF.Eval.callBuiltin?`. -/
 def isStatefulBuiltinOverride (func : String) : Bool :=
   func.startsWith "extract" ||
-  func == "computeStateOutput" || func == "buildChangeOutput" ||
+  func == "computeStateOutput" || func == "computeStateOutputHash" || func == "buildChangeOutput" ||
   func == "len" || func == "pow" || func == "sqrt" || func == "gcd" || func == "log2"
 
 /-- Stateful builtin call dispatch: handles BIP-143 preimage extractors,
-`computeStateOutput` (with live `codePart`), `buildChangeOutput` (with
-checked `num2binEncode?`), numeric-aware `len` (N-384), and domain-checked
-math builtins (`pow`, `sqrt`, `gcd`, `log2`), falling through to `ANF.Eval.callBuiltin?`. -/
+`computeStateOutput` / `computeStateOutputHash` (with live `codePart`),
+`buildChangeOutput` (with checked `num2binEncode?`), numeric-aware `len`
+(N-384), and domain-checked math builtins (`pow`, `sqrt`, `gcd`, `log2`),
+falling through to `ANF.Eval.callBuiltin?`. -/
 def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Value)
     (txCtx : ByteArray := ByteArray.empty) (hasState : Bool := true) :
     EvalResult (Option Value) :=
@@ -558,6 +600,15 @@ def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Val
             match valueAsBytesNum? stateV, valueAsNum? amtV with
             | some stateBytes, some amt => do
                 let out ← computeStateOutputChecked codePart stateBytes amt hasState
+                .ok (some (.vBytes out))
+            | _, _ => .ok none
+        | _ => .ok none
+    | "computeStateOutputHash" =>
+        match args with
+        | [preV, stateV] =>
+            match valueAsBytesNum? preV, valueAsBytesNum? stateV with
+            | some preBytes, some stateBytes => do
+                let out ← computeStateOutputHashChecked codePart preBytes stateBytes hasState
                 .ok (some (.vBytes out))
             | _, _ => .ok none
         | _ => .ok none
@@ -601,7 +652,7 @@ theorem callBuiltinStateful?_of_not_override {cp : ByteArray} {func : String} {a
     callBuiltinStateful? cp func args txCtx hasState = callBuiltin? func args txCtx := by
   unfold isStatefulBuiltinOverride at h
   simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨hExt, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hExt, h1⟩, h1b⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
   unfold callBuiltinStateful?
   rw [hExt]; simp only [Bool.false_eq_true, ↓reduceIte]
 
@@ -635,7 +686,7 @@ def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart
       return (v, s)
   | .unaryOp op operand rt => do
       let ov ← lookupRef s operand
-      let v ← evalUnaryOp op ov rt
+      let v ← evalUnaryOpStateful op ov rt
       return (v, s)
   | .call func args => do
       let argVals ← args.mapM (lookupRef s)
@@ -745,9 +796,9 @@ def runLoopPSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
     Nat → State → Int → Int → EvalResult State
   | 0, s, _, _ => .ok s
   | remaining + 1, s, cur, step => do
-      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       let sNext ← evalBindingsPSNoCall props usesCodePart codePart withIter body
-      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      let stripped : State := sNext.exitLoopIter iterVar
       runLoopPSNoCall props usesCodePart codePart iterVar body remaining stripped (cur + step) step
 
 end
@@ -818,7 +869,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       return (v, s)
   | .unaryOp op operand rt => do
       let ov ← lookupRef s operand
-      let v ← evalUnaryOp op ov rt
+      let v ← evalUnaryOpStateful op ov rt
       return (v, s)
   | .call func args => do
       let argVals ← args.mapM (lookupRef s)
@@ -931,9 +982,9 @@ def runLoopPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
     Nat → State → Int → Int → EvalResult State
   | 0, s, _, _ => .ok s
   | remaining + 1, s, cur, step => do
-      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       let sNext ← evalBindingsPS props usesCodePart codePart methods withIter body
-      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      let stripped : State := sNext.exitLoopIter iterVar
       runLoopPS props usesCodePart codePart methods iterVar body remaining stripped (cur + step) step
 
 end
@@ -1002,12 +1053,12 @@ theorem runLoopPSNoCall_eq_runLoopPS (props : List ANFProperty) (uc : Bool)
   | n + 1, s, cur, step => by
       unfold runLoopPSNoCall runLoopPS
       dsimp only [Bind.bind, Except.bind]
-      rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body hNo]
-      cases evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods (s.enterLoopIter iterVar cur) body hNo]
+      cases evalBindingsPS props uc cp methods (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok sNext =>
           exact runLoopPSNoCall_eq_runLoopPS props uc cp methods iterVar body hNo n
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+            (sNext.exitLoopIter iterVar) (cur + step) step
 
 end
 

@@ -3650,8 +3650,251 @@ private def sampleLenOnlyArtifact : SdkArtifact :=
 #guard sdkBuildCodeScript sampleLenOnlyArtifact (fun _ => ByteArray.empty) none ==
   some (ByteArray.mk #[0x04, 0x09, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69, 0x51])
 
+/-! ## Part 5 (Wave 85): SDK Initial State Serialization Model (`packages/runar-sdk/src/state.ts`) -/
+
+/-- Scalar state field metadata mirroring `StateField` in `runar-ir-schema`. -/
+structure SdkStateField where
+  name : String
+  type : String
+  index : Nat
+  deriving DecidableEq, Repr
+
+/-- Typed initial state value supplied at deployment time. -/
+inductive SdkStateVal where
+  | int (n : Int)
+  | bool (b : Bool)
+  | bytes (bs : ByteArray)
+  deriving DecidableEq
+
+/-- Fixed raw byte width for fixed-size byte state types, mirroring `STATE_FIELD_WIDTHS`
+in `packages/runar-ir-schema`. -/
+def sdkRawStateWidth? : String → Option Nat
+  | "PubKey" => some 33
+  | "Addr" | "Ripemd160" => some 20
+  | "Sha256" => some 32
+  | "Point" | "P256Point" => some 64
+  | "P384Point" => some 96
+  | _ => none
+
+/-- Exact 8-byte LE sign-magnitude integer encoder mirroring `encodeNum2Bin(n, 8)` in
+`packages/runar-sdk/src/state.ts`. Fails closed if `|n| ≥ 2^63` so an out-of-range
+state value can never silently wrap or flip sign on chain. -/
+def sdkEncodeNum2Bin8 (n : Int) : Option ByteArray :=
+  let limit : Int := 9223372036854775808 -- 2^63
+  if n ≥ limit || n ≤ -limit then none
+  else
+    let neg := n < 0
+    let absVal : Nat := n.natAbs
+    let b0 : UInt8 := UInt8.ofNat (absVal % 256)
+    let b1 : UInt8 := UInt8.ofNat ((absVal / 256) % 256)
+    let b2 : UInt8 := UInt8.ofNat ((absVal / 65536) % 256)
+    let b3 : UInt8 := UInt8.ofNat ((absVal / 16777216) % 256)
+    let b4 : UInt8 := UInt8.ofNat ((absVal / 4294967296) % 256)
+    let b5 : UInt8 := UInt8.ofNat ((absVal / 1099511627776) % 256)
+    let b6 : UInt8 := UInt8.ofNat ((absVal / 281474976710656) % 256)
+    let b7raw : UInt8 := UInt8.ofNat ((absVal / 72057594037927936) % 256)
+    let b7 : UInt8 := if neg then b7raw ||| 0x80 else b7raw
+    some (ByteArray.mk #[b0, b1, b2, b3, b4, b5, b6, b7])
+
+theorem sdkEncodeNum2Bin8_size (n : Int) (bs : ByteArray)
+    (h : sdkEncodeNum2Bin8 n = some bs) : bs.size = 8 := by
+  unfold sdkEncodeNum2Bin8 at h
+  dsimp only at h
+  split at h
+  · cases h
+  · injection h with hEq; rw [← hEq]; rfl
+
+/-- Variable-length `<len><data>` state-section framing mirroring `encodePushDataState` in
+`packages/runar-sdk/src/state.ts` (deliberately NOT MINIMALDATA per #110, matching the
+compiler's on-chain state codec). -/
+def sdkEncodePushDataState (bs : ByteArray) : ByteArray :=
+  let len := bs.size
+  if len == 0 then ByteArray.mk #[0x00]
+  else if len ≤ 75 then ByteArray.mk #[UInt8.ofNat len] ++ bs
+  else if len ≤ 0xff then ByteArray.mk #[0x4c, UInt8.ofNat len] ++ bs
+  else if len ≤ 0xffff then
+    ByteArray.mk #[0x4d, UInt8.ofNat (len % 256), UInt8.ofNat (len / 256)] ++ bs
+  else
+    ByteArray.mk #[0x4e,
+      UInt8.ofNat (len % 256),
+      UInt8.ofNat ((len / 256) % 256),
+      UInt8.ofNat ((len / 65536) % 256),
+      UInt8.ofNat ((len / 16777216) % 256)] ++ bs
+
+theorem sdkEncodePushDataState_size_pos (bs : ByteArray) :
+    (sdkEncodePushDataState bs).size > 0 := by
+  unfold sdkEncodePushDataState
+  dsimp only
+  split
+  · decide
+  · split
+    · rw [ByteArray.size_append]; change (ByteArray.mk #[_]).size + bs.size > 0
+      have : (ByteArray.mk #[UInt8.ofNat bs.size]).size = 1 := rfl; omega
+    · split
+      · rw [ByteArray.size_append]
+        have : (ByteArray.mk #[0x4c, UInt8.ofNat bs.size]).size = 2 := rfl; omega
+      · split
+        · rw [ByteArray.size_append]
+          have : (ByteArray.mk #[0x4d, UInt8.ofNat (bs.size % 256), UInt8.ofNat (bs.size / 256)]).size = 3 := rfl; omega
+        · rw [ByteArray.size_append]
+          have : (ByteArray.mk #[0x4e, UInt8.ofNat (bs.size % 256), UInt8.ofNat (bs.size / 256 % 256),
+            UInt8.ofNat (bs.size / 65536 % 256), UInt8.ofNat (bs.size / 16777216 % 256)]).size = 5 := rfl; omega
+
+/-- Encode a single typed state field mirroring `encodeStateValue` in
+`packages/runar-sdk/src/state.ts`. -/
+def sdkEncodeStateVal (ty : String) (v : SdkStateVal) : Option ByteArray :=
+  match v with
+  | .int n => if ty == "bigint" then sdkEncodeNum2Bin8 n else none
+  | .bool b => if ty == "boolean" then some (ByteArray.mk #[if b then 0x01 else 0x00]) else none
+  | .bytes bs =>
+      match sdkRawStateWidth? ty with
+      | some w => if bs.size == w then some bs else none
+      | none =>
+          if ty == "bigint" || ty == "boolean" then none
+          else some (sdkEncodePushDataState bs)
+
+theorem sdkEncodeStateVal_size_pos (ty : String) (v : SdkStateVal) (bs : ByteArray)
+    (h : sdkEncodeStateVal ty v = some bs) : bs.size > 0 := by
+  cases v with
+  | int n =>
+      simp only [sdkEncodeStateVal] at h
+      split at h
+      · rw [sdkEncodeNum2Bin8_size n bs h]; omega
+      · cases h
+  | bool b =>
+      simp only [sdkEncodeStateVal] at h
+      split at h
+      · injection h with hEq; rw [← hEq]
+        cases b <;> decide
+      · cases h
+  | bytes raw =>
+      simp only [sdkEncodeStateVal] at h
+      cases hW : sdkRawStateWidth? ty with
+      | some w =>
+          have hWPos : w > 0 := by
+            unfold sdkRawStateWidth? at hW
+            split at hW <;> simp at hW <;> omega
+          rw [hW] at h
+          dsimp only at h
+          by_cases hSz : raw.size = w
+          · simp only [hSz, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at h
+            rw [← h]; omega
+          · have hF : (raw.size == w) = false := beq_false_of_ne hSz
+            simp [hF] at h
+      | none =>
+          rw [hW] at h
+          dsimp only at h
+          split at h
+          · cases h
+          · injection h with hEq; rw [← hEq]
+            exact sdkEncodePushDataState_size_pos raw
+
+/-- Insertion-sort state fields by `index` ascending (matching `state.ts:serializeState`). -/
+def sortStateFieldsByIndex : List SdkStateField → List SdkStateField
+  | [] => []
+  | f :: rest =>
+      let rec ins (x : SdkStateField) : List SdkStateField → List SdkStateField
+        | [] => [x]
+        | y :: ys => if x.index ≤ y.index then x :: y :: ys else y :: ins x ys
+      ins f (sortStateFieldsByIndex rest)
+
+private theorem sortStateFieldsByIndex_ins_length (x : SdkStateField) :
+    ∀ xs, (sortStateFieldsByIndex.ins x xs).length = xs.length + 1
+  | [] => rfl
+  | y :: ys => by
+      unfold sortStateFieldsByIndex.ins
+      split <;> simp [sortStateFieldsByIndex_ins_length x ys]
+
+theorem sortStateFieldsByIndex_length :
+    ∀ fs, (sortStateFieldsByIndex fs).length = fs.length
+  | [] => rfl
+  | f :: rest => by
+      simp [sortStateFieldsByIndex, sortStateFieldsByIndex_ins_length, sortStateFieldsByIndex_length rest]
+
+/-- Serialize an ordered list of state fields using `lookupVal`, failing closed if any
+declared field is missing or fails type/width/range validation. -/
+def sdkSerializeStateSorted (lookupVal : String → Option SdkStateVal) :
+    List SdkStateField → Option ByteArray
+  | [] => some ByteArray.empty
+  | f :: rest => do
+      let v ← lookupVal f.name
+      let enc ← sdkEncodeStateVal f.type v
+      let tail ← sdkSerializeStateSorted lookupVal rest
+      return enc ++ tail
+
+def sdkSerializeState (fields : List SdkStateField) (lookupVal : String → Option SdkStateVal) :
+    Option ByteArray :=
+  sdkSerializeStateSorted lookupVal (sortStateFieldsByIndex fields)
+
+theorem sdkSerializeStateSorted_size_pos (lookupVal : String → Option SdkStateVal)
+    (f : SdkStateField) (rest : List SdkStateField) (bs : ByteArray)
+    (h : sdkSerializeStateSorted lookupVal (f :: rest) = some bs) :
+    bs.size > 0 := by
+  unfold sdkSerializeStateSorted at h
+  simp only [Bind.bind, Option.bind, Pure.pure] at h
+  cases hV : lookupVal f.name with | none => simp [hV] at h | some v =>
+  cases hE : sdkEncodeStateVal f.type v with | none => simp [hV, hE] at h | some enc =>
+  cases hT : sdkSerializeStateSorted lookupVal rest with | none => simp [hV, hE, hT] at h | some tail =>
+  simp only [hV, hE, hT, Option.some.injEq] at h; subst h
+  have hPos := sdkEncodeStateVal_size_pos f.type v enc hE
+  rw [ByteArray.size_append]; omega
+
+theorem sdkSerializeState_size_pos (fields : List SdkStateField)
+    (lookupVal : String → Option SdkStateVal) (bs : ByteArray)
+    (hNe : fields ≠ []) (h : sdkSerializeState fields lookupVal = some bs) :
+    bs.size > 0 := by
+  unfold sdkSerializeState at h
+  cases hS : sortStateFieldsByIndex fields with
+  | nil =>
+      have hLen := sortStateFieldsByIndex_length fields
+      rw [hS] at hLen
+      cases fields with
+      | nil => exact absurd rfl hNe
+      | cons _ _ => simp at hLen
+  | cons f rest =>
+      rw [hS] at h
+      exact sdkSerializeStateSorted_size_pos lookupVal f rest bs h
+
+/-- **Wave 85 Theorem (`sdkGetLockingScript_withDerivedState_splits_codePart_and_state`):**
+Deriving the initial state tail directly from declared `SdkStateField`s via `sdkSerializeState`
+(matching `packages/runar-sdk/src/state.ts`) and feeding it into `sdkGetLockingScript`
+unconditionally yields a non-empty state tail that splits cleanly at the top-level `OP_RETURN`! -/
+theorem sdkGetLockingScript_withDerivedState_splits_codePart_and_state
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (inscription? : Option SdkInscription)
+    (fields : List SdkStateField) (lookupVal : String → Option SdkStateVal)
+    (codeBytes stateTail deployedBytes : ByteArray)
+    (hFieldsNe : fields ≠ [])
+    (hState : sdkSerializeState fields lookupVal = some stateTail)
+    (hBuild : sdkBuildCodeScript artifact encodedCtorArgs inscription? = some codeBytes)
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs inscription? (some stateTail) = some deployedBytes)
+    (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hInsBounds : ∀ ins, inscription? = some ins → ins.contentType.size < 2 ^ 32 ∧ ins.data.size < 2 ^ 32) :
+    let codePart := match inscription? with
+      | none => codeBytes
+      | some ins => codeBytes ++ sdkBuildInscriptionEnvelope ins
+    splitTopLevelOpReturn deployedBytes = (codePart, some stateTail) :=
+  sdkGetLockingScript_splits_codePart_and_state artifact encodedCtorArgs inscription?
+    (some stateTail) codeBytes deployedBytes hBuild hSdk hClean hInsBounds
+    (fun tail hEq => by
+      injection hEq with hT; subst hT
+      exact sdkSerializeState_size_pos fields lookupVal stateTail hFieldsNe hState)
+
+-- Wave 85 concrete `#guard` parity checks against `packages/runar-sdk/src/state.ts`:
+#guard sdkEncodeNum2Bin8 42 == some (ByteArray.mk #[0x2a, 0, 0, 0, 0, 0, 0, 0])
+#guard sdkEncodeNum2Bin8 (-1) == some (ByteArray.mk #[0x01, 0, 0, 0, 0, 0, 0, 0x80])
+#guard sdkEncodeNum2Bin8 9223372036854775808 == none
+#guard sdkEncodeNum2Bin8 (-9223372036854775808) == none
+#guard sdkEncodeStateVal "boolean" (.bool true) == some (ByteArray.mk #[0x01])
+#guard sdkEncodeStateVal "boolean" (.bool false) == some (ByteArray.mk #[0x00])
+#guard sdkEncodeStateVal "ByteString" (.bytes (ByteArray.mk #[0x05])) == some (ByteArray.mk #[0x01, 0x05])
+#guard sdkEncodeStateVal "ByteString" (.bytes ByteArray.empty) == some (ByteArray.mk #[0x00])
+
 #audit_axioms sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
 #audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
+#audit_axioms sdkEncodeNum2Bin8_size
+#audit_axioms sdkSerializeState_size_pos
+#audit_axioms sdkGetLockingScript_withDerivedState_splits_codePart_and_state
 
 end DeployedLockingScriptCapstone
 end CompSim

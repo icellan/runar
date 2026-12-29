@@ -819,7 +819,7 @@ structure EcEvalLaws (F : EvalFam) : Type where
           | .vBigint k => .ok (.vBytes (Secp256k1.ecMulGen k), s)
           | _ => .error (callErr "ecMulGen"))
   leafFrame : ∀ s v val s', isNonNest v = true → F.evV s v = .ok (val, s') →
-    s'.bindings = s.bindings ∧ s'.params = s.params ∧
+    s'.bindings = s.bindings ∧ s'.params = s.params ∧ s'.shadowedIters = s.shadowedIters ∧
     match v with
     | .deserializeState _ => True
     | .methodCall _ _ _ => True
@@ -852,15 +852,27 @@ private theorem byteArray_eq_of_toList {a b : ByteArray} (h : a.toList = b.toLis
 private theorem lookupRef_addBinding_ne_ec {s : State} {nm x : String} {v : Value} (hNe : nm ≠ x) :
     lookupRef (s.addBinding nm v) x = lookupRef s x := by
   unfold lookupRef State.resolveRef
-  rw [lookupBinding_addBinding]
+  rw [lookupBinding_addBinding, State.shadowedIters_contains_addBinding_ne s nm x v (Ne.symm hNe)]
   have hB : (nm == x) = false := beq_false_of_ne hNe
   simp [hB, State.addBinding, State.lookupParam, State.lookupProp]
 
 private theorem lookupRef_addBinding_self_ec {s : State} {nm : String} {v : Value} :
     lookupRef (s.addBinding nm v) nm = .ok v := by
   unfold lookupRef State.resolveRef
-  rw [lookupBinding_addBinding]
+  rw [lookupBinding_addBinding, State.shadowedIters_contains_addBinding_self]
   simp
+
+private theorem count_filter_ne_other_ec (xs : List String) (nm x : String) (hne : x ≠ nm) :
+    (xs.filter (· != nm)).count x = xs.count x := by
+  induction xs with
+  | nil => rfl
+  | cons a as ih =>
+      by_cases ha : a = nm
+      · subst ha
+        have hne2 : (a == x) = false := beq_false_of_ne (Ne.symm hne)
+        simp [List.count_cons, hne2, ih]
+      · have hne1 : (a != nm) = true := bne_iff_ne.mpr ha
+        simp [hne1, List.count_cons, ih]
 
 private theorem prelAddRight {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (nm : String) (v : Value) (hn : nm ∉ N) : PRel N s1 (s2.addBinding nm v) := by
@@ -869,7 +881,10 @@ private theorem prelAddRight {N : List String} {s1 s2 : State} (h : PRel N s1 s2
   have hNe : nm ≠ x := fun heq => hn (heq ▸ hx)
   have hB : (nm == x) = false := beq_false_of_ne hNe
   simp only [hB, Bool.false_eq_true, ↓reduceIte]
-  exact h.2.2.2.2 x hx
+  refine ⟨(h.2.2.2.2 x hx).1, ?_⟩
+  show s1.shadowedIters.count x = (s2.shadowedIters.filter (· != nm)).count x
+  rw [count_filter_ne_other_ec _ nm x (Ne.symm hNe)]
+  exact (h.2.2.2.2 x hx).2
 
 private theorem evAssert_true {F : EvalFam} (E : EcEvalLaws F) {s : State} {ref : String}
     {b : Bool} (hLk : lookupRef s ref = .ok (.vBool b)) (hb : b = true) :
@@ -1445,10 +1460,11 @@ private theorem symSet_sound {env : EcSymEnv} {s : State} {nm : String} {f : EcS
 private theorem lookupRef_congr_of_fields {s1 s2 : State} {x : String}
     (hB : s1.lookupBinding x = s2.lookupBinding x)
     (hPa : s1.lookupParam x = s2.lookupParam x)
-    (hPr : s1.lookupProp x = s2.lookupProp x) :
+    (hPr : s1.lookupProp x = s2.lookupProp x)
+    (hSh : s1.shadowedIters.contains x = s2.shadowedIters.contains x) :
     lookupRef s1 x = lookupRef s2 x := by
   unfold lookupRef State.resolveRef
-  rw [hB, hPa, hPr]
+  rw [hB, hPa, hPr, hSh]
 
 private theorem find?_filter_ne_iv (xs : List (String × Value)) {x iv : String} (hNe : x ≠ iv) :
     (xs.filter (·.fst != iv)).find? (·.fst == x) = xs.find? (·.fst == x) := by
@@ -1481,15 +1497,10 @@ private theorem evB_frame_nonMutated_runL {F : EvalFam} (E : EcEvalLaws F)
       obtain ⟨s1, h1, h2⟩ := bindOk h
       have hStep1 := hBody _ s1 h1 hClr x hNotBd
       have hStep2 := evB_frame_nonMutated_runL E bd iv hBody n _ s' _ _ h2 hClr x hNeIv hNotBd
-      have hNeB : (iv == x) = false := beq_false_of_ne (Ne.symm hNeIv)
-      have hPush : lookupRef { s with params := (iv, .vBigint cur) :: s.params } x = lookupRef s x := by
-        apply lookupRef_congr_of_fields (by rfl) _ (by rfl)
-        simp [State.lookupParam, hNeB]
-      have hPop : lookupRef { s1 with params := s1.params.filter (·.fst != iv) } x = lookupRef s1 x := by
-        apply lookupRef_congr_of_fields (by rfl) _ (by rfl)
-        change ((s1.params.filter (·.fst != iv)).find? (·.fst == x)).map Prod.snd =
-               (s1.params.find? (·.fst == x)).map Prod.snd
-        rw [find?_filter_ne_iv s1.params hNeIv]
+      have hPush : lookupRef (s.enterLoopIter iv cur) x = lookupRef s x := by
+        unfold lookupRef; rw [State.resolveRef_enterLoopIter_ne s iv x cur hNeIv]
+      have hPop : lookupRef (s1.exitLoopIter iv) x = lookupRef s1 x := by
+        unfold lookupRef; rw [State.resolveRef_exitLoopIter_ne s1 iv x hNeIv]
       rw [hStep2, hPop, hStep1, hPush]
 
 /-- Frame theorem for binding lists: evaluating `bs` preserves `lookupRef` on every name
@@ -1551,14 +1562,14 @@ private theorem evB_frame_nonMutated_list {F : EvalFam} (E : EcEvalLaws F) :
           have hNotB := hNot.1
           simp only [collectMutatedNamesBinding, ANFBinding.value, ANFBinding.name, List.mem_cons, List.not_mem_nil, or_false, not_or] at hNotB
           rw [lookupRef_addBinding_ne_ec (Ne.symm hNotB.1)]
-          have ⟨hB, hPa, hPr⟩ := E.leafFrame s (.updateProp p r) val s1 rfl hV
-          exact lookupRef_congr_of_fields (by simp [State.lookupBinding, hB]) (by simp [State.lookupParam, hPa]) (hPr x hNotB.2)
+          have ⟨hB, hPa, hSh, hPr⟩ := E.leafFrame s (.updateProp p r) val s1 rfl hV
+          exact lookupRef_congr_of_fields (by simp [State.lookupBinding, hB]) (by simp [State.lookupParam, hPa]) (hPr x hNotB.2) (by rw [hSh])
       | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _ | call _ _ | assert _ | getStateScript | checkPreimage _ _ _ | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _ | arrayLiteral _ | rawScript _ _ _ =>
           have hNotB := hNot.1
           simp only [collectMutatedNamesBinding, ANFBinding.value, ANFBinding.name, List.mem_cons, List.not_mem_nil, or_false] at hNotB
           rw [lookupRef_addBinding_ne_ec (Ne.symm hNotB)]
-          have ⟨hB, hPa, hPr⟩ := E.leafFrame s _ val s1 rfl hV
-          exact lookupRef_congr_of_fields (by simp [State.lookupBinding, hB]) (by simp [State.lookupParam, hPa]) (by simp [State.lookupProp, hPr])
+          have ⟨hB, hPa, hSh, hPr⟩ := E.leafFrame s _ val s1 rfl hV
+          exact lookupRef_congr_of_fields (by simp [State.lookupBinding, hB]) (by simp [State.lookupParam, hPa]) (by simp [State.lookupProp, hPr]) (by rw [hSh])
 termination_by bs => sizeOf bs
 
 private theorem evB_frame_nonMutated_single {F : EvalFam} (E : EcEvalLaws F)
@@ -1791,23 +1802,45 @@ private theorem noOpaque64_lookupRef {s : State} (hNo : NoOpaque64State s)
         rw [hF] at hM; injection hM with hEq; subst hEq
         exact hAll kv (List.mem_of_find?_eq_some hF)
   unfold lookupRef State.resolveRef at hLk
-  cases hB : s.lookupBinding x with
-  | some vb =>
-      rw [hB] at hLk; injection hLk with hEq; subst hEq
-      exact hFind s.bindings hNo.1 vb hB
-  | none =>
-      rw [hB] at hLk
-      cases hPa : s.lookupParam x with
-      | some vp =>
-          rw [hPa] at hLk; injection hLk with hEq; subst hEq
-          exact hFind s.params hNo.2.1 vp hPa
-      | none =>
-          rw [hPa] at hLk
-          cases hPr : s.lookupProp x with
-          | some vpr =>
-              rw [hPr] at hLk; injection hLk with hEq; subst hEq
-              exact hFind s.props hNo.2.2 vpr hPr
-          | none => rw [hPr] at hLk; cases hLk
+  by_cases hSh : s.shadowedIters.contains x = true
+  · rw [hSh] at hLk
+    cases hPa : s.lookupParam x with
+    | some vp =>
+        rw [hPa] at hLk; simp only [↓reduceIte] at hLk
+        injection hLk with hEq; subst hEq
+        exact hFind s.params hNo.2.1 vp hPa
+    | none =>
+        rw [hPa] at hLk; simp only [↓reduceIte] at hLk
+        cases hB : s.lookupBinding x with
+        | some vb =>
+            rw [hB] at hLk; injection hLk with hEq; subst hEq
+            exact hFind s.bindings hNo.1 vb hB
+        | none =>
+            rw [hB] at hLk
+            cases hPr : s.lookupProp x with
+            | some vpr =>
+                rw [hPr] at hLk; injection hLk with hEq; subst hEq
+                exact hFind s.props hNo.2.2 vpr hPr
+            | none => rw [hPr] at hLk; cases hLk
+  · have hShF : s.shadowedIters.contains x = false := Bool.eq_false_iff.mpr hSh
+    rw [hShF] at hLk; simp only [Bool.false_eq_true, ↓reduceIte] at hLk
+    cases hB : s.lookupBinding x with
+    | some vb =>
+        rw [hB] at hLk; injection hLk with hEq; subst hEq
+        exact hFind s.bindings hNo.1 vb hB
+    | none =>
+        rw [hB] at hLk
+        cases hPa : s.lookupParam x with
+        | some vp =>
+            rw [hPa] at hLk; injection hLk with hEq; subst hEq
+            exact hFind s.params hNo.2.1 vp hPa
+        | none =>
+            rw [hPa] at hLk
+            cases hPr : s.lookupProp x with
+            | some vpr =>
+                rw [hPr] at hLk; injection hLk with hEq; subst hEq
+                exact hFind s.props hNo.2.2 vpr hPr
+            | none => rw [hPr] at hLk; cases hLk
 
 private theorem noOpaque64_addBinding {s : State} (hNo : NoOpaque64State s)
     (nm : String) {v : Value} (hv : NoOpaque64Val v) :
@@ -1853,15 +1886,15 @@ private theorem evB_noOpaque64_runL {F : EvalFam} (E : EcEvalLaws F)
   | n + 1, s, s', cur, step, hNo, h => by
       rw [E.laws.runS] at h
       obtain ⟨s1, h1, h2⟩ := bindOk h
-      have hPush : NoOpaque64State { s with params := (iv, .vBigint cur) :: s.params } :=
+      have hPush : NoOpaque64State (s.enterLoopIter iv cur) :=
         ⟨hNo.1, fun kv hm => by
-            simp only [List.mem_cons] at hm
+            simp only [State.enterLoopIter, List.mem_cons] at hm
             rcases hm with rfl | htl
             · intro _ hc; cases hc
             · exact hNo.2.1 kv htl,
          hNo.2.2⟩
       have hS1 := hBody _ s1 hPush h1
-      have hPop : NoOpaque64State { s1 with params := s1.params.filter (·.fst != iv) } :=
+      have hPop : NoOpaque64State (s1.exitLoopIter iv) :=
         ⟨hS1.1, fun kv hm => hS1.2.1 kv (List.mem_filter.mp hm).1, hS1.2.2⟩
       exact evB_noOpaque64_runL E bd iv hBody n _ s' _ _ hPop h2
 
@@ -2991,17 +3024,15 @@ private theorem checkEcSweepBindingsB_cons_nil {origNames rebound env b rest} :
 private theorem dropEnvAffected_of_params_iv {env : EcSymEnv} {s : State} {iv : String}
     {xs : List String} {cur : Int}
     (hEnv : SymEnvSound (dropEnvAffected (iv :: xs) env) s) :
-    SymEnvSound (dropEnvAffected (iv :: xs) env) { s with params := (iv, .vBigint cur) :: s.params } := by
+    SymEnvSound (dropEnvAffected (iv :: xs) env) (s.enterLoopIter iv cur) := by
   intro nm f hMem
   simp only [dropEnvAffected, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true',
     List.all_eq_true] at hMem
   have hNmNe : nm ≠ iv := fun h => by
     have hIn : nm ∈ iv :: xs := h ▸ List.Mem.head _
     rw [List.contains_iff_mem.mpr hIn] at hMem; cases hMem.2.1
-  have hPush : ∀ x, x ≠ iv → lookupRef { s with params := (iv, .vBigint cur) :: s.params } x = lookupRef s x := by
-    intro x hNe
-    apply lookupRef_congr_of_fields (by rfl) _ (by rfl)
-    simp [State.lookupParam, beq_false_of_ne (Ne.symm hNe)]
+  have hPush : ∀ x, x ≠ iv → lookupRef (s.enterLoopIter iv cur) x = lookupRef s x := by
+    intro x hNe; unfold lookupRef; rw [State.resolveRef_enterLoopIter_ne s iv x cur hNe]
   apply symFactSound_congr (hEnv nm f (by
     simp only [dropEnvAffected, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true]
     exact hMem)) (hPush nm hNmNe)
@@ -3014,19 +3045,15 @@ private theorem dropEnvAffected_of_params_iv {env : EcSymEnv} {s : State} {iv : 
 private theorem dropEnvAffected_of_pop_iv {env : EcSymEnv} {s : State} {iv : String}
     {xs : List String}
     (hEnv : SymEnvSound (dropEnvAffected (iv :: xs) env) s) :
-    SymEnvSound (dropEnvAffected (iv :: xs) env) { s with params := s.params.filter (·.fst != iv) } := by
+    SymEnvSound (dropEnvAffected (iv :: xs) env) (s.exitLoopIter iv) := by
   intro nm f hMem
   simp only [dropEnvAffected, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true',
     List.all_eq_true] at hMem
   have hNmNe : nm ≠ iv := fun h => by
     have hIn : nm ∈ iv :: xs := h ▸ List.Mem.head _
     rw [List.contains_iff_mem.mpr hIn] at hMem; cases hMem.2.1
-  have hPop : ∀ x, x ≠ iv → lookupRef { s with params := s.params.filter (·.fst != iv) } x = lookupRef s x := by
-    intro x hNe
-    apply lookupRef_congr_of_fields (by rfl) _ (by rfl)
-    change ((s.params.filter (·.fst != iv)).find? (·.fst == x)).map Prod.snd =
-           (s.params.find? (·.fst == x)).map Prod.snd
-    rw [find?_filter_ne_iv s.params hNe]
+  have hPop : ∀ x, x ≠ iv → lookupRef (s.exitLoopIter iv) x = lookupRef s x := by
+    intro x hNe; unfold lookupRef; rw [State.resolveRef_exitLoopIter_ne s iv x hNe]
   apply symFactSound_congr (hEnv nm f (by
     simp only [dropEnvAffected, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true]
     exact hMem)) (hPop nm hNmNe)
@@ -3062,9 +3089,9 @@ private theorem evB_sweep_runL {F1 F2 : EvalFam}
     {origNames : List String} {envLoop : EcSymEnv} {bd1 bd2 : List ANFBinding} {iv : String}
     (hNAL : noArrayLiteralBindings bd1 = true)
     (hLoopEnv : ∀ s, SymEnvSound envLoop s →
-      ∀ cur : Int, SymEnvSound envLoop { s with params := (iv, .vBigint cur) :: s.params })
+      ∀ cur : Int, SymEnvSound envLoop (s.enterLoopIter iv cur))
     (hLoopPop : ∀ s, SymEnvSound envLoop s →
-      SymEnvSound envLoop { s with params := s.params.filter (·.fst != iv) })
+      SymEnvSound envLoop (s.exitLoopIter iv))
     (hLoopPres : ∀ s s', SymEnvSound envLoop s → F1.evB s bd1 = .ok s' → SymEnvSound envLoop s')
     (hStep : ∀ s1 s2, PRel origNames s1 s2 → SymEnvSound envLoop s1 → NoOpaque64State s1 →
       ((∃ e1, F1.evB s1 bd1 = .error e1) ∧ (∃ e2, F2.evB s2 bd2 = .error e2)) ∨
@@ -3078,12 +3105,11 @@ private theorem evB_sweep_runL {F1 F2 : EvalFam}
   | 0, s1, s2, _, _, hRel, _, _ =>
       Or.inr ⟨s1, s2, E1.laws.run0 .., E2.laws.run0 .., hRel⟩
   | n + 1, s1, s2, cur, step, hRel, hEnv, hNo => by
-      have hRelP : PRel origNames { s1 with params := (iv, .vBigint cur) :: s1.params }
-                                  { s2 with params := (iv, .vBigint cur) :: s2.params } :=
-        hRel.withParams (fun ps => (iv, .vBigint cur) :: ps)
-      have hNoP : NoOpaque64State { s1 with params := (iv, .vBigint cur) :: s1.params } :=
+      have hRelP : PRel origNames (s1.enterLoopIter iv cur) (s2.enterLoopIter iv cur) :=
+        hRel.enterLoopIter iv cur
+      have hNoP : NoOpaque64State (s1.enterLoopIter iv cur) :=
         ⟨hNo.1, fun kv hm => by
-            simp only [List.mem_cons] at hm
+            simp only [State.enterLoopIter, List.mem_cons] at hm
             rcases hm with rfl | htl
             · intro _ hc; cases hc
             · exact hNo.2.1 kv htl,
@@ -3092,12 +3118,11 @@ private theorem evB_sweep_runL {F1 F2 : EvalFam}
       · refine Or.inl ⟨⟨e1, ?_⟩, ⟨e2, ?_⟩⟩
         · rw [E1.laws.runS, he1]; rfl
         · rw [E2.laws.runS, he2]; rfl
-      · have hRelPop : PRel origNames { t1 with params := t1.params.filter (·.fst != iv) }
-                                      { t2 with params := t2.params.filter (·.fst != iv) } :=
-          hRelT.withParams (fun ps => ps.filter (·.fst != iv))
+      · have hRelPop : PRel origNames (t1.exitLoopIter iv) (t2.exitLoopIter iv) :=
+          hRelT.exitLoopIter iv
         have hEnvT := hLoopPop t1 (hLoopPres _ t1 (hLoopEnv s1 hEnv cur) ht1)
         have hNoT1 := evB_noOpaque64 E1 hNoL bd1 _ t1 hNAL hNoP ht1
-        have hNoPop : NoOpaque64State { t1 with params := t1.params.filter (·.fst != iv) } :=
+        have hNoPop : NoOpaque64State (t1.exitLoopIter iv) :=
           ⟨hNoT1.1, fun kv hm => hNoT1.2.1 kv (List.mem_filter.mp hm).1, hNoT1.2.2⟩
         rcases evB_sweep_runL E1 E2 hNoL hNAL hLoopEnv hLoopPop hLoopPres hStep n _ _ (cur + step) step hRelPop hEnvT hNoPop with
           ⟨⟨e1, he1⟩, ⟨e2, he2⟩⟩ | ⟨u1, u2, hu1, hu2, hRelU⟩
@@ -3175,7 +3200,7 @@ private theorem checkEcSweepBindingsB_sound {F1 F2 : EvalFam}
                     | none => rw [hG] at hln; cases hln
                     | some lb =>
                         rw [hG] at hln hTLst; simp at hln; subst hln
-                        exact hRelT.2.2.2.2 lb.name (List.contains_iff_mem.mp hTLst)
+                        exact (hRelT.2.2.2.2 lb.name (List.contains_iff_mem.mp hTLst)).1
                   rw [hAg]
                   exact Or.inr ⟨_, st1, st2, rfl, rfl, hRelT⟩
               · by_cases hF : lookupRef s1 c1 = .ok (.vBool false)
@@ -3193,7 +3218,7 @@ private theorem checkEcSweepBindingsB_sound {F1 F2 : EvalFam}
                       | none => rw [hG] at hln; cases hln
                       | some lb =>
                           rw [hG] at hln hELst; simp at hln; subst hln
-                          exact hRelE.2.2.2.2 lb.name (List.contains_iff_mem.mp hELst)
+                          exact (hRelE.2.2.2.2 lb.name (List.contains_iff_mem.mp hELst)).1
                     rw [hAg]
                     exact Or.inr ⟨_, st1, st2, rfl, rfl, hRelE⟩
                 · have hBad1 := E1.laws.ifBad s1 c1 t1 e1 r1 (fun bb => by cases bb <;> assumption)
@@ -3251,14 +3276,14 @@ private theorem checkEcSweepBindingsB_sound {F1 F2 : EvalFam}
               · intro _ _ hm; cases hm
               · exact dropEnvAffected_sound hEnv (fun _ _ => rfl)
             have hEnvPush : ∀ s, SymEnvSound envLoop s →
-                ∀ cur : Int, SymEnvSound envLoop { s with params := (iv1, .vBigint cur) :: s.params } := by
+                ∀ cur : Int, SymEnvSound envLoop (s.enterLoopIter iv1 cur) := by
               intro s hEs cur; dsimp only [envLoop] at hEs ⊢
               cases hC : mayClearPropsBindings bd1
               · simp only [hC, Bool.false_eq_true, ↓reduceIte] at hEs ⊢
                 exact dropEnvAffected_of_params_iv hEs
               · simp only [↓reduceIte]; intro _ _ hm; cases hm
             have hEnvPop : ∀ s, SymEnvSound envLoop s →
-                SymEnvSound envLoop { s with params := s.params.filter (·.fst != iv1) } := by
+                SymEnvSound envLoop (s.exitLoopIter iv1) := by
               intro s hEs; dsimp only [envLoop] at hEs ⊢
               cases hC : mayClearPropsBindings bd1
               · simp only [hC, Bool.false_eq_true, ↓reduceIte] at hEs ⊢
@@ -3621,12 +3646,12 @@ private theorem resB_sub_lift_keep {rebound refs2 : List String}
 private theorem evB_sub_runL {F1 F2 : EvalFam}
     (E1 : EcEvalLaws F1) (E2 : EcEvalLaws F2)
     {R : List String} {envL : EcSymEnv} {gatedL : List String} {bd1 bd2 : List ANFBinding} {iv : String}
-    (hLoopEnv : ∀ s, SymEnvSound envL s → ∀ cur : Int, SymEnvSound envL { s with params := (iv, .vBigint cur) :: s.params })
-    (hLoopPop : ∀ s, SymEnvSound envL s → SymEnvSound envL { s with params := s.params.filter (·.fst != iv) })
+    (hLoopEnv : ∀ s, SymEnvSound envL s → ∀ cur : Int, SymEnvSound envL (s.enterLoopIter iv cur))
+    (hLoopPop : ∀ s, SymEnvSound envL s → SymEnvSound envL (s.exitLoopIter iv))
     (hLoopPres1 : ∀ s s', SymEnvSound envL s → F1.evB s bd1 = .ok s' → SymEnvSound envL s')
     (hLoopPres2 : ∀ s s', SymEnvSound envL s → F2.evB s bd2 = .ok s' → SymEnvSound envL s')
-    (hGatedPush : ∀ s, GatedSound gatedL s → ∀ cur : Int, GatedSound gatedL { s with params := (iv, .vBigint cur) :: s.params })
-    (hGatedPop : ∀ s, GatedSound gatedL s → GatedSound gatedL { s with params := s.params.filter (·.fst != iv) })
+    (hGatedPush : ∀ s, GatedSound gatedL s → ∀ cur : Int, GatedSound gatedL (s.enterLoopIter iv cur))
+    (hGatedPop : ∀ s, GatedSound gatedL s → GatedSound gatedL (s.exitLoopIter iv))
     (hGatedPres : ∀ s s', GatedSound gatedL s → F1.evB s bd1 = .ok s' → GatedSound gatedL s')
     (hStep : ∀ s1 s2, PRel R s1 s2 → SymEnvSound envL s1 → SymEnvSound envL s2 → GatedSound gatedL s1 →
       ResB false bd1 bd2 R (F1.evB s1 bd1) (F2.evB s2 bd2)) :
@@ -3638,25 +3663,24 @@ private theorem evB_sub_runL {F1 F2 : EvalFam}
       exact ⟨hRel, fun hc => by cases hc⟩
   | n + 1, s1, s2, cur, step, hRel, hE1, hE2, hG => by
       rw [E1.laws.runS, E2.laws.runS]
-      have hRelP : PRel R { s1 with params := (iv, .vBigint cur) :: s1.params }
-                          { s2 with params := (iv, .vBigint cur) :: s2.params } :=
-        hRel.withParams (fun ps => (iv, .vBigint cur) :: ps)
+      have hRelP : PRel R (s1.enterLoopIter iv cur) (s2.enterLoopIter iv cur) :=
+        hRel.enterLoopIter iv cur
       have hS := hStep _ _ hRelP (hLoopEnv s1 hE1 cur) (hLoopEnv s2 hE2 cur) (hGatedPush s1 hG cur)
-      cases h1 : F1.evB { s1 with params := (iv, .vBigint cur) :: s1.params } bd1 with
+      cases h1 : F1.evB (s1.enterLoopIter iv cur) bd1 with
       | error e1 =>
           rw [h1] at hS
-          cases h2 : F2.evB { s2 with params := (iv, .vBigint cur) :: s2.params } bd2 with
+          cases h2 : F2.evB (s2.enterLoopIter iv cur) bd2 with
           | error e2 => simp [Except.bind, ResB]
           | ok _ => rw [h2] at hS; simp [ResB] at hS
       | ok t1 =>
           rw [h1] at hS
-          cases h2 : F2.evB { s2 with params := (iv, .vBigint cur) :: s2.params } bd2 with
+          cases h2 : F2.evB (s2.enterLoopIter iv cur) bd2 with
           | error _ => rw [h2] at hS; simp [ResB] at hS
           | ok t2 =>
               rw [h2] at hS; simp only [ResB, Except.bind] at hS ⊢
               exact evB_sub_runL E1 E2 hLoopEnv hLoopPop hLoopPres1 hLoopPres2 hGatedPush hGatedPop hGatedPres hStep
                 n _ _ (cur + step) step
-                (hS.1.withParams (fun ps => ps.filter (·.fst != iv)))
+                (hS.1.exitLoopIter iv)
                 (hLoopPop t1 (hLoopPres1 _ t1 (hLoopEnv s1 hE1 cur) h1))
                 (hLoopPop t2 (hLoopPres2 _ t2 (hLoopEnv s2 hE2 cur) h2))
                 (hGatedPop t1 (hGatedPres _ t1 (hGatedPush s1 hG cur) h1))
@@ -3720,7 +3744,7 @@ private theorem gatedAfterKeep_sound {F : EvalFam} (E : EcEvalLaws F)
 private theorem gated_push_iv {gated : List String} {iv : String} {xs : List String} {s : State} {cur : Int}
     (hG : GatedSound (gated.filter (fun g => !(iv :: xs).contains g)) s) :
     GatedSound (gated.filter (fun g => !(iv :: xs).contains g))
-      { s with params := (iv, .vBigint cur) :: s.params } := by
+      (s.enterLoopIter iv cur) := by
   intro c hc
   obtain ⟨qv, pt, hLk, hAs, hMV⟩ := hG c hc
   simp only [List.mem_filter, Bool.not_eq_true'] at hc
@@ -3728,15 +3752,14 @@ private theorem gated_push_iv {gated : List String} {iv : String} {xs : List Str
     have hIn : c ∈ iv :: xs := h ▸ List.Mem.head _
     rw [List.contains_iff_mem.mpr hIn] at hc; cases hc.2
   refine ⟨qv, pt, ?_, hAs, hMV⟩
-  have hPush : lookupRef { s with params := (iv, .vBigint cur) :: s.params } c = lookupRef s c := by
-    apply lookupRef_congr_of_fields (by rfl) _ (by rfl)
-    simp [State.lookupParam, beq_false_of_ne (Ne.symm hNe)]
+  have hPush : lookupRef (s.enterLoopIter iv cur) c = lookupRef s c := by
+    unfold lookupRef; rw [State.resolveRef_enterLoopIter_ne s iv c cur hNe]
   rw [hPush]; exact hLk
 
 private theorem gated_pop_iv {gated : List String} {iv : String} {xs : List String} {s : State}
     (hG : GatedSound (gated.filter (fun g => !(iv :: xs).contains g)) s) :
     GatedSound (gated.filter (fun g => !(iv :: xs).contains g))
-      { s with params := s.params.filter (·.fst != iv) } := by
+      (s.exitLoopIter iv) := by
   intro c hc
   obtain ⟨qv, pt, hLk, hAs, hMV⟩ := hG c hc
   simp only [List.mem_filter, Bool.not_eq_true'] at hc
@@ -3744,11 +3767,8 @@ private theorem gated_pop_iv {gated : List String} {iv : String} {xs : List Stri
     have hIn : c ∈ iv :: xs := h ▸ List.Mem.head _
     rw [List.contains_iff_mem.mpr hIn] at hc; cases hc.2
   refine ⟨qv, pt, ?_, hAs, hMV⟩
-  have hPop : lookupRef { s with params := s.params.filter (·.fst != iv) } c = lookupRef s c := by
-    apply lookupRef_congr_of_fields (by rfl) _ (by rfl)
-    change ((s.params.filter (·.fst != iv)).find? (·.fst == c)).map Prod.snd =
-           (s.params.find? (·.fst == c)).map Prod.snd
-    rw [find?_filter_ne_iv s.params hNe]
+  have hPop : lookupRef (s.exitLoopIter iv) c = lookupRef s c := by
+    unfold lookupRef; rw [State.resolveRef_exitLoopIter_ne s iv c hNe]
   rw [hPop]; exact hLk
 
 private theorem gated_pres_loop {F : EvalFam} (E : EcEvalLaws F)
@@ -4375,6 +4395,10 @@ private theorem noOpaque64_evalUnaryOp (op : String) (a : Value) (rt : Option St
     (h : evalUnaryOp op a rt = .ok v) : NoOpaque64Val v :=
   fun b hb => absurd hb (evalUnaryOp_not_vOpaque op a rt h b)
 
+private theorem noOpaque64_evalUnaryOpStateful (op : String) (a : Value) (rt : Option String) {v : Value}
+    (h : evalUnaryOpStateful op a rt = .ok v) : NoOpaque64Val v :=
+  fun b hb => absurd hb (evalUnaryOpStateful_not_vOpaque op a rt h b)
+
 private theorem noOpaque64_callBuiltin (fn : String) (args : List Value)
     (txCtx : ByteArray := ByteArray.empty) {v : Value}
     (h : callBuiltin? fn args txCtx = .ok (some v)) : NoOpaque64Val v :=
@@ -4406,6 +4430,18 @@ private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (a
                 obtain ⟨_, _, h3⟩ := bindOk h; cases h3
             | cons _ _ => cases h
           | nil => cases h
+        | nil => cases h
+      | nil => cases h
+    · intro b hb; subst hb
+      cases args with
+      | cons preV r1 => cases r1 with
+        | cons stateV r2 => cases r2 with
+          | nil =>
+              dsimp only at h
+              cases h1 : valueAsBytesNum? preV <;> cases h2 : valueAsBytesNum? stateV <;>
+                simp only [h1, h2] at h <;> try (cases h)
+              obtain ⟨_, _, h3⟩ := bindOk h; cases h3
+          | cons _ _ => cases h
         | nil => cases h
       | nil => cases h
     · intro b hb; subst hb
@@ -4585,7 +4621,7 @@ private theorem find?_filter_eq_of_ne {α : Type} (p q : String) (hne : q ≠ p)
 private theorem coreLeafFrame :
     ∀ (s : State) (v : ANFValue) (val : Value) (s' : State),
       isNonNest v = true → evalValue s v = .ok (val, s') →
-      s'.bindings = s.bindings ∧ s'.params = s.params ∧
+      s'.bindings = s.bindings ∧ s'.params = s.params ∧ s'.shadowedIters = s.shadowedIters ∧
       match v with
       | .deserializeState _ => True
       | .methodCall _ _ _ => True
@@ -4600,58 +4636,58 @@ private theorem coreLeafFrame :
       injection hEq with hEq
       have hS : s' = s.setProp p w := (congrArg Prod.snd hEq).symm
       subst hS
-      refine ⟨rfl, rfl, fun x hne => ?_⟩
+      refine ⟨rfl, rfl, rfl, fun x hne => ?_⟩
       unfold State.lookupProp State.setProp
       rw [List.find?_cons, beq_false_of_ne (Ne.symm hne)]
       simp only [find?_filter_eq_of_ne p x hne]
   | deserializeState _ =>
       unfold evalValue at hEv; injection hEv with hEq
-      have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, trivial⟩
+      have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, trivial⟩
   | methodCall _ _ _ => unfold evalValue at hEv; cases hEv
   | addOutput _ _ _ =>
       rw [evalValue_addOutput_eq] at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
-      injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+      injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
   | addRawOutput _ _ =>
       rw [evalValue_addRawOutput_eq] at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
-      injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+      injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
   | addDataOutput _ _ =>
       rw [evalValue_addDataOutput_eq] at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
-      injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+      injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
   | loadParam nm =>
       unfold evalValue at hEv
       cases hP : s.lookupParam nm with
       | none => rw [hP] at hEv; cases hEv
-      | some _ => rw [hP] at hEv; injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      | some _ => rw [hP] at hEv; injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | loadProp nm =>
       unfold evalValue at hEv
       cases hP : s.lookupProp nm with
       | none => rw [hP] at hEv; cases hEv
-      | some _ => rw [hP] at hEv; injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      | some _ => rw [hP] at hEv; injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | loadConst c =>
       unfold evalValue at hEv
       cases c with
       | int _ | bool _ | bytes _ | thisRef =>
-          injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+          injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
       | refAlias _ =>
           obtain ⟨_, _, hEq⟩ := bindOk hEv
-          injection hEq with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+          injection hEq with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | binOp _ _ _ _ =>
       unfold evalValue at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1; obtain ⟨_, _, h3⟩ := bindOk h2
-      injection h3 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      injection h3 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | unaryOp _ _ _ =>
       unfold evalValue at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
-      injection h2 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      injection h2 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | call _ _ =>
       unfold evalValue at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨r, _, h2⟩ := bindOk h1
       cases r with
       | none => cases h2
-      | some _ => injection h2 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      | some _ => injection h2 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | assert _ =>
       unfold evalValue at hEv
       obtain ⟨w, _, h1⟩ := bindOk hEv
@@ -4659,22 +4695,22 @@ private theorem coreLeafFrame :
       | vBool b =>
           cases b with
           | false => cases h1
-          | true => injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+          | true => injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
       | _ => cases h1
   | getStateScript | rawScript _ _ _ =>
       unfold evalValue at hEv
-      injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      injection hEv with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | checkPreimage _ _ _ =>
       unfold evalValue at hEv
       obtain ⟨w, _, h1⟩ := bindOk hEv
       cases hAs : w.asBytes? with
       | none => rw [hAs] at h1; cases h1
-      | some _ => rw [hAs] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩
+      | some _ => rw [hAs] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩
   | arrayLiteral _ =>
       unfold evalValue at hEv
       obtain ⟨_, _, h1⟩ := bindOk hEv
       split at h1 <;>
-        (injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl⟩)
+        (injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst s'; exact ⟨rfl, rfl, rfl, rfl⟩)
 
 private theorem coreLeafNoOpaque64 : LeafNoOpaque64 coreFam := by
   intro s v val s' hNN hNoArr hNo hEv
@@ -5003,7 +5039,8 @@ private theorem callBuiltinStateful?_eq_core (cp : ByteArray) (fn : String) (vs 
     (txCtx : ByteArray := ByteArray.empty) {hasState : Bool}
     (h1 : fn.startsWith "extract" = false) (h2 : fn ≠ "computeStateOutput")
     (h3 : fn ≠ "buildChangeOutput") (h4 : fn ≠ "len") (h5 : fn ≠ "pow")
-    (h6 : fn ≠ "sqrt") (h7 : fn ≠ "gcd") (h8 : fn ≠ "log2") :
+    (h6 : fn ≠ "sqrt") (h7 : fn ≠ "gcd") (h8 : fn ≠ "log2")
+    (h2b : fn ≠ "computeStateOutputHash" := by decide) :
     callBuiltinStateful? cp fn vs txCtx hasState = callBuiltin? fn vs txCtx := by
   unfold callBuiltinStateful?
   simp only [h1, Bool.false_eq_true, ↓reduceIte]
@@ -5123,19 +5160,23 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
       exact coreLeafFrame s v val s' hNN hEv
     · cases v with
       | ifVal _ _ _ _ | loop _ _ _ _ _ => simp [isNonNest] at hNN
-      | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
+      | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
           simp [isCoreLeafNC] at hC
+      | unaryOp _ _ _ =>
+          unfold evalValuePSNoCall at hEv
+          obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
+          injection h2 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
       | methodCall _ _ _ => unfold evalValuePSNoCall at hEv; cases hEv
       | call fn args =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨res, _, h2⟩ := bindOk h1
           cases res with
           | none => cases h2
-          | some _ => injection h2 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+          | some _ => injection h2 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
       | getStateScript =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨_, _, h1⟩ := bindOk hEv; injection h1 with hEq
-          have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+          have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
       | checkPreimage pre _ _ =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨w, _, h1⟩ := bindOk hEv
@@ -5144,14 +5185,14 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
           | some bytes =>
               rw [hAs] at h1; dsimp only at h1
               by_cases hCP : (!Crypto.checkPreimageTx s.txCtx bytes) = true
-              · rw [if_pos hCP] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+              · rw [if_pos hCP] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
               · rw [if_neg hCP] at h1
                 cases uc with
-                | false => simp only [Bool.false_eq_true, ↓reduceIte] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+                | false => simp only [Bool.false_eq_true, ↓reduceIte] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
                 | true =>
                     simp only [↓reduceIte] at h1
                     obtain ⟨_, _, h2⟩ := bindOk h1; injection h2 with hEq
-                    have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+                    have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
       | deserializeState pre =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨w, _, h1⟩ := bindOk hEv
@@ -5173,25 +5214,30 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
                 intro xs; induction xs with
                 | nil => intro _; rfl
                 | cons p rest ih => intro t; exact ih (t.setProp p.1 p.2)
-              exact ⟨hBind dec s, hPar' dec s, trivial⟩
+              have hSh' : ∀ (xs : List (String × Value)) (t : State),
+                  (xs.foldl (fun st (nm, val) => st.setProp nm val) t).shadowedIters = t.shadowedIters := by
+                intro xs; induction xs with
+                | nil => intro _; rfl
+                | cons p rest ih => intro t; exact ih (t.setProp p.1 p.2)
+              exact ⟨hBind dec s, hPar' dec s, hSh' dec s, trivial⟩
       | addOutput _ _ _ =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
           split at h2
           · cases h2
           · obtain ⟨_, _, h3⟩ := bindOk h2; obtain ⟨_, _, h4⟩ := bindOk h3
-            injection h4 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+            injection h4 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
       | addRawOutput _ _ =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
           split at h2
-          · obtain ⟨_, _, h3⟩ := bindOk h2; injection h3 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+          · obtain ⟨_, _, h3⟩ := bindOk h2; injection h3 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
           · cases h2
       | addDataOutput _ _ =>
           unfold evalValuePSNoCall at hEv
           obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨_, _, h2⟩ := bindOk h1
           split at h2
-          · obtain ⟨_, _, h3⟩ := bindOk h2; injection h3 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
+          · obtain ⟨_, _, h3⟩ := bindOk h2; injection h3 with hEq; have hS := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl, rfl⟩
           · cases h2
 
 private theorem ncLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
@@ -5203,8 +5249,14 @@ private theorem ncLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : By
     exact coreLeafNoOpaque64 s v val s' hNN hNoArr hNo hEv
   · cases v with
     | ifVal _ _ _ _ | loop _ _ _ _ _ => simp [isNonNest] at hNN
-    | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
+    | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | assert _ | updateProp _ _ | rawScript _ _ _ | arrayLiteral _ =>
         simp [isCoreLeafNC] at hC
+    | unaryOp op _ rt =>
+        unfold evalValuePSNoCall at hEv
+        obtain ⟨_, _, h1⟩ := bindOk hEv; obtain ⟨res, hRes, h2⟩ := bindOk h1
+        injection h2 with hEq
+        have hV : val = res := (congrArg Prod.fst hEq).symm; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst val s'
+        exact ⟨noOpaque64_evalUnaryOpStateful op _ rt hRes, hNo⟩
     | methodCall _ _ _ => unfold evalValuePSNoCall at hEv; cases hEv
     | call fn args =>
         unfold evalValuePSNoCall at hEv
@@ -5333,7 +5385,7 @@ private def pEcLaws (ms : List ANFMethod) : EcEvalLaws (pFam ms) where
               | some _ =>
                   rw [hLk] at h2; injection h2 with hEq
                   have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS
-                  exact ⟨rfl, rfl, trivial⟩
+                  exact ⟨rfl, rfl, rfl, trivial⟩
     · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
       rw [evalValueP_eq_core ms s v hNN hNM] at hEv
       exact coreLeafFrame s v val s' hNN hEv
@@ -5434,7 +5486,7 @@ private def psEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
                     props := if ((!props.any fun x => x.name == "txPreimage") && (s.lookupParam "txPreimage").isSome) = true
                              then cs.props.filter (·.fst != "txPreimage") else cs.props
                     outputs := cs.outputs } := (congrArg Prod.snd hEq).symm
-                  subst s'; exact ⟨rfl, rfl, trivial⟩
+                  subst s'; exact ⟨rfl, rfl, rfl, trivial⟩
     · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
       rw [evalValuePS_eq_noCall props uc cp ms s v hNN hNM] at hEv
       exact (ncEcLaws props uc cp).leafFrame s v val s' hNN hEv
@@ -5625,7 +5677,7 @@ private theorem leaf_of_leafRel_one {F1 F2 : EvalFam} (L1 : F1.Laws) (L2 : F2.La
           refine ⟨fun _ => hv, hpa, hpr, ho, htx, fun x hx => ?_⟩
           have hx' := hP.2.2.2.2 x (by simp [hx])
           unfold State.lookupBinding at hx' ⊢
-          rw [hb1, hb2]; exact hx'
+          rw [hb1.1, hb2.1, hb1.2, hb2.2]; exact hx'
 
 private theorem pSweepPair (hGL : Secp256k1GroupLaw) (props : List ANFProperty)
     (ms1 ms2 : List ANFMethod)
@@ -5671,7 +5723,7 @@ private theorem pSweepPair (hGL : Secp256k1GroupLaw) (props : List ANFProperty)
               · exact trivial
               · rename_i b1 b2
                 have hAg := hRelC.2.2.2.2 b1.name (List.contains_iff_mem.mp hLastIn)
-                rw [← hLastC, hAg]
+                rw [← hLastC, hAg.1]
                 cases c2.lookupBinding b1.name with
                 | none => exact trivial
                 | some _ => exact ⟨rfl, hP.1, hP.2.1, hP.2.2.1, hP.2.2.2.1⟩
@@ -5752,7 +5804,7 @@ private theorem psSweepPair (hGL : Secp256k1GroupLaw) (propsCheck props : List A
               · exact trivial
               · rename_i b1 b2
                 have hAg := hRelC.2.2.2.2 b1.name (List.contains_iff_mem.mp hLastIn)
-                rw [← hLastC, hAg]
+                rw [← hLastC, hAg.1]
                 cases c2.lookupBinding b1.name with
                 | none => exact trivial
                 | some _ => refine ⟨rfl, hP.1, ?_, hRelC.2.2.1, rfl⟩; simp only [hRelC.2.1]
@@ -6411,6 +6463,170 @@ theorem compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
   exact acceptAgrees_of_isSome_eq_ec
     (evalBindingsP_foldConstantsAndPrune_isSome_eq p _ _ initialAnf hFoldSafe hMFold) hBase
 
+/-- **7. Pass 4.25 (ConstantFold) + Pass 4.5 (EcOptimize) + Straight-Line End-to-End Soundness (Wave 84).** -/
+theorem compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType)) (bytes : ByteArray)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hFoldSafe : checkFoldPruneSafeB p = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune p) = true)
+    (hVer : compSimStraightLineVerifiedB (optimizeEcProgram (foldConstantsAndPrune p)) = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (foldConstantsAndPrune p)) = .ok bytes)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  obtain ⟨mFold, hPubF, _, hParamsEq, _, hMFold⟩ :=
+    foldConstantsAndPrune_single_public p m hFoldSafe hPub
+  have hBase := compileSafe_ecOpt_compSim_straightLine_acceptAgrees
+    (foldConstantsAndPrune p) mFold Γ0 bytes initialAnf initialStack
+    hGL hNo hEcSafe hVer hPubF (by rw [hParamsEq]; exact hΓ0) hComp
+    (by rw [hParamsEq]; exact hInv) hT hProps (by rw [hParamsEq]; exact hParams)
+  exact acceptAgrees_of_isSome_eq_ec
+    (evalBindingsP_foldConstantsAndPrune_isSome_eq p m mFold initialAnf hFoldSafe hMFold) hBase
+
+/-- **8. Pass 4.5 (EcOptimize) + Stateful Multi-Method Dispatch End-to-End Soundness (`lowS`, Wave 84).** -/
+theorem compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hEcSafe : checkEcOptSafeB p = true)
+    (hVer : compSimStatefulDispatchVerifiedB (optimizeEcProgram p) = true)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram p) = .ok bytes)
+    (hSplit : splitStatefulBody
+      (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram p)
+      (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel))
+      (methodUsesCodePart (optimizeEcProgram p).methods (optimizeEcProgram p).properties
+        (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel)))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart (optimizeEcProgram p).methods (optimizeEcProgram p).properties
+          (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel)))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelO : sel < ((optimizeEcProgram p).methods.filter (·.isPublic)).length := by
+    rw [optimizeEcProgram_public_length p hGL hEcSafe]; exact hSel
+  obtain ⟨_, hParamsEq, _, _, hEqPS⟩ :=
+    evalBindingsP_optimizeEcProgram_public_getElem p hGL hEcSafe sel hSel
+  have hPropsEq := optimizeEcProgram_properties p hGL hEcSafe
+  have hBase := compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
+    (optimizeEcProgram p) bytes sel hSelO Γ0 codePart sp initialAnf initialStack
+    hVer hComp hSplit (by rw [hParamsEq]; exact hΓ0) hOracle hEntry
+  rw [hPropsEq] at hBase ⊢
+  exact acceptAgrees_of_isSome_eq_ec
+    (hEqPS p.properties
+      (methodUsesCodePart (optimizeEcProgram p).methods p.properties
+        (((optimizeEcProgram p).methods.filter (·.isPublic))[sel]'hSelO))
+      codePart initialAnf hNo) hBase
+
+/-- **9. Pass 4.25 (ConstantFold) + Pass 4.5 (EcOptimize) + Stateful Single-Method Soundness (`lowS`, Wave 84).** -/
+theorem compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS
+    (p : ANFProgram) (m mOpt : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart bytes : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hFoldSafe : checkFoldPruneSafeB p = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune p) = true)
+    (hVer : compSimStatefulLowSVerifiedB (optimizeEcProgram (foldConstantsAndPrune p)) = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hPubOpt : (optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic) = [mOpt])
+    (hSplit : splitStatefulBody mOpt.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (foldConstantsAndPrune p)) = .ok bytes)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram (foldConstantsAndPrune p)) mOpt
+      (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+        (optimizeEcProgram (foldConstantsAndPrune p)).properties mOpt)
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+          (optimizeEcProgram (foldConstantsAndPrune p)).properties mOpt)
+        codePart p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  obtain ⟨mFold, hPubF, _, hParamsEq, _, hMFold⟩ :=
+    foldConstantsAndPrune_single_public p m hFoldSafe hPub
+  have hBase := compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+    (foldConstantsAndPrune p) mFold mOpt Γ0 codePart bytes sp initialAnf initialStack
+    hGL hNo hEcSafe hVer hPubF hPubOpt hSplit (by rw [hParamsEq]; exact hΓ0) hComp hOracle hEntry
+  exact acceptAgrees_of_isSome_eq_ec
+    (evalBindingsPS_foldConstantsAndPrune_isSome_eq p.properties
+      (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+        (optimizeEcProgram (foldConstantsAndPrune p)).properties mOpt)
+      codePart p m mFold initialAnf hFoldSafe hMFold) hBase
+
+/-- **10. Pass 4.25 (ConstantFold) + Pass 4.5 (EcOptimize) + Stateful Multi-Method Dispatch Soundness (`lowS`, Wave 84).** -/
+theorem compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hNo : NoOpaque64State initialAnf)
+    (hFoldSafe : checkFoldPruneSafeB p = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune p) = true)
+    (hVer : compSimStatefulDispatchVerifiedB (optimizeEcProgram (foldConstantsAndPrune p)) = true)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (foldConstantsAndPrune p)) = .ok bytes)
+    (hSplit : splitStatefulBody
+      (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram (foldConstantsAndPrune p))
+      (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel))
+      (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+        (optimizeEcProgram (foldConstantsAndPrune p)).properties
+        (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel)))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+          (optimizeEcProgram (foldConstantsAndPrune p)).properties
+          (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length _ hGL hEcSafe, foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel)))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelF : sel < ((foldConstantsAndPrune p).methods.filter (·.isPublic)).length := by
+    rw [foldConstantsAndPrune_public_length p hFoldSafe]; exact hSel
+  have hSelO : sel < ((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic)).length := by
+    rw [optimizeEcProgram_public_length _ hGL hEcSafe]; exact hSelF
+  obtain ⟨_, hParamsEq, _, hMFold⟩ := foldConstantsAndPrune_public_getElem p hFoldSafe sel hSel
+  let uc := methodUsesCodePart (optimizeEcProgram (foldConstantsAndPrune p)).methods
+    (optimizeEcProgram (foldConstantsAndPrune p)).properties
+    (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'hSelO)
+  have hBase := compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (foldConstantsAndPrune p) bytes sel hSelF Γ0 codePart sp initialAnf initialStack
+    hGL hNo hEcSafe hVer hComp hSplit (by rw [hParamsEq]; exact hΓ0) hOracle hEntry
+  have hFoldEq := evalBindingsPS_foldConstantsAndPrune_isSome_eq p.properties uc codePart
+    p ((p.methods.filter (·.isPublic))[sel]'hSel)
+    (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'hSelF)
+    initialAnf hFoldSafe hMFold
+  exact acceptAgrees_of_isSome_eq_ec hFoldEq hBase
+
 /-! ### Zero-Axiom Audits (`#audit_axioms`) -/
 
 #audit_axioms rule1_ecAdd_zeroRight
@@ -6425,8 +6641,12 @@ theorem compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
 #audit_axioms compileSafe_ecOpt_compSim_cf_acceptAgrees
 #audit_axioms compileSafe_ecOpt_compSim_dispatch_acceptAgrees
 #audit_axioms compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+#audit_axioms compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+#audit_axioms compileSafe_foldOn_ecOpt_compSim_straightLine_acceptAgrees
 #audit_axioms compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees
 #audit_axioms compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
+#audit_axioms compileSafe_foldOn_ecOpt_compSim_stateful_acceptAgrees_lowS
+#audit_axioms compileSafe_foldOn_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
 
 end EcOptimize
 end RunarVerification.ANF

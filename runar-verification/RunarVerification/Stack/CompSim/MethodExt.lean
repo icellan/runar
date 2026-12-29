@@ -83,15 +83,17 @@ theorem arrayEnvAll_lookup {arrayEnv : List (String × List String)} {anf : ANF.
 private theorem resolveRef_addBinding_ne_ext (anf : ANF.Eval.State) (bn nm : String) (v : Value)
     (hNe : nm ≠ bn) :
     (anf.addBinding bn v).resolveRef nm = anf.resolveRef nm := by
-  unfold ANF.Eval.State.resolveRef ANF.Eval.State.addBinding ANF.Eval.State.lookupBinding
-         ANF.Eval.State.lookupParam ANF.Eval.State.lookupProp
+  unfold ANF.Eval.State.resolveRef
+  rw [ANF.Eval.State.shadowedIters_contains_addBinding_ne anf bn nm v hNe]
   have hbeq : (bn == nm) = false := beq_false_of_ne (Ne.symm hNe)
-  simp [hbeq]
+  simp [ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding,
+        ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, hbeq]
 
 private theorem resolveRef_addBinding_eq_ext (anf : ANF.Eval.State) (bn : String) (v : Value) :
     (anf.addBinding bn v).resolveRef bn = some v := by
-  unfold ANF.Eval.State.resolveRef ANF.Eval.State.addBinding ANF.Eval.State.lookupBinding
-  simp
+  unfold ANF.Eval.State.resolveRef
+  rw [ANF.Eval.State.shadowedIters_contains_addBinding_self]
+  simp [ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
 
 private theorem mapM_bytes_addBinding_of_not_mem (anf : ANF.Eval.State) (bn : String) (v : Value) :
     ∀ (elems : List String), elems.contains bn = false →

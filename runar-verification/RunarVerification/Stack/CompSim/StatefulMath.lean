@@ -1200,8 +1200,8 @@ theorem sim_statefulBinding_math
                   simp only [sm1, hDb] at hChk
                   by_cases hTgb : (t1[db]? == some .bind) = true
                   · simp only [t1, c1, hTgb, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
-                    obtain ⟨va, hLa, hMa⟩ := hInv.tBind a .tInt hTa
-                    obtain ⟨vb, hLb, hMb⟩ := hInv.tBind b .tInt hTb
+                    obtain ⟨va, hLa, hSha, hMa⟩ := hInv.tBind a .tInt hTa
+                    obtain ⟨vb, hLb, hShb, hMb⟩ := hInv.tBind b .tInt hTb
                     cases va with | vBool _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMa | vBigint ia =>
                     cases vb with | vBool _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMb | vBigint ib =>
                     have hCntEq : a = b → 2 ≤ (([a, b] : List String).filter (· == a)).length := by
@@ -1231,7 +1231,7 @@ theorem sim_statefulBinding_math
                         left
                         refine ⟨anf.addBinding bn (.vBigint (ia ^ ib.toNat)),
                           { stk2 with stack := .vBigint (ia ^ ib.toNat) :: tail },
-                          by rw [evalValuePS_call_helper]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa, lookupRef_of_lookupBinding_h hLb, ANF.Eval.callBuiltinStateful?, ANF.Eval.powStateful, hNotExt, hOutB, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                          by rw [evalValuePS_call_helper]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa hSha, lookupRef_of_lookupBinding_h hLb hShb, ANF.Eval.callBuiltinStateful?, ANF.Eval.powStateful, hNotExt, hOutB, Bind.bind, Except.bind, Pure.pure, Except.pure],
                           by rw [runOps_append, hRunLoad]; dsimp only; exact hPowRun.1 hDom,
                           ?_⟩
                         simpa [StackState.push, sm1, t1, c1] using
@@ -1242,8 +1242,8 @@ theorem sim_statefulBinding_math
                         right
                         refine ⟨.typeError "pow: exponent out of domain [0, 32]", eStk, ?_, ?_⟩
                         · rw [evalValuePS_call_helper]
-                          simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa,
-                            lookupRef_of_lookupBinding_h hLb, ANF.Eval.callBuiltinStateful?,
+                          simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa hSha,
+                            lookupRef_of_lookupBinding_h hLb hShb, ANF.Eval.callBuiltinStateful?,
                             ANF.Eval.powStateful, hNotExt, hOutB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                         · rw [runOps_append, hRunLoad]; dsimp only; exact hErrStk
                     · -- gcd
@@ -1254,7 +1254,7 @@ theorem sim_statefulBinding_math
                       left
                       refine ⟨anf.addBinding bn (.vBigint resG),
                         { stk2 with stack := .vBigint resG :: tail },
-                        by rw [evalValuePS_call_helper]; simp [resG, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa, lookupRef_of_lookupBinding_h hLb, ANF.Eval.callBuiltinStateful?, ANF.Eval.gcdStateful, hNotExt, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                        by rw [evalValuePS_call_helper]; simp [resG, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa hSha, lookupRef_of_lookupBinding_h hLb hShb, ANF.Eval.callBuiltinStateful?, ANF.Eval.gcdStateful, hNotExt, Bind.bind, Except.bind, Pure.pure, Except.pure],
                         by rw [runOps_append, hRunLoad]; dsimp only; exact runOps_gcdBody ia ib stk2 tail hStk2,
                         ?_⟩
                       simpa [StackState.push, sm1, t1, c1] using
@@ -1277,7 +1277,7 @@ theorem sim_statefulBinding_math
             simp only [hDx, hTx] at hChk
             by_cases hTgx : (st.tags[dx]? == some .bind) = true
             · simp only [hTgx, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
-              obtain ⟨vx, hLx, hMx⟩ := hInv.tBind x .tInt hTx
+              obtain ⟨vx, hLx, hShx, hMx⟩ := hInv.tBind x .tInt hTx
               cases vx with | vBool _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMx | vBigint ix =>
               let c := !Lower.listContains outerProt x && Lower.isLastUse lu x idx
               have hL1 := runOps_loadBind c hInv.stkInv hDx (beq_iff_eq.mp hTgx) hLx
@@ -1316,7 +1316,7 @@ theorem sim_statefulBinding_math
                     ?_⟩
                   · rw [evalValuePS_call_helper]
                     cases hZ : (ix == 0) <;>
-                      simp [resS, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx,
+                      simp [resS, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx hShx,
                         ANF.Eval.callBuiltinStateful?, ANF.Eval.sqrtStateful, hNotExt, hOutB, hZ,
                         Bind.bind, Except.bind, Pure.pure, Except.pure]
                   · simpa [StackState.push, c] using
@@ -1327,7 +1327,7 @@ theorem sim_statefulBinding_math
                   right
                   refine ⟨.typeError "sqrt: input out of domain", eStk, ?_, ?_⟩
                   · rw [evalValuePS_call_helper]
-                    simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx,
+                    simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx hShx,
                       ANF.Eval.callBuiltinStateful?, ANF.Eval.sqrtStateful, hNotExt, hOutB,
                       Bind.bind, Except.bind, Pure.pure, Except.pure]
                   · rw [runOps_append, hRunL1]; dsimp only; exact hErrStk
@@ -1343,7 +1343,7 @@ theorem sim_statefulBinding_math
                   left
                   refine ⟨anf.addBinding bn (.vBigint (Int.ofNat (Nat.log2 ix.toNat))),
                     { stk1 with stack := .vBigint (Int.ofNat (Nat.log2 ix.toNat)) :: rest1 },
-                    by rw [evalValuePS_call_helper]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx, ANF.Eval.callBuiltinStateful?, ANF.Eval.log2Stateful, hNotExt, hLeB, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                    by rw [evalValuePS_call_helper]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx hShx, ANF.Eval.callBuiltinStateful?, ANF.Eval.log2Stateful, hNotExt, hLeB, Bind.bind, Except.bind, Pure.pure, Except.pure],
                     by rw [runOps_append, hRunL1]; dsimp only; exact hLog2Run.1 hPos,
                     ?_⟩
                   simpa [StackState.push, c] using
@@ -1353,7 +1353,7 @@ theorem sim_statefulBinding_math
                   right
                   refine ⟨.typeError "log2: non-positive input", eStk, ?_, ?_⟩
                   · rw [evalValuePS_call_helper]
-                    simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx,
+                    simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLx hShx,
                       ANF.Eval.callBuiltinStateful?, ANF.Eval.log2Stateful, hNotExt, hLeB,
                       Bind.bind, Except.bind, Pure.pure, Except.pure]
                   · rw [runOps_append, hRunL1]; dsimp only; exact hErrStk

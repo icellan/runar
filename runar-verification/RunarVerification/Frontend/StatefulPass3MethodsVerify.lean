@@ -71,7 +71,7 @@ def evalSExprStep
       evalBinOp op lv rv rt
   | .unaryOp op o rt => do
       let ov ← evalSExprStep callHelper props usesCodePart codePart s o
-      evalUnaryOp op ov rt
+      evalUnaryOpStateful op ov rt
   | .call func args => do
       let vs ← evalSExprsStep callHelper props usesCodePart codePart s args
       match ← callBuiltinStateful? codePart func vs s.txCtx (props.any (fun p => !p.readonly)) with
@@ -989,7 +989,7 @@ private theorem typecheckSExprStep_sound
           | error _ => rw [heo] at hEv; cases hEv
           | ok ov =>
               rw [heo] at hEv
-              exact typecheckUnaryOp_sound hTy (typecheckSExprStep_sound hHelper hCons hDisj hSt o to ov ho heo) hEv
+              exact typecheckUnaryOp_sound_stateful hTy (typecheckSExprStep_sound hHelper hCons hDisj hSt o to ov ho heo) hEv
   | .call fn args, τ, v, hTy, hEv => by
       simp only [typecheckSExprStep] at hTy
       cases ha : args.mapM (typecheckSExprStep tcCall Γp Γprop Γl) with

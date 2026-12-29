@@ -296,6 +296,12 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     const repoRoot = resolve(here, '../../../..');
     const verifyBin = resolve(repoRoot, 'runar-verification/.lake/build/bin/runarVerify');
     if (!existsSync(verifyBin)) {
+      if (process.env.RUNAR_REQUIRE_LEAN_VERIFY === '1') {
+        expect(
+          existsSync(verifyBin),
+          `RUNAR_REQUIRE_LEAN_VERIFY=1 is set, but Lean verifier binary is missing at ${verifyBin}`,
+        ).toBe(true);
+      }
       return; // Skip cleanly in JS-only CI jobs where Lean binary is not built
     }
 
@@ -324,6 +330,8 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const specPath = join(tmpDir, 'deployed-full.json');
       const spec = buildLeanDeployedVerifySpec(contract, ['aabbcc', 42n], { name: 'sdk-full-deployed' });
       expect(spec.stateHex).toBe(stateHex);
+      expect(spec.stateFields).toEqual([{ name: 'count', type: 'bigint', index: 1 }]);
+      expect(spec.stateValues).toEqual({ count: '42' });
       expect(spec.encodedConstructorArgs[0]).toBe('03aabbcc');
       writeFileSync(specPath, JSON.stringify(spec), 'utf8');
       // Strict mode rejects missing IR while still reporting assemblyMatch=true
@@ -374,6 +382,30 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const badRes = JSON.parse(badRun.stdout);
       expect(badRes.ok).toBe(false);
       expect(badRes.deployedByteMatch).toBe(false);
+
+      // Wave 85: tampered stateHex vs declared stateFields+stateValues must fail closed
+      // even when deployedHex is modified consistently with the bogus stateHex.
+      const badStateHex = '2b00000000000000'; // 43 instead of 42
+      const badStateSpecPath = join(tmpDir, 'deployed-bad-state.json');
+      writeFileSync(
+        badStateSpecPath,
+        JSON.stringify({
+          ...spec,
+          name: 'sdk-tampered-state-derivation',
+          stateHex: badStateHex,
+          deployedHex: `${codePartHex}6a${badStateHex}`,
+        }),
+        'utf8',
+      );
+      const badStateRun = spawnSync(
+        verifyBin,
+        ['--verify-deployed', badStateSpecPath, '--allow-assembly-only', '--json'],
+        { encoding: 'utf8' },
+      );
+      expect(badStateRun.status).toBe(1);
+      const badStateRes = JSON.parse(badStateRun.stdout);
+      expect(badStateRes.ok).toBe(false);
+      expect(badStateRes.error).toContain('stateHex mismatch against derived initial state');
 
       // Case 1b (F-0141): codePartLenSlots-only artifact (empty ctorSlots & codeSepIndexSlots)
       const lenOnlyArtifact: RunarArtifact = {

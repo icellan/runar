@@ -1200,6 +1200,70 @@ theorem structureFlatIfs_lowerComputeStateOutputOps (sm : StackMap) (bindingName
     · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
   · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
 
+/-- Structured counterpart of `Lower.lowerComputeStateOutputHashOps` (Wave 84 / F-0052). -/
+def lowerComputeStateOutputHashOpsStruct (sm : StackMap) (bindingName : String)
+    (preimage stateBytes : String) (currentIndex : Nat)
+    (lastUses : List (String × Nat)) (outerProtected : List String)
+    (hasState : Bool := true) : (List StackOp × StackMap) :=
+  let opc (s : String) : StackOp := .opcode s
+  let push (n : Int) : StackOp := .push (.bigint n)
+  let (sA, smA) := Lower.loadRefOperand sm stateBytes [preimage, stateBytes] currentIndex lastUses outerProtected
+  let (sB, smB) := Lower.loadRefOperand smA preimage [preimage, stateBytes] currentIndex lastUses outerProtected
+  let sC : List StackOp :=
+    [opc "OP_SIZE", push 52, opc "OP_SUB", opc "OP_SPLIT", .nip,
+     push 8, opc "OP_SPLIT", .drop]
+  let smC := (smB.popN 1).push "_amount"
+  let sD : List StackOp := [opc "OP_TOALTSTACK"]
+  let smD := smC.popN 1
+  let (sE, smE) := Lower.bringToTop smD "_codePart" false
+  let sF : List StackOp :=
+    if hasState then [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"] else []
+  let smF := (smE.popN 1).push "_codeRet"
+  let sG : List StackOp := [.swap, opc "OP_CAT"]
+  let smG := smF.popN 1
+  let sH : List StackOp := [opc "OP_SIZE"] ++ varintEncodingOpsStruct
+  let smH := smG.push "_varint"
+  let sI : List StackOp := [.swap, opc "OP_CAT"]
+  let smI := smH.popN 1
+  let sJ : List StackOp := [opc "OP_FROMALTSTACK", .swap, opc "OP_CAT"]
+  let sK : List StackOp := [opc "OP_HASH256"]
+  let smFinal := (smI.popN 1).push bindingName
+  (sA ++ sB ++ sC ++ sD ++ sE ++ sF ++ sG ++ sH ++ sI ++ sJ ++ sK, smFinal)
+
+theorem structureFlatIfs_lowerComputeStateOutputHashOps (sm : StackMap) (bindingName : String)
+    (preimage stateBytes : String) (ci : Nat)
+    (lu : List (String × Nat)) (outerProtected : List String) (hasState : Bool := true) :
+    structureFlatIfs (Lower.lowerComputeStateOutputHashOps sm bindingName preimage stateBytes ci lu outerProtected hasState).1 =
+      some (lowerComputeStateOutputHashOpsStruct sm bindingName preimage stateBytes ci lu outerProtected hasState).1 ∧
+    (Lower.lowerComputeStateOutputHashOps sm bindingName preimage stateBytes ci lu outerProtected hasState).2 =
+      (lowerComputeStateOutputHashOpsStruct sm bindingName preimage stateBytes ci lu outerProtected hasState).2 := by
+  unfold Lower.lowerComputeStateOutputHashOps lowerComputeStateOutputHashOpsStruct
+  dsimp only
+  refine ⟨?_, rfl⟩
+  apply structureFlatIfs_append
+  · apply structureFlatIfs_append
+    · apply structureFlatIfs_append
+      · apply structureFlatIfs_append
+        · apply structureFlatIfs_append
+          · apply structureFlatIfs_append
+            · apply structureFlatIfs_append
+              · apply structureFlatIfs_append
+                · apply structureFlatIfs_append
+                  · apply structureFlatIfs_append
+                    · exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefOperand sm stateBytes _ ci lu outerProtected)
+                    · exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefOperand _ preimage _ ci lu outerProtected)
+                  · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+                · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+              · exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_bringToTop _ "_codePart" false)
+            · exact structureFlatIfs_of_noFlatIfTokens (by cases hasState <;> simp [noFlatIfTokens])
+          · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+        · apply structureFlatIfs_append
+          · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+          · exact structureFlatIfs_varintEncodingOps
+      · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+    · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+  · exact structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens])
+
 theorem noFlatIfTokens_lowerBuildChangeOutputOps (sm : StackMap) (bindingName : String)
     (pkh amount : String) (ci : Nat) (lu : List (String × Nat))
     (outerProtected : List String) :
