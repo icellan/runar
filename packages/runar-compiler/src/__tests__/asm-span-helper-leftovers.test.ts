@@ -25,11 +25,9 @@ const INC = "const a: bigint = q + 0n; asm({ body: '8b', in_arity: 1, out_arity:
 const END = "const e: bigint = y + 0n; asm({ body: '9c', in_arity: 2, out_arity: 1 });";
 
 describe('stack slots an asm() span finds after a private call', () => {
-  it('drops an unread parameter and an unread local, wherever they stand', () => {
+  it('drops an unread parameter and an unread local', () => {
     expect(hexOf('private k(q: bigint, r: bigint): bigint { const w: bigint = q + 9n; return q * 3n; }',
       `const u: bigint = this.k(x, x); ${END}`)).toBe('787b7859937b53957b75777c00939c');
-    expect(hexOf('private k(q: bigint): void { assert(q < 100n); const w: bigint = q + 9n; }',
-      `const u: bigint = x + 1n; this.k(x); ${END}`)).toBe('788b7b7601649f695993757c00939c');
   });
 
   it('keeps the output of a span that a further call or an if left', () => {
@@ -37,6 +35,13 @@ describe('stack slots an asm() span finds after a private call', () => {
       `this.k(x); ${END}`)).toBe('7c7600938b7c01649f697c00939c');
     expect(hexOf(`private k(q: bigint): void { if (q > 3n) { ${INC} } else { ${INC.replaceAll('a:', 'b:')} } assert(q < 100n); }`,
       `this.k(x); ${END}`)).toBe('7c7653a0637600938b677600938b687c01649f697c00939c');
+  });
+
+  it('refuses a call whose value nothing reads', () => {
+    for (const k of ['void { assert(q < 100n); const w: bigint = q + 9n; }', 'bigint { return q * 2n; }']) {
+      expect(() => hexOf(`private k(q: bigint): ${k}`, `const u: bigint = x + 1n; this.k(x); ${END}`))
+        .toThrow(/nothing reads the value that a call or an `if` leaves here/);
+    }
   });
 
   it('refuses an if arm that leaves a span output below a later value', () => {

@@ -465,7 +465,7 @@ const BindingsTask = struct {
         const terminal_if_idx = t.terminal_if_idx;
         if (t.awaiting_child) {
             t.awaiting_child = false;
-            if (t.idx + 1 < t.bindings.len) try self.dropUnreadResult(t.bindings[t.idx]);
+            if (t.idx + 1 < t.bindings.len) try self.refuseUnreadResult(t.bindings[t.idx]);
             self.current_source_loc = null;
             t.idx += 1;
         }
@@ -736,7 +736,7 @@ const LoopTask = struct {
         const fl = &t.fl;
         if (t.awaiting_child) {
             t.awaiting_child = false;
-            try self.dropUnreadResult(fl.body_bindings[t.j.?]);
+            try self.refuseUnreadResult(fl.body_bindings[t.j.?]);
             try self.dropRebindPredecessors(fl.body_bindings[t.j.?].name); // F-0130
             try t.dropSuperseded(fl.body_bindings[t.j.?].name);
             self.current_source_loc = t.loop_loc;
@@ -1793,10 +1793,11 @@ const LowerCtx = struct {
         }
     }
 
-    /// The call or `if` `b` has just been lowered as a statement: drop the value
-    /// it left on top when nothing reads that value (the last local of a helper or an
-    /// arm). An `asm()` span would pop it as an operand. An output of a span stays.
-    fn dropUnreadResult(self: *LowerCtx, b: types.ANFBinding) !void {
+    /// The call or `if` `b` has just been lowered as a statement: refuse it when it
+    /// left a value on top that nothing reads (a returned value that is not used, or
+    /// the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+    /// span would pop it as an operand. An output of a span is meant to stay.
+    fn refuseUnreadResult(self: *const LowerCtx, b: types.ANFBinding) LowerError!void {
         if (!self.slots_read_by_position) return;
         switch (b.value) {
             .method_call, .@"if" => {},
@@ -1804,7 +1805,11 @@ const LowerCtx = struct {
         }
         const top = self.stack.peekAtDepth(0) orelse return;
         if (!std.mem.eql(u8, top, b.name) or self.last_uses.contains(b.name)) return;
-        if (!self.leavesSpanOutput()) try removeBranchValueAtDepth(self, 0);
+        if (self.leavesSpanOutput()) return;
+        std.log.warn("stack lowering: nothing reads the value that a call or an `if` leaves here, and an asm() span in this method " ++
+            "pops its operands by position, so it could pop that value. To pass it to the span, assign it: " ++
+            "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with.", .{});
+        return LowerError.UnsupportedOperation;
     }
 
     /// F-0130: a loop body in the arm of an `if` that declares results has just

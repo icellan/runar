@@ -298,6 +298,9 @@ keeps the script it was created with. This list is not complete.
   a contract that has such a span; a deployed script keeps its bytes.
 - **BREAKING:** in a method with such a span, an arm of an `if` that leaves a span output below a later value is refused. The
   output was dropped without a word, and the later span popped other values. Let the arm end with the span.
+- **BREAKING:** in such a method, a call or an `if` whose value nothing reads is refused: `this.k(x);` with a returned value,
+  or a private method or an arm that ends with an unread local. The span could pop that value as an operand. To pass a
+  returned value to the span, assign it: `const v = this.k(x);`.
 - Contracts without `asm()` get smaller when a local is copied after a private call, and mean the same. In the examples,
   TicTacToe goes from 8,231 to 8,016 bytes and FunctionPatterns from 2,836 to 2,823, without constant folding. A script
   compiled again no longer matches one deployed before.

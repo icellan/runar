@@ -29,9 +29,9 @@ import { isCiEnv } from '../env.js';
  * loop and in a private method, the script accepts and rejects what the source
  * says, on `@bsv/sdk` Spend under consensus rules. The same holds for the output
  * of a span in a called method, also when it comes through a further call, an
- * arm or a loop, and for a statement whose value nothing reads. Every tier emits
- * the bytes of the TS tier. The expected values are derived by hand from the
- * source. An arm that leaves a span output below a later value is refused.
+ * arm or a loop. Every tier emits the bytes of the TS tier. The expected values
+ * are derived by hand from the source. Two shapes are refused: an arm that leaves
+ * a span output below a later value, and a call or `if` whose value nothing reads.
  *
  * What it does NOT prove: that a span's declared arity is true. Nor that a
  * plain copy holds a slot of its own: `const v = u;` renames `u` when nothing
@@ -61,8 +61,6 @@ const HELPERS = `
   private incArm(q: bigint): void { const b: bigint = q + 0n; if (q > 3n) { const a: bigint = b + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } else { const a: bigint = b + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } this.chk(q); }
   private incArmCall(q: bigint): void { if (q > 3n) { this.inc(q); } else { if (q > 1n) { this.incNested(q); } else { this.incArm(q); } } this.chk(q); }
   private incLoopCall(q: bigint): void { for (let i: bigint = 0n; i < 1n; i++) { this.inc(q); } this.chk(q); }
-  private tail(q: bigint): void { assert(q < 100n); const w: bigint = q + 9n; }
-  private tailIf(q: bigint): void { if (q > 3n) { const w: bigint = q + 9n; } else { const v: bigint = q + 8n; } }
   private span(q: bigint, y: bigint): void { const e: bigint = y + 0n; const u: bigint = this.waste(q, q); this.chk(q); const v: bigint = q + 3n; asm({ body: '949d', in_arity: 3, out_arity: 0 }); }`;
 
 /** e === u - v, as the script result: OP_SUB OP_NUMEQUAL on the top three slots. */
@@ -103,18 +101,6 @@ const SHAPES: Shape[] = [
     name: `a span output kept: ${where}`,
     body: `const d: bigint = x + 5n; ${E} this.${m}(x); const v: bigint = this.dbl(x); ${SUB}`,
     want: (x: N) => x + 1n - x * 2n,
-  })),
-  // A statement whose value nothing reads leaves no operand.
-  ...[
-    ['a called method that ends with an unread local', 'this.tail(x);'],
-    ['a called method that ends with an if whose arms declare locals', 'this.tailIf(x);'],
-    ['a call whose returned value is not used', 'this.dbl(x);'],
-    ['such calls in the arms of an if', 'if (x > 2n) { this.tail(x); } else { this.dbl(x); }'],
-    ['such a call in a loop', 'for (let i: bigint = 0n; i < 2n; i++) { this.tail(x + i); }'],
-  ].map(([where, stmt]) => ({
-    name: `no operand from ${where}`,
-    body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; ${stmt} const v: bigint = this.dbl(x); ${SUB}`,
-    want: (x: N) => x + 3n - x * 2n,
   })),
 ];
 const SOURCE = `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
@@ -237,6 +223,44 @@ class Lost extends UnsafeSmartContract {
         expect(() => compileHex(tier, two)).toThrow(/leaves an output below a later value of that arm/);
         const local = write('Lost', src(`${one('a')} const w: bigint = x + 9n;`, one('b')));
         expect(() => compileHex(tier, local)).toThrow(/leaves an output below a later value of that arm/);
+      }, 240_000);
+    }
+  });
+
+  // In ANF a returned local and an unread last local are the same, so the span
+  // could pop a value the source does not mean. `const v = this.f(x);` is the
+  // way to pass it (the shapes above).
+  describe('a call or an if whose value nothing reads is refused', () => {
+    const src = (stmt: string): string => `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
+class Unread extends UnsafeSmartContract {
+  constructor() { super(); }
+  private dbl(q: bigint): bigint { return q * 2n; }
+  private tail(q: bigint): void { assert(q < 100n); const w: bigint = q + 9n; }
+  private mid(q: bigint): void { this.tail(q); assert(q < 90n); }
+  public m(x: bigint, y: bigint) {
+    const d: bigint = x + 5n; const e: bigint = y + 0n; const u: bigint = x + 3n;
+    ${stmt}
+    const v: bigint = this.dbl(x); ${SUB}
+  }
+}
+`;
+    const STATEMENTS = [
+      'this.dbl(x);',
+      'this.tail(x);',
+      'this.mid(x);',
+      'if (x > 3n) { const w: bigint = x + 9n; } else { const z: bigint = x + 8n; }',
+      'if (x > 3n) { this.tail(x); }',
+      'for (let i: bigint = 0n; i < 2n; i++) { this.tail(x + i); }',
+    ];
+    for (const tier of TIERS) {
+      it(`${tier.id}: ${STATEMENTS.length} statements`, () => {
+        for (const stmt of STATEMENTS) {
+          expect(() => compileHex(tier, write('Unread', src(stmt))), stmt).toThrow(
+            /nothing reads the value that a call or an `if` leaves here/,
+          );
+        }
+        // The same method without such a statement compiles.
+        expect(compileHex(tier, write('Unread', src('')))).toMatch(/^[0-9a-f]+$/);
       }, 240_000);
     }
   });

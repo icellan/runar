@@ -1562,7 +1562,7 @@ impl<'a> BindingsTask<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
             if self.i + 1 < self.bindings.len() {
-                ctx.drop_unread_result(&self.bindings[self.i], &self.last_uses);
+                ctx.refuse_unread_result(&self.bindings[self.i], &self.last_uses);
             }
             ctx.current_source_loc = None;
             self.i += 1;
@@ -1784,7 +1784,7 @@ impl<'a> LoopTask<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
             if let Some(j) = self.j {
-                ctx.drop_unread_result(&self.body[j], &self.last_uses);
+                ctx.refuse_unread_result(&self.body[j], &self.last_uses);
                 ctx.drop_rebind_predecessors(&self.body[j].name); // F-0130
                 self.drop_superseded(ctx, j);
             }
@@ -2905,10 +2905,11 @@ impl LoweringContext {
     /// Slots whose name was already in `pre_if_names` are kept — including
     /// duplicates created by reassigning an outer-scope local from inside the
     /// branch. The TOS slot is also kept regardless.
-    /// The call or `if` `b` has just been lowered as a statement: drop the value
-    /// it left on top when nothing reads that value (the last local of a helper or an
-    /// arm). An `asm()` span would pop it as an operand. An output of a span stays.
-    fn drop_unread_result(&mut self, b: &ANFBinding, last_uses: &HashMap<String, usize>) {
+    /// The call or `if` `b` has just been lowered as a statement: refuse it when it
+    /// left a value on top that nothing reads (a returned value that is not used, or
+    /// the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+    /// span would pop it as an operand. An output of a span is meant to stay.
+    fn refuse_unread_result(&self, b: &ANFBinding, last_uses: &HashMap<String, usize>) {
         if !self.slots_read_by_position
             || !matches!(b.value, ANFValue::MethodCall { .. } | ANFValue::If { .. })
         {
@@ -2918,7 +2919,11 @@ impl LoweringContext {
             return;
         }
         if !self.leaves_span_output() {
-            self.drop_slot_at_depth(0);
+            panic!(
+                "nothing reads the value that a call or an `if` leaves here, and an asm() span in this method \
+                 pops its operands by position, so it could pop that value. To pass it to the span, assign it: \
+                 `const v = this.f(x);`. If not, remove the local that the called method or the arm ends with."
+            );
         }
     }
 

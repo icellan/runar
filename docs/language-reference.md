@@ -94,6 +94,10 @@ leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 }
   again: it renames the slot of `u`. A `let` that is assigned again without being
   read keeps the slot of its old value, and a local that a loop body never reads
   holds one slot per lap;
+- in a method with such a span, a call or an `if` whose value nothing reads is
+  refused, unless that value is the output of a span. Write
+  `const v = this.k(x);` to pass a returned value to the span, and remove an unread
+  local at the end of a private method or an arm;
 - in a method with such a span, an arm of an `if` can leave one span output, as its
   last value. An output below a later value of the arm is refused;
 - the method the span is in, and every private method that one calls, is

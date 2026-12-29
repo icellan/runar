@@ -2039,17 +2039,22 @@ class _LoweringContext:
             else:
                 self.drop_slot_at_depth(depth)
 
-    def _drop_unread_result(self, b: ANFBinding, last_uses: dict[str, int]) -> None:
-        """The call or ``if`` ``b`` has just been lowered as a statement: drop the value
-        it left on top when nothing reads that value (the last local of a helper or an
-        arm). An ``asm()`` span would pop it as an operand. An output of a span stays.
+    def _refuse_unread_result(self, b: ANFBinding, last_uses: dict[str, int]) -> None:
+        """The call or ``if`` ``b`` has just been lowered as a statement: refuse it when it
+        left a value on top that nothing reads (a returned value that is not used, or
+        the last local of a helper or an arm; ANF cannot tell the two apart). An ``asm()``
+        span would pop it as an operand. An output of a span is meant to stay.
         """
         if not self.slots_read_by_position or b.value.kind not in ("method_call", "if"):
             return
         if b.name in last_uses or self.sm.depth() == 0 or self.sm.peek_at_depth(0) != b.name:
             return
         if not self._leaves_span_output():
-            self.drop_slot_at_depth(0)
+            raise ValueError(
+                "nothing reads the value that a call or an `if` leaves here, and an asm() span in this method "
+                "pops its operands by position, so it could pop that value. To pass it to the span, assign it: "
+                "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with."
+            )
 
     def drop_slot_at_depth(self, depth: int) -> None:
         """Physically remove the stack slot ``depth`` places below the top."""
@@ -2378,7 +2383,7 @@ class _LoweringContext:
                 self.current_body = bindings
                 yield self._lower_binding_task(binding, i, last_uses)
                 if i < len(bindings) - 1:
-                    self._drop_unread_result(binding, last_uses)
+                    self._refuse_unread_result(binding, last_uses)
             self.current_source_loc = None
 
     def _lower_bindings_protected(self, bindings: list[ANFBinding], protected_names: set[str]) -> None:
@@ -4170,7 +4175,7 @@ class _LoweringContext:
                     self.current_source_loc = binding.source_loc
                 self.current_body = body
                 yield self._lower_binding_task(binding, j, last_uses)
-                self._drop_unread_result(binding, last_uses)
+                self._refuse_unread_result(binding, last_uses)
                 self._drop_rebind_predecessors(binding.name)  # F-0130
                 if binding.name in drop_superseded:  # F-0032
                     self._drop_superseded_slots(binding.name, drop_superseded[binding.name])

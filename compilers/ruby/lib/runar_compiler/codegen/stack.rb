@@ -2292,14 +2292,18 @@ module RunarCompiler::Codegen
     # shallower slot's depth-from-top.
     #
     # @param pre_if_names [Set<String>] parent named slots before the branch
-    # The call or `if` +b+ has just been lowered as a statement: drop the value
-    # it left on top when nothing reads that value (the last local of a helper or an
-    # arm). An `asm()` span would pop it as an operand. An output of a span stays.
-    def _drop_unread_result(b, last_uses)
+    # The call or `if` +b+ has just been lowered as a statement: refuse it when it
+    # left a value on top that nothing reads (a returned value that is not used, or
+    # the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+    # span would pop it as an operand. An output of a span is meant to stay.
+    def _refuse_unread_result(b, last_uses)
       return unless @slots_read_by_position && %w[method_call if].include?(b.value.kind)
       return if last_uses.key?(b.name) || @sm.depth.zero? || @sm.peek_at_depth(0) != b.name
+      return if _leaves_span_output?
 
-      drop_slot_at_depth(0) unless _leaves_span_output?
+      raise "nothing reads the value that a call or an `if` leaves here, and an asm() span in this method " \
+            "pops its operands by position, so it could pop that value. To pass it to the span, assign it: " \
+            "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with."
     end
 
     # Physically remove the stack slot +depth+ places below the top.
@@ -2620,7 +2624,7 @@ module RunarCompiler::Codegen
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
-          _drop_unread_result(bindings[i], last_uses) if i < bindings.length - 1
+          _refuse_unread_result(bindings[i], last_uses) if i < bindings.length - 1
           @current_source_loc = nil
           i += 1
         end
@@ -4552,7 +4556,7 @@ module RunarCompiler::Codegen
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
-          _drop_unread_result(body[j], lu)
+          _refuse_unread_result(body[j], lu)
           drop_rebind_predecessors(body[j].name) # F-0130
           drop_superseded_slots(body[j].name, drop_superseded[body[j].name]) if drop_superseded.key?(body[j].name) # F-0032
           @current_source_loc = loop_loc

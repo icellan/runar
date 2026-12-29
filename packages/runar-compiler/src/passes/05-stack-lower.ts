@@ -2041,7 +2041,7 @@ class LoweringContext {
       } else {
         this.currentBody = bindings;
         yield this.lowerBindingTask(binding, i, lastUses);
-        if (i < bindings.length - 1) this.dropUnreadResult(binding, lastUses);
+        if (i < bindings.length - 1) this.refuseUnreadResult(binding, lastUses);
       }
       this.currentSourceLoc = undefined;
     }
@@ -3228,14 +3228,20 @@ class LoweringContext {
   }
 
   /**
-   * The call or `if` `b` has just been lowered as a statement: drop the value
-   * it left on top when nothing reads that value (the last local of a helper or an
-   * arm). An `asm()` span would pop it as an operand. An output of a span stays.
+   * The call or `if` `b` has just been lowered as a statement: refuse it when it
+   * left a value on top that nothing reads (a returned value that is not used, or
+   * the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+   * span would pop it as an operand. An output of a span is meant to stay.
    */
-  private dropUnreadResult(b: ANFBinding, lastUses: Map<string, number>): void {
+  private refuseUnreadResult(b: ANFBinding, lastUses: Map<string, number>): void {
     if (!this.slotsReadByPosition || (b.value.kind !== 'method_call' && b.value.kind !== 'if')) return;
     if (lastUses.has(b.name) || this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== b.name) return;
-    if (!this.leavesSpanOutput()) this.dropSlotAtDepth(0);
+    if (this.leavesSpanOutput()) return;
+    throw new Error(
+      'nothing reads the value that a call or an `if` leaves here, and an asm() span in this method ' +
+      'pops its operands by position, so it could pop that value. To pass it to the span, assign it: ' +
+      '`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with.',
+    );
   }
 
   /** Physically remove the stack slot `depth` places below the top. */
@@ -4403,7 +4409,7 @@ class LoweringContext {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
         this.currentBody = body;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
-        this.dropUnreadResult(body[j]!, lastUses);
+        this.refuseUnreadResult(body[j]!, lastUses);
         this.dropRebindPredecessors(body[j]!.name); // F-0130
         this.dropSupersededSlots(body[j]!.name, dropSuperseded.get(body[j]!.name)); // F-0032
         this.currentSourceLoc = loopLoc;

@@ -2498,14 +2498,19 @@ public final class StackLower {
         }
 
         /**
-         * The call or {@code if} {@code b} has just been lowered as a statement: drop the value
-         * it left on top when nothing reads that value (the last local of a helper or an
-         * arm). An {@code asm()} span would pop it as an operand. An output of a span stays.
+         * The call or {@code if} {@code b} has just been lowered as a statement: refuse it when it
+         * left a value on top that nothing reads (a returned value that is not used, or
+         * the last local of a helper or an arm; ANF cannot tell the two apart). An {@code asm()}
+         * span would pop it as an operand. An output of a span is meant to stay.
          */
-        void dropUnreadResult(AnfBinding b, Map<String, Integer> lastUses) {
+        void refuseUnreadResult(AnfBinding b, Map<String, Integer> lastUses) {
             if (!slotsReadByPosition || !(b.value() instanceof MethodCall || b.value() instanceof If)) return;
             if (lastUses.containsKey(b.name()) || sm.depth() == 0 || !b.name().equals(sm.peekAtDepth(0))) return;
-            if (!leavesSpanOutput()) dropSlotAtDepth(0);
+            if (leavesSpanOutput()) return;
+            throw new RuntimeException(
+                "nothing reads the value that a call or an `if` leaves here, and an asm() span in this method "
+                + "pops its operands by position, so it could pop that value. To pass it to the span, assign it: "
+                + "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with.");
         }
 
         /** Physically remove the stack slot {@code depth} places below the top. */
@@ -2836,7 +2841,7 @@ public final class StackLower {
                     }
                 } else if (awaitingChild) {
                     awaitingChild = false;
-                    if (i < bindings.size() - 1) dropUnreadResult(bindings.get(i), lastUses);
+                    if (i < bindings.size() - 1) refuseUnreadResult(bindings.get(i), lastUses);
                     currentSourceLoc = prev;
                     i++;
                 }
@@ -5532,7 +5537,7 @@ public final class StackLower {
                     localBindings = newLocal;
                 } else if (awaitingChild) {
                     awaitingChild = false;
-                    dropUnreadResult(body.get(j), lastUses);
+                    refuseUnreadResult(body.get(j), lastUses);
                     dropRebindPredecessors(body.get(j).name()); // F-0130
                     dropSuperseded(body.get(j).name());
                     currentSourceLoc = loopLoc;
