@@ -84,6 +84,13 @@ const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go 
 const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
 /// F-0742 -- every tier's .runar.go parser emits this verbatim (second, first).
 const go_second_base_fmt = "a second Rúnar base embedding 'runar.{s}' (after 'runar.{s}'); a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0271 / F-0278 / F-0280 -- the type of an array composite literal is checked
+/// against its elements, then dropped (`array_literal` holds the elements only).
+/// Every tier's .runar.go parser emits these verbatim (TS reference:
+/// goArrayLiteral*Message in 01-parse-go.ts).
+const go_array_literal_count_fmt = "array literal type declares length {s} but the literal lists {d}; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)";
+const go_array_literal_nesting_msg = "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal";
+const go_array_literal_element_type_fmt = "unsupported array literal element type '{s}' in .runar.go source";
 /// F-0743 -- every tier's .runar.go parser emits this verbatim.
 const go_else_newline_msg = "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source (Go ends the if statement at a line break or ';')";
 /// F-0272 -- every tier's .runar.go parser emits this verbatim.
@@ -3134,17 +3141,28 @@ const Parser = struct {
     }
 
     fn parseArrayLiteral(self: *Parser) ?Expression {
+        const open_loc = self.tokenSourceLoc(self.current);
         _ = self.expect(.lbracket);
         // Go composite literal form: `[N]T{a, b, c}` or `[N][M]T{...}`.
-        // The `[N]T` shape is parsed and discarded — the array literal AST node
-        // tracks elements only; the field's type already records the FixedArray
-        // shape, so expand_fixed_arrays has everything it needs.
+        // The array literal AST node tracks elements only, so the `[N]T` shape
+        // is checked against them here and then discarded.
         if (self.current.kind == .number) {
-            _ = self.bump(); // consume N
+            // The declared lengths, outermost first (decimal text; null: `[]`).
+            var dims: std.ArrayListUnmanaged(?[]const u8) = .empty;
+            dims.append(self.allocator, self.bump().text) catch return null; // consume N
             _ = self.expect(.rbracket);
             // Element type: `[M]T`, `runar.X`, or plain ident
-            self.skipCompositeLiteralType();
-            return self.parseCompositeLiteralBody();
+            const elem_type = self.parseCompositeLiteralType(&dims) orelse return null;
+            const lit = self.parseCompositeLiteralBody() orelse return null;
+            const bare = if (std.mem.startsWith(u8, elem_type, "runar.")) elem_type["runar.".len..] else elem_type;
+            // `int64` and `bool` are Go's own; the runar package has neither.
+            const native = std.mem.eql(u8, bare, "int64") or std.mem.eql(u8, bare, "bool");
+            if (mapGoType(bare) == .unknown or (native and bare.len != elem_type.len)) {
+                self.addErrorAtLoc(open_loc, std.fmt.allocPrint(self.allocator, go_array_literal_element_type_fmt, .{elem_type}) catch return null);
+            } else if (self.arrayLiteralMismatch(lit.array_literal, dims.items)) |msg| {
+                self.addErrorAtLoc(open_loc, msg);
+            }
+            return lit;
         }
         // Fallback: legacy JS-style `[a, b, c]` literal.
         var elements: std.ArrayListUnmanaged(Expression) = .empty;
@@ -3182,26 +3200,41 @@ const Parser = struct {
         return .{ .array_literal = elements.items };
     }
 
-    /// Skip the element type in a Go composite literal: `[M]T` (recursive),
-    /// `runar.X`, or plain ident. Stops just before `{`.
-    fn skipCompositeLiteralType(self: *Parser) void {
-        while (true) {
-            if (self.current.kind == .lbracket) {
-                _ = self.bump();
-                if (self.current.kind == .number) _ = self.bump();
-                _ = self.expect(.rbracket);
-                continue;
+    /// The first mismatch between a composite literal's elements and the lengths
+    /// its type declares, outermost first; null when there is none.
+    fn arrayLiteralMismatch(self: *Parser, elements: []const Expression, dims: []const ?[]const u8) ?[]const u8 {
+        if (dims[0]) |declared| {
+            const listed = std.fmt.allocPrint(self.allocator, "{d}", .{elements.len}) catch return go_array_literal_nesting_msg;
+            if (!std.mem.eql(u8, declared, listed)) {
+                return std.fmt.allocPrint(self.allocator, go_array_literal_count_fmt, .{ declared, elements.len }) catch go_array_literal_nesting_msg;
             }
-            if (self.current.kind == .ident) {
-                _ = self.bump();
-                if (self.current.kind == .dot) {
-                    _ = self.bump();
-                    if (self.current.kind == .ident) _ = self.bump();
-                }
-                return;
-            }
-            return;
         }
+        for (elements) |el| switch (el) {
+            .array_literal => |inner| {
+                if (dims.len == 1) return go_array_literal_nesting_msg;
+                if (self.arrayLiteralMismatch(inner, dims[1..])) |msg| return msg;
+            },
+            else => if (dims.len > 1) return go_array_literal_nesting_msg,
+        };
+        return null;
+    }
+
+    /// Consume the element type in a Go composite literal: `[M]T` (recursive;
+    /// each length is appended to `dims`), `runar.X`, or plain ident. Stops
+    /// just before `{` and returns the innermost type as spelled.
+    fn parseCompositeLiteralType(self: *Parser, dims: *std.ArrayListUnmanaged(?[]const u8)) ?[]const u8 {
+        while (self.current.kind == .lbracket) {
+            _ = self.bump();
+            const dim: ?[]const u8 = if (self.current.kind == .number) self.bump().text else null;
+            dims.append(self.allocator, dim) catch return null;
+            _ = self.expect(.rbracket);
+        }
+        if (self.current.kind != .ident) return "";
+        const name = self.bump().text;
+        if (self.current.kind != .dot) return name;
+        _ = self.bump();
+        const member = if (self.current.kind == .ident) self.bump().text else "";
+        return std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ name, member }) catch null;
     }
 
     // ---- Helpers ----

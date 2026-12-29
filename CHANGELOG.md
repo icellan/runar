@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (`.runar.go`): an array literal must match its declared type (F-0271, F-0278, F-0280)
+
+- **BREAKING:** all seven compilers refuse a `[N]T{...}` literal that does not list exactly `N` elements, at every nesting
+  level. The length was dropped, so `runar.CheckMultiSig([2]runar.Sig{s1}, ...)` compiled to a one-signature check, where
+  Go passes a second, empty signature. List every element.
+- **BREAKING:** braces nested deeper or shallower than the type, and an element type Rúnar does not have
+  (`[1]string{...}`, `[1]runar.Bogus{...}`) or does not spell the Go way (`[1]bigint{...}`), are refused.
+- **BREAKING (Go compiler):** a length that is not an integer literal (`[1+1]T{...}`) is refused, as in the other compilers.
+- Accepted literals compile to the same bytes.
+
 ### SDK (Go, Python, Ruby): the loopback check for RPC credentials matches ASCII only
 
 - `http://localho\u017ft` (U+017F, long s) passed as `localhost` through Unicode case folding, so `RPCProvider` did not

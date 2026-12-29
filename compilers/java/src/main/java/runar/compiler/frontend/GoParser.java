@@ -151,6 +151,44 @@ public final class GoParser {
             + "shadowing the receiver is not supported in .runar.go source, rename it";
     }
 
+    /**
+     * F-0271 / F-0278 / F-0280 -- the type of an array composite literal is
+     * checked against its elements, then dropped ({@code ArrayLiteralExpr}
+     * holds the elements only). Every tier's .runar.go parser emits these
+     * verbatim (TS reference: goArrayLiteral*Message in 01-parse-go.ts).
+     */
+    static String goArrayLiteralCountMessage(BigInteger declared, int listed) {
+        return "array literal type declares length " + declared + " but the literal lists " + listed + "; "
+            + "list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)";
+    }
+
+    static final String GO_ARRAY_LITERAL_NESTING_MESSAGE =
+        "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal";
+
+    static String goArrayLiteralElementTypeMessage(String spelled) {
+        return "unsupported array literal element type '" + spelled + "' in .runar.go source";
+    }
+
+    /**
+     * The first mismatch between a composite literal and the lengths its type
+     * declares, outermost first, or null ({@code null} length: {@code []T}).
+     */
+    private static String goArrayLiteralMismatch(ArrayLiteralExpr lit, List<BigInteger> dims) {
+        BigInteger declared = dims.get(0);
+        int listed = lit.elements().size();
+        if (declared != null && !declared.equals(BigInteger.valueOf(listed))) {
+            return goArrayLiteralCountMessage(declared, listed);
+        }
+        for (Expression el : lit.elements()) {
+            if (el instanceof ArrayLiteralExpr != dims.size() > 1) return GO_ARRAY_LITERAL_NESTING_MESSAGE;
+            if (el instanceof ArrayLiteralExpr inner) {
+                String problem = goArrayLiteralMismatch(inner, dims.subList(1, dims.size()));
+                if (problem != null) return problem;
+            }
+        }
+        return null;
+    }
+
     /** F-0743 -- every tier's .runar.go parser emits this verbatim. */
     static String goElseNewlineMessage() {
         return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source "
@@ -2521,21 +2559,24 @@ public final class GoParser {
         // the same `array_literal` ANF node.
         Expression parseArrayOrCompositeLiteral() {
             int saved = pos;
-            expect(Tok.LBRACKET);
+            Token openTok = expect(Tok.LBRACKET);
             boolean composite = false;
             if (check(Tok.NUMBER) || check(Tok.RBRACKET)) {
-                if (check(Tok.NUMBER)) advance();
+                List<BigInteger> dims = new ArrayList<>();
+                dims.add(takeArrayDim());
                 if (check(Tok.RBRACKET)) {
                     advance(); // consume ']'
                     // Multi-dim arrays: consume additional `[N]` dims.
                     while (check(Tok.LBRACKET)) {
                         int dimSaved = pos;
                         advance();
-                        if (check(Tok.NUMBER)) advance();
+                        BigInteger dim = takeArrayDim();
                         if (!check(Tok.RBRACKET)) { pos = dimSaved; break; }
                         advance();
+                        dims.add(dim);
                     }
                     // Consume element type: `*T`, `T`, or `runar.T`.
+                    int elemStart = pos;
                     if (check(Tok.STAR)) advance();
                     if (check(Tok.IDENT)) {
                         advance();
@@ -2547,7 +2588,17 @@ public final class GoParser {
                     }
                     if (check(Tok.LBRACE)) {
                         composite = true;
-                        return parseBraceLiteral();
+                        StringBuilder elem = new StringBuilder();
+                        for (int i = elemStart; i < pos; i++) elem.append(tokens.get(i).value);
+                        String spelled = elem.toString();
+                        ArrayLiteralExpr lit = parseBraceLiteral();
+                        // Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+                        String bare = spelled.startsWith("runar.") ? spelled.substring(6) : spelled;
+                        String problem = GO_TYPE_MAP.containsKey(bare) || GO_NATIVE_TYPE_MAP.containsKey(spelled)
+                            ? goArrayLiteralMismatch(lit, dims)
+                            : goArrayLiteralElementTypeMessage(spelled);
+                        if (problem != null) addError(LexDiag.at(fileName, openTok.line, openTok.col, problem));
+                        return lit;
                     }
                 }
             }
@@ -2566,9 +2617,14 @@ public final class GoParser {
             return new ArrayLiteralExpr(elements);
         }
 
+        // The length in a composite literal's `[N]`, consumed; null for `[]`.
+        private BigInteger takeArrayDim() {
+            return check(Tok.NUMBER) ? ((BigIntLiteral) parseNumberLiteral(advance().value)).value() : null;
+        }
+
         // Parse `{e, e, …}` — the body of a Go composite literal. Nested
         // braces recurse for multi-dim arrays.
-        Expression parseBraceLiteral() {
+        ArrayLiteralExpr parseBraceLiteral() {
             expect(Tok.LBRACE);
             List<Expression> elements = new ArrayList<>();
             while (!check(Tok.RBRACE) && !check(Tok.EOF)) {

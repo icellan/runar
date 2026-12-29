@@ -602,6 +602,47 @@ module RunarCompiler
         "shadowing the receiver is not supported in .runar.go source, rename it"
     end
 
+    # F-0271 / F-0278 / F-0280 -- the type of an array composite literal is
+    # checked against its elements, then dropped (ArrayLiteralExpr holds the
+    # elements only). Every tier's .runar.go parser emits these verbatim.
+    def self.go_array_literal_count_message(declared, listed)
+      "array literal type declares length #{declared} but the literal lists #{listed}; " \
+        "list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)"
+    end
+
+    GO_ARRAY_LITERAL_NESTING_MESSAGE =
+      "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal"
+
+    def self.go_array_literal_element_type_message(spelled)
+      "unsupported array literal element type '#{spelled}' in .runar.go source"
+    end
+
+    # The diagnostic for a composite literal that does not match its type, or nil.
+    def self.go_array_literal_problem(lit, dims, spelled)
+      # Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+      bare = spelled.delete_prefix("runar.")
+      if !go_map_type(bare).is_a?(PrimitiveType) || %w[bigint boolean void].include?(bare) ||
+         %w[runar.int64 runar.bool].include?(spelled)
+        return go_array_literal_element_type_message(spelled)
+      end
+
+      go_array_literal_mismatch(lit, dims)
+    end
+
+    # Compares a literal with the declared lengths, outermost first.
+    def self.go_array_literal_mismatch(lit, dims)
+      return go_array_literal_count_message(dims[0], lit.elements.length) if dims[0] != lit.elements.length
+
+      lit.elements.each do |el|
+        nested = el.is_a?(ArrayLiteralExpr)
+        return GO_ARRAY_LITERAL_NESTING_MESSAGE if nested != (dims.length > 1)
+
+        problem = nested ? go_array_literal_mismatch(el, dims[1..]) : nil
+        return problem if problem
+      end
+      nil
+    end
+
     # F-0743 -- every tier's .runar.go parser emits this verbatim.
     def self.go_else_newline_message
       "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " \
@@ -2055,16 +2096,18 @@ module RunarCompiler
           # Look ahead to decide between Go composite literal (`[N]...{...}`)
           # and the legacy bracket-list form (`[a, b, c]`).
           if check(TOK_NUMBER) && peek_next.kind == TOK_RBRACKET
-            advance # number
+            # The declared lengths, outermost first.
+            dims = [Integer(advance.value, 10)]
             advance # ']'
             # Consume any additional leading `[M]` dimensions.
             while check(TOK_LBRACKET) && peek_next.kind == TOK_NUMBER &&
                   @pos + 2 < @tokens.length && @tokens[@pos + 2].kind == TOK_RBRACKET
               advance # '['
-              advance # number
+              dims << Integer(advance.value, 10)
               advance # ']'
             end
             # Consume the element type: `runar.Sig`, `bool`, etc.
+            elem_start = @pos
             if check_ident("runar") && peek_next.kind == TOK_DOT
               advance # runar
               advance # .
@@ -2074,7 +2117,16 @@ module RunarCompiler
             end
             # Now expect `{` -- composite literal body.
             if check(TOK_LBRACE)
-              return parse_go_brace_literal
+              spelled = @tokens[elem_start...@pos].map(&:value).join
+              lit = parse_go_brace_literal
+              problem = Frontend.go_array_literal_problem(lit, dims, spelled)
+              if problem
+                @errors << Diagnostic.new(
+                  message: problem, severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+                )
+              end
+              return lit
             end
             # Not a composite literal after all -- roll back.
             @pos = saved

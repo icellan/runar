@@ -714,6 +714,118 @@
       "file": "Real.runar.ts",
       "want": null,
       "src": "import { SmartContract, assert } from 'runar-lang';\n\nclass Real extends SmartContract {\n  readonly lim: bigint;\n  constructor(lim: bigint) {\n    super(lim);\n    this.lim = lim;\n  }\n  constructor(a: bigint) {\n    super(a);\n    this.lim = a;\n    assert(false);\n  }\n  public unlock(a: bigint) {\n    assert(a === this.lim);\n  }\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal lists fewer signatures than its type",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 2 but the literal lists 1; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2]runar.Sig{s1}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal lists fewer keys than its type",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 3 but the literal lists 2; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([1]runar.Sig{s1}, [3]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal lists more elements than its type",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 1 but the literal lists 2; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([1]runar.Sig{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal lists nothing for a non-zero length",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 2 but the literal lists 0; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2]runar.Sig{}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal with an octal length",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 8 but the literal lists 2; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([010]runar.Sig{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go short array literal bound to a local",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 3 but the literal lists 2; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\tp := [3]runar.PubKey{c.Pk1, c.Pk2}\n\trunar.Assert(runar.CheckMultiSig([1]runar.Sig{s1}, p))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go nested array literal with a short inner list",
+      "file": "A.runar.go",
+      "want": "array literal type declares length 3 but the literal lists 2; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.StatefulSmartContract\n\tB [2][2]runar.Bigint\n}\n\nfunc (c *A) init() {\n\tc.B = [2][3]runar.Bigint{{1, 2}, {3, 4}}\n}\n\nfunc (c *A) Go(x runar.Bigint) {\n\tc.B[0][0] = x\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal nested deeper than its type",
+      "file": "A.runar.go",
+      "want": "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.StatefulSmartContract\n\tB [2][2]runar.Bigint\n}\n\nfunc (c *A) init() {\n\tc.B = [2]runar.Bigint{{1, 2}, {3, 4}}\n}\n\nfunc (c *A) Go(x runar.Bigint) {\n\tc.B[0][0] = x\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal nested less deep than its type",
+      "file": "A.runar.go",
+      "want": "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2][2]runar.Sig{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal of an unknown runar type",
+      "file": "A.runar.go",
+      "want": "unsupported array literal element type 'runar.Bogus' in .runar.go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2]runar.Bogus{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal of an unsupported Go type",
+      "file": "A.runar.go",
+      "want": "unsupported array literal element type 'string' in .runar.go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2]string{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal without an element type",
+      "file": "A.runar.go",
+      "want": null,
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2]{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal of the non-Go type bigint",
+      "file": "A.runar.go",
+      "want": "unsupported array literal element type 'bigint' in .runar.go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\tp := [2]bigint{x, x}\n\t_ = p\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal of the non-Go type runar.boolean",
+      "file": "A.runar.go",
+      "want": "unsupported array literal element type 'runar.boolean' in .runar.go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\tp := [2]runar.boolean{true, false}\n\t_ = p\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal of the non-Go type runar.int64",
+      "file": "A.runar.go",
+      "want": "unsupported array literal element type 'runar.int64' in .runar.go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\tp := [2]runar.int64{x, x}\n\t_ = p\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal of the non-Go type runar.bool",
+      "file": "A.runar.go",
+      "want": "unsupported array literal element type 'runar.bool' in .runar.go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\tp := [2]runar.bool{true, false}\n\t_ = p\n\trunar.Assert(x > 0)\n}\n"
     }
   ],
   "accept": [
@@ -891,6 +1003,34 @@
       "file": "Real.runar.py",
       "hex": "76009c6375009c67519d009c68",
       "src": "from runar import SmartContract, Bigint, public, assert_\n\n\nclass Real(SmartContract):\n    lim: Bigint\n\n    def __init__(self, lim: Bigint):\n        super().__init__(lim)\n        self.lim = lim\n\n    @public\n    def construct(self, a: Bigint):\n        assert_(a == self.lim)\n\n    @public\n    def unlock(self, a: Bigint):\n        assert_(a == self.lim)\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literals that match their types",
+      "file": "A.runar.go",
+      "hex": "7b7b000000547a547a52557a557a52ae77",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([2]runar.Sig{s1, s2}, [2]runar.PubKey{c.Pk1, c.Pk2}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go array literal lengths in hex and binary",
+      "file": "A.runar.go",
+      "hex": "7b7b000000547a547a52557a557a52ae77",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\trunar.Assert(runar.CheckMultiSig([0x2]runar.Sig{s1, s2}, [0b10]runar.PubKey{\n\t\tc.Pk1,\n\t\tc.Pk2,\n\t}))\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go nested array literal that matches its type",
+      "file": "A.runar.go",
+      "hex": "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201219d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820120947f77587f7c817c587f7c817c587f7c817c815679547a75567a00a0695479820134947f77587f758156797ca2695880537a58807e7b58807e7c58807e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f758777",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.StatefulSmartContract\n\tB [2][2]runar.Bigint\n}\n\nfunc (c *A) init() {\n\tc.B = [2][2]runar.Bigint{{1, 2}, {3, 4}}\n}\n\nfunc (c *A) Go(x runar.Bigint) {\n\tc.B[0][0] = x\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0271",
+      "name": "go nested array literal with typed inner literals",
+      "file": "A.runar.go",
+      "hex": "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201219d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820120947f77587f7c817c587f7c817c587f7c817c815679547a75567a00a0695479820134947f77587f758156797ca2695880537a58807e7b58807e7c58807e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f758777",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.StatefulSmartContract\n\tB [2][2]runar.Bigint\n}\n\nfunc (c *A) init() {\n\tc.B = [2][2]runar.Bigint{[2]runar.Bigint{1, 2}, [2]runar.Bigint{3, 4}}\n}\n\nfunc (c *A) Go(x runar.Bigint) {\n\tc.B[0][0] = x\n\trunar.Assert(x > 0)\n}\n"
     }
   ]
 }

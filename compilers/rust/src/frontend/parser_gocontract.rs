@@ -124,6 +124,41 @@ pub(crate) fn go_receiver_shadow_message(name: &str, receiver: &str) -> String {
     )
 }
 
+/// F-0271 / F-0278 / F-0280 — the type of an array composite literal is
+/// checked against its elements, then dropped (`ArrayLiteral` holds the
+/// elements only). Every tier's .runar.go parser emits these verbatim (TS
+/// reference: goArrayLiteral*Message in 01-parse-go.ts).
+fn go_array_literal_count_message(declared: &BigInt, listed: usize) -> String {
+    format!(
+        "array literal type declares length {} but the literal lists {}; \
+         list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+        declared, listed
+    )
+}
+
+const GO_ARRAY_LITERAL_NESTING_MESSAGE: &str =
+    "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal";
+
+fn go_array_literal_element_type_message(spelled: &str) -> String {
+    format!("unsupported array literal element type '{}' in .runar.go source", spelled)
+}
+
+/// The first mismatch between a composite literal's elements and the lengths
+/// its type declares, outermost first (`None`: `[]T` gives no length).
+fn go_array_literal_mismatch(elements: &[Expression], dims: &[Option<BigInt>]) -> Option<String> {
+    if let Some(declared) = &dims[0] {
+        if *declared != BigInt::from(elements.len()) {
+            return Some(go_array_literal_count_message(declared, elements.len()));
+        }
+    }
+    elements.iter().find_map(|el| match el {
+        Expression::ArrayLiteral { elements: inner } if dims.len() > 1 => go_array_literal_mismatch(inner, &dims[1..]),
+        Expression::ArrayLiteral { .. } => Some(GO_ARRAY_LITERAL_NESTING_MESSAGE.to_string()),
+        _ if dims.len() > 1 => Some(GO_ARRAY_LITERAL_NESTING_MESSAGE.to_string()),
+        _ => None,
+    })
+}
+
 /// F-0743 — every tier's .runar.go parser emits this verbatim (TS reference:
 /// goElseNewlineMessage in 01-parse-go.ts).
 pub(crate) fn go_else_newline_message() -> String {
@@ -2930,38 +2965,41 @@ impl<'a> GoParser<'a> {
                 //      from the brace body so all 7 tiers lower to identical
                 //      Stack IR.
                 let saved = self.pos;
+                let lit_loc = self.loc();
                 self.advance(); // consume '['
                 // Try to detect composite literal: `[ <number>? ] <type>+ {`.
                 let known_miss = matches!(self.composite_miss, Some((start, end)) if saved >= start && saved < end);
                 if !known_miss && matches!(self.current().typ, TokenType::Number(_) | TokenType::RBracket) {
-                    if matches!(self.current().typ, TokenType::Number(_)) {
-                        self.advance();
-                    }
+                    let mut dims = vec![self.take_go_array_dim()];
                     if matches!(self.current().typ, TokenType::RBracket) {
                         self.advance(); // consume ']'
                         // Consume any additional `[N]` dims for multi-dim arrays.
                         while matches!(self.current().typ, TokenType::LBracket) {
                             let dim_saved = self.pos;
                             self.advance();
-                            if matches!(self.current().typ, TokenType::Number(_)) {
-                                self.advance();
-                            }
+                            let dim = self.take_go_array_dim();
                             if !matches!(self.current().typ, TokenType::RBracket) {
                                 self.pos = dim_saved;
                                 break;
                             }
                             self.advance();
+                            dims.push(dim);
                         }
                         let dims_end = self.pos;
                         // Consume the element type: `runar.Foo`, `Foo`, or `*Foo`.
+                        let mut spelled = String::new();
                         if matches!(self.current().typ, TokenType::Star) {
+                            spelled.push('*');
                             self.advance();
                         }
-                        if matches!(self.current().typ, TokenType::Ident(_)) {
+                        if let TokenType::Ident(name) = self.current().typ.clone() {
+                            spelled.push_str(&name);
                             self.advance();
                             while matches!(self.current().typ, TokenType::Dot) {
+                                spelled.push('.');
                                 self.advance();
-                                if matches!(self.current().typ, TokenType::Ident(_)) {
+                                if let TokenType::Ident(name) = self.current().typ.clone() {
+                                    spelled.push_str(&name);
                                     self.advance();
                                 } else {
                                     break;
@@ -2969,7 +3007,22 @@ impl<'a> GoParser<'a> {
                             }
                         }
                         if matches!(self.current().typ, TokenType::LBrace) {
-                            return Some(self.parse_go_brace_literal());
+                            let lit = self.parse_go_brace_literal();
+                            let elem = map_go_type(spelled.strip_prefix("runar.").unwrap_or(&spelled));
+                            // `int64` and `bool` are Go's own; the runar package has neither.
+                            let problem = if !matches!(elem, TypeNode::Primitive(_))
+                                || matches!(spelled.as_str(), "runar.int64" | "runar.bool")
+                            {
+                                Some(go_array_literal_element_type_message(&spelled))
+                            } else if let Expression::ArrayLiteral { elements } = &lit {
+                                go_array_literal_mismatch(elements, &dims)
+                            } else {
+                                None
+                            };
+                            if let Some(msg) = problem {
+                                self.errors.push(Diagnostic::error(msg, Some(lit_loc)));
+                            }
+                            return Some(lit);
                         }
                         self.composite_miss = Some((saved, dims_end));
                     }
@@ -3180,6 +3233,13 @@ impl<'a> GoParser<'a> {
 
             _ => None,
         }
+    }
+
+    /// The length in a composite literal's `[N]`, consumed; `None` for `[]`.
+    fn take_go_array_dim(&mut self) -> Option<BigInt> {
+        let TokenType::Number(n) = self.current().typ.clone() else { return None };
+        self.advance();
+        Some(n)
     }
 
     /// Parse a Go composite-literal body `{e, e, …}`. Each element may

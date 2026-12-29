@@ -2448,25 +2448,26 @@ class _GoParser:
         same `array_literal` ANF node.
         """
         saved_pos = self.pos
-        self.expect(TOK_LBRACKET)
+        open_tok = self.expect(TOK_LBRACKET)
         # Try to recognise the composite-literal head: `[ <number>? ] <type>+ {`.
         composite = False
         if self.check(TOK_NUMBER) or self.check(TOK_RBRACKET):
-            if self.check(TOK_NUMBER):
-                self.advance()
+            # The declared lengths, outermost first (None: `[]`).
+            dims: list[int | None] = [self._take_array_dim()]
             if self.check(TOK_RBRACKET):
                 self.advance()  # consume ']'
                 # Consume any additional `[N]` dims for multi-dim arrays.
                 while self.check(TOK_LBRACKET):
                     dim_saved = self.pos
                     self.advance()
-                    if self.check(TOK_NUMBER):
-                        self.advance()
+                    dim = self._take_array_dim()
                     if not self.check(TOK_RBRACKET):
                         self.pos = dim_saved
                         break
                     self.advance()
+                    dims.append(dim)
                 # Consume the element type: `*T`, `T`, or `runar.T`.
+                elem_start = self.pos
                 if self.check(TOK_STAR):
                     self.advance()
                 if self.check(TOK_IDENT):
@@ -2479,7 +2480,14 @@ class _GoParser:
                             break
                 if self.check(TOK_LBRACE):
                     composite = True
-                    return self._parse_go_brace_literal()
+                    spelled = "".join(t.value for t in self.tokens[elem_start:self.pos])
+                    lit = self._parse_go_brace_literal()
+                    problem = _go_array_literal_problem(lit, dims, spelled)
+                    if problem is not None:
+                        self.errors.append(Diagnostic(
+                            message=problem, severity=Severity.ERROR,
+                            loc=SourceLocation(file=self.file_name, line=open_tok.line, column=open_tok.col)))
+                    return lit
         if not composite:
             self.pos = saved_pos
             self.expect(TOK_LBRACKET)
@@ -2491,7 +2499,11 @@ class _GoParser:
         self.expect(TOK_RBRACKET)
         return ArrayLiteralExpr(elements=elements)
 
-    def _parse_go_brace_literal(self) -> Expression:
+    def _take_array_dim(self) -> int | None:
+        """The length in a composite literal's ``[N]``, consumed; None for ``[]``."""
+        return int(self.advance().value) if self.check(TOK_NUMBER) else None
+
+    def _parse_go_brace_literal(self) -> ArrayLiteralExpr:
         """Parse `{e, e, …}` — the body of a Go composite literal. Nested
         `{ … }` bodies are recursively parsed for multi-dim arrays.
         """
@@ -2565,6 +2577,47 @@ def go_predeclared_shadow_message(name: str) -> str:
         f"'{name}' shadows the predeclared constant '{name}'; "
         "shadowing true or false is not supported in .runar.go source, rename it"
     )
+
+
+def go_array_literal_count_message(declared: int, listed: int) -> str:
+    """F-0271 / F-0278 / F-0280 -- the type of an array composite literal is
+    checked against its elements, then dropped (``ArrayLiteralExpr`` holds the
+    elements only). Every tier's .runar.go parser emits these verbatim."""
+    return (
+        f"array literal type declares length {declared} but the literal lists {listed}; "
+        "list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)"
+    )
+
+
+GO_ARRAY_LITERAL_NESTING_MESSAGE = (
+    "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal"
+)
+
+
+def go_array_literal_element_type_message(spelled: str) -> str:
+    return f"unsupported array literal element type '{spelled}' in .runar.go source"
+
+
+def _go_array_literal_problem(lit: ArrayLiteralExpr, dims: list[int | None], spelled: str) -> str | None:
+    """The diagnostic for a composite literal that does not match its type, or None."""
+    # Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+    if spelled not in _GO_NATIVE_TYPE_MAP and spelled.removeprefix("runar.") not in _GO_TYPE_MAP:
+        return go_array_literal_element_type_message(spelled)
+    return _go_array_literal_mismatch(lit, dims)
+
+
+def _go_array_literal_mismatch(lit: ArrayLiteralExpr, dims: list[int | None]) -> str | None:
+    """Compares a literal with the declared lengths, outermost first."""
+    if dims[0] is not None and dims[0] != len(lit.elements):
+        return go_array_literal_count_message(dims[0], len(lit.elements))
+    for el in lit.elements:
+        nested = isinstance(el, ArrayLiteralExpr)
+        if nested != (len(dims) > 1):
+            return GO_ARRAY_LITERAL_NESTING_MESSAGE
+        problem = _go_array_literal_mismatch(el, dims[1:]) if nested else None
+        if problem is not None:
+            return problem
+    return None
 
 
 def go_receiver_shadow_message(name: str, receiver: str) -> str:
