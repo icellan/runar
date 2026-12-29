@@ -242,6 +242,8 @@ cd compilers/zig && zig build test && zig build conformance
 
 `end2end-example/webapp` (PriceBet) and `end2end-example/webapp-blackjack` keep all private keys in the memory of the server process and write them nowhere. When the server stops or restarts, the keys are lost, and the coins in open contracts and in the demo wallets can never be spent. Run them on regtest or testnet. Never use mainnet coins.
 
+Both servers listen on all network interfaces, and have no authentication and no CSRF protection. Anyone who can reach the port, or a web page open in a browser that can, may start games that draw coins from the node wallet. PriceBet also compiles the source sent to `/api/compile`, and the blackjack server returns any transaction its node knows through `/api/tx`. Run them only on a machine and network you trust.
+
 ## How to Deploy Examples to Testnet
 
 1. Get testnet coins from a BSV faucet.
