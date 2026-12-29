@@ -947,6 +947,8 @@ method 'm' compares currentBlockHeight() against a Unix-timestamp bound: current
 
 > **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 hashes these four parameter sets with SHA-512, and SHA-512's 64-bit word arithmetic is not expressible in Bitcoin Script (no `OP_SHA512`, issue #137). These four functions use SHA-256 throughout, at the FIPS 205 parameter shapes, in all seven compilers and SDKs. They verify signatures made by the repo's own SDK signers, but a standard `SLH-DSA-SHA2-192s/192f/256s/256f` signature from a FIPS 205 implementation will not verify. FIPS 205 itself specifies SHA-256 for the 128s/128f sets, so this limit does not apply to them (the 128s set is checked against a NIST ACVP vector; see `docs/test-skips.md`).
 
+> **All six verify the internal interface.** The script hashes `msg` as given, which is FIPS 205 `slh_verify_internal`. A standard pure-mode `slh_sign` signature over a message `M` is made over `0x00 || len(ctx) || ctx || M`, so it does not verify when the contract receives `M`. It verifies only if `msg` is exactly those bytes (`0x0000 || M` for an empty context). HashSLH-DSA signatures likewise wrap the message and do not verify over `M`. The Rúnar SDK signers sign the internal interface.
+
 ### Elliptic Curve (secp256k1)
 
 On-chain elliptic curve operations over the secp256k1 curve. These are synthesized from base Bitcoin Script opcodes (`OP_ADD`, `OP_MUL`, `OP_MOD`, etc.) via field arithmetic -- there are no dedicated EC opcodes. The `Point` type is a 64-byte `ByteString` subtype encoding affine coordinates as `x[32] || y[32]` in big-endian unsigned format (no prefix byte).

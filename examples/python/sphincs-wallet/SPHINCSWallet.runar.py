@@ -27,6 +27,12 @@ assumption vulnerable to Shor's algorithm.
 Unlike WOTS+ (one-time), SLH-DSA is stateless and the same keypair
 can sign many messages -- it's NIST FIPS 205 standardized.
 
+The on-chain check is the FIPS 205 internal interface (slh_verify_internal):
+the message is the ECDSA signature bytes with no 0x00 || len(ctx) || ctx
+prefix. Sign it with an internal-interface signer, as the Runar SDK signers
+do. A standard pure-mode slh_sign signature over the same bytes does not
+verify.
+
 Locking Script Layout (~200 KB)
 ===============================
 

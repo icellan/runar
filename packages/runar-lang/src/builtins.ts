@@ -516,6 +516,9 @@ export function verifyWOTSPlus(
 /**
  * Verify an SLH-DSA-SHA2-128s (SPHINCS+) signature.
  * NIST FIPS 205, 128-bit security, small signatures (7,856 bytes).
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_128s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_128s');
@@ -524,6 +527,9 @@ export function verifySLHDSA_SHA2_128s(_msg: ByteString, _sig: ByteString, _pubk
 /**
  * Verify an SLH-DSA-SHA2-128f (SPHINCS+) signature.
  * NIST FIPS 205, 128-bit security, fast signatures (17,088 bytes).
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_128f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_128f');
@@ -536,6 +542,9 @@ export function verifySLHDSA_SHA2_128f(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-192s signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_192s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_192s');
@@ -548,6 +557,9 @@ export function verifySLHDSA_SHA2_192s(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-192f signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_192f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_192f');
@@ -560,6 +572,9 @@ export function verifySLHDSA_SHA2_192f(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-256s signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_256s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_256s');
@@ -572,6 +587,9 @@ export function verifySLHDSA_SHA2_256s(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-256f signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_256f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_256f');
