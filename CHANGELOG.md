@@ -45,6 +45,12 @@ keeps the script it was created with. This list is not complete.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
 
+### Blackjack demo webapp: rounds settle (F-0211)
+
+- The contract script rejected every settle and cancel spend the demo built, so no round could settle. The preimage and
+  the signatures covered the whole locking script instead of the part after the method's `OP_CODESEPARATOR`. The app now
+  builds these spends with the `runar-go` SDK.
+
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
 - **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all

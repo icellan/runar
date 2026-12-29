@@ -68,14 +68,14 @@ PORT=9090 ./script21
 1. **New Game** — Creates house and player wallets, funds them from the regtest faucet
 2. **Deal** — Shuffles a deck on the server, publishes the SHA-256 hash of `salt|deck` in an OP_RETURN output, deploys a `BlackjackBet` smart contract per player
 3. **Player Turns** — Hit or stand
-4. **Dealer Turn** — Dealer draws to 17, outcomes are determined, contracts are settled on-chain using Rabin oracle signatures (this step fails today, see [Known limitations](#known-limitations))
+4. **Dealer Turn** — Dealer draws to 17, outcomes are determined, contracts are settled on-chain with Rabin oracle signatures, through the `runar-go` deployment SDK
 5. **Audit** — The app returns the audit JSON (deck order, salt, hands, transaction IDs, Rabin signatures) as a download (`/api/audit`). The VERIFY button checks that the revealed deck and salt hash to the commitment published before dealing.
 
 ## Known limitations
 
-- **Settlement does not currently work.** The settle and cancel spends the app builds (`settleWin`, `settleLoss`, `settleBlackjack`, `settlePush`) are rejected by the compiled script with `OP_CHECKSIGVERIFY failed`, so a node refuses them and each round's contracts stay unspent. Step 4 of "How it works" above describes the intended flow.
+- **No miner fee.** The transactions the app builds pay no fee, so a node whose policy requires one refuses them or does not mine them.
 - **A deal that fails partway has no recovery.** If a seat fails to deploy after earlier seats succeeded, or every seat deploys and the block the app mines afterwards fails (one player is enough), the round stays in the `ready` phase. Deal, Dealer, New Round and New Game are all refused, and the app cannot settle or refund them, so the contracts already deployed stay unspent.
-- **A failed settlement cannot be retried.** If oracle signing or a settlement broadcast fails, the failure is written to the game log and the round still moves to `settlement`. The Dealer action is refused from there, and New Round and New Game are refused while a contract is unsettled. Because no settlement works today, a table cannot play a second round.
+- **A failed settlement cannot be retried.** If oracle signing or a settlement broadcast fails, the failure is written to the game log and the round still moves to `settlement`. The Dealer action is refused from there, and New Round and New Game are refused while a contract is unsettled.
 
 ## Trust model
 
