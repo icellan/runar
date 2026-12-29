@@ -495,7 +495,8 @@ const TEST_SPECS: TestSpec[] = [
   // sees, so the combination is only decidable here — in the SDK.
   //
   // MessageBoard has a ByteString state field, so its pin is an EQUALITY pin
-  // (9c) on the deployed code-part length: 1312 bytes (1355 before D25: `post`
+  // (9c) on the deployed code-part length: 1337 bytes (1312 before `post`'s
+  // continuation carried _spentOutpointHash; 1355 before D25: `post`
   // is mutate-only, so it commits under SIGHASH_SINGLE with no change segment
   // or `_changePKH` gate; 1348 before PR B's
   // #213 entry width gate on `post`'s `_changePKH` grew it by 7; 1360 before the C=1
@@ -503,7 +504,7 @@ const TEST_SPECS: TestSpec[] = [
   // unsigned 32-bit extractor zero-pad grew MessageBoard by 6, 1310 before
   // F-024's continuation value check grew its `post` method by 16, 1326 before
   // N-044's unsigned PUSHDATA reader + PUSHDATA4 writer grew it by 34). Attaching a
-  // 23-byte envelope makes the real code part 1335, every honest spend fails OP_VERIFY,
+  // 23-byte envelope makes the real code part 1360, every honest spend fails OP_VERIFY,
   // and the funds are locked. Both escape routes are closed (the truncated code
   // part dies on clause 8b), so refusal is the only safe verdict.
   {
@@ -515,7 +516,7 @@ const TEST_SPECS: TestSpec[] = [
     ],
     inscription: { contentType: 'text/plain', data: '6869' },
     expectRefusal: {
-      pattern: 'pins SIZE\\(_codePart\\) == 1312',
+      pattern: 'pins SIZE\\(_codePart\\) == 1337',
       reason:
         'MessageBoard pins its deployed code-part length exactly; a 23-byte ' +
         'ordinals envelope lands inside the code part and breaks the pin, so ' +
