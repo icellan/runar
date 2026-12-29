@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Ruby SDK: `canonical_json` refuses two keys with the same JSON form (F-0248)
+
+- **BREAKING:** `Runar::SDK::Envelope.canonical_json` and `sign_envelope` raise `ArgumentError` for a Hash that holds
+  both `"amount"` and `:amount`, or one key text in two encodings, at any depth. The first case dropped the Symbol
+  entry (or, at the top level of `sign_envelope`, the earlier one) and signed the rest; the second wrote the key twice.
+- A Hash without such a pair gives the same bytes as before.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

@@ -279,23 +279,14 @@ module Runar
           # G1: depth guard on entry to the container, before children.
           raise ArgumentError, "canonical JSON: nesting exceeds #{MAX_WIRE_NESTING}" if depth > MAX_WIRE_NESTING
 
-          # Sort keys (must be strings) by UTF-16 code-unit order.
-          # Dedup the stringified-key list — a Hash with both "k" and :k
-          # collapses to one entry; the string-key form takes precedence.
-          keys = value.keys.map(&:to_s).uniq.sort_by { |k| k.encode('UTF-16BE').bytes }
+          bad = value.keys.find { |k| !k.is_a?(String) && !k.is_a?(Symbol) }
+          raise KeyError, "canonical JSON: object key #{bad.inspect} is not a String or Symbol" if bad
+
+          # Sort keys by UTF-16 code-unit order.
+          entries = unique_string_keys(value).sort_by { |k, _| k.encode('UTF-16BE').bytes }
           out << '{'
           first = true
-          keys.each do |k|
-            # Use explicit key-presence (key? / fetch) — `value[k] || value[k.to_sym]`
-            # silently rewrites legitimately-falsy values (false, nil, 0, "")
-            # to the symbol-key variant, breaking canonical form. RFC 8785 D4.
-            v = if value.key?(k)
-                  value[k]
-                elsif value.key?(k.to_sym)
-                  value[k.to_sym]
-                else
-                  raise KeyError, "canonical JSON: missing key #{k.inspect}"
-                end
+          entries.each do |k, v|
             out << ',' unless first
             first = false
             append_json_string(out, k)
@@ -307,6 +298,22 @@ module Runar
           raise TypeError, "canonical JSON: unsupported type #{value.class}"
         end
       end
+
+      # +hash+ with every key as a String. Raises ArgumentError when two keys
+      # have the same JSON form ("k" and :k, or one text in two encodings):
+      # keeping either one would sign data the caller did not pass (F-0248).
+      def self.unique_string_keys(hash)
+        seen = {}
+        hash.each_with_object({}) do |(key, value), out|
+          name = key.to_s
+          form = name.encode('UTF-16BE')
+          raise ArgumentError, "canonical JSON: duplicate object key #{name.inspect}" if seen[form]
+
+          seen[form] = true
+          out[name] = value
+        end
+      end
+      private_class_method :unique_string_keys
 
       def self.append_json_string(out, str)
         # G2: string-byte guard on the RAW input, before escaping, so the bound
@@ -455,7 +462,7 @@ module Runar
       def self.sign_envelope(data:, signer:, pubkey:, ttl_ms: 30_000, now_ms: nil)
         nonce = now_ms || (Time.now.to_f * 1000).to_i
         expires_at = nonce + ttl_ms
-        merged = data.transform_keys(&:to_s).merge('nonce' => nonce, 'expiresAt' => expires_at)
+        merged = unique_string_keys(data).merge('nonce' => nonce, 'expiresAt' => expires_at)
         payload = canonical_json(merged)
         digest = Digest::SHA256.digest(payload)
         sig_bytes = signer.call(digest)

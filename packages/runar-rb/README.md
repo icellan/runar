@@ -1688,6 +1688,9 @@ for one, and `verify_envelope` refuses a payload that holds one, in any field, w
 that is written, so a float such as `1e20` (`100000000000000000000`) is refused
 too.
 
+A Hash in which two keys have the same JSON form, such as `{ 'amount' => 1, amount: 2 }`,
+is refused with `ArgumentError`.
+
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay
 backend). Every SDK must accept the same envelope, produce signatures every other
