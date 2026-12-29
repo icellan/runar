@@ -655,6 +655,12 @@ module RunarCompiler
         "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
     end
 
+    # F-0273 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_pointer_base_message(base)
+      "pointer embedding '*runar.#{base}' is not supported in .runar.go source; " \
+        "embed the base by value: runar.#{base}"
+    end
+
     def self.go_foreign_receiver_message(method, receiver_type, contract)
       "method '#{method}' has receiver type '#{receiver_type}', not the contract type '#{contract}'; " \
         "methods on other types are not allowed"
@@ -1199,6 +1205,19 @@ module RunarCompiler
                 first_base = embed_name
               end
             end
+            next
+          end
+
+          # F-0273: a pointer embedding of a base is refused. It counts as the
+          # base from here on, so the refusal is the only diagnostic for it.
+          if check(TOK_STAR) && @tokens[@pos + 1]&.value == "runar" && @tokens[@pos + 2]&.kind == TOK_DOT &&
+             %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(@tokens[@pos + 3]&.value)
+            parent_class = @tokens[@pos + 3].value
+            embeds_base = true
+            @errors << Diagnostic.new(
+              message: Frontend.go_pointer_base_message(parent_class), severity: Severity::ERROR, loc: prop_loc
+            )
+            4.times { advance }
             next
           end
 

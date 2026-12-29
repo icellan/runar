@@ -1003,6 +1003,20 @@ class GoParser extends ParserCore<GoToken> {
         continue;
       }
 
+      // F-0273: a pointer embedding of a base is refused. It counts as the base
+      // from here on, so the refusal is the only diagnostic for it.
+      if (this.current().type === '*' && this.tokens[this.pos + 1]?.value === 'runar' &&
+          this.tokens[this.pos + 2]?.type === '.') {
+        const base = this.tokens[this.pos + 3]?.value;
+        if (base === 'SmartContract' || base === 'StatefulSmartContract' || base === 'UnsafeSmartContract') {
+          for (let i = 0; i < 4; i++) this.advance();
+          this.errors.push(makeDiagnostic(goPointerBaseMessage(base), 'error', propLoc));
+          parentClass = base;
+          embedsBase = true;
+          continue;
+        }
+      }
+
       // Property: Name Type [`runar:"readonly"`]
       // Handle comma-separated field names: X, Y runar.Bigint
       const fieldNames: string[] = [];
@@ -2024,6 +2038,16 @@ export function goElseNewlineMessage(): string {
 export function goSecondBaseMessage(first: string, second: string): string {
   return `a second Rúnar base embedding 'runar.${second}' (after 'runar.${first}'); ` +
     'a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract';
+}
+
+/**
+ * F-0273 — every tier's .runar.go parser emits this verbatim, at a pointer
+ * embedding of a base. Four tiers skipped the `*` and compiled the struct; the
+ * Go tier skipped the field, so `*runar.StatefulSmartContract` beside
+ * `runar.SmartContract` compiled as a stateless contract.
+ */
+export function goPointerBaseMessage(base: string): string {
+  return `pointer embedding '*runar.${base}' is not supported in .runar.go source; embed the base by value: runar.${base}`;
 }
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */

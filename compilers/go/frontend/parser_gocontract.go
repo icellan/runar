@@ -388,6 +388,13 @@ func goSecondBaseMessage(first, second string) string {
 		second, first)
 }
 
+// goPointerBaseMessage — F-0273: every tier's .runar.go parser emits this
+// verbatim at a pointer embedding of a base (TS reference:
+// goPointerBaseMessage in 01-parse-go.ts).
+func goPointerBaseMessage(base string) string {
+	return fmt.Sprintf("pointer embedding '*runar.%s' is not supported in .runar.go source; embed the base by value: runar.%s", base, base)
+}
+
 // F-0277: array types in .runar.go source.
 func goSliceTypeMessage(spelled string) string {
 	return fmt.Sprintf("slice type '%s' is not supported in .runar.go source; use a fixed-length array [N]T", spelled)
@@ -600,32 +607,36 @@ func (p *goContractParser) extractContract() *ContractNode {
 			structParent := ""
 			firstBase := "" // F-0742: the first embedded base, to refuse a second one
 			for _, field := range structType.Fields.List {
-				if sel, ok := field.Type.(*ast.SelectorExpr); ok {
-					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
-						switch sel.Sel.Name {
-						case "SmartContract", "StatefulSmartContract", "UnsafeSmartContract":
-							if len(field.Names) == 0 {
-								if firstBase != "" {
-									loc := p.locAt(p.fset.Position(field.Pos()))
-									p.errors = append(p.errors, MakeDiagnostic(goSecondBaseMessage(firstBase, sel.Sel.Name), SeverityError, &loc))
-								} else {
-									firstBase = sel.Sel.Name
-								}
-							}
-						}
-						switch sel.Sel.Name {
-						case "SmartContract":
-							structParent = "SmartContract"
-							found = true
-						case "StatefulSmartContract":
-							structParent = "StatefulSmartContract"
-							found = true
-						case "UnsafeSmartContract":
-							structParent = "UnsafeSmartContract"
-							found = true
-						}
-					}
+				// F-0273: a named field of a base type is not an embedding.
+				if len(field.Names) != 0 {
+					continue
 				}
+				fieldType := field.Type
+				star, pointer := fieldType.(*ast.StarExpr)
+				if pointer {
+					fieldType = star.X
+				}
+				sel, ok := fieldType.(*ast.SelectorExpr)
+				if !ok {
+					continue
+				}
+				if ident, ok := sel.X.(*ast.Ident); !ok || ident.Name != "runar" {
+					continue
+				}
+				base := sel.Sel.Name
+				if base != "SmartContract" && base != "StatefulSmartContract" && base != "UnsafeSmartContract" {
+					continue
+				}
+				loc := p.locAt(p.fset.Position(field.Pos()))
+				if pointer {
+					p.errors = append(p.errors, MakeDiagnostic(goPointerBaseMessage(base), SeverityError, &loc))
+				} else if firstBase != "" {
+					p.errors = append(p.errors, MakeDiagnostic(goSecondBaseMessage(firstBase, base), SeverityError, &loc))
+				} else {
+					firstBase = base
+				}
+				structParent = base
+				found = true
 			}
 			if !found {
 				continue

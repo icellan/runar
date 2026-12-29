@@ -826,6 +826,83 @@
       "file": "A.runar.go",
       "want": "unsupported array literal element type 'runar.bool' in .runar.go source",
       "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\tPk1 runar.PubKey `runar:\"readonly\"`\n\tPk2 runar.PubKey `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(s1 runar.Sig, s2 runar.Sig, x runar.Bigint) {\n\tp := [2]runar.bool{true, false}\n\t_ = p\n\trunar.Assert(x > 0)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding of runar.SmartContract",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.SmartContract' is not supported in .runar.go source; embed the base by value: runar.SmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\t*runar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding of runar.StatefulSmartContract",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.StatefulSmartContract' is not supported in .runar.go source; embed the base by value: runar.StatefulSmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\t*runar.StatefulSmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding of runar.UnsafeSmartContract",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.UnsafeSmartContract' is not supported in .runar.go source; embed the base by value: runar.UnsafeSmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\t*runar.UnsafeSmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding before a base embedding",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.StatefulSmartContract' is not supported in .runar.go source; embed the base by value: runar.StatefulSmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\t*runar.StatefulSmartContract\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding after a base embedding",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.StatefulSmartContract' is not supported in .runar.go source; embed the base by value: runar.StatefulSmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\t*runar.StatefulSmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding after the fields",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.SmartContract' is not supported in .runar.go source; embed the base by value: runar.SmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\tJ runar.Bigint `runar:\"readonly\"`\n\t*runar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding split over lines",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.SmartContract' is not supported in .runar.go source; embed the base by value: runar.SmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\t*\n\trunar.\n\tSmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding with a tag",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.SmartContract' is not supported in .runar.go source; embed the base by value: runar.SmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\t*runar.SmartContract `runar:\"readonly\"`\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go pointer embedding in a second struct",
+      "file": "A.runar.go",
+      "want": "pointer embedding '*runar.SmartContract' is not supported in .runar.go source; embed the base by value: runar.SmartContract",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype H struct {\n\t*runar.SmartContract\n}\n\ntype A struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go named field of a base type is not a base",
+      "file": "A.runar.go",
+      "want": "no Rúnar contract struct found in Go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\tBase runar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0273",
+      "name": "go named fields of a base type are not a base",
+      "file": "A.runar.go",
+      "want": "no Rúnar contract struct found in Go source",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\tB, C runar.StatefulSmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
     }
   ],
   "accept": [

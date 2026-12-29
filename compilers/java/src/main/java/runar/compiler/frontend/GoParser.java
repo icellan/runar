@@ -200,6 +200,12 @@ public final class GoParser {
             + "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
     }
 
+    /** F-0273 -- every tier's .runar.go parser emits this verbatim. */
+    static String goPointerBaseMessage(String base) {
+        return "pointer embedding '*runar." + base + "' is not supported in .runar.go source; "
+            + "embed the base by value: runar." + base;
+    }
+
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
         return "method '" + method + "' has receiver type '" + receiverType + "', not the contract type '"
             + contract + "'; methods on other types are not allowed";
@@ -1362,6 +1368,18 @@ public final class GoParser {
                         parentClass = "UnsafeSmartContract";
                     }
                     skipSemicolons();
+                    continue;
+                }
+
+                // F-0273: a pointer embedding of a base is refused, not read as
+                // the base with its `*` skipped. It counts as the base from here
+                // on, so the refusal is the only diagnostic for it.
+                if (check(Tok.STAR) && peekAt(1).kind == Tok.IDENT && "runar".equals(peekAt(1).value)
+                    && peekAt(2).kind == Tok.DOT && peekAt(3).kind == Tok.IDENT
+                    && Set.of("SmartContract", "StatefulSmartContract", "UnsafeSmartContract").contains(peekAt(3).value)) {
+                    parentClass = peekAt(3).value;
+                    addError(LexDiag.at(fileName, fieldLoc.line(), fieldLoc.column(), goPointerBaseMessage(parentClass)));
+                    for (int i = 0; i < 4; i++) advance();
                     continue;
                 }
 

@@ -35,7 +35,7 @@ type P2PKH struct {
 }
 ```
 
-- Embed `runar.SmartContract` or `runar.StatefulSmartContract` as the first field (anonymous embed).
+- Embed `runar.SmartContract` or `runar.StatefulSmartContract` as the first field (anonymous embed). Embed it by value: a pointer embedding (`*runar.SmartContract`) is refused, and a named field of a base type (`Base runar.SmartContract`) does not make the struct a contract.
 - Properties are struct fields with `runar.Type` types.
 - The `runar:"readonly"` struct tag marks immutable properties.
 - Fields without the `readonly` tag are mutable (stateful).

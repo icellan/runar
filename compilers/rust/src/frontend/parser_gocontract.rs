@@ -177,6 +177,14 @@ pub(crate) fn go_second_base_message(first: &str, second: &str) -> String {
     )
 }
 
+/// F-0273 — every tier's .runar.go parser emits this verbatim at a pointer
+/// embedding of a base (TS reference: goPointerBaseMessage in 01-parse-go.ts).
+pub(crate) fn go_pointer_base_message(base: &str) -> String {
+    format!(
+        "pointer embedding '*runar.{base}' is not supported in .runar.go source; embed the base by value: runar.{base}"
+    )
+}
+
 fn go_to_camel(name: &str) -> String {
     if name.is_empty() {
         return name.to_string();
@@ -1571,6 +1579,19 @@ impl<'a> GoParser<'a> {
     // Struct body parsing
     // ---------------------------------------------------------------------------
 
+    /// F-0273: the base at `*runar.<base>`, or None.
+    fn pointer_base(&self) -> Option<String> {
+        let typ = |i: usize| self.tokens.get(self.pos + i).map(|t| &t.typ);
+        match (typ(0), typ(1), typ(2), typ(3)) {
+            (Some(TokenType::Star), Some(TokenType::Ident(pkg)), Some(TokenType::Dot), Some(TokenType::Ident(base)))
+                if pkg == "runar" && matches!(base.as_str(), "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract") =>
+            {
+                Some(base.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Parse `{ ... }` struct body. Returns (Option<parentClass>, Vec<PropertyNode>).
     /// Returns (None, _) if no runar.SmartContract embed is found.
     fn parse_struct_body(&mut self) -> (Option<String>, Vec<PropertyNode>) {
@@ -1595,6 +1616,19 @@ impl<'a> GoParser<'a> {
 
             let line = self.current().line;
             let col_start = self.current().col;
+
+            // F-0273: a pointer embedding of a base is refused, not read as the
+            // base with its `*` skipped. It counts as the base from here on, so
+            // the refusal is the only diagnostic for it.
+            if let Some(base) = self.pointer_base() {
+                self.errors.push(Diagnostic::error(
+                    go_pointer_base_message(&base),
+                    Some(SourceLocation { file: self.file.clone(), line, column: col_start }),
+                ));
+                self.pos += 4;
+                parent_class = Some(base);
+                continue;
+            }
 
             // Try to read the first identifier
             let first_name = if let TokenType::Ident(n) = self.current().typ.clone() {

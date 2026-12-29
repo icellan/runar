@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (`.runar.go`): a pointer embedding of a base contract is refused (F-0273)
+
+- **BREAKING:** all seven compilers refuse `*runar.SmartContract`, `*runar.StatefulSmartContract` and
+  `*runar.UnsafeSmartContract` in a struct. Embed the base by value. Rust, Python, Zig and Java compiled the struct as if
+  the `*` were not there; TypeScript, Go and Ruby refused it.
+- The Go compiler skipped the pointer, so `*runar.StatefulSmartContract` beside `runar.SmartContract` compiled as a
+  stateless contract without a diagnostic. It also read a named field (`Base runar.SmartContract`) as the base. Such a
+  struct was refused later, and is now refused with "no Rúnar contract struct found", as in the other compilers.
+
 ### Compilers (`.runar.go`): a lone carriage return is refused (F-0263)
 
 - **BREAKING:** all seven compilers refuse a `\r` without a `\n` after it in a `.runar.go` file, as they do on the other

@@ -84,6 +84,8 @@ const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go 
 const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
 /// F-0742 -- every tier's .runar.go parser emits this verbatim (second, first).
 const go_second_base_fmt = "a second Rúnar base embedding 'runar.{s}' (after 'runar.{s}'); a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0273 -- every tier's .runar.go parser emits this verbatim.
+const go_pointer_base_fmt = "pointer embedding '*runar.{s}' is not supported in .runar.go source; embed the base by value: runar.{s}";
 /// F-0271 / F-0278 / F-0280 -- the type of an array composite literal is checked
 /// against its elements, then dropped (`array_literal` holds the elements only).
 /// Every tier's .runar.go parser emits these verbatim (TS reference:
@@ -1470,6 +1472,22 @@ const Parser = struct {
         struct_loc: types.SourceLocation = .{ .file = "", .line = 0, .column = 0 },
     };
 
+    /// F-0273: the base at `*runar.<base>`, or null. Looks ahead on a copy of
+    /// the tokenizer.
+    fn pointerBase(self: *const Parser) ?[]const u8 {
+        if (self.current.kind != .star) return null;
+        var ahead = self.tokenizer;
+        const pkg = ahead.next();
+        if (pkg.kind != .ident or !std.mem.eql(u8, pkg.text, "runar")) return null;
+        if (ahead.next().kind != .dot) return null;
+        const base = ahead.next();
+        if (base.kind != .ident) return null;
+        for ([_][]const u8{ "SmartContract", "StatefulSmartContract", "UnsafeSmartContract" }) |b| {
+            if (std.mem.eql(u8, base.text, b)) return b;
+        }
+        return null;
+    }
+
     fn parseTypeDecl(self: *Parser) TypeDeclResult {
         const empty = TypeDeclResult{ .found = false, .name = "", .parent_class = .smart_contract, .properties = &.{} };
 
@@ -1532,6 +1550,22 @@ const Parser = struct {
                         found_parent = true;
                     }
                 }
+                continue;
+            }
+
+            // F-0273: a pointer embedding of a base is refused, not read as the
+            // base with its `*` skipped. It counts as the base from here on, so
+            // the refusal is the only diagnostic for it.
+            if (self.pointerBase()) |base| {
+                self.addErrorFmt(go_pointer_base_fmt, .{ base, base });
+                parent_class = if (std.mem.eql(u8, base, "SmartContract"))
+                    .smart_contract
+                else if (std.mem.eql(u8, base, "StatefulSmartContract"))
+                    .stateful_smart_contract
+                else
+                    .unsafe_smart_contract;
+                found_parent = true;
+                for (0..4) |_| _ = self.bump();
                 continue;
             }
 

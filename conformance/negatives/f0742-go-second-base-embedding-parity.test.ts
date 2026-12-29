@@ -23,8 +23,8 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // refused with the shared sentence (not a crash); each single base compiles
 // to one hex across the seven tiers (controls).
 // What it does NOT prove: anything about a pointer embedding
-// (`*runar.SmartContract`) or a named base field; those are F-0273, held for
-// a user decision, and this change leaves them alone.
+// (`*runar.SmartContract`) or a named base field; those are the F-0273 rows of
+// parser-refusal-cases.json.
 //
 // Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
 // rebuilt from this source (CI pins Zig 0.16.0; the host Zig cannot build

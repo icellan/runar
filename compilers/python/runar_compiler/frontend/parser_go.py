@@ -1204,6 +1204,18 @@ class _GoParser:
                 self.skip_semicolons()
                 continue
 
+            # F-0273: a pointer embedding of a base is refused, not read as the
+            # base with its `*` skipped. It counts as the base from here on, so
+            # the refusal is the only diagnostic for it.
+            ahead = self.tokens[self.pos:self.pos + 4]
+            if ([t.kind for t in ahead] == [TOK_STAR, TOK_IDENT, TOK_DOT, TOK_IDENT] and ahead[1].value == "runar"
+                    and ahead[3].value in ("SmartContract", "StatefulSmartContract", "UnsafeSmartContract")):
+                self.errors.append(Diagnostic(
+                    message=go_pointer_base_message(ahead[3].value), severity=Severity.ERROR, loc=field_loc))
+                parent_class = ahead[3].value
+                self.pos += 4
+                continue
+
             # Regular field: Name Type `tag`
             if self.check(TOK_IDENT):
                 # Parse field names (Go allows: Name1, Name2 Type)
@@ -2642,6 +2654,14 @@ def go_second_base_message(first: str, second: str) -> str:
         f"a second Rúnar base embedding 'runar.{second}' (after 'runar.{first}'); "
         "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract "
         "or runar.UnsafeSmartContract"
+    )
+
+
+def go_pointer_base_message(base: str) -> str:
+    """F-0273 -- every tier's .runar.go parser emits this verbatim."""
+    return (
+        f"pointer embedding '*runar.{base}' is not supported in .runar.go source; "
+        f"embed the base by value: runar.{base}"
     )
 
 
