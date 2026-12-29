@@ -1690,19 +1690,24 @@ def lowerArrayElems (sm : StackMap) : List String → List StackOp
       rest.foldl (init := loadRef sm first) fun acc el =>
         acc ++ loadRef (sm.push first) el ++ [.opcode "OP_CAT"]
 
-/-- Per-iteration iteration-variable cleanup gate for the faithful
-loop arm (TS `lowerLoop` `05-stack-lower.ts:2158-2167`): emit a single
-`OP_DROP` iff the iter var survives the body at EXACTLY depth 0 of the
-stack map; a survivor buried deeper (or absent) emits nothing and the
-map is left unchanged (stranded values are cleaned by the
-end-of-method NIP pass). Named (rather than inlined in
-`lowerLoopItersP`) so proof hypotheses about the gate are plain
-equations on a constant application. -/
-def iterVarCleanup (smBody : StackMap) (iterVar : String) :
+/-- Remove the iteration variable's own slot after a loop body completes
+(R-186/R-292 + F-0165). Inside an inlined helper (`inInlinedHelper = true`),
+only remove when more than `shadowed` slots carry `iterVar` (so a caller's
+same-named slot is never dropped once the helper body consumed its own
+iterator). Outside a helper, keep the name presence test (`depth?`). Drops
+at any depth via `dropSlotAtDepth` (OP_DROP / OP_NIP / OP_ROT OP_DROP /
+push d ROLL DROP). -/
+def iterVarCleanup (smBody : StackMap) (iterVar : String)
+    (inInlinedHelper : Bool := false) (shadowed : Nat := 0) :
     List StackOp × StackMap :=
-  match smBody.depth? iterVar with
-  | some 0 => ([.drop], smBody.removeAtDepth 0)
-  | _      => ([], smBody)
+  let ownSlotLeft : Bool :=
+    if inInlinedHelper then smBody.countName iterVar > shadowed
+    else (smBody.depth? iterVar).isSome
+  if ownSlotLeft then
+    match smBody.depth? iterVar with
+    | some d => dropSlotAtDepth smBody d
+    | none   => ([], smBody)
+  else ([], smBody)
 
 /-! ## Loop unroll helper
 
@@ -4479,6 +4484,294 @@ theorem stateReadsInBindings_append (progMethods : List ANFMethod) (props : List
       conv => rhs; arg 1; unfold stateReadsInBindings
       simp only [ih, List.append_assoc]
 
+/-! ### Wave 82 helpers (F-0165, X-0004/X-0005, F-0130, drainBranchPrivateResidue) -/
+
+/-- Replace the top `names.length` slots of `sm` with `names.map some`,
+preserving `sm.length` and all deeper slots. Used by X-0004 argument
+placeholder un-renaming (`05-stack-lower.ts:2885-2888`). -/
+def renameTopPrefix : List String → StackMap → StackMap
+  | [], sm => sm
+  | _ :: _, [] => []
+  | n :: ns, _ :: sm => some n :: renameTopPrefix ns sm
+
+/-- Parse trailing `#@<digits>` nesting level from a hidden caller slot name
+(`05-stack-lower.ts:2979-2983`). Returns `0` if the name does not end with
+`#@<digits>`. -/
+def parseHiddenLevelGo (digits : List Char) : List Char → Nat
+  | c :: rest =>
+      if '0' ≤ c && c ≤ '9' then
+        parseHiddenLevelGo (c :: digits) rest
+      else if c == '@' then
+        match rest with
+        | '#' :: _ =>
+            if digits.isEmpty then 0
+            else digits.foldl (fun acc d => acc * 10 + (d.toNat - '0'.toNat)) 0
+        | _ => 0
+      else 0
+  | [] => 0
+
+def parseHiddenLevel (s : String) : Nat :=
+  parseHiddenLevelGo [] s.toList.reverse
+
+/-- Maximum `#@<k>` hiding level currently present on `sm` (`0` if none). -/
+def maxHiddenLevel (sm : StackMap) : Nat :=
+  sm.foldl (fun acc slot =>
+    match slot with
+    | some s => Nat.max acc (parseHiddenLevel s)
+    | none   => acc) 0
+
+mutual
+/-- Names bound inside an `ANFValue` of an inlined helper body (X-0004/X-0005).
+Descends into `ifVal` arms and `loop` bodies (including `iterVar`), but NOT
+into `methodCall` callees (each nested call hides on its own). -/
+def collectHelperBodyNamesVal : ANFValue → List String
+  | .ifVal _ thn els _ =>
+      collectHelperBodyNamesBindings thn ++ collectHelperBodyNamesBindings els
+  | .loop _ body iterVar _ _ =>
+      iterVar :: collectHelperBodyNamesBindings body
+  | _ => []
+
+def collectHelperBodyNamesBindings : List ANFBinding → List String
+  | [] => []
+  | (.mk name v _) :: rest =>
+      name :: (collectHelperBodyNamesVal v ++ collectHelperBodyNamesBindings rest)
+end
+
+/-- Every name an inlined private helper can place a slot under: its
+parameters, its body bindings (including nested arms/loops), and its loops'
+iteration variables (`inlinedHelperNames` at `05-stack-lower.ts:731-745`). -/
+def inlinedHelperNames (m : ANFMethod) : List String :=
+  m.params.map (·.name) ++ collectHelperBodyNamesBindings m.body
+
+mutual
+/-- Direct caller-scope reads and private callee names inside one `ANFValue`.
+F-0165: `iters` tracks enclosing loop iteration variables of the same helper;
+a `load_param` matching an enclosing `iterVar` resolves to the loop's own
+iterator slot and is NOT counted as a caller-scope read. -/
+def helperDirectReadsVal (propNames : List String) (iters : List String) :
+    ANFValue → (List String × List String)
+  | .loadParam n =>
+      if listContains iters n then ([], []) else ([n], [])
+  | .loadProp n =>
+      if listContains propNames n then ([], []) else ([n], [])
+  | .ifVal _ thn els _ =>
+      let (r1, c1) := helperDirectReadsBindings propNames iters thn
+      let (r2, c2) := helperDirectReadsBindings propNames iters els
+      (r1 ++ r2, c1 ++ c2)
+  | .loop _ body iterVar _ _ =>
+      helperDirectReadsBindings propNames (iterVar :: iters) body
+  | .methodCall _ calleeName _ =>
+      ([], [calleeName])
+  | _ => ([], [])
+
+def helperDirectReadsBindings (propNames : List String) (iters : List String) :
+    List ANFBinding → (List String × List String)
+  | [] => ([], [])
+  | (.mk _ v _) :: rest =>
+      let (r1, c1) := helperDirectReadsVal propNames iters v
+      let (r2, c2) := helperDirectReadsBindings propNames iters rest
+      (r1 ++ r2, c1 ++ c2)
+end
+
+/-- Cycle-safe transitive caller-scope reads of a private helper
+(`helperOuterReads` at `05-stack-lower.ts:665-720`). -/
+def helperOuterReadsGo (progMethods : List ANFMethod) (propNames : List String) :
+    Nat → List String → ANFMethod → List String
+  | 0, _, _ => []
+  | fuel + 1, visited, m =>
+      if listContains visited m.name then []
+      else
+        let (directReads, calleeNames) := helperDirectReadsBindings propNames [] m.body
+        let visited' := m.name :: visited
+        let calleeReads := calleeNames.foldl (init := ([] : List String)) fun acc cn =>
+          match lookupMethod progMethods cn with
+          | some callee =>
+              if callee.isPublic then acc
+              else acc ++ helperOuterReadsGo progMethods propNames fuel visited' callee
+          | none => acc
+        let paramNames := m.params.map (·.name)
+        (directReads ++ calleeReads).foldl (init := ([] : List String)) fun acc r =>
+          if listContains paramNames r || listContains acc r then acc else acc ++ [r]
+
+def helperOuterReads (progMethods : List ANFMethod) (props : List ANFProperty)
+    (m : ANFMethod) : List String :=
+  helperOuterReadsGo progMethods (props.map (·.name)) (progMethods.length + 1) [] m
+
+mutual
+/-- Caller-scope names read by any private `method_call` reachable inside `v`. -/
+def collectHelperReadsInVal (progMethods : List ANFMethod) (props : List ANFProperty) :
+    ANFValue → List String
+  | .methodCall _ calleeName _ =>
+      match lookupMethod progMethods calleeName with
+      | some callee =>
+          if callee.isPublic then [] else helperOuterReads progMethods props callee
+      | none => []
+  | .ifVal _ thn els _ =>
+      collectHelperReadsInBindings progMethods props thn ++
+      collectHelperReadsInBindings progMethods props els
+  | .loop _ body _ _ _ =>
+      collectHelperReadsInBindings progMethods props body
+  | _ => []
+
+def collectHelperReadsInBindings (progMethods : List ANFMethod) (props : List ANFProperty) :
+    List ANFBinding → List String
+  | [] => []
+  | (.mk _ v _) :: rest =>
+      collectHelperReadsInVal progMethods props v ++
+      collectHelperReadsInBindings progMethods props rest
+end
+
+/-- Extend `lastUses` at binding `i` for every caller-scope slot read by a
+private helper called inside `bs[i]` (`extendLastUsesForHelpers` at
+`05-stack-lower.ts:2038-2056`). -/
+def extendLastUsesForHelpers (progMethods : List ANFMethod) (props : List ANFProperty)
+    (bs : List ANFBinding) (lastUses : List (String × Nat)) : List (String × Nat) :=
+  let rec go (idx : Nat) (lu : List (String × Nat)) : List ANFBinding → List (String × Nat)
+    | [] => lu
+    | (.mk _ v _) :: rest =>
+        let reads := collectHelperReadsInVal progMethods props v
+        let lu' := reads.foldl (init := lu) fun acc n =>
+          match lastUsesLookup acc n with
+          | some prev => if prev < idx then lastUsesUpdate acc n idx else acc
+          | none      => lastUsesUpdate acc n idx
+        go (idx + 1) lu' rest
+  go 0 lastUses bs
+
+/-- Caller-scope names read by private helpers inside a loop `body` that are
+outer refs of the loop (`05-stack-lower.ts:4021-4027`). -/
+def bodyHelperOuterRefs (progMethods : List ANFMethod) (props : List ANFProperty)
+    (body : List ANFBinding) (iterVar : String) : List String :=
+  let deepBound := collectDeepBindingNames body
+  (collectHelperReadsInBindings progMethods props body).foldl (init := ([] : List String)) fun acc r =>
+    if r == iterVar || listContains deepBound r || listContains acc r then acc
+    else acc ++ [r]
+
+/-- X-0004 / X-0005: hide caller slots below `argCount` whose name collides
+with one of the helper's own names (unless exempt as a non-param caller read
+or contract property). Returns `(smHidden, hiddenNames, suffix)`
+(`hideCallerSlots` at `05-stack-lower.ts:2974-2995`). -/
+def hideCallerSlots (progMethods : List ANFMethod) (props : List ANFProperty)
+    (m : ANFMethod) (argCount : Nat) (sm : StackMap) :
+    (StackMap × List String × String) :=
+  let helperNames := inlinedHelperNames m
+  let paramNames := m.params.map (·.name)
+  let exempt := helperOuterReads progMethods props m ++ props.map (·.name)
+  let suffix := s!"#@{maxHiddenLevel sm + 1}"
+  let rec go (d : Nat) (hidden : List String) : StackMap → (StackMap × List String)
+    | [] => ([], hidden)
+    | slot :: rest =>
+        if d < argCount then
+          let (rest', hidden') := go (d + 1) hidden rest
+          (slot :: rest', hidden')
+        else
+          match slot with
+          | some n =>
+              if listContains helperNames n && (listContains paramNames n || !listContains exempt n) then
+                let hidden1 := if listContains hidden n then hidden else hidden ++ [n]
+                let (rest', hidden') := go (d + 1) hidden1 rest
+                (some (n ++ suffix) :: rest', hidden')
+              else
+                let (rest', hidden') := go (d + 1) hidden rest
+                (some n :: rest', hidden')
+          | none =>
+              let (rest', hidden') := go (d + 1) hidden rest
+              (none :: rest', hidden')
+  let (smHidden, hiddenNames) := go 0 [] sm
+  (smHidden, hiddenNames, suffix)
+
+/-- X-0004 / X-0005: rename helper residue slots (below the result if
+`skipTop`) whose name was hidden from the caller to `<name>#<methodName>`
+(`05-stack-lower.ts:2925-2928`). -/
+def renameHelperResidue (methodName : String) (hiddenNames : List String)
+    (skipTop : Bool) (sm : StackMap) : StackMap :=
+  if hiddenNames.isEmpty then sm
+  else
+    let renameSlot (slot : Option String) : Option String :=
+      match slot with
+      | some n => if listContains hiddenNames n then some (n ++ "#" ++ methodName) else some n
+      | none   => none
+    if skipTop then
+      match sm with
+      | [] => []
+      | top :: rest => top :: rest.map renameSlot
+    else
+      sm.map renameSlot
+
+/-- X-0004 / X-0005: restore caller slots hidden with `suffix`
+(`05-stack-lower.ts:2936-2941`). -/
+def unhideCallerSlots (suffix : String) (sm : StackMap) : StackMap :=
+  sm.map fun slot =>
+    match slot with
+    | some s =>
+        if s.endsWith suffix then some (s.dropEnd suffix.length).toString
+        else some s
+    | none => none
+
+/-- Depths (strictly descending, all `≥ 1`) of branch-private residue slots below
+depth 0 (`05-stack-lower.ts:1654-1665`). -/
+def drainBranchPrivateResidueDepths (preIfNames : List String) (sm : StackMap) : List Nat :=
+  let rec collect (d : Nat) : StackMap → List Nat
+    | [] => []
+    | slot :: rest =>
+        let tail := collect (d + 1) rest
+        match slot with
+        | none   => d :: tail
+        | some n => if listContains preIfNames n then tail else d :: tail
+  sortDesc (match sm with | [] => [] | _ :: rest => collect 1 rest)
+
+/-- Drain branch-private residue slots below depth 0 (`05-stack-lower.ts:
+1654-1681`). Every slot at depth `d ≥ 1` whose name is `none` or not in
+`preIfNames` is removed from deepest to shallowest via `dropSlotAtDepth`. -/
+def drainBranchPrivateResidue (preIfNames : List String) (sm : StackMap) :
+    (List StackOp × StackMap) :=
+  removeConsumedAtDepths.go sm (drainBranchPrivateResidueDepths preIfNames sm)
+
+/-- F-0130: enclosing declared-results `if` arm context (`parentSm` records the
+parent stack at arm entry; `results` are the declared results). -/
+structure DeclaredArm where
+  parentSm : StackMap
+  results  : List String
+  deriving Repr, BEq, DecidableEq
+
+/-- F-0130 inner loop: drop the 2nd occurrence of `name` (immediately below the
+new top-of-stack slot) until `sm.countName name ≤ held`. -/
+def dropRebindPredecessorsGo (name : String) (held : Nat) :
+    Nat → StackMap → (List StackOp × StackMap)
+  | 0, sm => ([], sm)
+  | fuel + 1, sm =>
+      if sm.countName name ≤ held then ([], sm)
+      else
+        match sm with
+        | some top :: rest =>
+            if top == name then
+              match StackMap.depth? rest name with
+              | some d' =>
+                  let (ops1, sm1) := dropSlotAtDepth sm (d' + 1)
+                  let (ops2, sm2) := dropRebindPredecessorsGo name held fuel sm1
+                  (ops1 ++ ops2, sm2)
+              | none => ([], sm)
+            else ([], sm)
+        | _ => ([], sm)
+
+/-- F-0130: after a loop-body binding `name` inside a declared-results `if`
+arm, drop stale same-named predecessor slots superseded by the new top slot so
+the arm holds `name` at most as often as the parent (`05-stack-lower.ts:1711-1727`). -/
+def dropRebindPredecessors (declaredArm : Option DeclaredArm) (name : String)
+    (sm : StackMap) : (List StackOp × StackMap) :=
+  match declaredArm with
+  | none => ([], sm)
+  | some arm =>
+      if listContains arm.results name then ([], sm)
+      else
+        let held := arm.parentSm.countName name
+        if held == 0 then ([], sm)
+        else
+          match sm with
+          | some top :: _ =>
+              if top == name then dropRebindPredecessorsGo name held sm.length sm
+              else ([], sm)
+          | _ => ([], sm)
+
 set_option maxHeartbeats 400000 in
 mutual
 
@@ -4505,7 +4798,9 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
     (sm : StackMap) (bindingName : String) (value : ANFValue)
     (rawSlots : List String := []) (insideBranch : Bool := false)
     (arrayElems : List (String × List String) := [])
-    (stateProtected : List String := []) :
+    (stateProtected : List String := [])
+    (inInlinedHelper : Bool := false)
+    (declaredArm : Option DeclaredArm := none) :
     (List StackOp × StackMap × List String) :=
   match value with
   | .loadParam n =>
@@ -5171,6 +5466,8 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
           | some m =>
               if m.isPublic then
                 ([.opcode "OP_RUNAR_UNKNOWN_METHOD_CALL"], sm.push bindingName, localBindings)
+              else if args.length > m.params.length then
+                ([.opcode "OP_RUNAR_SURPLUS_METHOD_ARGS"], sm.push bindingName, localBindings)
               else
               -- Mirror TS `lowerMethodCall` (`05-stack-lower.ts:1574-1585`):
               -- when the object reference (e.g. `@this` placeholder) is on
@@ -5184,17 +5481,28 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                     (toTop ++ [StackOp.drop], sm1.popN 1)
                 | none   => ([], sm)
               let paramNames := m.params.map (·.name)
-              let (argLoads, smArgs) :=
-                loadAndBindArgsLive currentIndex lastUses outerProtected args smPostObj args paramNames
-              -- TS `inlineMethodCall` (`05-stack-lower.ts:1591-1644`) reuses
-              -- the SAME `LoweringContext` (and thus the same
-              -- `outerProtectedRefs`) when it calls `lowerBindings` on the
-              -- callee body. We mirror that by propagating the OUTER scope's
-              -- `outerProtected` rather than the post-arg-binding stackmap
-              -- snapshot. Snapshotting the local stack would falsely protect
-              -- inner-body bindings whose names happen to collide with outer
-              -- temporaries (e.g. both bodies using `t0`/`t1`).
-              --
+              -- X-0004: bind arguments under `<param>#@arg` placeholders until
+              -- every argument is on top, then rename the top `args.length`
+              -- slots to the parameter names (`05-stack-lower.ts:2875-2888`).
+              let placeholderNames := paramNames.map (· ++ "#@arg")
+              let (argLoads, smArgsPlaceholder) :=
+                loadAndBindArgsLive currentIndex lastUses outerProtected args smPostObj args placeholderNames
+              let smArgs := renameTopPrefix (paramNames.take args.length).reverse smArgsPlaceholder
+              -- X-0004 / X-0005: hide caller slots below the parameter slots
+              -- whose names collide with any of the helper's own names.
+              let (smHidden, hiddenNames, hideSuffix) :=
+                hideCallerSlots progMethods props m args.length smArgs
+              -- Protect caller-scope slots the helper reads and the caller
+              -- still reads after this call (`05-stack-lower.ts:2899-2904`).
+              let helperReads := helperOuterReads progMethods props m
+              let helperProt :=
+                helperReads.filter fun n =>
+                  match lastUsesLookup lastUses n with
+                  | some lu => lu > currentIndex && (smHidden.depth? n).isSome
+                  | none    => false
+              let bodyOuterProtected :=
+                if helperProt.isEmpty then outerProtected
+                else outerProtected ++ helperProt
               -- TS quirk (load-bearing): `LoweringContext.localBindings` is
               -- RESET inside the recursive `lowerBindings(method.body)` call
               -- and NOT restored on return. We mirror by using the inner
@@ -5202,7 +5510,7 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
               -- subsequent outer `.refAlias` rebinds (e.g. `fee = @ref:t15`)
               -- skip consumption and emit DUP/PICK.
               let innerLocalBindings := m.body.map (fun b => b.name)
-              let bodyLastUses := computeLastUses m.body
+              let bodyLastUses := extendLastUsesForHelpers progMethods props m.body (computeLastUses m.body)
               -- Merge the callee body's const-int contributions onto the
               -- outer-scope map. The outer map keeps its entries (visible
               -- through scope) while the callee adds its own literals.
@@ -5218,28 +5526,26 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
               let bodyArrayElems := arrayElems ++ arrayElemsOf m.body
               let bodyStateProt :=
                 if bindingsHaveGetStateScript m.body then mutablePropNames props else []
+              -- F-0130: clear `declaredArm` and set `inInlinedHelper := true`
+              -- for the inlined helper body (`05-stack-lower.ts:2905-2913`).
               let (bodyOps, smAfterBody) :=
-                lowerBindingsP progMethods props budget' 0 bodyLastUses outerProtected
-                  innerLocalBindings bodyConstInts smArgs m.body bodyRawSlots insideBranch
-                  bodyArrayElems bodyStateProt
-              -- After inlining, the callee body has either left its return
-              -- value on top (named after its last binding) or — if its
-              -- last binding was an assert — left whatever was below
-              -- exposed. Mirror TS `inlineMethodCall` (`05-stack-lower.ts:
-              -- 1637-1643`): rename top to `bindingName` ONLY when the top
-              -- IS the method's last binding name. Otherwise the inlined
-              -- body produced no return value (e.g. `requireOwner` in
-              -- function-patterns ends in `assert`) and the outer scope's
-              -- pre-existing top entry must be preserved.
-              let smFinal : StackMap :=
-                match m.body.reverse with
-                | (.mk lastName _ _) :: _ =>
-                    match smAfterBody with
-                    | top :: rest =>
-                        if top = lastName then bindingName :: rest
-                        else smAfterBody
-                    | [] => smAfterBody
-                | [] => smAfterBody
+                lowerBindingsP progMethods props budget' 0 bodyLastUses bodyOuterProtected
+                  innerLocalBindings bodyConstInts smHidden m.body bodyRawSlots insideBranch
+                  bodyArrayElems bodyStateProt true none false
+              -- After inlining, identify the return value on top by position
+              -- before renaming helper residue (`05-stack-lower.ts:2917-2941`).
+              let resultOnTop : Bool :=
+                match m.body.reverse, smAfterBody with
+                | (.mk lastName _ _) :: _, some top :: _ => top == lastName
+                | _, _ => false
+              let smRes := renameHelperResidue m.name hiddenNames resultOnTop smAfterBody
+              let smBound : StackMap :=
+                if resultOnTop then
+                  match smRes with
+                  | _ :: rest => some bindingName :: rest
+                  | [] => []
+                else smRes
+              let smFinal : StackMap := unhideCallerSlots hideSuffix smBound
               -- Propagate the inner `localBindings` to the outer continuation
               -- (the load-bearing TS bug).
               (objDropOps ++ argLoads ++ bodyOps, smFinal, innerLocalBindings)
@@ -5276,13 +5582,27 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
         | _ :: _ =>
             computeBranchProtected smBranch lastUses currentIndex outerProtected
               ++ results.filter (fun n => (smBranch.depth? n).isSome)
-      let thnLastUses := computeLastUses thn
-      let elsLastUses := computeLastUses els
+      let thnLastUses := extendLastUsesForHelpers progMethods props thn (computeLastUses thn)
+      let elsLastUses := extendLastUsesForHelpers progMethods props els (computeLastUses els)
       -- TS `lowerIf` creates a new `LoweringContext` per branch, so each
       -- branch's `localBindings` is reset to its own bindings (line 1673,
       -- 1688). Mirror that.
       let thnLocal := thn.map (fun b => b.name)
       let elsLocal := els.map (fun b => b.name)
+      let preIfNames := smBranch.names
+      -- F-0130: arms of a declared-results `if` (or an `if` nested inside one,
+      -- outside an inlined helper) carry `declaredArm` so loop rebinds drop
+      -- stale predecessors (`05-stack-lower.ts:3187-3198`).
+      let enclosingResults : Option (List String) :=
+        match results with
+        | _ :: _ => some results
+        | []     => declaredArm.map (·.results)
+      let armDeclared : Option DeclaredArm :=
+        if inInlinedHelper then none
+        else
+          match enclosingResults with
+          | none => none
+          | some res => some { parentSm := smBranch, results := res }
       -- Each arm inherits the parent's raw-slot markers
       -- (`05-stack-lower.ts:2485`, `2503`); `collectRawSlots` already folded
       -- both arms' own contributions into the method-wide set.
@@ -5292,8 +5612,12 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       -- places it builds a sub-context. Loops and inlined private methods
       -- lower into the SAME context there, which is why every other call
       -- site below propagates the incoming value instead of resetting it.
-      let (thnOps, smThn) := lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems stateProtected
-      let (elsOps, smEls) := lowerBindingsP progMethods props budget 0 elsLastUses innerProtected elsLocal constInts smBranch els rawSlots true arrayElems stateProtected
+      let (thnBodyOps, smThnBody) := lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems stateProtected inInlinedHelper armDeclared false
+      let (thnDrainOps, smThn) := drainBranchPrivateResidue preIfNames smThnBody
+      let thnOps := thnBodyOps ++ thnDrainOps
+      let (elsBodyOps, smElsBody) := lowerBindingsP progMethods props budget 0 elsLastUses innerProtected elsLocal constInts smBranch els rawSlots true arrayElems stateProtected inInlinedHelper armDeclared false
+      let (elsDrainOps, smEls) := drainBranchPrivateResidue preIfNames smElsBody
+      let elsOps := elsBodyOps ++ elsDrainOps
       -- Phase 3z-F: empty-else shadow-rebind synthesis. When the THEN
       -- branch's top-of-stack name was already in `smBranch` (a property
       -- shadow-rebind like `count = @ref:t5`) and `els = []`, TS
@@ -5757,18 +6081,22 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       -- — it relies on the lastUses clamping for outer-refs and on
       -- `localBindings` for the `@ref:` consume gate — so the body is
       -- lowered with `outerProtected = []` (the `[]` literal below).
-      let outerRefs := bodyOuterRefs body iterVar
-      let naturalLU := computeLastUses body
+      let baseOuterRefs := bodyOuterRefs body iterVar
+      let helperOuterRefs := bodyHelperOuterRefs progMethods props body iterVar
+      let outerRefs :=
+        match helperOuterRefs with
+        | [] => baseOuterRefs
+        | _ :: _ => baseOuterRefs ++ helperOuterRefs.filter (fun r => !listContains baseOuterRefs r)
+      let naturalLU := extendLastUsesForHelpers progMethods props body (computeLastUses body)
       let nonFinalLU := clampLastUsesForOuter naturalLU outerRefs body.length
       -- FINAL iteration: TS clamps an outer ref too when the ENCLOSING scope
-      -- still reads it after the loop (`05-stack-lower.ts:2723-2741`).
-      -- Without this the last iteration consumes it at its last body use, so
-      -- a value read after the loop is gone from the stack — TS's own comment
-      -- records the consequence: "compilation succeeded, the env-based
-      -- interpreter passed, but the emitted Script failed at runtime (silent
-      -- interpreter <-> Script divergence)". Here it surfaces instead as an
-      -- `OP_RUNAR_UNRESOLVED_*` sentinel (`loop-if-merged-locals`' `na`).
-      let usedAfterLoop := loopOuterRefsUsedAfter body iterVar lastUses currentIndex
+      -- still reads it after the loop (`05-stack-lower.ts:2723-2741`) or when
+      -- `outerProtected` protects it (`05-stack-lower.ts:1867-1871`).
+      let usedAfterLoop := outerRefs.filter fun r =>
+        listContains outerProtected r ||
+        match lastUsesLookup lastUses r with
+        | some idx => decide (idx > currentIndex)
+        | none     => false
       -- Matched (not `if`) so that a body with no after-loop outer ref
       -- reduces DEFINITIONALLY to `naturalLU`, keeping the pre-existing
       -- `rfl`-level loop pins in `AgreesA7` matching syntactically.
@@ -5782,7 +6110,7 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       let (ops, smPostLoop) :=
         lowerLoopItersP progMethods props budget finalLU nonFinalLU
           loopLocal constInts body iterVar count sm count rawSlots insideBranch
-          arrayElems start step loopStateProt
+          arrayElems start step loopStateProt inInlinedHelper declaredArm
       -- Loops are statements, not expressions — no stack value is produced
       -- (TS 2172-2175) and the enclosing localBindings set is restored
       -- (TS 2171). The post-loop sm is the THREADED map from the final
@@ -5871,7 +6199,9 @@ def lowerLoopItersP (progMethods : List ANFMethod) (props : List ANFProperty)
     (insideBranch : Bool := false)
     (arrayElems : List (String × List String) := [])
     (start : Int := 0) (step : Int := 1)
-    (stateProtected : List String := []) :
+    (stateProtected : List String := [])
+    (inInlinedHelper : Bool := false)
+    (declaredArm : Option DeclaredArm := none) :
     (List StackOp × StackMap) :=
   match n with
   | 0 => ([], sm)
@@ -5883,14 +6213,15 @@ def lowerLoopItersP (progMethods : List ANFMethod) (props : List ANFProperty)
         if start == 0 && step == 1 then Int.ofNat i
         else start + Int.ofNat i * step
       let lu := if remaining == 0 then naturalLU else nonFinalLU
+      let shadowed := sm.countName iterVar
       let smInner := sm.push iterVar
       let (bodyOps, smBody) :=
-        lowerBindingsP progMethods props budget 0 lu [] loopLocal constInts smInner body rawSlots insideBranch arrayElems stateProtected
-      let (dropOps, smIter) := iterVarCleanup smBody iterVar
+        lowerBindingsP progMethods props budget 0 lu [] loopLocal constInts smInner body rawSlots insideBranch arrayElems stateProtected inInlinedHelper declaredArm true
+      let (dropOps, smIter) := iterVarCleanup smBody iterVar inInlinedHelper shadowed
       let (restOps, smFinal) :=
         lowerLoopItersP progMethods props budget naturalLU nonFinalLU
           loopLocal constInts body iterVar count smIter remaining rawSlots insideBranch
-          arrayElems start step stateProtected
+          arrayElems start step stateProtected inInlinedHelper declaredArm
       ([StackOp.push (.bigint iVal)] ++ bodyOps ++ dropOps ++ restOps,
        smFinal)
 termination_by (budget, sizeOf body, n)
@@ -5902,7 +6233,10 @@ def lowerBindingsP (progMethods : List ANFMethod) (props : List ANFProperty) (bu
     (bs : List ANFBinding) (rawSlots : List String := [])
     (insideBranch : Bool := false)
     (arrayElems : List (String × List String) := [])
-    (stateProtected : List String := []) :
+    (stateProtected : List String := [])
+    (inInlinedHelper : Bool := false)
+    (declaredArm : Option DeclaredArm := none)
+    (dropRebinds : Bool := false) :
     (List StackOp × StackMap) :=
   match bs with
   | [] => ([], sm)
@@ -5913,10 +6247,16 @@ def lowerBindingsP (progMethods : List ANFMethod) (props : List ANFProperty) (bu
         else
           []
       let (ops, sm', localBindings') :=
-        lowerValueP progMethods props budget currentIndex lastUses outerProtected localBindings constInts sm name v rawSlots insideBranch arrayElems stateProtHere
-      let (ops', sm'') :=
-        lowerBindingsP progMethods props budget (currentIndex + 1) lastUses outerProtected localBindings' constInts sm' rest rawSlots insideBranch arrayElems stateProtected
-      (ops ++ ops', sm'')
+        lowerValueP progMethods props budget currentIndex lastUses outerProtected localBindings constInts sm name v rawSlots insideBranch arrayElems stateProtHere inInlinedHelper declaredArm
+      if dropRebinds then
+        let (rebindOps, smPost) := dropRebindPredecessors declaredArm name sm'
+        let (ops', sm'') :=
+          lowerBindingsP progMethods props budget (currentIndex + 1) lastUses outerProtected localBindings' constInts smPost rest rawSlots insideBranch arrayElems stateProtected inInlinedHelper declaredArm true
+        (ops ++ rebindOps ++ ops', sm'')
+      else
+        let (ops', sm'') :=
+          lowerBindingsP progMethods props budget (currentIndex + 1) lastUses outerProtected localBindings' constInts sm' rest rawSlots insideBranch arrayElems stateProtected inInlinedHelper declaredArm false
+        (ops ++ ops', sm'')
 termination_by (budget, sizeOf bs, 0)
 
 end
@@ -5972,13 +6312,20 @@ def lowerTerminalBindingsP (progMethods : List ANFMethod) (props : List ANFPrope
       let (condOps₀, sm1) := loadRefLive sm cond currentIndex lastUses outerProtected
       let condOps := normalizeRaw (rawSlotsInScope rawSlots name) cond condOps₀
       let smBranch := sm1.popN 1
+      let preIfNames := smBranch.names
       let innerProtected := computeBranchProtected smBranch lastUses currentIndex outerProtected
-      let (thnOps, smThn) :=
-        lowerTerminalBindingsP progMethods props budget 0 (computeLastUses thn)
+      let thnLU := extendLastUsesForHelpers progMethods props thn (computeLastUses thn)
+      let elsLU := extendLastUsesForHelpers progMethods props els (computeLastUses els)
+      let (thnBodyOps, smThnBody) :=
+        lowerTerminalBindingsP progMethods props budget 0 thnLU
           innerProtected (thn.map (fun b => b.name)) constInts smBranch rawSlots true arrayElems thn stateProtected
-      let (elsOps, smEls) :=
-        lowerTerminalBindingsP progMethods props budget 0 (computeLastUses els)
+      let (thnDrainOps, smThn) := drainBranchPrivateResidue preIfNames smThnBody
+      let thnOps := thnBodyOps ++ thnDrainOps
+      let (elsBodyOps, smElsBody) :=
+        lowerTerminalBindingsP progMethods props budget 0 elsLU
           innerProtected (els.map (fun b => b.name)) constInts smBranch rawSlots true arrayElems els stateProtected
+      let (elsDrainOps, smEls) := drainBranchPrivateResidue preIfNames smElsBody
+      let elsOps := elsBodyOps ++ elsDrainOps
       -- TS: `for (i < depth - 1) { emitOp(nip); removeAtDepth(1) }` per arm.
       let thnFinal := thnOps ++ List.replicate (smThn.length - 1) StackOp.nip
       let elsFinal := elsOps ++ List.replicate (smEls.length - 1) StackOp.nip
@@ -6231,7 +6578,7 @@ def lowerMethodCore (progMethods : List ANFMethod) (props : List ANFProperty) (m
   -- Liveness analysis is per-binding-list. At the top-level method body
   -- there is no outer scope, so `outerProtected = []` and parameters can
   -- be consumed (ROLLed away) on their last use.
-  let bodyLastUses := computeLastUses m.body
+  let bodyLastUses := extendLastUsesForHelpers progMethods props m.body (computeLastUses m.body)
   let topLevelLocal := m.body.map (fun b => b.name)
   -- Phase 4-K: collect compile-time integer literals (binding name → int)
   -- for the entire method body, including nested if-branches and loop

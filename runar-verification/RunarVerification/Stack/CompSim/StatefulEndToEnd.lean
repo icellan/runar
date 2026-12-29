@@ -501,7 +501,7 @@ theorem lowerBindingsP_append_of_constLB (progMethods : List ANFMethod) (props :
       rw [List.cons_append, Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_2]
       dsimp only
       rw [hSpEq]
-      simp only [hLB0]
+      simp only [hLB0, Bool.false_eq_true, ↓reduceIte]
       have ih := lowerBindingsP_append_of_constLB progMethods props budget lu outerProt localBindings
         constInts insideBranch arrayElems stateProt xs ys (idx + 1)
         (Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
@@ -1556,7 +1556,7 @@ def checkStatefulMethodBody (p : ANFProgram) (m : ANFMethod) (sp : StatefulBodyS
   if !(distinctNamesS (p.properties.map (·.name))) then none
   let Γ0 ← initialParamTypes? m.params
   let usesCode := methodUsesCodePart p.methods p.properties m
-  let lu := Lower.computeLastUses m.body
+  let lu := Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)
   let topLocal := m.body.map (·.name)
   let bodyConstInts := Lower.collectConstInts m.body
   let bodyArrayElems := Lower.arrayElemsOf m.body
@@ -1897,7 +1897,7 @@ private theorem statefulMethod_body_acceptAgrees
           | true =>
               simp only [hDistProps, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0] at hChkM
               let usesCode := methodUsesCodePart p.methods p.properties m
-              let lu := Lower.computeLastUses m.body
+              let lu := Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)
               let topLocal := m.body.map (·.name)
               let bodyConstInts := Lower.collectConstInts m.body
               let bodyArrayElems := Lower.arrayElemsOf m.body
@@ -2222,7 +2222,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                           have ⟨_, preBsS', hPreS', hSimPre⟩ :=
                                                                                                                             sim_statefulBindings p.methods p.properties usesCode codePart Γ0
                                                                                                                               hNodupProps Lower.defaultInlineBudget 0 lu [] bodyConstInts
-                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] hInv0 hEntry.preNone hPreChk
+                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] false none hInv0 hEntry.preNone hPreChk
                                                                                                                           have hPreSEq : preBsS' = preBsS := by
                                                                                                                             have hEq : some preBsS' = some preBsS := hPreS'.symm.trans hPreS
                                                                                                                             exact Option.some.inj hEq
@@ -2279,7 +2279,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                               have ⟨_, postBsS', hPostS', hSimPost⟩ :=
                                                                                                                                 sim_statefulBindings p.methods p.properties usesCode codePart Γ0
                                                                                                                                   hNodupProps Lower.defaultInlineBudget idxPost lu [] bodyConstInts
-                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] hInv2 hPreNone2 hPostChk
+                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] false none hInv2 hPreNone2 hPostChk
                                                                                                                               have hPostSEq : postBsS' = postBsS := by
                                                                                                                                 have hEq : some postBsS' = some postBsS := hPostS'.symm.trans hPostS
                                                                                                                                 exact Option.some.inj hEq

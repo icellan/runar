@@ -1017,7 +1017,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
     intro hCF hMeta
     obtain ⟨hSm, hLb, hOut⟩ := sim_valueCF progMethods props paramNames budget idx lastUses outerProtected
       localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn v st1 anf stk
-      hInv hT hP hProps hParams hCF
+      false none hInv hT hP hProps hParams hCF
     refine ⟨hSm, hLb, ?_⟩
     rcases hOut with ⟨anf', stk', hA, hS, hI', hT', hP', hPr', hPar', hAlt, hPrs, hOut', hPre⟩ | hErr
     · obtain ⟨hC', hA'⟩ := hMeta anf' hA
@@ -2180,7 +2180,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                     obtain ⟨rfl, rfl, rfl⟩ := hChk
                     exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
                       outerProtected localBindings constInts rawSlots insideBranch arrayElems
-                      sm tags Γ ΓP bn (.call func args) stCF hCF
+                      sm tags Γ ΓP bn (.call func args) stCF false none hCF
   | loadConst c =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2192,7 +2192,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
             obtain ⟨rfl, rfl, rfl⟩ := hChk <;>
             exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
               outerProtected localBindings constInts rawSlots insideBranch arrayElems
-              sm tags Γ ΓP bn _ stCF hCF
+              sm tags Γ ΓP bn _ stCF false none hCF
   | ifVal c t e r =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2203,7 +2203,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.ifVal c t e r) stCF hCF
+            sm tags Γ ΓP bn (.ifVal c t e r) stCF false none hCF
   | loop c b iv st sp =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2214,7 +2214,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.loop c b iv st sp) stCF hCF
+            sm tags Γ ΓP bn (.loop c b iv st sp) stCF false none hCF
   | methodCall o m a =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2225,7 +2225,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.methodCall o m a) stCF hCF
+            sm tags Γ ΓP bn (.methodCall o m a) stCF false none hCF
   | loadParam n =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2236,7 +2236,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.loadParam n) stCF hCF
+            sm tags Γ ΓP bn (.loadParam n) stCF false none hCF
   | loadProp n =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2247,7 +2247,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.loadProp n) stCF hCF
+            sm tags Γ ΓP bn (.loadProp n) stCF false none hCF
   | binOp op l r rt =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2258,7 +2258,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.binOp op l r rt) stCF hCF
+            sm tags Γ ΓP bn (.binOp op l r rt) stCF false none hCF
   | unaryOp op operand rt =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2269,7 +2269,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.unaryOp op operand rt) stCF hCF
+            sm tags Γ ΓP bn (.unaryOp op operand rt) stCF false none hCF
   | assert ref =>
       unfold checkStepExt at hChk
       cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -2280,7 +2280,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact lowerValueP_sm_eq_of_checkCF progMethods props paramNames budget idx lastUses
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.assert ref) stCF hCF
+            sm tags Γ ΓP bn (.assert ref) stCF false none hCF
   | updateProp _ _ | getStateScript | checkPreimage _ _ _ | deserializeState _
   | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _ | rawScript _ _ _ =>
       unfold checkStepExt at hChk; simp [checkValueCF] at hChk
@@ -2307,7 +2307,7 @@ private theorem valueHasGetStateScript_eq_false_of_checkStepExt
       | some stCF =>
           exact valueHasGetStateScript_eq_false_of_checkCF progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
-            sm tags Γ ΓP bn (.ifVal cond thn els results) stCF hCF
+            sm tags Γ ΓP bn false none (.ifVal cond thn els results) stCF hCF
   | _ => rfl
 
 private theorem lowerBindingsP_sm_eq_of_checkExt (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -2475,7 +2475,9 @@ private theorem lowerBindingsP_append_singleton_ext (progMethods : List ANFMetho
             Lower.stateReadsInBindings progMethods props progMethods.length [] ++ []
            else []) = [] := by
         simp [Lower.stateReadsInBindings]
-      rw [hSpNil, Lower.lowerBindingsP.eq_1]; simp; exact ⟨rfl, rfl⟩
+      rw [hSpNil]
+      simp [Lower.lowerBindingsP.eq_1]
+      exact ⟨rfl, rfl⟩
   | cons b rest ih =>
       intro idx localBindings sm tags Γ ΓP cEnv aEnv stMid hChk
       rcases b with ⟨bn, bv, bloc⟩
@@ -2574,7 +2576,7 @@ def checkTerminalAssertArm (progMethods : List ANFMethod) (props : List ANFPrope
   match arm.reverse with
   | (.mk bn (.assert ref) _) :: revPref =>
       let armPref := revPref.reverse
-      let armLastUses := Lower.computeLastUses arm
+      let armLastUses := Lower.extendLastUsesForHelpers progMethods props arm (Lower.computeLastUses arm)
       let armLocal := arm.map (·.name)
       match checkBindingsExt progMethods props paramNames budget 0 armLastUses
               outerProtected armLocal constInts [] true arrayElems
@@ -2583,13 +2585,15 @@ def checkTerminalAssertArm (progMethods : List ANFMethod) (props : List ANFPrope
       | some stArm =>
           match stArm.sm.depth? ref, lookupType stArm.Γ ref with
           | some d, some .tBool =>
-              if !(paramNames.contains bn) && (stArm.tags[d]? == some .ref) then
-                some (Lower.loadRefLive stArm.sm ref armPref.length armLastUses outerProtected).2
+              let smOut := (Lower.loadRefLive stArm.sm ref armPref.length armLastUses outerProtected).2
+              if !(paramNames.contains bn) && (stArm.tags[d]? == some .ref) &&
+                  (Lower.drainBranchPrivateResidueDepths smBranch.names smOut).isEmpty then
+                some smOut
               else none
           | _, _ => none
   | _ => none
 
-private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : List ANFProperty)
+private theorem checkTerminalAssertArm_sm_drain (progMethods : List ANFMethod) (props : List ANFProperty)
     (paramNames : List String) (budget : Nat)
     (outerProtected : List String) (constInts : List (String × Int))
     (arrayElems : List (String × List String))
@@ -2597,20 +2601,13 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
     (Γ ΓP : List (String × ValType))
     (cEnv : List (String × Int)) (aEnv : List (String × List String))
     (arm : List ANFBinding) (smArm : StackMap)
-    (anfBranch : ANF.Eval.State) (stkBranch : StackState)
-    (hInv : StackInvLive smBranch tagsBranch anfBranch stkBranch)
-    (hT : TypedEnv Γ anfBranch) (hP : TypedParams ΓP anfBranch)
-    (hProps : PropsMatch props anfBranch) (hParams : ParamsBound paramNames anfBranch)
-    (hCEnv : ConstEnvAll cEnv anfBranch) (hAEnv : ArrayEnvAll aEnv anfBranch)
     (hArm : checkTerminalAssertArm progMethods props paramNames budget outerProtected constInts
               arrayElems smBranch tagsBranch Γ ΓP cEnv aEnv arm = some smArm) :
-    let armRes := Lower.lowerTerminalBindingsP progMethods props budget 0
-      (Lower.computeLastUses arm) outerProtected (arm.map (·.name)) constInts
-      smBranch [] true arrayElems arm
-    armRes.2 = smArm ∧
-    acceptAgrees
-      (ANF.Eval.evalBindingsPFuel budget progMethods anfBranch arm)
-      (runOps (armRes.1 ++ List.replicate (armRes.2.length - 1) StackOp.nip) stkBranch) := by
+    (Lower.lowerTerminalBindingsP progMethods props budget 0
+      (Lower.extendLastUsesForHelpers progMethods props arm (Lower.computeLastUses arm))
+      outerProtected (arm.map (·.name)) constInts
+      smBranch [] true arrayElems arm).2 = smArm ∧
+    Lower.drainBranchPrivateResidue smBranch.names smArm = ([], smArm) := by
   unfold checkTerminalAssertArm at hArm
   cases hRev : arm.reverse with
   | nil => simp [hRev] at hArm
@@ -2620,7 +2617,7 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
       | assert ref =>
           simp only [hRev] at hArm
           let armPref := revPref.reverse
-          let armLastUses := Lower.computeLastUses arm
+          let armLastUses := Lower.extendLastUsesForHelpers progMethods props arm (Lower.computeLastUses arm)
           let armLocal := arm.map (·.name)
           have hArmEq : arm = armPref ++ [⟨bn, .assert ref, loc⟩] := by
             have h1 := congrArg List.reverse hRev
@@ -2645,14 +2642,105 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
                       | tInt | tBytes => simp [hdRef, htRef] at hArm
                       | tBool =>
                           simp only [hdRef, htRef] at hArm
-                          cases hCond : (!(paramNames.contains bn) && (stArm.tags[dRef]? == some .ref)) with
+                          let smOut := (Lower.loadRefLive stArm.sm ref armPref.length armLastUses outerProtected).2
+                          cases hCond : (!(paramNames.contains bn) && (stArm.tags[dRef]? == some .ref) &&
+                              (Lower.drainBranchPrivateResidueDepths smBranch.names smOut).isEmpty) with
                           | false =>
-                              simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hArm
+                              have hC' := hCond; simp only [smOut, armPref, armLastUses] at hC'
+                              simp only [hC', Bool.false_eq_true, ↓reduceIte] at hArm; cases hArm
+                          | true =>
+                              have hC' := hCond; simp only [smOut, armPref, armLastUses] at hC'
+                              simp only [hC', ↓reduceIte, Option.some.injEq] at hArm
+                              have hDrainEmpty : Lower.drainBranchPrivateResidueDepths smBranch.names smOut = [] := by
+                                simp only [Bool.and_eq_true] at hCond; exact List.isEmpty_iff.mp hCond.2
+                              have hSplit := lowerTerminalBindingsP_append_singleton_ext progMethods props
+                                paramNames budget armLastUses outerProtected constInts [] true arrayElems
+                                armPref ⟨bn, .assert ref, loc⟩ 0 armLocal smBranch tagsBranch Γ ΓP cEnv aEnv
+                                stArm hPrefChk
+                              have hSingle :
+                                  Lower.lowerTerminalBindingsP progMethods props budget armPref.length
+                                    armLastUses outerProtected stArm.lb constInts stArm.sm [] true arrayElems
+                                    [⟨bn, .assert ref, loc⟩] =
+                                  Lower.loadRefLive stArm.sm ref armPref.length armLastUses outerProtected := by
+                                unfold Lower.lowerTerminalBindingsP Lower.rawSlotsInScope Lower.normalizeRaw; rfl
+                              refine ⟨?_, ?_⟩
+                              · change (Lower.lowerTerminalBindingsP progMethods props budget 0 armLastUses
+                                  outerProtected armLocal constInts smBranch [] true arrayElems arm).2 = smArm
+                                rw [hArmEq, hSplit]; simp only [Nat.zero_add, hSingle]; exact hArm
+                              · unfold Lower.drainBranchPrivateResidue
+                                rw [← hArm]; change (Lower.removeConsumedAtDepths.go smOut (Lower.drainBranchPrivateResidueDepths smBranch.names smOut)) = ([], smOut)
+                                rw [hDrainEmpty]; rfl
+      | _ => simp [hRev] at hArm
+
+private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : List ANFProperty)
+    (paramNames : List String) (budget : Nat)
+    (outerProtected : List String) (constInts : List (String × Int))
+    (arrayElems : List (String × List String))
+    (smBranch : StackMap) (tagsBranch : List SlotTag)
+    (Γ ΓP : List (String × ValType))
+    (cEnv : List (String × Int)) (aEnv : List (String × List String))
+    (arm : List ANFBinding) (smArm : StackMap)
+    (anfBranch : ANF.Eval.State) (stkBranch : StackState)
+    (hInv : StackInvLive smBranch tagsBranch anfBranch stkBranch)
+    (hT : TypedEnv Γ anfBranch) (hP : TypedParams ΓP anfBranch)
+    (hProps : PropsMatch props anfBranch) (hParams : ParamsBound paramNames anfBranch)
+    (hCEnv : ConstEnvAll cEnv anfBranch) (hAEnv : ArrayEnvAll aEnv anfBranch)
+    (hArm : checkTerminalAssertArm progMethods props paramNames budget outerProtected constInts
+              arrayElems smBranch tagsBranch Γ ΓP cEnv aEnv arm = some smArm) :
+    let armRes := Lower.lowerTerminalBindingsP progMethods props budget 0
+      (Lower.extendLastUsesForHelpers progMethods props arm (Lower.computeLastUses arm))
+      outerProtected (arm.map (·.name)) constInts
+      smBranch [] true arrayElems arm
+    armRes.2 = smArm ∧
+    acceptAgrees
+      (ANF.Eval.evalBindingsPFuel budget progMethods anfBranch arm)
+      (runOps (armRes.1 ++ List.replicate (armRes.2.length - 1) StackOp.nip) stkBranch) := by
+  unfold checkTerminalAssertArm at hArm
+  cases hRev : arm.reverse with
+  | nil => simp [hRev] at hArm
+  | cons lastB revPref =>
+      rcases lastB with ⟨bn, lv, loc⟩
+      cases lv with
+      | assert ref =>
+          simp only [hRev] at hArm
+          let armPref := revPref.reverse
+          let armLastUses := Lower.extendLastUsesForHelpers progMethods props arm (Lower.computeLastUses arm)
+          let armLocal := arm.map (·.name)
+          have hArmEq : arm = armPref ++ [⟨bn, .assert ref, loc⟩] := by
+            have h1 := congrArg List.reverse hRev
+            simp only [List.reverse_reverse, List.reverse_cons] at h1
+            exact h1
+          cases hPrefChk : checkBindingsExt progMethods props paramNames budget 0 armLastUses
+                  outerProtected armLocal constInts [] true arrayElems
+                  smBranch tagsBranch Γ ΓP cEnv aEnv armPref with
+          | none =>
+              have hP' := hPrefChk; simp only [armPref, armLastUses, armLocal] at hP'
+              rw [hP'] at hArm; cases hArm
+          | some stArm =>
+              have hP' := hPrefChk; simp only [armPref, armLastUses, armLocal] at hP'
+              rw [hP'] at hArm
+              cases hdRef : stArm.sm.depth? ref with
+              | none => simp [hdRef] at hArm
+              | some dRef =>
+                  cases htRef : lookupType stArm.Γ ref with
+                  | none => simp [hdRef, htRef] at hArm
+                  | some tRef =>
+                      cases tRef with
+                      | tInt | tBytes => simp [hdRef, htRef] at hArm
+                      | tBool =>
+                          simp only [hdRef, htRef] at hArm
+                          let smOut := (Lower.loadRefLive stArm.sm ref armPref.length armLastUses outerProtected).2
+                          cases hCond : (!(paramNames.contains bn) && (stArm.tags[dRef]? == some .ref) &&
+                              (Lower.drainBranchPrivateResidueDepths smBranch.names smOut).isEmpty) with
+                          | false =>
+                              have hC' := hCond; simp only [smOut, armPref, armLastUses] at hC'
+                              simp only [hC', Bool.false_eq_true, ↓reduceIte] at hArm
                               cases hArm
                           | true =>
-                              simp only [hCond, ↓reduceIte, Option.some.injEq] at hArm
+                              have hC' := hCond; simp only [smOut, armPref, armLastUses] at hC'
+                              simp only [hC', ↓reduceIte, Option.some.injEq] at hArm
                               have hTagRef : stArm.tags[dRef]? = some .ref := by
-                                simp only [Bool.and_eq_true, beq_iff_eq] at hCond; exact hCond.2
+                                simp only [Bool.and_eq_true, beq_iff_eq] at hCond; exact hCond.1.2
                               obtain ⟨_, hSimRes⟩ := sim_bindingsExt progMethods props paramNames budget
                                 armLastUses outerProtected constInts [] true arrayElems
                                 armPref 0 armLocal smBranch tagsBranch Γ ΓP cEnv aEnv stArm
@@ -2680,7 +2768,8 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
                               dsimp only
                               have hResEq' :
                                   Lower.lowerTerminalBindingsP progMethods props budget 0
-                                    (Lower.computeLastUses arm) outerProtected (arm.map (·.name)) constInts
+                                    (Lower.extendLastUsesForHelpers progMethods props arm (Lower.computeLastUses arm))
+                                    outerProtected (arm.map (·.name)) constInts
                                     smBranch [] true arrayElems arm = (rPref.1 ++ pRef.1, pRef.2) := hResEq
                               rw [hResEq']
                               refine ⟨hArm, ?_⟩
@@ -2755,7 +2844,7 @@ def checkExtMethodFuel (progMethods : List ANFMethod) (props : List ANFProperty)
         let paramNames := m.params.map (·.name)
         let sm0 : StackMap := (m.params.map (fun p => some p.name)).reverse
         let tags0 : List SlotTag := List.replicate sm0.length .ref
-        let lastUses := Lower.computeLastUses m.body
+        let lastUses := Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)
         let localBindings := m.body.map (·.name)
         let constInts := Lower.collectConstInts m.body
         let rawSlots := Lower.collectRawSlots m.body
@@ -2788,7 +2877,8 @@ def checkExtMethodFuel (progMethods : List ANFMethod) (props : List ANFProperty)
                                   [] [] els with
                           | some smThn, some smEls =>
                               let elsOps := (Lower.lowerTerminalBindingsP progMethods props Lower.defaultInlineBudget 0
-                                (Lower.computeLastUses els) innerProt (els.map (·.name)) constInts
+                                (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
+                                innerProt (els.map (·.name)) constInts
                                 smBranch [] true arrayElems els).1
                               let elsFinal := elsOps ++ List.replicate (smEls.length - 1) StackOp.nip
                               let smThnFinal := smThn.take 1
@@ -2909,7 +2999,7 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                       let paramNames := m.params.map (·.name)
                       let sm0 : StackMap := (m.params.map (fun q => some q.name)).reverse
                       let tags0 : List SlotTag := List.replicate sm0.length .ref
-                      let lastUses := Lower.computeLastUses m.body
+                      let lastUses := Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)
                       let localBindings := m.body.map (·.name)
                       let constInts := Lower.collectConstInts m.body
                       let arrayElems := Lower.arrayElemsOf m.body
@@ -2976,11 +3066,19 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                                                     Lower.defaultInlineBudget 0 lastUses [] localBindings
                                                     constInts sm0 prefixBs [] false arrayElems
                                                   let thnRes := Lower.lowerTerminalBindingsP p.methods p.properties
-                                                    Lower.defaultInlineBudget 0 (Lower.computeLastUses thn) innerProt
-                                                    (thn.map (·.name)) constInts smBranch [] true arrayElems thn
+                                                    Lower.defaultInlineBudget 0
+                                                    (Lower.extendLastUsesForHelpers p.methods p.properties thn (Lower.computeLastUses thn))
+                                                    innerProt (thn.map (·.name)) constInts smBranch [] true arrayElems thn
                                                   let elsRes := Lower.lowerTerminalBindingsP p.methods p.properties
-                                                    Lower.defaultInlineBudget 0 (Lower.computeLastUses els) innerProt
-                                                    (els.map (·.name)) constInts smBranch [] true arrayElems els
+                                                    Lower.defaultInlineBudget 0
+                                                    (Lower.extendLastUsesForHelpers p.methods p.properties els (Lower.computeLastUses els))
+                                                    innerProt (els.map (·.name)) constInts smBranch [] true arrayElems els
+                                                  have ⟨hThnSm0, hThnDrain⟩ := checkTerminalAssertArm_sm_drain p.methods p.properties paramNames
+                                                    Lower.defaultInlineBudget innerProt constInts arrayElems smBranch tagsBranch
+                                                    stMid.Γ stMid.ΓP [] [] thn smThn hThnChk
+                                                  have ⟨hElsSm0, hElsDrain⟩ := checkTerminalAssertArm_sm_drain p.methods p.properties paramNames
+                                                    Lower.defaultInlineBudget innerProt constInts arrayElems smBranch tagsBranch
+                                                    stMid.Γ stMid.ΓP [] [] els smEls hElsChk
                                                   have hP0 : TypedParams Γ0 initialAnf :=
                                                     typedParams_of_entry hT hParams (initialParamTypes?_mem_ext hΓ0)
                                                   obtain ⟨_, hSimPref⟩ := sim_bindingsExt p.methods p.properties paramNames
@@ -3008,7 +3106,25 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                                                        else
                                                          smParentReconciled) := by
                                                     unfold Lower.lowerTerminalBindingsP Lower.rawSlotsInScope Lower.normalizeRaw
-                                                    rfl
+                                                    dsimp only
+                                                    have hTDr : Lower.drainBranchPrivateResidue smBranch.names thnRes.2 = ([], thnRes.2) := by
+                                                      rw [hThnSm0]; exact hThnDrain
+                                                    have hEDr : Lower.drainBranchPrivateResidue smBranch.names elsRes.2 = ([], elsRes.2) := by
+                                                      rw [hElsSm0]; exact hElsDrain
+                                                    change (pCond.1 ++ [.ifOp
+                                                        ((thnRes.1 ++ (Lower.drainBranchPrivateResidue smBranch.names thnRes.2).1) ++
+                                                          List.replicate ((Lower.drainBranchPrivateResidue smBranch.names thnRes.2).2.length - 1) StackOp.nip)
+                                                        (if ((elsRes.1 ++ (Lower.drainBranchPrivateResidue smBranch.names elsRes.2).1) ++
+                                                          List.replicate ((Lower.drainBranchPrivateResidue smBranch.names elsRes.2).2.length - 1) StackOp.nip).isEmpty
+                                                         then none
+                                                         else some ((elsRes.1 ++ (Lower.drainBranchPrivateResidue smBranch.names elsRes.2).1) ++
+                                                          List.replicate ((Lower.drainBranchPrivateResidue smBranch.names elsRes.2).2.length - 1) StackOp.nip))],
+                                                        let smThnFinal := (Lower.drainBranchPrivateResidue smBranch.names thnRes.2).2.take 1
+                                                        let smParentReconciled := Lower.removeNames smBranch (Lower.lostNamesMulti smBranch smThnFinal)
+                                                        if smThnFinal.length > smParentReconciled.length then
+                                                          smParentReconciled.push bn
+                                                        else smParentReconciled) = _
+                                                    rw [hTDr, hEDr]; simp only [List.append_nil]
                                                   -- Evaluate method lowering (`lowerMethodCore`)
                                                   rw [Lower.lowerMethod_of_noShadow p.methods p.properties m hShad]
                                                   unfold Lower.lowerMethodCore
@@ -3016,7 +3132,7 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                                                     Bool.and_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
                                                   have hTermBody :
                                                       Lower.lowerTerminalBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                                        0 (Lower.computeLastUses m.body) [] (m.body.map (·.name))
+                                                        0 (Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)) [] (m.body.map (·.name))
                                                         (Lower.collectConstInts m.body) (m.params.map (fun x => some x.name)).reverse
                                                         [] false (Lower.arrayElemsOf m.body) m.body =
                                                       (rPref.1 ++ (pCond.1 ++ [.ifOp
@@ -3036,7 +3152,7 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                                                       hBodyEq
                                                     dsimp only at hBodyArg
                                                     rw [show Lower.lowerTerminalBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                                          0 (Lower.computeLastUses m.body) [] (m.body.map (·.name))
+                                                          0 (Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)) [] (m.body.map (·.name))
                                                           (Lower.collectConstInts m.body) (m.params.map (fun x => some x.name)).reverse
                                                           [] false (Lower.arrayElemsOf m.body) m.body =
                                                         Lower.lowerTerminalBindingsP p.methods p.properties Lower.defaultInlineBudget
@@ -3207,7 +3323,7 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                   let paramNames := m.params.map (·.name)
                   let sm0 : StackMap := (m.params.map (fun q => some q.name)).reverse
                   let tags0 : List SlotTag := List.replicate sm0.length .ref
-                  let lastUses := Lower.computeLastUses m.body
+                  let lastUses := Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)
                   let localBindings := m.body.map (·.name)
                   let constInts := Lower.collectConstInts m.body
                   let rawSlots := Lower.collectRawSlots m.body
@@ -3289,7 +3405,7 @@ theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
                                     Bool.and_false, Bool.false_eq_true, ↓reduceIte]
                                   have hRawEq' :
                                       Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                        0 (Lower.computeLastUses m.body) [] (m.body.map (·.name))
+                                        0 (Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)) [] (m.body.map (·.name))
                                         (Lower.collectConstInts m.body) (m.params.map (fun x => some x.name)).reverse
                                         m.body (Lower.collectRawSlots m.body) false (Lower.arrayElemsOf m.body) =
                                       ((rPref.1 ++ pRef.1) ++ [.opcode "OP_VERIFY"], pRef.2.popN 1) := hRawEq

@@ -33,6 +33,14 @@ interface SuiteEntry {
   src: string;
   expectCertified: boolean;
   expectedTheoremPrefix?: string;
+  /**
+   * When true, permits a known byte-level difference between TS and Lean ONLY
+   * when Lean's zero-axiom `CompSim` certifier proves full semantic equivalence
+   * (`r.certified === true`). Used strictly for documented TS over-protection
+   * cases (e.g., TS `lowerLoop` leaking enclosing `if`-arm `outerProtectedRefs`
+   * into an inlined helper while Lean's `lowerLoopItersP` passes `[]`).
+   */
+  allowCertifiedByteDiff?: boolean;
 }
 
 const SUITE: SuiteEntry[] = [
@@ -738,6 +746,593 @@ export class ArmLast extends StatefulSmartContract {
 }
 `,
   },
+  // ── Wave 82: F-0165 (helper loop iterator shadow + helperOuterReads skip) ──
+  {
+    name: 'f0165-iter-dead',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class IterDead extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): boolean {
+    let s = 0n;
+    for (let i = 0n; i < 1n; i++) { s = s + i; }
+    return s == n;
+  }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a;
+    i = i + 1n;
+    assert(this.h(b));
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'f0165-iter-loop',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class IterLoop extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): boolean {
+    let s = n;
+    for (let i = 2n; i < 4n; i++) { s = s + i; }
+    return s == n + 5n;
+  }
+  public m(x: bigint, ex: bigint) {
+    let acc = x;
+    for (let i = 2n; i < 4n; i++) { assert(this.h(x)); acc = acc + i; }
+    assert(acc == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'f0165-iter-unused',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class IterUnused extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): bigint {
+    let s = n;
+    for (let i = 0n; i < 2n; i++) { s = s + 1n; }
+    return s;
+  }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a;
+    i = i + 1n;
+    assert(this.h(b) == 2n);
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'f0165-s18',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class S18 extends SmartContract {
+  constructor() { super(); }
+  private g(n: bigint): bigint { let s = n; for (let i = 0n; i < 1n; i++) { s = s + i; } return s; }
+  private h(n: bigint): bigint { let i = n + 1n; let t = this.g(0n); return i + t; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a;
+    i = i + 1n;
+    assert(this.h(b) + i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'f0165-s16',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class S16 extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): boolean { let s = 0n; for (let i = 0n; i < 1n; i++) { s = s + i; } return s == n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a;
+    assert(i == ex);
+    assert(this.h(b));
+  }
+}
+`,
+  },
+  {
+    name: 'f0165-s09',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class S09 extends SmartContract {
+  constructor() { super(); }
+  private g(n: bigint): bigint { let t = n; for (let i = 2n; i < 4n; i++) { t = t + i; } return t + n; }
+  private h(n: bigint): boolean { let s = n; for (let i = 2n; i < 4n; i++) { s = s + this.g(i); } return s == n + 15n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a;
+    i = i + 1n;
+    assert(this.h(b));
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'f0165-s31',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class S31 extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): bigint { let s = n; for (let i = 0n; i < 2n; i++) { s = s + n + i; } return s; }
+  public m(x: bigint, ex: bigint) {
+    let acc = 2n;
+    for (let i = 2n; i < 4n; i++) { if (x > 0n) { acc = acc + this.h(x); } else { acc = acc + i; } }
+    assert(acc == ex + x);
+  }
+}
+`,
+  },
+  // ── Wave 82: X-0004 / X-0005 (helper slot hiding, placeholder args, residue rename) ──
+  {
+    name: 'x0004-p1a',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004P1a extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): boolean { return n == 1n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    assert(this.h(a, b));
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-p1b',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004P1b extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): boolean { return n == 1n; }
+  public m(i: bigint, b: bigint, ex: bigint) {
+    assert(this.h(b, b));
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0005-x5',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0005X5 extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): bigint {
+    let i = n + 1n;
+    return n;
+  }
+  public m(x: bigint, ex: bigint) {
+    let acc = x;
+    for (let i = 0n; i < 2n; i++) { acc = acc + this.h(x) + i; }
+    assert(acc == ex + 1n);
+  }
+}
+`,
+  },
+  {
+    name: 'x0005-x5l',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0005X5L extends SmartContract {
+  constructor() { super(); }
+  private h(n: bigint): bigint {
+    let i = n + 1n;
+    return n;
+  }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    assert(this.h(b) == b);
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    // Single-arm void-if with unused branch-local `i` leaves 1 residue slot in `thn`
+    // (padded with OP_0 in `els`): 100% byte-exact with TS; outside `checkIfValPost`'s
+    // zero-residue empty-else certifier fragment (certified two-arm twin below).
+    name: 'x0005-arm-local',
+    expectCertified: false,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0005ArmLocal extends SmartContract {
+  constructor() { super(); }
+  private f(n: bigint): bigint { if (n > 0n) { let i: bigint = n + 1n; } return n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i: bigint = a + 1n;
+    let r: bigint = this.f(b);
+    assert(i + r == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0005-arm-local-cert',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0005ArmLocalCert extends SmartContract {
+  constructor() { super(); }
+  private f(n: bigint): bigint { let r: bigint = n; if (n > 0n) { let i: bigint = n + 1n; r = n; } else { r = n; } return r; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i: bigint = a + 1n;
+    let r: bigint = this.f(b);
+    assert(i + r == ex);
+  }
+}
+`,
+  },
+  {
+    // Single-arm void-if with unused branch-local `i` shadowing caller param `i`:
+    // 100% byte-exact with TS; outside empty-else residue certifier fragment.
+    name: 'x0005-arm-local-param',
+    expectCertified: false,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0005ArmLocalParam extends SmartContract {
+  constructor() { super(); }
+  private f(n: bigint): bigint { if (n > 0n) { let i: bigint = n + 1n; } return n; }
+  public m(i: bigint, b: bigint, ex: bigint) {
+    let r: bigint = this.f(b);
+    assert(i + r == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-twice',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004Twice extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): boolean { return n == 1n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    assert(this.h(a, b));
+    assert(this.h(ex, b));
+    assert(i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-if-arms',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004IfArms extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): bigint { return n + 1n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    let r = 0n;
+    if (b > 1n) { r = this.h(a, b); } else { r = this.h(b, a); }
+    assert(i + r == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-one-arm',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004OneArm extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): bigint { return n + 1n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    let r = 0n;
+    if (b > 1n) { r = this.h(a, b); }
+    assert(i + r == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-own-arg',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004OwnArg extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): bigint { return n + 1n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    assert(this.h(a, this.h(b, a)) + i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-loop-arg',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004LoopArg extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): bigint { return n + 1n; }
+  public m(x: bigint, ex: bigint) {
+    let acc = x;
+    for (let i = 0n; i < 2n; i++) { acc = acc + this.h(i, x) + i; }
+    assert(acc == ex);
+  }
+}
+`,
+  },
+  {
+    // Helper rebinds its own parameter `i`: 100% byte-exact with TS; CompSim
+    // intentionally restricts parameter rebinding in `checkValueCF`.
+    name: 'x0004-reassign',
+    expectCertified: false,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004Reassign extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint): bigint { i = i + 1n; return i; }
+  public m(i: bigint, b: bigint, ex: bigint) {
+    assert(this.h(b) + i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-arg-after-param',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004ArgAfterParam extends SmartContract {
+  constructor() { super(); }
+  private h(i: bigint, n: bigint): bigint { return n; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i: bigint = b + 1n;
+    let r: bigint = this.h(a, i);
+    assert(r + i == ex);
+  }
+}
+`,
+  },
+  {
+    name: 'x0004-nested',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class X0004Nested extends SmartContract {
+  constructor() { super(); }
+  private g(i: bigint, n: bigint): bigint { return n; }
+  private h(n: bigint): bigint { let s = 0n; for (let k = 0n; k < 2n; k++) { s = s + this.g(k, n); } return s; }
+  public m(a: bigint, b: bigint, ex: bigint) {
+    let i = a + 1n;
+    assert(this.h(b) + i == ex);
+  }
+}
+`,
+  },
+  // ── Wave 82: F-0130 (loop rebind inside declared-results if arm) ──
+  {
+    name: 'f0130-readback-1',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class ReadBack1 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    if (c) { for (let i = 0n; i < 1n; i++) { acc += 1n; b = acc; } } else { b = 4n; }
+    acc = acc * 10n + b;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    name: 'f0130-readback-3',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class ReadBack3 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    if (c) { for (let i = 0n; i < 3n; i++) { acc += 1n; b = acc; } } else { b = 4n; }
+    acc = acc * 10n + b;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    name: 'f0130-nested-loops',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class NestedLoops extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    if (c) { for (let j = 0n; j < 2n; j++) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; } } } else { b = 4n; }
+    acc = acc * 10n + b;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    name: 'f0130-loop-in-else',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class LoopInElse extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    if (c) { b = 4n; } else { for (let i = 0n; i < 1n; i++) { acc += 1n; b = acc; } }
+    acc = acc * 10n + b;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    name: 'f0130-loop-under-nested-if',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class LoopUnderNestedIf extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    if (c) { if (e > 0n) { for (let i = 0n; i < 1n; i++) { acc += 1n; b = acc; } } else { b = 9n; } } else { b = 4n; }
+    acc = acc * 10n + b;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    // Method rebinds its own parameter `p`: 100% byte-exact with TS; CompSim
+    // intentionally restricts parameter rebinding in `checkValueCF`.
+    name: 'f0130-param-rebound',
+    expectCertified: false,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class ParamRebound extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint, p: bigint) {
+    let acc = 0n;
+    if (c) { for (let i = 0n; i < 1n; i++) { p += 1n; acc = p; } } else { acc = 4n; }
+    acc = p * 10n + acc;
+    assert(p >= 0n);
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    name: 'f0130-parent-dead-copies',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class ParentDeadCopies extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; }
+    if (c) { for (let i = 0n; i < 1n; i++) { acc += 1n; b = acc; } } else { b = 4n; }
+    acc = acc * 10n + b;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    // Byte-exact + certified F-0130 helper-in-if-loop twin (1-iter loop avoids the
+    // cross-iteration TS `localBindings` overwrite after inlining `this.h`, and `y`
+    // avoids TS `lowerLoop` leaking enclosing if-arm `outerProtectedRefs = {"x"}`).
+    name: 'f0130-helper-in-if-loop',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class HelperInIfLoop extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private h(y: bigint): bigint { return y + y; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    let x = 7n;
+    if (c) { for (let i = 0n; i < 1n; i++) { acc += 1n; b = this.h(acc); } } else { b = 4n; }
+    acc = acc * 100n + b * 10n + x;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    // Exact PR #312 F-0130 helper-param-vs-caller-local test (2-iter loop).
+    // In TS `05-stack-lower.ts`, `lowerLoop` sets `this.localBindings` once before
+    // the iteration loop and `lowerBindingsTask` inside `this.h` overwrites it
+    // without restoring, so iter 1 emits a redundant OP_DUP on `acc = @ref:t5`
+    // (and TS also keeps enclosing if-arm `outerProtectedRefs` active across `lowerLoop`).
+    // Lean resets `localBindings` per iteration, emitting cleaner/shorter bytecode
+    // with full zero-axiom CompSim semantic certification (`cert=true`).
+    name: 'f0130-helper-param-caller-local',
+    expectCertified: true,
+    allowCertifiedByteDiff: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class HelperParamCallerLocal extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private h(x: bigint): bigint { return x + x; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    let x = 7n;
+    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = this.h(acc); } } else { b = 4n; }
+    acc = acc * 100n + b * 10n + x;
+    assert(acc === e);
+  }
+}
+`,
+  },
+  {
+    // Exact PR #312 F-0130 helper-own-loop test (2-iter loop). Same TS cross-iteration
+    // `localBindings` overwrite after inlining `this.s` as `f0130-helper-param-caller-local`;
+    // Lean emits cleaner/shorter bytecode with full zero-axiom CompSim certification (`cert=true`).
+    name: 'f0130-helper-own-loop',
+    expectCertified: true,
+    allowCertifiedByteDiff: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class HelperOwnLoop extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private s(v: bigint): bigint { let x = 0n; for (let j = 0n; j < 2n; j++) { x = x + v; } return x; }
+  public unlock(c: boolean, e: bigint) {
+    let acc = 0n;
+    let b = 0n;
+    let x = 7n;
+    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = this.s(acc); } } else { b = 4n; }
+    acc = acc * 100n + b * 10n + x;
+    assert(acc === e);
+  }
+}
+`,
+  },
 ];
 
 function compileSource(name: string, src: string, fold: boolean) {
@@ -787,12 +1382,16 @@ try {
         continue;
       }
       const thm = r.certificate ? String(r.certificate.theorem).split('.').pop()! : '-';
-      const byteOk = r.byteMatch === true;
+      const byteOk = r.byteMatch === true || (entry.allowCertifiedByteDiff === true && entry.expectCertified && r.certified === true);
       const certMatch = r.certified === entry.expectCertified;
       const thmMatch = !entry.expectedTheoremPrefix || thm.includes(entry.expectedTheoremPrefix);
       const pass = byteOk && certMatch && thmMatch;
       if (!pass) failures++;
-      const tag = pass ? (entry.expectCertified ? 'PASS' : 'PASS (byte-exact)') : 'FAIL';
+      const tag = pass
+        ? (r.byteMatch === true
+            ? (entry.expectCertified ? 'PASS' : 'PASS (byte-exact)')
+            : 'PASS (cert, shorter)')
+        : 'FAIL';
       console.log(
         `${tag.padEnd(22)} ${entry.name.padEnd(32)} bytes=${String(r.byteMatch).padEnd(5)} cert=${String(r.certified).padEnd(5)} (${String(r.compiledBytes).padStart(4)}B) thm=${thm}`
       );

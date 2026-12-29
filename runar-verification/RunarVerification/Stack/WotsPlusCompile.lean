@@ -1252,7 +1252,7 @@ private theorem lowerMethodCore_append_verify_eq
     (hPre : Lower.bindingsUseCheckPreimage m.body = false)
     (hRaw :
       Lower.lowerBindingsP progMethods props Lower.defaultInlineBudget 0
-        (Lower.computeLastUses m.body) [] (m.body.map (·.name))
+        (Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)) [] (m.body.map (·.name))
         (Lower.collectConstInts m.body) ((m.params.map (fun p => some p.name)).reverse) m.body
         (Lower.collectRawSlots m.body) false (Lower.arrayElemsOf m.body)
       = (pre ++ body ++ [op "OP_VERIFY"], [])) :
