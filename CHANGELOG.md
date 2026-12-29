@@ -45,11 +45,13 @@ keeps the script it was created with. This list is not complete.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
 
-### Blackjack demo webapp: rounds settle (F-0211)
+### Blackjack demo webapp: the contract script accepts the settle spends (F-0211)
 
 - The contract script rejected every settle and cancel spend the demo built, so no round could settle. The preimage and
   the signatures covered the whole locking script instead of the part after the method's `OP_CODESEPARATOR`. The app now
-  builds these spends with the `runar-go` SDK.
+  builds these spends with the `runar-go` SDK. Checked with the go-sdk interpreter, not on a live node.
+- `regtest.sh` sets `chronicleactivationheight=1` in a new `bitcoin.conf`, because the script uses opcodes that Chronicle
+  re-enabled. With an existing file that lacks it, `start` prints a warning. Delete `regtest/n1` to start a new chain.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

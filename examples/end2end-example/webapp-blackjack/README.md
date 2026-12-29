@@ -21,6 +21,8 @@ This will:
 - Create a `regtest/n1` directory with a `bitcoin.conf` for regtest mode
 - Start a `bitcoin-sv-regtest` Docker container with the data volume mounted at `/data`, exposing RPC on port `18332`
 
+The settle spends need the Chronicle rules, so `regtest.sh` sets `chronicleactivationheight=1` when it creates `bitcoin.conf`. It does not change an existing file. If `regtest/n1/bitcoin.conf` was written by an older version, `start` prints a warning. In that case stop the node, delete `regtest/n1` (this deletes the regtest chain), and start again.
+
 You can interact with the node directly:
 
 ```bash
@@ -73,6 +75,7 @@ PORT=9090 ./script21
 
 ## Known limitations
 
+- **Settlement has not been tried on a live node.** The four settle spends pass the contract script in the go-sdk interpreter with the Chronicle rules on. No round has been played against a node since that fix.
 - **No miner fee.** The transactions the app builds pay no fee, so a node whose policy requires one refuses them or does not mine them.
 - **A deal that fails partway has no recovery.** If a seat fails to deploy after earlier seats succeeded, or every seat deploys and the block the app mines afterwards fails (one player is enough), the round stays in the `ready` phase. Deal, Dealer, New Round and New Game are all refused, and the app cannot settle or refund them, so the contracts already deployed stay unspent.
 - **A failed settlement cannot be retried.** If oracle signing or a settlement broadcast fails, the failure is written to the game log and the round still moves to `settlement`. The Dealer action is refused from there, and New Round and New Game are refused while a contract is unsettled.
