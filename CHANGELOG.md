@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security and byte-breaking compiler changes since 1.0.0-rc.1
+
+All seven compilers. Scripts compiled by 1.0.0-rc.1 or earlier do not have these fixes, and an output already on chain
+keeps the script it was created with.
+
+- **Security, BREAKING (BUG-100):** `checkPreimage` did not bind the pushed preimage to the spending transaction, so a
+  spender could supply a preimage of their own choosing and get past a covenant. The script now derives the OP_PUSH_TX
+  signature from the preimage itself. Unlocking scripts no longer carry that signature.
+- **BREAKING (bytes):** the binding block is 422 bytes by default. Every script that calls `checkPreimage` changed, more
+  than once: 760 bytes, then 428, then 422. A new `/** @bindingVariant all */` marker on a public `.runar.ts` method
+  picks a 376-byte block that needs a spending transaction with `nVersion` greater than 1. See `@bindingVariant` in
+  `docs/language-reference.md`.
+- **Security, BREAKING (BUG-101):** `blake3Compress` and `blake3Hash` computed a non-standard BLAKE3 (big-endian, fixed
+  `block_len` of 64). They now compute standard little-endian single-block BLAKE3 for messages of 0 to 64 bytes.
+- **Security, BREAKING (D25):** two UTXOs of one stateful contract, spent in one transaction and reaching the same next
+  state, could share one continuation output, leaving the second input's value as change for anyone. Every default
+  continuation is now bound to its input. Some contracts now default to `SIGHASH_SINGLE` and some carry an extra
+  `_spentOutpointHash` state field. See "One continuation per input (D25)" in `docs/language-reference.md`, and the
+  `SIGHASH_SINGLE` entry below.
+- **Security, BREAKING (D26):** a height gate such as `extractLocktime(p) >= deadline` was passed at once by any
+  `nLockTime` of 500000000 or more. A lower-bound compare on a locktime is now a compile error unless the same path
+  asserts the domain, for example `extractLocktime(p) < 500000000n`.
+- **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never
+  reached the chain. It is now a compile error.
+- **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
+  per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
+
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
 - **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all
