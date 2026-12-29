@@ -9,10 +9,15 @@ import { createRequire } from 'node:module';
 
 /**
  * The seven Rúnar packages are released together, so a scaffold depends on the
- * version of the CLI that wrote it.
+ * version of the CLI that wrote it. The TS scaffold also takes the CLI's own
+ * test runner range.
  */
-const { version: RUNAR_VERSION } = createRequire(import.meta.url)('../../package.json') as {
+const {
+  version: RUNAR_VERSION,
+  devDependencies: { vitest: VITEST_RANGE },
+} = createRequire(import.meta.url)('../../package.json') as {
   version: string;
+  devDependencies: { vitest: string };
 };
 
 type Lang = 'ts' | 'zig' | 'go' | 'rust' | 'python' | 'ruby';
@@ -239,17 +244,17 @@ describe('P2PKH', () => {
     },
     dependencies: {
       '@bsv/sdk': '^2.0.10 || ^3.0.0 || ^4.0.1',
-      'runar-lang': '^0.5.0',
-      'runar-sdk': '^0.5.0',
+      'runar-lang': `^${RUNAR_VERSION}`,
+      'runar-sdk': `^${RUNAR_VERSION}`,
     },
     devDependencies: {
-      '@types/node': '^20.0.0',
-      'runar-cli': '^0.5.0',
-      'runar-compiler': '^0.5.0',
-      'runar-ir-schema': '^0.5.0',
-      'runar-testing': '^0.5.0',
+      '@types/node': '^22.0.0',
+      'runar-cli': `^${RUNAR_VERSION}`,
+      'runar-compiler': `^${RUNAR_VERSION}`,
+      'runar-ir-schema': `^${RUNAR_VERSION}`,
+      'runar-testing': `^${RUNAR_VERSION}`,
       typescript: '^5.6.0',
-      vitest: '^2.1.0',
+      vitest: VITEST_RANGE,
     },
   };
   fs.writeFileSync(

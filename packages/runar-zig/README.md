@@ -59,8 +59,15 @@ Section 13b for the conformance proof.
 
 ## 3. Installation
 
-`runar-zig` is published as a Zig package. Add it to your project's
-`build.zig.zon`:
+`runar-zig` is used from a checkout of the Rúnar repository: Zig has no central
+registry, the repository root is not a Zig package, and the compile check builds
+the compiler from `compilers/zig`. Clone it next to your project:
+
+```bash
+git clone https://github.com/icellan/runar ../runar
+```
+
+Then add a path dependency to your project's `build.zig.zon`:
 
 ```zig
 .{
@@ -68,11 +75,7 @@ Section 13b for the conformance proof.
     .version = "0.1.0",
     .fingerprint = 0x1234567890abcdef,
     .dependencies = .{
-        .runar_zig = .{
-            .url = "https://github.com/icellan/runar/archive/refs/tags/runar-zig-v1.0.0-rc.1.tar.gz",
-            // After fetching once, `zig fetch --save` writes the hash here.
-            .hash = "<filled in by `zig fetch --save`>",
-        },
+        .runar_zig = .{ .path = "../runar/packages/runar-zig" },
     },
     .paths = .{
         "build.zig",

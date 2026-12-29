@@ -10,7 +10,7 @@ Before you begin, make sure you have the following installed:
 
 | Tool | Minimum Version | Purpose |
 |------|-----------------|---------|
-| **Node.js** | 20.0.0+         | Runtime for the compiler and CLI |
+| **Node.js** | 22.12.0+        | Runtime for the compiler and CLI |
 | **pnpm** | 9.0.0+          | Package manager (workspace support required) |
 | **Go** | 1.26+           | Only needed if you want to build/use the Go compiler |
 | **Rust** | 1.75+           | Only needed if you want to build/use the Rust compiler |

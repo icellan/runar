@@ -60,6 +60,17 @@ get_current_version() {
   grep '"version"' "$ROOT/package.json" | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/'
 }
 
+# In-place sed for both BSD and GNU. Only an attached suffix means the same to
+# both (`-i ''` is BSD only), so write backups and remove them. Arguments that
+# name an existing file are the files that were edited.
+sed_i() {
+  sed -i.sedbak "$@"
+  local a
+  for a in "$@"; do
+    if [ -f "$a" ]; then rm -f "$a.sedbak"; fi
+  done
+}
+
 # --- sync-locks: regenerate all Cargo.lock files ---
 
 sync_locks() {
@@ -554,7 +565,7 @@ bump_version() {
   # TypeScript (npm) packages
   for f in "${TS_FILES[@]}"; do
     if [ -f "$f" ]; then
-      sed -i '' "s/\"version\": \"$OLD\"/\"version\": \"$NEW\"/" "$f"
+      sed_i "s/\"version\": \"$OLD\"/\"version\": \"$NEW\"/" "$f"
       echo "  ✓ $(basename "$(dirname "$f")")/package.json"
     fi
   done
@@ -562,17 +573,23 @@ bump_version() {
   # Rust crates
   for f in "${RUST_TOMLS[@]}"; do
     if [ -f "$f" ]; then
-      sed -i '' "s/^version = \"$OLD\"/version = \"$NEW\"/" "$f"
+      sed_i "s/^version = \"$OLD\"/version = \"$NEW\"/" "$f"
       echo "  ✓ $(echo "$f" | sed "s|$ROOT/||")"
     fi
   done
 
   # Rust inter-crate dependencies
-  sed -i '' "s/runar-lang-macros = { version = \"$OLD\"/runar-lang-macros = { version = \"$NEW\"/" \
+  sed_i "s/runar-lang-macros = { version = \"$OLD\"/runar-lang-macros = { version = \"$NEW\"/" \
     "$ROOT/packages/runar-rs/Cargo.toml"
-  sed -i '' "s/runar-compiler-rust = { version = \"$OLD\"/runar-compiler-rust = { version = \"$NEW\"/" \
+  sed_i "s/runar-compiler-rust = { version = \"$OLD\"/runar-compiler-rust = { version = \"$NEW\"/" \
     "$ROOT/packages/runar-rs/Cargo.toml"
   echo "  ✓ packages/runar-rs/Cargo.toml (inter-crate deps)"
+
+  # Go: runar-go requires compilers/go, and release.sh tags both on the release
+  # commit, so the required version is the one being released (F-0295).
+  sed_i "s|\(github\.com/icellan/runar/compilers/go\) v$OLD\$|\1 v$NEW|" \
+    "$ROOT/packages/runar-go/go.mod"
+  echo "  ✓ packages/runar-go/go.mod (compilers/go requirement)"
 
   # Regenerate all Cargo.lock files
   sync_locks
@@ -580,20 +597,20 @@ bump_version() {
   # Python packages
   for f in "${PY_FILES[@]}"; do
     if [ -f "$f" ]; then
-      sed -i '' "s/^version = \"$OLD\"/version = \"$NEW\"/" "$f"
+      sed_i "s/^version = \"$OLD\"/version = \"$NEW\"/" "$f"
       echo "  ✓ $(echo "$f" | sed "s|$ROOT/||")"
     fi
   done
 
   # Zig package version
   if [ -f "$ZIG_ZON" ]; then
-    sed -i '' "s/\.version = \"$OLD\"/\.version = \"$NEW\"/" "$ZIG_ZON"
+    sed_i "s/\.version = \"$OLD\"/\.version = \"$NEW\"/" "$ZIG_ZON"
     echo "  ✓ packages/runar-zig/build.zig.zon"
   fi
 
   # Ruby gem version
   if [ -f "$RUBY_GEMSPEC" ]; then
-    sed -i '' "s/spec\.version.*=.*'$OLD'/spec.version       = '$NEW'/" "$RUBY_GEMSPEC"
+    sed_i "s/spec\.version.*=.*'$OLD'/spec.version       = '$NEW'/" "$RUBY_GEMSPEC"
     echo "  ✓ packages/runar-rb/runar.gemspec"
   fi
 
@@ -609,73 +626,73 @@ bump_version() {
                   "$ROOT/examples/ruby/Gemfile.lock" \
                   "$ROOT/examples/end2end-example/ruby/Gemfile.lock"; do
     if [ -f "$lockfile" ]; then
-      sed -i '' -E "s/runar-lang \([^)]*\)/runar-lang ($new_rubygems)/g" "$lockfile"
+      sed_i -E "s/runar-lang \([^)]*\)/runar-lang ($new_rubygems)/g" "$lockfile"
       echo "  ✓ $(echo "$lockfile" | sed "s|$ROOT/||")"
     fi
   done
 
   # Compiler version strings (schema + per-language identifiers)
   # TS: ARTIFACT_VERSION and DEFAULT_COMPILER_VERSION
-  sed -i '' "s/const ARTIFACT_VERSION = 'runar-v$OLD'/const ARTIFACT_VERSION = 'runar-v$NEW'/" \
+  sed_i "s/const ARTIFACT_VERSION = 'runar-v$OLD'/const ARTIFACT_VERSION = 'runar-v$NEW'/" \
     "$ROOT/packages/runar-compiler/src/artifact/assembler.ts"
-  sed -i '' "s/const DEFAULT_COMPILER_VERSION = '$OLD'/const DEFAULT_COMPILER_VERSION = '$NEW'/" \
+  sed_i "s/const DEFAULT_COMPILER_VERSION = '$OLD'/const DEFAULT_COMPILER_VERSION = '$NEW'/" \
     "$ROOT/packages/runar-compiler/src/artifact/assembler.ts"
   echo "  ✓ TS compiler version strings"
 
   # TS assembler tests (hardcoded version expectations)
-  sed -i '' "s/toBe('runar-v$OLD')/toBe('runar-v$NEW')/" \
+  sed_i "s/toBe('runar-v$OLD')/toBe('runar-v$NEW')/" \
     "$ROOT/packages/runar-compiler/src/__tests__/assembler.test.ts"
-  sed -i '' "s/toBe('$OLD')/toBe('$NEW')/" \
+  sed_i "s/toBe('$OLD')/toBe('$NEW')/" \
     "$ROOT/packages/runar-compiler/src/__tests__/assembler.test.ts"
   echo "  ✓ TS assembler test version expectations"
 
   # Go
-  sed -i '' "s/schemaVersion   = \"runar-v$OLD\"/schemaVersion   = \"runar-v$NEW\"/" \
+  sed_i "s/schemaVersion   = \"runar-v$OLD\"/schemaVersion   = \"runar-v$NEW\"/" \
     "$ROOT/compilers/go/compiler/compiler.go"
-  sed -i '' "s/compilerVersion = \"$OLD-go\"/compilerVersion = \"$NEW-go\"/" \
+  sed_i "s/compilerVersion = \"$OLD-go\"/compilerVersion = \"$NEW-go\"/" \
     "$ROOT/compilers/go/compiler/compiler.go"
   echo "  ✓ Go compiler version strings"
 
   # Go compiler tests (hardcoded version expectations)
-  sed -i '' "s/runar-v$OLD/runar-v$NEW/g" \
+  sed_i "s/runar-v$OLD/runar-v$NEW/g" \
     "$ROOT/compilers/go/compiler/compiler_test.go"
-  sed -i '' "s/runar-v$OLD/runar-v$NEW/g" \
+  sed_i "s/runar-v$OLD/runar-v$NEW/g" \
     "$ROOT/compilers/go/compiler/integration_test.go"
   echo "  ✓ Go compiler test version expectations"
 
   # Rust compiler
-  sed -i '' "s/SCHEMA_VERSION: &str = \"runar-v$OLD\"/SCHEMA_VERSION: \&str = \"runar-v$NEW\"/" \
+  sed_i "s/SCHEMA_VERSION: &str = \"runar-v$OLD\"/SCHEMA_VERSION: \&str = \"runar-v$NEW\"/" \
     "$ROOT/compilers/rust/src/artifact.rs"
-  sed -i '' "s/COMPILER_VERSION: &str = \"$OLD-rust\"/COMPILER_VERSION: \&str = \"$NEW-rust\"/" \
+  sed_i "s/COMPILER_VERSION: &str = \"$OLD-rust\"/COMPILER_VERSION: \&str = \"$NEW-rust\"/" \
     "$ROOT/compilers/rust/src/artifact.rs"
   echo "  ✓ Rust compiler version strings"
 
   # Rust compiler tests (hardcoded version expectations)
-  sed -i '' "s/runar-v$OLD/runar-v$NEW/g" \
+  sed_i "s/runar-v$OLD/runar-v$NEW/g" \
     "$ROOT/compilers/rust/tests/compiler_tests.rs"
   echo "  ✓ Rust compiler test version expectations"
 
   # Zig
-  sed -i '' "s/runar-v$OLD/runar-v$NEW/" "$ROOT/compilers/zig/src/codegen/emit.zig"
-  sed -i '' "s/$OLD-zig/$NEW-zig/" "$ROOT/compilers/zig/src/codegen/emit.zig"
+  sed_i "s/runar-v$OLD/runar-v$NEW/" "$ROOT/compilers/zig/src/codegen/emit.zig"
+  sed_i "s/$OLD-zig/$NEW-zig/" "$ROOT/compilers/zig/src/codegen/emit.zig"
   echo "  ✓ Zig compiler version strings"
 
   # Ruby
-  sed -i '' "s/SCHEMA_VERSION = \"runar-v$OLD\"/SCHEMA_VERSION = \"runar-v$NEW\"/" \
+  sed_i "s/SCHEMA_VERSION = \"runar-v$OLD\"/SCHEMA_VERSION = \"runar-v$NEW\"/" \
     "$ROOT/compilers/ruby/lib/runar_compiler/compiler.rb"
-  sed -i '' "s/COMPILER_VERSION = \"$OLD-ruby\"/COMPILER_VERSION = \"$NEW-ruby\"/" \
+  sed_i "s/COMPILER_VERSION = \"$OLD-ruby\"/COMPILER_VERSION = \"$NEW-ruby\"/" \
     "$ROOT/compilers/ruby/lib/runar_compiler/compiler.rb"
   echo "  ✓ Ruby compiler version strings"
 
   # Python
-  sed -i '' "s/SCHEMA_VERSION = \"runar-v$OLD\"/SCHEMA_VERSION = \"runar-v$NEW\"/" \
+  sed_i "s/SCHEMA_VERSION = \"runar-v$OLD\"/SCHEMA_VERSION = \"runar-v$NEW\"/" \
     "$ROOT/compilers/python/runar_compiler/compiler.py"
-  sed -i '' "s/COMPILER_VERSION = \"$OLD-python\"/COMPILER_VERSION = \"$NEW-python\"/" \
+  sed_i "s/COMPILER_VERSION = \"$OLD-python\"/COMPILER_VERSION = \"$NEW-python\"/" \
     "$ROOT/compilers/python/runar_compiler/compiler.py"
   echo "  ✓ Python compiler version strings"
 
   # Python compiler tests (hardcoded version expectations)
-  sed -i '' "s/runar-v$OLD/runar-v$NEW/g" \
+  sed_i "s/runar-v$OLD/runar-v$NEW/g" \
     "$ROOT/compilers/python/tests/test_compiler.py"
   echo "  ✓ Python compiler test version expectations"
 
@@ -689,68 +706,73 @@ bump_version() {
     "$ROOT/conformance/anf-interpreter/drivers/java/build.gradle.kts" \
     "$ROOT/conformance/sdk-output/tools/java-driver/build.gradle.kts"; do
     if [ -f "$f" ]; then
-      sed -i '' "s/version = \"$OLD\"/version = \"$NEW\"/g" "$f"
-      sed -i '' "s/build\.runar:runar-java:$OLD/build.runar:runar-java:$NEW/g" "$f"
-      sed -i '' "s/build\.runar:runar-java-compiler:$OLD/build.runar:runar-java-compiler:$NEW/g" "$f"
+      sed_i "s/version = \"$OLD\"/version = \"$NEW\"/g" "$f"
+      sed_i "s/build\.runar:runar-java:$OLD/build.runar:runar-java:$NEW/g" "$f"
+      sed_i "s/build\.runar:runar-java-compiler:$OLD/build.runar:runar-java-compiler:$NEW/g" "$f"
     fi
   done
-  sed -i '' "s/VALUE = \"$OLD\"/VALUE = \"$NEW\"/" \
+  sed_i "s/VALUE = \"$OLD\"/VALUE = \"$NEW\"/" \
     "$ROOT/compilers/java/src/main/java/runar/compiler/Version.java"
-  sed -i '' "s/build\.runar:runar-java:$OLD/build.runar:runar-java:$NEW/g" \
+  sed_i "s/build\.runar:runar-java:$OLD/build.runar:runar-java:$NEW/g" \
     "$ROOT/packages/runar-java/README.md"
-  sed -i '' "s|<version>$OLD</version>|<version>$NEW</version>|g" \
+  sed_i "s|<version>$OLD</version>|<version>$NEW</version>|g" \
     "$ROOT/packages/runar-java/README.md"
   echo "  ✓ Java tier (gradle modules, Version.java, README, driver jars)"
 
   # SDK-output conformance fixture inputs
-  find "$ROOT/conformance/sdk-output/tests" -name 'input.json' -print0 | \
-    xargs -0 sed -i '' \
-      -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
-      -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/"
+  local sdk_inputs
+  sdk_inputs="$(find "$ROOT/conformance/sdk-output/tests" -name 'input.json')"
+  if [ -n "$sdk_inputs" ]; then
+    while IFS= read -r f; do
+      sed_i \
+        -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
+        -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/" "$f"
+    done <<< "$sdk_inputs"
+  fi
   echo "  ✓ SDK-output conformance fixtures"
 
   # SDK-output runner (driver jar reference) and Java SDK fixture artifact
-  sed -i '' "s/java-sdk-driver-$OLD-all\.jar/java-sdk-driver-$NEW-all.jar/" \
+  sed_i "s/java-sdk-driver-$OLD-all\.jar/java-sdk-driver-$NEW-all.jar/" \
     "$ROOT/conformance/sdk-output/runner/sdk-runner.ts"
-  sed -i '' \
+  sed_i \
     -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
     -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/" \
     "$ROOT/packages/runar-java/src/test/resources/artifacts/stateful-counter.runar.json"
   echo "  ✓ SDK-output runner + Java fixture artifact"
 
   # Ordinals test version expectations (TS / Python / Ruby)
-  sed -i '' "s/compilerVersion: '$OLD'/compilerVersion: '$NEW'/g" \
+  sed_i "s/compilerVersion: '$OLD'/compilerVersion: '$NEW'/g" \
     "$ROOT/packages/runar-sdk/src/__tests__/ordinals-contract.test.ts"
-  sed -i '' "s/compiler_version='$OLD'/compiler_version='$NEW'/g" \
+  sed_i "s/compiler_version='$OLD'/compiler_version='$NEW'/g" \
     "$ROOT/packages/runar-py/tests/test_ordinals.py"
-  sed -i '' "s/'compilerVersion'\([[:space:]]*\)=> '$OLD'/'compilerVersion'\1=> '$NEW'/g" \
+  sed_i "s/'compilerVersion'\([[:space:]]*\)=> '$OLD'/'compilerVersion'\1=> '$NEW'/g" \
     "$ROOT/packages/runar-rb/spec/sdk/ordinals_spec.rb"
   echo "  ✓ Ordinals test version expectations (TS / Python / Ruby)"
 
   # READMEs that pin a specific tag URL (Zig SDK)
-  sed -i '' "s/runar-zig-v$OLD\.tar\.gz/runar-zig-v$NEW.tar.gz/g" \
+  sed_i "s/runar-zig-v$OLD\.tar\.gz/runar-zig-v$NEW.tar.gz/g" \
     "$ROOT/packages/runar-zig/README.md"
-  sed -i '' "s/SDK is at \*\*v$OLD\*\*/SDK is at **v$NEW**/" \
+  sed_i "s/SDK is at \*\*v$OLD\*\*/SDK is at **v$NEW**/" \
     "$ROOT/packages/runar-zig/README.md"
   echo "  ✓ Zig README tag URL"
 
   # Go / Zig SDK pin-test fixtures (hand-written artifact JSON)
-  sed -i '' \
+  sed_i \
     -e "s/\"runar-v$OLD\"/\"runar-v$NEW\"/" \
     -e "s/\"$OLD-go\"/\"$NEW-go\"/" \
     "$ROOT/packages/runar-go/sdk_unsound_primitives_test.go"
-  sed -i '' \
+  sed_i \
     -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
     -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/" \
     "$ROOT/packages/runar-go/sdk_codepart_length_pin_test.go"
-  sed -i '' \
+  sed_i \
     -e "s/\\\\\"version\\\\\":\\\\\"runar-v$OLD\\\\\"/\\\\\"version\\\\\":\\\\\"runar-v$NEW\\\\\"/g" \
     -e "s/\\\\\"compilerVersion\\\\\":\\\\\"$OLD\\\\\"/\\\\\"compilerVersion\\\\\":\\\\\"$NEW\\\\\"/g" \
     "$ROOT/packages/runar-zig/src/sdk_contract.zig"
   echo "  ✓ Go / Zig SDK pin-test fixtures"
 
   # The six artifacts here are copies or synthetic, so no generator owns them.
-  sed -i '' \
+  sed_i \
     -e "s/\"version\": \"runar-v$OLD\"/\"version\": \"runar-v$NEW\"/" \
     -e "s/\"compilerVersion\": \"$OLD\"/\"compilerVersion\": \"$NEW\"/" \
     "$ROOT/conformance/sdk-matches-artifact/slot-values.json"

@@ -45,6 +45,17 @@ keeps the script it was created with. This list is not complete.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
 
+### Release and packaging (F-0213, F-0285, F-0287, F-0295)
+
+- `runar init` (TypeScript) depends on the `runar-*` release line of the CLI that wrote the project, not `^0.5.0`, and
+  takes the CLI's own `vitest` range.
+- `scripts/bump-version.sh` and `scripts/release.sh` run under GNU `sed` and `mktemp` as well as BSD.
+- The repository needs Node.js 22.12 or newer (`engines.node` said 20).
+- A version bump now moves the `compilers/go` requirement in `packages/runar-go/go.mod`. It stayed at the previous
+  version. `go get` of the Go modules is still not supported.
+- `runar-zig` is installed as a path dependency on a checkout. The documented release archive URL named a tag that no
+  release creates, and the repository root is not a Zig package.
+
 ### Blackjack demo webapp: the contract script accepts the settle spends (F-0211)
 
 - The contract script rejected every settle and cancel spend the demo built, so no round could settle. The preimage and

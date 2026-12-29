@@ -441,7 +441,7 @@ gate_conformance_golden() {
     return 0
   fi
 
-  log=$(mktemp -t runar-release-conformance)
+  log=$(mktemp -t runar-release-conformance.XXXXXX)
   echo "  running 7-tier golden conformance ($expected fixtures, concurrency ${RUNAR_CONFORMANCE_CONCURRENCY:-1})"
   # `if !` so set -e does not abort before the counts are read; pipefail makes
   # the pipeline carry the runner's status rather than tee's.
@@ -516,7 +516,7 @@ gate_script_size() {
     return 0
   fi
 
-  log=$(mktemp -t runar-release-script-size)
+  log=$(mktemp -t runar-release-script-size.XXXXXX)
   echo "  running script-size baseline check ($expected fixtures)"
   if ! ( cd "$ROOT/conformance" && npx tsx runner/script-size-check.ts ) 2>&1 | tee "$log"; then
     echo "FAIL: script-size check exited non-zero." >&2

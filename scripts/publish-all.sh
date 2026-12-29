@@ -56,7 +56,7 @@ set -euo pipefail
 #   PyPI      Python packages             twine upload
 #   RubyGems  packages/runar-rb           gem push
 #   git tags  Go modules                  pushed by scripts/release.sh
-#   git tags  Zig package                 no registry exists; consumed by URL
+#   (none)    Zig package                 no registry; used from a checkout of the tag
 #   (none)    Java packages               no maven-publish configuration yet
 #                                         (docs/java-tier-plan.md, open Q2)
 
@@ -418,16 +418,17 @@ fi
 # Printed unconditionally, in both modes. Three of the seven tiers have no
 # package upload; that is a fact about the release, not a reason to omit them.
 echo "=== Go modules (git tags) ==="
-echo "  Go modules are published via git tags (already pushed):"
+echo "  Go modules are published via git tags, pushed by scripts/release.sh:"
 echo "    compilers/go/v$VERSION"
 echo "    packages/runar-go/v$VERSION"
-echo "  ✓ Available on pkg.go.dev after first import"
+echo "  Not verified: that \`go get\` resolves them. See packages/runar-go/README.md"
+echo "  for the supported build path."
 echo ""
 
-echo "=== Zig package (git tags) ==="
-echo "  Zig has no central package registry. packages/runar-zig is consumed by"
-echo "  URL (\`zig fetch --save\`) against the pushed v$VERSION tag; there is"
-echo "  nothing to upload."
+echo "=== Zig package (git tags) — no package upload ==="
+echo "  Zig has no central package registry and the repository root is not a Zig"
+echo "  package, so no archive URL can be fetched. packages/runar-zig is used as"
+echo "  a path dependency on a checkout of the v$VERSION tag."
 echo ""
 
 echo "=== Java packages — NOT PUBLISHED ==="

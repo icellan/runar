@@ -110,17 +110,29 @@ describe('initCommand', () => {
     expect(pkg.scripts['contract:debug']).toMatch(/artifacts\/P2PKH\.runar\.json/);
     expect(pkg.scripts.codegen).toMatch(/contract\/artifacts\/P2PKH\.runar\.json/);
 
-    // Dep versions bumped to current published line (^0.5.x).
-    expect(pkg.dependencies['runar-lang']).toBe('^0.5.0');
-    expect(pkg.dependencies['runar-sdk']).toBe('^0.5.0');
-    expect(pkg.devDependencies['runar-cli']).toBe('^0.5.0');
-    expect(pkg.devDependencies['runar-compiler']).toBe('^0.5.0');
-    expect(pkg.devDependencies['runar-testing']).toBe('^0.5.0');
-    expect(pkg.devDependencies['runar-ir-schema']).toBe('^0.5.0');
+    // F-0213: the scaffold depends on the release line of the CLI that wrote
+    // it. Read from the manifest, so a version bump cannot leave a literal here.
+    const cli = JSON.parse(
+      fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf-8'),
+    ) as { version: string; devDependencies: Record<string, string> };
+    const line = `^${cli.version}`;
+    expect(pkg.dependencies['runar-lang']).toBe(line);
+    expect(pkg.dependencies['runar-sdk']).toBe(line);
+    expect(pkg.devDependencies['runar-cli']).toBe(line);
+    expect(pkg.devDependencies['runar-compiler']).toBe(line);
+    expect(pkg.devDependencies['runar-testing']).toBe(line);
+    expect(pkg.devDependencies['runar-ir-schema']).toBe(line);
+    // The test runner is the one the CLI itself is built and tested with.
+    expect(pkg.devDependencies['vitest']).toBe(cli.devDependencies['vitest']);
     // @types/node is required: the generated P2PKH.test.ts imports `node:fs`
     // / `node:path` / `node:url` and uses `import.meta.url`, which all need
     // the Node typings to typecheck cleanly.
-    expect(pkg.devDependencies['@types/node']).toBeDefined();
+    // Its range is the repository's own: the vitest above declares a peer on
+    // @types/node ^22 or newer, and `npm install` stops on an older one.
+    const root = JSON.parse(
+      fs.readFileSync(new URL('../../../../package.json', import.meta.url), 'utf-8'),
+    ) as { devDependencies: Record<string, string> };
+    expect(pkg.devDependencies['@types/node']).toBe(root.devDependencies['@types/node']);
 
     // fast-check was a dead dep — should not reappear.
     expect(pkg.devDependencies['fast-check']).toBeUndefined();

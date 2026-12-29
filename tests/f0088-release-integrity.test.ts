@@ -74,6 +74,7 @@ const ALLOWLIST = 'conformance/golden-provenance-allowlist.json';
 
 const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const realSed = execFileSync('bash', ['-c', 'command -v sed'], { encoding: 'utf8' }).trim();
+const realMktemp = execFileSync('bash', ['-c', 'command -v mktemp'], { encoding: 'utf8' }).trim();
 const sedIsGnu = spawnSync(realSed, ['--version'], { encoding: 'utf8' }).status === 0;
 
 let base: string; // temp root for everything below
@@ -264,7 +265,7 @@ function expectNothingIrreversible(log: string, ctx: string): void {
 beforeAll(() => {
   base = mkdtempSync(join(tmpdir(), 'f0088-'));
   template = join(base, 'template');
-  for (const rel of bumpPaths()) {
+  for (const rel of new Set([...bumpPaths(), 'packages/runar-go/go.mod'])) {
     mkdirSync(dirname(join(template, rel)), { recursive: true });
     copyFileSync(join(ROOT, rel), join(template, rel));
   }
@@ -352,6 +353,71 @@ describe('F-0088 (d): the Ruby ordinals spec bumps under BSD sed', () => {
       .map((l, i) => [i + 1, l] as const)
       .filter(([, l]) => /\bsed\b/.test(l) && /\\s/.test(l));
     expect(offenders.map(([n, l]) => `${n}: ${l.trim()}`)).toEqual([]);
+  });
+});
+
+// F-0285: the release scripts must run under GNU sed and mktemp as well as BSD.
+// GNU sed takes the empty argument of BSD's `-i ''` for the script, and GNU
+// mktemp refuses a `-t` template without X's. The strict stubs below behave that
+// way on any host; every other test in this file runs the host's own tools.
+describe('F-0285: the release scripts are portable to GNU userland', () => {
+  const strict: Record<string, string> = {
+    sed: `#!/bin/sh
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-i" ] && [ -z "$a" ]; then
+    echo "sed: can't read the expression: No such file or directory" >&2
+    exit 2
+  fi
+  prev="$a"
+done
+exec "${realSed}" "$@"
+`,
+    mktemp: `#!/bin/sh
+if [ "$1" = "-t" ]; then
+  case "$2" in *X[X][X]*) ;; *) echo "mktemp: too few X's in template '$2'" >&2; exit 1 ;; esac
+fi
+exec "${realMktemp}" "$@"
+`,
+  };
+
+  it('bumps under a sed that rejects the BSD -i argument, leaving no backup files', () => {
+    const r = makeRepo();
+    const stubs = join(r.work, '..', 'stubs');
+    writeFileSync(join(stubs, 'sed'), strict.sed!);
+    chmodSync(join(stubs, 'sed'), 0o755);
+    const res = run(r, 'bump-version.sh', [NEW]);
+    expect(res.status, res.out).toBe(0);
+    expect(JSON.parse(readFileSync(join(r.work, 'package.json'), 'utf8')).version).toBe(NEW);
+    expect(git(r.work, 'status', '--porcelain'), 'bump left files behind').toBe('');
+  });
+
+  it('release.sh creates its temp files under a strict mktemp', () => {
+    const templates = readFileSync(join(ROOT, 'scripts/release.sh'), 'utf8').match(/mktemp -t [^)\s]+/g) ?? [];
+    expect(templates.length).toBeGreaterThan(0);
+    const dir = mkdtempSync(join(base, 'mktemp-'));
+    writeFileSync(join(dir, 'mktemp'), strict.mktemp!);
+    chmodSync(join(dir, 'mktemp'), 0o755);
+    for (const call of templates) {
+      const res = spawnSync('bash', ['-c', `f=$(${call}) && rm -f "$f"`], {
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+      expect(res.status, `${call}: ${res.stderr}`).toBe(0);
+    }
+  });
+});
+
+// F-0295: release.sh tags compilers/go and packages/runar-go on one commit, so
+// the version runar-go requires must be the one being released.
+describe('F-0295: the bump moves the compilers/go requirement of runar-go', () => {
+  it('rewrites the require line to the new version', () => {
+    const r = makeRepo();
+    const res = run(r, 'bump-version.sh', [NEW]);
+    expect(res.status, res.out).toBe(0);
+    const gomod = readFileSync(join(r.work, 'packages/runar-go/go.mod'), 'utf8');
+    expect(gomod).toMatch(/^\tgithub\.com\/icellan\/runar\/compilers\/go v9\.9\.9$/m);
+    expect(git(r.work, 'show', '--name-only', '--format=', 'HEAD')).toContain('packages/runar-go/go.mod');
   });
 });
 
