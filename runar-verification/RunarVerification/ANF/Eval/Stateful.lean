@@ -745,9 +745,9 @@ def runLoopPSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
     Nat → State → Int → Int → EvalResult State
   | 0, s, _, _ => .ok s
   | remaining + 1, s, cur, step => do
-      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       let sNext ← evalBindingsPSNoCall props usesCodePart codePart withIter body
-      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      let stripped : State := sNext.exitLoopIter iterVar
       runLoopPSNoCall props usesCodePart codePart iterVar body remaining stripped (cur + step) step
 
 end
@@ -931,9 +931,9 @@ def runLoopPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
     Nat → State → Int → Int → EvalResult State
   | 0, s, _, _ => .ok s
   | remaining + 1, s, cur, step => do
-      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       let sNext ← evalBindingsPS props usesCodePart codePart methods withIter body
-      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      let stripped : State := sNext.exitLoopIter iterVar
       runLoopPS props usesCodePart codePart methods iterVar body remaining stripped (cur + step) step
 
 end
@@ -1002,12 +1002,12 @@ theorem runLoopPSNoCall_eq_runLoopPS (props : List ANFProperty) (uc : Bool)
   | n + 1, s, cur, step => by
       unfold runLoopPSNoCall runLoopPS
       dsimp only [Bind.bind, Except.bind]
-      rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body hNo]
-      cases evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods (s.enterLoopIter iterVar cur) body hNo]
+      cases evalBindingsPS props uc cp methods (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok sNext =>
           exact runLoopPSNoCall_eq_runLoopPS props uc cp methods iterVar body hNo n
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+            (sNext.exitLoopIter iterVar) (cur + step) step
 
 end
 

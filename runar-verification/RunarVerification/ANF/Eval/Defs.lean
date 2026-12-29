@@ -143,7 +143,12 @@ structure State where
   /-- Transaction authentication context key (defaults to empty for legacy/tx-agnostic
   evaluation; set to `Bip143TxDerivation.encodeTxAuthKey tx inputIdx scriptCode flag`
   for multi-transaction-safe `checkSigTx` / `checkMultiSigTx` / `checkPreimageTx`). -/
-  txCtx    : ByteArray := ByteArray.empty
+  txCtx         : ByteArray := ByteArray.empty
+  /-- Active enclosing loop iterator names (`F-0092` evaluator half). While
+  `name ∈ shadowedIters`, `resolveRef` checks `lookupParam` before
+  `lookupBinding` so a loop iterator shadows any outer binding of the same name
+  without mutating or reordering `bindings`. -/
+  shadowedIters : List String := []
   deriving Inhabited
 
 namespace State
@@ -158,17 +163,161 @@ def lookupParam (s : State) (name : String) : Option Value :=
 def lookupProp (s : State) (name : String) : Option Value :=
   (s.props.find? (·.fst == name)).map (·.snd)
 
-/-- Resolve a `TempRef` against bindings, then params, then props. -/
+/-- Resolve a `TempRef` against bindings, then params, then props — except for
+active loop iterators (`shadowedIters`), which shadow any outer binding of the
+same name (`F-0092`). -/
 def resolveRef (s : State) (name : String) : Option Value :=
-  s.lookupBinding name <|> s.lookupParam name <|> s.lookupProp name
+  if s.shadowedIters.contains name then
+    s.lookupParam name <|> s.lookupBinding name <|> s.lookupProp name
+  else
+    s.lookupBinding name <|> s.lookupParam name <|> s.lookupProp name
 
 def addBinding (s : State) (name : String) (v : Value) : State :=
-  { s with bindings := (name, v) :: s.bindings }
+  { s with
+    bindings := (name, v) :: s.bindings
+    shadowedIters := s.shadowedIters.filter (· != name) }
 
 /-- Set / overwrite a property slot. -/
 def setProp (s : State) (name : String) (v : Value) : State :=
   let removed := s.props.filter (·.fst != name)
   { s with props := (name, v) :: removed }
+
+/-- Enter a loop iteration: bind `iterVar` in `params` and record `iterVar` in
+`shadowedIters` (`F-0092` evaluator half) so bare `resolveRef` reads inside the
+loop body resolve to `cur` rather than a stale outer binding, while leaving
+`bindings` untouched. -/
+def enterLoopIter (s : State) (iterVar : String) (cur : Int) : State :=
+  { s with
+    params := (iterVar, .vBigint cur) :: s.params
+    shadowedIters := iterVar :: s.shadowedIters }
+
+/-- Exit a loop iteration: strip `iterVar` from `params` and remove one
+shadowing layer from `shadowedIters`. -/
+def exitLoopIter (sAfter : State) (iterVar : String) : State :=
+  { sAfter with
+    params := sAfter.params.filter (·.fst != iterVar)
+    shadowedIters := sAfter.shadowedIters.erase iterVar }
+
+private theorem find?_filter_fst_ne (xs : List (String × Value)) (iv x : String) (hne : x ≠ iv) :
+    (xs.filter (·.fst != iv)).find? (·.fst == x) = xs.find? (·.fst == x) := by
+  induction xs with
+  | nil => rfl
+  | cons p ps ih =>
+      by_cases h1 : p.fst = iv
+      · have hne1 : (p.fst != iv) = false := by simp [h1]
+        have hne2 : (p.fst == x) = false := beq_false_of_ne (fun h => hne (h.symm.trans h1))
+        simp [hne1, hne2, ih]
+      · have hne1 : (p.fst != iv) = true := bne_iff_ne.mpr h1
+        simp only [List.filter_cons, hne1, ↓reduceIte, List.find?_cons]
+        cases h2 : (p.fst == x) <;> simp [ih]
+
+private theorem find?_filter_fst_self_none (xs : List (String × Value)) (iv : String) :
+    (xs.filter (·.fst != iv)).find? (·.fst == iv) = none := by
+  induction xs with
+  | nil => rfl
+  | cons p ps ih =>
+      by_cases h1 : p.fst = iv
+      · have hne1 : (p.fst != iv) = false := by simp [h1]
+        simp [hne1, ih]
+      · have hne1 : (p.fst != iv) = true := bne_iff_ne.mpr h1
+        have hne2 : (p.fst == iv) = false := beq_false_of_ne h1
+        simp [hne1, hne2, ih]
+
+private theorem contains_erase_ne (xs : List String) (iv x : String) (hne : x ≠ iv) :
+    (xs.erase iv).contains x = xs.contains x := by
+  induction xs with
+  | nil => rfl
+  | cons a as ih =>
+      by_cases ha : a = iv
+      · subst ha
+        simp only [List.erase_cons_head, List.contains_cons]
+        have hne' : (x == a) = false := beq_false_of_ne hne
+        simp [hne']
+      · have haB : (a == iv) = false := beq_false_of_ne ha
+        simp only [List.erase_cons, haB, Bool.false_eq_true, ↓reduceIte, List.contains_cons]
+        rw [ih]
+
+theorem lookupBinding_enterLoopIter (s : State) (iv x : String) (cur : Int) :
+    (s.enterLoopIter iv cur).lookupBinding x = s.lookupBinding x := rfl
+
+theorem lookupBinding_exitLoopIter (sAfter : State) (iv x : String) :
+    (sAfter.exitLoopIter iv).lookupBinding x = sAfter.lookupBinding x := rfl
+
+theorem lookupParam_enterLoopIter_self (s : State) (iv : String) (cur : Int) :
+    (s.enterLoopIter iv cur).lookupParam iv = some (.vBigint cur) := by
+  simp [enterLoopIter, lookupParam]
+
+theorem lookupParam_enterLoopIter_ne (s : State) (iv x : String) (cur : Int) (hne : x ≠ iv) :
+    (s.enterLoopIter iv cur).lookupParam x = s.lookupParam x := by
+  have hbeq : (iv == x) = false := beq_false_of_ne (Ne.symm hne)
+  simp [enterLoopIter, lookupParam, hbeq]
+
+theorem resolveRef_enterLoopIter_self (s : State) (iv : String) (cur : Int) :
+    (s.enterLoopIter iv cur).resolveRef iv = some (.vBigint cur) := by
+  simp [resolveRef, enterLoopIter, lookupParam]
+
+theorem resolveRef_enterLoopIter_ne (s : State) (iv x : String) (cur : Int) (hne : x ≠ iv) :
+    (s.enterLoopIter iv cur).resolveRef x = s.resolveRef x := by
+  have hCont : (s.enterLoopIter iv cur).shadowedIters.contains x = s.shadowedIters.contains x := by
+    apply Bool.eq_iff_iff.mpr; simp [enterLoopIter, hne]
+  rw [resolveRef, resolveRef, hCont, lookupBinding_enterLoopIter,
+    lookupParam_enterLoopIter_ne s iv x cur hne]
+  rfl
+
+theorem lookupParam_exitLoopIter_self (sAfter : State) (iv : String) :
+    (sAfter.exitLoopIter iv).lookupParam iv = none := by
+  unfold exitLoopIter lookupParam
+  rw [find?_filter_fst_self_none]; rfl
+
+theorem lookupParam_exitLoopIter_ne (sAfter : State) (iv x : String) (hne : x ≠ iv) :
+    (sAfter.exitLoopIter iv).lookupParam x = sAfter.lookupParam x := by
+  unfold exitLoopIter lookupParam
+  rw [find?_filter_fst_ne sAfter.params iv x hne]
+
+theorem resolveRef_exitLoopIter_ne (sAfter : State) (iv x : String) (hne : x ≠ iv) :
+    (sAfter.exitLoopIter iv).resolveRef x = sAfter.resolveRef x := by
+  have hCont : (sAfter.exitLoopIter iv).shadowedIters.contains x = sAfter.shadowedIters.contains x := by
+    simpa [exitLoopIter] using contains_erase_ne sAfter.shadowedIters iv x hne
+  rw [resolveRef, resolveRef, hCont, lookupBinding_exitLoopIter,
+    lookupParam_exitLoopIter_ne sAfter iv x hne]
+  rfl
+
+theorem sublist_erase_of_sublist_cons {α : Type} [BEq α] [LawfulBEq α] :
+    ∀ {a : α} {xs ys : List α}, xs.Sublist (a :: ys) → (xs.erase a).Sublist ys
+  | _, _, _, .cons _ h => List.Sublist.trans List.erase_sublist h
+  | _, _, _, .cons₂ _ h => by
+      simp only [List.erase_cons_head]
+      exact h
+
+theorem contains_eq_false_of_sublist {xs ys : List String} {x : String}
+    (hSub : xs.Sublist ys) (hFalse : ys.contains x = false) :
+    xs.contains x = false := by
+  cases hx : xs.contains x with
+  | false => rfl
+  | true =>
+      have hMem : x ∈ xs := List.mem_of_elem_eq_true hx
+      have hMemY : x ∈ ys := hSub.subset hMem
+      have hTrue : ys.contains x = true := List.elem_eq_true_of_mem hMemY
+      rw [hTrue] at hFalse; cases hFalse
+
+theorem shadowedIters_contains_addBinding_self (s : State) (nm : String) (v : Value) :
+    (s.addBinding nm v).shadowedIters.contains nm = false := by
+  apply Bool.eq_false_iff.mpr
+  intro hm
+  simp [addBinding] at hm
+
+theorem shadowedIters_contains_addBinding_ne (s : State) (nm x : String) (v : Value) (hne : x ≠ nm) :
+    (s.addBinding nm v).shadowedIters.contains x = s.shadowedIters.contains x := by
+  apply Bool.eq_iff_iff.mpr
+  simp [addBinding, hne]
+
+theorem shadowedIters_contains_enterLoopIter_ne (s : State) (iv x : String) (cur : Int) (hne : x ≠ iv) :
+    (s.enterLoopIter iv cur).shadowedIters.contains x = s.shadowedIters.contains x := by
+  apply Bool.eq_iff_iff.mpr; simp [enterLoopIter, hne]
+
+theorem shadowedIters_contains_exitLoopIter_ne (s : State) (iv x : String) (hne : x ≠ iv) :
+    (s.exitLoopIter iv).shadowedIters.contains x = s.shadowedIters.contains x := by
+  simpa [exitLoopIter] using contains_erase_ne s.shadowedIters iv x hne
 
 end State
 
@@ -3163,13 +3312,11 @@ def runLoop (count : Nat) (body : List ANFBinding)
   match count with
   | 0 => .ok s
   | n + 1 =>
-      let withIter : State :=
-        { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       match evalBindings withIter body with
       | .error e => .error e
       | .ok s' =>
-          let stripped : State :=
-            { s' with params := s'.params.filter (·.fst != iterVar) }
+          let stripped : State := s'.exitLoopIter iterVar
           runLoop n body iterVar stripped (cur + step) step
 
 end
@@ -3400,13 +3547,11 @@ def runLoopP (methods : List ANFMethod) (count : Nat) (body : List ANFBinding)
   match count with
   | 0 => .ok s
   | n + 1 =>
-      let withIter : State :=
-        { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       match evalBindingsP methods withIter body with
       | .error e => .error e
       | .ok s' =>
-          let stripped : State :=
-            { s' with params := s'.params.filter (·.fst != iterVar) }
+          let stripped : State := s'.exitLoopIter iterVar
           runLoopP methods n body iterVar stripped (cur + step) step
 
 end

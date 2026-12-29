@@ -299,28 +299,46 @@ theorem ConstEnv.lookup_deleteMany (env : ConstEnv) (ns : List String) (x : Stri
 /-! ## Part 2: Exact Semantic Preservation of `foldConstants` -/
 
 /-- Agreement invariant between `ConstEnv` and runtime `Eval.State`:
-every constant recorded in `env` is present in `s.bindings` with the exact same value. -/
+every constant recorded in `env` is present in `s.bindings` with the exact same
+value and is not shadowed by an active loop iterator (`F-0092`). -/
 def ConstEnvAgrees (env : ConstEnv) (s : State) : Prop :=
   ∀ name c, env.lookup name = some c →
-    ∃ v, constValToValue c = some v ∧ s.lookupBinding name = some v
+    ∃ v, constValToValue c = some v ∧ s.lookupBinding name = some v ∧ s.shadowedIters.contains name = false
 
 theorem ConstEnvAgrees.empty (s : State) : ConstEnvAgrees ConstEnv.empty s := by
   intro name c h; simp [ConstEnv.empty, ConstEnv.lookup] at h
 
-theorem ConstEnvAgrees.of_bindings_eq {env : ConstEnv} {s s' : State}
-    (h : ConstEnvAgrees env s) (hb : s'.bindings = s.bindings) :
+theorem ConstEnvAgrees.of_bindings_shadow_eq {env : ConstEnv} {s s' : State}
+    (h : ConstEnvAgrees env s) (hb : s'.bindings = s.bindings)
+    (hs : s'.shadowedIters = s.shadowedIters) :
     ConstEnvAgrees env s' := by
   intro name c hl
-  obtain ⟨v, hv, hlook⟩ := h name c hl
-  exact ⟨v, hv, by unfold State.lookupBinding; rw [hb]; exact hlook⟩
+  obtain ⟨v, hv, hlook, hsh⟩ := h name c hl
+  exact ⟨v, hv, by unfold State.lookupBinding; rw [hb]; exact hlook, by rw [hs]; exact hsh⟩
+
+theorem ConstEnvAgrees.of_bindings_shadow_pair {env : ConstEnv} {s s' : State}
+    (h : ConstEnvAgrees env s) (hbs : s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters) :
+    ConstEnvAgrees env s' :=
+  h.of_bindings_shadow_eq hbs.1 hbs.2
+
+theorem ConstEnvAgrees.enterLoopIter {env : ConstEnv} {s : State}
+    (h : ConstEnvAgrees env s) (iv : String) (cur : Int)
+    (hNoIv : env.lookup iv = none) :
+    ConstEnvAgrees env (s.enterLoopIter iv cur) := by
+  intro name c hl
+  have hne : name ≠ iv := by
+    intro heq; subst heq; rw [hNoIv] at hl; cases hl
+  obtain ⟨v, hv, hlook, hsh⟩ := h name c hl
+  exact ⟨v, hv, hlook, by rw [State.shadowedIters_contains_enterLoopIter_ne s iv name cur hne]; exact hsh⟩
 
 theorem ConstEnvAgrees.lookupRef_eq {env : ConstEnv} {s : State}
     (h : ConstEnvAgrees env s) {name : String} {c : ConstValue}
     (hl : env.lookup name = some c) :
     ∃ v, constValToValue c = some v ∧ lookupRef s name = .ok v := by
-  obtain ⟨v, hv, hb⟩ := h name c hl
+  obtain ⟨v, hv, hb, hsh⟩ := h name c hl
   refine ⟨v, hv, ?_⟩
   unfold lookupRef State.resolveRef
+  rw [hsh]
   simp [hb, Option.orElse]
 
 theorem ConstEnvAgrees.lookupAllConsts_mapM {env : ConstEnv} {s : State}
@@ -380,7 +398,9 @@ theorem ConstEnvAgrees.addBinding_delete {env : ConstEnv} {s : State}
   · rename_i hne
     rw [lookupBinding_addBinding]
     have hne' : (nm == x) = false := Bool.eq_false_iff.mpr hne
-    simp only [hne', Bool.false_eq_true, ↓reduceIte]
+    have hneS : x ≠ nm := fun heq => hne (by simp [heq])
+    simp only [hne', Bool.false_eq_true, ↓reduceIte,
+      State.shadowedIters_contains_addBinding_ne s nm x val hneS]
     exact h x c hl
 
 theorem ConstEnvAgrees.addBinding_set {env : ConstEnv} {s : State}
@@ -392,12 +412,16 @@ theorem ConstEnvAgrees.addBinding_set {env : ConstEnv} {s : State}
   rw [lookupBinding_addBinding]
   split at hl
   · rename_i heq
+    have hEqS : nm = x := beq_iff_eq.mp heq
+    subst hEqS
     simp only [heq, ↓reduceIte]
     injection hl with hl; subst hl
-    exact ⟨val, hcv, rfl⟩
+    exact ⟨val, hcv, rfl, State.shadowedIters_contains_addBinding_self s nm val⟩
   · rename_i hne
     have hne' : (nm == x) = false := Bool.eq_false_iff.mpr hne
-    simp only [hne', Bool.false_eq_true, ↓reduceIte]
+    have hneS : x ≠ nm := fun heq => hne (by simp [heq])
+    simp only [hne', Bool.false_eq_true, ↓reduceIte,
+      State.shadowedIters_contains_addBinding_ne s nm x val hneS]
     exact h x cx hl
 
 theorem eval_loadConst_of_constValToValue (s : State) {c : ConstValue} {val : Value}
@@ -433,78 +457,86 @@ private theorem except_bind_ok {α β : Type} {e : EvalResult α} {f : α → Ev
   | error _ => cases h
   | ok a => exact ⟨a, rfl, h⟩
 
-private theorem foldl_setProp_bindings (s : State) :
+private theorem foldl_setProp_bindings_shadow (s : State) :
     ∀ (xs : List (String × Value)),
-      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).bindings = s.bindings
-  | [] => rfl
+      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).bindings = s.bindings ∧
+      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).shadowedIters = s.shadowedIters
+  | [] => ⟨rfl, rfl⟩
   | (nm, val) :: rest => by
       simp only [List.foldl_cons]
-      exact (foldl_setProp_bindings (s.setProp nm val) rest).trans rfl
+      exact foldl_setProp_bindings_shadow (s.setProp nm val) rest
 
-theorem evalValue_bindings_eq_nonNest (v : ANFValue) (s s' : State) (val : Value)
+theorem evalValue_bindings_shadow_eq_nonNest (v : ANFValue) (s s' : State) (val : Value)
     (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
     (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
     (h : evalValue s v = .ok (val, s')) :
-    s'.bindings = s.bindings := by
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters := by
   cases v with
   | ifVal c t e r => exact absurd rfl (hNoIf c t e r)
   | loop n b iv st sp => exact absurd rfl (hNoLoop n b iv st sp)
   | loadParam n =>
       unfold evalValue at h
-      cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadProp n =>
       unfold evalValue at h
-      cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadConst c =>
       cases c with
-      | int _ | bool _ | bytes _ | thisRef => unfold evalValue at h; cases h; rfl
+      | int _ | bool _ | bytes _ | thisRef => unfold evalValue at h; cases h; exact ⟨rfl, rfl⟩
       | refAlias _ =>
           unfold evalValue at h
-          obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+          obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | binOp _ _ _ _ =>
       unfold evalValue at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | unaryOp _ _ _ =>
       unfold evalValue at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | call _ _ =>
       unfold evalValue at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨ov, _, h⟩ := except_bind_ok h
-      cases ov <;> cases h; rfl
+      cases ov <;> cases h; exact ⟨rfl, rfl⟩
   | methodCall _ _ _ => unfold evalValue at h; cases h
   | assert _ =>
       unfold evalValue at h
       obtain ⟨v0, _, h⟩ := except_bind_ok h
       cases v0 with
-      | vBool b => cases b <;> cases h; rfl
+      | vBool b => cases b <;> cases h; exact ⟨rfl, rfl⟩
       | _ => cases h
   | updateProp _ _ =>
       unfold evalValue at h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | getStateScript | deserializeState _ | rawScript _ _ _ =>
-      unfold evalValue at h; cases h; rfl
+      unfold evalValue at h; cases h; exact ⟨rfl, rfl⟩
   | checkPreimage _ _ _ =>
       unfold evalValue at h
       obtain ⟨pv, _, h⟩ := except_bind_ok h
-      cases h1 : pv.asBytes? <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      cases h1 : pv.asBytes? <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _ =>
       unfold evalValue at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | arrayLiteral _ =>
       unfold evalValue at h
       obtain ⟨vs, _, h⟩ := except_bind_ok h
-      split at h <;> cases h <;> rfl
+      split at h <;> cases h <;> exact ⟨rfl, rfl⟩
 
-theorem evalValueP_bindings_eq_nonNest (ms : List ANFMethod) (v : ANFValue) (s s' : State) (val : Value)
+theorem evalValue_bindings_eq_nonNest (v : ANFValue) (s s' : State) (val : Value)
+    (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
+    (h : evalValue s v = .ok (val, s')) :
+    s'.bindings = s.bindings :=
+  (evalValue_bindings_shadow_eq_nonNest v s s' val hNoIf hNoLoop h).1
+
+theorem evalValueP_bindings_shadow_eq_nonNest (ms : List ANFMethod) (v : ANFValue) (s s' : State) (val : Value)
     (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
     (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
     (h : evalValueP ms s v = .ok (val, s')) :
-    s'.bindings = s.bindings := by
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters := by
   cases v with
   | ifVal c t e r => exact absurd rfl (hNoIf c t e r)
   | loop n b iv st sp => exact absurd rfl (hNoLoop n b iv st sp)
@@ -521,101 +553,108 @@ theorem evalValueP_bindings_eq_nonNest (ms : List ANFMethod) (v : ANFValue) (s s
           | some b =>
               simp only [hL] at h
               cases hB : co.lookupBinding b.name <;> simp [hB, Pure.pure, Except.pure] at h
-              obtain ⟨_, rfl⟩ := h; rfl
+              obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadParam n =>
-      unfold evalValueP at h; cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      unfold evalValueP at h; cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadProp n =>
-      unfold evalValueP at h; cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      unfold evalValueP at h; cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadConst c =>
       cases c with
-      | int _ | bool _ | bytes _ | thisRef => unfold evalValueP at h; cases h; rfl
-      | refAlias _ => unfold evalValueP at h; obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      | int _ | bool _ | bytes _ | thisRef => unfold evalValueP at h; cases h; exact ⟨rfl, rfl⟩
+      | refAlias _ => unfold evalValueP at h; obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | binOp _ _ _ _ =>
       unfold evalValueP at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | unaryOp _ _ _ =>
       unfold evalValueP at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | call _ _ =>
       unfold evalValueP at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨ov, _, h⟩ := except_bind_ok h
-      cases ov <;> cases h; rfl
+      cases ov <;> cases h; exact ⟨rfl, rfl⟩
   | assert _ =>
       unfold evalValueP at h
       obtain ⟨v0, _, h⟩ := except_bind_ok h
       cases v0 with
-      | vBool b => cases b <;> cases h; rfl
+      | vBool b => cases b <;> cases h; exact ⟨rfl, rfl⟩
       | _ => cases h
   | updateProp _ _ =>
       unfold evalValueP at h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | getStateScript | deserializeState _ | rawScript _ _ _ =>
-      unfold evalValueP at h; cases h; rfl
+      unfold evalValueP at h; cases h; exact ⟨rfl, rfl⟩
   | checkPreimage _ _ _ =>
       unfold evalValueP at h
       obtain ⟨pv, _, h⟩ := except_bind_ok h
-      cases h1 : pv.asBytes? <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      cases h1 : pv.asBytes? <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _ =>
       unfold evalValueP at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | arrayLiteral _ =>
       unfold evalValueP at h
       obtain ⟨vs, _, h⟩ := except_bind_ok h
-      split at h <;> cases h <;> rfl
+      split at h <;> cases h <;> exact ⟨rfl, rfl⟩
 
-theorem evalValuePSNoCall_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
+theorem evalValueP_bindings_eq_nonNest (ms : List ANFMethod) (v : ANFValue) (s s' : State) (val : Value)
+    (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
+    (h : evalValueP ms s v = .ok (val, s')) :
+    s'.bindings = s.bindings :=
+  (evalValueP_bindings_shadow_eq_nonNest ms v s s' val hNoIf hNoLoop h).1
+
+theorem evalValuePSNoCall_bindings_shadow_eq_nonNest (props : List ANFProperty) (uc : Bool)
     (cp : ByteArray) (v : ANFValue) (s s' : State) (val : Value)
     (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
     (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
     (h : evalValuePSNoCall props uc cp s v = .ok (val, s')) :
-    s'.bindings = s.bindings := by
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters := by
   cases v with
   | ifVal c t e r => exact absurd rfl (hNoIf c t e r)
   | loop n b iv st sp => exact absurd rfl (hNoLoop n b iv st sp)
   | arrayLiteral elems =>
       unfold evalValuePSNoCall at h
-      exact evalValueP_bindings_eq_nonNest [] (.arrayLiteral elems) s s' val
+      exact evalValueP_bindings_shadow_eq_nonNest [] (.arrayLiteral elems) s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) h
   | loadParam n =>
-      unfold evalValuePSNoCall at h; cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      unfold evalValuePSNoCall at h; cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadProp n =>
-      unfold evalValuePSNoCall at h; cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      unfold evalValuePSNoCall at h; cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadConst c =>
       cases c with
-      | int _ | bool _ | bytes _ | thisRef => unfold evalValuePSNoCall at h; cases h; rfl
-      | refAlias _ => unfold evalValuePSNoCall at h; obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      | int _ | bool _ | bytes _ | thisRef => unfold evalValuePSNoCall at h; cases h; exact ⟨rfl, rfl⟩
+      | refAlias _ => unfold evalValuePSNoCall at h; obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | binOp _ _ _ _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | unaryOp _ _ _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | call _ _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨ov, _, h⟩ := except_bind_ok h
-      cases ov <;> cases h; rfl
+      cases ov <;> cases h; exact ⟨rfl, rfl⟩
   | methodCall _ _ _ => unfold evalValuePSNoCall at h; cases h
   | assert _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨v0, _, h⟩ := except_bind_ok h
       cases v0 with
-      | vBool b => cases b <;> cases h; rfl
+      | vBool b => cases b <;> cases h; exact ⟨rfl, rfl⟩
       | _ => cases h
   | updateProp _ _ =>
       unfold evalValuePSNoCall at h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | getStateScript =>
       unfold evalValuePSNoCall at h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | checkPreimage _ _ _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨pv, _, h⟩ := except_bind_ok h
@@ -624,10 +663,10 @@ theorem evalValuePSNoCall_bindings_eq_nonNest (props : List ANFProperty) (uc : B
       | some bs =>
           simp only [h1] at h
           split at h
-          · cases h; rfl
+          · cases h; exact ⟨rfl, rfl⟩
           · split at h
-            · obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
-            · cases h; rfl
+            · obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
+            · cases h; exact ⟨rfl, rfl⟩
   | deserializeState _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨pv, _, h⟩ := except_bind_ok h
@@ -636,7 +675,7 @@ theorem evalValuePSNoCall_bindings_eq_nonNest (props : List ANFProperty) (uc : B
       | some bs =>
           simp only [h1] at h
           obtain ⟨decoded, _, h⟩ := except_bind_ok h
-          cases h; exact foldl_setProp_bindings s decoded
+          cases h; exact foldl_setProp_bindings_shadow s decoded
   | addOutput _ _ _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨satV, _, h⟩ := except_bind_ok h
@@ -646,7 +685,7 @@ theorem evalValuePSNoCall_bindings_eq_nonNest (props : List ANFProperty) (uc : B
       | some _ =>
           simp only [h1] at h
           obtain ⟨_, _, h⟩ := except_bind_ok h
-          obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+          obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | addRawOutput _ _ | addDataOutput _ _ =>
       unfold evalValuePSNoCall at h
       obtain ⟨satV, _, h⟩ := except_bind_ok h
@@ -658,21 +697,29 @@ theorem evalValuePSNoCall_bindings_eq_nonNest (props : List ANFProperty) (uc : B
           | none => simp [h1, h2] at h
           | some _ =>
               simp only [h1, h2] at h
-              obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
-  | rawScript _ _ _ => unfold evalValuePSNoCall at h; cases h; rfl
+              obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
+  | rawScript _ _ _ => unfold evalValuePSNoCall at h; cases h; exact ⟨rfl, rfl⟩
 
-theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
+theorem evalValuePSNoCall_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
+    (cp : ByteArray) (v : ANFValue) (s s' : State) (val : Value)
+    (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
+    (h : evalValuePSNoCall props uc cp s v = .ok (val, s')) :
+    s'.bindings = s.bindings :=
+  (evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp v s s' val hNoIf hNoLoop h).1
+
+theorem evalValuePS_bindings_shadow_eq_nonNest (props : List ANFProperty) (uc : Bool)
     (cp : ByteArray) (ms : List ANFMethod) (v : ANFValue) (s s' : State) (val : Value)
     (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
     (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
     (h : evalValuePS props uc cp ms s v = .ok (val, s')) :
-    s'.bindings = s.bindings := by
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters := by
   cases v with
   | ifVal c t e r => exact absurd rfl (hNoIf c t e r)
   | loop n b iv st sp => exact absurd rfl (hNoLoop n b iv st sp)
   | arrayLiteral elems =>
       unfold evalValuePS at h
-      exact evalValueP_bindings_eq_nonNest ms (.arrayLiteral elems) s s' val
+      exact evalValueP_bindings_shadow_eq_nonNest ms (.arrayLiteral elems) s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) h
   | methodCall obj m args =>
       unfold evalValuePS evalMethodCallPS at h
@@ -687,41 +734,41 @@ theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
           | some b =>
               simp only [hL] at h
               cases hB : co.lookupBinding b.name <;> simp [hB, Pure.pure, Except.pure] at h
-              obtain ⟨_, rfl⟩ := h; rfl
+              obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadParam n =>
-      unfold evalValuePS at h; cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      unfold evalValuePS at h; cases h1 : s.lookupParam n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadProp n =>
-      unfold evalValuePS at h; cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; rfl
+      unfold evalValuePS at h; cases h1 : s.lookupProp n <;> simp [h1] at h; obtain ⟨_, rfl⟩ := h; exact ⟨rfl, rfl⟩
   | loadConst c =>
       cases c with
-      | int _ | bool _ | bytes _ | thisRef => unfold evalValuePS at h; cases h; rfl
-      | refAlias _ => unfold evalValuePS at h; obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      | int _ | bool _ | bytes _ | thisRef => unfold evalValuePS at h; cases h; exact ⟨rfl, rfl⟩
+      | refAlias _ => unfold evalValuePS at h; obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | binOp _ _ _ _ =>
       unfold evalValuePS at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | unaryOp _ _ _ =>
       unfold evalValuePS at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | call _ _ =>
       unfold evalValuePS at h
       obtain ⟨_, _, h⟩ := except_bind_ok h
       obtain ⟨ov, _, h⟩ := except_bind_ok h
-      cases ov <;> cases h; rfl
+      cases ov <;> cases h; exact ⟨rfl, rfl⟩
   | assert _ =>
       unfold evalValuePS at h
       obtain ⟨v0, _, h⟩ := except_bind_ok h
       cases v0 with
-      | vBool b => cases b <;> cases h; rfl
+      | vBool b => cases b <;> cases h; exact ⟨rfl, rfl⟩
       | _ => cases h
   | updateProp _ _ =>
       unfold evalValuePS at h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | getStateScript =>
       unfold evalValuePS at h
-      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+      obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | checkPreimage _ _ _ =>
       unfold evalValuePS at h
       obtain ⟨pv, _, h⟩ := except_bind_ok h
@@ -730,10 +777,10 @@ theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
       | some bs =>
           simp only [h1] at h
           split at h
-          · cases h; rfl
+          · cases h; exact ⟨rfl, rfl⟩
           · split at h
-            · obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
-            · cases h; rfl
+            · obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
+            · cases h; exact ⟨rfl, rfl⟩
   | deserializeState _ =>
       unfold evalValuePS at h
       obtain ⟨pv, _, h⟩ := except_bind_ok h
@@ -742,7 +789,7 @@ theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
       | some bs =>
           simp only [h1] at h
           obtain ⟨decoded, _, h⟩ := except_bind_ok h
-          cases h; exact foldl_setProp_bindings s decoded
+          cases h; exact foldl_setProp_bindings_shadow s decoded
   | addOutput _ _ _ =>
       unfold evalValuePS at h
       obtain ⟨satV, _, h⟩ := except_bind_ok h
@@ -752,7 +799,7 @@ theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
       | some _ =>
           simp only [h1] at h
           obtain ⟨_, _, h⟩ := except_bind_ok h
-          obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
+          obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
   | addRawOutput _ _ | addDataOutput _ _ =>
       unfold evalValuePS at h
       obtain ⟨satV, _, h⟩ := except_bind_ok h
@@ -764,34 +811,45 @@ theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
           | none => simp [h1, h2] at h
           | some _ =>
               simp only [h1, h2] at h
-              obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; rfl
-  | rawScript _ _ _ => unfold evalValuePS at h; cases h; rfl
+              obtain ⟨_, _, h⟩ := except_bind_ok h; cases h; exact ⟨rfl, rfl⟩
+  | rawScript _ _ _ => unfold evalValuePS at h; cases h; exact ⟨rfl, rfl⟩
+
+theorem evalValuePS_bindings_eq_nonNest (props : List ANFProperty) (uc : Bool)
+    (cp : ByteArray) (ms : List ANFMethod) (v : ANFValue) (s s' : State) (val : Value)
+    (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
+    (h : evalValuePS props uc cp ms s v = .ok (val, s')) :
+    s'.bindings = s.bindings :=
+  (evalValuePS_bindings_shadow_eq_nonNest props uc cp ms v s s' val hNoIf hNoLoop h).1
 
 /-! ### Frame lemmas: bindings NOT in `boundNames` are untouched by evaluation -/
 
 private theorem runLoop_preserves_not_boundNames_aux (body : List ANFBinding) (iv : String)
-    (hBody : ∀ s s', evalBindings s body = .ok s' → ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x) :
+    (hBody : ∀ s s', evalBindings s body = .ok s' → ∀ x, x ∉ boundNames body →
+      s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters) :
     ∀ (cnt : Nat) (s s' : State) (cur step : Int),
       runLoop cnt body iv s cur step = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x
-  | 0, s, s', _, _, h, _, _ => by unfold runLoop at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames body →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | 0, s, s', _, _, h, _, _ => by unfold runLoop at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | n + 1, s, s', cur, step, h, x, hx => by
       unfold runLoop at h
-      cases hB : evalBindings { s with params := (iv, .vBigint cur) :: s.params } body with
+      cases hB : evalBindings (s.enterLoopIter iv cur) body with
       | error _ => simp [hB] at h
       | ok s1 =>
           simp only [hB] at h
           have hRec := runLoop_preserves_not_boundNames_aux body iv hBody n
-            { s1 with params := s1.params.filter (·.fst != iv) } s' (cur + step) step h x hx
-          have hStep := hBody { s with params := (iv, .vBigint cur) :: s.params } s1 hB x hx
-          simpa [State.lookupBinding] using hRec.trans hStep
+            (s1.exitLoopIter iv) s' (cur + step) step h x hx
+          have hStep := hBody (s.enterLoopIter iv cur) s1 hB x hx
+          exact ⟨hRec.1.trans hStep.1, hRec.2.trans (State.sublist_erase_of_sublist_cons hStep.2)⟩
 
 mutual
 
 theorem evalValue_preserves_not_boundNames :
     ∀ (v : ANFValue) (s s' : State) (val : Value),
       evalValue s v = .ok (val, s') →
-      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNamesVal v →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | .ifVal cond t e res, s, s', val, h, x, hx => by
       simp only [boundNamesVal, List.mem_append, not_or] at hx
       unfold evalValue at h; simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
@@ -846,15 +904,16 @@ theorem evalValue_preserves_not_boundNames :
   | .addOutput _ _ _, s, s', val, h, x, _ | .addRawOutput _ _, s, s', val, h, x, _
   | .addDataOutput _ _, s, s', val, h, x, _ | .arrayLiteral _, s, s', val, h, x, _
   | .rawScript _ _ _, s, s', val, h, x, _ => by
-      have hb := evalValue_bindings_eq_nonNest _ s s' val
+      have ⟨hb, hs⟩ := evalValue_bindings_shadow_eq_nonNest _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) h
-      unfold State.lookupBinding; rw [hb]
+      exact ⟨by unfold State.lookupBinding; rw [hb], by rw [hs]; exact .refl _⟩
 
 theorem evalBindings_preserves_not_boundNames :
     ∀ (bs : List ANFBinding) (s s' : State),
       evalBindings s bs = .ok s' →
-      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x
-  | [], s, s', h, _, _ => by unfold evalBindings at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames bs →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | [], s, s', h, _, _ => by unfold evalBindings at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | .mk nm v _ :: rest, s, s', h, x, hx => by
       have hne : x ≠ nm := by intro heq; exact hx (by simp [boundNames, heq])
       have hnv : x ∉ boundNamesVal v := by intro hm; exact hx (by simp [boundNames, hm])
@@ -866,10 +925,12 @@ theorem evalBindings_preserves_not_boundNames :
           rcases p with ⟨val, s1⟩
           simp only [hV] at h
           have hRest := evalBindings_preserves_not_boundNames rest (s1.addBinding nm val) s' h x hnr
+          have hVal := evalValue_preserves_not_boundNames v s s1 val hV x hnv
           have hNeB : (nm == x) = false := beq_false_of_ne (Ne.symm hne)
-          rw [hRest, lookupBinding_addBinding, hNeB]
+          refine ⟨?_, hRest.2.trans (List.filter_sublist.trans hVal.2)⟩
+          rw [hRest.1, lookupBinding_addBinding, hNeB]
           simp only [Bool.false_eq_true, ↓reduceIte]
-          exact evalValue_preserves_not_boundNames v s s1 val hV x hnv
+          exact hVal.1
 
 end
 
@@ -932,6 +993,7 @@ private theorem constEnvAgrees_after_foldStep
 
 private theorem runLoop_foldBindings_aux (body : List ANFBinding) (iv : String)
     (bodyEnv : ConstEnv)
+    (hNoIv : bodyEnv.lookup iv = none)
     (hDisj : ∀ x c, bodyEnv.lookup x = some c → x ∉ boundNames body)
     (hBody : ∀ s, ConstEnvAgrees bodyEnv s →
       evalBindings s (foldBindings bodyEnv body).1 = evalBindings s body) :
@@ -942,35 +1004,37 @@ private theorem runLoop_foldBindings_aux (body : List ANFBinding) (iv : String)
   | 0, s, _, _, h =>
       ⟨by unfold runLoop; rfl, fun s' hEv => by unfold runLoop at hEv; injection hEv with hEv; subst hEv; exact h⟩
   | n + 1, s, cur, step, h => by
-      have hWith : ConstEnvAgrees bodyEnv { s with params := (iv, .vBigint cur) :: s.params } :=
-        h.of_bindings_eq rfl
+      have hWith : ConstEnvAgrees bodyEnv (s.enterLoopIter iv cur) :=
+        h.enterLoopIter iv cur hNoIv
       have hStep := hBody _ hWith
       refine ⟨?_, ?_⟩
       · unfold runLoop
         dsimp only
         rw [hStep]
-        cases hB : evalBindings { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindings (s.enterLoopIter iv cur) body with
         | error _ => rfl
         | ok s1 =>
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindings_preserves_not_boundNames body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoop_foldBindings_aux body iv bodyEnv hDisj hBody n _ (cur + step) step hS1).1
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoop_foldBindings_aux body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step hS1).1
       · intro s' hEv
         unfold runLoop at hEv
         dsimp only at hEv
-        cases hB : evalBindings { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindings (s.enterLoopIter iv cur) body with
         | error _ => simp [hB] at hEv
         | ok s1 =>
             simp only [hB] at hEv
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindings_preserves_not_boundNames body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoop_foldBindings_aux body iv bodyEnv hDisj hBody n _ (cur + step) step hS1).2 s' hEv
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoop_foldBindings_aux body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step hS1).2 s' hEv
 
 mutual
 
@@ -981,7 +1045,7 @@ theorem evalValue_foldValue_eq :
       (∀ val s', evalValue s v = .ok (val, s') → ConstEnvAgrees (foldValue env v).2 s')
   | .binOp op l r rt, env, s, h => by
       have hPost : ∀ val s', evalValue s (.binOp op l r rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValue_bindings_eq_nonNest _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValue_bindings_shadow_eq_nonNest _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases hl : env.lookup l with
@@ -1002,7 +1066,7 @@ theorem evalValue_foldValue_eq :
                   simp [evalValue, hRefL, hRefR, hBin, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .unaryOp op o rt, env, s, h => by
       have hPost : ∀ val s', evalValue s (.unaryOp op o rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValue_bindings_eq_nonNest _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValue_bindings_shadow_eq_nonNest _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ho : env.lookup o with
@@ -1019,7 +1083,7 @@ theorem evalValue_foldValue_eq :
               simp [evalValue, hRefO, hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .call func args, env, s, h => by
       have hPost : ∀ val s', evalValue s (.call func args) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValue_bindings_eq_nonNest _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValue_bindings_shadow_eq_nonNest _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ha : lookupAllConsts env args with
@@ -1078,16 +1142,18 @@ theorem evalValue_foldValue_eq :
           | true => simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl; cases hl
           | false =>
               simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hNotT : x ∉ boundNames t := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCt; cases hCt
               have hNotE : x ∉ boundNames e := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCe; cases hCe
               have hKeep := evalValue_preserves_not_boundNames (.ifVal cond t e res) s s' val hEv x
                 (by simp [boundNamesVal, hNotT, hNotE])
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
       have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
         (h.of_deleteMany (boundNames body)).of_delete iv
+      have hNoIv : ((env.deleteMany (boundNames body)).delete iv).lookup iv = none := by
+        rw [ConstEnv.lookup_delete]; simp
       have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
         rw [ConstEnv.lookup_delete] at hl
@@ -1095,7 +1161,7 @@ theorem evalValue_foldValue_eq :
         · cases hl
         · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
           simp at hl
-      have hRun := runLoop_foldBindings_aux body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
+      have hRun := runLoop_foldBindings_aux body iv ((env.deleteMany (boundNames body)).delete iv) hNoIv hDisj
         (fun s0 h0 => (evalBindings_foldBindings_eq body _ s0 h0).1) cnt s st sp hBodyEnv
       have hEq : evalValue s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValue s (.loop cnt body iv st sp) := by
@@ -1117,17 +1183,17 @@ theorem evalValue_foldValue_eq :
               simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
               have hNotB : x ∉ boundNames body := by
                 intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := runLoop_preserves_not_boundNames_aux body iv
                 (evalBindings_preserves_not_boundNames body) cnt s sl st sp hL x hNotB
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h | .loadConst _, env, s, h
   | .methodCall _ _ _, env, s, h | .assert _, env, s, h | .updateProp _ _, env, s, h
   | .getStateScript, env, s, h | .checkPreimage _ _ _, env, s, h
   | .deserializeState _, env, s, h | .addOutput _ _ _, env, s, h
   | .addRawOutput _ _, env, s, h | .addDataOutput _ _, env, s, h
   | .arrayLiteral _, env, s, h | .rawScript _ _ _, env, s, h =>
-      ⟨rfl, fun val s' hEv => h.of_bindings_eq (evalValue_bindings_eq_nonNest _ s s' val
+      ⟨rfl, fun val s' hEv => h.of_bindings_shadow_pair (evalValue_bindings_shadow_eq_nonNest _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
 
 theorem evalBindings_foldBindings_eq :
@@ -1216,28 +1282,28 @@ theorem evalMethodCall_foldConstants_eq (p : ANFProgram) (s : State)
 private theorem runLoopP_preserves_not_boundNames_aux (ms : List ANFMethod)
     (body : List ANFBinding) (iv : String)
     (hBody : ∀ s s', evalBindingsP ms s body = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x) :
+      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters) :
     ∀ (cnt : Nat) (s s' : State) (cur step : Int),
       runLoopP ms cnt body iv s cur step = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x
-  | 0, s, s', _, _, h, _, _ => by unfold runLoopP at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | 0, s, s', _, _, h, _, _ => by unfold runLoopP at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | n + 1, s, s', cur, step, h, x, hx => by
       unfold runLoopP at h
-      cases hB : evalBindingsP ms { s with params := (iv, .vBigint cur) :: s.params } body with
+      cases hB : evalBindingsP ms (s.enterLoopIter iv cur) body with
       | error _ => simp [hB] at h
       | ok s1 =>
           simp only [hB] at h
           have hRec := runLoopP_preserves_not_boundNames_aux ms body iv hBody n
-            { s1 with params := s1.params.filter (·.fst != iv) } s' (cur + step) step h x hx
-          have hStep := hBody { s with params := (iv, .vBigint cur) :: s.params } s1 hB x hx
-          simpa [State.lookupBinding] using hRec.trans hStep
+            (s1.exitLoopIter iv) s' (cur + step) step h x hx
+          have hStep := hBody (s.enterLoopIter iv cur) s1 hB x hx
+          exact ⟨hRec.1.trans hStep.1, hRec.2.trans (State.sublist_erase_of_sublist_cons hStep.2)⟩
 
 mutual
 
 theorem evalValueP_preserves_not_boundNames (ms : List ANFMethod) :
     ∀ (v : ANFValue) (s s' : State) (val : Value),
       evalValueP ms s v = .ok (val, s') →
-      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | .ifVal cond t e res, s, s', val, h, x, hx => by
       simp only [boundNamesVal, List.mem_append, not_or] at hx
       unfold evalValueP at h; simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
@@ -1292,15 +1358,15 @@ theorem evalValueP_preserves_not_boundNames (ms : List ANFMethod) :
   | .addOutput _ _ _, s, s', val, h, x, _ | .addRawOutput _ _, s, s', val, h, x, _
   | .addDataOutput _ _, s, s', val, h, x, _ | .arrayLiteral _, s, s', val, h, x, _
   | .rawScript _ _ _, s, s', val, h, x, _ => by
-      have hb := evalValueP_bindings_eq_nonNest ms _ s s' val
+      have ⟨hb, hs⟩ := evalValueP_bindings_shadow_eq_nonNest ms _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) h
-      unfold State.lookupBinding; rw [hb]
+      exact ⟨by unfold State.lookupBinding; rw [hb], by rw [hs]; exact .refl _⟩
 
 theorem evalBindingsP_preserves_not_boundNames (ms : List ANFMethod) :
     ∀ (bs : List ANFBinding) (s s' : State),
       evalBindingsP ms s bs = .ok s' →
-      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x
-  | [], s, s', h, _, _ => by unfold evalBindingsP at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | [], s, s', h, _, _ => by unfold evalBindingsP at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | .mk nm v _ :: rest, s, s', h, x, hx => by
       have hne : x ≠ nm := by intro heq; exact hx (by simp [boundNames, heq])
       have hnv : x ∉ boundNamesVal v := by intro hm; exact hx (by simp [boundNames, hm])
@@ -1312,10 +1378,12 @@ theorem evalBindingsP_preserves_not_boundNames (ms : List ANFMethod) :
           rcases p with ⟨val, s1⟩
           simp only [hV] at h
           have hRest := evalBindingsP_preserves_not_boundNames ms rest (s1.addBinding nm val) s' h x hnr
+          have hVal := evalValueP_preserves_not_boundNames ms v s s1 val hV x hnv
           have hNeB : (nm == x) = false := beq_false_of_ne (Ne.symm hne)
-          rw [hRest, lookupBinding_addBinding, hNeB]
+          refine ⟨?_, hRest.2.trans (List.filter_sublist.trans hVal.2)⟩
+          rw [hRest.1, lookupBinding_addBinding, hNeB]
           simp only [Bool.false_eq_true, ↓reduceIte]
-          exact evalValueP_preserves_not_boundNames ms v s s1 val hV x hnv
+          exact hVal.1
 
 end
 
@@ -1357,6 +1425,7 @@ private theorem constEnvAgrees_after_foldStepP
 
 private theorem runLoopP_foldBindings_aux (p : ANFProgram)
     (body : List ANFBinding) (iv : String) (bodyEnv : ConstEnv)
+    (hNoIv : bodyEnv.lookup iv = none)
     (hDisj : ∀ x c, bodyEnv.lookup x = some c → x ∉ boundNames body)
     (hBody : ∀ s, ConstEnvAgrees bodyEnv s →
       evalBindingsP (foldConstants p).methods s (foldBindings bodyEnv body).1 =
@@ -1369,35 +1438,37 @@ private theorem runLoopP_foldBindings_aux (p : ANFProgram)
   | 0, s, _, _, h =>
       ⟨by unfold runLoopP; rfl, fun s' hEv => by unfold runLoopP at hEv; injection hEv with hEv; subst hEv; exact h⟩
   | n + 1, s, cur, step, h => by
-      have hWith : ConstEnvAgrees bodyEnv { s with params := (iv, .vBigint cur) :: s.params } :=
-        h.of_bindings_eq rfl
+      have hWith : ConstEnvAgrees bodyEnv (s.enterLoopIter iv cur) :=
+        h.enterLoopIter iv cur hNoIv
       have hStep := hBody _ hWith
       refine ⟨?_, ?_⟩
       · unfold runLoopP
         dsimp only
         rw [hStep]
-        cases hB : evalBindingsP p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsP p.methods (s.enterLoopIter iv cur) body with
         | error _ => rfl
         | ok s1 =>
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindingsP_preserves_not_boundNames p.methods body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoopP_foldBindings_aux p body iv bodyEnv hDisj hBody n _ (cur + step) step hS1).1
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoopP_foldBindings_aux p body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step hS1).1
       · intro s' hEv
         unfold runLoopP at hEv
         dsimp only at hEv
-        cases hB : evalBindingsP p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsP p.methods (s.enterLoopIter iv cur) body with
         | error _ => simp [hB] at hEv
         | ok s1 =>
             simp only [hB] at hEv
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindingsP_preserves_not_boundNames p.methods body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoopP_foldBindings_aux p body iv bodyEnv hDisj hBody n _ (cur + step) step hS1).2 s' hEv
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoopP_foldBindings_aux p body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step hS1).2 s' hEv
 
 mutual
 
@@ -1408,7 +1479,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
       (∀ val s', evalValueP p.methods s v = .ok (val, s') → ConstEnvAgrees (foldValue env v).2 s')
   | .binOp op l r rt, env, s, h => by
       have hPost : ∀ val s', evalValueP p.methods s (.binOp op l r rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValueP_bindings_eq_nonNest _ _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValueP_bindings_shadow_eq_nonNest _ _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases hl : env.lookup l with
@@ -1429,7 +1500,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
                   simp [evalValueP, hRefL, hRefR, hBin, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .unaryOp op o rt, env, s, h => by
       have hPost : ∀ val s', evalValueP p.methods s (.unaryOp op o rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValueP_bindings_eq_nonNest _ _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValueP_bindings_shadow_eq_nonNest _ _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ho : env.lookup o with
@@ -1446,7 +1517,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
               simp [evalValueP, hRefO, hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .call func args, env, s, h => by
       have hPost : ∀ val s', evalValueP p.methods s (.call func args) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValueP_bindings_eq_nonNest _ _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValueP_bindings_shadow_eq_nonNest _ _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ha : lookupAllConsts env args with
@@ -1463,7 +1534,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
               simp [evalValueP, hRefs, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .methodCall obj method args, env, s, h =>
       ⟨by unfold foldValue evalValueP; exact evalMethodCall_foldConstants_eq p s obj method args,
-       fun val s' hEv => h.of_bindings_eq (evalValueP_bindings_eq_nonNest _ _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValueP_bindings_shadow_eq_nonNest _ _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
   | .ifVal cond t e res, env, s, h => by
       simp only [foldValue]
@@ -1509,16 +1580,18 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
           | true => simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl; cases hl
           | false =>
               simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hNotT : x ∉ boundNames t := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCt; cases hCt
               have hNotE : x ∉ boundNames e := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCe; cases hCe
               have hKeep := evalValueP_preserves_not_boundNames p.methods (.ifVal cond t e res) s s' val hEv x
                 (by simp [boundNamesVal, hNotT, hNotE])
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
       have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
         (h.of_deleteMany (boundNames body)).of_delete iv
+      have hNoIv : ((env.deleteMany (boundNames body)).delete iv).lookup iv = none := by
+        rw [ConstEnv.lookup_delete]; simp
       have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
         rw [ConstEnv.lookup_delete] at hl
@@ -1526,7 +1599,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
         · cases hl
         · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
           simp at hl
-      have hRun := runLoopP_foldBindings_aux p body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
+      have hRun := runLoopP_foldBindings_aux p body iv ((env.deleteMany (boundNames body)).delete iv) hNoIv hDisj
         (fun s0 h0 => (evalBindingsP_foldBindings_eq p body _ s0 h0).1) cnt s st sp hBodyEnv
       have hEq : evalValueP (foldConstants p).methods s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValueP p.methods s (.loop cnt body iv st sp) := by
@@ -1548,10 +1621,10 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
               simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
               have hNotB : x ∉ boundNames body := by
                 intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := runLoopP_preserves_not_boundNames_aux p.methods body iv
                 (evalBindingsP_preserves_not_boundNames p.methods body) cnt s sl st sp hL x hNotB
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h
   | .loadConst (.int _), env, s, h | .loadConst (.bool _), env, s, h
   | .loadConst (.bytes _), env, s, h | .loadConst (.refAlias _), env, s, h
@@ -1562,7 +1635,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
   | .addDataOutput _ _, env, s, h | .arrayLiteral _, env, s, h
   | .rawScript _ _ _, env, s, h =>
       ⟨by unfold foldValue evalValueP; rfl,
-       fun val s' hEv => h.of_bindings_eq (evalValueP_bindings_eq_nonNest _ _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValueP_bindings_shadow_eq_nonNest _ _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
 
 theorem evalBindingsP_foldBindings_eq (p : ANFProgram) :
@@ -1618,25 +1691,25 @@ variable (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
 private theorem runLoopPSNoCall_preserves_not_boundNames_aux
     (body : List ANFBinding) (iv : String)
     (hBody : ∀ s s', evalBindingsPSNoCall props uc cp s body = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x) :
+      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters) :
     ∀ (cnt : Nat) (s s' : State) (cur step : Int),
       runLoopPSNoCall props uc cp iv body cnt s cur step = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x
-  | 0, s, s', _, _, h, _, _ => by unfold runLoopPSNoCall at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | 0, s, s', _, _, h, _, _ => by unfold runLoopPSNoCall at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | n + 1, s, s', cur, step, h, x, hx => by
       unfold runLoopPSNoCall at h
       obtain ⟨s1, hB, h⟩ := except_bind_ok h
       have hRec := runLoopPSNoCall_preserves_not_boundNames_aux body iv hBody n
-        { s1 with params := s1.params.filter (·.fst != iv) } s' (cur + step) step h x hx
-      have hStep := hBody { s with params := (iv, .vBigint cur) :: s.params } s1 hB x hx
-      simpa [State.lookupBinding] using hRec.trans hStep
+        (s1.exitLoopIter iv) s' (cur + step) step h x hx
+      have hStep := hBody (s.enterLoopIter iv cur) s1 hB x hx
+      exact ⟨hRec.1.trans hStep.1, hRec.2.trans (State.sublist_erase_of_sublist_cons hStep.2)⟩
 
 mutual
 
 theorem evalValuePSNoCall_preserves_not_boundNames :
     ∀ (v : ANFValue) (s s' : State) (val : Value),
       evalValuePSNoCall props uc cp s v = .ok (val, s') →
-      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | .ifVal cond t e res, s, s', val, h, x, hx => by
       simp only [boundNamesVal, List.mem_append, not_or] at hx
       unfold evalValuePSNoCall at h
@@ -1679,15 +1752,15 @@ theorem evalValuePSNoCall_preserves_not_boundNames :
   | .addOutput _ _ _, s, s', val, h, x, _ | .addRawOutput _ _, s, s', val, h, x, _
   | .addDataOutput _ _, s, s', val, h, x, _ | .arrayLiteral _, s, s', val, h, x, _
   | .rawScript _ _ _, s, s', val, h, x, _ => by
-      have hb := evalValuePSNoCall_bindings_eq_nonNest props uc cp _ s s' val
+      have ⟨hb, hs⟩ := evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) h
-      unfold State.lookupBinding; rw [hb]
+      exact ⟨by unfold State.lookupBinding; rw [hb], by rw [hs]; exact .refl _⟩
 
 theorem evalBindingsPSNoCall_preserves_not_boundNames :
     ∀ (bs : List ANFBinding) (s s' : State),
       evalBindingsPSNoCall props uc cp s bs = .ok s' →
-      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x
-  | [], s, s', h, _, _ => by unfold evalBindingsPSNoCall at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | [], s, s', h, _, _ => by unfold evalBindingsPSNoCall at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | .mk nm v _ :: rest, s, s', h, x, hx => by
       have hne : x ≠ nm := by intro heq; exact hx (by simp [boundNames, heq])
       have hnv : x ∉ boundNamesVal v := by intro hm; exact hx (by simp [boundNames, hm])
@@ -1695,10 +1768,12 @@ theorem evalBindingsPSNoCall_preserves_not_boundNames :
       rw [evalBindingsPSNoCall.eq_2] at h
       obtain ⟨⟨val, s1⟩, hV, h⟩ := except_bind_ok h
       have hRest := evalBindingsPSNoCall_preserves_not_boundNames rest (s1.addBinding nm val) s' h x hnr
+      have hVal := evalValuePSNoCall_preserves_not_boundNames v s s1 val hV x hnv
       have hNeB : (nm == x) = false := beq_false_of_ne (Ne.symm hne)
-      rw [hRest, lookupBinding_addBinding, hNeB]
+      refine ⟨?_, hRest.2.trans (List.filter_sublist.trans hVal.2)⟩
+      rw [hRest.1, lookupBinding_addBinding, hNeB]
       simp only [Bool.false_eq_true, ↓reduceIte]
-      exact evalValuePSNoCall_preserves_not_boundNames v s s1 val hV x hnv
+      exact hVal.1
 
 end
 
@@ -1740,6 +1815,7 @@ private theorem constEnvAgrees_after_foldStepPSNoCall
 
 private theorem runLoopPSNoCall_foldBindings_aux
     (body : List ANFBinding) (iv : String) (bodyEnv : ConstEnv)
+    (hNoIv : bodyEnv.lookup iv = none)
     (hDisj : ∀ x c, bodyEnv.lookup x = some c → x ∉ boundNames body)
     (hBody : ∀ s, ConstEnvAgrees bodyEnv s →
       evalBindingsPSNoCall props uc cp s (foldBindings bodyEnv body).1 =
@@ -1753,27 +1829,28 @@ private theorem runLoopPSNoCall_foldBindings_aux
       ⟨by unfold runLoopPSNoCall; rfl,
        fun s' hEv => by unfold runLoopPSNoCall at hEv; injection hEv with hEv; subst hEv; exact h⟩
   | n + 1, s, cur, step, h => by
-      have hWith : ConstEnvAgrees bodyEnv { s with params := (iv, .vBigint cur) :: s.params } :=
-        h.of_bindings_eq rfl
+      have hWith : ConstEnvAgrees bodyEnv (s.enterLoopIter iv cur) :=
+        h.enterLoopIter iv cur hNoIv
       have hStep := hBody _ hWith
-      have hS1 : ∀ s1, evalBindingsPSNoCall props uc cp { s with params := (iv, .vBigint cur) :: s.params } body = .ok s1 →
-          ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+      have hS1 : ∀ s1, evalBindingsPSNoCall props uc cp (s.enterLoopIter iv cur) body = .ok s1 →
+          ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
         intro s1 hB x c hl
-        obtain ⟨v, hv, hb⟩ := h x c hl
+        obtain ⟨v, hv, hb, hsh⟩ := h x c hl
         have hKeep := evalBindingsPSNoCall_preserves_not_boundNames props uc cp body _ s1 hB x (hDisj x c hl)
-        exact ⟨v, hv, hKeep.trans hb⟩
+        exact ⟨v, hv, hKeep.1.trans hb,
+          State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
       refine ⟨?_, ?_⟩
       · unfold runLoopPSNoCall
         simp only [Bind.bind, Except.bind]
         rw [hStep]
-        cases hB : evalBindingsPSNoCall props uc cp { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsPSNoCall props uc cp (s.enterLoopIter iv cur) body with
         | error _ => rfl
         | ok s1 =>
-            exact (runLoopPSNoCall_foldBindings_aux body iv bodyEnv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).1
+            exact (runLoopPSNoCall_foldBindings_aux body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).1
       · intro s' hEv
         unfold runLoopPSNoCall at hEv
         obtain ⟨s1, hB, hEv⟩ := except_bind_ok hEv
-        exact (runLoopPSNoCall_foldBindings_aux body iv bodyEnv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).2 s' hEv
+        exact (runLoopPSNoCall_foldBindings_aux body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).2 s' hEv
 
 mutual
 
@@ -1784,7 +1861,7 @@ theorem evalValuePSNoCall_foldValue_eq :
       (∀ val s', evalValuePSNoCall props uc cp s v = .ok (val, s') → ConstEnvAgrees (foldValue env v).2 s')
   | .binOp op l r rt, env, s, h => by
       have hPost : ∀ val s', evalValuePSNoCall props uc cp s (.binOp op l r rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValuePSNoCall_bindings_eq_nonNest props uc cp _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases hl : env.lookup l with
@@ -1805,7 +1882,7 @@ theorem evalValuePSNoCall_foldValue_eq :
                   simp [evalValuePSNoCall, hRefL, hRefR, hBin, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .unaryOp op o rt, env, s, h => by
       have hPost : ∀ val s', evalValuePSNoCall props uc cp s (.unaryOp op o rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValuePSNoCall_bindings_eq_nonNest props uc cp _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ho : env.lookup o with
@@ -1822,7 +1899,7 @@ theorem evalValuePSNoCall_foldValue_eq :
               simp [evalValuePSNoCall, hRefO, hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .call func args, env, s, h => by
       have hPost : ∀ val s', evalValuePSNoCall props uc cp s (.call func args) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValuePSNoCall_bindings_eq_nonNest props uc cp _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ha : lookupAllConsts env args with
@@ -1881,16 +1958,18 @@ theorem evalValuePSNoCall_foldValue_eq :
           | true => simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl; cases hl
           | false =>
               simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hNotT : x ∉ boundNames t := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCt; cases hCt
               have hNotE : x ∉ boundNames e := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCe; cases hCe
               have hKeep := evalValuePSNoCall_preserves_not_boundNames props uc cp (.ifVal cond t e res) s s' val hEv x
                 (by simp [boundNamesVal, hNotT, hNotE])
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
       have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
         (h.of_deleteMany (boundNames body)).of_delete iv
+      have hNoIv : ((env.deleteMany (boundNames body)).delete iv).lookup iv = none := by
+        rw [ConstEnv.lookup_delete]; simp
       have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
         rw [ConstEnv.lookup_delete] at hl
@@ -1898,7 +1977,7 @@ theorem evalValuePSNoCall_foldValue_eq :
         · cases hl
         · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
           simp at hl
-      have hRun := runLoopPSNoCall_foldBindings_aux props uc cp body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
+      have hRun := runLoopPSNoCall_foldBindings_aux props uc cp body iv ((env.deleteMany (boundNames body)).delete iv) hNoIv hDisj
         (fun s0 h0 => (evalBindingsPSNoCall_foldBindings_eq body _ s0 h0).1) cnt s st sp hBodyEnv
       have hEq : evalValuePSNoCall props uc cp s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValuePSNoCall props uc cp s (.loop cnt body iv st sp) := by
@@ -1918,10 +1997,10 @@ theorem evalValuePSNoCall_foldValue_eq :
           simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
           have hNotB : x ∉ boundNames body := by
             intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
-          obtain ⟨v, hv, hb⟩ := h x c hl
+          obtain ⟨v, hv, hb, hsh⟩ := h x c hl
           have hKeep := runLoopPSNoCall_preserves_not_boundNames_aux props uc cp body iv
             (evalBindingsPSNoCall_preserves_not_boundNames props uc cp body) cnt s sl st sp hL x hNotB
-          exact ⟨v, hv, hKeep.trans hb⟩
+          exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h
   | .loadConst (.int _), env, s, h | .loadConst (.bool _), env, s, h
   | .loadConst (.bytes _), env, s, h | .loadConst (.refAlias _), env, s, h
@@ -1932,7 +2011,7 @@ theorem evalValuePSNoCall_foldValue_eq :
   | .addDataOutput _ _, env, s, h | .arrayLiteral _, env, s, h
   | .rawScript _ _ _, env, s, h =>
       ⟨by unfold foldValue; rfl,
-       fun val s' hEv => h.of_bindings_eq (evalValuePSNoCall_bindings_eq_nonNest props uc cp _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
 
 theorem evalBindingsPSNoCall_foldBindings_eq :
@@ -1997,25 +2076,25 @@ theorem evalMethodCallPS_foldConstants_eq (p : ANFProgram) (s : State)
 private theorem runLoopPS_preserves_not_boundNames_aux (ms : List ANFMethod)
     (body : List ANFBinding) (iv : String)
     (hBody : ∀ s s', evalBindingsPS props uc cp ms s body = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x) :
+      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters) :
     ∀ (cnt : Nat) (s s' : State) (cur step : Int),
       runLoopPS props uc cp ms iv body cnt s cur step = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x
-  | 0, s, s', _, _, h, _, _ => by unfold runLoopPS at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | 0, s, s', _, _, h, _, _ => by unfold runLoopPS at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | n + 1, s, s', cur, step, h, x, hx => by
       unfold runLoopPS at h
       obtain ⟨s1, hB, h⟩ := except_bind_ok h
       have hRec := runLoopPS_preserves_not_boundNames_aux ms body iv hBody n
-        { s1 with params := s1.params.filter (·.fst != iv) } s' (cur + step) step h x hx
-      have hStep := hBody { s with params := (iv, .vBigint cur) :: s.params } s1 hB x hx
-      simpa [State.lookupBinding] using hRec.trans hStep
+        (s1.exitLoopIter iv) s' (cur + step) step h x hx
+      have hStep := hBody (s.enterLoopIter iv cur) s1 hB x hx
+      exact ⟨hRec.1.trans hStep.1, hRec.2.trans (State.sublist_erase_of_sublist_cons hStep.2)⟩
 
 mutual
 
 theorem evalValuePS_preserves_not_boundNames (ms : List ANFMethod) :
     ∀ (v : ANFValue) (s s' : State) (val : Value),
       evalValuePS props uc cp ms s v = .ok (val, s') →
-      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | .ifVal cond t e res, s, s', val, h, x, hx => by
       simp only [boundNamesVal, List.mem_append, not_or] at hx
       unfold evalValuePS at h
@@ -2058,15 +2137,15 @@ theorem evalValuePS_preserves_not_boundNames (ms : List ANFMethod) :
   | .addOutput _ _ _, s, s', val, h, x, _ | .addRawOutput _ _, s, s', val, h, x, _
   | .addDataOutput _ _, s, s', val, h, x, _ | .arrayLiteral _, s, s', val, h, x, _
   | .rawScript _ _ _, s, s', val, h, x, _ => by
-      have hb := evalValuePS_bindings_eq_nonNest props uc cp ms _ s s' val
+      have ⟨hb, hs⟩ := evalValuePS_bindings_shadow_eq_nonNest props uc cp ms _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) h
-      unfold State.lookupBinding; rw [hb]
+      exact ⟨by unfold State.lookupBinding; rw [hb], by rw [hs]; exact .refl _⟩
 
 theorem evalBindingsPS_preserves_not_boundNames (ms : List ANFMethod) :
     ∀ (bs : List ANFBinding) (s s' : State),
       evalBindingsPS props uc cp ms s bs = .ok s' →
-      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x
-  | [], s, s', h, _, _ => by unfold evalBindingsPS at h; injection h with h; subst h; rfl
+      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
+  | [], s, s', h, _, _ => by unfold evalBindingsPS at h; injection h with h; subst h; exact ⟨rfl, .refl _⟩
   | .mk nm v _ :: rest, s, s', h, x, hx => by
       have hne : x ≠ nm := by intro heq; exact hx (by simp [boundNames, heq])
       have hnv : x ∉ boundNamesVal v := by intro hm; exact hx (by simp [boundNames, hm])
@@ -2074,10 +2153,12 @@ theorem evalBindingsPS_preserves_not_boundNames (ms : List ANFMethod) :
       rw [evalBindingsPS.eq_2] at h
       obtain ⟨⟨val, s1⟩, hV, h⟩ := except_bind_ok h
       have hRest := evalBindingsPS_preserves_not_boundNames ms rest (s1.addBinding nm val) s' h x hnr
+      have hVal := evalValuePS_preserves_not_boundNames ms v s s1 val hV x hnv
       have hNeB : (nm == x) = false := beq_false_of_ne (Ne.symm hne)
-      rw [hRest, lookupBinding_addBinding, hNeB]
+      refine ⟨?_, hRest.2.trans (List.filter_sublist.trans hVal.2)⟩
+      rw [hRest.1, lookupBinding_addBinding, hNeB]
       simp only [Bool.false_eq_true, ↓reduceIte]
-      exact evalValuePS_preserves_not_boundNames ms v s s1 val hV x hnv
+      exact hVal.1
 
 end
 
@@ -2119,6 +2200,7 @@ private theorem constEnvAgrees_after_foldStepPS {ms : List ANFMethod}
 
 private theorem runLoopPS_foldBindings_aux (p : ANFProgram)
     (body : List ANFBinding) (iv : String) (bodyEnv : ConstEnv)
+    (hNoIv : bodyEnv.lookup iv = none)
     (hDisj : ∀ x c, bodyEnv.lookup x = some c → x ∉ boundNames body)
     (hBody : ∀ s, ConstEnvAgrees bodyEnv s →
       evalBindingsPS props uc cp (foldConstants p).methods s (foldBindings bodyEnv body).1 =
@@ -2132,27 +2214,28 @@ private theorem runLoopPS_foldBindings_aux (p : ANFProgram)
       ⟨by unfold runLoopPS; rfl,
        fun s' hEv => by unfold runLoopPS at hEv; injection hEv with hEv; subst hEv; exact h⟩
   | n + 1, s, cur, step, h => by
-      have hWith : ConstEnvAgrees bodyEnv { s with params := (iv, .vBigint cur) :: s.params } :=
-        h.of_bindings_eq rfl
+      have hWith : ConstEnvAgrees bodyEnv (s.enterLoopIter iv cur) :=
+        h.enterLoopIter iv cur hNoIv
       have hStep := hBody _ hWith
-      have hS1 : ∀ s1, evalBindingsPS props uc cp p.methods { s with params := (iv, .vBigint cur) :: s.params } body = .ok s1 →
-          ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+      have hS1 : ∀ s1, evalBindingsPS props uc cp p.methods (s.enterLoopIter iv cur) body = .ok s1 →
+          ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
         intro s1 hB x c hl
-        obtain ⟨v, hv, hb⟩ := h x c hl
+        obtain ⟨v, hv, hb, hsh⟩ := h x c hl
         have hKeep := evalBindingsPS_preserves_not_boundNames props uc cp p.methods body _ s1 hB x (hDisj x c hl)
-        exact ⟨v, hv, hKeep.trans hb⟩
+        exact ⟨v, hv, hKeep.1.trans hb,
+          State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
       refine ⟨?_, ?_⟩
       · unfold runLoopPS
         simp only [Bind.bind, Except.bind]
         rw [hStep]
-        cases hB : evalBindingsPS props uc cp p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsPS props uc cp p.methods (s.enterLoopIter iv cur) body with
         | error _ => rfl
         | ok s1 =>
-            exact (runLoopPS_foldBindings_aux p body iv bodyEnv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).1
+            exact (runLoopPS_foldBindings_aux p body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).1
       · intro s' hEv
         unfold runLoopPS at hEv
         obtain ⟨s1, hB, hEv⟩ := except_bind_ok hEv
-        exact (runLoopPS_foldBindings_aux p body iv bodyEnv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).2 s' hEv
+        exact (runLoopPS_foldBindings_aux p body iv bodyEnv hNoIv hDisj hBody n _ (cur + step) step (hS1 s1 hB)).2 s' hEv
 
 mutual
 
@@ -2164,7 +2247,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
       (∀ val s', evalValuePS props uc cp p.methods s v = .ok (val, s') → ConstEnvAgrees (foldValue env v).2 s')
   | .binOp op l r rt, env, s, h => by
       have hPost : ∀ val s', evalValuePS props uc cp p.methods s (.binOp op l r rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValuePS_bindings_eq_nonNest props uc cp _ _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases hl : env.lookup l with
@@ -2185,7 +2268,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
                   simp [evalValuePS, hRefL, hRefR, hBin, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .unaryOp op o rt, env, s, h => by
       have hPost : ∀ val s', evalValuePS props uc cp p.methods s (.unaryOp op o rt) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValuePS_bindings_eq_nonNest props uc cp _ _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ho : env.lookup o with
@@ -2202,7 +2285,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
               simp [evalValuePS, hRefO, hUn, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .call func args, env, s, h => by
       have hPost : ∀ val s', evalValuePS props uc cp p.methods s (.call func args) = .ok (val, s') → ConstEnvAgrees env s' :=
-        fun val s' hEv => h.of_bindings_eq (evalValuePS_bindings_eq_nonNest props uc cp _ _ s s' val
+        fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val
           (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)
       unfold foldValue
       cases ha : lookupAllConsts env args with
@@ -2219,7 +2302,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
               simp [evalValuePS, hRefs, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | .methodCall obj method args, env, s, h =>
       ⟨by unfold foldValue evalValuePS; exact evalMethodCallPS_foldConstants_eq props uc cp p s obj method args,
-       fun val s' hEv => h.of_bindings_eq (evalValuePS_bindings_eq_nonNest props uc cp _ _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
   | .ifVal cond t e res, env, s, h => by
       simp only [foldValue]
@@ -2265,16 +2348,18 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
           | true => simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl; cases hl
           | false =>
               simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hNotT : x ∉ boundNames t := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCt; cases hCt
               have hNotE : x ∉ boundNames e := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCe; cases hCe
               have hKeep := evalValuePS_preserves_not_boundNames props uc cp p.methods (.ifVal cond t e res) s s' val hEv x
                 (by simp [boundNamesVal, hNotT, hNotE])
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
       have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
         (h.of_deleteMany (boundNames body)).of_delete iv
+      have hNoIv : ((env.deleteMany (boundNames body)).delete iv).lookup iv = none := by
+        rw [ConstEnv.lookup_delete]; simp
       have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
         rw [ConstEnv.lookup_delete] at hl
@@ -2282,7 +2367,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
         · cases hl
         · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
           simp at hl
-      have hRun := runLoopPS_foldBindings_aux props uc cp p body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
+      have hRun := runLoopPS_foldBindings_aux props uc cp p body iv ((env.deleteMany (boundNames body)).delete iv) hNoIv hDisj
         (fun s0 h0 => (evalBindingsPS_foldBindings_eq p body _ s0 h0).1) cnt s st sp hBodyEnv
       have hEq : evalValuePS props uc cp (foldConstants p).methods s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValuePS props uc cp p.methods s (.loop cnt body iv st sp) := by
@@ -2302,10 +2387,10 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
           simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
           have hNotB : x ∉ boundNames body := by
             intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
-          obtain ⟨v, hv, hb⟩ := h x c hl
+          obtain ⟨v, hv, hb, hsh⟩ := h x c hl
           have hKeep := runLoopPS_preserves_not_boundNames_aux props uc cp p.methods body iv
             (evalBindingsPS_preserves_not_boundNames props uc cp p.methods body) cnt s sl st sp hL x hNotB
-          exact ⟨v, hv, hKeep.trans hb⟩
+          exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h
   | .loadConst (.int _), env, s, h | .loadConst (.bool _), env, s, h
   | .loadConst (.bytes _), env, s, h | .loadConst (.refAlias _), env, s, h
@@ -2314,13 +2399,13 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
   | .checkPreimage _ _ _, env, s, h | .deserializeState _, env, s, h
   | .arrayLiteral _, env, s, h =>
       ⟨by first | (unfold foldValue evalValuePS evalValueP; rfl) | (unfold foldValue evalValuePS; rfl),
-       fun val s' hEv => h.of_bindings_eq (evalValuePS_bindings_eq_nonNest props uc cp _ _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
   | .addOutput _ _ _, env, s, h | .addRawOutput _ _, env, s, h
   | .addDataOutput _ _, env, s, h
   | .rawScript _ _ _, env, s, h =>
       ⟨by unfold foldValue evalValuePS; rfl,
-       fun val s' hEv => h.of_bindings_eq (evalValuePS_bindings_eq_nonNest props uc cp _ _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValuePS_bindings_shadow_eq_nonNest props uc cp _ _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
 
 theorem evalBindingsPS_foldBindings_eq (p : ANFProgram) :

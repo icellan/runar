@@ -75,12 +75,14 @@ theorem leaf_of_leafRel {F1 F2 : EvalFam} (L1 : F1.Laws) (L2 : F2.Laws)
           obtain ⟨val2, t2⟩ := q2
           rw [e1, e2] at hl
           obtain ⟨hv, hpa, hpr, ho, htx⟩ := hl
-          have hb1 := L1.leafBind s1 v val1 t1 hNN e1
-          have hb2 := L2.leafBind s2 v val2 t2 hNN e2
+          have ⟨hb1, hs1⟩ := L1.leafBind s1 v val1 t1 hNN e1
+          have ⟨hb2, hs2⟩ := L2.leafBind s2 v val2 t2 hNN e2
           refine ⟨fun _ => hv, hpa, hpr, ho, htx, fun x hx => ?_⟩
-          have hx' := hP.2.2.2.2 x (by simp [hx])
-          unfold State.lookupBinding at hx' ⊢
-          rw [hb1, hb2]; exact hx'
+          have ⟨hxb, hxs⟩ := hP.2.2.2.2 x (by simp [hx])
+          refine ⟨?_, ?_⟩
+          · unfold State.lookupBinding at hxb ⊢
+            rw [hb1, hb2]; exact hxb
+          · rw [hs1, hs2]; exact hxs
 
 theorem lookupParam_congr {N : List String} {s1 s2 : State} (h : PRel N s1 s2) (n : String) :
     s2.lookupParam n = s1.lookupParam n := by
@@ -133,22 +135,25 @@ theorem evalValue_addDataOutput_eq (s : State) (sats sb : String) :
           .ok (.vOpaque ByteArray.empty, { s with outputs := s.outputs ++ [.dataOnly sv' bytes] })) := by
   unfold evalValue; rfl
 
+theorem lookupRef_of_bound {s : State} {x : String} (h : (s.lookupBinding x).isSome = true) :
+    ∃ w, lookupRef s x = .ok w := by
+  obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp h
+  unfold lookupRef State.resolveRef
+  by_cases hsh : s.shadowedIters.contains x = true
+  · rw [hsh]; cases s.lookupParam x with
+    | some v => exact ⟨v, by simp [Option.orElse]⟩
+    | none => exact ⟨w, by simp [hw, Option.orElse]⟩
+  · have hshF : s.shadowedIters.contains x = false := Bool.eq_false_iff.mpr hsh
+    rw [hshF]; exact ⟨w, by simp [hw, Option.orElse]⟩
+
 theorem mapM_lookupRef_ok {s : State} :
     ∀ (xs : List String), (∀ x ∈ xs, (s.lookupBinding x).isSome = true) →
       ∃ vs, xs.mapM (lookupRef s) = .ok vs
   | [], _ => ⟨[], rfl⟩
   | x :: xs, h => by
-      obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp (h x (by simp))
+      obtain ⟨w, hx⟩ := lookupRef_of_bound (h x (by simp))
       obtain ⟨vs, hvs⟩ := mapM_lookupRef_ok xs (fun y hy => h y (by simp [hy]))
-      refine ⟨w :: vs, ?_⟩
-      have hx : lookupRef s x = .ok w := by
-        unfold lookupRef State.resolveRef; simp [hw, Option.orElse]
-      simp [List.mapM_cons, hx, hvs, Bind.bind, Except.bind, Pure.pure, Except.pure]
-
-theorem lookupRef_of_bound {s : State} {x : String} (h : (s.lookupBinding x).isSome = true) :
-    ∃ w, lookupRef s x = .ok w := by
-  obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp h
-  exact ⟨w, by unfold lookupRef State.resolveRef; simp [hw, Option.orElse]⟩
+      exact ⟨w :: vs, by simp [List.mapM_cons, hx, hvs, Bind.bind, Except.bind, Pure.pure, Except.pure]⟩
 
 /-! ## Core evaluator (`evalValue` / `evalBindings` / `runLoop`) -/
 
@@ -285,9 +290,9 @@ theorem coreLaws : coreFam.Laws where
     show runLoop (n + 1) b iv s cur step = Except.bind (evalBindings _ b) (fun s' => runLoop n b iv _ (cur + step) step)
     rw [runLoop.eq_2]
     dsimp only
-    cases evalBindings { s with params := (iv, .vBigint cur) :: s.params } b <;> rfl
+    cases evalBindings (s.enterLoopIter iv cur) b <;> rfl
   leafBind s v val s' hNN h :=
-    evalValue_bindings_eq_nonNest v s s' val (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
+    evalValue_bindings_shadow_eq_nonNest v s s' val (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
   safe B s v hS hB := safe_core B s v hS hB
 
 theorem corePair : PairOK coreFam coreFam where
@@ -405,9 +410,9 @@ theorem pLaws (ms : List ANFMethod) : (pFam ms).Laws where
       Except.bind (evalBindingsP ms _ b) (fun s' => runLoopP ms n b iv _ (cur + step) step)
     rw [runLoopP.eq_2]
     dsimp only
-    cases evalBindingsP ms { s with params := (iv, .vBigint cur) :: s.params } b <;> rfl
+    cases evalBindingsP ms (s.enterLoopIter iv cur) b <;> rfl
   leafBind s v val s' hNN h :=
-    evalValueP_bindings_eq_nonNest ms v s s' val (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
+    evalValueP_bindings_shadow_eq_nonNest ms v s s' val (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
   safe B s v hS hB := by
     have hNM : ∀ o m a, v ≠ .methodCall o m a := by
       intro o m a heq; subst heq; simp [isSafeToDrop] at hS
@@ -625,7 +630,7 @@ theorem ncLaws : (ncFam props uc cp).Laws where
   runS b iv n s cur step := by
     show runLoopPSNoCall props uc cp iv b (n + 1) s cur step = _; rw [runLoopPSNoCall.eq_2]; rfl
   leafBind s v val s' hNN h :=
-    evalValuePSNoCall_bindings_eq_nonNest props uc cp v s s' val
+    evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp v s s' val
       (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
   safe B s v hS hB := by
     have hC : isCoreLeafNC v = true := by
@@ -703,7 +708,7 @@ theorem psLaws (ms : List ANFMethod) : (psFam props uc cp ms).Laws where
   runS b iv n s cur step := by
     show runLoopPS props uc cp ms iv b (n + 1) s cur step = _; rw [runLoopPS.eq_2]; rfl
   leafBind s v val s' hNN h :=
-    evalValuePS_bindings_eq_nonNest props uc cp ms v s s' val
+    evalValuePS_bindings_shadow_eq_nonNest props uc cp ms v s s' val
       (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
   safe B s v hS hB := by
     have hNM : ∀ o m a, v ≠ .methodCall o m a := by

@@ -1912,24 +1912,24 @@ theorem evalBindings_verifyWOTSPlusMethod_ok (msg sig pubkey : ByteArray) :
   have e0 : evalValue { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)] }
       (.loadParam "msg") = .ok (.vBytes msg, { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)] }) := by
     rw [evalValue]; rfl
-  rw [e0]; dsimp only [Bind.bind, Except.bind, State.addBinding]
+  rw [e0]; dsimp only [Bind.bind, Except.bind, State.addBinding, List.filter]
   rw [ANF.Eval.evalBindings]
   have e1 : evalValue { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)], bindings := [("t0", .vBytes msg)] }
       (.loadParam "sig") = .ok (.vBytes sig, { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)], bindings := [("t0", .vBytes msg)] }) := by
     rw [evalValue]; rfl
-  rw [e1]; dsimp only [Bind.bind, Except.bind, State.addBinding]
+  rw [e1]; dsimp only [Bind.bind, Except.bind, State.addBinding, List.filter]
   rw [ANF.Eval.evalBindings]
   have e2 : evalValue { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)], bindings := [("t1", .vBytes sig), ("t0", .vBytes msg)] }
       (.loadParam "pubkey") = .ok (.vBytes pubkey, { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)], bindings := [("t1", .vBytes sig), ("t0", .vBytes msg)] }) := by
     rw [evalValue]; rfl
-  rw [e2]; dsimp only [Bind.bind, Except.bind, State.addBinding]
+  rw [e2]; dsimp only [Bind.bind, Except.bind, State.addBinding, List.filter]
   rw [ANF.Eval.evalBindings]
   have e3 : evalValue { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)], bindings := [("t2", .vBytes pubkey), ("t1", .vBytes sig), ("t0", .vBytes msg)] }
       (.call "verifyWOTSPlus" ["t0", "t1", "t2"]) =
       .ok (.vBool (WotsPlusSpec.verifyWOTSPlus sha256 msg sig pubkey),
            { params := [("msg", .vBytes msg), ("sig", .vBytes sig), ("pubkey", .vBytes pubkey)], bindings := [("t2", .vBytes pubkey), ("t1", .vBytes sig), ("t0", .vBytes msg)] }) := by
     rw [evalValue]; rfl
-  rw [e3]; dsimp only [Bind.bind, Except.bind, State.addBinding]
+  rw [e3]; dsimp only [Bind.bind, Except.bind, State.addBinding, List.filter]
   rw [ANF.Eval.evalBindings]
   cases h : WotsPlusSpec.verifyWOTSPlus sha256 msg sig pubkey with
   | true =>

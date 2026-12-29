@@ -135,7 +135,8 @@ private theorem slhDsaWallet_eval_isOk_iff (slhPk msg sig : ByteArray) :
     ANF.Eval.State.addBinding, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     HOrElse.hOrElse, OrElse.orElse, Option.orElse,
-    List.mapM_cons, List.mapM_nil, List.find?, Option.map, String.reduceBEq,
+    List.mapM_cons, List.mapM_nil, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, Option.map, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
   rw [hCall]
   cases Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params128s msg sig slhPk with
@@ -289,16 +290,19 @@ private theorem schnorrZkp_eval_isOk_iff (pubKey rPoint : ByteArray) (s e : Int)
     ANF.Eval.State.addBinding, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     HOrElse.hOrElse, OrElse.orElse, Option.orElse,
-    List.mapM_cons, List.mapM_nil, List.find?, Option.map, String.reduceBEq,
+    List.mapM_cons, List.mapM_nil, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, Option.map, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure, hGen, hMul]
   cases hMulV : ecMulValid pubKey with
   | false => simp [Except.isOk, Except.toBool]
   | true =>
-      simp only [↓reduceIte, List.find?, String.reduceBEq, hAdd]
+      simp only [↓reduceIte, List.find?, List.filter_nil, List.contains_nil,
+        Bool.false_eq_true, String.reduceBEq, hAdd]
       cases hAddV : ecAddValid rPoint (Crypto.ecMul pubKey e) with
       | false => simp [Except.isOk, Except.toBool]
       | true =>
-          simp only [↓reduceIte, List.find?, String.reduceBEq, ANF.Eval.evalBinOp,
+          simp only [↓reduceIte, List.find?, List.filter_nil, List.contains_nil,
+            Bool.false_eq_true, String.reduceBEq, ANF.Eval.evalBinOp,
             ANF.Eval.Value.asBytes?, Pure.pure, Except.pure, true_and]
           cases hEq : decide ((Crypto.ecMulGen s).toList = (ecAddDirect rPoint (Crypto.ecMul pubKey e)).toList) with
           | false =>
@@ -471,7 +475,8 @@ private theorem rabinOracle_eval_isOk_iff (rabinPk msg sig pad : ByteArray) :
     ANF.Eval.State.addBinding, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     HOrElse.hOrElse, OrElse.orElse, Option.orElse,
-    List.mapM_cons, List.mapM_nil, List.find?, Option.map, String.reduceBEq,
+    List.mapM_cons, List.mapM_nil, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, Option.map, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
   rw [hCall]
   by_cases hPad : 0 ≤ padI ∧ padI < 65536
@@ -653,7 +658,8 @@ private theorem p384Wallet_eval_isOk_of_call_ok (p384Pk msg sig : ByteArray) (b 
     ANF.Eval.State.addBinding, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     HOrElse.hOrElse, OrElse.orElse, Option.orElse,
-    List.mapM_cons, List.mapM_nil, List.find?, Option.map, String.reduceBEq,
+    List.mapM_cons, List.mapM_nil, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, Option.map, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure, hCall]
   cases b <;> rfl
 
@@ -667,7 +673,8 @@ private theorem p384Wallet_eval_isOk_of_call_err (p384Pk msg sig : ByteArray) (e
     ANF.Eval.State.addBinding, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     HOrElse.hOrElse, OrElse.orElse, Option.orElse,
-    List.mapM_cons, List.mapM_nil, List.find?, Option.map, String.reduceBEq,
+    List.mapM_cons, List.mapM_nil, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, Option.map, String.reduceBEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure, hCall]
   rfl
 

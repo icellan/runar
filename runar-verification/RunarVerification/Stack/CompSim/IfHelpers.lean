@@ -727,7 +727,9 @@ def adoptDeclaredTags (smParent : StackMap) (tagsWith : List SlotTag) (results :
             | none => some (m, ts, sink)
   match st1 with
   | none => none
-  | some (m1, ts1, sinkBelow) => sinkResultTags n sinkBelow m1 ts1
+  | some (m1, ts1, sinkBelow) =>
+      if Lower.sinkWindowHasResultName n sinkBelow results m1 then none
+      else sinkResultTags n sinkBelow m1 ts1
 
 private theorem runOps_adoptPhase1_fold (n : Nat) :
     ∀ (names : List String) (ops0 : List StackOp) (m0 : StackMap) (t0 : List SlotTag) (sink0 : Nat)
@@ -819,6 +821,10 @@ theorem runOps_adoptDeclaredResults {smParent : StackMap} {tagsWith : List SlotT
   | some triple =>
       rcases triple with ⟨m1, ts1, sinkBelow⟩
       simp only [hSt1] at hChk
+      cases hWin : Lower.sinkWindowHasResultName results.length sinkBelow results m1 with
+      | true => simp [hWin] at hChk
+      | false =>
+      simp only [hWin, Bool.false_eq_true, ↓reduceIte] at hChk
       have ⟨hM1, hS1, tail1, stk1, hOps1, hRun1, hAlt1, hPr1, hOut1, hPre1, hInv1⟩ :=
         runOps_adoptPhase1_fold results.length results.reverse [] (results.foldl StackMap.push smParent)
           tagsWith 0 anf stkWith m1 ts1 sinkBelow hInv hSt1
@@ -853,6 +859,7 @@ theorem runOps_adoptDeclaredResults {smParent : StackMap} {tagsWith : List SlotT
           rw [hfeq]
           exact hPair
         rw [hF _ (fun x name => by cases x.2.1.findFrom? results.length name <;> rfl)]
+        simp [hWin]
       dsimp only
       rw [hRes]
       dsimp only
@@ -1154,6 +1161,10 @@ theorem adoptDeclaredResults_snd_eq {smParent smF : StackMap} {tagsWith tagsF : 
   | some triple =>
       rcases triple with ⟨m1, ts1, sinkBelow⟩
       simp only [hSt1] at h
+      cases hWin : Lower.sinkWindowHasResultName results.length sinkBelow results m1 with
+      | true => simp [hWin] at h
+      | false =>
+      simp only [hWin, Bool.false_eq_true, ↓reduceIte] at h
       have ⟨hM1, hS1⟩ := adoptPhase1_fold_snd_eq results.length results.reverse []
         (results.foldl StackMap.push smParent) m1 tagsWith ts1 0 sinkBelow hSt1
       have hSmF := sinkResultBlock_snd_eq h
@@ -1178,11 +1189,17 @@ theorem adoptDeclaredResults_snd_eq {smParent smF : StackMap} {tagsWith tagsF : 
             match x.2.1.findFrom? results.length name with
             | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, if d - results.length < x.2.2 then x.2.2 - 1 else d - results.length)
             | none => (x.1, x.2.1, x.2.2)) →
-          (Lower.sinkResultBlock results.length
-            (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.2
-            (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.1).2 = smF := by
+          (if Lower.sinkWindowHasResultName results.length
+              (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.2 results
+              (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.1
+            then ([StackOp.opcode "OP_RUNAR_F0031_STALE_RESULT_LIFT"],
+              (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.1)
+            else Lower.sinkResultBlock results.length
+              (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.2
+              (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.1).2 = smF := by
         intro f hf
         rw [hF f hf]
+        simp only [hWin, Bool.false_eq_true, ↓reduceIte]
         exact hSmF
       exact hG _ (fun x name => by cases x.2.1.findFrom? results.length name <;> simp)
 

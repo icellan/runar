@@ -776,11 +776,10 @@ theorem replayGuard_activePin_rejects_replay
   | false => rfl
   | true =>
       obtain ⟨_, _, _, _, _, old2, hDes2, hGt, _⟩ := hImpl hAcc
-      rw [hCurState] at hDes2
-      injection hDes2 with hList
-      injection hList with hPair _
-      injection hPair with _ hVal
-      injection hVal with hEq
+      clear hWF hCompileHex hVer hSplit hUses hOracle hCodeLen hEntry hGates hPinTop hImpl hAcc
+      have hEq : (Except.ok [("nonce", Value.vBigint oldNonce)] : ANF.Eval.EvalResult (List (String × Value))) =
+          .ok [("nonce", Value.vBigint old2)] := hCurState.symm.trans hDes2
+      have hEqN : oldNonce = old2 := by cases hEq; rfl
       omega
 
 /-- **Wave 47a Headline Theorem 2c (R-095 / N-051 Active-Pin Anti-Truncation Corollary):**
@@ -1117,7 +1116,8 @@ private theorem wotsWallet_anf_eval_isSome_iff (wotsPk msg wotsSig : ByteArray) 
     simp only [wotsWalletSpendMethod, evalBindingsP, evalValueP,
       ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, ANF.Eval.State.lookupBinding,
       ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding, lookupRef, s0,
-      List.find?, Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse, String.reduceBEq,
+      List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+      Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse, String.reduceBEq,
       List.mapM_cons, List.mapM_nil, Pure.pure, Except.pure, Bind.bind, Except.bind]
     rw [hCall]; dsimp only
     cases Crypto.verifyWOTSPlus msg wotsSig wotsPk <;> rfl

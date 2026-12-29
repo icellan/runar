@@ -67,7 +67,7 @@ def PropsInv (props : List ANFProperty) (untouched : List String)
 def TypedBind (γB : List (String × ValType)) (anf : ANF.Eval.State) : Prop :=
   ∀ (nm : String) (t : ValType),
     lookupType γB nm = some t →
-    ∃ v, anf.lookupBinding nm = some v ∧ valMatchesType v t
+    ∃ v, anf.lookupBinding nm = some v ∧ anf.shadowedIters.contains nm = false ∧ valMatchesType v t
 
 def TypedParam (γP : List (String × ValType)) (anf : ANF.Eval.State) : Prop :=
   ∀ (nm : String) (t : ValType),
@@ -211,10 +211,10 @@ theorem lookupProp_setProp_ne (anf : ANF.Eval.State) (pn nm : String) (v : Value
           simp [hbf, ih]
 
 theorem lookupRef_of_lookupBinding {anf : ANF.Eval.State} {nm : String} {v : Value}
-    (h : anf.lookupBinding nm = some v) :
+    (h : anf.lookupBinding nm = some v) (hSh : anf.shadowedIters.contains nm = false) :
     ANF.Eval.lookupRef anf nm = .ok v := by
   unfold ANF.Eval.lookupRef ANF.Eval.State.resolveRef
-  simp [h]
+  rw [hSh]; simp [h]
 
 theorem typedBind_addBinding {γB : List (String × ValType)} {anf : ANF.Eval.State}
     (hT : TypedBind γB anf) (bn : String) (v : Value) (t : ValType) (hM : valMatchesType v t) :
@@ -226,11 +226,13 @@ theorem typedBind_addBinding {γB : List (String × ValType)} {anf : ANF.Eval.St
   · subst hEq
     simp only [beq_self_eq_true, Option.map_some, Option.some.injEq] at hLk
     subst hLk
-    exact ⟨v, lookupBinding_addBinding_self anf bn v, hM⟩
+    exact ⟨v, lookupBinding_addBinding_self anf bn v,
+      ANF.Eval.State.shadowedIters_contains_addBinding_self anf bn v, hM⟩
   · have hb : (bn == nm) = false := beq_false_of_ne hEq
     simp only [hb] at hLk
-    obtain ⟨v0, hv0, hm0⟩ := hT nm tn hLk
-    exact ⟨v0, by rw [lookupBinding_addBinding_ne anf bn nm v (Ne.symm hEq)]; exact hv0, hm0⟩
+    obtain ⟨v0, hv0, hsh0, hm0⟩ := hT nm tn hLk
+    exact ⟨v0, by rw [lookupBinding_addBinding_ne anf bn nm v (Ne.symm hEq)]; exact hv0,
+      by rw [ANF.Eval.State.shadowedIters_contains_addBinding_ne anf bn nm v (Ne.symm hEq)]; exact hsh0, hm0⟩
 
 theorem typedBind_addBinding_untyped {γB : List (String × ValType)} {anf : ANF.Eval.State}
     (hT : TypedBind γB anf) (bn : String) (v : Value) :
@@ -266,8 +268,77 @@ theorem typedBind_addBinding_untyped {γB : List (String × ValType)} {anf : ANF
           · have hb : (k == nm) = false := beq_false_of_ne hkm
             simp only [hb] at hLk ⊢
             exact ih hLk
-  obtain ⟨v0, hv0, hm0⟩ := hT nm tn hOrig
-  exact ⟨v0, by rw [lookupBinding_addBinding_ne anf bn nm v hNe]; exact hv0, hm0⟩
+  obtain ⟨v0, hv0, hsh0, hm0⟩ := hT nm tn hOrig
+  exact ⟨v0, by rw [lookupBinding_addBinding_ne anf bn nm v hNe]; exact hv0,
+    by rw [ANF.Eval.State.shadowedIters_contains_addBinding_ne anf bn nm v hNe]; exact hsh0, hm0⟩
+
+theorem typedBind_enterLoopIter {γB : List (String × ValType)} {anf : ANF.Eval.State}
+    (hT : TypedBind γB anf) (iterVar : String) (cur : Int) :
+    TypedBind (γB.filter (fun p => p.1 != iterVar)) (anf.enterLoopIter iterVar cur) := by
+  intro nm tn hLk
+  have hNe : nm ≠ iterVar := by
+    intro hEq; subst hEq
+    unfold lookupType at hLk
+    cases hF : (γB.filter (fun p => p.1 != nm)).find? (fun p => p.1 == nm) with
+    | none => simp [hF] at hLk
+    | some kv =>
+        have hMem := List.mem_of_find?_eq_some hF
+        have hEqK : kv.1 = nm := beq_iff_eq.mp (by simpa using List.find?_some hF)
+        simp only [List.mem_filter, bne_iff_ne] at hMem
+        exact hMem.2 hEqK
+  have hOrig : lookupType γB nm = some tn := by
+    clear hT; unfold lookupType at hLk ⊢
+    induction γB with
+    | nil => simp at hLk
+    | cons p rest ih =>
+        rcases p with ⟨k, tk⟩
+        by_cases hk : k = iterVar
+        · subst hk
+          have hb : (k == nm) = false := beq_false_of_ne (Ne.symm hNe)
+          simp only [List.filter_cons, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hLk
+          simp only [List.find?_cons, hb]; exact ih hLk
+        · have hbn : (k != iterVar) = true := bne_iff_ne.mpr hk
+          simp only [List.filter_cons, hbn, ↓reduceIte, List.find?_cons] at hLk ⊢
+          by_cases hkm : k = nm
+          · subst hkm; simp at hLk ⊢; exact hLk
+          · have hb : (k == nm) = false := beq_false_of_ne hkm
+            simp only [hb] at hLk ⊢; exact ih hLk
+  obtain ⟨v0, hv0, hsh0, hm0⟩ := hT nm tn hOrig
+  exact ⟨v0, hv0, by rw [ANF.Eval.State.shadowedIters_contains_enterLoopIter_ne anf iterVar nm cur hNe]; exact hsh0, hm0⟩
+
+theorem typedBind_exitLoopIter {γB : List (String × ValType)} {anf : ANF.Eval.State}
+    (hT : TypedBind γB anf) (iterVar : String) :
+    TypedBind (γB.filter (fun p => p.1 != iterVar)) (anf.exitLoopIter iterVar) := by
+  intro nm tn hLk
+  have hNe : nm ≠ iterVar := by
+    intro hEq; subst hEq
+    unfold lookupType at hLk
+    cases hF : (γB.filter (fun p => p.1 != nm)).find? (fun p => p.1 == nm) with
+    | none => simp [hF] at hLk
+    | some kv =>
+        have hMem := List.mem_of_find?_eq_some hF
+        have hEqK : kv.1 = nm := beq_iff_eq.mp (by simpa using List.find?_some hF)
+        simp only [List.mem_filter, bne_iff_ne] at hMem
+        exact hMem.2 hEqK
+  have hOrig : lookupType γB nm = some tn := by
+    clear hT; unfold lookupType at hLk ⊢
+    induction γB with
+    | nil => simp at hLk
+    | cons p rest ih =>
+        rcases p with ⟨k, tk⟩
+        by_cases hk : k = iterVar
+        · subst hk
+          have hb : (k == nm) = false := beq_false_of_ne (Ne.symm hNe)
+          simp only [List.filter_cons, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hLk
+          simp only [List.find?_cons, hb]; exact ih hLk
+        · have hbn : (k != iterVar) = true := bne_iff_ne.mpr hk
+          simp only [List.filter_cons, hbn, ↓reduceIte, List.find?_cons] at hLk ⊢
+          by_cases hkm : k = nm
+          · subst hkm; simp at hLk ⊢; exact hLk
+          · have hb : (k == nm) = false := beq_false_of_ne hkm
+            simp only [hb] at hLk ⊢; exact ih hLk
+  obtain ⟨v0, hv0, hsh0, hm0⟩ := hT nm tn hOrig
+  exact ⟨v0, hv0, by rw [ANF.Eval.State.shadowedIters_contains_exitLoopIter_ne anf iterVar nm hNe]; exact hsh0, hm0⟩
 
 theorem typedProp_setProp {γProp : List (String × ValType)} {anf : ANF.Eval.State}
     (hT : TypedProp γProp anf) (pn : String) (v : Value) (t : ValType)
@@ -1264,7 +1335,7 @@ theorem runOps_addOutputVals_stateful {cp : ByteArray}
                       simp only [hTb, ↓reduceIte] at hChk
                       have hTagB : tags[d]? = some .bind := by simpa using hTb
                       have hDPos : d ≠ 0 := by intro h0; subst h0; rw [hTopDead] at hTagB; cases hTagB
-                      obtain ⟨val, hLookV, _⟩ := hTB v vt hTy
+                      obtain ⟨val, hLookV, hShV, _⟩ := hTB v vt hTy
                       let c := Lower.operandConsume lu outerProt v allOps ci
                       have hLoad := runOps_loadBind c hInv hD hTagB hLookV
                       let rest1 := if c then rest.eraseIdx (d - 1) else rest
@@ -1302,7 +1373,7 @@ theorem runOps_addOutputVals_stateful {cp : ByteArray}
                           [.opcode "OP_CAT"] ++
                           (addOutputStateValuesLiveStruct ci lu outerProt allOps smCat vs ps).1 := by
                         simp [List.append_assoc]
-                      have hRefV : ANF.Eval.lookupRef anf v = .ok val := lookupRef_of_lookupBinding hLookV
+                      have hRefV : ANF.Eval.lookupRef anf v = .ok val := lookupRef_of_lookupBinding hLookV hShV
                       -- Build dummy next state to extract `vs.mapM` even if `serializeStateFieldChecked` errors
                       cases hSer : serializeStateFieldChecked p val with
                       | error e =>

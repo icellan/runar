@@ -633,6 +633,25 @@ def trimArmToDepth (k target : Nat) : Nat → StackMap → (List StackOp × Stac
       else
         ([], sm)
 
+/-- X-0032: detects whether `trimArmToDepth` would discard a slot carrying a name
+read after the conditional (`protectedRefs`) that is not in `results` while a
+deeper copy of that name remains on the arm stack. Mirrors `05-stack-lower.ts:3461-3485`. -/
+def trimArmHasDoomedProtected (protectedRefs results : List String) (k target : Nat) :
+    Nat → StackMap → Bool
+  | 0, _ => false
+  | fuel + 1, sm =>
+      if sm.length > target then
+        let doomedHit : Bool :=
+          match sm[k]? with
+          | some (some nm) =>
+              listContains protectedRefs nm && !listContains results nm && sm.countName nm > 1
+          | _ => false
+        if doomedHit then true
+        else
+          let (_, sm') := dropSlotAtDepth sm k
+          trimArmHasDoomedProtected protectedRefs results k target fuel sm'
+      else false
+
 /-- Worker for `inheritedModel`. `skipped` records, per name, how many
 occurrences have already been dropped — the reference decrements a shared
 `excess` map instead, which is the same thing counted from the other end. -/
@@ -1027,6 +1046,35 @@ theorem sinkResultBlock_zero (n : Nat) (sm : StackMap) :
     sinkResultBlock n 0 sm = ([], sm) := by
   unfold sinkResultBlock; simp
 
+/-- F-0031: detects whether the `sinkBelow` window `[n, n + sinkBelow)` beneath
+the adopted `results` block holds a dead slot carrying one of `results`'s names.
+Lifting that slot would place a stale copy above the adopted result. Mirrors
+`05-stack-lower.ts:3787-3799`. -/
+def sinkWindowHasResultName (n sinkBelow : Nat) (results : List String) (sm : StackMap) : Bool :=
+  if sinkBelow == 0 then false
+  else (List.range sinkBelow).any fun j =>
+    match sm[n + j]? with
+    | some (some nm) => listContains results nm
+    | _ => false
+
+/-- X-0032 (zero-result route): detects whether fallback adoption of an `if`
+result under `bindingName` would hide a local reassigned only inside a nested
+conditional of one arm while the parent still holds an earlier copy of that
+local (`05-stack-lower.ts:3698-3713, 3862-3925`). -/
+def hasStaleFallbackAdopt (props : List ANFProperty) (bindingName : String)
+    (protectedRefs : List String) (smParent smThn smEls : StackMap) : Bool :=
+  let sameProp : Bool :=
+    match smThn[0]?, smEls[0]? with
+    | some (some t), some (some e) =>
+        t == e && t != bindingName && props.any (·.name == t) && (smParent.depth? t).isSome
+    | _, _ => false
+  let checkArm (smArm : StackMap) : Bool :=
+    match smArm[0]? with
+    | some (some top) =>
+        top != bindingName && listContains protectedRefs top && (smParent.depth? top).isSome
+    | _ => false
+  !sameProp && (checkArm smThn || checkArm smEls)
+
 /--
 Adopt a multi-result `if`'s DECLARED result slots into the stack map.
 
@@ -1061,8 +1109,11 @@ def adoptDeclaredResults (sm : StackMap) (results : List String) :
              m.removeAtDepth d,
              if crossed < sink then sink - 1 else crossed)
         | none   => (ops, m, sink)
-  -- Phase 2: restore the inherited layout (issue #149).
-  let (sinkOps, mF) := sinkResultBlock n sinkBelow m
+  -- Phase 2: restore the inherited layout (issue #149), refusing F-0031 stale lift.
+  let (sinkOps, mF) :=
+    if sinkWindowHasResultName n sinkBelow results m then
+      ([.opcode "OP_RUNAR_F0031_STALE_RESULT_LIFT"], m)
+    else sinkResultBlock n sinkBelow m
   (ops ++ sinkOps, mF)
 
 /--
@@ -5786,7 +5837,7 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
           let elsDepth := smElsAfter.length
           let inhModel := inheritedModel smBranch smThnAfter
           let padsBelow : Bool := results.isEmpty && !thn.isEmpty && !els.isEmpty
-          let (extraEls, _smElsPad) :=
+          let (extraEls, smElsPad) :=
             padArm padsBelow (smElsAfter == inhModel) (thnDepth - elsDepth) smElsAfter
           let (extraThn, smThnPad) :=
             padArm padsBelow (smThnAfter == inhModel) (elsDepth - thnDepth) smThnAfter
@@ -5864,13 +5915,17 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
               -- term, exactly as the `results` match above does.
               match els with
               | _ :: _ =>
-                  let smPostIf : StackMap :=
-                    if smThnPad.length > smParentReconciled.length then
-                      smParentReconciled.push bindingName
-                    else
-                      smParentReconciled
-                  (condOps ++ [.ifOp (thnFinalOps ++ thnRestoreOps) elseOpt],
-                   smPostIf, localBindings)
+                  if smThnPad.length > smParentReconciled.length &&
+                      hasStaleFallbackAdopt props bindingName innerProtected smParentReconciled smThnPad smElsPad then
+                    ([.opcode "OP_RUNAR_X0032_STALE_NESTED_REASSIGN"], smParentReconciled.push bindingName, localBindings)
+                  else
+                    let smPostIf : StackMap :=
+                      if smThnPad.length > smParentReconciled.length then
+                        smParentReconciled.push bindingName
+                      else
+                        smParentReconciled
+                    (condOps ++ [.ifOp (thnFinalOps ++ thnRestoreOps) elseOpt],
+                     smPostIf, localBindings)
               | [] =>
               -- Issue #99 Bug 1: N ≥ 2 results first. TS reaches its
               -- single-result branches only after `nResults >= 2` declines
@@ -5938,13 +5993,17 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                      ++ cleanupOps,
                    smPostIf, localBindings)
               | none =>
-              let smPostIf : StackMap :=
-                if smThnPad.length > smParentReconciled.length then
-                  smParentReconciled.push bindingName
-                else
-                  smParentReconciled
-              (condOps ++ [.ifOp (thnFinalOps ++ thnRestoreOps) elseOpt],
-               smPostIf, localBindings)
+              if smThnPad.length > smParentReconciled.length &&
+                  hasStaleFallbackAdopt props bindingName innerProtected smParentReconciled smThnPad smElsPad then
+                ([.opcode "OP_RUNAR_X0032_STALE_NESTED_REASSIGN"], smParentReconciled.push bindingName, localBindings)
+              else
+                let smPostIf : StackMap :=
+                  if smThnPad.length > smParentReconciled.length then
+                    smParentReconciled.push bindingName
+                  else
+                    smParentReconciled
+                (condOps ++ [.ifOp (thnFinalOps ++ thnRestoreOps) elseOpt],
+                 smPostIf, localBindings)
           | _ :: _ =>
               -- Issue #150: with DECLARED results, TS trims each arm down to
               -- the parent's surviving depth plus the K result slots
@@ -5962,6 +6021,10 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
               let nDeclared := results.length
               let consumedFromParent := consumedCount smBranch smThnAfter
               let targetDepth := smBranch.length - consumedFromParent + nDeclared
+              if trimArmHasDoomedProtected innerProtected results nDeclared targetDepth smThnAfter.length smThnAfter ||
+                  trimArmHasDoomedProtected innerProtected results nDeclared targetDepth smElsAfter.length smElsAfter then
+                ([.opcode "OP_RUNAR_X0032_STALE_NESTED_REASSIGN"], smParentReconciled, localBindings)
+              else
               let (thnTrimOps, smThnTrim) :=
                 trimArmToDepth nDeclared targetDepth smThnAfter.length smThnAfter
               let (elsTrimOps, smElsTrim) :=

@@ -136,9 +136,9 @@ def runLoopPFuel (fuel : Nat) (methods : List ANFMethod) :
     Nat → List ANFBinding → String → State → Int → Int → EvalResult State
   | 0, _, _, s, _, _ => .ok s
   | remaining + 1, body, iterVar, s, cur, step => do
-      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       let sNext ← evalBindingsPFuel fuel methods withIter body
-      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      let stripped : State := sNext.exitLoopIter iterVar
       runLoopPFuel fuel methods remaining body iterVar stripped (cur + step) step
 termination_by rem body => (fuel, sizeOf body, rem)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
@@ -255,12 +255,12 @@ theorem runLoopPFuel_eq_runLoop (fuel : Nat) (methods : List ANFMethod) :
   | n + 1, body, iterVar, hNo, s, cur, step => by
       unfold runLoopPFuel runLoop
       dsimp only [Bind.bind, Except.bind]
-      rw [evalBindingsPFuel_eq_evalBindings fuel methods { s with params := (iterVar, .vBigint cur) :: s.params } body hNo]
-      cases evalBindings { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      rw [evalBindingsPFuel_eq_evalBindings fuel methods (s.enterLoopIter iterVar cur) body hNo]
+      cases evalBindings (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok sNext =>
           exact runLoopPFuel_eq_runLoop fuel methods n body iterVar hNo
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+            (sNext.exitLoopIter iterVar) (cur + step) step
 
 end
 
@@ -334,12 +334,12 @@ theorem runLoopPFuel_eq_runLoopP (fuel : Nat) (methods : List ANFMethod) :
   | n + 1, body, iterVar, hD1, s, cur, step => by
       unfold runLoopPFuel runLoopP
       dsimp only [Bind.bind, Except.bind]
-      rw [evalBindingsPFuel_eq_evalBindingsP fuel methods { s with params := (iterVar, .vBigint cur) :: s.params } body hD1]
-      cases evalBindingsP methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      rw [evalBindingsPFuel_eq_evalBindingsP fuel methods (s.enterLoopIter iterVar cur) body hD1]
+      cases evalBindingsP methods (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok sNext =>
           exact runLoopPFuel_eq_runLoopP fuel methods n body iterVar hD1
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+            (sNext.exitLoopIter iterVar) (cur + step) step
 
 end
 
@@ -421,9 +421,9 @@ def runLoopPSFuel (props : List ANFProperty) (usesCodePart : Bool) (codePart : B
     Nat → State → Int → Int → EvalResult State
   | 0, s, _, _ => .ok s
   | remaining + 1, s, cur, step => do
-      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let withIter : State := s.enterLoopIter iterVar cur
       let sNext ← evalBindingsPSFuel props usesCodePart codePart fuel methods withIter body
-      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      let stripped : State := sNext.exitLoopIter iterVar
       runLoopPSFuel props usesCodePart codePart fuel methods iterVar body remaining stripped (cur + step) step
 termination_by rem => (fuel, sizeOf body, rem)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
@@ -545,12 +545,12 @@ theorem runLoopPSFuel_eq_runLoopPSNoCall (props : List ANFProperty) (uc : Bool)
       unfold runLoopPSFuel runLoopPSNoCall
       dsimp only [Bind.bind, Except.bind]
       rw [evalBindingsPSFuel_eq_evalBindingsPSNoCall props uc cp fuel methods
-            { s with params := (iterVar, .vBigint cur) :: s.params } body hNo]
-      cases evalBindingsPSNoCall props uc cp { s with params := (iterVar, .vBigint cur) :: s.params } body with
+            (s.enterLoopIter iterVar cur) body hNo]
+      cases evalBindingsPSNoCall props uc cp (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok sNext =>
           exact runLoopPSFuel_eq_runLoopPSNoCall props uc cp fuel methods iterVar body hNo n
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+            (sNext.exitLoopIter iterVar) (cur + step) step
 
 end
 
@@ -629,12 +629,12 @@ theorem runLoopPSFuel_eq_runLoopPS (props : List ANFProperty) (uc : Bool)
       unfold runLoopPSFuel runLoopPS
       dsimp only [Bind.bind, Except.bind]
       rw [evalBindingsPSFuel_eq_evalBindingsPS props uc cp fuel methods
-            { s with params := (iterVar, .vBigint cur) :: s.params } body hD1]
-      cases evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+            (s.enterLoopIter iterVar cur) body hD1]
+      cases evalBindingsPS props uc cp methods (s.enterLoopIter iterVar cur) body with
       | error e => rfl
       | ok sNext =>
           exact runLoopPSFuel_eq_runLoopPS props uc cp fuel methods iterVar body hD1 n
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+            (sNext.exitLoopIter iterVar) (cur + step) step
 
 end
 

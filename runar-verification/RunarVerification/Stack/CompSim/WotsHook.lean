@@ -2711,10 +2711,13 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                     ANF.Eval.lookupRef, hResM, hResS, hResP, hCallW,
                                                                                                                     Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                                                                   rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_assert]
-                                                                                                                  simp only [ANF.Eval.lookupRef, ANF.Eval.State.addBinding,
-                                                                                                                    ANF.Eval.State.resolveRef, ANF.Eval.State.lookupBinding,
-                                                                                                                    List.find?_cons, beq_self_eq_true, Option.map_some,
-                                                                                                                    HOrElse.hOrElse, OrElse.orElse, Option.orElse]
+                                                                                                                  have hResW :
+                                                                                                                      (anf1.addBinding bnW (.vBool (Crypto.WotsPlusSpec.verifyWOTSPlus ANF.Eval.Crypto.sha256 msg sig pk))).resolveRef bnW =
+                                                                                                                        some (.vBool (Crypto.WotsPlusSpec.verifyWOTSPlus ANF.Eval.Crypto.sha256 msg sig pk)) := by
+                                                                                                                    unfold ANF.Eval.State.resolveRef
+                                                                                                                    rw [ANF.Eval.State.shadowedIters_contains_addBinding_self]
+                                                                                                                    simp [ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
+                                                                                                                  simp only [ANF.Eval.lookupRef, hResW]
                                                                                                                   cases hVerW : Crypto.WotsPlusSpec.verifyWOTSPlus ANF.Eval.Crypto.sha256 msg sig pk with
                                                                                                                   | true =>
                                                                                                                       simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]

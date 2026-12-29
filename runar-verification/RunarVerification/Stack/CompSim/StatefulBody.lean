@@ -563,7 +563,7 @@ theorem runOps_loadArgsLive_1 {cp : ByteArray} {ci : Nat} {lu : List (String × 
     (hTB : TypedBind γB anf)
     (hChk : checkSArgsLive ci lu outerProt [a] γB [a] [t] sm tags = some (sm', tags')) :
     ∃ v rest,
-      anf.lookupBinding a = some v ∧
+      ANF.Eval.lookupRef anf a = .ok v ∧
       valMatchesType v t ∧
       sm' = (Lower.lowerArgsLive ci lu outerProt [a] sm [a]).2 ∧
       runOps (Lower.lowerArgsLive ci lu outerProt [a] sm [a]).1 stk =
@@ -582,10 +582,10 @@ theorem runOps_loadArgsLive_1 {cp : ByteArray} {ci : Nat} {lu : List (String × 
             obtain ⟨rfl, rfl⟩ := hChk
             simp only [Bool.and_eq_true, beq_iff_eq] at hOk
             obtain ⟨hTag, rfl⟩ := hOk
-            obtain ⟨v, hLook, hMatch⟩ := hTB a ta hTy
+            obtain ⟨v, hLook, hSh, hMatch⟩ := hTB a ta hTy
             let c := Lower.operandConsume lu outerProt a [a] ci
             have hLoad := runOps_loadBind c hInv hD hTag hLook
-            refine ⟨v, if c then stk.stack.eraseIdx d else stk.stack, hLook, hMatch, ?_, ?_, ?_⟩
+            refine ⟨v, if c then stk.stack.eraseIdx d else stk.stack, lookupRef_of_lookupBinding hLook hSh, hMatch, ?_, ?_, ?_⟩
             · simp [Lower.lowerArgsLive]
             · simp only [Lower.lowerArgsLive, Lower.loadRefOperand, List.append_nil]
               exact hLoad.1
@@ -658,8 +658,8 @@ theorem runOps_loadArgsLive_2 {cp : ByteArray} {ci : Nat} {lu : List (String × 
     (hTB : TypedBind γB anf)
     (hChk : checkSArgsLive ci lu outerProt [a, b] γB [a, b] [ta, tb] sm tags = some (sm', tags')) :
     ∃ va vb rest,
-      anf.lookupBinding a = some va ∧
-      anf.lookupBinding b = some vb ∧
+      ANF.Eval.lookupRef anf a = .ok va ∧
+      ANF.Eval.lookupRef anf b = .ok vb ∧
       valMatchesType va ta ∧
       valMatchesType vb tb ∧
       sm' = (Lower.lowerArgsLive ci lu outerProt [a, b] sm [a, b]).2 ∧
@@ -695,8 +695,8 @@ theorem runOps_loadArgsLive_2 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                       subst hSmEq; subst hTagEq
                       simp only [Bool.and_eq_true, beq_iff_eq] at hOkb
                       obtain ⟨hTagb, rfl⟩ := hOkb
-                      obtain ⟨va, hLa, hMa⟩ := hTB a ta' hTya
-                      obtain ⟨vb, hLb, hMb⟩ := hTB b tb' hTyb
+                      obtain ⟨va, hLa, hSha, hMa⟩ := hTB a ta' hTya
+                      obtain ⟨vb, hLb, hShb, hMb⟩ := hTB b tb' hTyb
                       have hLoad1 := runOps_loadBind ca hInv hDa hTaga hLa
                       let stk1 : StackState := { stk with stack := va :: (if ca then stk.stack.eraseIdx da else stk.stack) }
                       have hSafe : Lower.operandConsume lu outerProt b [a, b] ci = false ∨ 1 ≤ db := by
@@ -717,7 +717,7 @@ theorem runOps_loadArgsLive_2 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                       obtain ⟨r1, hRun2, hInv2⟩ :=
                         bringToTop_preserves_top1_s (Lower.operandConsume lu outerProt b [a, b] ci)
                           hLoad1.2.2 rfl hDb hTagb hLb hSafe
-                      refine ⟨va, vb, r1, hLa, hLb, hMa, hMb, ?_, ?_, hInv2⟩
+                      refine ⟨va, vb, r1, lookupRef_of_lookupBinding hLa hSha, lookupRef_of_lookupBinding hLb hShb, hMa, hMb, ?_, ?_, hInv2⟩
                       · simp [Lower.lowerArgsLive]
                       · simp only [Lower.lowerArgsLive, List.append_nil, Lower.loadRefOperand]
                         rw [runOps_append, hLoad1.1]; exact hRun2
@@ -732,9 +732,9 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
     (hTB : TypedBind γB anf)
     (hChk : checkSArgsLive ci lu outerProt [a, b, c] γB [a, b, c] [ta, tb, tc] sm tags = some (sm', tags')) :
     ∃ va vb vc rest,
-      anf.lookupBinding a = some va ∧
-      anf.lookupBinding b = some vb ∧
-      anf.lookupBinding c = some vc ∧
+      ANF.Eval.lookupRef anf a = .ok va ∧
+      ANF.Eval.lookupRef anf b = .ok vb ∧
+      ANF.Eval.lookupRef anf c = .ok vc ∧
       valMatchesType va ta ∧
       valMatchesType vb tb ∧
       valMatchesType vc tc ∧
@@ -786,9 +786,9 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                                 subst hSmEq; subst hTagEq
                                 simp only [Bool.and_eq_true, beq_iff_eq] at hOkc
                                 obtain ⟨hTagc, rfl⟩ := hOkc
-                                obtain ⟨va, hLa, hMa⟩ := hTB a ta' hTya
-                                obtain ⟨vb, hLb, hMb⟩ := hTB b tb' hTyb
-                                obtain ⟨vc, hLc, hMc⟩ := hTB c tc' hTyc
+                                obtain ⟨va, hLa, hSha, hMa⟩ := hTB a ta' hTya
+                                obtain ⟨vb, hLb, hShb, hMb⟩ := hTB b tb' hTyb
+                                obtain ⟨vc, hLc, hShc, hMc⟩ := hTB c tc' hTyc
                                 have hLoad1 := runOps_loadBind ca hInv hDa hTaga hLa
                                 have hSafe1 : cb = false ∨ 1 ≤ db := by
                                   by_cases hab : a = b
@@ -863,7 +863,7 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                                 obtain ⟨r2, hRun3, hInv3⟩ :=
                                   bringToTop_preserves_top2_s (Lower.operandConsume lu outerProt c [a, b, c] ci)
                                     hInv2 rfl hDc hTagc hLc hSafe2
-                                refine ⟨va, vb, vc, r2, hLa, hLb, hLc, hMa, hMb, hMc, ?_, ?_, hInv3⟩
+                                refine ⟨va, vb, vc, r2, lookupRef_of_lookupBinding hLa hSha, lookupRef_of_lookupBinding hLb hShb, lookupRef_of_lookupBinding hLc hShc, hMa, hMb, hMc, ?_, ?_, hInv3⟩
                                 · simp [Lower.lowerArgsLive]
                                 · simp only [Lower.lowerArgsLive, List.append_nil, Lower.loadRefOperand]
                                   rw [runOps_append, hLoad1.1]; dsimp only
@@ -1162,8 +1162,8 @@ theorem runOps_buildChangeOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags 
     (hTB : TypedBind γB anf)
     (hChk : checkBuildChangeOutput ci lu outerProt γB sm tags pkh amount bn = some (sm', tags')) :
     ∃ pkhBs amtI,
-      anf.lookupBinding pkh = some (.vBytes pkhBs) ∧
-      anf.lookupBinding amount = some (.vBigint amtI) ∧
+      ANF.Eval.lookupRef anf pkh = .ok (.vBytes pkhBs) ∧
+      ANF.Eval.lookupRef anf amount = .ok (.vBigint amtI) ∧
       sm' = (Lower.lowerBuildChangeOutputOps sm bn pkh amount ci lu outerProt).2 ∧
       match ANF.Eval.buildChangeOutputChecked pkhBs amtI with
       | .ok outBs =>
@@ -1193,8 +1193,8 @@ theorem runOps_buildChangeOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags 
             by_cases hTg2 : ((.dead :: t2.drop 2)[damt]? == some .bind) = true
             · simp only [t2, hTg2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
-              obtain ⟨vp, hLp, hMp⟩ := hTB pkh .tBytes hT1
-              obtain ⟨va, hLa, hMa⟩ := hTB amount .tInt hT2
+              obtain ⟨vp, hLp, hShp, hMp⟩ := hTB pkh .tBytes hT1
+              obtain ⟨va, hLa, hSha, hMa⟩ := hTB amount .tInt hT2
               cases vp with
               | vBytes pkhBs =>
                   cases va with
@@ -1206,7 +1206,7 @@ theorem runOps_buildChangeOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags 
                         dsimp only [sm2]
                         simp only [StackMap.push, StackMap.popN]
                       dsimp only at hRun
-                      refine ⟨pkhBs, amtI, hLp, hLa, hSmDef.symm, ?_⟩
+                      refine ⟨pkhBs, amtI, lookupRef_of_lookupBinding hLp hShp, lookupRef_of_lookupBinding hLa hSha, hSmDef.symm, ?_⟩
                       simpa [hSmDef] using hRun
                   | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMa
               | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
@@ -1220,8 +1220,8 @@ theorem runOps_addRawOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags'
     (hTB : TypedBind γB anf)
     (hChk : checkAddRawOutput ci lu outerProt γB sm tags sat scr bn = some (sm', tags')) :
     ∃ satI scrBs,
-      anf.lookupBinding sat = some (.vBigint satI) ∧
-      anf.lookupBinding scr = some (.vBytes scrBs) ∧
+      ANF.Eval.lookupRef anf sat = .ok (.vBigint satI) ∧
+      ANF.Eval.lookupRef anf scr = .ok (.vBytes scrBs) ∧
       sm' = (lowerAddRawOutputOpsLiveStruct sm bn sat scr ci lu outerProt).2 ∧
       match ANF.Eval.buildRawOutputChecked satI scrBs with
       | .ok outBs =>
@@ -1251,14 +1251,14 @@ theorem runOps_addRawOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags'
             by_cases hTg2 : ((.dead :: t1.drop 1)[dsat]? == some .bind) = true
             · simp only [t1, hTg2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
-              obtain ⟨vs, hLs, hMs⟩ := hTB scr .tBytes hT1
-              obtain ⟨va, hLa, hMa⟩ := hTB sat .tInt hT2
+              obtain ⟨vs, hLs, hShs, hMs⟩ := hTB scr .tBytes hT1
+              obtain ⟨va, hLa, hSha, hMa⟩ := hTB sat .tInt hT2
               cases vs with
               | vBytes scrBs =>
                   cases va with
                   | vBigint satI =>
                       have hRun := runOps_addRawOutput_stateful (bn := bn) hInv hLs hLa hD1 (beq_iff_eq.mp hTg1) hD2 (beq_iff_eq.mp hTg2)
-                      exact ⟨satI, scrBs, hLa, hLs, rfl, hRun⟩
+                      exact ⟨satI, scrBs, lookupRef_of_lookupBinding hLa hSha, lookupRef_of_lookupBinding hLs hShs, rfl, hRun⟩
                   | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMa
               | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMs
             · simp only [t1, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
@@ -1272,9 +1272,9 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
     (hTB : TypedBind γB anf)
     (hChk : checkComputeStateOutput ci lu outerProt γB sm tags preRef stateRef amtRef bn = some (sm', tags')) :
     ∃ preV stateBs amtI,
-      anf.lookupBinding preRef = some preV ∧
-      anf.lookupBinding stateRef = some (.vBytes stateBs) ∧
-      anf.lookupBinding amtRef = some (.vBigint amtI) ∧
+      ANF.Eval.lookupRef anf preRef = .ok preV ∧
+      ANF.Eval.lookupRef anf stateRef = .ok (.vBytes stateBs) ∧
+      ANF.Eval.lookupRef anf amtRef = .ok (.vBigint amtI) ∧
       sm' = (lowerComputeStateOutputOpsStruct sm bn preRef stateRef amtRef ci lu outerProt hasState).2 ∧
       match ANF.Eval.computeStateOutputChecked cp stateBs amtI hasState with
       | .ok outBs =>
@@ -1318,9 +1318,9 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
                 by_cases hTg4 : (tC[dCp]? == some .codePart) = true
                 · simp only [tC, tB', tA', allOps, hTg4, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
                   obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
-                  obtain ⟨vPre, hLPre, _⟩ := hTB preRef tPre hT1
-                  obtain ⟨vAmt, hLAmt, hMAmt⟩ := hTB amtRef .tInt hT2
-                  obtain ⟨vSt, hLSt, hMSt⟩ := hTB stateRef .tBytes hT3
+                  obtain ⟨vPre, hLPre, hShPre, _⟩ := hTB preRef tPre hT1
+                  obtain ⟨vAmt, hLAmt, hShAmt, hMAmt⟩ := hTB amtRef .tInt hT2
+                  obtain ⟨vSt, hLSt, hShSt, hMSt⟩ := hTB stateRef .tBytes hT3
                   cases vAmt with
                   | vBigint amtI =>
                       cases vSt with
@@ -1338,7 +1338,7 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
                             rw [hSmD]
                             simp only [StackMap.push, StackMap.popN]
                           dsimp only at hRun
-                          refine ⟨vPre, stateBs, amtI, hLPre, hLSt, hLAmt, hSmDef.symm, ?_⟩
+                          refine ⟨vPre, stateBs, amtI, lookupRef_of_lookupBinding hLPre hShPre, lookupRef_of_lookupBinding hLSt hShSt, lookupRef_of_lookupBinding hLAmt hShAmt, hSmDef.symm, ?_⟩
                           simpa [hSmDef] using hRun
                       | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMSt
                   | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMAmt
@@ -1355,7 +1355,7 @@ theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
     (hTB : TypedBind γB anf)
     (hChk : checkAddOutput props ci lu outerProt γB sm tags sat vs bn = some (sm', tags')) :
     ∃ satI argVs,
-      anf.lookupBinding sat = some (.vBigint satI) ∧
+      ANF.Eval.lookupRef anf sat = .ok (.vBigint satI) ∧
       vs.mapM (ANF.Eval.lookupRef anf) = .ok argVs ∧
       sm' = (lowerAddOutputOpsLiveStruct sm bn sat vs props ci lu outerProt).2 ∧
       match ANF.Eval.serializeAddOutputValsChecked argVs (props.filter (fun p => !p.readonly)) ByteArray.empty with
@@ -1392,7 +1392,7 @@ theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
             by_cases hTgS : (tS5[dSat]? == some .bind) = true
             · simp only [tS5, hTgS, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
-              obtain ⟨vSat, hLSat, hMSat⟩ := hTB sat .tInt hTS
+              obtain ⟨vSat, hLSat, hShSat, hMSat⟩ := hTB sat .tInt hTS
               cases vSat with
               | vBigint satI =>
                   have hRun := runOps_addOutput_stateful (bn := bn) hInv hTB hLSat hDCp (beq_iff_eq.mp hTCp) hVals hDS (beq_iff_eq.mp hTgS)
@@ -1424,7 +1424,7 @@ theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
                   have hSmDef : (lowerAddOutputOpsLiveStruct sm bn sat vs props ci lu outerProt).2 =
                       ((Lower.loadRefOperand smS5 sat (sat :: vs) ci lu outerProt).2.popN 2).push bn := by
                     unfold lowerAddOutputOpsLiveStruct; simp only [smS5, smAcc, ← hSm3]
-                  refine ⟨satI, argVs, hLSat, hVsL, hSmDef.symm, ?_⟩
+                  refine ⟨satI, argVs, lookupRef_of_lookupBinding hLSat hShSat, hVsL, hSmDef.symm, ?_⟩
                   rw [← hSmDef]; exact hBody
               | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMSat
             · simp only [tS5, hTgS, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
@@ -1757,12 +1757,12 @@ private theorem runLoopPSFuel_txCtx_eq (props : List ANFProperty) (uc : Bool) (c
   | _, _, _, 0, s, s', _, _, h => by rw [ANF.Eval.runLoopPSFuel.eq_1] at h; injection h with hEq; subst hEq; rfl
   | fuel, iv, body, rem' + 1, s, s', cur, step, h => by
       rw [ANF.Eval.runLoopPSFuel.eq_2] at h; simp only [Bind.bind, Except.bind] at h
-      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods { s with params := (iv, .vBigint cur) :: s.params } body with
+      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods (s.enterLoopIter iv cur) body with
       | error _ => rw [hB] at h; cases h
       | ok sNext =>
           rw [hB] at h
-          have h1 := evalBindingsPSFuel_txCtx_eq props uc cp methods fuel { s with params := (iv, .vBigint cur) :: s.params } sNext body hB
-          have h2 := runLoopPSFuel_txCtx_eq props uc cp methods fuel iv body rem' { sNext with params := sNext.params.filter (·.fst != iv) } s' (cur + step) step h
+          have h1 := evalBindingsPSFuel_txCtx_eq props uc cp methods fuel (s.enterLoopIter iv cur) sNext body hB
+          have h2 := runLoopPSFuel_txCtx_eq props uc cp methods fuel iv body rem' (sNext.exitLoopIter iv) s' (cur + step) step h
           exact h2.trans h1
 termination_by fuel _ body rem _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
@@ -2266,25 +2266,21 @@ theorem runLoopPSFuel_lookupParam_none (props : List ANFProperty) (uc : Bool) (c
       unfold ANF.Eval.runLoopPSFuel at hEv; injection hEv with h; subst h; exact hNone
   | fuel, iterVar, body, rem + 1, s, s', cur, step, hNone, hEv => by
       unfold ANF.Eval.runLoopPSFuel at hEv
-      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods (s.enterLoopIter iterVar cur) body with
       | error _ => simp [hB, Bind.bind, Except.bind] at hEv
       | ok sNext =>
           simp only [hB, Bind.bind, Except.bind] at hEv
-          have hFilt : ({ sNext with params := sNext.params.filter (·.fst != iterVar) } : ANF.Eval.State).lookupParam nm = none := by
+          have hFilt : (sNext.exitLoopIter iterVar).lookupParam nm = none := by
             by_cases hEq : iterVar = nm
             · subst hEq
-              unfold ANF.Eval.State.lookupParam
+              unfold ANF.Eval.State.exitLoopIter ANF.Eval.State.lookupParam
               rw [find?_filter_self_none iterVar sNext.params]; rfl
-            · have hInNone : ({ s with params := (iterVar, .vBigint cur) :: s.params } : ANF.Eval.State).lookupParam nm = none := by
-                unfold ANF.Eval.State.lookupParam at hNone ⊢
-                simp only [List.find?_cons, beq_false_of_ne hEq]; exact hNone
+            · have hInNone : (s.enterLoopIter iterVar cur).lookupParam nm = none := by
+                rw [ANF.Eval.State.lookupParam_enterLoopIter_ne s iterVar nm cur (Ne.symm hEq)]; exact hNone
               have hN := evalBindingsPSFuel_lookupParam_none props uc cp methods nm fuel _ sNext body hInNone hB
-              unfold ANF.Eval.State.lookupParam at hN ⊢
-              have hFindN : sNext.params.find? (·.1 == nm) = none := by
-                cases hF : sNext.params.find? (·.1 == nm) <;> simp_all
-              rw [find?_filter_none_of_none (·.1 == nm) (·.1 != iterVar) sNext.params hFindN]; rfl
+              rw [ANF.Eval.State.lookupParam_exitLoopIter_ne sNext iterVar nm (Ne.symm hEq)]; exact hN
           exact runLoopPSFuel_lookupParam_none props uc cp methods nm fuel iterVar body rem
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } s' (cur + step) step hFilt hEv
+            (sNext.exitLoopIter iterVar) s' (cur + step) step hFilt hEv
 termination_by fuel _ body rem _ _ _ _ _ _ => (fuel, sizeOf body, rem)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 end
@@ -2496,38 +2492,33 @@ theorem runLoopPSFuel_lookupProp_eq (props : List ANFProperty) (uc : Bool) (cp :
       unfold ANF.Eval.runLoopPSFuel at hEv
       have hIvNe' : iterVar ≠ "txPreimage" := by
         simpa [bne_iff_ne] using hIvNe
-      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods (s.enterLoopIter iterVar cur) body with
       | error e => simp [hB, Bind.bind, Except.bind] at hEv
       | ok sNext =>
           simp only [hB, Bind.bind, Except.bind] at hEv
           have hSafeIn : ((!props.any (·.name == "txPreimage")) = true) →
-              (({ s with params := (iterVar, .vBigint cur) :: s.params } : ANF.Eval.State).lookupParam "txPreimage").isSome = true →
+              ((s.enterLoopIter iterVar cur).lookupParam "txPreimage").isSome = true →
               nm ≠ "txPreimage" := by
             intro hEx hSome
-            have hEqLP : ({ s with params := (iterVar, .vBigint cur) :: s.params } : ANF.Eval.State).lookupParam "txPreimage" = s.lookupParam "txPreimage" := by
-              unfold ANF.Eval.State.lookupParam; simp [beq_false_of_ne hIvNe']
-            rw [hEqLP] at hSome; exact hSafeNm hEx hSome
+            rw [ANF.Eval.State.lookupParam_enterLoopIter_ne s iterVar "txPreimage" cur (Ne.symm hIvNe')] at hSome
+            exact hSafeNm hEx hSome
           have hSafeNext : ((!props.any (·.name == "txPreimage")) = true) →
-              (({ sNext with params := sNext.params.filter (·.fst != iterVar) } : ANF.Eval.State).lookupParam "txPreimage").isSome = true →
+              ((sNext.exitLoopIter iterVar).lookupParam "txPreimage").isSome = true →
               nm ≠ "txPreimage" := by
             intro hEx hSome
             by_cases hS : (s.lookupParam "txPreimage").isSome = true
             · exact hSafeNm hEx hS
             · have hSNone : s.lookupParam "txPreimage" = none := by
                 cases h : s.lookupParam "txPreimage" <;> simp_all
-              have hInNone : ({ s with params := (iterVar, .vBigint cur) :: s.params } : ANF.Eval.State).lookupParam "txPreimage" = none := by
-                unfold ANF.Eval.State.lookupParam at hSNone ⊢
-                simp only [List.find?_cons, beq_false_of_ne hIvNe']; exact hSNone
+              have hInNone : (s.enterLoopIter iterVar cur).lookupParam "txPreimage" = none := by
+                rw [ANF.Eval.State.lookupParam_enterLoopIter_ne s iterVar "txPreimage" cur (Ne.symm hIvNe')]; exact hSNone
               have hN := evalBindingsPSFuel_lookupParam_none props uc cp methods "txPreimage" fuel _ sNext body hInNone hB
-              unfold ANF.Eval.State.lookupParam at hN hSome
-              have hFN : sNext.params.find? (·.1 == "txPreimage") = none := by
-                cases h : sNext.params.find? (·.1 == "txPreimage") <;> simp_all
-              rw [find?_filter_none_of_none (·.1 == "txPreimage") (·.1 != iterVar) sNext.params hFN] at hSome
+              rw [ANF.Eval.State.lookupParam_exitLoopIter_ne sNext iterVar "txPreimage" (Ne.symm hIvNe'), hN] at hSome
               simp at hSome
           have h1 := evalBindingsPSFuel_lookupProp_eq props uc cp methods nm fuel
-            { s with params := (iterVar, .vBigint cur) :: s.params } sNext body hSafeIn hNo hB
+            (s.enterLoopIter iterVar cur) sNext body hSafeIn hNo hB
           have h2 := runLoopPSFuel_lookupProp_eq props uc cp methods nm fuel iterVar body rem
-            { sNext with params := sNext.params.filter (·.fst != iterVar) } s' (cur + step) step hIvNe hSafeNext hNo hEv
+            (sNext.exitLoopIter iterVar) s' (cur + step) step hIvNe hSafeNext hNo hEv
           exact h2.trans h1
 termination_by fuel _ body rem _ _ _ _ _ _ _ _ => (fuel, sizeOf body, rem)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
@@ -3024,7 +3015,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
                 | some (smThn, tThn), some (smEls, tEls) =>
                     let stThn : SCheckState := { stThnBody with sm := smThn, tags := tThn }
                     let stEls : SCheckState := { stElsBody with sm := smEls, tags := tEls }
-                    checkStatefulIfValPost smBranch tBranch st stThn stEls bn thn els results
+                    checkStatefulIfValPost smBranch tBranch st stThn stEls bn thn els results props innerProt
                 | _, _ => none
             | _, _ => none
           else none
@@ -3208,6 +3199,7 @@ def checkStatefulLoopIters (progMethods : List ANFMethod) (props : List ANFPrope
         { st with
           sm := st.sm.push iterVar
           tags := .param :: maskParamTags st.sm st.tags iterVar
+          γB := st.γB.filter (fun p => p.1 != iterVar)
           localBindings := loopLocal }
       match checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
               budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt inInlinedHelper none with
@@ -3223,7 +3215,10 @@ def checkStatefulLoopIters (progMethods : List ANFMethod) (props : List ANFPrope
               | none   => (stAfter.sm, stAfter.tags)
             else (stAfter.sm, stAfter.tags)
           let stClean : SCheckState :=
-            { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
+            { stAfter with
+              sm := smClean
+              tags := maskParamTags smClean tagsClean iterVar
+              γB := stAfter.γB.filter (fun p => p.1 != iterVar) }
           checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
             loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt inInlinedHelper
 termination_by (budget, sizeOf body + 1, rem + 1)
@@ -4570,7 +4565,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                               cases results <;>
                               exact lowerStateful_ifValPost_sm_struct
                                 (Lower.loadRefLive st.sm cond idx lu outerProt).1 smBranch tBranch
-                                _ _ _ _ st { stThnBody with sm := smThn, tags := tThn } { stElsBody with sm := smEls, tags := tEls } st' bn thn els _
+                                _ _ _ _ st { stThnBody with sm := smThn, tags := tThn } { stElsBody with sm := smEls, tags := tEls } st' bn thn els _ props innerProt
                                 (noFlatIfTokens_loadRefLive st.sm cond idx lu outerProt)
                                 hThnSmEq hElsSmEq
                                 ⟨_, hThnStrEq⟩ ⟨_, hElsStrEq⟩ hChk
@@ -5021,7 +5016,7 @@ theorem lowerStateful_sm_struct_loopIters (progMethods : List ANFMethod) (props 
       let luIter := if rem' == 0 then finalLU else nonFinalLU
       let shadowed := st.sm.countName iterVar
       let stIter : SCheckState :=
-        { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, localBindings := loopLocal }
+        { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, γB := st.γB.filter (fun p => p.1 != iterVar), localBindings := loopLocal }
       cases hB : checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
           budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt inInlinedHelper none with
       | none =>
@@ -5054,7 +5049,7 @@ theorem lowerStateful_sm_struct_loopIters (progMethods : List ANFMethod) (props 
               | none => rfl
               | some d => unfold Lower.dropSlotAtDepth; rcases d with _ | _ | _ <;> rfl
             · simp [hOwn]
-          let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
+          let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar, γB := stAfter.γB.filter (fun p => p.1 != iterVar) }
           have hChk' : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
               loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt inInlinedHelper = some st' := by
             have hPair :
@@ -5129,11 +5124,11 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
       | tBytes =>
           simp only [hTy, Option.some.injEq] at hChk; subst hChk
           refine ⟨rfl, rfl, [], structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens]), Or.inl ?_⟩
-          obtain ⟨pv, hLp, hMp⟩ := hInv.tBind pre .tBytes hTy
+          obtain ⟨pv, hLp, hShp, hMp⟩ := hInv.tBind pre .tBytes hTy
           cases pv with
           | vBytes bs =>
               refine ⟨anf.addBinding bn (.vOpaque ByteArray.empty), stk,
-                by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, ANF.Eval.deserializeStateChecked, ANF.Eval.deserializeFixedStateChecked, hSP, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, ANF.Eval.deserializeStateChecked, ANF.Eval.deserializeFixedStateChecked, hSP, Bind.bind, Except.bind, Pure.pure, Except.pure],
                 by simp [runOps],
                 sStateInv_addBinding_untyped_noPush hInv bn (.vOpaque ByteArray.empty)⟩
           | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
@@ -5167,7 +5162,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                       simp only [s1, s2, s3, s4, s5, noFlatIfTokens_append, noFlatIfTokens_loadRefLive,
                         noFlatIfTokens_splitFixedStateFieldsOps]; simp [noFlatIfTokens]
                     refine ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf, ?_⟩
-                    obtain ⟨pv, hLp, hMp⟩ := hInv.tBind pre .tBytes hTy
+                    obtain ⟨pv, hLp, hShp, hMp⟩ := hInv.tBind pre .tBytes hTy
                     cases pv with
                     | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
                     | vBytes preBs =>
@@ -5201,7 +5196,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                             right
                             refine ⟨e, eStk, ?_, ?_⟩
                             · rw [evalValuePS_deserializeState]
-                              simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind]
+                              simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind]
                             · simpa [s1, s2, s3, s4, hLenEq, hS5Eq, List.append_assoc] using hErr
                         | ok decoded =>
                             simp only [hDec] at hBody
@@ -5231,7 +5226,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                             have hInvFinal := sStateInv_addBinding_untyped_noPush hInvDec bn (.vOpaque ByteArray.empty)
                             refine ⟨(decoded.foldl (fun s kv => s.setProp kv.1 kv.2) anf).addBinding bn (.vOpaque ByteArray.empty),
                               { stk with stack := (decoded.map Prod.snd).reverse ++ rest1 },
-                              by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               by simpa [s1, s2, s3, s4, hLenEq, hS5Eq, stk1, rest1, List.append_assoc] using hBody.2,
                               by simpa [Lower.loadRefLive, c] using hInvFinal⟩
                 | false =>
@@ -5250,7 +5245,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                             have hNoIf : noFlatIfTokens ((Lower.loadRefLive st.sm pre idx lu outerProt).1 ++ s1 ++ s2 ++ s3 ++ [.drop]) = true := by
                               simp only [s1, s2, s3, noFlatIfTokens_append, noFlatIfTokens_loadRefLive]; simp [noFlatIfTokens]
                             refine ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf, ?_⟩
-                            obtain ⟨pv, hLp, hMp⟩ := hInv.tBind pre .tBytes hTy
+                            obtain ⟨pv, hLp, hShp, hMp⟩ := hInv.tBind pre .tBytes hTy
                             cases pv with
                             | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
                             | vBytes preBs =>
@@ -5278,7 +5273,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                                     right
                                     refine ⟨e, eStk, ?_, ?_⟩
                                     · rw [evalValuePS_deserializeState]
-                                      simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind]
+                                      simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind]
                                     · simpa [s1, s2, s3, List.append_assoc] using hErr
                                 | ok decoded =>
                                     simp only [hDec] at hBody
@@ -5294,7 +5289,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                                     have hInvFinal := sStateInv_addBinding_untyped_noPush hInvPost bn (.vOpaque ByteArray.empty)
                                     refine ⟨anf.addBinding bn (.vOpaque ByteArray.empty),
                                       { stk with stack := rest1 },
-                                      by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                      by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                       by simpa [s1, s2, s3, stk1, rest1, List.append_assoc] using hRun,
                                       by simpa [Lower.loadRefLive, c] using hInvFinal⟩
                     | some _ =>
@@ -5338,7 +5333,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                                         (structureFlatIfs_of_noFlatIfTokens hCodeNoIf))
                                       (structureFlatIfs_deserializeVarFields (p0 :: ps))
                                   refine ⟨rfl, rfl, _, hStruct, ?_⟩
-                                  obtain ⟨pv, hLp, hMp⟩ := hInv.tBind pre .tBytes hTy
+                                  obtain ⟨pv, hLp, hShp, hMp⟩ := hInv.tBind pre .tBytes hTy
                                   cases pv with
                                   | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
                                   | vBytes preBs =>
@@ -5380,7 +5375,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                                           right
                                           refine ⟨e, eStk, ?_, ?_⟩
                                           · rw [evalValuePS_deserializeState]
-                                            simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind]
+                                            simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind]
                                           · simpa [s1, s2, s3, sCode, hDFEq, stk1, rest1, List.append_assoc] using hErr
                                       | ok decoded =>
                                           simp only [hDec] at hBody
@@ -5414,7 +5409,7 @@ private theorem sim_statefulBinding_deserializeState (progMethods : List ANFMeth
                                           have hInvFinal := sStateInv_addBinding_untyped_noPush hInvDec bn (.vOpaque ByteArray.empty)
                                           refine ⟨(decoded.foldl (fun s kv => s.setProp kv.1 kv.2) anf).addBinding bn (.vOpaque ByteArray.empty),
                                             { stk with stack := (decoded.map Prod.snd).reverse ++ rest1 },
-                                            by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                            by rw [evalValuePS_deserializeState]; simp [lookupRef_of_lookupBinding hLp hShp, ANF.Eval.Value.asBytes?, hStateEq, hDec, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                             by simpa [s1, s2, s3, sCode, hDFEq, stk1, rest1, List.append_assoc] using hBody.2,
                                             by simpa [Lower.loadRefLive, c] using hInvFinal⟩
                                 · simp [hCpTag] at hChk
@@ -6133,7 +6128,7 @@ private theorem sim_statefulMethodCall_post
           outputs := calleeOut.outputs } stkOut :=
       ⟨hExitBaseStk, hExitBase0.altEmpty, hExitBase0.propsInv, hExitBase0.tBind, hExitBase0.tParam, hExitBase0.tProp⟩
     -- Extract lastB value from calleeOut
-    obtain ⟨vRes, hLookRes, hMatchRes⟩ := hCalleeOutInv.tBind lastName retTy hLastTy
+    obtain ⟨vRes, hLookRes, _, hMatchRes⟩ := hCalleeOutInv.tBind lastName retTy hLastTy
     have hGetLast : m.body.getLast? = some ⟨lastName, lastVal, lastLoc⟩ := getLast?_of_reverse_cons hRev
     let addedPreProp : Bool := !(props.any (·.name == "txPreimage")) && (anf.lookupParam "txPreimage").isSome
     let outProps := if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
@@ -6442,12 +6437,12 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                     let c := Lower.listContains localBindings n && !Lower.listContains outerProt n && Lower.isLastUse lu n idx
                     refine ⟨rfl, rfl, (Lower.bringToTop st.sm n c).1,
                       structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_bringToTop ..), ?_⟩
-                    obtain ⟨v, hLook, hMatch⟩ := hInv.tBind n t hTy
+                    obtain ⟨v, hLook, hSh, hMatch⟩ := hInv.tBind n t hTy
                     have hLoad := runOps_loadBind c hInv.stkInv hD hTagEq hLook
                     left
                     refine ⟨anf.addBinding bn v,
                       { stk with stack := v :: (if c then stk.stack.eraseIdx d else stk.stack) },
-                      by rw [evalValuePS_loadConst]; simp [lookupRef_of_lookupBinding hLook, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                      by rw [evalValuePS_loadConst]; simp [lookupRef_of_lookupBinding hLook hSh, Bind.bind, Except.bind, Pure.pure, Except.pure],
                       hLoad.1, ?_⟩
                     refine ⟨by simpa [localBindings, c, hLoad.2.1] using push_rename_top (bn := bn) hLoad.2.2 hLoad.2.1 rfl, hInv.altEmpty, hInv.propsInv,
                       typedBind_addBinding hInv.tBind bn v t hMatch, hInv.tParam, hInv.tProp⟩
@@ -6532,7 +6527,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                               · left
                                 refine ⟨anf.addBinding bn v, { stk with stack := v :: rest2 },
-                                  by rw [evalValuePS_binOp]; simp [lookupRef_of_lookupBinding hLl, lookupRef_of_lookupBinding hLr, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                  by rw [evalValuePS_binOp]; simp [hLl, hLr, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                   hStkOp, ?_⟩
                                 have hPop := statefulInv_popN hInv2 2
                                 have hPush := statefulInv_push_bind hPop bn v
@@ -6541,7 +6536,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               · right
                                 refine ⟨e1, e2, ?_, hStkErr⟩
                                 rw [evalValuePS_binOp]
-                                simp [lookupRef_of_lookupBinding hLl, lookupRef_of_lookupBinding hLr, hAnfErr, Bind.bind, Except.bind]
+                                simp [hLl, hLr, hAnfErr, Bind.bind, Except.bind]
                         · simp [t1, cl, hTagr] at hChk
               · simp [hTagl] at hChk
   | unaryOp op operand rt =>
@@ -6572,7 +6567,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                       rw [noFlatIfTokens_append, noFlatIfTokens_loadRefLive]
                       simp [noFlatIfTokens, hUnOp.1, hUnOp.2.1, hUnOp.2.2]
                     refine ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf, ?_⟩
-                    obtain ⟨ov, hLo, hMo⟩ := hInv.tBind operand to hTy
+                    obtain ⟨ov, hLo, hSho, hMo⟩ := hInv.tBind operand to hTy
                     let c := !Lower.listContains outerProt operand && Lower.isLastUse lu operand idx
                     have hLoad := runOps_loadBind c hInv.stkInv hD hTagEq hLo
                     let rest1 := if c then stk.stack.eraseIdx d else stk.stack
@@ -6580,7 +6575,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                       step_unaryOp_exec op rt ov to resT hMo hResT { stk with stack := ov :: rest1 } rest1 rfl
                     left
                     refine ⟨anf.addBinding bn v, { stk with stack := v :: rest1 },
-                      by rw [evalValuePS_unaryOp]; simp [lookupRef_of_lookupBinding hLo, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                      by rw [evalValuePS_unaryOp]; simp [lookupRef_of_lookupBinding hLo hSho, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                       by rw [runOps_append]; unfold Lower.loadRefLive; rw [show (!Lower.listContains outerProt operand && Lower.isLastUse lu operand idx) = c from rfl, hLoad.1]; exact hStkOp,
                       ?_⟩
                     have hPop := statefulInv_popN hLoad.2.2 1
@@ -6611,7 +6606,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                         ((Lower.loadRefLive st.sm ref idx lu outerProt).1 ++ [.opcode "OP_VERIFY"]) = true := by
                       rw [noFlatIfTokens_append, noFlatIfTokens_loadRefLive]; simp [noFlatIfTokens]
                     refine ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf, ?_⟩
-                    obtain ⟨rv, hLr, hMr⟩ := hInv.tBind ref .tBool hTy
+                    obtain ⟨rv, hLr, hShr, hMr⟩ := hInv.tBind ref .tBool hTy
                     cases rv with
                     | vBigint _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMr
                     | vBool bv =>
@@ -6625,7 +6620,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                         | true =>
                             left
                             refine ⟨anf.addBinding bn (.vBool true), { stk with stack := rest1 },
-                              by rw [evalValuePS_assert]; simp [lookupRef_of_lookupBinding hLr, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_assert]; simp [lookupRef_of_lookupBinding hLr hShr, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               by simp [rest1, runOps, stepNonIf, runOpcode, StackState.pop?, asBool?],
                               ?_⟩
                             have hPop := statefulInv_popN hLoad.2.2 1
@@ -6638,7 +6633,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                         | false =>
                             right
                             refine ⟨.assertFailed, .assertFailed,
-                              by rw [evalValuePS_assert]; simp [lookupRef_of_lookupBinding hLr, Bind.bind, Except.bind],
+                              by rw [evalValuePS_assert]; simp [lookupRef_of_lookupBinding hLr hShr, Bind.bind, Except.bind],
                               by simp [runOps, stepNonIf, runOpcode, StackState.pop?, asBool?]⟩
                   · simp [hTag] at hChk
   | deserializeState pre =>
@@ -6674,7 +6669,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
               refine ⟨rfl, rfl, (Lower.loadRefLive st.sm ref idx lu outerProt).1, ?_, Or.inl ?_⟩
               · simp only [Lower.normalizeRaw, List.append_nil]
                 exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefLive st.sm ref idx lu outerProt)
-              · obtain ⟨v, hLr, hMr⟩ := hInv.tBind ref t hTy
+              · obtain ⟨v, hLr, hShr, hMr⟩ := hInv.tBind ref t hTy
                 let c := !Lower.listContains outerProt ref && Lower.isLastUse lu ref idx
                 have hLoad := runOps_loadBind c hInv.stkInv hD hTagEq hLr
                 let rest1 := if c then stk.stack.eraseIdx d else stk.stack
@@ -6702,7 +6697,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                    hInv.tBind, hInv.tParam, typedProp_setProp_cons hInv.tProp propName v t hMr⟩
                 have hSInv2 := sStateInv_addBinding_noPush hSInv1 bn v t hMr
                 refine ⟨(anf.setProp propName v).addBinding bn v, stk1,
-                  by rw [evalValuePS_updateProp]; simp [lookupRef_of_lookupBinding hLr, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                  by rw [evalValuePS_updateProp]; simp [lookupRef_of_lookupBinding hLr hShr, Bind.bind, Except.bind, Pure.pure, Except.pure],
                   by unfold Lower.loadRefLive; rw [show (!Lower.listContains outerProt ref && Lower.isLastUse lu ref idx) = c from rfl]; exact hLoad.1,
                   by simpa [smRenamed, sm1] using hSInv2⟩
           | false =>
@@ -6717,7 +6712,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
               refine ⟨rfl, rfl, (Lower.loadRefLive st.sm ref idx lu outerProt).1 ++ (Lower.removePropEntryOps smRenamed propName).1, ?_, Or.inl ?_⟩
               · simp only [Lower.normalizeRaw]
                 exact structureFlatIfs_of_noFlatIfTokens hNoIf
-              · obtain ⟨v, hLr, hMr⟩ := hInv.tBind ref t hTy
+              · obtain ⟨v, hLr, hShr, hMr⟩ := hInv.tBind ref t hTy
                 let c := !Lower.listContains outerProt ref && Lower.isLastUse lu ref idx
                 have hLoad := runOps_loadBind c hInv.stkInv hD hTagEq hLr
                 let rest1 := if c then stk.stack.eraseIdx d else stk.stack
@@ -6759,7 +6754,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                        hInv.tBind, hInv.tParam, typedProp_setProp_cons hInv.tProp propName v t hMr⟩
                     have hSInv2 := sStateInv_addBinding_noPush hSInv1 bn v t hMr
                     refine ⟨(anf.setProp propName v).addBinding bn v, stk1,
-                      by rw [evalValuePS_updateProp]; simp [lookupRef_of_lookupBinding hLr, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                      by rw [evalValuePS_updateProp]; simp [lookupRef_of_lookupBinding hLr hShr, Bind.bind, Except.bind, Pure.pure, Except.pure],
                       by rw [runOps_append]; unfold Lower.loadRefLive; rw [show (!Lower.listContains outerProt ref && Lower.isLastUse lu ref idx) = c from rfl, hLoad.1]; exact hCleanRun,
                       by simpa [smRenamed, sm1, hSm1C, tl0, hRestD] using hSInv2⟩
                 | some dOld =>
@@ -6782,7 +6777,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                        hInv.tBind, hInv.tParam, typedProp_setProp_cons hInv.tProp propName v t hMr⟩
                     have hSInv2 := sStateInv_addBinding_noPush hSInv1 bn v t hMr
                     refine ⟨(anf.setProp propName v).addBinding bn v, { stk1 with stack := v :: rest1.eraseIdx dOld },
-                      by rw [evalValuePS_updateProp]; simp [lookupRef_of_lookupBinding hLr, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                      by rw [evalValuePS_updateProp]; simp [lookupRef_of_lookupBinding hLr hShr, Bind.bind, Except.bind, Pure.pure, Except.pure],
                       by rw [runOps_append]; unfold Lower.loadRefLive; rw [show (!Lower.listContains outerProt ref && Lower.isLastUse lu ref idx) = c from rfl, hLoad.1]; exact hCleanRun,
                       by simpa [smRenamed, sm1, hSm1C, tl0, hRestD] using hSInv2⟩
         · simp [hTag] at hChk
@@ -6839,7 +6834,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
               right
               refine ⟨e, eStk, ?_, hE⟩
               rw [evalValuePS_addOutput]
-              simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, Bind.bind, Except.bind]
+              simp [hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, Bind.bind, Except.bind]
           | ok stateBs =>
               simp only [hSer] at hBody
               have hHasEq := hasStateSection_eq_any props
@@ -6850,13 +6845,13 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                   right
                   refine ⟨e, eStk, ?_, hE⟩
                   rw [evalValuePS_addOutput, ← hHasEq]
-                  simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind]
+                  simp [hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind]
               | ok outBs =>
                   simp only [hOut] at hBody
                   obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
                   left
                   refine ⟨({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.state satI argVs] }).addBinding bn (.vBytes outBs), stk',
-                    by rw [evalValuePS_addOutput, ← hHasEq]; simp [lookupRef_of_lookupBinding hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                    by rw [evalValuePS_addOutput, ← hHasEq]; simp [hSatL, hVsL, ANF.Eval.valueAsNum?, hSer, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                     hRunStk, ?_⟩
                   have hInvOut : StatefulInv cp sm' tags'
                       (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.state satI argVs] }).addBinding bn (.vBytes outBs)) stk' := by
@@ -6887,14 +6882,14 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
               right
               refine ⟨e, eStk, ?_, hE⟩
               rw [evalValuePS_addRawOutput]
-              simp [lookupRef_of_lookupBinding hSatL, lookupRef_of_lookupBinding hScrL,
+              simp [hSatL, hScrL,
                 ANF.Eval.valueAsNum?, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind]
           | ok outBs =>
               simp only [hOut] at hBody
               obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
               left
               refine ⟨({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.rawScript satI scrBs] }).addBinding bn (.vBytes outBs), stk',
-                by rw [evalValuePS_addRawOutput]; simp [lookupRef_of_lookupBinding hSatL, lookupRef_of_lookupBinding hScrL, ANF.Eval.valueAsNum?, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                by rw [evalValuePS_addRawOutput]; simp [hSatL, hScrL, ANF.Eval.valueAsNum?, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                 hRunStk, ?_⟩
               have hInvOut : StatefulInv cp sm' tags'
                   (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.rawScript satI scrBs] }).addBinding bn (.vBytes outBs)) stk' := by
@@ -6925,14 +6920,14 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
               right
               refine ⟨e, eStk, ?_, hE⟩
               rw [evalValuePS_addDataOutput]
-              simp [lookupRef_of_lookupBinding hSatL, lookupRef_of_lookupBinding hScrL,
+              simp [hSatL, hScrL,
                 ANF.Eval.valueAsNum?, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind]
           | ok outBs =>
               simp only [hOut] at hBody
               obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
               left
               refine ⟨({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.dataOnly satI scrBs] }).addBinding bn (.vBytes outBs), stk',
-                by rw [evalValuePS_addDataOutput]; simp [lookupRef_of_lookupBinding hSatL, lookupRef_of_lookupBinding hScrL, ANF.Eval.valueAsNum?, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                by rw [evalValuePS_addDataOutput]; simp [hSatL, hScrL, ANF.Eval.valueAsNum?, ANF.Eval.valueAsBytesNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                 hRunStk, ?_⟩
               have hInvOut : StatefulInv cp sm' tags'
                   (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.dataOnly satI scrBs] }).addBinding bn (.vBytes outBs)) stk' := by
@@ -6969,7 +6964,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           ((Lower.loadRefLive st.sm pre idx lu outerProt).1 ++ Lower.extractorBody func) = true := by
                         rw [noFlatIfTokens_append, noFlatIfTokens_loadRefLive, noFlatIfTokens_extractorBody func]; rfl
                       refine ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf, ?_⟩
-                      obtain ⟨pv, hLp, hMp⟩ := hInv.tBind pre .tBytes hTy
+                      obtain ⟨pv, hLp, hShp, hMp⟩ := hInv.tBind pre .tBytes hTy
                       cases pv with
                       | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
                       | vBytes preBs =>
@@ -6989,7 +6984,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               right
                               refine ⟨e, eStk, ?_, hE⟩
                               rw [evalValuePS_call]
-                              simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLp,
+                              simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLp hShp,
                                 ANF.Eval.callBuiltinStateful?, hSW, hEv, Bind.bind, Except.bind, Pure.pure, Except.pure]
                           | ok optRes =>
                               cases optRes with
@@ -6999,7 +6994,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                   have hMatchV := evalExtractor?_valMatchesType func (.vBytes preBs) resV hExt hEv
                                   left
                                   refine ⟨anf.addBinding bn resV, { stk with stack := resV :: rest1 },
-                                    by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLp, ANF.Eval.callBuiltinStateful?, hSW, hEv, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                    by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLp hShp, ANF.Eval.callBuiltinStateful?, hSW, hEv, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                     hExtRun, ?_⟩
                                   have hPop := statefulInv_popN hLoad.2.2 1
                                   have hPush := statefulInv_push_bind hPop bn resV
@@ -7037,8 +7032,8 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               right
                               refine ⟨e, eStk, ?_, hE⟩
                               rw [evalValuePS_call]
-                              simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPkhL,
-                                lookupRef_of_lookupBinding hAmtL, ANF.Eval.callBuiltinStateful?,
+                              simp [List.mapM_cons, List.mapM_nil, hPkhL,
+                                hAmtL, ANF.Eval.callBuiltinStateful?,
                                 hNotExtBCO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?,
                                 hOut, Bind.bind, Except.bind, Pure.pure, Except.pure]
                           | ok outBs =>
@@ -7046,7 +7041,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
                               left
                               refine ⟨anf.addBinding bn (.vBytes outBs), stk',
-                                by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPkhL, lookupRef_of_lookupBinding hAmtL, ANF.Eval.callBuiltinStateful?, hNotExtBCO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, hPkhL, hAmtL, ANF.Eval.callBuiltinStateful?, hNotExtBCO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                 hRunStk,
                                 ⟨hInv', hAlt'.trans hInv.altEmpty, hInv.propsInv,
                                  typedBind_addBinding hInv.tBind bn (.vBytes outBs) .tBytes trivial,
@@ -7087,8 +7082,8 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                     right
                                     refine ⟨e, eStk, ?_, hE⟩
                                     rw [evalValuePS_call, ← hHasEq]
-                                    simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPreL,
-                                      lookupRef_of_lookupBinding hStL, lookupRef_of_lookupBinding hAmtL,
+                                    simp [List.mapM_cons, List.mapM_nil, hPreL,
+                                      hStL, hAmtL,
                                       ANF.Eval.callBuiltinStateful?, hNotExtCSO,
                                       ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?,
                                       hOut, Bind.bind, Except.bind, Pure.pure, Except.pure]
@@ -7097,7 +7092,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                     obtain ⟨stk', hRunStk, hAlt', hInv'⟩ := hBody
                                     left
                                     refine ⟨anf.addBinding bn (.vBytes outBs), stk',
-                                      by rw [evalValuePS_call, ← hHasEq]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hPreL, lookupRef_of_lookupBinding hStL, lookupRef_of_lookupBinding hAmtL, ANF.Eval.callBuiltinStateful?, hNotExtCSO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                      by rw [evalValuePS_call, ← hHasEq]; simp [List.mapM_cons, List.mapM_nil, hPreL, hStL, hAmtL, ANF.Eval.callBuiltinStateful?, hNotExtCSO, ANF.Eval.valueAsBytesNum?, ANF.Eval.valueAsNum?, hOut, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                       hRunStk,
                                       ⟨hInv', hAlt'.trans hInv.altEmpty, hInv.propsInv,
                                        typedBind_addBinding hInv.tBind bn (.vBytes outBs) .tBytes trivial,
@@ -7140,7 +7135,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                   left
                                   refine ⟨anf.addBinding bn (.vBigint sz),
                                     { stk with stack := .vBigint sz :: rest1 },
-                                    by rw [evalValuePS_call]; simp [sz, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLa, ANF.Eval.callBuiltinStateful?, ANF.Eval.valueAsBytesNum?, hNotExtLen, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                    by rw [evalValuePS_call]; simp [sz, List.mapM_cons, List.mapM_nil, hLa, ANF.Eval.callBuiltinStateful?, ANF.Eval.valueAsBytesNum?, hNotExtLen, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                     by rw [runOps_append, hRunA]; simp [sz, runOps, stepNonIf, runOpcode, applyNip, StackState.push, Stack.Eval.asBytesNum?_vBigint],
                                     ?_⟩
                                   have hPop := statefulInv_popN hInv1 1
@@ -7168,7 +7163,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               left
                               refine ⟨anf.addBinding bn (.vBigint (Int.ofNat bs.size)),
                                 { stk with stack := .vBigint (Int.ofNat bs.size) :: rest1 },
-                                by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLa, ANF.Eval.callBuiltinStateful?, ANF.Eval.valueAsBytesNum?, hNotExtLen, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, hLa, ANF.Eval.callBuiltinStateful?, ANF.Eval.valueAsBytesNum?, hNotExtLen, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                 by rw [runOps_append, hRunA]; simp [runOps, stepNonIf, runOpcode, applyNip, StackState.push, asBytesNum?, asBytes?],
                                 ?_⟩
                               have hPop := statefulInv_popN hInv1 1
@@ -7240,9 +7235,9 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                                        [.opcode "OP_SPLIT", .drop]) = true := by
                                                     simp only [noFlatIfTokens_append, noFlatIfTokens_loadRefOperand]; simp [noFlatIfTokens]
                                                   refine ⟨rfl, rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf, ?_⟩
-                                                  obtain ⟨vD, hLD, hMD⟩ := hInv.tBind data .tBytes hT1
-                                                  obtain ⟨vS, hLS, hMS⟩ := hInv.tBind start .tInt hT2
-                                                  obtain ⟨vL, hLL, hML⟩ := hInv.tBind len .tInt hT3
+                                                  obtain ⟨vD, hLD, hShD, hMD⟩ := hInv.tBind data .tBytes hT1
+                                                  obtain ⟨vS, hLS, hShS, hMS⟩ := hInv.tBind start .tInt hT2
+                                                  obtain ⟨vL, hLL, hShL, hML⟩ := hInv.tBind len .tInt hT3
                                                   cases vD with | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMD | vBytes bs =>
                                                   cases vS with | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMS | vBigint sI =>
                                                   cases vL with | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hML | vBigint lI =>
@@ -7273,13 +7268,13 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                                   · right
                                                     refine ⟨.typeError "substr expects non-negative start",
                                                       .typeError "OP_SPLIT expects bytes and non-negative index",
-                                                      by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                      by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD hShD, lookupRef_of_lookupBinding hLS hShS, lookupRef_of_lookupBinding hLL hShL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                       by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hSNeg]⟩
                                                   · by_cases hSPast : bs.size < sI.toNat
                                                     · right
                                                       have hErrAnf : ∃ e1, (do let v ← ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.call "substr" [data, start, len]); return v.2.addBinding bn v.1) = .error e1 := by
                                                         rw [evalValuePS_call]
-                                                        simp only [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, Bool.false_eq_true, ↓reduceIte, callBuiltin_substr_eq_tx, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                        simp only [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD hShD, lookupRef_of_lookupBinding hLS hShS, lookupRef_of_lookupBinding hLL hShL, ANF.Eval.callBuiltinStateful?, hNotExtSub, Bool.false_eq_true, ↓reduceIte, callBuiltin_substr_eq_tx, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                         by_cases hLN : lI < 0
                                                         · exact ⟨.typeError "substr expects non-negative length", by simp [hLN]⟩
                                                         · exact ⟨.typeError "substr out of bounds", by simp [hLN, show sI.toNat + lI.toNat > bs.size by omega]⟩
@@ -7321,14 +7316,14 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                                       · right
                                                         refine ⟨.typeError "substr expects non-negative length",
                                                           .typeError "OP_SPLIT expects bytes and non-negative index",
-                                                          by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                          by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD hShD, lookupRef_of_lookupBinding hLS hShS, lookupRef_of_lookupBinding hLL hShL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                           by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hLNeg]⟩
                                                       · by_cases hLPast : rightBs.size < lI.toNat
                                                         · right
                                                           have hBound : bs.size < sI.toNat + lI.toNat := by omega
                                                           refine ⟨.typeError "substr out of bounds",
                                                             .unsupported "OP_SPLIT: index past end",
-                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, show sI.toNat + lI.toNat > bs.size by omega, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD hShD, lookupRef_of_lookupBinding hLS hShS, lookupRef_of_lookupBinding hLL hShL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, show sI.toNat + lI.toNat > bs.size by omega, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                             by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hLNeg, hLPast]⟩
                                                         · have hExEq : rightBs.extract 0 lI.toNat = bs.extract sI.toNat (sI.toNat + lI.toNat) :=
                                                             byteArray_extract_extract_zero bs sI.toNat lI.toNat (by omega)
@@ -7340,7 +7335,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                                                           have hNotGt : ¬(sI.toNat + lI.toNat > bs.size) := by omega
                                                           refine ⟨anf.addBinding bn (.vBytes (bs.extract sI.toNat (sI.toNat + lI.toNat))),
                                                             { stk with stack := .vBytes (bs.extract sI.toNat (sI.toNat + lI.toNat)) :: r3 },
-                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, hNotGt, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD hShD, lookupRef_of_lookupBinding hLS hShS, lookupRef_of_lookupBinding hLL hShL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, hNotGt, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                             hSp2, ?_⟩
                                                           have hPop := statefulInv_popN hInv3 2
                                                           have hPush := statefulInv_push_bind hPop bn (.vBytes (bs.extract sI.toNat (sI.toNat + lI.toNat)))
@@ -7418,7 +7413,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn v, { stk with stack := v :: rest1 },
-                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, hL0, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               hStkOp, ?_⟩
                             have hPop := statefulInv_popN hInv1 1
                             have hPush := statefulInv_push_bind hPop bn v
@@ -7427,7 +7422,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           · right
                             refine ⟨e1, e2, ?_, hStkErr⟩
                             rw [evalValuePS_call]
-                            simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
+                            simp [List.mapM_cons, List.mapM_nil, hL0,
                               callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                         · rcases argTys with _ | ⟨t0, _ | ⟨t1, _ | _⟩⟩ <;> try (simp at hAr2)
                           rcases args with _ | ⟨a0, _ | ⟨a1, _ | _⟩⟩ <;> try (simp at hArgsLen)
@@ -7440,7 +7435,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn v, { stk with stack := v :: rest2 },
-                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, lookupRef_of_lookupBinding hL1, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, hL0, hL1, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               hStkOp, ?_⟩
                             have hPop := statefulInv_popN hInv1 2
                             have hPush := statefulInv_push_bind hPop bn v
@@ -7449,8 +7444,8 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           · right
                             refine ⟨e1, e2, ?_, hStkErr⟩
                             rw [evalValuePS_call]
-                            simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
-                              lookupRef_of_lookupBinding hL1, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig,
+                            simp [List.mapM_cons, List.mapM_nil, hL0,
+                              hL1, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig,
                               hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                         · rcases argTys with _ | ⟨t0, _ | ⟨t1, _ | ⟨t2, _ | _⟩⟩⟩ <;> try (simp at hAr3)
                           rcases args with _ | ⟨a0, _ | ⟨a1, _ | ⟨a2, _ | _⟩⟩⟩ <;> try (simp at hArgsLen)
@@ -7463,7 +7458,7 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn v, { stk with stack := v :: rest3 },
-                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, lookupRef_of_lookupBinding hL1, lookupRef_of_lookupBinding hL2, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, hL0, hL1, hL2, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               hStkOp, ?_⟩
                             have hPop := statefulInv_popN hInv1 3
                             have hPush := statefulInv_push_bind hPop bn v
@@ -7472,8 +7467,8 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                           · right
                             refine ⟨e1, e2, ?_, hStkErr⟩
                             rw [evalValuePS_call]
-                            simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
-                              lookupRef_of_lookupBinding hL1, lookupRef_of_lookupBinding hL2,
+                            simp [List.mapM_cons, List.mapM_nil, hL0,
+                              hL1, hL2,
                               callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | ifVal _ _ _ _ | loop _ _ _ _ _ | methodCall _ _ _ => simp at hIsNonCF
   | arrayLiteral _ | checkPreimage _ _ _ | rawScript _ _ _ =>
@@ -7569,7 +7564,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               have hDrT' := hDrT; have hDrE' := hDrE
                               dsimp only [preIfNames, smBranch, sm1] at hDrT' hDrE'
                               rw [hDrT', hDrE'] at hChk; dsimp only at hChk
-                              obtain ⟨cv, hLc, hMc⟩ := hInv.tBind cond .tBool hTc
+                              obtain ⟨cv, hLc, hShc, hMc⟩ := hInv.tBind cond .tBool hTc
                               cases cv with
                               | vBigint _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMc
                               | vBool condB =>
@@ -7631,10 +7626,10 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                     (Lower.loadRefLive st.sm cond idx lu outerProt).1 smBranch tBranch
                                     _ _ _ _ st { stThnBody with sm := smThn, tags := tThn } { stElsBody with sm := smEls, tags := tEls } st' bn cond thn els _ anf stk stk1 condB restC
                                     (noFlatIfTokens_loadRefLive st.sm cond idx lu outerProt)
-                                    hLc hCondRun rfl hInv.altEmpty hInvBranch
+                                    hLc hShc hCondRun rfl hInv.altEmpty hInvBranch
                                     hThnSmEq hElsSmEq
                                     ⟨_, hThnStrEq, hSimThn⟩
-                                    ⟨_, hElsStrEq, hSimEls⟩ hChk
+                                    ⟨_, hElsStrEq, hSimEls⟩ innerProt hChk
             · simp [hTagC] at hChk
     | loop count body iterVar start step =>
         have hSp0 : stateProt = [] := hSp rfl; subst hSp0
@@ -8140,7 +8135,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
       let luIter := if rem' == 0 then finalLU else nonFinalLU
       let shadowed := st.sm.countName iterVar
       let stIter : SCheckState :=
-        { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, localBindings := loopLocal }
+        { st with sm := st.sm.push iterVar, tags := .param :: maskParamTags st.sm st.tags iterVar, γB := st.γB.filter (fun p => p.1 != iterVar), localBindings := loopLocal }
       cases hB : checkStatefulBindings progMethods props uc ((iterVar, .tInt) :: γP)
           budget 0 luIter [] constInts insideBranch arrayElems stIter body stateProt inInlinedHelper none with
       | none =>
@@ -8152,11 +8147,11 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
           let iVal : Int := if start == 0 && step == 1 then Int.ofNat i else start + Int.ofNat i * step
           have hIValEq : iVal = cur := iterVal_eq start step i
           have hInvIter : SStateInv props cp ((iterVar, .tInt) :: γP) stIter.γProp stIter.sm stIter.tags
-              stIter.untouched stIter.γB { anf with params := (iterVar, .vBigint cur) :: anf.params }
+              stIter.untouched stIter.γB (anf.enterLoopIter iterVar cur)
               (stk.push (.vBigint cur)) :=
             sStateInv_push_iterParam hInv iterVar cur
           have hPreIter : ((!props.any (·.name == "txPreimage")) = true) → lookupType ((iterVar, .tInt) :: γP) "txPreimage" = none →
-              ({ anf with params := (iterVar, .vBigint cur) :: anf.params } : ANF.Eval.State).lookupParam "txPreimage" = none := by
+              (anf.enterLoopIter iterVar cur).lookupParam "txPreimage" = none := by
             intro hEx hN
             unfold lookupType at hN
             simp only [List.find?_cons] at hN
@@ -8164,13 +8159,13 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
             | true => simp [hIv] at hN
             | false =>
                 simp only [hIv] at hN
-                unfold ANF.Eval.State.lookupParam
-                simp only [List.find?_cons, hIv]
+                have hNe : "txPreimage" ≠ iterVar := Ne.symm (beq_eq_false_iff_ne.mp hIv)
+                rw [ANF.Eval.State.lookupParam_enterLoopIter_ne anf iterVar "txPreimage" cur hNe]
                 exact hPreNone hEx hN
           have ⟨hSmAfter, bodyOpsS, hStructBody, hSimBody⟩ :=
             sim_statefulBindings progMethods props uc cp ((iterVar, .tInt) :: γP) hDistProps
               budget 0 luIter [] constInts insideBranch arrayElems stIter stAfter
-              { anf with params := (iterVar, .vBigint cur) :: anf.params } (stk.push (.vBigint cur)) body stateProt inInlinedHelper none hInvIter hPreIter hB
+              (anf.enterLoopIter iterVar cur) (stk.push (.vBigint cur)) body stateProt inInlinedHelper none hInvIter hPreIter hB
           let ownSlotLeft : Bool :=
             if inInlinedHelper then decide (stAfter.sm.countName iterVar > shadowed)
             else (stAfter.sm.depth? iterVar).isSome
@@ -8194,7 +8189,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
               | none => rfl
               | some d => unfold Lower.dropSlotAtDepth; rcases d with _ | _ | _ <;> rfl
             · simp [hOwn]
-          let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar }
+          let stClean : SCheckState := { stAfter with sm := smClean, tags := maskParamTags smClean tagsClean iterVar, γB := stAfter.γB.filter (fun p => p.1 != iterVar) }
           have hChk' : checkStatefulLoopIters progMethods props uc γP budget finalLU nonFinalLU
               loopLocal constInts body iterVar insideBranch arrayElems stClean rem' stateProt inInlinedHelper = some st' := by
             have hPair :
@@ -8234,7 +8229,7 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
             have hCleanRun : ∃ stkClean,
                 runOps (Lower.iterVarCleanup stAfter.sm iterVar inInlinedHelper shadowed).1 stkAfter = .ok stkClean ∧
                 SStateInv props cp γP stClean.γProp stClean.sm stClean.tags stClean.untouched stClean.γB
-                  { anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } stkClean := by
+                  (anfAfter.exitLoopIter iterVar) stkClean := by
               unfold Lower.iterVarCleanup
               by_cases hOwn : ownSlotLeft = true
               · have hOwn' := hOwn; dsimp only [ownSlotLeft] at hOwn'
@@ -8269,25 +8264,22 @@ theorem sim_statefulLoopIters (progMethods : List ANFMethod) (props : List ANFPr
                 simpa [stClean, hSmC, hTgC] using hStrip
             obtain ⟨stkClean, hRunClean, hInvClean⟩ := hCleanRun
             have hPreClean : ((!props.any (·.name == "txPreimage")) = true) → lookupType γP "txPreimage" = none →
-                ({ anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } : ANF.Eval.State).lookupParam "txPreimage" = none := by
+                (anfAfter.exitLoopIter iterVar).lookupParam "txPreimage" = none := by
               intro hEx hN
               by_cases hIvEq : iterVar = "txPreimage"
               · subst hIvEq
-                unfold ANF.Eval.State.lookupParam
+                unfold ANF.Eval.State.exitLoopIter ANF.Eval.State.lookupParam
                 rw [find?_filter_self_none "txPreimage" anfAfter.params]; rfl
-              · have hInNone : ({ anf with params := (iterVar, .vBigint cur) :: anf.params } : ANF.Eval.State).lookupParam "txPreimage" = none := by
-                  unfold ANF.Eval.State.lookupParam
-                  simp only [List.find?_cons, beq_false_of_ne hIvEq]
+              · have hInNone : (anf.enterLoopIter iterVar cur).lookupParam "txPreimage" = none := by
+                  rw [ANF.Eval.State.lookupParam_enterLoopIter_ne anf iterVar "txPreimage" cur (Ne.symm hIvEq)]
                   exact hPreNone hEx hN
                 have hNA := evalBindingsPSFuel_lookupParam_none props uc cp progMethods "txPreimage" budget _ anfAfter body hInNone hAnfAfter
-                unfold ANF.Eval.State.lookupParam at hNA ⊢
-                have hFN : anfAfter.params.find? (·.1 == "txPreimage") = none := by
-                  cases h : anfAfter.params.find? (·.1 == "txPreimage") <;> simp_all
-                rw [find?_filter_none_of_none (·.1 == "txPreimage") (·.1 != iterVar) anfAfter.params hFN]; rfl
+                rw [ANF.Eval.State.lookupParam_exitLoopIter_ne anfAfter iterVar "txPreimage" (Ne.symm hIvEq)]
+                exact hNA
             have ⟨hSmRest, restOpsS, hStructRest, hSimRest⟩ :=
               sim_statefulLoopIters progMethods props uc cp γP hDistProps budget finalLU nonFinalLU
                 loopLocal constInts body iterVar hNoIter totalCount insideBranch arrayElems start step stClean st'
-                { anfAfter with params := anfAfter.params.filter (·.fst != iterVar) } stkClean rem' (by omega)
+                (anfAfter.exitLoopIter iterVar) stkClean rem' (by omega)
                 stateProt inInlinedHelper hInvClean hPreClean hChk'
             refine ⟨hSmRest, _, structureFlatIfs_append (structureFlatIfs_append (structureFlatIfs_append hStructPush hStructBody) hStructDrop) hStructRest, ?_⟩
             rw [runOps_append, runOps_append, runOps_append, hRunPush]; dsimp only

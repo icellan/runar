@@ -621,7 +621,7 @@ theorem sim_checkPreimage_assert
       sm := sm2
       tags := t2
       γB := (bnAsCP, .tBool) :: (bnCP, .tBool) :: st1.γB }
-  obtain ⟨vPre, hLookPre, hMatchPre⟩ := hInv1.tBind preRef .tBytes hTyPre
+  obtain ⟨vPre, hLookPre, hShPre, hMatchPre⟩ := hInv1.tBind preRef .tBytes hTyPre
   cases vPre with
   | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMatchPre
   | vBytes preBs =>
@@ -639,12 +639,13 @@ theorem sim_checkPreimage_assert
       rw [hS1Run]; dsimp only
       rw [hPushTx.runSpec preBs rest1 stk2 rfl rfl]
       rw [ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_checkPreimage, hInv1.stkInv.txCtxEq]
-      simp only [lookupRef_of_lookupBinding hLookPre, ANF.Eval.Value.asBytes?,
+      simp only [lookupRef_of_lookupBinding hLookPre hShPre, ANF.Eval.Value.asBytes?,
         Bind.bind, Except.bind]
       cases hCP : ANF.Eval.Crypto.checkPreimageTx stk1.preimage preBs with
       | false =>
           simp only [Bool.not_false, ↓reduceIte, ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_assert_s,
-            lookupRef_of_lookupBinding (lookupBinding_addBinding_self_s anf1 bnCP (.vBool false)),
+            lookupRef_of_lookupBinding (lookupBinding_addBinding_self_s anf1 bnCP (.vBool false))
+              (ANF.Eval.State.shadowedIters_contains_addBinding_self anf1 bnCP (.vBool false)),
             Bind.bind, Except.bind]
           right
           exact ⟨.assertFailed, .assertFailed, rfl, rfl⟩
@@ -658,7 +659,8 @@ theorem sim_checkPreimage_assert
                 (runOps [.opcode "OP_VERIFY"] stk2) := by
             rw [ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_assert_s]
             have hLCP := lookupBinding_addBinding_self_s anf1 bnCP (.vBool (Stack.Eval.castToBoolBytes preBs))
-            simp only [lookupRef_of_lookupBinding hLCP, Bind.bind, Except.bind]
+            have hShCP := ANF.Eval.State.shadowedIters_contains_addBinding_self anf1 bnCP (.vBool (Stack.Eval.castToBoolBytes preBs))
+            simp only [lookupRef_of_lookupBinding hLCP hShCP, Bind.bind, Except.bind]
             cases hPos : Stack.Eval.castToBoolBytes preBs with
             | false =>
                 right
@@ -881,7 +883,8 @@ private def ParamsAlphaRel (props : List ANFProperty) (pNames : List String)
   s'.outputs = s.outputs ∧
   (∀ pn, pNames.contains pn = true → s'.lookupParam (Lower.shadowParamSlot props pn) = s.lookupParam pn) ∧
   (∀ n, isShadowSlot props pNames n = false → s'.lookupParam n = s.lookupParam n) ∧
-  s'.txCtx = s.txCtx
+  s'.txCtx = s.txCtx ∧
+  s'.shadowedIters = s.shadowedIters
 
 private theorem paramsAlphaRel_lookupRef {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
@@ -889,7 +892,7 @@ private theorem paramsAlphaRel_lookupRef {props : List ANFProperty} {pNames : Li
     ANF.Eval.lookupRef s' r = ANF.Eval.lookupRef s r := by
   simp only [ANF.Eval.lookupRef, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupProp,
-    hRel.1, hRel.2.1, hRel.2.2.2.2.1 r hNo]
+    hRel.1, hRel.2.1, hRel.2.2.2.2.1 r hNo, hRel.2.2.2.2.2.2]
 
 private theorem paramsAlphaRel_lookupRefs {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
@@ -904,17 +907,16 @@ private theorem paramsAlphaRel_lookupRefs {props : List ANFProperty} {pNames : L
 private theorem paramsAlphaRel_addBinding {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s') (bn : String) (v : Value) :
     ParamsAlphaRel props pNames (s.addBinding bn v) (s'.addBinding bn v) := by
-  refine ⟨hRel.1, ?_, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
-  simp [ANF.Eval.State.addBinding, hRel.2.1]
+  refine ⟨hRel.1, ?_, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2.1, ?_⟩
+  · simp [ANF.Eval.State.addBinding, hRel.2.1]
+  · simp [ANF.Eval.State.addBinding, hRel.2.2.2.2.2.2]
 
 private theorem paramsAlphaRel_pushIter {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
     {iterVar : String} (hNotP : pNames.contains iterVar = false)
-    (hNotS : isShadowSlot props pNames iterVar = false) (v : Value) :
-    ParamsAlphaRel props pNames
-      { s with params := (iterVar, v) :: s.params }
-      { s' with params := (iterVar, v) :: s'.params } := by
-  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_, hRel.2.2.2.2.2⟩
+    (hNotS : isShadowSlot props pNames iterVar = false) (cur : Int) :
+    ParamsAlphaRel props pNames (s.enterLoopIter iterVar cur) (s'.enterLoopIter iterVar cur) := by
+  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_, hRel.2.2.2.2.2.1, ?_⟩
   · intro pn hMem
     have hNe1 : (iterVar == pn) = false := by
       cases hEq : (iterVar == pn) with
@@ -935,13 +937,14 @@ private theorem paramsAlphaRel_pushIter {props : List ANFProperty} {pNames : Lis
               have hAny : isShadowSlot props pNames iterVar = true :=
                 List.any_eq_true.mpr ⟨pn, List.contains_iff_mem.mp hMem, by simp [hSh, hE]⟩
               rw [hAny] at hNotS; cases hNotS
-    simp only [ANF.Eval.State.lookupParam, List.find?_cons, hNe1, hNe2]
+    simp only [ANF.Eval.State.enterLoopIter, ANF.Eval.State.lookupParam, List.find?_cons, hNe1, hNe2]
     exact hRel.2.2.2.1 pn hMem
   · intro n hNo
-    simp only [ANF.Eval.State.lookupParam, List.find?_cons]
+    simp only [ANF.Eval.State.enterLoopIter, ANF.Eval.State.lookupParam, List.find?_cons]
     cases (iterVar == n) with
     | true => rfl
     | false => exact hRel.2.2.2.2.1 n hNo
+  · simp [ANF.Eval.State.enterLoopIter, hRel.2.2.2.2.2.2]
 
 private theorem find?_filter_ne_sd {α : Type} (p q : α → Bool) :
     ∀ (xs : List α), (∀ x ∈ xs, p x = true → q x = true) →
@@ -962,10 +965,8 @@ private theorem paramsAlphaRel_stripIter {props : List ANFProperty} {pNames : Li
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
     {iterVar : String} (hNotP : pNames.contains iterVar = false)
     (hNotS : isShadowSlot props pNames iterVar = false) :
-    ParamsAlphaRel props pNames
-      { s with params := s.params.filter (·.fst != iterVar) }
-      { s' with params := s'.params.filter (·.fst != iterVar) } := by
-  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_, hRel.2.2.2.2.2⟩
+    ParamsAlphaRel props pNames (s.exitLoopIter iterVar) (s'.exitLoopIter iterVar) := by
+  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_, hRel.2.2.2.2.2.1, by simp [ANF.Eval.State.exitLoopIter, hRel.2.2.2.2.2.2]⟩
   · intro pn hMem
     have hNe1 : pn ≠ iterVar := by
       intro h; subst h; rw [hMem] at hNotP; cases hNotP
@@ -979,14 +980,14 @@ private theorem paramsAlphaRel_stripIter {props : List ANFProperty} {pNames : Li
           have hAny : isShadowSlot props pNames iterVar = true :=
             List.any_eq_true.mpr ⟨pn, List.contains_iff_mem.mp hMem, by simp [hSh, hE]⟩
           rw [hAny] at hNotS; cases hNotS
-    unfold ANF.Eval.State.lookupParam
+    unfold ANF.Eval.State.lookupParam ANF.Eval.State.exitLoopIter
     rw [find?_filter_ne_sd _ _ s'.params (fun kv _ hk => by
           have := beq_iff_eq.mp hk; simp [this, hNe2]),
         find?_filter_ne_sd _ _ s.params (fun kv _ hk => by
           have := beq_iff_eq.mp hk; simp [this, hNe1])]
     exact hRel.2.2.2.1 pn hMem
   · intro n hNo
-    unfold ANF.Eval.State.lookupParam
+    unfold ANF.Eval.State.lookupParam ANF.Eval.State.exitLoopIter
     by_cases hEq : n = iterVar
     · subst hEq
       have hNone : ∀ (ps : List (String × Value)),
@@ -1138,7 +1139,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
       cases args.mapM (ANF.Eval.lookupRef s) with
       | error _ => trivial
       | ok vals =>
-          simp only [Bind.bind, Except.bind, hRel.2.2.2.2.2]
+          simp only [Bind.bind, Except.bind, hRel.2.2.2.2.2.1]
           cases ANF.Eval.callBuiltinStateful? cp fn vals s.txCtx (props.any (fun p => !p.readonly)) with
           | error _ => trivial
           | ok opt => cases opt <;> simp [Pure.pure, Except.pure, hRel]
@@ -1157,7 +1158,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
               | ok argPairs =>
                   have hPre : s'.lookupParam "txPreimage" = s.lookupParam "txPreimage" :=
                     hRel.2.2.2.2.1 "txPreimage" (isShadowSlot_txPreimage_false props pNames)
-                  simp only [Bind.bind, Except.bind, hRel.1, hRel.2.2.1, hRel.2.2.2.2.2, hPre]
+                  simp only [Bind.bind, Except.bind, hRel.1, hRel.2.2.1, hRel.2.2.2.2.2.1, hPre]
                   cases hEv : ANF.Eval.evalBindingsPSFuel props uc cp fuel' methods _ cm.body with
                   | error _ => trivial
                   | ok cOut =>
@@ -1170,7 +1171,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                           | some vRes =>
                               simp only [hLB]
                               dsimp only [Pure.pure, Except.pure]
-                              exact ⟨rfl, rfl, hRel.2.1, rfl, hRel.2.2.2.1, hRel.2.2.2.2.1, rfl⟩
+                              exact ⟨rfl, rfl, hRel.2.1, rfl, hRel.2.2.2.1, hRel.2.2.2.2.1, rfl, hRel.2.2.2.2.2.2⟩
   | ifVal cond thn els results =>
       simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
       obtain ⟨⟨hNoC, hNoT⟩, hNoE⟩ := hNo
@@ -1264,7 +1265,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
           cases vp.asBytes? with
           | none => trivial
           | some bs =>
-              rw [hRel.2.2.2.2.2]
+              rw [hRel.2.2.2.2.2.1]
               cases hCP : ANF.Eval.Crypto.checkPreimageTx s.txCtx bs with
               | false => simp [hCP, hRel]
               | true =>
@@ -1447,10 +1448,10 @@ private theorem runLoopPS_renameShadow (props : List ANFProperty) (uc : Bool) (c
       exact hRel
   | succ rem' =>
       unfold ANF.Eval.runLoopPSFuel
-      have hRelIn := paramsAlphaRel_pushIter hRel hNotP hNotS (.vBigint cur)
+      have hRelIn := paramsAlphaRel_pushIter hRel hNotP hNotS cur
       have hB := evalBindingsPS_renameShadow props uc cp fuel methods pNames _ _ body hRelIn hNoB
-      cases h1 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods { s with params := (iterVar, .vBigint cur) :: s.params } body <;>
-      cases h2 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods { s' with params := (iterVar, .vBigint cur) :: s'.params } (Lower.renameShadowParamsBindings props pNames body) <;>
+      cases h1 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods (s.enterLoopIter iterVar cur) body <;>
+      cases h2 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods (s'.enterLoopIter iterVar cur) (Lower.renameShadowParamsBindings props pNames body) <;>
       simp only [h1, h2, Bind.bind, Except.bind] at hB ⊢
       all_goals first | trivial | exact False.elim hB |
         exact runLoopPS_renameShadow props uc cp fuel methods pNames iterVar body hNotP hNotS hNoB rem' _ _ (cur + step) step
@@ -2287,7 +2288,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                               rcases hSimPost with ⟨anf3, stk3, hAnf3, hStk3, hInv3⟩ | ⟨e1, e2, hErrA3, hErrS3⟩
                                                                                                                               · rw [hAnf3, hStk3]; simp only []
                                                                                                                                 -- Phase D: terminal `assert sp.termRef` (elided `OP_VERIFY` + `OP_NIP` cleanup).
-                                                                                                                                obtain ⟨vTerm, hLookTerm, hMatchTerm⟩ := hInv3.tBind sp.termRef .tBool hTyTerm
+                                                                                                                                obtain ⟨vTerm, hLookTerm, hShTerm, hMatchTerm⟩ := hInv3.tBind sp.termRef .tBool hTyTerm
                                                                                                                                 cases vTerm with
                                                                                                                                 | vBigint _ | vBytes _ | vOpaque _ | vThis => simp [valMatchesType] at hMatchTerm
                                                                                                                                 | vBool bvTerm =>
@@ -2307,7 +2308,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                                     rw [runOps_append, hLoadRun]; dsimp only
                                                                                                                                     rw [hNipRun]
                                                                                                                                     rw [ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_assert_s]
-                                                                                                                                    simp only [lookupRef_of_lookupBinding hLookTerm, Bind.bind, Except.bind]
+                                                                                                                                    simp only [lookupRef_of_lookupBinding hLookTerm hShTerm, Bind.bind, Except.bind]
                                                                                                                                     cases bvTerm with
                                                                                                                                     | true =>
                                                                                                                                         dsimp only
@@ -2521,7 +2522,7 @@ theorem statefulMethod_core_acceptAgrees_fuel
                                                   · exact ih hN.2 x hx' y hy' hEq
                                             exact absurd (hInj pNames hNdM' pn2 hMem2 pn hMem1 (hP2.2.trans hSl.symm)) hNe
                                   have hRel0 : ParamsAlphaRel p.properties pNames initialAnf anf' :=
-                                    ⟨rfl, rfl, rfl, hLookParamEq, hLookNon, rfl⟩
+                                    ⟨rfl, rfl, rfl, hLookParamEq, hLookNon, rfl, rfl⟩
                                   have hEntry' : StatefulEntryInv p m' (methodUsesCodePart p.methods p.properties m')
                                       codePart Γ0' anf' initialStack := by
                                     rw [hUcEq]

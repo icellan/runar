@@ -390,10 +390,12 @@ theorem noFlatIfTokens_adoptDeclaredResults (smParent : StackMap) (results : Lis
   dsimp only
   rw [noFlatIfTokens_append]
   have hAnd : ∀ a b : Bool, a = true → b = true → (a && b) = true := by decide
-  exact hAnd _ _
+  refine hAnd _ _
     (noFlatIfTokens_adoptPhase1_fold results.length results.reverse []
-      (results.foldl StackMap.push smParent) 0 (by simp [noFlatIfTokens]))
-    (noFlatIfTokens_sinkResultBlock _ _ _)
+      (results.foldl StackMap.push smParent) 0 (by simp [noFlatIfTokens])) ?_
+  split
+  · simp [noFlatIfTokens]
+  · exact noFlatIfTokens_sinkResultBlock _ _ _
 
 theorem noFlatIfTokens_ifWithoutElseCopyPad (smThn : StackMap) :
     ∀ (deficit : Nat) (smEls : StackMap),
@@ -582,13 +584,15 @@ theorem typedBind_addBinding_filter {γ : List (String × ValType)} {anf : ANF.E
     TypedBind (γ.filter fun p => p.1 != bn) (anf.addBinding bn val) := by
   intro nm t hLk
   obtain ⟨hne, hOrig⟩ := lookupType_filter_neq γ bn nm t hLk
-  obtain ⟨v, hBind, hMatch⟩ := h nm t hOrig
-  refine ⟨v, ?_, hMatch⟩
-  have hNe : (bn == nm) = false := beq_eq_false_iff_ne.mpr hne.symm
-  unfold ANF.Eval.State.lookupBinding at hBind
-  unfold ANF.Eval.State.addBinding ANF.Eval.State.lookupBinding
-  simp only [List.find?_cons, hNe]
-  exact hBind
+  obtain ⟨v, hBind, hSh, hMatch⟩ := h nm t hOrig
+  refine ⟨v, ?_, ?_, hMatch⟩
+  · have hNe : (bn == nm) = false := beq_eq_false_iff_ne.mpr hne.symm
+    unfold ANF.Eval.State.lookupBinding at hBind
+    unfold ANF.Eval.State.addBinding ANF.Eval.State.lookupBinding
+    simp only [List.find?_cons, hNe]
+    exact hBind
+  · rw [ANF.Eval.State.shadowedIters_contains_addBinding_ne anf bn nm val hne]
+    exact hSh
 
 theorem statefulInv_addBinding_mask {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -1563,7 +1567,9 @@ def adoptDeclaredSTags (smParent : StackMap) (tagsWith : List STag) (results : L
             | none => some (m, ts, sink)
   match st1 with
   | none => none
-  | some (m1, ts1, sinkBelow) => sinkResultSTags n sinkBelow m1 ts1
+  | some (m1, ts1, sinkBelow) =>
+      if Lower.sinkWindowHasResultName n sinkBelow results m1 then none
+      else sinkResultSTags n sinkBelow m1 ts1
 
 private theorem adoptPhase1STags_fold_sm_eq (n : Nat) :
     ∀ (names : List String) (ops0 : List StackOp) (m0 m1 : StackMap) (t0 t1 : List STag) (sink0 sink1 : Nat),
@@ -1624,18 +1630,24 @@ theorem adoptDeclaredSTags_sm_eq {smParent smF : StackMap} {tagsWith tagsF : Lis
   | some p1 =>
       rcases p1 with ⟨m1, ts1, sinkBelow⟩
       simp only [hP1] at h
+      cases hWin : Lower.sinkWindowHasResultName results.length sinkBelow results m1 with
+      | true => simp [hWin] at h
+      | false =>
+      simp only [hWin, Bool.false_eq_true, ↓reduceIte] at h
       have ⟨hM1, hS1⟩ := adoptPhase1STags_fold_sm_eq results.length results.reverse []
         (results.foldl StackMap.push smParent) m1 tagsWith ts1 0 sinkBelow hP1
-      change (Lower.sinkResultBlock results.length
-        (results.reverse.foldl (init := ([], results.foldl StackMap.push smParent, 0)) fun (ops, m, sink) name =>
+      let stP1 := results.reverse.foldl (init := (([] : List StackOp), results.foldl StackMap.push smParent, 0))
+        fun (ops, m, sink) name =>
           match m.findFrom? results.length name with
           | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
-          | none   => (ops, m, sink)).2.2
-        (results.reverse.foldl (init := ([], results.foldl StackMap.push smParent, 0)) fun (ops, m, sink) name =>
-          match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
-          | none   => (ops, m, sink)).2.1).2 = smF
+          | none   => (ops, m, sink)
+      change (if Lower.sinkWindowHasResultName results.length stP1.2.2 results stP1.2.1
+              then ([StackOp.opcode "OP_RUNAR_F0031_STALE_RESULT_LIFT"], stP1.2.1)
+              else Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).2 = smF
+      change stP1.2.1 = m1 at hM1
+      change stP1.2.2 = sinkBelow at hS1
       rw [hM1, hS1]
+      simp only [hWin, Bool.false_eq_true, ↓reduceIte]
       unfold sinkResultSTags at h
       unfold Lower.sinkResultBlock
       by_cases hZero : (sinkBelow == 0) = true
@@ -1727,6 +1739,10 @@ theorem runOps_adoptDeclaredResultsS {cp : ByteArray} {smParent : StackMap}
   | some p1 =>
       rcases p1 with ⟨m1, ts1, sinkBelow⟩
       simp only [hP1] at hChk
+      cases hWin : Lower.sinkWindowHasResultName results.length sinkBelow results m1 with
+      | true => simp [hWin] at hChk
+      | false =>
+      simp only [hWin, Bool.false_eq_true, ↓reduceIte] at hChk
       have ⟨hM1, hS1, p1Ops, stk1, hP1Ops, hRun1, hAlt1, hInv1⟩ :=
         runOps_adoptPhase1S_fold results.length results.reverse []
           (results.foldl StackMap.push smParent) tagsWith 0 anf stkWith m1 ts1 sinkBelow hInv hP1
@@ -1736,13 +1752,18 @@ theorem runOps_adoptDeclaredResultsS {cp : ByteArray} {smParent : StackMap}
           match m.findFrom? results.length name with
           | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
           | none   => (ops, m, sink)
-      change (Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).2 = smF ∧
-        ∃ stkF, runOps (stP1.1 ++ (Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).1) stkWith = .ok stkF ∧
+      change (if Lower.sinkWindowHasResultName results.length stP1.2.2 results stP1.2.1
+              then ([StackOp.opcode "OP_RUNAR_F0031_STALE_RESULT_LIFT"], stP1.2.1)
+              else Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).2 = smF ∧
+        ∃ stkF, runOps (stP1.1 ++ (if Lower.sinkWindowHasResultName results.length stP1.2.2 results stP1.2.1
+              then ([StackOp.opcode "OP_RUNAR_F0031_STALE_RESULT_LIFT"], stP1.2.1)
+              else Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).1) stkWith = .ok stkF ∧
           stkF.altstack = stkWith.altstack ∧ StatefulInv cp smF tagsF anf stkF
       change stP1.1 = p1Ops at hP1Ops
       change stP1.2.1 = m1 at hM1
       change stP1.2.2 = sinkBelow at hS1
       rw [hP1Ops, hM1, hS1]
+      simp only [hWin, Bool.false_eq_true, ↓reduceIte]
       have ⟨hSmF, stkF, hRun2, hAlt2, hInvF⟩ := runOps_sinkResultBlockS hInv1 hChk
       refine ⟨hSmF, stkF, ?_, by rw [hAlt2, hAlt1], hInvF⟩
       rw [Stack.Eval.runOps_append, hRun1]
@@ -1930,7 +1951,8 @@ theorem runOps_ifWithoutElseCopyPadS {cp : ByteArray} (smThn : StackMap) :
 `ControlFlow.lowerIfValPost` over `SCheckState` (`STag`, `untouched`, `γProp`, `γB`). -/
 def checkStatefulIfValPost (smBranch : StackMap) (tBranch : List STag)
     (stParent stThn stEls : SCheckState) (bn : String)
-    (thn els : List ANFBinding) (results : List String) : Option SCheckState :=
+    (thn els : List ANFBinding) (results : List String)
+    (props : List ANFProperty := []) (innerProtected : List String := []) : Option SCheckState :=
   let uJoin := stThn.untouched.filter fun p => stEls.untouched.contains p
   let γPropJoin := intersectTypes stThn.γProp stEls.γProp
   match ifValShadowRebind smBranch stThn.sm els with
@@ -2036,6 +2058,9 @@ def checkStatefulIfValPost (smBranch : StackMap) (tBranch : List STag)
                   let parentConsumed := Lower.lostNamesMulti smBranch smThnPad
                   let smParentRec := Lower.removeNames smBranch parentConsumed
                   if smThnPad.length > smParentRec.length then
+                    if Lower.hasStaleFallbackAdopt props bn innerProtected smParentRec smThnPad smElsPad then
+                      none
+                    else
                     match thn.getLast?, els.getLast?, smThnPad, smElsPad, tagsThnPad, tagsElsPad with
                     | some bT, some bE, some nT :: smTailT, some nE :: smTailE, .bind :: tTailT, .bind :: tTailE =>
                         if nT == bT.name && nE == bE.name &&
@@ -2070,6 +2095,10 @@ def checkStatefulIfValPost (smBranch : StackMap) (tBranch : List STag)
               let nDeclared := results.length
               let consumedFromParent := Lower.consumedCount smBranch smThnAfter
               let targetDepth := smBranch.length - consumedFromParent + nDeclared
+              if Lower.trimArmHasDoomedProtected innerProtected results nDeclared targetDepth smThnAfter.length smThnAfter ||
+                  Lower.trimArmHasDoomedProtected innerProtected results nDeclared targetDepth smElsAfter.length smElsAfter then
+                none
+              else
               match trimArmSTags nDeclared targetDepth smThnAfter.length smThnAfter tagsThnAfter,
                     trimArmSTags nDeclared targetDepth smElsAfter.length smElsAfter tagsElsAfter with
               | some (smThnTrim, tagsThnTrim), some (smElsTrim, tagsElsTrim) =>
@@ -2129,12 +2158,13 @@ theorem lowerStateful_ifValPost_sm_struct
     (elsOps : List StackOp) (smEls : StackMap)
     (stParent stThn stEls stOut : SCheckState)
     (bn : String) (thn els : List ANFBinding) (results : List String)
+    (props : List ANFProperty := []) (innerProtected : List String := [])
     (hNoCond : noFlatIfTokens condOps = true)
     (hSmThn : smThn = stThn.sm) (hSmEls : smEls = stEls.sm)
     (hThnS : ∃ thnS, structureFlatIfs thnOps = some thnS)
     (hElsS : ∃ elsS, structureFlatIfs elsOps = some elsS)
-    (hChk : checkStatefulIfValPost smBranch tBranch stParent stThn stEls bn thn els results = some stOut) :
-    let res := lowerIfValPost condOps smBranch thnOps smThn elsOps smEls stParent.localBindings bn thn els results
+    (hChk : checkStatefulIfValPost smBranch tBranch stParent stThn stEls bn thn els results props innerProtected = some stOut) :
+    let res := lowerIfValPost condOps smBranch thnOps smThn elsOps smEls stParent.localBindings bn thn els results props innerProtected
     res.2.1 = stOut.sm ∧ res.2.2 = stOut.localBindings ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS := by
   subst hSmThn; subst hSmEls
@@ -2293,7 +2323,9 @@ theorem lowerStateful_ifValPost_sm_struct
                                 have hNotGt : ¬(smThnPad.length > smParentRec.length) := by
                                   simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at hC
                                   exact hC.1.1
-                                refine ⟨by rw [if_neg hNotGt], rfl, ?_⟩
+                                dsimp only [smThnPad, pTP, smParentRec] at hNotGt
+                                simp only [hNotGt, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+                                refine ⟨rfl, trivial, ?_⟩
                                 simp only [List.append_nil]
                                 by_cases hE : (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                     (Lower.padArm false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1).isEmpty = true
@@ -2328,9 +2360,15 @@ theorem lowerStateful_ifValPost_sm_struct
                         split
                         · exact ⟨_, structureFlatIfs_append hCondS (structureFlatIfs_ifOp_none hThnFinalS)⟩
                         · exact ⟨_, structureFlatIfs_append hCondS (structureFlatIfs_ifOp_some hThnFinalS hElsFinalS)⟩
-                      rw [hPadsEq, hElsRmEq, hThnRmEq, hThnPadEq]
+                      have hElsPadEq := padArmSTags_sm_eq (!thn.isEmpty) (smElsAfter == inhModel)
+                        (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter
+                      rw [hPadsEq, hElsRmEq, hThnRmEq, hThnPadEq, hElsPadEq]
                       by_cases hGt : smThnPad.length > smParentRec.length
-                      · rw [if_pos hGt] at hChk ⊢
+                      · rw [if_pos hGt] at hChk
+                        cases hStale : Lower.hasStaleFallbackAdopt props bn innerProtected smParentRec smThnPad pEP.1 with
+                        | true => simp [smParentRec, smThnPad, pTP, pEP, inhModel, hStale] at hChk
+                        | false =>
+                        simp only [smParentRec, smThnPad, pTP, pEP, inhModel, hStale, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hGt] at hChk ⊢
                         cases hLT : thn.getLast? with | none => simp [hLT] at hChk | some bT =>
                         cases hLE : (e0 :: es).getLast? with | none => simp [hLT, hLE] at hChk | some bE =>
                         cases hTP : (padArmSTags (!thn.isEmpty) (smThnAfter == Lower.inheritedModel smBranch smThnAfter) (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter).1 with
@@ -2366,7 +2404,8 @@ theorem lowerStateful_ifValPost_sm_struct
                             exact ⟨by rw [hParEq], rfl, hIfS⟩
                           · rw [if_neg hTEq] at hChk; cases hChk
                         · rw [if_neg hC1] at hChk; cases hChk
-                      · rw [if_neg hGt] at hChk ⊢
+                      · rw [if_neg hGt] at hChk
+                        simp only [smParentRec, smThnPad, pTP, inhModel, ↓reduceIte, hGt] at hChk ⊢
                         by_cases hEqL : (smThnPad.length == smParentRec.length && pEP.1.length == smParentRec.length) = true
                         · rw [if_pos hEqL] at hChk
                           simp only [Option.some.injEq] at hChk; subst hChk
@@ -2377,6 +2416,11 @@ theorem lowerStateful_ifValPost_sm_struct
                   let nDeclared := (r0 :: rs).length
                   let consumedFromParent := Lower.consumedCount smBranch smThnAfter
                   let targetDepth := smBranch.length - consumedFromParent + nDeclared
+                  cases hDoom : (Lower.trimArmHasDoomedProtected innerProtected (r0 :: rs) nDeclared targetDepth smThnAfter.length smThnAfter ||
+                      Lower.trimArmHasDoomedProtected innerProtected (r0 :: rs) nDeclared targetDepth smElsAfter.length smElsAfter) with
+                  | true => simp only [nDeclared, consumedFromParent, targetDepth, hDoom, ↓reduceIte] at hChk; cases hChk
+                  | false =>
+                  simp only [nDeclared, consumedFromParent, targetDepth, hDoom, Bool.false_eq_true, ↓reduceIte] at hChk
                   cases hTrimT : trimArmSTags nDeclared targetDepth smThnAfter.length smThnAfter tagsThnAfter with
                   | none => simp only [nDeclared, consumedFromParent, targetDepth, hTrimT] at hChk; cases hChk
                   | some pTT =>
@@ -2431,7 +2475,10 @@ theorem lowerStateful_ifValPost_sm_struct
                                               (r0 :: rs)).2 = smPostIf := by
                                           rw [hElsRmEq, hThnRmEq, hTrimTEq, hTrimEEq, hPadTEq]
                                           exact adoptDeclaredSTags_sm_eq hAdopt
-                                        rw [hElsRmEq, hThnRmEq, hTrimTEq, hTrimEEq, hPadTEq, hPadEEq]
+                                        rw [hElsRmEq, hThnRmEq]
+                                        dsimp only [nDeclared, consumedFromParent, targetDepth] at hDoom hTrimTEq hTrimEEq
+                                        simp only [hDoom, Bool.false_eq_true, ↓reduceIte]
+                                        rw [hTrimTEq, hTrimEEq, hPadTEq, hPadEEq]
                                         have hThnResS := structureFlatIfs_append
                                           (structureFlatIfs_append (structureFlatIfs_append (structureFlatIfs_append hThnS hThnCleanS)
                                             (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_trimArmToDepth nDeclared targetDepth smThnAfter.length smThnAfter)))
@@ -2443,7 +2490,7 @@ theorem lowerStateful_ifValPost_sm_struct
                                             (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_padArm false true (smThnTrim.length - smElsTrim.length) smElsTrim)))
                                           (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_restoreInheritedLayout smParentTrimmed stillHeldTrim pEP.1))
                                         have hAdS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_adoptDeclaredResults smParentTrimmed (r0 :: rs))
-                                        refine ⟨adoptDeclaredSTags_sm_eq hAdopt, rfl, ?_⟩
+                                        refine ⟨adoptDeclaredSTags_sm_eq hAdopt, trivial, ?_⟩
                                         split
                                         · exact ⟨_, structureFlatIfs_append (structureFlatIfs_append hCondS (structureFlatIfs_ifOp_none hThnResS)) hAdS⟩
                                         · exact ⟨_, structureFlatIfs_append (structureFlatIfs_append hCondS (structureFlatIfs_ifOp_some hThnResS hElsResS)) hAdS⟩
@@ -2462,6 +2509,7 @@ theorem sim_statefulIfValPost
     (b : Bool) (rest : List Value)
     (hNoCond : noFlatIfTokens condOps = true)
     (hCondBind : anf.lookupBinding cond = some (.vBool b))
+    (hCondSh : anf.shadowedIters.contains cond = false)
     (hCondRun : runOps condOps stk = .ok stk1)
     (hStk1 : stk1.stack = .vBool b :: rest)
     (hAlt1 : stk1.altstack = [])
@@ -2476,8 +2524,9 @@ theorem sim_statefulIfValPost
       SimResultS props cp γP stEls
         (ANF.Eval.evalBindingsPSFuel props uc cp fuel progMethods anf els)
         (runOps elsS { stk1 with stack := rest }))
-    (hChk : checkStatefulIfValPost smBranch tBranch stParent stThn stEls bn thn els results = some stOut) :
-    let res := lowerIfValPost condOps smBranch thnOps smThn elsOps smEls stParent.localBindings bn thn els results
+    (innerProtected : List String := [])
+    (hChk : checkStatefulIfValPost smBranch tBranch stParent stThn stEls bn thn els results props innerProtected = some stOut) :
+    let res := lowerIfValPost condOps smBranch thnOps smThn elsOps smEls stParent.localBindings bn thn els results props innerProtected
     res.2.1 = stOut.sm ∧ res.2.2 = stOut.localBindings ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS ∧
       SimResultS props cp γP stOut
@@ -2488,7 +2537,7 @@ theorem sim_statefulIfValPost
   obtain ⟨thnS, hThnS, hOutThn⟩ := hThnSim
   obtain ⟨elsS, hElsS, hOutEls⟩ := hElsSim
   have hCondS : structureFlatIfs condOps = some condOps := structureFlatIfs_of_noFlatIfTokens hNoCond
-  have hLkCond : ANF.Eval.lookupRef anf cond = .ok (.vBool b) := lookupRef_of_lookupBinding_h hCondBind
+  have hLkCond : ANF.Eval.lookupRef anf cond = .ok (.vBool b) := lookupRef_of_lookupBinding_h hCondBind hCondSh
   let stkBranch : StackState := { stk1 with stack := rest }
   unfold checkStatefulIfValPost at hChk
   unfold lowerIfValPost
@@ -2921,7 +2970,9 @@ theorem sim_statefulIfValPost
                                   split
                                   · exact structureFlatIfs_append hCondS (structureFlatIfs_ifOp_none hThnFinalS)
                                   · exact structureFlatIfs_append hCondS (structureFlatIfs_ifOp_some hThnFinalS hElsFinalS)
-                                refine ⟨by rw [if_neg hNotGt], rfl, _, hStruct, ?_⟩
+                                dsimp only [smThnPad, pTP, smParentRec] at hNotGt
+                                simp only [hNotGt, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+                                refine ⟨rfl, trivial, _, hStruct, ?_⟩
                                 rw [Stack.Eval.runOps_append, hCondRun]
                                 dsimp only
                                 rw [runOps_singleton_ifOp thnBranchS elseOptS b rest stk1 hStk1]
@@ -3033,9 +3084,15 @@ theorem sim_statefulIfValPost
                         split
                         · exact structureFlatIfs_append hCondS (structureFlatIfs_ifOp_none hThnFinalS)
                         · exact structureFlatIfs_append hCondS (structureFlatIfs_ifOp_some hThnFinalS hElsFinalS)
-                      rw [hPadsEq, hElsRmEq, hThnRmEq, hThnPadEq]
+                      have hElsPadEq := padArmSTags_sm_eq (!thn.isEmpty) (smElsAfter == inhModel)
+                        (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter
+                      rw [hPadsEq, hElsRmEq, hThnRmEq, hThnPadEq, hElsPadEq]
                       by_cases hGt : smThnPad.length > smParentRec.length
-                      · rw [if_pos hGt] at hChk ⊢
+                      · rw [if_pos hGt] at hChk
+                        cases hStale : Lower.hasStaleFallbackAdopt props bn innerProtected smParentRec smThnPad pEP.1 with
+                        | true => simp [smParentRec, smThnPad, pTP, pEP, inhModel, hStale] at hChk
+                        | false =>
+                        simp only [smParentRec, smThnPad, pTP, pEP, inhModel, hStale, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hGt] at hChk ⊢
                         cases hLT : thn.getLast? with | none => simp [hLT] at hChk | some bT =>
                         cases hLE : (e0 :: es).getLast? with | none => simp [hLT, hLE] at hChk | some bE =>
                         cases hTP : (padArmSTags (!thn.isEmpty) (smThnAfter == Lower.inheritedModel smBranch smThnAfter) (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter).1 with
@@ -3084,7 +3141,7 @@ theorem sim_statefulIfValPost
                                   have ⟨_, stkT2, hRunPadT, hAltPadT, hInvT2⟩ := runOps_padArmS (!thn.isEmpty) (smThnAfter == inhModel)
                                     (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkT1 hInvT1
                                   rw [show pTP.1 = some bT.name :: tailT from hTP, hTTg] at hInvT2
-                                  obtain ⟨vT, hBindT, hMatchT⟩ := hInvT.tBind bT.name tT hTyT
+                                  obtain ⟨vT, hBindT, _, hMatchT⟩ := hInvT.tBind bT.name tT hTyT
                                   have hInvTop : StatefulInv cp (some bT.name :: smParentRec)
                                       (.bind :: mergeSlotSTags smParentRec tailT tTailT tailE tTailE) anfT stkT2 := by
                                     refine ⟨by rw [hInvT2.lenEq]; simp [hLenT],
@@ -3130,7 +3187,7 @@ theorem sim_statefulIfValPost
                                   have ⟨_, stkE2, hRunPadE, hAltPadE, hInvE2⟩ := runOps_padArmS (!thn.isEmpty) (smElsAfter == inhModel)
                                     (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkE1 hInvE1
                                   rw [show pEP.1 = some bE.name :: tailE from hEP, hETg] at hInvE2
-                                  obtain ⟨vE, hBindE, hMatchE⟩ := hInvE.tBind bE.name tT hTyE
+                                  obtain ⟨vE, hBindE, _, hMatchE⟩ := hInvE.tBind bE.name tT hTyE
                                   have hInvTop : StatefulInv cp (some bE.name :: smParentRec)
                                       (.bind :: mergeSlotSTags smParentRec tailT tTailT tailE tTailE) anfE stkE2 := by
                                     refine ⟨by rw [hInvE2.lenEq]; simp [hLenE],
@@ -3201,7 +3258,8 @@ theorem sim_statefulIfValPost
                                   · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty, elsBranchS, Stack.Eval.runOps_append, hSE]
                           · rw [if_neg hTEq] at hChk; cases hChk
                         · rw [if_neg hC1] at hChk; cases hChk
-                      · rw [if_neg hGt] at hChk ⊢
+                      · rw [if_neg hGt] at hChk
+                        simp only [smParentRec, smThnPad, pTP, inhModel, ↓reduceIte, hGt] at hChk ⊢
                         by_cases hEqL : (smThnPad.length == smParentRec.length && pEP.1.length == smParentRec.length) = true
                         · rw [if_pos hEqL] at hChk
                           simp only [Option.some.injEq] at hChk; subst hChk
@@ -3300,6 +3358,11 @@ theorem sim_statefulIfValPost
                   let nDeclared := (r0 :: rs).length
                   let consumedFromParent := Lower.consumedCount smBranch smThnAfter
                   let targetDepth := smBranch.length - consumedFromParent + nDeclared
+                  cases hDoom : (Lower.trimArmHasDoomedProtected innerProtected (r0 :: rs) nDeclared targetDepth smThnAfter.length smThnAfter ||
+                      Lower.trimArmHasDoomedProtected innerProtected (r0 :: rs) nDeclared targetDepth smElsAfter.length smElsAfter) with
+                  | true => simp only [nDeclared, consumedFromParent, targetDepth, hDoom, ↓reduceIte] at hChk; cases hChk
+                  | false =>
+                  simp only [nDeclared, consumedFromParent, targetDepth, hDoom, Bool.false_eq_true, ↓reduceIte] at hChk
                   cases hTrimT : trimArmSTags nDeclared targetDepth smThnAfter.length smThnAfter tagsThnAfter with
                   | none => simp only [nDeclared, consumedFromParent, targetDepth, hTrimT] at hChk; cases hChk
                   | some pTT =>
@@ -3346,7 +3409,10 @@ theorem sim_statefulIfValPost
                                         dsimp only [smWith, smParentTrimmed, parentConsumedTrim, pTP] at hAdopt
                                         rw [hAdopt] at hChk
                                         simp only [Option.some.injEq] at hChk; subst hChk
-                                        rw [hElsRmEq, hThnRmEq, hTrimTEq, hTrimEEq, hPadTEq, hPadEEq]
+                                        rw [hElsRmEq, hThnRmEq]
+                                        dsimp only [nDeclared, consumedFromParent, targetDepth] at hDoom hTrimTEq hTrimEEq
+                                        simp only [hDoom, Bool.false_eq_true, ↓reduceIte]
+                                        rw [hTrimTEq, hTrimEEq, hPadTEq, hPadEEq]
                                         let thnRestOps := (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pTP.1).1
                                         let elsRestOps := (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pEP.1).1
                                         let thnResRaw := thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
@@ -3384,7 +3450,7 @@ theorem sim_statefulIfValPost
                                           split
                                           · exact structureFlatIfs_append (structureFlatIfs_append hCondS (structureFlatIfs_ifOp_none hThnResS)) hAdS
                                           · exact structureFlatIfs_append (structureFlatIfs_append hCondS (structureFlatIfs_ifOp_some hThnResS hElsResS)) hAdS
-                                        refine ⟨adoptDeclaredSTags_sm_eq hAdopt, rfl, _, hStruct, ?_⟩
+                                        refine ⟨adoptDeclaredSTags_sm_eq hAdopt, trivial, _, hStruct, ?_⟩
                                         rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hCondRun]
                                         dsimp only
                                         rw [runOps_singleton_ifOp thnBranchS elseOptS b rest stk1 hStk1]
