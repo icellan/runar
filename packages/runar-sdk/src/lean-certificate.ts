@@ -424,6 +424,8 @@ export interface LeanDeployedVerifySpec {
   encodedConstructorArgs: string[];
   inscription?: { contentType: string; dataHex: string };
   stateHex?: string;
+  stateFields?: Array<{ name: string; type: string; index: number }>;
+  stateValues?: Record<string, string | boolean>;
   ir?: unknown;
 }
 
@@ -496,6 +498,31 @@ export function buildLeanDeployedVerifySpec(
   }
   if (stateHex && stateHex.length > 0) {
     spec.stateHex = stateHex;
+    // Wave 85: emit scalar stateFields + stateValues so Lean's `--verify-deployed`
+    // independently derives and cross-checks `stateHex` via `sdkSerializeState`.
+    const rawFields = artifact.stateFields ?? [];
+    if (rawFields.length > 0 && rawFields.every((f) => !f.fixedArray)) {
+      const stateRecord = contract.state;
+      const stateValues: Record<string, string | boolean> = {};
+      let allSerializable = true;
+      for (const f of rawFields) {
+        const val = stateRecord[f.name];
+        if (f.type === 'bigint' && (typeof val === 'bigint' || typeof val === 'number')) {
+          stateValues[f.name] = BigInt(val).toString(10);
+        } else if (f.type === 'boolean' && typeof val === 'boolean') {
+          stateValues[f.name] = val;
+        } else if (typeof val === 'string') {
+          stateValues[f.name] = val.toLowerCase();
+        } else {
+          allSerializable = false;
+          break;
+        }
+      }
+      if (allSerializable) {
+        spec.stateFields = rawFields.map((f) => ({ name: f.name, type: f.type, index: f.index }));
+        spec.stateValues = stateValues;
+      }
+    }
   }
   if (options.includeIr !== false && artifact.ir?.anf) {
     spec.ir = artifact.ir.anf;

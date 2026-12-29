@@ -1454,6 +1454,45 @@ theorem compileSafe_compSim_cf_consensusHardened
       hVer hPub hClean hΓ0 hComp hInv hAlt0 hT hProps hParams
   exact ⟨hCleanAcc, hShape, compileSafe_minimalData p bytes hComp hMin⟩
 
+/-- Wave 85: Exact BSV node `SCRIPT_VERIFY_CLEANSTACK` rule (`interpreter.cpp`): after
+script execution finishes, the **main** stack must contain exactly one truthy element.
+Bitcoin Core / BSV node consensus does NOT check altstack emptiness; `scriptAcceptsClean`
+above enforces the strictly stronger `altstack.isEmpty` invariant, so every theorem proved
+under `scriptAcceptsClean` unconditionally implies `scriptAcceptsCleanMainStack`. -/
+def scriptAcceptsCleanMainStack (r : EvalResult StackState) : Bool :=
+  match r with
+  | .ok s => s.stack.length == 1 && Stack.Eval.topTruthy s.stack
+  | .error _ => false
+
+theorem scriptAcceptsClean_implies_cleanMainStack (r : EvalResult StackState)
+    (h : scriptAcceptsClean r = true) :
+    scriptAcceptsCleanMainStack r = true := by
+  cases r with
+  | error _ => simp [scriptAcceptsClean] at h
+  | ok s =>
+      simp only [scriptAcceptsClean, Bool.and_eq_true] at h
+      simp only [scriptAcceptsCleanMainStack, Bool.and_eq_true]
+      exact ⟨h.1.1, h.2⟩
+
+theorem scriptAcceptsCleanMainStack_implies_scriptAccepts (r : EvalResult StackState)
+    (h : scriptAcceptsCleanMainStack r = true) :
+    scriptAccepts r = true := by
+  cases r with
+  | error _ => simp [scriptAcceptsCleanMainStack] at h
+  | ok s =>
+      simp only [scriptAcceptsCleanMainStack, Bool.and_eq_true] at h
+      simp only [scriptAccepts]
+      exact h.2
+
+theorem scriptAcceptsClean_eq_cleanMainStack_of_altEmpty (r : EvalResult StackState)
+    (hAlt : ∀ s, r = .ok s → s.altstack = []) :
+    scriptAcceptsClean r = scriptAcceptsCleanMainStack r := by
+  cases r with
+  | error _ => rfl
+  | ok s =>
+      have hA : s.altstack = [] := hAlt s rfl
+      simp [scriptAcceptsClean, scriptAcceptsCleanMainStack, hA]
+
 /-! ## Machine-Checked Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms encodePushBytes_minimalData
@@ -1468,6 +1507,9 @@ theorem compileSafe_compSim_cf_consensusHardened
 #audit_axioms compileSafe_compSim_dispatch_cleanStack_acceptAgrees
 #audit_axioms compileSafe_compSim_dispatch_invalid_selector_cleanRejects
 #audit_axioms compileSafe_compSim_cf_consensusHardened
+#audit_axioms scriptAcceptsClean_implies_cleanMainStack
+#audit_axioms scriptAcceptsCleanMainStack_implies_scriptAccepts
+#audit_axioms scriptAcceptsClean_eq_cleanMainStack_of_altEmpty
 
 /-! ## Concrete Anti-Vacuity Checks (`#guard`, zero `native_decide` in TCB) -/
 
