@@ -85,6 +85,8 @@ const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}';
 /// F-0742 -- every tier's .runar.go parser emits this verbatim (second, first).
 const go_second_base_fmt = "a second Rúnar base embedding 'runar.{s}' (after 'runar.{s}'); a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
 /// F-0273 -- every tier's .runar.go parser emits this verbatim.
+const go_embedded_field = "embedded field in a contract struct is not supported in .runar.go source; embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar";
+/// F-0273 -- every tier's .runar.go parser emits this verbatim.
 const go_pointer_base_fmt = "pointer embedding '*runar.{s}' is not supported in .runar.go source; embed the base by value: runar.{s}";
 /// F-0271 / F-0278 / F-0280 -- the type of an array composite literal is checked
 /// against its elements, then dropped (`array_literal` holds the elements only).
@@ -1488,6 +1490,103 @@ const Parser = struct {
         return null;
     }
 
+    /// Whether Go puts a `;` at the line break before `toks[i]`.
+    fn breaksAt(toks: []const Token, i: usize) bool {
+        if (toks[i].line <= toks[i - 1].line) return false;
+        return switch (toks[i - 1].kind) {
+            .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+            else => false,
+        };
+    }
+
+    fn endsFieldAt(toks: []const Token, i: usize) bool {
+        return switch (toks[i].kind) {
+            .eof, .semicolon, .rbrace, .string_literal, .backtick_string => true,
+            else => breaksAt(toks, i),
+        };
+    }
+
+    fn isBaseAt(toks: []const Token, i: usize) bool {
+        if (i + 2 >= toks.len or toks[i].kind != .ident or !std.mem.eql(u8, toks[i].text, "runar")) return false;
+        if (toks[i + 1].kind != .dot or toks[i + 2].kind != .ident) return false;
+        for ([_][]const u8{ "SmartContract", "StatefulSmartContract", "UnsafeSmartContract" }) |b| {
+            if (std.mem.eql(u8, toks[i + 2].text, b)) return true;
+        }
+        return false;
+    }
+
+    /// F-0273: refuse every embedded field of a contract struct that is not
+    /// exactly `runar.<Base>` by value. A stateful base under a second import
+    /// name compiled as a stateless contract. The parser is at the first token
+    /// of the body and does not move: the body is read on a copy of the
+    /// tokenizer. A struct without a base is left alone: it is not the contract
+    /// (F-010).
+    fn refuseOtherEmbeds(self: *Parser) void {
+        var body: std.ArrayListUnmanaged(Token) = .empty;
+        var ahead = self.tokenizer;
+        var t = self.current;
+        var nesting: usize = 0;
+        while (t.kind != .eof) : (t = ahead.next()) {
+            if (t.kind == .lbrace) nesting += 1;
+            if (t.kind == .rbrace) {
+                if (nesting == 0) break;
+                nesting -= 1;
+            }
+            body.append(self.allocator, t) catch return;
+        }
+        // The list always ends in an `eof`, which no scan below passes.
+        t.kind = .eof;
+        body.append(self.allocator, t) catch return;
+        const toks = body.items;
+
+        var refused: std.ArrayListUnmanaged(Token) = .empty;
+        var has_base = false;
+        var i: usize = 0;
+        while (toks[i].kind != .rbrace and toks[i].kind != .eof) {
+            if (toks[i].kind == .semicolon) {
+                i += 1;
+                continue;
+            }
+            var embedded = true; // or no field at all
+            if (toks[i].kind == .string_literal or toks[i].kind == .backtick_string) {
+                embedded = false; // the tag of an embedded base
+            } else if (toks[i].kind == .star and isBaseAt(toks, i + 1)) {
+                has_base = true;
+                embedded = false; // go_pointer_base_fmt
+            } else if (toks[i].kind == .ident and toks[i + 1].kind == .dot) {
+                const base = isBaseAt(toks, i);
+                has_base = has_base or base;
+                embedded = !base or !endsFieldAt(toks, i + 3);
+            } else if (toks[i].kind == .ident) {
+                // `Name[int]` is embedded, `Name [2]int` is not.
+                var end = i + 1;
+                if (toks[end].kind == .lbracket and !breaksAt(toks, end)) {
+                    while (toks[end].kind != .rbracket and toks[end].kind != .rbrace and toks[end].kind != .eof) end += 1;
+                    if (toks[end].kind == .rbracket) end += 1;
+                }
+                embedded = endsFieldAt(toks, end);
+            }
+            if (embedded) refused.append(self.allocator, toks[i]) catch return;
+            var depth: i64 = 0;
+            while (toks[i].kind != .eof) {
+                if (embedded and isBaseAt(toks, i)) has_base = true; // `(runar.<Base>)`
+                switch (toks[i].kind) {
+                    .lparen, .lbracket, .lbrace => depth += 1,
+                    .rparen, .rbracket, .rbrace => depth -= 1,
+                    else => {},
+                }
+                i += 1;
+                if (depth > 0) continue;
+                if (toks[i].kind == .semicolon or toks[i].kind == .rbrace or toks[i].kind == .eof or breaksAt(toks, i)) break;
+            }
+        }
+        if (!has_base) return;
+        for (refused.items) |r| {
+            const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, r.line, lex_diag.diagCol(r.col), go_embedded_field }) catch return;
+            self.errors.append(self.allocator, f) catch {};
+        }
+    }
+
     fn parseTypeDecl(self: *Parser) TypeDeclResult {
         const empty = TypeDeclResult{ .found = false, .name = "", .parent_class = .smart_contract, .properties = &.{} };
 
@@ -1511,6 +1610,7 @@ const Parser = struct {
         const struct_loc = self.tokenSourceLoc(self.bump()); // consume 'struct'
 
         if (self.expect(.lbrace) == null) return empty;
+        self.refuseOtherEmbeds();
 
         var parent_class: ParentClass = .smart_contract;
         var found_parent = false;

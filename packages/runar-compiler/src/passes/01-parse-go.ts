@@ -954,6 +954,59 @@ class GoParser extends ParserCore<GoToken> {
   // Struct declaration
   // -----------------------------------------------------------------------
 
+  /**
+   * F-0273: refuse every embedded field of a contract struct that is not
+   * exactly `runar.<Base>` by value. A stateful base under a second import
+   * name, an alias or a dot import compiled as a stateless contract. The parser
+   * is at the first token of the body and does not move. A struct without a
+   * base is left alone: it is not the contract (F-010).
+   */
+  private refuseOtherEmbeds(): void {
+    const toks = this.tokens;
+    const type = (i: number): string => toks[i]?.type ?? 'eof';
+    // A field ends where Go puts a `;`: at the line break after such a token.
+    const breaks = (i: number): boolean => toks[i]!.line > toks[i - 1]!.line &&
+      ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(type(i - 1));
+    const ends = (i: number): boolean => ['eof', ';', '}', 'string', 'backtick'].includes(type(i)) || breaks(i);
+    const isBase = (i: number): boolean => toks[i]?.value === 'runar' && type(i + 1) === '.' &&
+      ['SmartContract', 'StatefulSmartContract', 'UnsafeSmartContract'].includes(toks[i + 2]?.value ?? '');
+    const refused: SourceLocation[] = [];
+    let hasBase = false;
+    let i = this.pos;
+    while (type(i) !== '}' && type(i) !== 'eof') {
+      if (type(i) === ';') { i++; continue; }
+      const start = i;
+      let embedded = true; // or no field at all
+      if (type(i) === 'backtick' || type(i) === 'string') {
+        embedded = false; // the tag of an embedded base
+      } else if (type(i) === '*' && isBase(i + 1)) {
+        hasBase = true;
+        embedded = false; // goPointerBaseMessage
+      } else if (type(i) === 'ident' && type(i + 1) === '.') {
+        const base = isBase(i);
+        hasBase ||= base;
+        embedded = !base || !ends(i + 3);
+      } else if (type(i) === 'ident') {
+        // `Name[int]` is embedded, `Name [2]int` is not.
+        let end = i + 1;
+        if (type(end) === '[' && !breaks(end)) {
+          while (type(end) !== ']' && type(end) !== '}' && type(end) !== 'eof') end++;
+          if (type(end) === ']') end++;
+        }
+        embedded = ends(end);
+      }
+      if (embedded) refused.push({ file: this.file, line: toks[start]!.line, column: toks[start]!.column });
+      for (let depth = 0; type(i) !== 'eof';) {
+        if (embedded && isBase(i)) hasBase = true; // `(runar.<Base>)`
+        if ('([{'.includes(type(i))) depth++;
+        else if (')]}'.includes(type(i))) depth--;
+        i++;
+        if (depth <= 0 && (type(i) === ';' || type(i) === '}' || type(i) === 'eof' || breaks(i))) break;
+      }
+    }
+    if (hasBase) for (const loc of refused) this.errors.push(makeDiagnostic(GO_EMBEDDED_FIELD, 'error', loc));
+  }
+
   private parseStructDecl(): {
     name: string;
     parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract';
@@ -972,6 +1025,7 @@ class GoParser extends ParserCore<GoToken> {
 
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
     let embedsBase = false;
+    this.refuseOtherEmbeds();
     // F-0742: the first recognized base embedding, to refuse a second one.
     let firstBase: string | null = null;
     const properties: PropertyNode[] = [];
@@ -2049,6 +2103,11 @@ export function goSecondBaseMessage(first: string, second: string): string {
 export function goPointerBaseMessage(base: string): string {
   return `pointer embedding '*runar.${base}' is not supported in .runar.go source; embed the base by value: runar.${base}`;
 }
+
+/** F-0273 — every tier's .runar.go parser emits this verbatim. */
+const GO_EMBEDDED_FIELD =
+  'embedded field in a contract struct is not supported in .runar.go source; ' +
+  'embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar';
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */
 export function goBareStringLiteralMessage(lit: string): string {

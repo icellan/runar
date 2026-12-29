@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
+
+- **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly
+  `runar.SmartContract`, `runar.StatefulSmartContract` or `runar.UnsafeSmartContract` by value: a base under a second import
+  name (`r.StatefulSmartContract`), through a type alias or a dot import, a helper struct, `runar.Bigint`. A stateful base
+  embedded that way beside `runar.SmartContract` compiled as a stateless contract without a diagnostic, for a second import
+  name in Go, Rust, Python and Java, and for an alias or a dot import in Go only.
+- **BREAKING:** the Rust compiler no longer reads `(runar.StatefulSmartContract)` and `*(runar.StatefulSmartContract)` as
+  the base. Rust, Python, Zig and Java no longer skip a token that starts no field, such as `42` or the `&` of
+  `&runar.SmartContract`. Go refuses all of these.
+
 ### Compilers (`.runar.rs`): `++`, `--` and an unparenthesised double negation are refused (F-0215)
 
 - **BREAKING:** all seven compilers refuse `++` and `--` anywhere in a `.runar.rs` file: `--x`, `a--b`, `x++`, `x--`. They

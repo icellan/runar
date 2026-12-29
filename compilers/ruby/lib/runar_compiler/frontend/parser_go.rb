@@ -656,6 +656,10 @@ module RunarCompiler
     end
 
     # F-0273 -- every tier's .runar.go parser emits this verbatim.
+    GO_EMBEDDED_FIELD = "embedded field in a contract struct is not supported in .runar.go source; " \
+                        "embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar"
+
+    # F-0273 -- every tier's .runar.go parser emits this verbatim.
     def self.go_pointer_base_message(base)
       "pointer embedding '*runar.#{base}' is not supported in .runar.go source; " \
         "embed the base by value: runar.#{base}"
@@ -1168,6 +1172,67 @@ module RunarCompiler
 
       # -- Struct declaration -----------------------------------------------
 
+      # F-0273: refuse every embedded field of a contract struct that is not
+      # exactly `runar.<Base>` by value. A stateful base under a second import
+      # name compiled as a stateless contract in four tiers. The parser is at the
+      # first token of the body and does not move. A struct without a base is
+      # left alone: it is not the contract (F-010).
+      def refuse_other_embeds
+        kind = ->(i) { @tokens[i]&.kind || TOK_EOF }
+        # A field ends where Go puts a `;`: at the line break after such a token.
+        breaks = lambda do |i|
+          @tokens[i] && @tokens[i].line > @tokens[i - 1].line &&
+            [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_BACKTICK, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(kind.(i - 1))
+        end
+        ends = ->(i) { [TOK_EOF, TOK_SEMICOLON, TOK_RBRACE, TOK_STRING, TOK_BACKTICK].include?(kind.(i)) || breaks.(i) }
+        base = lambda do |i|
+          @tokens[i]&.value == "runar" && kind.(i + 1) == TOK_DOT &&
+            %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(@tokens[i + 2]&.value)
+        end
+        refused = []
+        has_base = false
+        i = @pos
+        until [TOK_RBRACE, TOK_EOF].include?(kind.(i))
+          if kind.(i) == TOK_SEMICOLON
+            i += 1
+            next
+          end
+          embedded = true # or no field at all
+          if [TOK_STRING, TOK_BACKTICK].include?(kind.(i))
+            embedded = false # the tag of an embedded base
+          elsif kind.(i) == TOK_STAR && base.(i + 1)
+            has_base = true
+            embedded = false # go_pointer_base_message
+          elsif kind.(i) == TOK_IDENT && kind.(i + 1) == TOK_DOT
+            has_base ||= base.(i)
+            embedded = !base.(i) || !ends.(i + 3)
+          elsif kind.(i) == TOK_IDENT
+            # `Name[int]` is embedded, `Name [2]int` is not.
+            last = i + 1
+            if kind.(last) == TOK_LBRACKET && !breaks.(last)
+              last += 1 until [TOK_RBRACKET, TOK_RBRACE, TOK_EOF].include?(kind.(last))
+              last += 1 if kind.(last) == TOK_RBRACKET
+            end
+            embedded = ends.(last)
+          end
+          refused << @tokens[i] if embedded
+          depth = 0
+          until kind.(i) == TOK_EOF
+            has_base = true if embedded && base.(i) # `(runar.<Base>)`
+            depth += 1 if [TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE].include?(kind.(i))
+            depth -= 1 if [TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(kind.(i))
+            i += 1
+            break if depth <= 0 && ([TOK_SEMICOLON, TOK_RBRACE, TOK_EOF].include?(kind.(i)) || breaks.(i))
+          end
+        end
+        return unless has_base
+
+        refused.each do |tok|
+          @errors << Diagnostic.new(message: Frontend::GO_EMBEDDED_FIELD, severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
+        end
+      end
+
       def parse_struct_decl
         expect_ident("type")
         name_tok = expect(TOK_IDENT)
@@ -1176,6 +1241,7 @@ module RunarCompiler
         expect_ident("struct")
         expect(TOK_LBRACE)
 
+        refuse_other_embeds
         parent_class = "SmartContract"
         embeds_base = false
         first_base = nil # F-0742

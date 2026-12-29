@@ -395,6 +395,10 @@ func goPointerBaseMessage(base string) string {
 	return fmt.Sprintf("pointer embedding '*runar.%s' is not supported in .runar.go source; embed the base by value: runar.%s", base, base)
 }
 
+// goEmbeddedFieldMsg — F-0273: every tier's .runar.go parser emits this verbatim.
+const goEmbeddedFieldMsg = "embedded field in a contract struct is not supported in .runar.go source; " +
+	"embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar"
+
 // F-0277: array types in .runar.go source.
 func goSliceTypeMessage(spelled string) string {
 	return fmt.Sprintf("slice type '%s' is not supported in .runar.go source; use a fixed-length array [N]T", spelled)
@@ -606,6 +610,9 @@ func (p *goContractParser) extractContract() *ContractNode {
 			found := false
 			structParent := ""
 			firstBase := "" // F-0742: the first embedded base, to refuse a second one
+			// F-0273: the embedded fields that are not exactly runar.<Base>. They
+			// are refused if this is a contract struct.
+			var otherEmbeds []SourceLocation
 			for _, field := range structType.Fields.List {
 				// F-0273: a named field of a base type is not an embedding.
 				if len(field.Names) != 0 {
@@ -616,18 +623,17 @@ func (p *goContractParser) extractContract() *ContractNode {
 				if pointer {
 					fieldType = star.X
 				}
-				sel, ok := fieldType.(*ast.SelectorExpr)
-				if !ok {
-					continue
-				}
-				if ident, ok := sel.X.(*ast.Ident); !ok || ident.Name != "runar" {
-					continue
-				}
-				base := sel.Sel.Name
-				if base != "SmartContract" && base != "StatefulSmartContract" && base != "UnsafeSmartContract" {
-					continue
-				}
 				loc := p.locAt(p.fset.Position(field.Pos()))
+				base := ""
+				if sel, ok := fieldType.(*ast.SelectorExpr); ok {
+					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
+						base = sel.Sel.Name
+					}
+				}
+				if base != "SmartContract" && base != "StatefulSmartContract" && base != "UnsafeSmartContract" {
+					otherEmbeds = append(otherEmbeds, loc)
+					continue
+				}
 				if pointer {
 					p.errors = append(p.errors, MakeDiagnostic(goPointerBaseMessage(base), SeverityError, &loc))
 				} else if firstBase != "" {
@@ -640,6 +646,9 @@ func (p *goContractParser) extractContract() *ContractNode {
 			}
 			if !found {
 				continue
+			}
+			for i := range otherEmbeds {
+				p.errors = append(p.errors, MakeDiagnostic(goEmbeddedFieldMsg, SeverityError, &otherEmbeds[i]))
 			}
 
 			// F-010: exactly one contract struct. The first one is the

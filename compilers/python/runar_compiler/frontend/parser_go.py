@@ -1172,6 +1172,7 @@ class _GoParser:
 
         self.expect(TOK_LBRACE)
 
+        self._refuse_other_embeds()
         parent_class = ""
         first_base: str | None = None  # F-0742
         properties: list[PropertyNode] = []
@@ -1281,6 +1282,72 @@ class _GoParser:
             return None
 
         return (type_name, parent_class, properties, struct_loc)
+
+    def _refuse_other_embeds(self) -> None:
+        """F-0273: refuse every embedded field of a contract struct that is not
+        exactly ``runar.<Base>`` by value. A stateful base under a second import
+        name compiled as a stateless contract. The parser is at the first token
+        of the body and does not move. A struct without a base is left alone: it
+        is not the contract (F-010)."""
+        toks = self.tokens
+        eof = Token(TOK_EOF, "", 0, 0)
+
+        def tok(i: int) -> Token:
+            return toks[i] if i < len(toks) else eof
+
+        def breaks(i: int) -> bool:
+            # A field ends where Go puts a `;`: at the line break after such a token.
+            return tok(i).line > tok(i - 1).line and tok(i - 1).kind in (
+                TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_BACKTICK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+
+        def ends(i: int) -> bool:
+            return tok(i).kind in (TOK_EOF, TOK_SEMICOLON, TOK_RBRACE, TOK_STRING, TOK_BACKTICK_STRING) or breaks(i)
+
+        def is_base(i: int) -> bool:
+            return tok(i).value == "runar" and tok(i + 1).kind == TOK_DOT and tok(i + 2).value in (
+                "SmartContract", "StatefulSmartContract", "UnsafeSmartContract")
+
+        refused: list[Token] = []
+        has_base = False
+        i = self.pos
+        while tok(i).kind not in (TOK_RBRACE, TOK_EOF):
+            if tok(i).kind == TOK_SEMICOLON:
+                i += 1
+                continue
+            embedded = True  # or no field at all
+            if tok(i).kind in (TOK_STRING, TOK_BACKTICK_STRING):
+                embedded = False  # the tag of an embedded base
+            elif tok(i).kind == TOK_STAR and is_base(i + 1):
+                has_base, embedded = True, False  # go_pointer_base_message
+            elif tok(i).kind == TOK_IDENT and tok(i + 1).kind == TOK_DOT:
+                has_base = has_base or is_base(i)
+                embedded = not is_base(i) or not ends(i + 3)
+            elif tok(i).kind == TOK_IDENT:
+                # `Name[int]` is embedded, `Name [2]int` is not.
+                end = i + 1
+                if tok(end).kind == TOK_LBRACKET and not breaks(end):
+                    while tok(end).kind not in (TOK_RBRACKET, TOK_RBRACE, TOK_EOF):
+                        end += 1
+                    if tok(end).kind == TOK_RBRACKET:
+                        end += 1
+                embedded = ends(end)
+            if embedded:
+                refused.append(tok(i))
+            depth = 0
+            while tok(i).kind != TOK_EOF:
+                if embedded and is_base(i):
+                    has_base = True  # `(runar.<Base>)`
+                if tok(i).kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                    depth += 1
+                elif tok(i).kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                    depth -= 1
+                i += 1
+                if depth <= 0 and (tok(i).kind in (TOK_SEMICOLON, TOK_RBRACE, TOK_EOF) or breaks(i)):
+                    break
+        if has_base:
+            for t in refused:
+                self.errors.append(Diagnostic(message=_GO_EMBEDDED_FIELD, severity=Severity.ERROR,
+                                              loc=SourceLocation(file=self.file_name, line=t.line, column=t.col)))
 
     def _is_embed_field(self) -> bool:
         """Look ahead to check if the current position is an embedded type field.
@@ -2655,6 +2722,13 @@ def go_second_base_message(first: str, second: str) -> str:
         "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract "
         "or runar.UnsafeSmartContract"
     )
+
+
+# F-0273 -- every tier's .runar.go parser emits this verbatim.
+_GO_EMBEDDED_FIELD = (
+    "embedded field in a contract struct is not supported in .runar.go source; "
+    "embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar"
+)
 
 
 def go_pointer_base_message(base: str) -> str:

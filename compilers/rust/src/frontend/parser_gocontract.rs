@@ -177,6 +177,9 @@ pub(crate) fn go_second_base_message(first: &str, second: &str) -> String {
     )
 }
 
+/// F-0273 — every tier's .runar.go parser emits this verbatim.
+const GO_EMBEDDED_FIELD: &str = "embedded field in a contract struct is not supported in .runar.go source; embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar";
+
 /// F-0273 — every tier's .runar.go parser emits this verbatim at a pointer
 /// embedding of a base (TS reference: goPointerBaseMessage in 01-parse-go.ts).
 pub(crate) fn go_pointer_base_message(base: &str) -> String {
@@ -1592,10 +1595,89 @@ impl<'a> GoParser<'a> {
         }
     }
 
+    /// F-0273: refuse every embedded field of a contract struct that is not
+    /// exactly `runar.<Base>` by value. A stateful base under a second import
+    /// name compiled as a stateless contract. The parser is at the first token
+    /// of the body and does not move. A struct without a base is left alone: it
+    /// is not the contract (F-010).
+    fn refuse_other_embeds(&mut self) {
+        use TokenType as T;
+        let toks = &self.tokens;
+        let typ = |i: usize| toks.get(i).map_or(&T::Eof, |t| &t.typ);
+        // A field ends where Go puts a `;`: at the line break after such a token.
+        let breaks = |i: usize| {
+            i < toks.len()
+                && toks[i].line > toks[i - 1].line
+                && matches!(typ(i - 1), T::Ident(_) | T::Number(_) | T::StringLit(_) | T::True | T::False | T::RParen | T::RBracket | T::RBrace)
+        };
+        let ends = |i: usize| matches!(typ(i), T::Eof | T::Semi | T::RBrace | T::StringLit(_)) || breaks(i);
+        let is_base = |i: usize| {
+            matches!(typ(i), T::Ident(p) if p == "runar")
+                && matches!(typ(i + 1), T::Dot)
+                && matches!(typ(i + 2), T::Ident(b) if matches!(b.as_str(), "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract"))
+        };
+        let mut refused: Vec<(usize, usize)> = Vec::new();
+        let mut has_base = false;
+        let mut i = self.pos;
+        while !matches!(typ(i), T::RBrace | T::Eof) {
+            let embedded = match typ(i) {
+                T::Semi => {
+                    i += 1;
+                    continue;
+                }
+                T::StringLit(_) => false, // the tag of an embedded base
+                T::Star if is_base(i + 1) => {
+                    has_base = true;
+                    false // go_pointer_base_message
+                }
+                T::Ident(_) if matches!(typ(i + 1), T::Dot) => {
+                    has_base |= is_base(i);
+                    !is_base(i) || !ends(i + 3)
+                }
+                T::Ident(_) => {
+                    // `Name[int]` is embedded, `Name [2]int` is not.
+                    let mut end = i + 1;
+                    if matches!(typ(end), T::LBracket) && !breaks(end) {
+                        while !matches!(typ(end), T::RBracket | T::RBrace | T::Eof) {
+                            end += 1;
+                        }
+                        if matches!(typ(end), T::RBracket) {
+                            end += 1;
+                        }
+                    }
+                    ends(end)
+                }
+                _ => true, // no field at all
+            };
+            if embedded {
+                refused.push((toks[i].line, toks[i].col));
+            }
+            let mut depth = 0i64;
+            while !matches!(typ(i), T::Eof) {
+                has_base |= embedded && is_base(i); // `(runar.<Base>)`
+                match typ(i) {
+                    T::LParen | T::LBracket | T::LBrace => depth += 1,
+                    T::RParen | T::RBracket | T::RBrace => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+                if depth <= 0 && (matches!(typ(i), T::Semi | T::RBrace | T::Eof) || breaks(i)) {
+                    break;
+                }
+            }
+        }
+        if has_base {
+            for (line, column) in refused {
+                self.errors.push(Diagnostic::error(GO_EMBEDDED_FIELD, Some(SourceLocation { file: self.file.clone(), line, column })));
+            }
+        }
+    }
+
     /// Parse `{ ... }` struct body. Returns (Option<parentClass>, Vec<PropertyNode>).
     /// Returns (None, _) if no runar.SmartContract embed is found.
     fn parse_struct_body(&mut self) -> (Option<String>, Vec<PropertyNode>) {
         self.expect_tok(&TokenType::LBrace);
+        self.refuse_other_embeds();
 
         let mut parent_class: Option<String> = None;
         let mut properties: Vec<PropertyNode> = Vec::new();

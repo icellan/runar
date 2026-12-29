@@ -201,6 +201,11 @@ public final class GoParser {
     }
 
     /** F-0273 -- every tier's .runar.go parser emits this verbatim. */
+    static final String GO_EMBEDDED_FIELD =
+        "embedded field in a contract struct is not supported in .runar.go source; "
+        + "embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar";
+
+    /** F-0273 -- every tier's .runar.go parser emits this verbatim. */
     static String goPointerBaseMessage(String base) {
         return "pointer embedding '*runar." + base + "' is not supported in .runar.go source; "
             + "embed the base by value: runar." + base;
@@ -1321,6 +1326,74 @@ public final class GoParser {
             }
         }
 
+        /** Whether {@code runar.<Base>} starts {@code at} tokens ahead. */
+        private boolean isBaseAt(int at) {
+            return "runar".equals(peekAt(at).value) && peekAt(at + 1).kind == Tok.DOT
+                && Set.of("SmartContract", "StatefulSmartContract", "UnsafeSmartContract").contains(peekAt(at + 2).value);
+        }
+
+        /** Whether Go puts a {@code ;} at the line break before the token {@code at} ahead. */
+        private boolean breaksAt(int at) {
+            return peekAt(at).line > peekAt(at - 1).line && endsStatement(peekAt(at - 1));
+        }
+
+        private boolean endsFieldAt(int at) {
+            Tok k = peekAt(at).kind;
+            return k == Tok.EOF || k == Tok.SEMICOLON || k == Tok.RBRACE || k == Tok.STRING || k == Tok.BACKTICK_STRING
+                || breaksAt(at);
+        }
+
+        /**
+         * F-0273: refuse every embedded field of a contract struct that is not
+         * exactly {@code runar.<Base>} by value. A stateful base under a second
+         * import name compiled as a stateless contract. The parser is at the
+         * first token of the body and does not move. A struct without a base is
+         * left alone: it is not the contract (F-010).
+         */
+        private void refuseOtherEmbeds() {
+            List<Token> refused = new ArrayList<>();
+            boolean hasBase = false;
+            int i = 0;
+            while (peekAt(i).kind != Tok.RBRACE && peekAt(i).kind != Tok.EOF) {
+                Token t = peekAt(i);
+                if (t.kind == Tok.SEMICOLON) {
+                    i++;
+                    continue;
+                }
+                boolean embedded = true; // or no field at all
+                if (t.kind == Tok.STRING || t.kind == Tok.BACKTICK_STRING) {
+                    embedded = false; // the tag of an embedded base
+                } else if (t.kind == Tok.STAR && isBaseAt(i + 1)) {
+                    hasBase = true;
+                    embedded = false; // goPointerBaseMessage
+                } else if (t.kind == Tok.IDENT && peekAt(i + 1).kind == Tok.DOT) {
+                    hasBase |= isBaseAt(i);
+                    embedded = !isBaseAt(i) || !endsFieldAt(i + 3);
+                } else if (t.kind == Tok.IDENT) {
+                    // `Name[int]` is embedded, `Name [2]int` is not.
+                    int end = i + 1;
+                    if (peekAt(end).kind == Tok.LBRACKET && !breaksAt(end)) {
+                        while (!Set.of(Tok.RBRACKET, Tok.RBRACE, Tok.EOF).contains(peekAt(end).kind)) end++;
+                        if (peekAt(end).kind == Tok.RBRACKET) end++;
+                    }
+                    embedded = endsFieldAt(end);
+                }
+                if (embedded) refused.add(t);
+                int depth = 0;
+                while (peekAt(i).kind != Tok.EOF) {
+                    if (embedded && isBaseAt(i)) hasBase = true; // `(runar.<Base>)`
+                    Tok k = peekAt(i).kind;
+                    if (k == Tok.LPAREN || k == Tok.LBRACKET || k == Tok.LBRACE) depth++;
+                    else if (k == Tok.RPAREN || k == Tok.RBRACKET || k == Tok.RBRACE) depth--;
+                    i++;
+                    Tok next = peekAt(i).kind;
+                    if (depth <= 0 && (next == Tok.SEMICOLON || next == Tok.RBRACE || next == Tok.EOF || breaksAt(i))) break;
+                }
+            }
+            if (!hasBase) return;
+            for (Token t : refused) addError(LexDiag.at(fileName, t.line, t.col, GO_EMBEDDED_FIELD));
+        }
+
         TypeDeclResult parseTypeDecl() {
             Token typeTok = advance();
             if (check(Tok.LPAREN)) {
@@ -1338,6 +1411,7 @@ public final class GoParser {
 
             expect(Tok.LBRACE);
 
+            refuseOtherEmbeds();
             String parentClass = "";
             String firstBase = null; // F-0742
             List<PropertyNode> properties = new ArrayList<>();
