@@ -68,12 +68,14 @@ import { isCiEnv } from '../env.js';
  * F-0044: re-pinned for the coordinate check, 307 B per ecPointX / ecPointY call:
  * 2569282 -> 2571124, 2741972 -> 2744121, 3866008 -> 3868464,
  * 1272276 -> 1273197.
+ * F-0225: 1273197 -> 1273188, the dead scalars of fusions that a later sweep
+ * replaced.
  */
 const FIXTURES = [
   { file: 'EcFusionLiveness1.runar.ts', sha256: '03c447f73b4ea684f795d27d8d90b1c57e4fb496898305f9e5f27927698510b0', bytes: 2571124 },
   { file: 'EcFusionLiveness2.runar.ts', sha256: '4af7abc5890ff9459dad66294c8efd6d33d305580385468ef88f624dc23cdded', bytes: 2744121 },
   { file: 'EcFusionLiveness3.runar.ts', sha256: '0dcbac97681e740518974cc1f594b379e0ced5ed2ecbfccf48c9442c69062589', bytes: 3868464 },
-  { file: 'EcFusionLiveness4.runar.ts', sha256: 'cfea51f83228aae78f3f48b245e2b77fdc6ea5f2fd0a7b4d30b20b539f9f87be', bytes: 1273197 },
+  { file: 'EcFusionLiveness4.runar.ts', sha256: '9ae5a20648db17be1a5d45148084c1b3e1d2d61b768a0be171e69893842effb9', bytes: 1273188 },
 ].map((f) => ({ ...f, path: join(__dirname, f.file) }));
 
 type FoldMode = 'fold-on' | 'fold-off';
@@ -134,11 +136,12 @@ const MUST_SHRINK: Record<string, string> = {
  * are the pre-gate measurements).
  * F-0044: the second pin is +614 B (848176 -> 848790) for the coordinate check in
  * its two ecPointX calls.
+ * F-0225: the first pin is -8 B (424662 -> 424654), two dead scalars.
  */
 const SHARED_INNER: Record<string, { body: string; bytes: number }> = {
   'R9 twice on one inner, then R11 (the n112 shape)': {
     body: 'const g: Point = ecMul(q, 7n); assert(ecOnCurve(ecAdd(ecMul(g, 2n), ecMul(g, 3n))));',
-    bytes: 424662,
+    bytes: 424654,
   },
   'R9 twice on one inner, both read': {
     body: 'const g: Point = ecMul(q, 7n); const r: Point = ecMul(g, 2n); const s: Point = ecMul(g, 3n); assert(ecPointX(r) === ex && ecPointX(s) === ey);',
