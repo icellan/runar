@@ -18,4 +18,16 @@ describe('F-1416: [Unreleased] records the changes since 1.0.0-rc.1', () => {
   it.each(['BUG-100', 'BUG-101', '422 bytes', '@bindingVariant', '(D25)', '(D26)', '(D27)', 'verifySP1FRI'])('names %s', (term) => {
     expect(unreleased).toContain(term);
   });
+
+  const flat = unreleased.replace(/\s+/g, ' ');
+  it.each([
+    'This list is not complete',
+    '`blake3Compress` still uses `block_len` 64',
+    'ecAdd(P, P)',
+    'SLH-DSA',
+    'cannot be spent through them',
+    'timestamp literal',
+  ])('says %s', (text) => {
+    expect(flat).toContain(text);
+  });
 });

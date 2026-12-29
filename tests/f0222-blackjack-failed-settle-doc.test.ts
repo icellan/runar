@@ -18,4 +18,8 @@ describe('F-0222: a failed settlement cannot be retried, and the README says so'
     expect(doc).toMatch(/A failed settlement cannot be retried/);
     expect(doc).toMatch(/the round still moves to `settlement`/);
   });
+
+  it('says New Game is refused too', () => {
+    expect(readFileSync(resolve(__dirname, '..', 'examples/end2end-example/webapp-blackjack/README.md'), 'utf8')).toContain('New Round and New Game are refused while a contract is unsettled');
+  });
 });

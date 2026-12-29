@@ -2,8 +2,9 @@
 
 # ConvergenceProof integration test -- stateless contract using EC point operations.
 #
-# The contract verifies that R_A - R_B = deltaO * G on secp256k1, proving two
-# OPRF submissions share the same underlying token without revealing it.
+# The contract verifies that R_A - R_B = deltaO * G on secp256k1. That two OPRF
+# submissions share an underlying token follows only if the surrounding protocol
+# guarantees where the two points and deltaO come from; see the contract header.
 #
 # We verify compilation, deployment, and spending (valid + invalid deltaO).
 

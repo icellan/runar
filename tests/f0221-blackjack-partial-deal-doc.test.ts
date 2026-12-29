@@ -18,4 +18,8 @@ describe('F-0221: partial deployment has no recovery, and the README says so', (
     expect(doc).toMatch(/A deal that fails partway has no recovery/);
     expect(doc).toMatch(/cannot settle or refund them/);
   });
+
+  it('names the failed-mine case', () => {
+    expect(readFileSync(resolve(__dirname, '..', 'examples/end2end-example/webapp-blackjack/README.md'), 'utf8')).toContain('the block the app mines afterwards fails');
+  });
 });

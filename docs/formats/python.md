@@ -287,6 +287,8 @@ class Counter(StatefulSmartContract):
 
 ### EC Operations (Convergence Proof)
 
+The script checks only the point relation between the committed points and `delta_o`. It does not check where they come from; see the header of `examples/python/convergence-proof/ConvergenceProof.runar.py`.
+
 ```python
 from runar import (
     SmartContract, Point, Bigint, public, assert_,

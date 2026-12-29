@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security and byte-breaking compiler changes since 1.0.0-rc.1
 
 All seven compilers. Scripts compiled by 1.0.0-rc.1 or earlier do not have these fixes, and an output already on chain
-keeps the script it was created with.
+keeps the script it was created with. This list is not complete.
 
 - **Security, BREAKING (BUG-100):** `checkPreimage` did not bind the pushed preimage to the spending transaction, so a
   spender could supply a preimage of their own choosing and get past a covenant. The script now derives the OP_PUSH_TX
@@ -18,9 +18,18 @@ keeps the script it was created with.
 - **BREAKING (bytes):** the binding block is 422 bytes by default. Every script that calls `checkPreimage` changed, more
   than once: 760 bytes, then 428, then 422. A new `/** @bindingVariant all */` marker on a public `.runar.ts` method
   picks a 376-byte block that needs a spending transaction with `nVersion` greater than 1. See `@bindingVariant` in
-  `docs/language-reference.md`.
-- **Security, BREAKING (BUG-101):** `blake3Compress` and `blake3Hash` computed a non-standard BLAKE3 (big-endian, fixed
-  `block_len` of 64). They now compute standard little-endian single-block BLAKE3 for messages of 0 to 64 bytes.
+  `docs/language-reference.md`. Every Rúnar SDK builds `nVersion` 1 transactions, so an output of an `all` method
+  cannot be spent through them.
+- **Security, BREAKING (BUG-101):** `blake3Compress` and `blake3Hash` computed a non-standard BLAKE3: both read words
+  big-endian, and `blake3Hash` also used a fixed `block_len` of 64. Both are little-endian now. `blake3Hash` uses the
+  real message length, so it gives the standard digest for messages of 0 to 64 bytes. `blake3Compress` still uses
+  `block_len` 64, so it gives the standard digest only for a full 64-byte block with the BLAKE3 IV as chaining value.
+- **Security, BREAKING (bytes):** `ecAdd(P, P)` returned a wrong point, so a contract that doubled a point this way
+  could not be spent as intended.
+- **Security, BREAKING (SLH-DSA):** the verifiers for 128f, 192s, 192f, 256s and 256f rejected valid signatures.
+  Verification later changed again for all six sets (the signer and the script together): a signature from the
+  1.0.0-rc.1 signer does not verify in a new script, and a new signature does not verify in an rc.1 script. An rc.1
+  128s output needs a signature from the rc.1 signer.
 - **Security, BREAKING (D25):** two UTXOs of one stateful contract, spent in one transaction and reaching the same next
   state, could share one continuation output, leaving the second input's value as change for anyone. Every default
   continuation is now bound to its input. Some contracts now default to `SIGHASH_SINGLE` and some carry an extra
@@ -28,7 +37,8 @@ keeps the script it was created with.
   `SIGHASH_SINGLE` entry below.
 - **Security, BREAKING (D26):** a height gate such as `extractLocktime(p) >= deadline` was passed at once by any
   `nLockTime` of 500000000 or more. A lower-bound compare on a locktime is now a compile error unless the same path
-  asserts the domain, for example `extractLocktime(p) < 500000000n`.
+  asserts the domain, for example `extractLocktime(p) < 500000000n`. A bound that is a timestamp literal
+  (`>= 1700000000n`) needs no separate assertion.
 - **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never
   reached the chain. It is now a compile error.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
