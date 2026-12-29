@@ -289,3 +289,164 @@ pub(crate) fn emit_check_witness(fs: &mut FiatShamirState, t: &mut KBTracker, bi
         e(StackOp::Opcode("OP_VERIFY".into()));
     });
 }
+
+// F-0906. In the module because the whole sponge is crate-private and nothing
+// in the compiler calls it yet. Reference: the Plonky3 permute vectors in
+// tests/vectors/poseidon2_koalabear.json.
+//
+// `emit_squeeze`, `emit_sample_bits` and `emit_check_witness` are deliberately
+// not pinned: this port reads the rate front to back, the Go tier (and
+// Plonky3's `sample`) back to front. Pinning either order here would be wrong
+// until that is resolved.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen::emit::emit_method;
+    use crate::codegen::stack::StackMethod;
+    use bsv::script::locking_script::LockingScript;
+    use bsv::script::spend::{Spend, SpendParams};
+    use bsv::script::unlocking_script::UnlockingScript;
+
+    fn kats() -> Vec<(Vec<i64>, Vec<i64>)> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/vectors/poseidon2_koalabear.json"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect("json");
+        let nums = |a: &serde_json::Value| -> Vec<i64> {
+            a.as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect()
+        };
+        v["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["op"] == "permute")
+            .map(|t| (nums(&t["input"]), nums(&t["expected"])))
+            .collect()
+    }
+
+    /// bsv-sdk refuses the Chronicle opcode OP_2MUL and mis-signs OP_MOD.
+    fn consensus_spelling(ops: Vec<StackOp>) -> Vec<StackOp> {
+        let code = |c: &str| StackOp::Opcode(c.into());
+        let two = || StackOp::Push(PushValue::Int(BigInt::from(2)));
+        let mut out = Vec::new();
+        for o in &ops {
+            match o {
+                StackOp::Opcode(c) if c == "OP_2MUL" => out.extend([two(), code("OP_MUL")]),
+                StackOp::Opcode(c) if c == "OP_2DIV" => out.extend([two(), code("OP_DIV")]),
+                StackOp::Opcode(c) if c == "OP_MOD" => {
+                    out.extend(["OP_2DUP", "OP_DIV", "OP_MUL", "OP_SUB"].map(code))
+                }
+                other => out.push(other.clone()),
+            }
+        }
+        out
+    }
+
+    /// Run `body` on an empty tracker, then require the stack to be exactly
+    /// `expected` (last element on top).
+    fn check(body: impl FnOnce(&mut KBTracker), expected: &[i64]) {
+        let mut ops = Vec::new();
+        {
+            let mut sink = |op: StackOp| ops.push(op);
+            let mut t = KBTracker::new(&[], &mut sink);
+            body(&mut t);
+        }
+        for &x in expected.iter().rev() {
+            ops.push(StackOp::Push(PushValue::Int(BigInt::from(x))));
+            ops.push(StackOp::Opcode("OP_NUMEQUALVERIFY".into()));
+        }
+        for c in ["OP_DEPTH", "OP_0", "OP_NUMEQUALVERIFY", "OP_1"] {
+            ops.push(StackOp::Opcode(c.into()));
+        }
+        let script = emit_method(&StackMethod {
+            name: "t".into(),
+            ops: consensus_spelling(ops),
+            max_stack_depth: 0,
+            source_locs: Vec::new(),
+            uses_code_part: false,
+            needs_code_separator: false,
+        })
+        .expect("emit")
+        .script_hex;
+        let ok = Spend::new(SpendParams {
+            locking_script: LockingScript::from_binary(&hex::decode(script).expect("hex")),
+            unlocking_script: UnlockingScript::from_binary(&[]),
+            source_txid: "0".repeat(64),
+            source_output_index: 0,
+            source_satoshis: 0,
+            transaction_version: 1,
+            transaction_lock_time: 0,
+            transaction_sequence: 0xffff_ffff,
+            other_inputs: Vec::new(),
+            other_outputs: Vec::new(),
+            input_index: 0,
+        })
+        .validate();
+        assert!(matches!(ok, Ok(true)), "{ok:?}");
+    }
+
+    fn observe(fs: &mut FiatShamirState, t: &mut KBTracker, x: i64) {
+        t.push_int("x", x);
+        emit_observe(fs, t);
+    }
+
+    #[test]
+    fn f0906_permute_keeps_element_order() {
+        for (input, expected) in kats().iter().skip(1).take(3) {
+            check(
+                |t| {
+                    for (i, &x) in input.iter().enumerate() {
+                        t.push_int(&fs_sponge_state_name(i), x);
+                    }
+                    emit_permute(t);
+                },
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn f0906_observe_overwrites_the_rate_and_permutes_when_full() {
+        // Permute vectors with an all-zero capacity are reachable by observing
+        // eight elements from the initial state.
+        let mut used = 0;
+        for (input, expected) in kats().iter().filter(|(i, _)| i[8..].iter().all(|&x| x == 0)) {
+            let mut fs = FiatShamirState::new();
+            check(
+                |t| {
+                    emit_init(&mut fs, t);
+                    for &x in &input[..8] {
+                        observe(&mut fs, t, x);
+                    }
+                },
+                expected,
+            );
+            assert_eq!((fs.absorb_pos(), fs.squeeze_pos(), fs.output_valid()), (0, 0, true));
+            used += 1;
+        }
+        assert!(used >= 2, "{used} usable vectors");
+    }
+
+    #[test]
+    fn f0906_partial_observe_does_not_permute() {
+        let mut fs = FiatShamirState::new();
+        let mut expected = vec![0i64; 16];
+        expected[..3].copy_from_slice(&[11, 22, 33]);
+        check(
+            |t| {
+                emit_init(&mut fs, t);
+                for x in [11, 22, 33] {
+                    observe(&mut fs, t, x);
+                }
+                // Restore fs0..fs15 order; observing moves the slot to the top.
+                for i in 0..FS_SPONGE_WIDTH {
+                    t.to_top(&fs_sponge_state_name(i));
+                }
+            },
+            &expected,
+        );
+        assert_eq!((fs.absorb_pos(), fs.output_valid()), (3, false));
+    }
+}
