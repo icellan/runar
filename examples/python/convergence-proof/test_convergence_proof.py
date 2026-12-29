@@ -7,7 +7,7 @@ from conftest import load_contract
 contract_mod = load_contract(str(Path(__file__).parent / "ConvergenceProof.runar.py"))
 ConvergenceProof = contract_mod.ConvergenceProof
 
-from runar import ec_mul_gen, ec_add, EC_N
+from runar import ec_mul_gen, ec_add, EC_N, ALICE, BOB
 
 
 def test_prove_convergence():
@@ -21,8 +21,8 @@ def test_prove_convergence():
     r_a = ec_mul_gen(t + o_a)
     r_b = ec_mul_gen(t + o_b)
 
-    c = ConvergenceProof(r_a=r_a, r_b=r_b)
-    c.prove_convergence(delta_o)
+    c = ConvergenceProof(r_a=r_a, r_b=r_b, owner=ALICE.pub_key)
+    c.prove_convergence(ALICE.test_sig, delta_o)
 
 
 def test_wrong_delta():
@@ -34,9 +34,9 @@ def test_wrong_delta():
     r_b = ec_mul_gen(token + o_b)
     wrong_delta = o_a - o_b + 1
 
-    c = ConvergenceProof(r_a=r_a, r_b=r_b)
+    c = ConvergenceProof(r_a=r_a, r_b=r_b, owner=ALICE.pub_key)
     with pytest.raises(AssertionError):
-        c.prove_convergence(wrong_delta)
+        c.prove_convergence(ALICE.test_sig, wrong_delta)
 
 
 def test_different_tokens():
@@ -50,9 +50,9 @@ def test_different_tokens():
     r_b = ec_mul_gen(token_b + o_b)
     delta_o = o_a - o_b  # correct offsets, but different underlying tokens
 
-    c = ConvergenceProof(r_a=r_a, r_b=r_b)
+    c = ConvergenceProof(r_a=r_a, r_b=r_b, owner=ALICE.pub_key)
     with pytest.raises(AssertionError):
-        c.prove_convergence(delta_o)
+        c.prove_convergence(ALICE.test_sig, delta_o)
 
 
 def test_larger_scalars():
@@ -65,8 +65,8 @@ def test_larger_scalars():
     r_b = ec_mul_gen(token + o_b)
     delta_o = o_a - o_b
 
-    c = ConvergenceProof(r_a=r_a, r_b=r_b)
-    c.prove_convergence(delta_o)
+    c = ConvergenceProof(r_a=r_a, r_b=r_b, owner=ALICE.pub_key)
+    c.prove_convergence(ALICE.test_sig, delta_o)
 
 
 def test_compile():
@@ -75,3 +75,11 @@ def test_compile():
     with open(source_path) as f:
         source = f.read()
     compile_check(source, "ConvergenceProof.runar.py")
+
+
+def test_wrong_signer():
+    """F-0201: the delta is valid; only the signature is by another key."""
+    c = ConvergenceProof(r_a=ec_mul_gen(142), r_b=ec_mul_gen(79), owner=ALICE.pub_key)
+    c.prove_convergence(ALICE.test_sig, 63)  # control
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
+        c.prove_convergence(BOB.test_sig, 63)

@@ -18,12 +18,21 @@ use runar::prelude::*;
 /// Readonly property (baked into locking script at compile time):
 /// - verifying_key_hash: commitment to the proof system's verifying key;
 ///   also used as the expected Merkle root for commitment verification
+///
+/// Only the owner can advance the state: advance_state needs a signature by the owner key. The proof elements and
+/// the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+/// vouches for it.
+///
+/// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+/// put in another state root.
 #[runar::contract]
 pub struct StateCovenant {
     pub state_root: ByteString,
     pub block_number: Bigint,
     #[readonly]
     pub verifying_key_hash: ByteString,
+    #[readonly]
+    pub owner: PubKey,
 }
 
 impl StateCovenant {
@@ -31,6 +40,7 @@ impl StateCovenant {
     /// and block number.
     pub fn advance_state(
         &mut self,
+        sig: &Sig,
         new_state_root: ByteString,
         new_block_number: Bigint,
         batch_data_hash: ByteString,
@@ -42,6 +52,9 @@ impl StateCovenant {
         merkle_proof: ByteString,
         merkle_index: Bigint,
     ) {
+        // Only the owner can advance the state.
+        assert!(check_sig(sig, &self.owner));
+
         // 1. Block number must strictly increase
         assert!(new_block_number > self.block_number);
 

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { TestContract } from 'runar-testing';
+import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
 
 /**
  * R-192 — the covenant mechanics, split out from the Go-only allowlist.
@@ -17,11 +17,15 @@ import { TestContract } from 'runar-testing';
  *
  * The byte parity lives in the conformance fixture and the post-spend state in
  * the real-crypto witness. What this adds is the source-semantics reading of
- * the three guards, including the two that must REJECT.
+ * the guards, including the two that must REJECT.
  */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FILE = 'StateCovenantMechanics.runar.ts';
 const source = readFileSync(join(__dirname, FILE), 'utf8');
+
+const OWNER = ALICE.pubKey;
+const SIG = signTestMessage(ALICE.privKey);
+const BOB_SIG = signTestMessage(BOB.privKey);
 
 const hash256 = (b: Uint8Array) =>
   new Uint8Array(createHash('sha256').update(createHash('sha256').update(b).digest()).digest());
@@ -39,7 +43,7 @@ const BATCH = hex(hash256(bytes(PRE + NEXT)));
 function contract() {
   return TestContract.fromSource(
     source,
-    { stateRoot: PRE, blockNumber: 5n, verifyingKeyHash: VKH },
+    { stateRoot: PRE, blockNumber: 5n, verifyingKeyHash: VKH, owner: OWNER },
     FILE,
   );
 }
@@ -48,6 +52,7 @@ describe('StateCovenantMechanics (the covenant, minus the Go-only builtins)', ()
   it('advances the state when every guard holds', () => {
     const c = contract();
     const r = c.call('advanceState', {
+      sig: SIG,
       newStateRoot: bytes(NEXT),
       newBlockNumber: 6n,
       batchDataHash: bytes(BATCH),
@@ -58,10 +63,25 @@ describe('StateCovenantMechanics (the covenant, minus the Go-only builtins)', ()
     expect(c.state.blockNumber).toBe(6n);
   });
 
+  it('REJECTS a signature by another key when every other guard holds (F-0200)', () => {
+    const c = contract();
+    const r = c.call('advanceState', {
+      sig: BOB_SIG,
+      newStateRoot: bytes(NEXT),
+      newBlockNumber: 6n,
+      batchDataHash: bytes(BATCH),
+      preStateRoot: bytes(PRE),
+    });
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/^checkSig: the signature is non-empty and does not verify/);
+    expect(stateHex(c.state.stateRoot)).toBe(PRE);
+  });
+
   it('REJECTS a block number that does not strictly increase', () => {
     const c = contract();
     expect(
       c.call('advanceState', {
+        sig: SIG,
         newStateRoot: bytes(NEXT),
         newBlockNumber: 5n,
         batchDataHash: bytes(BATCH),
@@ -76,6 +96,7 @@ describe('StateCovenantMechanics (the covenant, minus the Go-only builtins)', ()
     const wrongPre = '99'.repeat(32);
     expect(
       c.call('advanceState', {
+        sig: SIG,
         newStateRoot: bytes(NEXT),
         newBlockNumber: 6n,
         batchDataHash: bytes(hex(hash256(bytes(wrongPre + NEXT)))),
@@ -89,6 +110,7 @@ describe('StateCovenantMechanics (the covenant, minus the Go-only builtins)', ()
     const c = contract();
     expect(
       c.call('advanceState', {
+        sig: SIG,
         newStateRoot: bytes(NEXT),
         newBlockNumber: 6n,
         batchDataHash: bytes('33'.repeat(32)),
@@ -100,6 +122,7 @@ describe('StateCovenantMechanics (the covenant, minus the Go-only builtins)', ()
   it('a rejected advance leaves the state untouched', () => {
     const c = contract();
     c.call('advanceState', {
+      sig: SIG,
       newStateRoot: bytes(NEXT),
       newBlockNumber: 5n,
       batchDataHash: bytes(BATCH),

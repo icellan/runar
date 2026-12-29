@@ -5,8 +5,11 @@ import runar.lang.annotations.Public;
 import runar.lang.annotations.Readonly;
 import runar.lang.runtime.MockCrypto;
 import runar.lang.types.Bigint;
+import runar.lang.types.PubKey;
+import runar.lang.types.Sig;
 
 import static runar.lang.Builtins.assertThat;
+import static runar.lang.Builtins.checkSig;
 import static runar.lang.Builtins.ecAdd;
 import static runar.lang.Builtins.ecMulGen;
 import static runar.lang.Builtins.ecNegate;
@@ -36,9 +39,9 @@ import static runar.lang.Builtins.ecPointY;
  * convergence without revealing {@code T}.
  *
  * <p>This is a point-relation check: both committed points are on the curve and
- * their difference equals delta*G, where delta is the spend argument. Nothing
- * else is checked: no signature is checked, so anyone who has delta can spend,
- * and delta is public once a spend is broadcast. The contract does not check
+ * their difference equals delta*G, where delta is the spend argument. The
+ * owner's signature decides who can spend; it does not show where the points or
+ * delta come from. Delta is public once a spend is broadcast. The contract does not check
  * who made either submission, how o_A and o_B were derived, or that delta
  * equals o_A - o_B.
  *
@@ -52,21 +55,34 @@ import static runar.lang.Builtins.ecPointY;
  * coordinate-form representation) so the contract's body composes with
  * the {@code ec*} builtins exposed by {@link runar.lang.Builtins}; the
  * Rúnar parser maps this to the {@code Point} primitive in the IR.
+ *
+ * <p>Only the owner can spend: every method needs a signature by the owner key. The offset difference becomes
+ * public with the first broadcast, so without the signature anyone who sees it could take the funds. An
+ * ALL|FORKID signature commits to every output, so a published witness cannot be reused in a transaction that
+ * pays someone else.
+ *
+ * <p>THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY,
+ * anyone who sees the spend can change the parts of the transaction the flag leaves out.
  */
 class ConvergenceProof extends SmartContract {
 
     @Readonly MockCrypto.Point rA;
     @Readonly MockCrypto.Point rB;
+    @Readonly PubKey owner;
 
-    ConvergenceProof(MockCrypto.Point rA, MockCrypto.Point rB) {
-        super(rA, rB);
+    ConvergenceProof(MockCrypto.Point rA, MockCrypto.Point rB, PubKey owner) {
+        super(rA, rB, owner);
         this.rA = rA;
         this.rB = rB;
+        this.owner = owner;
     }
 
     /** Prove convergence via offset difference. */
     @Public
-    void proveConvergence(Bigint deltaO) {
+    void proveConvergence(Sig sig, Bigint deltaO) {
+        // Only the owner can spend.
+        assertThat(checkSig(sig, this.owner));
+
         // Verify both committed points are on the curve.
         assertThat(ecOnCurve(this.rA));
         assertThat(ecOnCurve(this.rB));

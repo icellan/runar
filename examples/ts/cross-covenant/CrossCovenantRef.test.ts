@@ -2,11 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TestContract } from 'runar-testing';
+import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
 import { createHash } from 'node:crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'CrossCovenantRef.runar.ts'), 'utf8');
+
+const OWNER = ALICE.pubKey;
+const SIG = signTestMessage(ALICE.privKey);
+const BOB_SIG = signTestMessage(BOB.privKey);
 
 function hash256hex(hex: string): string {
   const first = createHash('sha256').update(Buffer.from(hex, 'hex')).digest();
@@ -26,13 +30,26 @@ describe('CrossCovenantRef', () => {
 
   describe('verifyAndExtract', () => {
     it('accepts valid output with correct state root', () => {
-      const c = TestContract.fromSource(source, { sourceScriptHash: outputHash });
+      const c = TestContract.fromSource(source, { sourceScriptHash: outputHash, owner: OWNER });
       const r = c.call('verifyAndExtract', {
+        sig: SIG,
         referencedOutput,
         expectedStateRoot: stateRoot,
         stateRootOffset: 16n, // prefix is 16 bytes
       });
       expect(r.success).toBe(true);
+    });
+
+    it('rejects a signature by another key, with every public value valid (F-0201)', () => {
+      const c = TestContract.fromSource(source, { sourceScriptHash: outputHash, owner: OWNER });
+      const r = c.call('verifyAndExtract', {
+        sig: BOB_SIG,
+        referencedOutput,
+        expectedStateRoot: stateRoot,
+        stateRootOffset: 16n,
+      });
+      expect(r.success).toBe(false);
+      expect(r.error).toMatch(/^checkSig: the signature is non-empty and does not verify/);
     });
 
     // F-1252: each row mismatches exactly ONE of the two conditions the contract
@@ -60,8 +77,9 @@ describe('CrossCovenantRef', () => {
       expect(hash256hex(output) === outputHash).toBe(digestMatches);
       // the 32 root bytes sit at byte offset 16 == hex offset 32
       expect(output.slice(32, 96) === root).toBe(rootMatches);
-      const c = TestContract.fromSource(source, { sourceScriptHash: outputHash });
+      const c = TestContract.fromSource(source, { sourceScriptHash: outputHash, owner: OWNER });
       const r = c.call('verifyAndExtract', {
+        sig: SIG,
         referencedOutput: output,
         expectedStateRoot: root,
         stateRootOffset: 16n,
@@ -96,8 +114,9 @@ describe('CrossCovenantRef: serialized-output framing and offset origin', () => 
   });
 
   it('accepts the root at an offset counted from byte 0 of the hashed output', () => {
-    const c = TestContract.fromSource(source, { sourceScriptHash: hash256hex(output) });
+    const c = TestContract.fromSource(source, { sourceScriptHash: hash256hex(output), owner: OWNER });
     const r = c.call('verifyAndExtract', {
+      sig: SIG,
       referencedOutput: output,
       expectedStateRoot: stateRoot,
       stateRootOffset: rootOffsetInOutput,
@@ -106,8 +125,9 @@ describe('CrossCovenantRef: serialized-output framing and offset origin', () => 
   });
 
   it('rejects the script-relative offset: the contract does not translate it', () => {
-    const c = TestContract.fromSource(source, { sourceScriptHash: hash256hex(output) });
+    const c = TestContract.fromSource(source, { sourceScriptHash: hash256hex(output), owner: OWNER });
     const r = c.call('verifyAndExtract', {
+      sig: SIG,
       referencedOutput: output,
       expectedStateRoot: stateRoot,
       stateRootOffset: rootOffsetInScript,
@@ -118,8 +138,9 @@ describe('CrossCovenantRef: serialized-output framing and offset origin', () => 
 
   it('the digest covers the amount and varint, not only the script', () => {
     const scriptOnlyDigest = hash256hex(script);
-    const c = TestContract.fromSource(source, { sourceScriptHash: scriptOnlyDigest });
+    const c = TestContract.fromSource(source, { sourceScriptHash: scriptOnlyDigest, owner: OWNER });
     const r = c.call('verifyAndExtract', {
+      sig: SIG,
       referencedOutput: output,
       expectedStateRoot: stateRoot,
       stateRootOffset: rootOffsetInOutput,

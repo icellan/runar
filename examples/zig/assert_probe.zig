@@ -121,9 +121,10 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "blake3-compress-mismatch")) return probeBlake3CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-compress-mismatch")) return probeSha256CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-finalize-mismatch")) return probeSha256FinalizeMismatch();
-    if (std.mem.eql(u8, probe_case, "cross-covenant-valid-control")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true);
-    if (std.mem.eql(u8, probe_case, "cross-covenant-tampered-output")) return probeCrossCovenant(xc_tampered_hex, xc_root_hex, false, true);
-    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-root")) return probeCrossCovenant(xc_output_hex, xc_wrong_root_hex, true, false);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-valid-control")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true, runar.ALICE);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-tampered-output")) return probeCrossCovenant(xc_tampered_hex, xc_root_hex, false, true, runar.ALICE);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-root")) return probeCrossCovenant(xc_output_hex, xc_wrong_root_hex, true, false, runar.ALICE);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-sig")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true, runar.BOB);
     if (std.mem.eql(u8, probe_case, "function-patterns-wrong-owner")) return probeFunctionPatternsWrongOwner();
     if (std.mem.eql(u8, probe_case, "function-patterns-overdraw")) return probeFunctionPatternsOverdraw();
     if (std.mem.eql(u8, probe_case, "math-demo-overdraw")) return probeMathDemoOverdraw();
@@ -182,6 +183,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "ec-demo-wrong-encoding")) return probeECDemoWrongEncoding();
     if (std.mem.eql(u8, probe_case, "convergence-proof-invalid-point")) return probeConvergenceProofInvalidPoint();
     if (std.mem.eql(u8, probe_case, "convergence-proof-wrong-delta")) return probeConvergenceProofWrongDelta();
+    if (std.mem.eql(u8, probe_case, "convergence-proof-wrong-sig")) return probeConvergenceProofWrongSig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-pubkey")) return probePostQuantumWalletWrongECDSAPubkey();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-sig")) return probePostQuantumWalletWrongECDSASig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-wots-key")) return probePostQuantumWalletWrongWOTSKey();
@@ -203,6 +205,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-babybear-proof")) return probeStateCovenantWrongBabyBearProof();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-merkle-proof")) return probeStateCovenantWrongMerkleProof();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-batch-hash")) return probeStateCovenantWrongBatchHash();
+    if (std.mem.eql(u8, probe_case, "state-covenant-wrong-sig")) return probeStateCovenantWrongSig();
     if (std.mem.eql(u8, probe_case, "annotated-vault-wrong-sig")) return probeAnnotatedVaultWrongSig();
     if (std.mem.eql(u8, probe_case, "countdown-loop-wrong-target")) return probeCountdownLoopWrongTarget();
     if (std.mem.eql(u8, probe_case, "loop-shapes-wrong-target")) return probeLoopShapesWrongTarget();
@@ -1249,13 +1252,18 @@ fn probeECDemoWrongEncoding() !void {
 
 fn probeConvergenceProofInvalidPoint() !void {
     const bad_point = [_]u8{0x01} ** 64;
-    const contract = ConvergenceProof.init(&bad_point, runar.ecMulGen(2));
-    contract.proveConvergence(3);
+    const contract = ConvergenceProof.init(&bad_point, runar.ecMulGen(2), runar.ALICE.pubKey);
+    contract.proveConvergence(runar.signTestMessage(runar.ALICE), 3);
 }
 
 fn probeConvergenceProofWrongDelta() !void {
-    const contract = ConvergenceProof.init(runar.ecMulGen(5), runar.ecMulGen(2));
-    contract.proveConvergence(2);
+    const contract = ConvergenceProof.init(runar.ecMulGen(5), runar.ecMulGen(2), runar.ALICE.pubKey);
+    contract.proveConvergence(runar.signTestMessage(runar.ALICE), 2);
+}
+
+fn probeConvergenceProofWrongSig() !void {
+    const contract = ConvergenceProof.init(runar.ecMulGen(5), runar.ecMulGen(2), runar.ALICE.pubKey);
+    contract.proveConvergence(runar.signTestMessage(runar.BOB), 3);
 }
 
 fn probePostQuantumWalletWrongECDSAPubkey() !void {
@@ -1389,35 +1397,41 @@ fn probeStateCovenantBlockNotIncreasing() !void {
     const w = state_covenant_witness.valid();
     // Init the covenant's blockNumber at the same value as newBlockNumber:
     // `newBlockNumber > self.blockNumber` is false (equal, not greater).
-    var c = StateCovenant.init(w.preStateRoot, w.newBlockNumber, w.verifyingKeyHash);
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    var c = StateCovenant.init(w.preStateRoot, w.newBlockNumber, w.verifyingKeyHash, runar.ALICE.pubKey);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongPreStateRoot() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     const wrong_pre_state_root = "zz" ** 32;
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, wrong_pre_state_root, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, wrong_pre_state_root, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongBabyBearProof() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC + 1, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC + 1, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongMerkleProof() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     const wrong_leaf = "zz" ** 32;
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, wrong_leaf, w.merkleProof, w.merkleIndex);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, wrong_leaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongBatchHash() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     const wrong_batch_hash = "zz" ** 32;
-    c.advanceState(w.newStateRoot, w.newBlockNumber, wrong_batch_hash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, wrong_batch_hash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+}
+
+fn probeStateCovenantWrongSig() !void {
+    const w = state_covenant_witness.valid();
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
+    c.advanceState(runar.signTestMessage(runar.BOB), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 // F-1252: CrossCovenantRef.verifyAndExtract checks two independent conditions,
@@ -1438,12 +1452,13 @@ fn probeCrossCovenant(
     comptime expected_root_hex: []const u8,
     comptime digest_matches: bool,
     comptime root_matches: bool,
+    signer: anytype,
 ) !void {
     const digest = runar.hash256(runar.hexToBytes(xc_output_hex));
     const output = runar.hexToBytes(output_hex);
     const expected_root = runar.hexToBytes(expected_root_hex);
     if (runar.bytesEq(runar.hash256(output), digest) != digest_matches) return error.FixtureError;
     if (runar.bytesEq(runar.substr(output, 16, 32), expected_root) != root_matches) return error.FixtureError;
-    const contract = CrossCovenantRef.init(digest);
-    contract.verifyAndExtract(output, expected_root, 16);
+    const contract = CrossCovenantRef.init(digest, runar.ALICE.pubKey);
+    contract.verifyAndExtract(runar.signTestMessage(signer), output, expected_root, 16);
 }

@@ -18,25 +18,37 @@ require 'runar'
 # Readonly property (baked into locking script at compile time):
 #   - verifying_key_hash: commitment to the proof system's verifying key;
 #     also used as the expected Merkle root for commitment verification
+#
+# Only the owner can advance the state: advance_state needs a signature by the owner key. The proof elements and
+# the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+# vouches for it.
+#
+# THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+# put in another state root.
 
 class StateCovenant < Runar::StatefulSmartContract
   prop :state_root, ByteString
   prop :block_number, Bigint
   prop :verifying_key_hash, ByteString, readonly: true
+  prop :owner, PubKey, readonly: true
 
-  def initialize(state_root, block_number, verifying_key_hash)
-    super(state_root, block_number, verifying_key_hash)
+  def initialize(state_root, block_number, verifying_key_hash, owner)
+    super(state_root, block_number, verifying_key_hash, owner)
     @state_root = state_root
     @block_number = block_number
     @verifying_key_hash = verifying_key_hash
+    @owner = owner
   end
 
   # Advance the covenant state. Verifies proof data and updates state root
   # and block number.
-  runar_public new_state_root: ByteString, new_block_number: Bigint, batch_data_hash: ByteString, pre_state_root: ByteString, proof_field_a: Bigint, proof_field_b: Bigint, proof_field_c: Bigint, merkle_leaf: ByteString, merkle_proof: ByteString, merkle_index: Bigint
-  def advance_state(new_state_root, new_block_number, batch_data_hash,
+  runar_public sig: Sig, new_state_root: ByteString, new_block_number: Bigint, batch_data_hash: ByteString, pre_state_root: ByteString, proof_field_a: Bigint, proof_field_b: Bigint, proof_field_c: Bigint, merkle_leaf: ByteString, merkle_proof: ByteString, merkle_index: Bigint
+  def advance_state(sig, new_state_root, new_block_number, batch_data_hash,
                     pre_state_root, proof_field_a, proof_field_b, proof_field_c,
                     merkle_leaf, merkle_proof, merkle_index)
+    # Only the owner can advance the state.
+    assert check_sig(sig, @owner)
+
     # 1. Block number must strictly increase
     assert new_block_number > @block_number
 

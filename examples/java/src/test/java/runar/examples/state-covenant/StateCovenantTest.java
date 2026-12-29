@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import runar.lang.runtime.ContractSimulator;
 import runar.lang.sdk.CompileCheck;
 import runar.lang.types.Bigint;
+import runar.lang.types.PubKey;
+import runar.lang.types.Sig;
 import runar.lang.types.ByteString;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -31,11 +33,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class StateCovenantTest {
 
+    /** The simulator's checkSig accepts any non-null signature, so these tests cannot show a wrong signer refused. */
+    private static final PubKey OWNER = PubKey.fromHex("02" + "11".repeat(32));
+    private static final Sig SIG = Sig.fromHex("30");
+
     @Test
     void contractInstantiates() {
         ByteString stateRoot = ByteString.fromHex("00".repeat(32));
         ByteString verifyingKeyHash = ByteString.fromHex("11".repeat(32));
-        StateCovenant c = new StateCovenant(stateRoot, Bigint.ZERO, verifyingKeyHash);
+        StateCovenant c = new StateCovenant(stateRoot, Bigint.ZERO, verifyingKeyHash, OWNER);
         assertNotNull(c);
     }
 
@@ -110,6 +116,7 @@ class StateCovenantTest {
         long b = 2_000_000L;
         long c = (a * b) % 2_013_265_921L;
         return new Object[] {
+            SIG,
             newStateRoot, Bigint.of(newBlockNumber), batchDataHash, preStateRoot,
             Bigint.of(a), Bigint.of(b), Bigint.of(c),
             new ByteString(merkleLayers().get(0).get(LEAF_INDEX)), merkleProof(), Bigint.of(LEAF_INDEX)
@@ -119,13 +126,13 @@ class StateCovenantTest {
     @Test
     void advanceStateUpdatesRootAndBlockNumber() {
         ByteString genesis = ByteString.fromHex("00".repeat(32));
-        StateCovenant c = new StateCovenant(genesis, Bigint.ZERO, merkleRoot());
+        StateCovenant c = new StateCovenant(genesis, Bigint.ZERO, merkleRoot(), OWNER);
         ContractSimulator sim = ContractSimulator.stateful(c);
 
         Object[] args = advanceArgs(genesis, 1);
         sim.call("advanceState", args);
 
-        assertArrayEquals(((ByteString) args[0]).toByteArray(), c.stateRoot.toByteArray());
+        assertArrayEquals(((ByteString) args[1]).toByteArray(), c.stateRoot.toByteArray());
         assertEquals(Bigint.of(1), c.blockNumber);
     }
 
@@ -138,11 +145,11 @@ class StateCovenantTest {
         ByteString mismatched = ByteString.fromHex("ff".repeat(32));
         Object[] args = advanceArgs(mismatched, 1);
 
-        StateCovenant control = new StateCovenant(mismatched, Bigint.ZERO, merkleRoot());
+        StateCovenant control = new StateCovenant(mismatched, Bigint.ZERO, merkleRoot(), OWNER);
         ContractSimulator.stateful(control).call("advanceState", args);
         assertEquals(Bigint.of(1), control.blockNumber);
 
-        StateCovenant c = new StateCovenant(genesis, Bigint.ZERO, merkleRoot());
+        StateCovenant c = new StateCovenant(genesis, Bigint.ZERO, merkleRoot(), OWNER);
         ContractSimulator sim = ContractSimulator.stateful(c);
         assertThrows(AssertionError.class, () -> sim.call("advanceState", args));
     }

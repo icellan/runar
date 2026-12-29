@@ -4,6 +4,15 @@ mod contract;
 use contract::*;
 use runar::prelude::*;
 
+/// The owner of every contract in this file is Alice.
+fn owner() -> PubKey {
+    ALICE.pub_key.to_vec()
+}
+
+fn owner_sig() -> Sig {
+    ALICE.sign_test_message()
+}
+
 /// Baby Bear field prime: p = 2^31 - 2^27 + 1 = 2013265921
 const BB_P: i64 = 2013265921;
 
@@ -121,6 +130,7 @@ fn test_starts_with_initial_state() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root,
+        owner: owner(),
     };
     assert_eq!(c.state_root, genesis_state_root());
     assert_eq!(c.block_number, 0);
@@ -134,9 +144,11 @@ fn test_advances_state_with_valid_proof() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let args = build_advance_args(&tree, &genesis_state_root(), 1);
     c.advance_state(
+        &owner_sig(),
         args.new_state_root.clone(),
         args.new_block_number,
         args.batch_data_hash,
@@ -160,12 +172,14 @@ fn test_chains_multiple_advances() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
 
     let mut pre = genesis_state_root();
     for block in 1i64..=3 {
         let args = build_advance_args(&tree, &pre, block);
         c.advance_state(
+            &owner_sig(),
             args.new_state_root.clone(),
             args.new_block_number,
             args.batch_data_hash,
@@ -191,10 +205,12 @@ fn test_rejects_wrong_pre_state_root() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let mut args = build_advance_args(&tree, &genesis_state_root(), 1);
     args.pre_state_root = vec![0xffu8; 32];
     c.advance_state(
+        &owner_sig(),
         args.new_state_root,
         args.new_block_number,
         args.batch_data_hash,
@@ -226,8 +242,10 @@ fn test_rejects_mismatched_pre_state_root_with_consistent_digest() {
         state_root: mismatched.clone(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     control.advance_state(
+        &owner_sig(),
         a.new_state_root, a.new_block_number, a.batch_data_hash, a.pre_state_root,
         a.proof_field_a, a.proof_field_b, a.proof_field_c,
         a.merkle_leaf, a.merkle_proof, a.merkle_index,
@@ -238,9 +256,11 @@ fn test_rejects_mismatched_pre_state_root_with_consistent_digest() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         c.advance_state(
+            &owner_sig(),
             a.new_state_root, a.new_block_number, a.batch_data_hash, a.pre_state_root,
             a.proof_field_a, a.proof_field_b, a.proof_field_c,
             a.merkle_leaf, a.merkle_proof, a.merkle_index,
@@ -269,9 +289,11 @@ fn test_rejects_non_increasing_block_number() {
         state_root: genesis_state_root(),
         block_number: 5,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let args = build_advance_args(&tree, &genesis_state_root(), 3);
     c.advance_state(
+        &owner_sig(),
         args.new_state_root,
         3,
         args.batch_data_hash,
@@ -294,10 +316,12 @@ fn test_rejects_invalid_baby_bear_proof() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let mut args = build_advance_args(&tree, &genesis_state_root(), 1);
     args.proof_field_c = 99999;
     c.advance_state(
+        &owner_sig(),
         args.new_state_root,
         args.new_block_number,
         args.batch_data_hash,
@@ -320,10 +344,12 @@ fn test_rejects_invalid_merkle_proof() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let mut args = build_advance_args(&tree, &genesis_state_root(), 1);
     args.merkle_leaf = vec![0xaau8; 32];
     c.advance_state(
+        &owner_sig(),
         args.new_state_root,
         args.new_block_number,
         args.batch_data_hash,
@@ -346,10 +372,12 @@ fn test_rejects_wrong_batch_data_hash() {
         state_root: genesis_state_root(),
         block_number: 0,
         verifying_key_hash: tree.root.clone(),
+        owner: owner(),
     };
     let mut args = build_advance_args(&tree, &genesis_state_root(), 1);
     args.batch_data_hash = vec![0xbbu8; 32];
     c.advance_state(
+        &owner_sig(),
         args.new_state_root,
         args.new_block_number,
         args.batch_data_hash,
@@ -370,4 +398,24 @@ fn test_compile() {
         "StateCovenant.runar.rs",
     )
     .unwrap();
+}
+
+/// F-0200: the proof is valid; only the signature is by another key.
+#[test]
+#[should_panic(expected = "check_sig(sig, &self.owner)")]
+fn test_rejects_wrong_signer() {
+    let tree = build_merkle_tree(&make_leaves());
+    let mut c = StateCovenant {
+        state_root: genesis_state_root(),
+        block_number: 0,
+        verifying_key_hash: tree.root.clone(),
+        owner: owner(),
+    };
+    let a = build_advance_args(&tree, &genesis_state_root(), 1);
+    c.advance_state(
+        &BOB.sign_test_message(),
+        a.new_state_root, a.new_block_number, a.batch_data_hash, a.pre_state_root,
+        a.proof_field_a, a.proof_field_b, a.proof_field_c,
+        a.merkle_leaf, a.merkle_proof, a.merkle_index,
+    );
 }

@@ -18,19 +18,29 @@ pragma runar ^0.1.0;
 /// Readonly property (baked into locking script at compile time):
 ///   - verifyingKeyHash: commitment to the proof system's verifying key;
 ///     also used as the expected Merkle root for commitment verification
+///
+/// Only the owner can advance the state: advanceState needs a signature by the owner key. The proof elements and
+/// the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+/// vouches for it.
+///
+/// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+/// put in another state root.
 contract StateCovenant is StatefulSmartContract {
     bytes stateRoot;
     bigint blockNumber;
     bytes immutable verifyingKeyHash;
+    PubKey immutable owner;
 
-    constructor(bytes _stateRoot, bigint _blockNumber, bytes _verifyingKeyHash) {
+    constructor(bytes _stateRoot, bigint _blockNumber, bytes _verifyingKeyHash, PubKey _owner) {
         stateRoot = _stateRoot;
         blockNumber = _blockNumber;
         verifyingKeyHash = _verifyingKeyHash;
+        owner = _owner;
     }
 
     /// @notice Advance the covenant state. Verifies proof data and updates
     /// state root and block number.
+    /// @param sig The owner's signature over the spending transaction (ALL|FORKID)
     /// @param newStateRoot The new 32-byte state root after execution
     /// @param newBlockNumber The new block number (must be > current)
     /// @param batchDataHash hash256 of the batch data (binding check)
@@ -42,6 +52,7 @@ contract StateCovenant is StatefulSmartContract {
     /// @param merkleProof Concatenated 32-byte sibling hashes (depth 4 = 128 bytes)
     /// @param merkleIndex Leaf position in the commitment tree
     function advanceState(
+        Sig sig,
         bytes newStateRoot,
         bigint newBlockNumber,
         bytes batchDataHash,
@@ -53,6 +64,9 @@ contract StateCovenant is StatefulSmartContract {
         bytes merkleProof,
         bigint merkleIndex
     ) public {
+        // Only the owner can advance the state.
+        require(checkSig(sig, this.owner));
+
         // 1. Block number must strictly increase
         require(newBlockNumber > this.blockNumber);
 

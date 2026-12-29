@@ -20,16 +20,25 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // Readonly property (baked into locking script at compile time):
 //   - VerifyingKeyHash: commitment to the proof system's verifying key;
 //     also used as the expected Merkle root for commitment verification
+//
+// Only the owner can advance the state: AdvanceState needs a signature by the owner key. The proof elements and
+// the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+// vouches for it.
+//
+// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+// put in another state root.
 type StateCovenant struct {
 	runar.StatefulSmartContract
 	StateRoot        runar.ByteString                // mutable state
 	BlockNumber      runar.Bigint                    // mutable state
 	VerifyingKeyHash runar.ByteString `runar:"readonly"` // compile-time constant
+	Owner runar.PubKey `runar:"readonly"` // must sign every spend
 }
 
 // AdvanceState advances the covenant state. Verifies proof data and updates
 // state root and block number.
 func (c *StateCovenant) AdvanceState(
+	sig runar.Sig,
 	newStateRoot runar.ByteString,
 	newBlockNumber runar.Bigint,
 	batchDataHash runar.ByteString,
@@ -41,6 +50,9 @@ func (c *StateCovenant) AdvanceState(
 	merkleProof runar.ByteString,
 	merkleIndex runar.Bigint,
 ) {
+	// Only the owner can advance the state.
+	runar.Assert(runar.CheckSig(sig, c.Owner))
+
 	// 1. Block number must strictly increase
 	runar.Assert(newBlockNumber > c.BlockNumber)
 

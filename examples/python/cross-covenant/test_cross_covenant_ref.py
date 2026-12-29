@@ -7,7 +7,7 @@ from conftest import load_contract
 contract_mod = load_contract(str(Path(__file__).parent / "CrossCovenantRef.runar.py"))
 CrossCovenantRef = contract_mod.CrossCovenantRef
 
-from runar import hash256, num2bin
+from runar import hash256, num2bin, ALICE, BOB
 
 
 # ---------------------------------------------------------------------------
@@ -35,8 +35,8 @@ OUTPUT_HASH = hash256(REFERENCED_OUTPUT)
 # ---------------------------------------------------------------------------
 
 def test_verify_and_extract():
-    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH)
-    c.verify_and_extract(REFERENCED_OUTPUT, STATE_ROOT, 16)
+    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH, owner=ALICE.pub_key)
+    c.verify_and_extract(ALICE.test_sig, REFERENCED_OUTPUT, STATE_ROOT, 16)
 
 
 # F-1252: each row mismatches exactly ONE of the two conditions verify_and_extract
@@ -46,21 +46,21 @@ def test_verify_and_extract():
 # "runar: assertion failed", so the match pins the contract assertion (not a
 # TypeError / IndexError from a malformed call) and the preconditions pin which one.
 def test_verify_and_extract_tampered():
-    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH)
+    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH, owner=ALICE.pub_key)
     tampered = b"\xff" + REFERENCED_OUTPUT[1:]
     assert hash256(tampered) != OUTPUT_HASH
     assert tampered[16:48] == STATE_ROOT
     with pytest.raises(AssertionError, match="runar: assertion failed"):
-        c.verify_and_extract(tampered, STATE_ROOT, 16)
+        c.verify_and_extract(ALICE.test_sig, tampered, STATE_ROOT, 16)
 
 
 def test_verify_and_extract_wrong_root():
-    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH)
+    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH, owner=ALICE.pub_key)
     wrong_root = b"\x00" * 32
     assert hash256(REFERENCED_OUTPUT) == OUTPUT_HASH
     assert REFERENCED_OUTPUT[16:48] != wrong_root
     with pytest.raises(AssertionError, match="runar: assertion failed"):
-        c.verify_and_extract(REFERENCED_OUTPUT, wrong_root, 16)
+        c.verify_and_extract(ALICE.test_sig, REFERENCED_OUTPUT, wrong_root, 16)
 
 
 # ---------------------------------------------------------------------------
@@ -75,8 +75,8 @@ def test_verify_and_extract_numeric():
     num_output = num_prefix + num_value + num_suffix
     num_hash = hash256(num_output)
 
-    c = CrossCovenantRef(source_script_hash=num_hash)
-    c.verify_and_extract_numeric(num_output, 42, 16, 4)
+    c = CrossCovenantRef(source_script_hash=num_hash, owner=ALICE.pub_key)
+    c.verify_and_extract_numeric(ALICE.test_sig, num_output, 42, 16, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -89,3 +89,16 @@ def test_compile():
     with open(source_path) as f:
         source = f.read()
     compile_check(source, "CrossCovenantRef.runar.py")
+
+
+def test_wrong_signer():
+    """F-0201: every public value is valid; only the signature is by another key."""
+    c = CrossCovenantRef(source_script_hash=OUTPUT_HASH, owner=ALICE.pub_key)
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
+        c.verify_and_extract(BOB.test_sig, REFERENCED_OUTPUT, STATE_ROOT, 16)
+
+    num_output = b"\x00" * 16 + num2bin(42, 4)
+    n = CrossCovenantRef(source_script_hash=hash256(num_output), owner=ALICE.pub_key)
+    n.verify_and_extract_numeric(ALICE.test_sig, num_output, 42, 16, 4)  # control
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
+        n.verify_and_extract_numeric(BOB.test_sig, num_output, 42, 16, 4)

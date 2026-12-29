@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const root = @import("../examples_test.zig");
+const runar = @import("runar");
 const contract = @import("StateCovenant.runar.zig");
 const StateCovenant = contract.StateCovenant;
 const witness = @import("witness.zig");
@@ -20,7 +21,7 @@ test "compile-check StateCovenant.runar.zig" {
 
 test "StateCovenant init stores constructor arguments" {
     const w = witness.valid();
-    const c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    const c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     try std.testing.expectEqual(@as(i64, 0), c.blockNumber);
     try std.testing.expectEqualSlices(u8, w.preStateRoot, c.stateRoot);
     try std.testing.expectEqualSlices(u8, w.verifyingKeyHash, c.verifyingKeyHash);
@@ -34,8 +35,9 @@ test "StateCovenant init stores constructor arguments" {
 // the five below it actually call the method.
 test "StateCovenant advanceState accepts a valid proof and advances state" {
     const w = witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     c.advanceState(
+        runar.signTestMessage(runar.ALICE),
         w.newStateRoot,
         w.newBlockNumber,
         w.batchDataHash,
@@ -75,4 +77,8 @@ test "StateCovenant advanceState rejects an invalid Merkle commitment proof" {
 
 test "StateCovenant advanceState rejects a batch data hash that doesn't bind the state transition" {
     try root.expectAssertFailure("state-covenant-wrong-batch-hash");
+}
+
+test "StateCovenant advanceState rejects a signature by another key (F-0200)" {
+    try root.expectAssertFailure("state-covenant-wrong-sig");
 }

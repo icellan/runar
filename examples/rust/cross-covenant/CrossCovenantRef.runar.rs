@@ -14,21 +14,34 @@ use runar::prelude::*;
 /// - Bridge covenant reading state covenant's state root
 /// - Side-chain anchor verifying main-chain commitments
 /// - Oracle covenant referencing price feed covenant's data
+///
+/// Only the owner can spend: every method needs a signature by the owner key. Everything else the methods check
+/// is public data, so without the signature anyone could take the funds. An ALL|FORKID signature commits to every
+/// output, so a published witness cannot be reused in a transaction that pays someone else.
+///
+/// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY, anyone
+/// who sees the spend can change the parts of the transaction the flag leaves out.
 #[runar::contract]
 pub struct CrossCovenantRef {
     /// hash256 digest of the complete referenced-output bytes (not of the locking script alone).
     #[readonly]
     pub source_script_hash: Sha256,
+    #[readonly]
+    pub owner: PubKey,
 }
 
 impl CrossCovenantRef {
     /// Verify a referenced output and extract a 32-byte state root from it.
     pub fn verify_and_extract(
         &self,
+        sig: &Sig,
         referenced_output: ByteString,
         expected_state_root: ByteString,
         state_root_offset: Bigint,
     ) {
+        // Only the owner can spend.
+        assert!(check_sig(sig, &self.owner));
+
         // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         let output_hash = hash256(&referenced_output);
         assert!(output_hash == self.source_script_hash);
@@ -43,11 +56,15 @@ impl CrossCovenantRef {
     /// Verify a referenced output and extract a numeric value from it.
     pub fn verify_and_extract_numeric(
         &self,
+        sig: &Sig,
         referenced_output: ByteString,
         expected_value: Bigint,
         value_offset: Bigint,
         value_len: Bigint,
     ) {
+        // Only the owner can spend.
+        assert!(check_sig(sig, &self.owner));
+
         let output_hash = hash256(&referenced_output);
         assert!(output_hash == self.source_script_hash);
 

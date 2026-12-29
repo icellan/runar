@@ -1,23 +1,33 @@
 const runar = @import("runar");
 
+// Only the owner can advance the state: advanceState needs a signature by the owner key. The other checks do not
+// show that the new state root is correct; the owner vouches for it.
+//
+// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+// put in another state root.
 pub const StateCovenantMechanics = struct {
     pub const Contract = runar.StatefulSmartContract;
 
     stateRoot: runar.ByteString = "",
     blockNumber: i64 = 0,
     verifyingKeyHash: runar.Readonly(runar.ByteString),
+    owner: runar.Readonly(runar.PubKey),
 
-    pub fn init(stateRoot: runar.ByteString, blockNumber: i64, verifyingKeyHash: runar.ByteString) StateCovenantMechanics {
-        return .{ .stateRoot = stateRoot, .blockNumber = blockNumber, .verifyingKeyHash = verifyingKeyHash };
+    pub fn init(stateRoot: runar.ByteString, blockNumber: i64, verifyingKeyHash: runar.ByteString, owner: runar.PubKey) StateCovenantMechanics {
+        return .{ .stateRoot = stateRoot, .blockNumber = blockNumber, .verifyingKeyHash = verifyingKeyHash, .owner = owner };
     }
 
     pub fn advanceState(
         self: *StateCovenantMechanics,
+        sig: runar.Sig,
         newStateRoot: runar.ByteString,
         newBlockNumber: i64,
         batchDataHash: runar.ByteString,
         preStateRoot: runar.ByteString
     ) void {
+        // Only the owner can advance the state.
+        runar.assert(runar.checkSig(sig, self.owner));
+
         // Block number must strictly increase
         runar.assert(newBlockNumber > self.blockNumber);
 
@@ -40,7 +50,7 @@ pub const StateCovenantMechanics = struct {
         self.blockNumber = newBlockNumber;
     }
 };
-// StateCovenantMechanics is a state-continuation example and does NOT verify a proof. advanceState checks exactly four things:
-// the block number strictly increases, preStateRoot equals the current stateRoot, the readonly verifyingKeyHash is 32 bytes long,
+// StateCovenantMechanics is a state-continuation example and does NOT verify a proof. advanceState checks exactly five things:
+// the owner's signature verifies, the block number strictly increases, preStateRoot equals the current stateRoot, the readonly verifyingKeyHash is 32 bytes long,
 // and batchDataHash equals hash256(preStateRoot || newStateRoot). Baby Bear and Merkle proof checks are not part of this fixture;
 // verifyingKeyHash is a length-checked commitment retained for it. The state continuation is compiler-injected.

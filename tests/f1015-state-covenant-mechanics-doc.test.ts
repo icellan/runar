@@ -5,8 +5,8 @@
  * SHA-256 Merkle proof verification") and kept numbered steps 3 and 4 for Baby
  * Bear multiplication and Merkle verification, as comments with no code.
  *
- * What the method does: advanceState (four parameters) asserts exactly four
- * things: the new block number is strictly greater than the current one, the
+ * What the method does: advanceState asserts exactly five things: the owner's
+ * signature verifies (F-0200), the new block number is strictly greater than the current one, the
  * claimed pre-state root equals the current state root, the readonly
  * verifyingKeyHash is 32 bytes long (R-192: this keeps the readonly property
  * live; it is the key's only use), and batchDataHash equals
@@ -14,9 +14,9 @@
  * removed when the fixture was split out of the Go-only state-covenant fixture,
  * so no proof is verified. State continuation is compiler-injected.
  *
- * Proves: (1) the compiled TypeScript advanceState carries exactly four assert
+ * Proves: (1) the compiled TypeScript advanceState carries exactly five assert
  * nodes and calls no Baby Bear, Merkle or FRI function; (2) in all nine sources
- * the proof-verification wording is gone, the four checks are listed, the
+ * the proof-verification wording is gone, the five checks are listed, the
  * verifying key is described as a length-checked commitment, and steps 3 and 4
  * are marked "Not checked here".
  * Does not prove: anything about the Go-only state-covenant fixture, which does
@@ -50,7 +50,7 @@ const SOURCES = [
 ];
 
 describe('F-1015: StateCovenantMechanics describes the checks its method executes', () => {
-  it('compiled advanceState asserts exactly four things and calls no proof primitive', () => {
+  it('compiled advanceState asserts exactly five things and calls no proof primitive', () => {
     const r = compile(read(SOURCES[0]!), { fileName: 'StateCovenantMechanics.runar.ts' });
     expect(r.success).toBe(true);
     const m = r.anf!.methods.find((x) => x.name === 'advanceState')!;
@@ -58,9 +58,9 @@ describe('F-1015: StateCovenantMechanics describes the checks its method execute
     // state-continuation and output-hash nodes do not.
     const own = m.body.filter((b) => (b as { sourceLoc?: { line?: number } }).sourceLoc?.line);
     const values = own.map((b) => b.value as Record<string, any>);
-    expect(values.filter((v) => v.kind === 'assert')).toHaveLength(4);
+    expect(values.filter((v) => v.kind === 'assert')).toHaveLength(5);
     const calls = values.filter((v) => v.kind === 'call').map((v) => String(v.func));
-    expect(calls.sort()).toEqual(['cat', 'hash256', 'len']);
+    expect(calls.sort()).toEqual(['cat', 'checkSig', 'hash256', 'len']);
   });
 
   it('covers all nine surface formats', () => {
@@ -68,7 +68,7 @@ describe('F-1015: StateCovenantMechanics describes the checks its method execute
   });
 
   for (const path of SOURCES) {
-    it(`${path}: documents the four real checks, not a proof verifier`, () => {
+    it(`${path}: documents the five real checks, not a proof verifier`, () => {
       const text = normalize(read(path));
       expect(text).not.toMatch(/The covenant verifies the proof/);
       expect(text).not.toMatch(/exercises the key primitives needed for STARK/);
@@ -76,7 +76,7 @@ describe('F-1015: StateCovenantMechanics describes the checks its method execute
       expect(text).not.toMatch(/also used as the expected Merkle root/);
       expect(text).not.toMatch(/hundreds of field operations/);
       expect(text).toMatch(/does NOT verify a proof/);
-      expect(text).toMatch(/(advanceState|advance_state|AdvanceState) checks exactly four things/);
+      expect(text).toMatch(/(advanceState|advance_state|AdvanceState) checks exactly five things/);
       expect(text).toMatch(/Not checked here: Baby Bear field multiplication/);
       expect(text).toMatch(/Not checked here: Merkle commitment verification/);
     });

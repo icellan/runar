@@ -5,10 +5,13 @@ import runar.lang.annotations.Public;
 import runar.lang.annotations.Readonly;
 import runar.lang.types.Bigint;
 import runar.lang.types.ByteString;
+import runar.lang.types.PubKey;
+import runar.lang.types.Sig;
 
 import static runar.lang.Builtins.assertThat;
 import static runar.lang.Builtins.bbFieldMul;
 import static runar.lang.Builtins.cat;
+import static runar.lang.Builtins.checkSig;
 import static runar.lang.Builtins.hash256;
 import static runar.lang.Builtins.merkleRootSha256;
 
@@ -37,18 +40,27 @@ import static runar.lang.Builtins.merkleRootSha256;
  * Java compiler does not yet ship Stack-IR codegen for them, so end-to-
  * end conformance for this fixture is exercised through the other
  * compiler tiers via the shared conformance suite.
+ *
+ * <p>Only the owner can advance the state: advanceState needs a signature by the owner key. The proof elements
+ * and the Merkle path are not tied to the new state root, so they do not show that the root is correct; the
+ * owner vouches for it.
+ *
+ * <p>THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+ * put in another state root.
  */
 class StateCovenant extends StatefulSmartContract {
 
     ByteString stateRoot;
     Bigint blockNumber;
     @Readonly ByteString verifyingKeyHash;
+    @Readonly PubKey owner;
 
-    StateCovenant(ByteString stateRoot, Bigint blockNumber, ByteString verifyingKeyHash) {
-        super(stateRoot, blockNumber, verifyingKeyHash);
+    StateCovenant(ByteString stateRoot, Bigint blockNumber, ByteString verifyingKeyHash, PubKey owner) {
+        super(stateRoot, blockNumber, verifyingKeyHash, owner);
         this.stateRoot = stateRoot;
         this.blockNumber = blockNumber;
         this.verifyingKeyHash = verifyingKeyHash;
+        this.owner = owner;
     }
 
     /**
@@ -57,6 +69,7 @@ class StateCovenant extends StatefulSmartContract {
      */
     @Public
     void advanceState(
+        Sig sig,
         ByteString newStateRoot,
         Bigint newBlockNumber,
         ByteString batchDataHash,
@@ -68,6 +81,9 @@ class StateCovenant extends StatefulSmartContract {
         ByteString merkleProof,
         Bigint merkleIndex
     ) {
+        // Only the owner can advance the state.
+        assertThat(checkSig(sig, this.owner));
+
         // 1. Block number must strictly increase.
         assertThat(newBlockNumber.gt(this.blockNumber));
 

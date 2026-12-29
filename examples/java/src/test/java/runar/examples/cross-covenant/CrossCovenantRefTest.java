@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import runar.lang.runtime.ContractSimulator;
 import runar.lang.runtime.MockCrypto;
 import runar.lang.types.Bigint;
+import runar.lang.types.PubKey;
+import runar.lang.types.Sig;
 import runar.lang.types.ByteString;
 import runar.lang.types.Sha256;
 
@@ -21,10 +23,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class CrossCovenantRefTest {
 
+    /** The simulator's checkSig accepts any non-null signature, so these tests cannot show a wrong signer refused. */
+    private static final PubKey OWNER = PubKey.fromHex("02" + "11".repeat(32));
+    private static final Sig SIG = Sig.fromHex("30");
+
     @Test
     void contractInstantiates() {
         Sha256 hash = Sha256.fromHex("00".repeat(32));
-        CrossCovenantRef c = new CrossCovenantRef(hash);
+        CrossCovenantRef c = new CrossCovenantRef(hash, OWNER);
         assertNotNull(c);
     }
 
@@ -37,11 +43,12 @@ class CrossCovenantRefTest {
         System.arraycopy(stateRoot, 0, referenced, 10, 32);
 
         byte[] hash = MockCrypto.hash256(referenced);
-        CrossCovenantRef c = new CrossCovenantRef(new Sha256(hash));
+        CrossCovenantRef c = new CrossCovenantRef(new Sha256(hash), OWNER);
         ContractSimulator sim = ContractSimulator.stateless(c);
 
         sim.call(
             "verifyAndExtract",
+            SIG,
             new ByteString(referenced),
             new ByteString(stateRoot),
             Bigint.of(10)
@@ -69,11 +76,12 @@ class CrossCovenantRefTest {
         // The extracted root (bytes [0..32)) equals the expected root, so only the digest is wrong.
         assertArrayEquals(stateRoot, Arrays.copyOfRange(referenced, 0, 32));
 
-        ContractSimulator sim = ContractSimulator.stateless(new CrossCovenantRef(wrongHash));
+        ContractSimulator sim = ContractSimulator.stateless(new CrossCovenantRef(wrongHash, OWNER));
         AssertionError err = assertThrows(
             AssertionError.class,
             () -> sim.call(
                 "verifyAndExtract",
+                SIG,
                 new ByteString(referenced),
                 new ByteString(stateRoot),
                 Bigint.ZERO
@@ -82,9 +90,10 @@ class CrossCovenantRefTest {
         assertEquals(CONTRACT_ASSERTION, err.getMessage());
 
         // Control: the identical call under the matching digest is accepted.
-        ContractSimulator ok = ContractSimulator.stateless(new CrossCovenantRef(new Sha256(realDigest)));
+        ContractSimulator ok = ContractSimulator.stateless(new CrossCovenantRef(new Sha256(realDigest), OWNER));
         assertDoesNotThrow(() -> ok.call(
             "verifyAndExtract",
+            SIG,
             new ByteString(referenced),
             new ByteString(stateRoot),
             Bigint.ZERO
@@ -103,11 +112,12 @@ class CrossCovenantRefTest {
         byte[] digest = MockCrypto.hash256(referenced);
         assertFalse(Arrays.equals(wrongRoot, Arrays.copyOfRange(referenced, 10, 42)), "fixture: wrong root must differ");
 
-        ContractSimulator sim = ContractSimulator.stateless(new CrossCovenantRef(new Sha256(digest)));
+        ContractSimulator sim = ContractSimulator.stateless(new CrossCovenantRef(new Sha256(digest), OWNER));
         AssertionError err = assertThrows(
             AssertionError.class,
             () -> sim.call(
                 "verifyAndExtract",
+                SIG,
                 new ByteString(referenced),
                 new ByteString(wrongRoot),
                 Bigint.of(10)
@@ -118,6 +128,7 @@ class CrossCovenantRefTest {
         // Control: the identical call with the real root is accepted.
         assertDoesNotThrow(() -> sim.call(
             "verifyAndExtract",
+            SIG,
             new ByteString(referenced),
             new ByteString(stateRoot),
             Bigint.of(10)

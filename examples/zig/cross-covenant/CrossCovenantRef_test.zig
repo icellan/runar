@@ -27,8 +27,8 @@ test "CrossCovenantRef verifyAndExtract accepts valid output with correct state 
     // Hash of the referenced output
     const output_hash = runar.hash256(referenced_output);
 
-    const contract = CrossCovenantRef.init(output_hash);
-    contract.verifyAndExtract(referenced_output, state_root, 16);
+    const contract = CrossCovenantRef.init(output_hash, runar.ALICE.pubKey);
+    contract.verifyAndExtract(runar.signTestMessage(runar.ALICE), referenced_output, state_root, 16);
 }
 
 // F-1252: the example only had the accepting case. The two rejection probes in
@@ -48,4 +48,8 @@ test "CrossCovenantRef verifyAndExtract rejects a tampered output whose root byt
 
 test "CrossCovenantRef verifyAndExtract rejects a wrong expected root under a matching digest (root mismatch only)" {
     try root.expectAssertFailure("cross-covenant-wrong-root");
+}
+
+test "CrossCovenantRef verifyAndExtract rejects a signature by another key (F-0201)" {
+    try root.expectAssertFailure("cross-covenant-wrong-sig");
 }
