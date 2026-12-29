@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### `scripts/lean-verify.sh` mirrors CI's elan install step
+
+- With `RUNAR_LEAN_INSTALL=1` it runs `.github/scripts/install-elan.sh` when there is no elan, as the CI
+  `runar-verification` job does. Without the variable, or with elan present, it installs nothing.
+
 ### TypeScript compiler: `compileFromANF` applies the IR loader's rules (F-0090)
 
 - **BREAKING:** `compileFromANF` refuses an `ANFProgram` object that `loadANFFromJSON` refuses as a file, with the same

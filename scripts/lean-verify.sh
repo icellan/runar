@@ -8,10 +8,21 @@
 #
 # Local devs without elan on PATH can set RUNAR_LEAN_STRICT=0 (default) to
 # print a notice and skip; set RUNAR_LEAN_STRICT=1 to mirror CI's hard-fail
-# behaviour. Keep this script and the runar-verification CI job in sync —
+# behaviour. RUNAR_LEAN_INSTALL=1 installs elan first if there is none, as CI
+# does. Keep this script and the runar-verification CI job in sync —
 # steps added in CI must be reflected here so `pnpm test:ci` does not drift.
 set -e
 cd "$(dirname "$0")/.."
+
+# Same as ci.yml's "Install elan" step. CI starts without elan; a dev machine is
+# only changed when asked (RUNAR_LEAN_INSTALL=1), and never when elan is there.
+if [ "${RUNAR_LEAN_INSTALL:-0}" = "1" ] && ! command -v lake >/dev/null 2>&1; then
+  if ! command -v elan >/dev/null 2>&1 && [ ! -x "$HOME/.elan/bin/elan" ]; then
+    # The installer appends to $GITHUB_PATH, which only a CI runner sets.
+    GITHUB_PATH="${GITHUB_PATH:-/dev/null}" bash .github/scripts/install-elan.sh
+  fi
+  export PATH="$HOME/.elan/bin:$PATH"
+fi
 
 if ! command -v lake >/dev/null 2>&1; then
   if [ "${RUNAR_LEAN_STRICT:-0}" = "1" ]; then
