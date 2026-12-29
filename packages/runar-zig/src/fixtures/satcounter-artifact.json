@@ -59,6 +59,7 @@
   ],
   "anf": {
     "contractName": "SatCounter",
+    "parentClass": "StatefulSmartContract",
     "properties": [
       {
         "name": "count",
@@ -255,7 +256,8 @@
               "satoshis": "t14",
               "stateValues": [
                 "t15"
-              ]
+              ],
+              "preimage": ""
             }
           },
           {
@@ -369,7 +371,8 @@
             "name": "t29",
             "value": {
               "kind": "assert",
-              "value": "t28"
+              "value": "t28",
+              "isAutoInjectedStateCheck": true
             }
           }
         ],
