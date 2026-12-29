@@ -73,6 +73,7 @@ PORT=9090 ./script21
 
 ## Known limitations
 
+- **Settlement does not currently work.** The settle and cancel spends the app builds (`settleWin`, `settleLoss`, `settleBlackjack`, `settlePush`) are rejected by the compiled script with `OP_CHECKSIGVERIFY failed`, so a node refuses them and each round's contracts stay unspent. Step 4 below describes the intended flow.
 - **A deal that fails partway has no recovery.** If a seat fails to deploy after earlier seats succeeded, the round stays in the `ready` phase. Deal, Dealer, New Round and New Game are all refused, and the app cannot settle or refund them, so the contracts already deployed stay unspent.
 - **A failed settlement cannot be retried.** If oracle signing or a settlement broadcast fails, the failure is written to the game log and the round still moves to `settlement`. The Dealer action is refused from there, and New Round is refused while a contract is unsettled.
 
