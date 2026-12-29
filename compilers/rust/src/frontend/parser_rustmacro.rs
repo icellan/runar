@@ -1531,11 +1531,6 @@ impl RustDslParser {
             TokenType::Bang => { self.advance_clone(); Expression::UnaryExpr { operand_type: Default::default(), op: UnaryOp::Not, operand: Box::new(self.nested(zero(), |p| p.parse_unary())), source_location: Some(op_loc.clone()) } }
             TokenType::Minus => {
                 self.advance_clone();
-                // F-0215: the tokenizer has refused two signs side by side.
-                let next = self.loc();
-                if matches!(self.current().typ, TokenType::Minus) && (next.line != op_loc.line || next.column != op_loc.column + 1) {
-                    self.errors.push(Diagnostic::error(DECREMENT_MESSAGE, Some(op_loc.clone())));
-                }
                 // F-026: a signed-suffix minimum (`128i8`) is legal under this
                 // minus, through parentheses, as rustc's overflowing_literals lint.
                 let mut k = self.pos;

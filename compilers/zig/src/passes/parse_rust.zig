@@ -2077,8 +2077,6 @@ const Parser = struct {
     fn parseUnary(self: *Parser) ?Expression {
         if (self.current.kind == .minus) {
             const op_loc = self.tokenSourceLoc(self.bump());
-            // F-0215: the tokenizer has refused two signs side by side.
-            if (self.current.kind == .minus) self.addErrorAtLoc(op_loc, DECREMENT_MESSAGE);
             // F-026: a signed-suffix minimum (`128i8`) is legal under this
             // minus, through parentheses, as rustc's overflowing_literals lint.
             // The tokenizer is a plain value, so a copy is a free lookahead.

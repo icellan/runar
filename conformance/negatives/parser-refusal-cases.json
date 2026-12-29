@@ -1024,34 +1024,6 @@
       "src": "use runar::prelude::*;\n\n#[runar::stateful_contract]\npub struct C {\n    pub count: Bigint,\n}\n\nimpl C {\n    pub fn step(&mut self) {\n        self.count--;\n    }\n}\n"
     },
     {
-      "item": "F-0215",
-      "name": "rs double negation with a space",
-      "file": "T.runar.rs",
-      "want": "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice",
-      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a == - -b);\n        assert!(a + b == self.k);\n    }\n}\n"
-    },
-    {
-      "item": "F-0215",
-      "name": "rs double negation with a comment",
-      "file": "T.runar.rs",
-      "want": "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice",
-      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a == -/* x */-b);\n        assert!(a + b == self.k);\n    }\n}\n"
-    },
-    {
-      "item": "F-0215",
-      "name": "rs double negation over two lines",
-      "file": "T.runar.rs",
-      "want": "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice",
-      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a == -\n            -b);\n        assert!(a + b == self.k);\n    }\n}\n"
-    },
-    {
-      "item": "F-0215",
-      "name": "rs double negation after a binary minus",
-      "file": "T.runar.rs",
-      "want": "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice",
-      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a - - -b == 7);\n        assert!(a + b == self.k);\n    }\n}\n"
-    },
-    {
       "item": "F-0273",
       "name": "go base under a second import name, after a base",
       "file": "A.runar.go",
@@ -1458,6 +1430,34 @@
       "file": "T.runar.rs",
       "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        // a++ b--\n        /* --a ++b */\n        assert!(num2bin(a, 1) != \"ab\" /* -- */);\n        assert!(a + b == self.k);\n    }\n}\n",
       "hex": "78518001ab87916993009c"
+    },
+    {
+      "item": "F-0215",
+      "name": "rs double negation with a space",
+      "file": "T.runar.rs",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a == - -b);\n        assert!(a + b == self.k);\n    }\n}\n",
+      "hex": "6e8f8f9d93009c"
+    },
+    {
+      "item": "F-0215",
+      "name": "rs double negation with a comment",
+      "file": "T.runar.rs",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a == -/* x */-b);\n        assert!(a + b == self.k);\n    }\n}\n",
+      "hex": "6e8f8f9d93009c"
+    },
+    {
+      "item": "F-0215",
+      "name": "rs double negation over two lines",
+      "file": "T.runar.rs",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a == -\n            -b);\n        assert!(a + b == self.k);\n    }\n}\n",
+      "hex": "6e8f8f9d93009c"
+    },
+    {
+      "item": "F-0215",
+      "name": "rs double negation after a binary minus",
+      "file": "T.runar.rs",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct T {\n    #[readonly]\n    pub k: Bigint,\n}\n\nimpl T {\n    pub fn unlock(&self, a: Bigint, b: Bigint) {\n        assert!(a - - -b == 7);\n        assert!(a + b == self.k);\n    }\n}\n",
+      "hex": "6e8f8f94579d93009c"
     },
     {
       "item": "F-0273",

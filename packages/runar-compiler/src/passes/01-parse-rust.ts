@@ -106,7 +106,7 @@ const RAW_STRING_MESSAGE =
   'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string';
 // F-0215: Rust has no `++` / `--`: it rejects the one and reads the other as two
 // minus signs, so `--x;` compiled as a statement that does nothing. Every tier
-// refuses both, and a double negation (`- -x`) without parentheses.
+// refuses both. A double negation with a gap (`- -x`) is read as in Rust.
 const INCREMENT_MESSAGE =
   "'++' is not supported in .runar.rs source; write x += 1 to increment";
 const DECREMENT_MESSAGE =
@@ -1449,14 +1449,6 @@ class RustParser extends ParserCore<RustToken> {
     }
     if (this.current().type === '-') {
       this.advance();
-      // F-0215: the tokenizer has refused two signs side by side.
-      // Only this tier reads an operator after a `&`, so it looks past those.
-      let n = this.pos;
-      while (this.tokens[n]?.type === '&' || this.tokens[n]?.type === 'mut') n++;
-      const next = this.tokens[n];
-      if (next?.type === '-' && (next.line !== at.line || next.column !== at.column + 1)) {
-        this.errors.push(makeDiagnostic(DECREMENT_MESSAGE, 'error', at));
-      }
       // F-026: a signed-suffix minimum (`128i8`) is legal under this minus,
       // through parentheses, as rustc's overflowing_literals lint allows.
       let k = this.pos;

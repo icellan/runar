@@ -115,7 +115,7 @@ self.count -= 1;       // decrement
 self.count = new_val;  // assignment
 ```
 
-`++` and `--` are refused, and so is a double negation without parentheses (`--x`, `- -x`). Write `-(-x)`.
+`++` and `--` are refused. Write a double negation as `-(-x)` or `- -x`, not `--x`.
 
 `+= 1` and `-= 1` emit `IncrementExpr`/`DecrementExpr` nodes.
 

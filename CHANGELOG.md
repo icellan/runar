@@ -18,11 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the base. Rust, Python, Zig and Java no longer skip a token that starts no field, such as `42` or the `&` of
   `&runar.SmartContract`. Go refuses all of these.
 
-### Compilers (`.runar.rs`): `++`, `--` and an unparenthesised double negation are refused (F-0215)
+### Compilers (`.runar.rs`): `++` and `--` are refused (F-0215)
 
-- **BREAKING:** all seven compilers refuse `++` and `--` anywhere in a `.runar.rs` file: `--x`, `a--b`, `x++`, `x--`. They
-  also refuse `- -x`, a double negation with a space, line break or comment between the signs. Write `x += 1`, `x -= 1` or
-  `-(-x)`. `a - -b` still compiles, to the same bytes as before.
+- **BREAKING:** all seven compilers refuse `++` and `--` anywhere in a `.runar.rs` file: `--x`, `a--b`, `x++`, `x--`.
+  Write `x += 1`, `x -= 1` or `-(-x)`. `- -x` and `a - -b`, with a gap between the signs, still compile to the same bytes
+  as before.
 - Go, Rust, Python and Java read `--x` as a double negation, as rustc does, so the statement `--x;` compiled and did
   nothing. TypeScript and Ruby read `x++;` and `x--;` as an increment and a decrement, which Rust does not have.
 

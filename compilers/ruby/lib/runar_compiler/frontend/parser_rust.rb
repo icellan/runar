@@ -1720,11 +1720,6 @@ module RunarCompiler
           return UnaryExpr.new(op: "!", operand: operand, source_location: op_loc)
         end
         if match_tok(TOK_MINUS)
-          # F-0215: the tokenizer has refused two signs side by side.
-          nxt = loc
-          if check(TOK_MINUS) && [nxt.line, nxt.column] != [op_loc.line, op_loc.column + 1]
-            @errors << Diagnostic.new(message: RUST_DECREMENT_MESSAGE, severity: Severity::ERROR, loc: op_loc)
-          end
           # F-026: a signed-suffix minimum (`128i8`) is legal under this minus,
           # through parentheses, as rustc's overflowing_literals lint.
           k = @pos

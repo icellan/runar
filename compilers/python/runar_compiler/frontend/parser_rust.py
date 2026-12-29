@@ -1613,10 +1613,6 @@ class _RustParser:
             with self._nest.nested(self.loc):
                 return UnaryExpr(op="!", operand=self._parse_unary(), source_location=op_loc)
         if self.match_tok(TOK_MINUS):
-            # F-0215: the tokenizer has refused two signs side by side.
-            nxt = self.loc()
-            if self.check(TOK_MINUS) and (nxt.line, nxt.column) != (op_loc.line, op_loc.column + 1):
-                self.errors.append(Diagnostic(message=_DECREMENT_MESSAGE, severity=Severity.ERROR, loc=op_loc))
             # F-026: a signed-suffix minimum (`128i8`) is legal under this
             # minus, through parentheses, as rustc's overflowing_literals lint.
             k = self.pos

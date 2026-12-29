@@ -1815,11 +1815,6 @@ public final class RustParser {
             return new UnaryExpr(Expression.UnaryOp.NOT, s.nest.nested(() -> parseUnary(s)), opLoc);
         }
         if (s.matchTok(TOK_MINUS)) {
-            // F-0215: the tokenizer has refused two signs side by side.
-            SourceLocation next = s.loc();
-            if (s.check(TOK_MINUS) && (next.line() != opLoc.line() || next.column() != opLoc.column() + 1)) {
-                s.errors.add(LexDiag.at(opLoc.file(), opLoc.line(), opLoc.column(), DECREMENT_MESSAGE));
-            }
             // F-026: a signed-suffix minimum (`128i8`) is legal under this
             // minus, through parentheses, as rustc's overflowing_literals lint.
             int k = s.pos;

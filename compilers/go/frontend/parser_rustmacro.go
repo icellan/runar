@@ -1718,10 +1718,6 @@ func (p *rustMacroParser) parseUnary() Expression {
 		return UnaryExpr{Op: "!", Operand: nested(&p.nest, p.loc(), p.parseUnary), SourceLocation: opLoc}
 	case rustTokMinus:
 		p.advance()
-		// F-0215: the tokenizer has refused two signs side by side.
-		if next := p.current(); next.kind == rustTokMinus && (next.line != opLoc.Line || next.col != opLoc.Column+1) {
-			p.errors = append(p.errors, Diagnostic{Message: rustDecrementMsg, Severity: SeverityError, Loc: &opLoc})
-		}
 		// F-026: a signed-suffix minimum (`128i8`) is legal under this
 		// minus, through parentheses, as rustc's overflowing_literals lint.
 		k, opens := p.pos, 0
