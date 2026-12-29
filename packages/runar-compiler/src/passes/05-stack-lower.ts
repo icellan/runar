@@ -3489,11 +3489,18 @@ class LoweringContext {
     const elseCounts = countNames(elseCtx.stackMap);
     const consumedNames: string[] = [];
     const elseConsumedNames: string[] = [];
+    // An arm can also hold MORE copies of a name than the parent: two
+    // conditionals in a row that rebind it leave a slot each. The sibling
+    // then drops every copy beyond the ones the other arm still has, not one
+    // per slot the other arm lost. The same number unless the arm has extras.
     for (const [name, held] of preIfCounts) {
-      const thenLost = Math.max(0, held - (thenCounts.get(name) ?? 0));
-      const elseLost = Math.max(0, held - (elseCounts.get(name) ?? 0));
-      for (let i = 0; i < thenLost - elseLost; i++) consumedNames.push(name);
-      for (let i = 0; i < elseLost - thenLost; i++) elseConsumedNames.push(name);
+      const inThen = thenCounts.get(name) ?? 0;
+      const inElse = elseCounts.get(name) ?? 0;
+      if (inThen < Math.min(held, inElse)) {
+        for (let i = inThen; i < inElse; i++) consumedNames.push(name);
+      } else if (inElse < Math.min(held, inThen)) {
+        for (let i = inElse; i < inThen; i++) elseConsumedNames.push(name);
+      }
     }
 
     // F-0032: matching the arms drops the SHALLOWEST slot of the name in the

@@ -4505,13 +4505,20 @@ impl LoweringContext {
                 continue;
             }
             let held = *pre_if_counts.get(name).unwrap_or(&0);
-            let then_lost = held.saturating_sub(*then_counts.get(name).unwrap_or(&0));
-            let else_lost = held.saturating_sub(*else_counts.get(name).unwrap_or(&0));
-            for _ in 0..then_lost.saturating_sub(else_lost) {
-                consumed_names.push(name.to_string());
-            }
-            for _ in 0..else_lost.saturating_sub(then_lost) {
-                else_consumed_names.push(name.to_string());
+            // An arm can also hold MORE copies of a name than the parent: two
+            // conditionals in a row that rebind it leave a slot each. The sibling
+            // then drops every copy beyond the ones the other arm still has, not one
+            // per slot the other arm lost. The same number unless the arm has extras.
+            let in_then = *then_counts.get(name).unwrap_or(&0);
+            let in_else = *else_counts.get(name).unwrap_or(&0);
+            if in_then < held.min(in_else) {
+                for _ in in_then..in_else {
+                    consumed_names.push(name.to_string());
+                }
+            } else if in_else < held.min(in_then) {
+                for _ in in_else..in_then {
+                    else_consumed_names.push(name.to_string());
+                }
             }
         }
 

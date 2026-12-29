@@ -3782,20 +3782,19 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 			continue
 		}
 		seen[name] = true
-		held := preIfCounts[name]
-		thenLost := held - thenCounts[name]
-		elseLost := held - elseCounts[name]
-		if thenLost < 0 {
-			thenLost = 0
-		}
-		if elseLost < 0 {
-			elseLost = 0
-		}
-		for j := 0; j < thenLost-elseLost; j++ {
-			consumedNames = append(consumedNames, name)
-		}
-		for j := 0; j < elseLost-thenLost; j++ {
-			elseConsumedNames = append(elseConsumedNames, name)
+		// An arm can also hold MORE copies of a name than the parent: two
+		// conditionals in a row that rebind it leave a slot each. The sibling
+		// then drops every copy beyond the ones the other arm still has, not one
+		// per slot the other arm lost. The same number unless the arm has extras.
+		held, inThen, inElse := preIfCounts[name], thenCounts[name], elseCounts[name]
+		if inThen < min(held, inElse) {
+			for j := inThen; j < inElse; j++ {
+				consumedNames = append(consumedNames, name)
+			}
+		} else if inElse < min(held, inThen) {
+			for j := inElse; j < inThen; j++ {
+				elseConsumedNames = append(elseConsumedNames, name)
+			}
 		}
 	}
 

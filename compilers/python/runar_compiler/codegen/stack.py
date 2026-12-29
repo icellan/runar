@@ -3341,10 +3341,16 @@ class _LoweringContext:
         consumed_names: list[str] = []
         else_consumed_names: list[str] = []
         for name, held in pre_if_counts.items():
-            then_lost = max(0, held - then_counts.get(name, 0))
-            else_lost = max(0, held - else_counts.get(name, 0))
-            consumed_names.extend([name] * max(0, then_lost - else_lost))
-            else_consumed_names.extend([name] * max(0, else_lost - then_lost))
+            # An arm can also hold MORE copies of a name than the parent: two
+            # conditionals in a row that rebind it leave a slot each. The sibling
+            # then drops every copy beyond the ones the other arm still has, not one
+            # per slot the other arm lost. The same number unless the arm has extras.
+            in_then = then_counts.get(name, 0)
+            in_else = else_counts.get(name, 0)
+            if in_then < min(held, in_else):
+                consumed_names.extend([name] * (in_else - in_then))
+            elif in_else < min(held, in_then):
+                else_consumed_names.extend([name] * (in_then - in_else))
 
         # F-0032: matching the arms drops the SHALLOWEST slot of the name in the
         # sibling, its live value. That is only right for a name nothing reads

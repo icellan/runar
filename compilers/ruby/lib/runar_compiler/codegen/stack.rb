@@ -3782,10 +3782,17 @@ module RunarCompiler::Codegen
         consumed_names = []
         else_consumed_names = []
         pre_if_counts.each do |name, held|
-          then_lost = [0, held - then_counts[name]].max
-          else_lost = [0, held - else_counts[name]].max
-          (then_lost - else_lost).times { consumed_names << name } if then_lost > else_lost
-          (else_lost - then_lost).times { else_consumed_names << name } if else_lost > then_lost
+          # An arm can also hold MORE copies of a name than the parent: two
+          # conditionals in a row that rebind it leave a slot each. The sibling
+          # then drops every copy beyond the ones the other arm still has, not one
+          # per slot the other arm lost. The same number unless the arm has extras.
+          in_then = then_counts[name]
+          in_else = else_counts[name]
+          if in_then < [held, in_else].min
+            (in_else - in_then).times { consumed_names << name }
+          elsif in_else < [held, in_then].min
+            (in_then - in_else).times { else_consumed_names << name }
+          end
         end
 
         # F-0032: matching the arms drops the SHALLOWEST slot of the name in the

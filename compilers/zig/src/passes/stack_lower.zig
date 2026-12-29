@@ -6662,16 +6662,18 @@ const LowerCtx = struct {
             const held = pre_if_counts.get(name) orelse 0;
             const then_held = then_counts.get(name) orelse 0;
             const else_held = else_counts.get(name) orelse 0;
-            const then_lost = if (held > then_held) held - then_held else 0;
-            const else_lost = if (held > else_held) held - else_held else 0;
-            if (then_lost > else_lost) {
-                var j: usize = 0;
-                while (j < then_lost - else_lost) : (j += 1) {
+            // An arm can also hold MORE copies of a name than the parent: two
+            // conditionals in a row that rebind it leave a slot each. The sibling
+            // then drops every copy beyond the ones the other arm still has, not one
+            // per slot the other arm lost. The same number unless the arm has extras.
+            if (then_held < @min(held, else_held)) {
+                var j = then_held;
+                while (j < else_held) : (j += 1) {
                     try consumed_names.append(self.allocator, name);
                 }
-            } else if (else_lost > then_lost) {
-                var j: usize = 0;
-                while (j < else_lost - then_lost) : (j += 1) {
+            } else if (else_held < @min(held, then_held)) {
+                var j = else_held;
+                while (j < then_held) : (j += 1) {
                     try else_consumed_names.append(self.allocator, name);
                 }
             }

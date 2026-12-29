@@ -4685,10 +4685,17 @@ public final class StackLower {
             for (Map.Entry<String, Integer> e : preIfCounts.entrySet()) {
                 String n = e.getKey();
                 int held = e.getValue();
-                int thenLost = Math.max(0, held - thenCounts.getOrDefault(n, 0));
-                int elseLost = Math.max(0, held - elseCounts.getOrDefault(n, 0));
-                for (int i = 0; i < thenLost - elseLost; i++) consumedNames.add(n);
-                for (int i = 0; i < elseLost - thenLost; i++) elseConsumedNames.add(n);
+                // An arm can also hold MORE copies of a name than the parent: two
+                // conditionals in a row that rebind it leave a slot each. The sibling
+                // then drops every copy beyond the ones the other arm still has, not one
+                // per slot the other arm lost. The same number unless the arm has extras.
+                int inThen = thenCounts.getOrDefault(n, 0);
+                int inElse = elseCounts.getOrDefault(n, 0);
+                if (inThen < Math.min(held, inElse)) {
+                    for (int i = inThen; i < inElse; i++) consumedNames.add(n);
+                } else if (inElse < Math.min(held, inThen)) {
+                    for (int i = inElse; i < inThen; i++) elseConsumedNames.add(n);
+                }
             }
 
             // F-0032: matching the arms drops the SHALLOWEST slot of the name in

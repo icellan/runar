@@ -262,6 +262,13 @@ keeps the script it was created with. This list is not complete.
 - An IR with a FixedArray element property that has no initial value is refused. `constructorSlots[].paramIndex` counts
   every element, and an ABI with the array as one parameter would not. No source frontend emits such an IR.
 
+### Compilers: conditionals in a row inside an arm that ends in `addOutput`
+
+- `if (g) { if (e) { x = x * x; } if (f) { x = y + 2n; } this.addOutput(1000n, x, x); } else { ... }`, where both inner
+  conditionals reassign the same local, now compiles in all seven compilers. They refused it with
+  "Internal codegen error: the conditional's arms inherit different parent slots". Contracts that compiled before keep
+  their bytes.
+
 ### Compilers: a chain of EC fusions leaves no dead constant (F-0225)
 
 - `ecMul`, `ecMulGen` and `ecAdd` calls with constant scalars that took more than one rewrite left the scalars of the earlier
