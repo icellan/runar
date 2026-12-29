@@ -898,7 +898,7 @@ def removeConsumedSTags (sm : StackMap) (tags : List STag) (names : List String)
     Option (StackMap × List STag) :=
   removeConsumedSTagsGo sm tags (Lower.dropDepthsFor sm names)
 
-private theorem removeConsumedSTagsGo_sm_eq :
+theorem removeConsumedSTagsGo_sm_eq :
     ∀ (ds : List Nat) (sm smF : StackMap) (tags tagsF : List STag),
       removeConsumedSTagsGo sm tags ds = some (smF, tagsF) →
       (Lower.removeConsumedAtDepths.go sm ds).2 = smF
@@ -919,7 +919,7 @@ theorem removeConsumedSTags_sm_eq {sm smF : StackMap} {tags tagsF : List STag}
     (Lower.removeConsumedAtDepths sm names).2 = smF :=
   removeConsumedSTagsGo_sm_eq (Lower.dropDepthsFor sm names) sm smF tags tagsF h
 
-private theorem runOps_removeConsumedAtDepthsS_go {cp : ByteArray} :
+theorem runOps_removeConsumedAtDepthsS_go {cp : ByteArray} :
     ∀ (ds : List Nat) (sm : StackMap) (tags : List STag) (anf : ANF.Eval.State) (stk : StackState)
       (smF : StackMap) (tagsF : List STag),
       StatefulInv cp sm tags anf stk →

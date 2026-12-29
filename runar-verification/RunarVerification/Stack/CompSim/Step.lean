@@ -2546,6 +2546,7 @@ theorem lowerBindingsP_append_singleton (progMethods : List ANFMethod) (props : 
       dsimp only [List.nil_append, List.length_nil, Nat.add_zero]
       rw [Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_1]
       dsimp only
+      simp only [Bool.false_eq_true, ↓reduceIte]
       have hSpNil :
           (if Lower.valueHasGetStateScript bv then
             Lower.stateReadsInBindings progMethods props progMethods.length [] ++ []
@@ -2586,7 +2587,62 @@ theorem lowerBindingsP_append_singleton (progMethods : List ANFMethod) (props : 
 def initialParamTypes? (params : List ANFParam) : Option (List (String × ValType)) :=
   params.mapM fun p => (anfTypeToValType p.type).map (p.name, ·)
 
-/-- Decidable check that a single public method `m` is an assert-terminated
+private theorem extendLastUsesForHelpers_go_nil (progMethods : List ANFMethod)
+    (props : List ANFProperty) :
+    ∀ (bs : List ANFBinding) (idx : Nat) (lu : List (String × Nat)),
+      (∀ b ∈ bs, Lower.collectHelperReadsInVal progMethods props b.value = []) →
+      Lower.extendLastUsesForHelpers.go progMethods props idx lu bs = lu
+  | [], _, lu, _ => rfl
+  | ⟨bn, bv, bl⟩ :: rest, idx, lu, hAll => by
+      have h0 : Lower.collectHelperReadsInVal progMethods props bv = [] :=
+        hAll ⟨bn, bv, bl⟩ (by simp)
+      unfold Lower.extendLastUsesForHelpers.go
+      simp only [h0, List.foldl_nil]
+      exact extendLastUsesForHelpers_go_nil progMethods props rest (idx + 1) lu
+        (fun b hb => hAll b (by simp [hb]))
+
+private theorem collectHelperReadsInVal_nil_of_checkSL (progMethods : List ANFMethod)
+    (props : List ANFProperty) (paramNames : List String) (idx : Nat)
+    (lastUses : List (String × Nat)) (outerProtected localBindings : List String)
+    (sm sm' : StackMap) (Γ Γ' : List (String × ValType)) (b : ANFBinding)
+    (hChk : checkStraightLineBinding props paramNames idx lastUses outerProtected localBindings sm Γ b = some (sm', Γ')) :
+    Lower.collectHelperReadsInVal progMethods props b.value = [] := by
+  rcases b with ⟨bn, bv, bl⟩
+  cases bv with
+  | methodCall _ _ _ =>
+      unfold checkStraightLineBinding at hChk
+      dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+      cases paramNames.contains bn <;> simp at hChk
+  | ifVal _ _ _ _ =>
+      unfold checkStraightLineBinding at hChk
+      dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+      cases paramNames.contains bn <;> simp at hChk
+  | loop _ _ _ _ _ =>
+      unfold checkStraightLineBinding at hChk
+      dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+      cases paramNames.contains bn <;> simp at hChk
+  | _ => rfl
+
+private theorem collectHelperReadsInBindings_nil_of_checkSL (progMethods : List ANFMethod)
+    (props : List ANFProperty) (paramNames : List String)
+    (lastUses : List (String × Nat)) (outerProtected localBindings : List String) :
+    ∀ (bs : List ANFBinding) (idx : Nat) (sm sm' : StackMap) (Γ Γ' : List (String × ValType)),
+      checkStraightLineBindings props paramNames idx lastUses outerProtected localBindings sm Γ bs = some (sm', Γ') →
+      ∀ b ∈ bs, Lower.collectHelperReadsInVal progMethods props b.value = []
+  | [], _, _, _, _, _, _, _, hb => by cases hb
+  | b0 :: rest, idx, sm, sm', Γ, Γ', hChk, b, hb => by
+      unfold checkStraightLineBindings at hChk
+      cases h0 : checkStraightLineBinding props paramNames idx lastUses outerProtected localBindings sm Γ b0 with
+      | none => simp [h0] at hChk
+      | some pMid =>
+          rcases pMid with ⟨sm1, Γ1⟩
+          simp only [h0] at hChk
+          simp only [List.mem_cons] at hb
+          rcases hb with rfl | hMem
+          · exact collectHelperReadsInVal_nil_of_checkSL progMethods props paramNames idx lastUses outerProtected localBindings sm sm1 Γ Γ1 b h0
+          · exact collectHelperReadsInBindings_nil_of_checkSL progMethods props paramNames lastUses outerProtected localBindings rest (idx + 1) sm1 sm' Γ1 Γ' hChk b hMem
+
+/-- Straight-line method check: returns `true` iff `m` is a public
 straight-line method covered by Wave 1a's compositional lowering theorem. -/
 def checkStraightLineMethod (props : List ANFProperty) (m : ANFMethod) : Bool :=
   if !m.isPublic then false
@@ -2745,13 +2801,24 @@ theorem sim_lowerMethod_straightLine (p : ANFProgram) (m : ANFMethod)
                                           dsimp only [ANFBinding.name, ANFBinding.value]
                                           rw [Nat.zero_add, hLastLow]
                                           simp [rPref, List.append_assoc]
+                                        have hExtLU :
+                                            Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body) =
+                                            Lower.computeLastUses m.body := by
+                                          unfold Lower.extendLastUsesForHelpers
+                                          refine extendLastUsesForHelpers_go_nil p.methods p.properties m.body 0 _ ?_
+                                          intro b hb
+                                          rw [hBodyEq, List.mem_append] at hb
+                                          rcases hb with hP | hL
+                                          · exact collectHelperReadsInBindings_nil_of_checkSL p.methods p.properties paramNames lastUses [] localBindings prefixBs 0 sm0 smMid Γ0 ΓMid hPrefChk b hP
+                                          · simp only [List.mem_singleton] at hL; subst hL; rfl
                                         -- Simplify `lowerMethodCore`'s post-processing (dropLast + replicate nip)!
                                         have hRawEq' :
                                             Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                              0 (Lower.computeLastUses m.body) [] (m.body.map (·.name))
+                                              0 (Lower.extendLastUsesForHelpers p.methods p.properties m.body (Lower.computeLastUses m.body)) [] (m.body.map (·.name))
                                               (Lower.collectConstInts m.body) (m.params.map (fun x => some x.name)).reverse
                                               m.body (Lower.collectRawSlots m.body) false (Lower.arrayElemsOf m.body) =
-                                            ((rPref.1 ++ pRef.1) ++ [.opcode "OP_VERIFY"], pRef.2.popN 1) := hRawEq
+                                            ((rPref.1 ++ pRef.1) ++ [.opcode "OP_VERIFY"], pRef.2.popN 1) := by
+                                          rw [hExtLU]; exact hRawEq
                                         have hSimPref := sim_lowerBindingsP p.methods p.properties paramNames
                                           Lower.defaultInlineBudget lastUses [] localBindings
                                           (Lower.collectConstInts m.body) (Lower.collectRawSlots m.body) false

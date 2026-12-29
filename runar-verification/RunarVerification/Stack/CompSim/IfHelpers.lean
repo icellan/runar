@@ -324,7 +324,7 @@ def removeConsumedTags (sm : StackMap) (tags : List SlotTag) (names : List Strin
     Option (StackMap × List SlotTag) :=
   removeConsumedTagsGo sm tags (Lower.dropDepthsFor sm names)
 
-private theorem runOps_removeConsumedAtDepths_go :
+theorem runOps_removeConsumedAtDepths_go :
     ∀ (ds : List Nat) (sm : StackMap) (tags : List SlotTag)
       (anf : ANF.Eval.State) (stk : StackState) (smF : StackMap) (tagsF : List SlotTag),
       StackInvLive sm tags anf stk →

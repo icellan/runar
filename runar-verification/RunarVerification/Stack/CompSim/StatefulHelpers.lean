@@ -957,19 +957,66 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
 
 /-! ## 3. Stateful Bounded Loop Helpers -/
 
+theorem lowerValueP_nonCF_indep_stateful (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget idx : Nat) (lu : List (String × Nat))
+    (outerProt localBindings : List String) (constInts : List (String × Int))
+    (sm : StackMap) (bn : String) (v : ANFValue)
+    (rawSlots : List String) (insideBranch : Bool)
+    (arrayElems : List (String × List String)) (stateProt : List String)
+    (inInlinedHelper : Bool) (declaredArm : Option Lower.DeclaredArm)
+    (hNonCF : match v with | .ifVal _ _ _ _ | .loop _ _ _ _ _ | .methodCall _ _ _ => False | _ => True) :
+    Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
+      constInts sm bn v rawSlots insideBranch arrayElems stateProt inInlinedHelper declaredArm =
+    Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
+      constInts sm bn v rawSlots insideBranch arrayElems stateProt false none := by
+  cases v with
+  | ifVal _ _ _ _ | loop _ _ _ _ _ | methodCall _ _ _ => exact False.elim hNonCF
+  | loadConst c => cases c <;> (unfold Lower.lowerValueP; rfl)
+  | _ => unfold Lower.lowerValueP; rfl
+
+theorem lowerBindingsP_dropRebinds_none (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget : Nat) (lu : List (String × Nat))
+    (outerProt : List String) (constInts : List (String × Int))
+    (rawSlots : List String) (insideBranch : Bool)
+    (arrayElems : List (String × List String)) (stateProt : List String)
+    (inInlinedHelper : Bool) :
+    ∀ (bs : List ANFBinding) (idx : Nat) (localBindings : List String) (sm : StackMap),
+      Lower.lowerBindingsP progMethods props budget idx lu outerProt localBindings constInts
+        sm bs rawSlots insideBranch arrayElems stateProt inInlinedHelper none true =
+      Lower.lowerBindingsP progMethods props budget idx lu outerProt localBindings constInts
+        sm bs rawSlots insideBranch arrayElems stateProt inInlinedHelper none false
+  | [], _, _, _ => by unfold Lower.lowerBindingsP; rfl
+  | (.mk name v _) :: rest, idx, localBindings, sm => by
+      conv => lhs; unfold Lower.lowerBindingsP
+      conv => rhs; unfold Lower.lowerBindingsP
+      simp only [Lower.dropRebindPredecessors, ↓reduceIte, Bool.false_eq_true, List.append_nil]
+      rw [lowerBindingsP_dropRebinds_none progMethods props budget lu outerProt constInts
+        rawSlots insideBranch arrayElems stateProt inInlinedHelper rest]
+
 theorem lowerValueP_loop_stateful (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lu : List (String × Nat))
     (outerProt localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn : String)
     (count : Nat) (body : List ANFBinding) (iterVar : String) (start step : Int)
     (rawSlots : List String) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) (stateProt : List String := []) :
+    (arrayElems : List (String × List String)) (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none) :
     Lower.lowerValueP progMethods props budget idx lu outerProt localBindings
-      constInts sm bn (.loop count body iterVar start step) rawSlots insideBranch arrayElems stateProt =
-    (let outerRefs := Lower.bodyOuterRefs body iterVar
-     let naturalLU := Lower.computeLastUses body
+      constInts sm bn (.loop count body iterVar start step) rawSlots insideBranch arrayElems stateProt
+      inInlinedHelper declaredArm =
+    (let baseOuterRefs := Lower.bodyOuterRefs body iterVar
+     let helperOuterRefs := Lower.bodyHelperOuterRefs progMethods props body iterVar
+     let outerRefs :=
+       match helperOuterRefs with
+       | [] => baseOuterRefs
+       | _ :: _ => baseOuterRefs ++ helperOuterRefs.filter (fun r => !Lower.listContains baseOuterRefs r)
+     let naturalLU := Lower.extendLastUsesForHelpers progMethods props body (Lower.computeLastUses body)
      let nonFinalLU := Lower.clampLastUsesForOuter naturalLU outerRefs body.length
-     let usedAfterLoop := Lower.loopOuterRefsUsedAfter body iterVar lu idx
+     let usedAfterLoop := outerRefs.filter fun r =>
+       Lower.listContains outerProt r ||
+       match Lower.lastUsesLookup lu r with
+       | some idx' => decide (idx' > idx)
+       | none      => false
      let finalLU :=
        match usedAfterLoop with
        | []     => naturalLU
@@ -980,7 +1027,7 @@ theorem lowerValueP_loop_stateful (progMethods : List ANFMethod) (props : List A
      let (ops, smPostLoop) :=
        Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
          loopLocal constInts body iterVar count sm count rawSlots insideBranch
-         arrayElems start step loopStateProt
+         arrayElems start step loopStateProt inInlinedHelper declaredArm
      (ops, smPostLoop, localBindings)) := by
   unfold Lower.lowerValueP; rfl
 
@@ -990,10 +1037,11 @@ theorem lowerLoopItersP_zero (progMethods : List ANFMethod) (props : List ANFPro
     (body : List ANFBinding) (iterVar : String) (totalCount : Nat) (sm : StackMap)
     (rawSlots : List String) (insideBranch : Bool)
     (arrayElems : List (String × List String)) (start step : Int)
-    (stateProt : List String := []) :
+    (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none) :
     Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
       loopLocal constInts body iterVar totalCount sm 0 rawSlots insideBranch
-      arrayElems start step stateProt = ([], sm) := by
+      arrayElems start step stateProt inInlinedHelper declaredArm = ([], sm) := by
   unfold Lower.lowerLoopItersP; rfl
 
 theorem lowerLoopItersP_succ (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -1002,24 +1050,26 @@ theorem lowerLoopItersP_succ (progMethods : List ANFMethod) (props : List ANFPro
     (body : List ANFBinding) (iterVar : String) (totalCount : Nat) (sm : StackMap)
     (rem : Nat) (rawSlots : List String) (insideBranch : Bool)
     (arrayElems : List (String × List String)) (start step : Int)
-    (stateProt : List String := []) :
+    (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none) :
     Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
       loopLocal constInts body iterVar totalCount sm (rem + 1) rawSlots insideBranch
-      arrayElems start step stateProt =
+      arrayElems start step stateProt inInlinedHelper declaredArm =
     (let i : Nat := totalCount - (rem + 1)
      let iVal : Int :=
        if start == 0 && step == 1 then Int.ofNat i
        else start + Int.ofNat i * step
      let lu := if rem == 0 then finalLU else nonFinalLU
+     let shadowed := sm.countName iterVar
      let smIter := sm.push iterVar
      let (iterBodyOps, smAfter) :=
        Lower.lowerBindingsP progMethods props budget 0 lu [] loopLocal constInts
-         smIter body rawSlots insideBranch arrayElems stateProt
-     let (dropOps, smClean) := Lower.iterVarCleanup smAfter iterVar
+         smIter body rawSlots insideBranch arrayElems stateProt inInlinedHelper declaredArm true
+     let (dropOps, smClean) := Lower.iterVarCleanup smAfter iterVar inInlinedHelper shadowed
      let (restOps, smEnd) :=
        Lower.lowerLoopItersP progMethods props budget finalLU nonFinalLU
          loopLocal constInts body iterVar totalCount smClean rem rawSlots insideBranch
-         arrayElems start step stateProt
+         arrayElems start step stateProt inInlinedHelper declaredArm
      ([StackOp.push (.bigint iVal)] ++ iterBodyOps ++ dropOps ++ restOps, smEnd)) := by
   conv => lhs; unfold Lower.lowerLoopItersP
 
@@ -1213,9 +1263,12 @@ theorem lowerValueP_methodCall_some_stateful (progMethods : List ANFMethod) (pro
     (arrayElems : List (String × List String)) (m : ANFMethod)
     (hFind : Lower.lookupMethod progMethods method = some m)
     (hPriv : m.isPublic = false)
-    (stateProt : List String := []) :
+    (hNoSurplus : ¬(args.length > m.params.length))
+    (stateProt : List String := [])
+    (inInlinedHelper : Bool := false) (declaredArm : Option Lower.DeclaredArm := none) :
     Lower.lowerValueP progMethods props (budget' + 1) idx lu outerProt localBindings
-      constInts sm bn (.methodCall obj method args) rawSlots insideBranch arrayElems stateProt =
+      constInts sm bn (.methodCall obj method args) rawSlots insideBranch arrayElems stateProt
+      inInlinedHelper declaredArm =
     (let (objDropOps, smPostObj) : (List StackOp × StackMap) :=
        match sm.depth? obj with
        | some _ =>
@@ -1223,31 +1276,47 @@ theorem lowerValueP_methodCall_some_stateful (progMethods : List ANFMethod) (pro
            (toTop ++ [StackOp.drop], sm1.popN 1)
        | none   => ([], sm)
      let paramNames := m.params.map (·.name)
-     let (argLoads, smArgs) :=
-       Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args paramNames
+     let placeholderNames := paramNames.map (· ++ "#@arg")
+     let (argLoads, smArgsPlaceholder) :=
+       Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args placeholderNames
+     let smArgs := Lower.renameTopPrefix (paramNames.take args.length).reverse smArgsPlaceholder
+     let (smHidden, hiddenNames, hideSuffix) :=
+       Lower.hideCallerSlots progMethods props m args.length smArgs
+     let helperReads := Lower.helperOuterReads progMethods props m
+     let helperProt :=
+       helperReads.filter fun n =>
+         match Lower.lastUsesLookup lu n with
+         | some luIdx => luIdx > idx && (smHidden.depth? n).isSome
+         | none       => false
+     let bodyOuterProtected :=
+       if helperProt.isEmpty then outerProt
+       else outerProt ++ helperProt
      let innerLocalBindings := m.body.map (fun b => b.name)
-     let bodyLastUses := Lower.computeLastUses m.body
+     let bodyLastUses := Lower.extendLastUsesForHelpers progMethods props m.body (Lower.computeLastUses m.body)
      let bodyConstInts := constInts ++ Lower.collectConstInts m.body
      let bodyRawSlots := rawSlots ++ Lower.collectRawSlots m.body
      let bodyArrayElems := arrayElems ++ Lower.arrayElemsOf m.body
      let bodyStateProt :=
        if Lower.bindingsHaveGetStateScript m.body then Lower.mutablePropNames props else []
      let (bodyOps, smAfterBody) :=
-       Lower.lowerBindingsP progMethods props budget' 0 bodyLastUses outerProt
-         innerLocalBindings bodyConstInts smArgs m.body bodyRawSlots insideBranch
-         bodyArrayElems bodyStateProt
-     let smFinal : StackMap :=
-       match m.body.reverse with
-       | (.mk lastName _ _) :: _ =>
-           match smAfterBody with
-           | top :: rest =>
-               if top = some lastName then some bn :: rest
-               else smAfterBody
-           | [] => smAfterBody
-       | [] => smAfterBody
+       Lower.lowerBindingsP progMethods props budget' 0 bodyLastUses bodyOuterProtected
+         innerLocalBindings bodyConstInts smHidden m.body bodyRawSlots insideBranch
+         bodyArrayElems bodyStateProt true none false
+     let resultOnTop : Bool :=
+       match m.body.reverse, smAfterBody with
+       | (.mk lastName _ _) :: _, some top :: _ => top == lastName
+       | _, _ => false
+     let smRes := Lower.renameHelperResidue m.name hiddenNames resultOnTop smAfterBody
+     let smBound : StackMap :=
+       if resultOnTop then
+         match smRes with
+         | _ :: rest => some bn :: rest
+         | [] => []
+       else smRes
+     let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix smBound
      (objDropOps ++ argLoads ++ bodyOps, smFinal, innerLocalBindings)) := by
   unfold Lower.lowerValueP
-  simp only [hFind, hPriv, Bool.false_eq_true, ↓reduceIte]
+  simp only [hFind, hPriv, hNoSurplus, Bool.false_eq_true, ↓reduceIte]
   rfl
 
 /-- Decidable argument loader for stateful private `.methodCall` matching

@@ -1061,6 +1061,8 @@ private def statefulMergedLocalsBranchUpdProg : ANFProgram :=
             , ⟨"t4", .deserializeState "t3", none⟩
             , ⟨"t5", .loadProp "count", none⟩
             , ⟨"t6", .loadProp "bonus", none⟩
+            , ⟨"na", .loadConst (.int 0), none⟩
+            , ⟨"nb", .loadConst (.int 0), none⟩
             , ⟨"t7", .loadParam "flag", none⟩
             , ⟨"t8", .ifVal "t7"
                 [ ⟨"ta0", .binOp "+" "t5" "t6" (some "bigint"), none⟩
@@ -1737,12 +1739,10 @@ theorem compileSafe_compSim_rawScript_acceptAgrees
                                                 have hNoIf : Lower.bodyEndsInIf [ANFBinding.mk nm (.rawScript rawB inA outA) src] = false := rfl
                                                 simp only [hNoPre, hNoAs, hNoIf, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
                                                   Bool.false_and]
-                                                rw [Lower.lowerBindingsP.eq_def]
+                                                rw [Lower.lowerBindingsP.eq_2]
                                                 dsimp only
                                                 rw [Lower.lowerValueP.eq_def]
-                                                dsimp only
-                                                rw [Lower.lowerBindingsP.eq_def]
-                                                simp
+                                                simp [Lower.lowerBindingsP.eq_1]
                                               have hEmitRaw : Emit.emitOpsFast [.rawBytes rawB] = rawB := by
                                                 rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
                                                 simp [Emit.emitOps, Emit.emitStackOp, ByteArray.append_empty]
