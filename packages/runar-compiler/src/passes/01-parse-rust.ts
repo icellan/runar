@@ -69,7 +69,6 @@ type TokenType =
   | '<<' | '>>'
   | '&' | '|' | '^' | '~' | '!'
   | '=' | '+=' | '-=' | '*=' | '/=' | '%='
-  | '++' | '--'
   | '..'
   | 'eof';
 
@@ -105,6 +104,13 @@ const UNSUPPORTED_CFG_MESSAGE =
   'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract';
 const RAW_STRING_MESSAGE =
   'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string';
+// F-0215: Rust has no `++` / `--`: it rejects the one and reads the other as two
+// minus signs, so `--x;` compiled as a statement that does nothing. Every tier
+// refuses both, and a double negation (`- -x`) without parentheses.
+const INCREMENT_MESSAGE =
+  "'++' is not supported in .runar.rs source; write x += 1 to increment";
+const DECREMENT_MESSAGE =
+  "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice";
 // F-0425: an attribute the parser does not know is refused, not dropped. A
 // misspelled #[readonly] made the field mutable state, and with it the contract
 // a stateful one; a misspelled #[sighash(...)] lost the sighash type.
@@ -180,8 +186,13 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
     if (ch === '>' && peekN(1) === '>') { advance(); advance(); add('>>', '>>', l, c); continue; }
     if (ch === '&' && peekN(1) === '&') { advance(); advance(); add('&&', '&&', l, c); continue; }
     if (ch === '|' && peekN(1) === '|') { advance(); advance(); add('||', '||', l, c); continue; }
-    if (ch === '+' && peekN(1) === '+') { advance(); advance(); add('++', '++', l, c); continue; }
-    if (ch === '-' && peekN(1) === '-') { advance(); advance(); add('--', '--', l, c); continue; }
+    // F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+    if ((ch === '+' || ch === '-') && peekN(1) === ch) {
+      errors.push(makeDiagnostic(ch === '+' ? INCREMENT_MESSAGE : DECREMENT_MESSAGE, 'error', { file, line: l, column: c }));
+      advance(); advance();
+      add(ch, ch, l, c); add(ch, ch, l, c + 1);
+      continue;
+    }
     if (ch === '+' && peekN(1) === '=') { advance(); advance(); add('+=', '+=', l, c); continue; }
     if (ch === '-' && peekN(1) === '=') { advance(); advance(); add('-=', '-=', l, c); continue; }
     if (ch === '*' && peekN(1) === '=') { advance(); advance(); add('*=', '*=', l, c); continue; }
@@ -1212,26 +1223,6 @@ class RustParser extends ParserCore<RustToken> {
       };
     }
 
-    // Postfix ++ / -- as statements
-    if (this.current().type === '++') {
-      this.advance();
-      this.match(';');
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand: expr, prefix: false },
-        sourceLocation: location,
-      };
-    }
-    if (this.current().type === '--') {
-      this.advance();
-      this.match(';');
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand: expr, prefix: false },
-        sourceLocation: location,
-      };
-    }
-
     this.match(';');
     return { kind: 'expression_statement', expression: expr, sourceLocation: location };
   }
@@ -1458,6 +1449,14 @@ class RustParser extends ParserCore<RustToken> {
     }
     if (this.current().type === '-') {
       this.advance();
+      // F-0215: the tokenizer has refused two signs side by side.
+      // Only this tier reads an operator after a `&`, so it looks past those.
+      let n = this.pos;
+      while (this.tokens[n]?.type === '&' || this.tokens[n]?.type === 'mut') n++;
+      const next = this.tokens[n];
+      if (next?.type === '-' && (next.line !== at.line || next.column !== at.column + 1)) {
+        this.errors.push(makeDiagnostic(DECREMENT_MESSAGE, 'error', at));
+      }
       // F-026: a signed-suffix minimum (`128i8`) is legal under this minus,
       // through parentheses, as rustc's overflowing_literals lint allows.
       let k = this.pos;

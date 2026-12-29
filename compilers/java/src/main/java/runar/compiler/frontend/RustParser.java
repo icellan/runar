@@ -450,6 +450,16 @@ public final class RustParser {
                 continue;
             }
 
+            // F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+            if ((ch == '+' || ch == '-') && pos + 1 < n && source.charAt(pos + 1) == ch) {
+                lex.add(LexDiag.at(filename, startLine, startCol, ch == '+' ? INCREMENT_MESSAGE : DECREMENT_MESSAGE));
+                tokens.add(new Token(singleCharKind(ch), String.valueOf(ch), startLine, startCol));
+                tokens.add(new Token(singleCharKind(ch), String.valueOf(ch), startLine, startCol + 1));
+                pos += 2;
+                col += 2;
+                continue;
+            }
+
             // Two-character operators
             if (pos + 1 < n) {
                 String two = source.substring(pos, pos + 2);
@@ -1182,6 +1192,11 @@ public final class RustParser {
 
     private static final String UNSUPPORTED_CFG_MESSAGE =
         "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+    /** F-0215: every tier's .runar.rs parser emits these verbatim. */
+    private static final String INCREMENT_MESSAGE =
+        "'++' is not supported in .runar.rs source; write x += 1 to increment";
+    private static final String DECREMENT_MESSAGE =
+        "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice";
     private static final String RAW_STRING_MESSAGE =
         "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
 
@@ -1800,6 +1815,11 @@ public final class RustParser {
             return new UnaryExpr(Expression.UnaryOp.NOT, s.nest.nested(() -> parseUnary(s)), opLoc);
         }
         if (s.matchTok(TOK_MINUS)) {
+            // F-0215: the tokenizer has refused two signs side by side.
+            SourceLocation next = s.loc();
+            if (s.check(TOK_MINUS) && (next.line() != opLoc.line() || next.column() != opLoc.column() + 1)) {
+                s.errors.add(LexDiag.at(opLoc.file(), opLoc.line(), opLoc.column(), DECREMENT_MESSAGE));
+            }
             // F-026: a signed-suffix minimum (`128i8`) is legal under this
             // minus, through parentheses, as rustc's overflowing_literals lint.
             int k = s.pos;

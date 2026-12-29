@@ -62,6 +62,9 @@ _UNSUPPORTED_CFG_MESSAGE = (
     "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item "
     "under it is not part of the contract"
 )
+# F-0215: every tier's .runar.rs parser emits these verbatim.
+_INCREMENT_MESSAGE = "'++' is not supported in .runar.rs source; write x += 1 to increment"
+_DECREMENT_MESSAGE = "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice"
 _RAW_STRING_MESSAGE = 'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string'
 
 # D10 -- the diagnostic every tier shares. A `tx_preimage` field is the
@@ -412,6 +415,15 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 pos += 2
                 col += 2
                 continue
+
+        # F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+        if ch in "+-" and pos + 1 < n and chars[pos + 1] == ch:
+            kind, msg = (TOK_PLUS, _INCREMENT_MESSAGE) if ch == "+" else (TOK_MINUS, _DECREMENT_MESSAGE)
+            lex.append(lex_error(msg, file_name, l, c))
+            tokens += [Token(kind, ch, l, c), Token(kind, ch, l, c + 1)]
+            pos += 2
+            col += 2
+            continue
 
         # Single-character tokens
         single_map = {
@@ -1601,6 +1613,10 @@ class _RustParser:
             with self._nest.nested(self.loc):
                 return UnaryExpr(op="!", operand=self._parse_unary(), source_location=op_loc)
         if self.match_tok(TOK_MINUS):
+            # F-0215: the tokenizer has refused two signs side by side.
+            nxt = self.loc()
+            if self.check(TOK_MINUS) and (nxt.line, nxt.column) != (op_loc.line, op_loc.column + 1):
+                self.errors.append(Diagnostic(message=_DECREMENT_MESSAGE, severity=Severity.ERROR, loc=op_loc))
             # F-026: a signed-suffix minimum (`128i8`) is legal under this
             # minus, through parentheses, as rustc's overflowing_literals lint.
             k = self.pos

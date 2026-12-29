@@ -250,6 +250,19 @@ func rustTokenize(source, fileName string) ([]rustToken, []Diagnostic) {
 			}
 		}
 
+		// F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+		if (ch == '+' || ch == '-') && pos+1 < len(chars) && chars[pos+1] == ch {
+			kind, msg := rustTokPlus, rustIncrementMsg
+			if ch == '-' {
+				kind, msg = rustTokMinus, rustDecrementMsg
+			}
+			errs = append(errs, lexDiag(msg, fileName, l, c))
+			tokens = append(tokens, rustToken{kind: kind, line: l, col: c}, rustToken{kind: kind, line: l, col: c + 1})
+			pos += 2
+			col += 2
+			continue
+		}
+
 		// Single-char tokens
 		var singleKind rustTokKind
 		singleMatched := true
@@ -1035,6 +1048,9 @@ const (
 	rustUnsupportedFieldAttrFmt  = "unsupported attribute #[%s] on a contract field (expected readonly or embed_always)"
 	rustUnsupportedMethodAttrFmt = "unsupported attribute #[%s] on a contract method (expected sighash)"
 	rustUnsupportedCfgMsg = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract"
+	// F-0215: every tier's .runar.rs parser emits these verbatim.
+	rustIncrementMsg      = "'++' is not supported in .runar.rs source; write x += 1 to increment"
+	rustDecrementMsg      = "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice"
 	rustRawStringMsg      = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string"
 )
 
@@ -1702,6 +1718,10 @@ func (p *rustMacroParser) parseUnary() Expression {
 		return UnaryExpr{Op: "!", Operand: nested(&p.nest, p.loc(), p.parseUnary), SourceLocation: opLoc}
 	case rustTokMinus:
 		p.advance()
+		// F-0215: the tokenizer has refused two signs side by side.
+		if next := p.current(); next.kind == rustTokMinus && (next.line != opLoc.Line || next.col != opLoc.Column+1) {
+			p.errors = append(p.errors, Diagnostic{Message: rustDecrementMsg, Severity: SeverityError, Loc: &opLoc})
+		}
 		// F-026: a signed-suffix minimum (`128i8`) is legal under this
 		// minus, through parentheses, as rustc's overflowing_literals lint.
 		k, opens := p.pos, 0

@@ -32,6 +32,9 @@ fn unsupported_method_attribute_message(attr: &str) -> String {
     format!("unsupported attribute #[{attr}] on a contract method (expected sighash)")
 }
 const UNSUPPORTED_CFG_MESSAGE: &str = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+// F-0215: every tier's .runar.rs parser emits these verbatim.
+const INCREMENT_MESSAGE: &str = "'++' is not supported in .runar.rs source; write x += 1 to increment";
+const DECREMENT_MESSAGE: &str = "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice";
 const RAW_STRING_MESSAGE: &str = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
 
 /// Whether the attribute compiles its item conditionally.
@@ -170,6 +173,16 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
                 pos += 2; col += 2;
                 continue;
             }
+        }
+
+        // F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+        if (ch == '+' || ch == '-') && chars.get(pos + 1) == Some(&ch) {
+            let (typ, msg) = if ch == '+' { (TokenType::Plus, INCREMENT_MESSAGE) } else { (TokenType::Minus, DECREMENT_MESSAGE) };
+            errors.push(lex_error(msg, file, l, c - 1));
+            tokens.push(Token { typ: typ.clone(), line: l, col: c });
+            tokens.push(Token { typ, line: l, col: c + 1 });
+            pos += 2; col += 2;
+            continue;
         }
 
         // Single-char tokens
@@ -1518,6 +1531,11 @@ impl RustDslParser {
             TokenType::Bang => { self.advance_clone(); Expression::UnaryExpr { operand_type: Default::default(), op: UnaryOp::Not, operand: Box::new(self.nested(zero(), |p| p.parse_unary())), source_location: Some(op_loc.clone()) } }
             TokenType::Minus => {
                 self.advance_clone();
+                // F-0215: the tokenizer has refused two signs side by side.
+                let next = self.loc();
+                if matches!(self.current().typ, TokenType::Minus) && (next.line != op_loc.line || next.column != op_loc.column + 1) {
+                    self.errors.push(Diagnostic::error(DECREMENT_MESSAGE, Some(op_loc.clone())));
+                }
                 // F-026: a signed-suffix minimum (`128i8`) is legal under this
                 // minus, through parentheses, as rustc's overflowing_literals lint.
                 let mut k = self.pos;

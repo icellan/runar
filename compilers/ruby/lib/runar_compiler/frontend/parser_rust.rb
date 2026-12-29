@@ -87,8 +87,6 @@ module RunarCompiler
       TOK_STAREQ      = 39  # *=
       TOK_SLASHEQ     = 40  # /=
       TOK_PERCENTEQ   = 41  # %=
-      TOK_PLUSPLUS     = 42  # ++
-      TOK_MINUSMINUS  = 43  # --
       TOK_LSHIFT      = 44  # <<
       TOK_RSHIFT      = 45  # >>
       TOK_DOTDOT      = 46  # ..
@@ -298,6 +296,11 @@ module RunarCompiler
 
     RUST_RAW_STRING_MESSAGE = 'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string'
 
+    # F-0215 -- every tier's .runar.rs parser emits these verbatim.
+    RUST_INCREMENT_MESSAGE = "'++' is not supported in .runar.rs source; write x += 1 to increment"
+    RUST_DECREMENT_MESSAGE = "'--' is not supported in .runar.rs source; " \
+                             "write x -= 1 to decrement, or -(-x) to negate twice"
+
     def self.tokenize_rust(source, lex = [], file_name = "")
       tokens = []
       n = source.length
@@ -368,6 +371,17 @@ module RunarCompiler
         l = line
         c = col
 
+        # F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+        if (ch == "+" || ch == "-") && source[pos + 1] == ch
+          kind, msg = ch == "+" ? [RustTokens::TOK_PLUS, RUST_INCREMENT_MESSAGE] : [RustTokens::TOK_MINUS, RUST_DECREMENT_MESSAGE]
+          lex << Frontend.lex_error(msg, file_name, l, c)
+          tokens << RustToken.new(kind: kind, value: ch, line: l, col: c)
+          tokens << RustToken.new(kind: kind, value: ch, line: l, col: c + 1)
+          pos += 2
+          col += 2
+          next
+        end
+
         # Two-character operators (check longer first)
         if pos + 1 < n
           two = source[pos, 2]
@@ -385,8 +399,6 @@ module RunarCompiler
                      when "*=" then RustTokens::TOK_STAREQ
                      when "/=" then RustTokens::TOK_SLASHEQ
                      when "%=" then RustTokens::TOK_PERCENTEQ
-                     when "++" then RustTokens::TOK_PLUSPLUS
-                     when "--" then RustTokens::TOK_MINUSMINUS
                      when "<<" then RustTokens::TOK_LSHIFT
                      when ">>" then RustTokens::TOK_RSHIFT
                      when ".." then RustTokens::TOK_DOTDOT
@@ -1394,22 +1406,6 @@ module RunarCompiler
           end
         end
 
-        # Postfix ++/--
-        if match_tok(TOK_PLUSPLUS)
-          match_tok(TOK_SEMI)
-          return ExpressionStmt.new(
-            expr: IncrementExpr.new(operand: expr, prefix: false),
-            source_location: location
-          )
-        end
-        if match_tok(TOK_MINUSMINUS)
-          match_tok(TOK_SEMI)
-          return ExpressionStmt.new(
-            expr: DecrementExpr.new(operand: expr, prefix: false),
-            source_location: location
-          )
-        end
-
         match_tok(TOK_SEMI)
         ExpressionStmt.new(expr: expr, source_location: location)
       end
@@ -1724,6 +1720,11 @@ module RunarCompiler
           return UnaryExpr.new(op: "!", operand: operand, source_location: op_loc)
         end
         if match_tok(TOK_MINUS)
+          # F-0215: the tokenizer has refused two signs side by side.
+          nxt = loc
+          if check(TOK_MINUS) && [nxt.line, nxt.column] != [op_loc.line, op_loc.column + 1]
+            @errors << Diagnostic.new(message: RUST_DECREMENT_MESSAGE, severity: Severity::ERROR, loc: op_loc)
+          end
           # F-026: a signed-suffix minimum (`128i8`) is legal under this minus,
           # through parentheses, as rustc's overflowing_literals lint.
           k = @pos
@@ -1748,8 +1749,6 @@ module RunarCompiler
           advance if check(TOK_MUT)
           return nested { parse_unary }
         end
-        # F-0215: Rust has no `++` / `--`, so neither token starts an operand.
-        # Only the statements `x++;` and `x--;` are read (parse_statement).
         parse_postfix
       end
 

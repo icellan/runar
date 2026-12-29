@@ -102,7 +102,8 @@ pub fn parseRust(allocator: Allocator, source: []const u8, file_name: []const u8
     while (guard <= source.len) : (guard += 1) {
         if (t.next().kind == .eof) break;
     }
-    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, RAW_STRING_MESSAGE, t.raw_string);
+    const raw_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, RAW_STRING_MESSAGE, t.raw_string);
+    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, raw_errs, file_name, DECREMENT_MESSAGE, t.decrement), file_name, INCREMENT_MESSAGE, t.increment);
     // N-344: a `let` without `mut` cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
     return .{ .contract = r.contract, .errors = errs };
@@ -176,6 +177,9 @@ const Token = struct {
 // Tokenizer
 // ============================================================================
 
+/// F-0215 -- every tier's .runar.rs parser emits these verbatim.
+const INCREMENT_MESSAGE = "'++' is not supported in .runar.rs source; write x += 1 to increment";
+const DECREMENT_MESSAGE = "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice";
 const RAW_STRING_MESSAGE = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
 
 const Tokenizer = struct {
@@ -188,6 +192,9 @@ const Tokenizer = struct {
     unexpected: ?lex_diag.Unexpected = null,
     /// X-0052: the first raw string literal, if any.
     raw_string: ?lex_diag.Pos = null,
+    /// F-0215: the first `++` and the first `--`, refused wherever they stand.
+    increment: ?lex_diag.Pos = null,
+    decrement: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -395,6 +402,7 @@ const Tokenizer = struct {
                 break :blk .{ .kind = .plus_eq, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else if (c2 == '+') blk2: {
                 _ = self.advance();
+                if (self.increment == null) self.increment = .{ .line = sl, .col = sc };
                 break :blk2 .{ .kind = .plus_plus, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else .{ .kind = .plus, .text = t, .line = sl, .col = sc },
             '-' => if (c2 == '=') blk: {
@@ -402,6 +410,7 @@ const Tokenizer = struct {
                 break :blk .{ .kind = .minus_eq, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else if (c2 == '-') blk2: {
                 _ = self.advance();
+                if (self.decrement == null) self.decrement = .{ .line = sl, .col = sc };
                 break :blk2 .{ .kind = .minus_minus, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else if (c2 == '>') blk3: {
                 _ = self.advance();
@@ -2068,6 +2077,8 @@ const Parser = struct {
     fn parseUnary(self: *Parser) ?Expression {
         if (self.current.kind == .minus) {
             const op_loc = self.tokenSourceLoc(self.bump());
+            // F-0215: the tokenizer has refused two signs side by side.
+            if (self.current.kind == .minus) self.addErrorAtLoc(op_loc, DECREMENT_MESSAGE);
             // F-026: a signed-suffix minimum (`128i8`) is legal under this
             // minus, through parentheses, as rustc's overflowing_literals lint.
             // The tokenizer is a plain value, so a copy is a free lookahead.
