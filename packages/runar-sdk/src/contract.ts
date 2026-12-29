@@ -15,7 +15,7 @@ import { buildCallTransaction, resolveInputSequence, terminalFeeBound, TERMINAL_
 import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
 import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
-import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, fundingSignerNeedsChangeAddress, extractConstructorArgs, isHexBytes } from './script-utils.js';
+import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, fundingSignerNeedsChangeAddress, extractConstructorArgs, isDeployedFromArtifact, isHexBytes } from './script-utils.js';
 import { computeNewStateAndDataOutputs } from './anf-interpreter.js';
 import type { OrderedOutputEntry } from './anf-interpreter.js';
 import { buildInscriptionEnvelope, parseInscriptionEnvelope } from './ordinals/envelope.js';
@@ -3415,6 +3415,7 @@ export class RunarContract {
    * @param artifact - The compiled artifact describing the contract.
    * @param utxo     - The UTXO containing the contract output.
    * @returns A RunarContract instance connected to the existing UTXO.
+   * @throws {MalformedScriptError} when the script was not produced from the artifact.
    */
   static fromUtxo(
     artifact: RunarArtifact,
@@ -3485,6 +3486,14 @@ export class RunarContract {
         );
       }
       contract._state = state;
+    }
+
+    // F-0308: a script of another contract would put foreign code into the
+    // next continuation.
+    if (!isDeployedFromArtifact(artifact, utxo.script)) {
+      throw new MalformedScriptError(
+        `RunarContract.fromUtxo: the script was not produced from the artifact ${artifact.contractName}`,
+      );
     }
 
     return contract;

@@ -4185,6 +4185,10 @@ pub const RunarContract = struct {
                 return error.MalformedScript;
         }
 
+        // F-0308: a script of another contract would put foreign code into the
+        // next continuation.
+        if (!try script_utils.isDeployedFromArtifact(allocator, artifact, utxo.script)) return error.MalformedScript;
+
         return contract;
     }
 
@@ -6746,7 +6750,7 @@ test "resolveTerminalOutputs converts addresses and script_hex into ContractOutp
 test "RunarContract.fromUtxo detects inscription in code script" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"P2PKH","version":"1","compilerVersion":"1.0","script":"76a914","asm":"OP_DUP OP_HASH160",
+        \\{"contractName":"P2PKH","version":"1","compilerVersion":"1.0","script":"76a914000000000000000000000000000000000000000088ac","asm":"OP_DUP OP_HASH160",
         \\"abi":{"constructor":{"params":[{"name":"pubKeyHash","type":"Addr"}]},"methods":[{"name":"unlock","params":[],"isPublic":true}]},
         \\"stateFields":[],"constructorSlots":[],"buildTimestamp":"2024-01-01"}
     ;

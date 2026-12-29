@@ -1233,6 +1233,10 @@ module Runar
           contract.instance_variable_set(:@state, state)
         end
 
+        # F-0308: a script of another contract would put foreign code into the
+        # next continuation.
+        ScriptUtils.require_deployed_from(artifact, output.script, 'RunarContract.from_txid')
+
         contract
       end
       # rubocop:enable Metrics/AbcSize, Metrics/MethodLength
@@ -1292,6 +1296,10 @@ module Runar
           end
           contract.instance_variable_set(:@state, state)
         end
+
+        # F-0308: a script of another contract would put foreign code into the
+        # next continuation.
+        ScriptUtils.require_deployed_from(artifact, utxo.script, 'RunarContract.from_utxo')
 
         contract
       end

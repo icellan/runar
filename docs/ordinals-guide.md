@@ -603,7 +603,7 @@ This creates a BSV-20 token whose UTXO is guarded by on-chain transfer logic —
 
 ## Reconnecting to Inscribed Contracts
 
-When you reconnect to an on-chain contract via `fromTxId` or `fromUtxo`, the SDK automatically detects and parses any inscription in the locking script:
+When you reconnect to an on-chain contract via `fromTxId` or `fromUtxo`, the SDK automatically detects and parses any inscription in the locking script. It accepts one envelope at the end of the code part, where the SDK writes it, and refuses any other difference from the artifact:
 
 ```typescript
 const contract = await RunarContract.fromTxId(artifact, txid, 0, provider);

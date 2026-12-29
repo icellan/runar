@@ -78,8 +78,9 @@ fn deploy_rejects_oversized_script() {
 #[test]
 fn call_rejects_oversized_current_utxo_script() {
     // Use from_utxo() to simulate a reconnect with a poisoned (oversized)
-    // locking script. This avoids needing to actually deploy first.
-    let artifact = make_artifact("51", "OversizedContract", vec![AbiMethod {
+    // locking script. This avoids needing to actually deploy first. The
+    // artifact has the same script, else from_utxo refuses it (F-0308).
+    let artifact = make_artifact(&oversized_script_hex(), "OversizedContract", vec![AbiMethod {
         name: "spend".to_string(),
         params: vec![],
         is_public: true,

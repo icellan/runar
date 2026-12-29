@@ -2791,6 +2791,12 @@ func FromUtxo(artifact *RunarArtifact, utxo UTXO) (*RunarContract, error) {
 		contract.state = state
 	}
 
+	// F-0308: a script of another contract would put foreign code into the
+	// next continuation.
+	if err := requireDeployedFrom(artifact, utxo.Script, "RunarContract.FromUtxo"); err != nil {
+		return nil, err
+	}
+
 	return contract, nil
 }
 
@@ -2879,6 +2885,12 @@ func FromTxId(
 				artifact.ContractName, len(artifact.StateFields))}
 		}
 		contract.state = state
+	}
+
+	// F-0308: a script of another contract would put foreign code into the
+	// next continuation.
+	if err := requireDeployedFrom(artifact, output.Script, "RunarContract.FromTxId"); err != nil {
+		return nil, err
 	}
 
 	return contract, nil

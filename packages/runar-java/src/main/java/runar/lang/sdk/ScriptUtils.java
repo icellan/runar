@@ -369,6 +369,19 @@ public final class ScriptUtils {
      *     expects (F-238)
      */
     public static boolean matchesArtifact(RunarArtifact artifact, String scriptHex) {
+        return matchTemplate(artifact, scriptHex, false);
+    }
+
+    /**
+     * True when the SDK could have deployed {@code scriptHex} from {@code artifact}
+     * (F-0308): what {@code matchesArtifact} accepts, in either hex case, and the
+     * same with one inscription envelope at the end of the code part.
+     */
+    static boolean isDeployedFromArtifact(RunarArtifact artifact, String scriptHex) {
+        return matchTemplate(artifact, scriptHex.toLowerCase(java.util.Locale.ROOT), true);
+    }
+
+    private static boolean matchTemplate(RunarArtifact artifact, String scriptHex, boolean allowInscription) {
         // N-317: refuse anything that is not whole bytes of hex up front, so
         // no reader below sees a partial byte and every tier makes the same call.
         if (!isHexBytes(scriptHex)) {
@@ -390,7 +403,8 @@ public final class ScriptUtils {
         // N-316: compare literally only when the template has no slot of ANY kind.
         if (artifact.constructorSlots().isEmpty() && artifact.codeSepIndexSlots().isEmpty()
             && artifact.codePartLenSlots().isEmpty()) {
-            return codeHex.equals(template) && !missingState;
+            return codeHex.startsWith(template)
+                && tailAllowed(codeHex.substring(template.length()), allowInscription) && !missingState;
         }
 
         java.util.TreeSet<Integer> offsets = new java.util.TreeSet<>();
@@ -418,8 +432,9 @@ public final class ScriptUtils {
             codePos = elemOffset + decodePushData(code, elemOffset).hexCharsConsumed();
             elems.put(byteOffset, code.substring(elemOffset, codePos));
         }
-        if (!(code.length() - codePos == template.length() - templatePos
-            && segmentMatches(template, code, lenFields, deployedLen, templatePos, template.length(), codePos))) {
+        if (!(code.length() - codePos >= template.length() - templatePos
+            && segmentMatches(template, code, lenFields, deployedLen, templatePos, template.length(), codePos)
+            && tailAllowed(code.substring(codePos + template.length() - templatePos), allowInscription))) {
             return false;
         }
 
@@ -466,6 +481,11 @@ public final class ScriptUtils {
         // (N-317) rather than reporting a plain mismatch.
         if (missingState) return false;
         return true;
+    }
+
+    /** {@code tail} is what follows the template in the code part. */
+    private static boolean tailAllowed(String tail, boolean allowInscription) {
+        return tail.isEmpty() || (allowInscription && Inscription.isExactlyOneEnvelope(tail));
     }
 
     /** OP_0, a data push, OP_1NEGATE or OP_1..OP_16: what encodeArg can write. */

@@ -3311,6 +3311,15 @@ impl RunarContract {
             }
         }
 
+        // F-0308: a script of another contract would put foreign code into the
+        // next continuation.
+        if !crate::sdk::script_utils::is_deployed_from_artifact(&contract.artifact, &utxo.script)? {
+            return Err(format!(
+                "RunarContract::from_utxo: the script was not produced from the artifact {}",
+                contract.artifact.contract_name
+            ));
+        }
+
         Ok(contract)
     }
 

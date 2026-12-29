@@ -24,7 +24,7 @@ from runar.sdk.calling import (
     build_call_transaction, insert_unlocking_script, resolve_input_sequence,
     terminal_fee_bound, TERMINAL_FEE_FLOOR_SATS,
 )
-from runar.sdk.script_utils import is_hex_bytes, restore_constructor_args
+from runar.sdk.script_utils import is_deployed_from_artifact, is_hex_bytes, restore_constructor_args
 from runar.sdk.state import (
     serialize_state, extract_state_from_script, find_last_op_return,
     encode_push_data, check_fixed_width_value, encode_change_pkh,
@@ -2215,6 +2215,14 @@ class RunarContract:
                     f"{len(artifact.state_fields)} state field(s)"
                 )
             contract._state = state
+
+        # F-0308: a script of another contract would put foreign code into the
+        # next continuation.
+        if not is_deployed_from_artifact(artifact, utxo.script):
+            raise MalformedScriptError(
+                f"RunarContract.from_utxo: the script was not produced from the "
+                f"artifact {artifact.contract_name}"
+            )
 
         return contract
 

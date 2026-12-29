@@ -85,6 +85,19 @@ public record Inscription(String contentType, String data) {
         return null;
     }
 
+    /** True when {@code hex} is one whole envelope, with nothing before or after it. */
+    static boolean isExactlyOneEnvelope(String hex) {
+        if (!hex.startsWith("0063036f726451")) return false;
+        int pos = 14;
+        if (readField(hex, pos) == null) return false;
+        pos += fieldSize(hex, pos);
+        if (!hex.startsWith("00", pos)) return false;
+        pos += 2;
+        if (readField(hex, pos) == null) return false;
+        pos += fieldSize(hex, pos);
+        return hex.startsWith("68", pos) && pos + 2 == hex.length();
+    }
+
     /** Reads {@code OP_1 <ct-push> OP_0 <data-push> OP_ENDIF} at {@code pos}. */
     private static Inscription parseEnvelopeBody(String hex, int pos) {
         if (!hex.startsWith("51", pos)) return null;

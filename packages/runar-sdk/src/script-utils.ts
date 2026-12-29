@@ -7,6 +7,7 @@ import type { RunarArtifact } from 'runar-ir-schema';
 import { abiValueEncoding } from 'runar-ir-schema';
 import { findLastOpReturn } from './state.js';
 import { MalformedScriptError } from './errors.js';
+import { findInscriptionEnvelope } from './ordinals/envelope.js';
 import { encodeScriptNumber } from './contract.js';
 
 /**
@@ -335,6 +336,19 @@ export function matchesArtifact(
   artifact: RunarArtifact,
   scriptHex: string,
 ): boolean {
+  return matchTemplate(artifact, scriptHex, false);
+}
+
+/**
+ * True when the SDK could have deployed `scriptHex` from `artifact` (F-0308):
+ * what `matchesArtifact` accepts, in either hex case, and the same with one
+ * inscription envelope at the end of the code part (`withInscription`).
+ */
+export function isDeployedFromArtifact(artifact: RunarArtifact, scriptHex: string): boolean {
+  return matchTemplate(artifact, scriptHex.toLowerCase(), true);
+}
+
+function matchTemplate(artifact: RunarArtifact, scriptHex: string, allowInscription: boolean): boolean {
   // N-317: a provider-supplied script is untrusted. Refuse anything that is
   // not whole bytes of hex up front, so no reader below sees a partial byte
   // (`parseInt('0g', 16)` is 0) and every tier makes the same call.
@@ -353,6 +367,12 @@ export function matchesArtifact(
   }
 
   const template = artifact.script;
+  // `tail` is what follows the template in the code part.
+  const tailAllowed = (tail: string): boolean => {
+    if (tail === '') return true;
+    const envelope = allowInscription ? findInscriptionEnvelope(tail) : null;
+    return envelope !== null && envelope.startHex === 0 && envelope.endHex === tail.length;
+  };
 
   // N-316: a template with no slot of ANY kind is compared literally. Gating on
   // constructorSlots alone skipped codeSepIndex / codePartLen slots too, so a
@@ -361,7 +381,7 @@ export function matchesArtifact(
     !(artifact.constructorSlots?.length) &&
     !(artifact.codeSepIndexSlots?.length) &&
     !(artifact.codePartLenSlots?.length)
-  ) return codeHex === template && !missingState;
+  ) return codeHex.startsWith(template) && tailAllowed(codeHex.slice(template.length)) && !missingState;
 
   // Every OP_0 placeholder the SDK replaces at deploy time is one variable
   // script element: constructor slots AND codeSepIndex slots (the latter bake
@@ -417,8 +437,8 @@ export function matchesArtifact(
     codePos = elemOffset + elem.totalHexChars;
   }
 
-  if (!(codeHex.length - codePos === template.length - templatePos &&
-    segmentMatches(templatePos, template.length, codePos))) return false;
+  if (!(segmentMatches(templatePos, template.length, codePos) &&
+    tailAllowed(codeHex.slice(codePos + template.length - templatePos)))) return false;
 
   // N-318: a codeSepIndex slot is not free. Deploy bakes exactly
   // encodeScriptNumber(codeSepIndex + shift) there (`_resolvedCodeSepSlotValues`),

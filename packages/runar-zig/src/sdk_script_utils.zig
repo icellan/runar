@@ -1,6 +1,7 @@
 const std = @import("std");
 const types = @import("sdk_types.zig");
 const state_mod = @import("sdk_state.zig");
+const ordinals = @import("sdk_ordinals.zig");
 
 // ---------------------------------------------------------------------------
 // Script utilities — constructor arg extraction and artifact matching
@@ -580,6 +581,35 @@ pub fn matchesArtifact(
     artifact: *const types.RunarArtifact,
     script_hex: []const u8,
 ) error{ MalformedScript, OutOfMemory }!bool {
+    return matchTemplate(artifact, script_hex, false);
+}
+
+/// True when the SDK could have deployed `script_hex` from `artifact` (F-0308):
+/// what `matchesArtifact` accepts, in either hex case, and the same with one
+/// inscription envelope at the end of the code part (`withInscription`).
+pub fn isDeployedFromArtifact(
+    allocator: std.mem.Allocator,
+    artifact: *const types.RunarArtifact,
+    script_hex: []const u8,
+) error{ MalformedScript, OutOfMemory }!bool {
+    const lower = try std.ascii.allocLowerString(allocator, script_hex);
+    defer allocator.free(lower);
+    return matchTemplate(artifact, lower, true);
+}
+
+/// `tail` is what follows the template in the code part.
+fn tailAllowed(tail: []const u8, allow_inscription: bool) bool {
+    if (tail.len == 0) return true;
+    if (!allow_inscription) return false;
+    const envelope = ordinals.findInscriptionEnvelope(tail) orelse return false;
+    return envelope.start_hex == 0 and envelope.end_hex == tail.len;
+}
+
+fn matchTemplate(
+    artifact: *const types.RunarArtifact,
+    script_hex: []const u8,
+    allow_inscription: bool,
+) error{ MalformedScript, OutOfMemory }!bool {
     // N-317: refuse anything that is not whole bytes of hex up front, so no
     // reader below sees a partial byte and every tier makes the same call.
     if (!isHexBytes(script_hex)) return error.MalformedScript;
@@ -604,7 +634,8 @@ pub fn matchesArtifact(
     if (artifact.constructor_slots.len == 0 and artifact.code_sep_index_slots.len == 0 and
         artifact.code_part_len_slots.len == 0)
     {
-        return std.mem.eql(u8, code_hex, template) and !missing_state;
+        return std.mem.startsWith(u8, code_hex, template) and
+            tailAllowed(code_hex[template.len..], allow_inscription) and !missing_state;
     }
 
     // Build sorted, deduplicated slots by byte offset
@@ -695,7 +726,8 @@ pub fn matchesArtifact(
 
     // Compare the remaining suffix
     if (template_pos > template.len or code_pos > code_hex.len) return false;
-    if (code_hex.len - code_pos != template.len - template_pos) return false;
+    if (code_hex.len - code_pos < template.len - template_pos) return false;
+    if (!tailAllowed(code_hex[code_pos + template.len - template_pos ..], allow_inscription)) return false;
     if (!segmentMatches(artifact, template, template_pos, template.len, code_hex, code_pos, &deployed_len)) return false;
 
     // N-318: a codeSepIndex slot is not free. Deploy bakes exactly

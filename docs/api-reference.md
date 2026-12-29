@@ -422,7 +422,7 @@ static async fromTxId(
 ): Promise<RunarContract>
 ```
 
-Fetches the transaction, extracts the UTXO, and if the contract is stateful, deserializes the current state from the locking script.
+Fetches the transaction, extracts the UTXO, and if the contract is stateful, deserializes the current state from the locking script. Throws `MalformedScriptError` when the locking script was not produced from `artifact` (F-0308).
 
 ---
 

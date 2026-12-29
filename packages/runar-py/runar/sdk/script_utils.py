@@ -6,6 +6,7 @@ Ports extractConstructorArgs() and matchesArtifact() from the TypeScript SDK.
 from __future__ import annotations
 
 from runar.sdk.errors import MalformedScriptError
+from runar.sdk.ordinals import find_inscription_envelope
 from runar.sdk.types import RunarArtifact
 from runar.sdk.state import find_last_op_return
 
@@ -293,6 +294,20 @@ def matches_artifact(
     """Determine whether a given on-chain script was produced from the given
     contract artifact (regardless of what constructor args were used).
     """
+    return _match_template(artifact, script_hex, allow_inscription=False)
+
+
+def is_deployed_from_artifact(artifact: RunarArtifact, script_hex: str) -> bool:
+    """True when the SDK could have deployed ``script_hex`` from ``artifact`` (F-0308).
+
+    That is what ``matches_artifact`` accepts, in either hex case, and the same
+    with one inscription envelope at the end of the code part
+    (``with_inscription``).
+    """
+    return _match_template(artifact, script_hex.lower(), allow_inscription=True)
+
+
+def _match_template(artifact: RunarArtifact, script_hex: str, *, allow_inscription: bool) -> bool:
     # N-317: refuse anything that is not whole bytes of hex up front, so no
     # reader below sees a partial byte and every tier makes the same call.
     if not is_hex_bytes(script_hex):
@@ -313,13 +328,24 @@ def matches_artifact(
 
     template = artifact.script
 
+    def tail_allowed(tail: str) -> bool:
+        # tail is what follows the template in the code part.
+        if not tail:
+            return True
+        envelope = find_inscription_envelope(tail) if allow_inscription else None
+        return envelope is not None and envelope.start_hex == 0 and envelope.end_hex == len(tail)
+
     # N-316: compare literally only when the template has no slot of ANY kind.
     if (
         not artifact.constructor_slots
         and not artifact.code_sep_index_slots
         and not artifact.code_part_len_slots
     ):
-        return code_hex == template and not missing_state
+        return (
+            code_hex.startswith(template)
+            and tail_allowed(code_hex[len(template):])
+            and not missing_state
+        )
 
     # Every OP_0 placeholder the SDK substitutes at deploy time -- constructor
     # args AND codeSepIndex slots -- is a variable element in the deployed
@@ -373,8 +399,8 @@ def matches_artifact(
         code_pos = elem_offset + total_hex_chars
 
     if not (
-        len(code_hex) - code_pos == len(template) - template_pos
-        and segment_matches(template_pos, len(template), code_pos)
+        segment_matches(template_pos, len(template), code_pos)
+        and tail_allowed(code_hex[code_pos + len(template) - template_pos:])
     ):
         return False
 

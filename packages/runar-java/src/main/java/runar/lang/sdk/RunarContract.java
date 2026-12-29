@@ -429,7 +429,14 @@ public final class RunarContract {
         if (utxo.scriptHex() == null || !ScriptUtils.isHexBytes(utxo.scriptHex())) {
             throw new IllegalArgumentException("RunarContract.fromUtxo: script is not an even-length hex string");
         }
-        return new RunarContract(artifact, utxo);
+        RunarContract contract = new RunarContract(artifact, utxo);
+        // F-0308: a script of another contract would put foreign code into the
+        // next continuation.
+        if (!ScriptUtils.isDeployedFromArtifact(artifact, utxo.scriptHex())) {
+            throw new IllegalArgumentException(
+                "RunarContract.fromUtxo: the script was not produced from the artifact " + artifact.contractName());
+        }
+        return contract;
     }
 
     /**

@@ -333,6 +333,134 @@
       "matches": "malformed",
       "wallet": false,
       "why": "~1 MiB of OP_PUSHDATA4 0x80000000 headers"
+    },
+    {
+      "name": "stateful-inscribed",
+      "artifact": "stateful",
+      "prefix": "76a902112288750427000000819c69ac0063036f7264510a746578742f706c61696e00026869686a1122000000000000",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "honest deployment with an inscription (withInscription): envelope at the end of the code part, counted in the code-part length. matchesArtifact compares the bare code only; fromUtxo accepts exactly one envelope there"
+    },
+    {
+      "name": "stateful-inscribed-length-without-envelope",
+      "artifact": "stateful",
+      "prefix": "76a902112288750410000000819c69ac0063036f7264510a746578742f706c61696e00026869686a1122000000000000",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "the code-part length field leaves out the envelope, so no honest spend can pass"
+    },
+    {
+      "name": "stateful-genuine-uppercase",
+      "artifact": "stateful",
+      "prefix": "76A902112288750410000000819C69AC6A1122000000000000",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "stateful-genuine written in uppercase hex: the same bytes. matchesArtifact compares the text; fromUtxo lowercases first"
+    },
+    {
+      "name": "stateful-foreign-code",
+      "artifact": "stateful",
+      "prefix": "76a9021122887504100000008151ac516a1122000000000000",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "same length and slots, other opcodes at the end of the code part"
+    },
+    {
+      "name": "stateful-p2pkh-code",
+      "artifact": "stateful",
+      "prefix": "76a914abababababababababababababababababababab88ac6a1122000000000000",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "a P2PKH of the attacker with a valid state section"
+    },
+    {
+      "name": "stateless-inscribed",
+      "artifact": "stateless",
+      "prefix": "76a902112288750427000000819c69ac0063036f7264510a746578742f706c61696e0002686968",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "honest deployment of the stateless variant with an inscription"
+    },
+    {
+      "name": "stateless-inscribed-with-trailer",
+      "artifact": "stateless",
+      "prefix": "76a902112288750428000000819c69ac0063036f7264510a746578742f706c61696e000268696851",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "an opcode after the envelope"
+    },
+    {
+      "name": "stateless-inscribed-twice",
+      "artifact": "stateless",
+      "prefix": "76a90211228875043e000000819c69ac0063036f7264510a746578742f706c61696e00026869680063036f7264510a746578742f706c61696e0002686968",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "two envelopes: deploy writes at most one"
+    },
+    {
+      "name": "stateless-foreign-p2pkh",
+      "artifact": "stateless",
+      "prefix": "76a914abababababababababababababababababababab88ac",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "a P2PKH, which starts with the same two opcodes as the template"
+    },
+    {
+      "name": "stateless-inscribed-opn-field",
+      "artifact": "stateless",
+      "prefix": "76a902112288750425000000819c69ac0063036f7264510a746578742f706c61696e005168",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "content byte 0x01 written as OP_1: the form the Go, Java and Zig builders wrote before F-0060"
+    },
+    {
+      "name": "stateless-inscribed-op1negate-field",
+      "artifact": "stateless",
+      "prefix": "76a902112288750425000000819c69ac0063036f7264510a746578742f706c61696e004f68",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "content byte 0x81 written as OP_1NEGATE, the same older form"
+    },
+    {
+      "name": "stateless-inscribed-empty-fields",
+      "artifact": "stateless",
+      "prefix": "76a90211228875041b000000819c69ac0063036f72645100000068",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "empty content type and empty content, each OP_0"
+    },
+    {
+      "name": "stateless-inscribed-pushdata1",
+      "artifact": "stateless",
+      "prefix": "76a902112288750476000000819c69ac0063036f7264510a746578742f706c61696e004c50abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab68",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "80 content bytes (OP_PUSHDATA1)"
+    },
+    {
+      "name": "stateless-inscribed-pushdata2",
+      "artifact": "stateless",
+      "prefix": "76a902112288750427010000819c69ac0063036f7264510a746578742f706c61696e004d0001abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab68",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "256 content bytes (OP_PUSHDATA2)"
+    },
+    {
+      "name": "stateless-inscribed-truncated-pushdata1",
+      "artifact": "stateless",
+      "prefix": "76a902112288750476000000819c69ac0063036f7264510a746578742f706c61696e004cffabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab68",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "the content push runs past the end of the script"
+    },
+    {
+      "name": "stateless-inscribed-non-push-field",
+      "artifact": "stateless",
+      "prefix": "76a902112288750425000000819c69ac0063036f7264510a746578742f706c61696e007668",
+      "matches": "no_match",
+      "wallet": null,
+      "why": "OP_DUP where the content push belongs"
     }
   ]
 }

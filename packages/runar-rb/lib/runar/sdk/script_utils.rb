@@ -3,6 +3,7 @@
 require_relative 'state'
 require_relative 'types'
 require_relative 'errors'
+require_relative 'ordinals'
 
 # Script utilities — constructor arg extraction and artifact matching.
 #
@@ -249,6 +250,21 @@ module Runar
       # @param script_hex [String] hex-encoded on-chain locking script
       # @return [Boolean]
       def matches_artifact(artifact, script_hex)
+        match_template(artifact, script_hex, false)
+      end
+
+      # Raise MalformedScriptError unless the SDK could have deployed
+      # +script_hex+ from +artifact+ (F-0308): what +matches_artifact+ accepts,
+      # in either hex case, and the same with one inscription envelope at the
+      # end of the code part (+with_inscription+).
+      def require_deployed_from(artifact, script_hex, caller_name)
+        return if match_template(artifact, script_hex.downcase, true)
+
+        raise Runar::SDK::MalformedScriptError,
+              "#{caller_name}: the script was not produced from the artifact #{artifact.contract_name}"
+      end
+
+      def match_template(artifact, script_hex, allow_inscription)
         # N-317: refuse anything that is not whole bytes of hex up front, so
         # no reader below sees a partial byte and every tier makes the same call.
         unless hex_bytes?(script_hex)
@@ -272,12 +288,19 @@ module Runar
         end
 
         template = artifact.script
+        # +tail+ is what follows the template in the code part.
+        tail_allowed = lambda do |tail|
+          next true if tail.empty?
+
+          envelope = allow_inscription ? Ordinals.find_inscription_envelope(tail) : nil
+          !envelope.nil? && envelope.start_hex.zero? && envelope.end_hex == tail.length
+        end
 
         # N-316: compare literally only when the template has no slot of ANY kind.
         if Array(artifact.constructor_slots).empty? &&
            Array(artifact.code_sep_index_slots).empty? &&
            Array(artifact.code_part_len_slots).empty?
-          return code_hex == template && !missing_state
+          return code_hex.start_with?(template) && tail_allowed.call(code_hex[template.length..]) && !missing_state
         end
 
         # Every OP_0 placeholder the SDK replaces at deploy time is one
@@ -333,8 +356,8 @@ module Runar
           code_pos = elem_offset + elem[:total_hex_chars]
         end
 
-        return false unless code_hex.length - code_pos == template.length - template_pos &&
-                            segment_matches.call(template_pos, template.length, code_pos)
+        return false unless segment_matches.call(template_pos, template.length, code_pos) &&
+                            tail_allowed.call(code_hex[(code_pos + template.length - template_pos)..])
 
         # N-318: a codeSepIndex slot is not free. Deploy bakes exactly
         # encode_script_int(code_sep_index + shift) there, shift = the growth of

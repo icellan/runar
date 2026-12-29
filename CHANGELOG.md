@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
+
+- **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all
+  seven SDKs, with the malformed-script error each SDK already uses there. They took any code part, so reconnecting to an
+  output of an attacker gave a contract whose next call paid the state into the attacker's script.
+- Still accepted: what `matchesArtifact` accepts, the same bytes in uppercase hex, and a contract with an inscription
+  (`withInscription`), as one envelope at the end of the code part. `matchesArtifact` itself is unchanged.
+- An output deployed from another version of the contract, or compiled by another compiler version with a different script,
+  is refused too. Reconnect with the artifact it was deployed from.
+
 ### SDKs: ordinal and token outputs are not spent as fee inputs (F-0198)
 
 - **BREAKING:** `getUtxos` of the WhatsOnChain, RPC and GorillaPool providers returns only outputs whose script is exactly

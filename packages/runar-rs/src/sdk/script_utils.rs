@@ -6,6 +6,7 @@ use sha2::{Sha256, Digest};
 use ripemd::Ripemd160;
 use super::types::{FundingSigner, RunarArtifact, SdkValue};
 use super::state::find_last_op_return;
+use super::ordinals::find_inscription_envelope;
 
 // ---------------------------------------------------------------------------
 // P2PKH script building (enhanced)
@@ -398,6 +399,17 @@ pub fn extract_constructor_args(
 /// the length of the code part being matched (everything before the state
 /// section, inscription envelope included).
 pub fn matches_artifact(artifact: &RunarArtifact, script_hex: &str) -> Result<bool, String> {
+    match_template(artifact, script_hex, false)
+}
+
+/// True when the SDK could have deployed `script_hex` from `artifact` (F-0308):
+/// what `matches_artifact` accepts, in either hex case, and the same with one
+/// inscription envelope at the end of the code part (`with_inscription`).
+pub(crate) fn is_deployed_from_artifact(artifact: &RunarArtifact, script_hex: &str) -> Result<bool, String> {
+    match_template(artifact, &script_hex.to_ascii_lowercase(), true)
+}
+
+fn match_template(artifact: &RunarArtifact, script_hex: &str, allow_inscription: bool) -> Result<bool, String> {
     // N-317: refuse anything that is not whole bytes of hex up front, so no
     // reader below slices a partial byte (or off a UTF-8 char boundary, which
     // panics) and every tier makes the same call.
@@ -421,6 +433,13 @@ pub fn matches_artifact(artifact: &RunarArtifact, script_hex: &str) -> Result<bo
     }
 
     let template = &artifact.script;
+    // `tail` is what follows the template in the code part.
+    let tail_allowed = |tail: &str| -> bool {
+        tail.is_empty()
+            || (allow_inscription
+                && find_inscription_envelope(tail)
+                    .is_some_and(|e| e.start_hex == 0 && e.end_hex == tail.len()))
+    };
 
     // N-316: compare literally only when the template has no slot of ANY kind.
     let none_of = |n: Option<usize>| n.unwrap_or(0) == 0;
@@ -428,7 +447,7 @@ pub fn matches_artifact(artifact: &RunarArtifact, script_hex: &str) -> Result<bo
         && none_of(artifact.code_sep_index_slots.as_ref().map(|v| v.len()))
         && none_of(artifact.code_part_len_slots.as_ref().map(|v| v.len()))
     {
-        return Ok(code_hex == *template && !missing_state);
+        return Ok(code_hex.strip_prefix(template.as_str()).is_some_and(tail_allowed) && !missing_state);
     }
     let slots = artifact.constructor_slots.as_deref().unwrap_or(&[]);
 
@@ -500,8 +519,9 @@ pub fn matches_artifact(artifact: &RunarArtifact, script_hex: &str) -> Result<bo
     }
 
     if !(code_pos <= code_hex.len()
-        && code_hex.len() - code_pos == template.len() - template_pos
-        && segment_matches(template_pos, template.len(), code_pos))
+        && code_hex.len() - code_pos >= template.len() - template_pos
+        && segment_matches(template_pos, template.len(), code_pos)
+        && tail_allowed(&code_hex[code_pos + template.len() - template_pos..]))
     {
         return Ok(false);
     }
