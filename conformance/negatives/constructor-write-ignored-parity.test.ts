@@ -627,6 +627,30 @@ func (c *GoInit0) M(x runar.Int, y runar.Int) {
 `,
     hex: BAKED,
   },
+  // Only a parameterless `init` is the hook (F-0093). With a parameter, `Init`
+  // is an ordinary public method, and the assert in it is compiled, not refused.
+  {
+    id: 'GoInitMethod',
+    ext: 'go',
+    source: `package contract
+
+import "github.com/icellan/runar/packages/runar-go"
+
+type GoInitMethod struct {
+	runar.SmartContract
+	K runar.Int \`runar:"readonly"\`
+}
+
+func (c *GoInitMethod) M(x runar.Int) {
+	runar.Assert(x == c.K)
+}
+
+func (c *GoInitMethod) Init(x runar.Int) {
+	runar.Assert(x == 5)
+}
+`,
+    hex: '76009c6375009c67519d559c68',
+  },
   // `init` is an ordinary function on .runar.move.
   {
     id: 'MovePublicInit',
