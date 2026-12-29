@@ -1412,6 +1412,14 @@ func (p *rbParser) autoGenerateConstructor(properties []PropertyNode) MethodNode
 // Statements
 // ---------------------------------------------------------------------------
 
+// F-0217: Ruby keywords that this parser has no token for. None of them can
+// start a statement as a name; a property of that name made `begin` or
+// `break` a statement without effect.
+var rbReservedStatementWords = map[string]bool{
+	"alias": true, "begin": true, "break": true, "case": true, "ensure": true, "module": true, "next": true,
+	"redo": true, "rescue": true, "retry": true, "then": true, "undef": true, "until": true, "when": true, "while": true, "yield": true,
+}
+
 func (p *rbParser) parseStatements() []Statement {
 	var stmts []Statement
 
@@ -1426,9 +1434,21 @@ func (p *rbParser) parseStatements() []Statement {
 			break
 		}
 
+		reported := len(p.errors)
 		stmt := p.parseStatement()
 		if stmt != nil {
 			stmts = append(stmts, stmt)
+		}
+		// F-0217: a statement ends at its line break or at a block closer. Without
+		// this, `x = 0 if false` left the modifier `if` to open a block that a later
+		// `end` closed, with the statements between them as its body. Not reported
+		// when the statement already was.
+		if next := p.peek(); len(p.errors) == reported && next.kind != rbTokNewline && next.kind != rbTokEOF &&
+			next.kind != rbTokEnd && next.kind != rbTokElse && next.kind != rbTokElsif {
+			p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(next.value), p.fileName, next.line, next.col))
+			for p.peek().kind != rbTokNewline && p.peek().kind != rbTokEOF {
+				p.advance()
+			}
 		}
 		p.skipNewlines()
 	}
@@ -1479,7 +1499,7 @@ func (p *rbParser) parseStatementInner() Statement {
 	}
 
 	// Variable declaration or expression statement starting with ident
-	if p.check(rbTokIdent) {
+	if p.check(rbTokIdent) && !rbReservedStatementWords[p.peek().value] {
 		return p.parseIdentStatement(loc)
 	}
 

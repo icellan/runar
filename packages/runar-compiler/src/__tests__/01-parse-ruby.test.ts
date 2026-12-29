@@ -1678,6 +1678,12 @@ end
     ['assert b || not(b) == d', 16, 'not'],
     ['assert (not b ? d : e)', 12, 'not'],
     ['x = not b || d', 8, 'not'],
+    // F-0217: a statement that does not end at its line break, or that starts with a Ruby keyword.
+    ['x = 1 if b', 10, 'if'],
+    ['x = 1 unless b', 10, 'unless'],
+    ['@k = a if b', 11, 'if'],
+    ['x = a assert b', 10, 'assert'],
+    ['begin', 4, 'begin'],
   ] as const) {
     it(`refuses \`${body}\` at the \`${tok}\``, () => {
       const errors = parseRubySource(src(body), 'KwMix.runar.rb').errors.filter(e => e.severity === 'error');
@@ -1696,6 +1702,7 @@ end
       'assert not b',
       'assert not (b) == d',
       'x = (not(b)) == d',
+      'if b\n      assert e else assert d end',
     ]) {
       const result = parseRubySource(src(body), 'KwMix.runar.rb');
       expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);

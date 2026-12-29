@@ -1448,6 +1448,13 @@ public final class RbParser {
         // Statements
         // ----------------------------------------------------------
 
+        // F-0217: Ruby keywords that this parser has no token for. None of them can
+        // start a statement as a name; a property of that name made `begin` or
+        // `break` a statement without effect.
+        private static final Set<String> RESERVED_STATEMENT_WORDS = Set.of(
+            "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+            "retry", "then", "undef", "until", "when", "while", "yield");
+
         List<Statement> parseStatements() {
             List<Statement> stmts = new ArrayList<>();
             blockDepth++;
@@ -1457,8 +1464,19 @@ public final class RbParser {
                 if (peek().kind == TK.END || peek().kind == TK.ELSIF
                     || peek().kind == TK.ELSE || peek().kind == TK.EOF) break;
 
+                int reported = errors.size();
                 Statement s = parseStatement();
                 if (s != null) stmts.add(s);
+                // F-0217: a statement ends at its line break or at a block closer. Without
+                // this, `x = 0 if false` left the modifier `if` to open a block that a later
+                // `end` closed, with the statements between them as its body. Not reported
+                // when the statement already was.
+                Token next = peek();
+                if (errors.size() == reported && next.kind != TK.NEWLINE && next.kind != TK.EOF
+                    && next.kind != TK.END && next.kind != TK.ELSE && next.kind != TK.ELSIF) {
+                    errors.add(file + ":" + next.line + ":" + next.col + ": " + LexDiag.unsupportedStatement(next.value));
+                    while (peek().kind != TK.NEWLINE && peek().kind != TK.EOF) advance();
+                }
                 skipNewlines();
             }
             blockDepth--;
@@ -1472,6 +1490,11 @@ public final class RbParser {
         Statement parseStatementInner() {
             SourceLocation l = loc();
             TK k = peek().kind;
+            if (k == TK.IDENT && RESERVED_STATEMENT_WORDS.contains(peek().value)) {
+                Token t = advance();
+                errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.unsupportedStatement(t.value));
+                return null;
+            }
             return switch (k) {
                 case ASSERT -> parseAssertStatement(l);
                 case IF -> parseIfStatement(l);

@@ -102,6 +102,14 @@ const RB_OPERAND_FOLLOW: ReadonlySet<TokenType> = new Set<TokenType>([
   ')', ']', ',', 'or', 'and', '||', '&&', '?', ':',
 ]);
 
+// F-0217: Ruby keywords that this parser has no token for. None of them can
+// start a statement as a name; a property of that name made `begin` or
+// `break` a statement without effect.
+const RB_RESERVED_STATEMENT_WORDS: ReadonlySet<string> = new Set([
+  'alias', 'begin', 'break', 'case', 'ensure', 'module', 'next', 'redo', 'rescue',
+  'retry', 'then', 'undef', 'until', 'when', 'while', 'yield',
+]);
+
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Token[] {
   const tokens: Token[] = [];
   const lines = source.split('\n');
@@ -1466,8 +1474,18 @@ class RbParser {
       if (this.peek().type === 'end' || this.peek().type === 'elsif'
           || this.peek().type === 'else' || this.peek().type === 'eof') break;
 
+      const reported = this.errors.length;
       const stmt = this.parseStatement();
       if (stmt) stmts.push(stmt);
+      // F-0217: a statement ends at its line break or at a block closer. Without
+      // this, `x = 0 if false` left the modifier `if` to open a block that a later
+      // `end` closed, with the statements between them as its body. Not reported
+      // when the statement already was.
+      const next = this.peek();
+      if (this.errors.length === reported && !['NEWLINE', 'eof', 'end', 'else', 'elsif'].includes(next.type)) {
+        this.errors.push(makeDiagnostic(unsupportedStatementMessage(next.value || next.type), 'error', this.loc()));
+        while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') this.advance();
+      }
       this.skipNewlines();
     }
     this.blockDepth--;
@@ -1518,7 +1536,7 @@ class RbParser {
     }
 
     // Variable declaration or expression statement starting with ident
-    if (this.peek().type === 'ident') {
+    if (this.peek().type === 'ident' && !RB_RESERVED_STATEMENT_WORDS.has(this.peek().value)) {
       return this.parseIdentStatement(loc);
     }
 

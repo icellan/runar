@@ -125,6 +125,14 @@ TOK_DO = 69
 
 # N-053: the tokens that can begin an expression and are not already a
 # statement form of their own (mirrors the TS reference's RB_EXPRESSION_START).
+# F-0217: Ruby keywords that this parser has no token for. None of them can
+# start a statement as a name; a property of that name made `begin` or
+# `break` a statement without effect.
+_RB_RESERVED_STATEMENT_WORDS = frozenset({
+    "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+    "retry", "then", "undef", "until", "when", "while", "yield",
+})
+
 _RB_EXPR_START_KINDS = frozenset({
     TOK_NUMBER, TOK_STRING, TOK_HEXSTRING, TOK_TRUE, TOK_FALSE, TOK_NIL,
     TOK_LPAREN, TOK_LBRACKET, TOK_MINUS, TOK_TILDE, TOK_BANG, TOK_NOT,
@@ -1402,9 +1410,23 @@ class _RbParser:
             if self._peek().kind in (TOK_END, TOK_ELSIF, TOK_ELSE, TOK_EOF):
                 break
 
+            reported = len(self._errors)
             stmt = self._parse_statement()
             if stmt is not None:
                 stmts.append(stmt)
+            # F-0217: a statement ends at its line break or at a block closer. Without
+            # this, `x = 0 if false` left the modifier `if` to open a block that a later
+            # `end` closed, with the statements between them as its body. Not reported
+            # when the statement already was.
+            nxt = self._peek()
+            if len(self._errors) == reported and nxt.kind not in (
+                TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF
+            ):
+                self._errors.append(
+                    f"{self._file}:{nxt.line}:{nxt.col}: {unsupported_statement_message(nxt.value)}"
+                )
+                while self._peek().kind not in (TOK_NEWLINE, TOK_EOF):
+                    self._advance()
             self._skip_newlines()
         self._block_depth -= 1
 
@@ -1432,7 +1454,7 @@ class _RbParser:
             return self._parse_super_call(loc)
         if kind == TOK_IVAR:
             return self._parse_ivar_statement(loc)
-        if kind == TOK_IDENT:
+        if kind == TOK_IDENT and self._peek().value not in _RB_RESERVED_STATEMENT_WORDS:
             return self._parse_ident_statement(loc)
 
         # N-053: a token that can begin an expression begins an expression
@@ -1442,7 +1464,7 @@ class _RbParser:
         if kind in _RB_EXPR_START_KINDS:
             return ExpressionStmt(expr=self._parse_expression(), source_location=loc)
         tok = self._advance()
-        self._errors.append(unsupported_statement_message(tok.value))
+        self._errors.append(f"{self._file}:{tok.line}:{tok.col}: {unsupported_statement_message(tok.value)}")
         return None
 
     def _parse_assert_statement(self, loc: SourceLocation) -> Statement:

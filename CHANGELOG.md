@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (Go compiler):** a length that is not an integer literal (`[1+1]T{...}`) is refused, as in the other compilers.
 - Accepted literals compile to the same bytes.
 
+### Compilers (`.runar.rb`): a statement ends at its line break (F-0217)
+
+- **BREAKING:** all seven compilers refuse a second statement or a modifier on the same line: `x = 0 if false`,
+  `@v = a unless b`, `x = 1 assert y`. They read the modifier as the start of an `if` block. If a later `end` closed that
+  block, the statements in between became its body, and a script could skip its signature check. Write `if ... end`.
+- **BREAKING:** a statement that starts with a Ruby keyword Rúnar does not have (`begin`, `while`, `break`, ...) is refused.
+  With a property or method of that name it compiled as a plain expression.
+- No contract in this repository uses these shapes, and accepted programs compile to the same bytes.
+
 ### Compilers (`.runar.py`): an escaped quote no longer ends a docstring (F-0216)
 
 - **BREAKING:** in a triple-quoted string a backslash escapes the next character, as in Python. All seven compilers ended

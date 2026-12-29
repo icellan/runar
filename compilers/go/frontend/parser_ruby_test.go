@@ -750,6 +750,12 @@ func TestX0030_RubyKeywordPrecedenceRefused(t *testing.T) {
 		{"assert b || not(b) == d", 16, "not"},
 		{"assert (not b ? d : e)", 12, "not"},
 		{"x = not b || d", 8, "not"},
+		// F-0217: a statement that does not end at its line break, or that starts with a Ruby keyword.
+		{"x = 1 if b", 10, "if"},
+		{"x = 1 unless b", 10, "unless"},
+		{"@k = a if b", 11, "if"},
+		{"x = a assert b", 10, "assert"},
+		{"begin", 4, "begin"},
 	} {
 		res := ParseRuby([]byte(x0030Src(c.body)), "KwMix.runar.rb")
 		if len(res.Errors) != 1 {
@@ -770,6 +776,7 @@ func TestX0030_RubyKeywordPrecedenceRefused(t *testing.T) {
 		"assert not b",
 		"assert not (b) == d",
 		"x = (not(b)) == d",
+		"if b\n      assert e else assert d end",
 	} {
 		if res := ParseRuby([]byte(x0030Src(body)), "KwMix.runar.rb"); len(res.Errors) != 0 {
 			t.Errorf("%s: unexpected errors %v", body, res.Errors)

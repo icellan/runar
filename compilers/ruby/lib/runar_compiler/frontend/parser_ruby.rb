@@ -1391,6 +1391,14 @@ module RunarCompiler
       # Statements
       # -------------------------------------------------------------------
 
+      # F-0217: Ruby keywords that this parser has no token for. None of them can
+      # start a statement as a name; a property of that name made `begin` or
+      # `break` a statement without effect.
+      RB_RESERVED_STATEMENT_WORDS = %w[
+        alias begin break case ensure module next redo rescue
+        retry then undef until when while yield
+      ].freeze
+
       def parse_statements
         # Parse statements until +end+, +elsif+, +else+, or EOF.
         stmts = []
@@ -1402,8 +1410,19 @@ module RunarCompiler
           break if peek.kind == TOK_END || peek.kind == TOK_ELSIF ||
                    peek.kind == TOK_ELSE || peek.kind == TOK_EOF
 
+          reported = @errors.length
           stmt = parse_statement
           stmts << stmt unless stmt.nil?
+          # F-0217: a statement ends at its line break or at a block closer. Without
+          # this, `x = 0 if false` left the modifier `if` to open a block that a later
+          # `end` closed, with the statements between them as its body. Not reported
+          # when the statement already was.
+          nxt = peek
+          if @errors.length == reported &&
+             ![TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF].include?(nxt.kind)
+            @errors << "#{@file}:#{nxt.line}:#{nxt.col}: #{Frontend.unsupported_statement_message(nxt.value)}"
+            advance until peek.kind == TOK_NEWLINE || peek.kind == TOK_EOF
+          end
           skip_newlines
         end
         @block_depth -= 1
@@ -1426,7 +1445,9 @@ module RunarCompiler
         return parse_return_statement(current_loc)  if kind == TOK_RETURN
         return parse_super_call(current_loc)        if kind == TOK_SUPER
         return parse_ivar_statement(current_loc)    if kind == TOK_IVAR
-        return parse_ident_statement(current_loc)   if kind == TOK_IDENT
+        if kind == TOK_IDENT && !RB_RESERVED_STATEMENT_WORDS.include?(peek.value)
+          return parse_ident_statement(current_loc)
+        end
 
         # N-053: a token that can begin an expression begins an expression
         # statement (a private helper's last one is its implicit return

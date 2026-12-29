@@ -189,6 +189,12 @@ def _x0030_src(body: str) -> str:
     ("assert b || not(b) == d", 16, "not"),
     ("assert (not b ? d : e)", 12, "not"),
     ("x = not b || d", 8, "not"),
+    # F-0217: a statement that does not end at its line break, or that starts with a Ruby keyword.
+    ("x = 1 if b", 10, "if"),
+    ("x = 1 unless b", 10, "unless"),
+    ("@k = a if b", 11, "if"),
+    ("x = a assert b", 10, "assert"),
+    ("begin", 4, "begin"),
 ])
 def test_x0030_keyword_precedence_divergence_is_refused(body, at, tok):
     r = parse_source(_x0030_src(body), "KwMix.runar.rb")
@@ -204,6 +210,7 @@ def test_x0030_keyword_precedence_divergence_is_refused(body, at, tok):
     "assert not b",
     "assert not (b) == d",
     "x = (not(b)) == d",
+    "if b\n      assert e else assert d end",
 ])
 def test_x0030_same_reading_shapes_still_parse(body):
     r = parse_source(_x0030_src(body), "KwMix.runar.rb")

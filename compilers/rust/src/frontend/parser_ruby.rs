@@ -442,6 +442,14 @@ fn rb_token_text(tok: &Token) -> String {
 /// Returns the tokens and, index for index, the (1-based line, 1-based
 /// column — the AST convention; codegen/emit.rs converts) where each one
 /// starts (F-337).
+/// F-0217: Ruby keywords that this parser has no token for. None of them can
+/// start a statement as a name; a property of that name made `begin` or
+/// `break` a statement without effect.
+const RB_RESERVED_STATEMENT_WORDS: [&str; 16] = [
+    "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+    "retry", "then", "undef", "until", "when", "while", "yield",
+];
+
 fn tokenize(
     source: &str,
     file: &str,
@@ -1755,8 +1763,29 @@ impl<'a> RbParser<'a> {
                 break;
             }
 
+            let reported = self.errors.len();
             if let Some(stmt) = self.parse_statement() {
                 stmts.push(stmt);
+            }
+            // F-0217: a statement ends at its line break or at a block closer. Without
+            // this, `x = 0 if false` left the modifier `if` to open a block that a later
+            // `end` closed, with the statements between them as its body. Not reported
+            // when the statement already was.
+            if self.errors.len() == reported
+                && !matches!(self.peek(), Token::Newline | Token::Eof | Token::End | Token::Else | Token::Elsif)
+            {
+                let (line, col) = self.pos_at(self.pos);
+                let text = rb_token_text(self.peek());
+                self.errors.push(format!(
+                    "{}:{}:{}: {}",
+                    self.file,
+                    line,
+                    col - 1,
+                    unsupported_statement_message(&text)
+                ));
+                while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+                    self.advance();
+                }
             }
             self.skip_newlines();
         }
@@ -1800,7 +1829,15 @@ impl<'a> RbParser<'a> {
             Token::Ivar(_) => Some(self.parse_ivar_statement()),
 
             // Variable declaration or expression statement
-            Token::Ident(_) => Some(self.parse_ident_statement()),
+            Token::Ident(ref name) if !RB_RESERVED_STATEMENT_WORDS.contains(&name.as_str()) => {
+                Some(self.parse_ident_statement())
+            }
+            Token::Ident(name) => {
+                let (line, col) = self.pos_at(self.pos);
+                self.advance();
+                self.errors.push(format!("{}:{}:{}: {}", self.file, line, col - 1, unsupported_statement_message(&name)));
+                None
+            }
 
             // N-053: a token that can begin an expression begins an
             // expression statement (a private helper's last one is its

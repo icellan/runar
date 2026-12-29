@@ -1734,6 +1734,18 @@ const Parser = struct {
 
     // ==== Statements ====
 
+    /// F-0217: Ruby keywords that this parser has no token for. None of them can
+    /// start a statement as a name; a property of that name made `begin` or
+    /// `break` a statement without effect.
+    fn isReservedStatementWord(name: []const u8) bool {
+        const words = [_][]const u8{
+            "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+            "retry", "then", "undef", "until", "when", "while", "yield",
+        };
+        for (words) |w| if (std.mem.eql(u8, name, w)) return true;
+        return false;
+    }
+
     fn parseStatements(self: *Parser) []Statement {
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
 
@@ -1746,7 +1758,18 @@ const Parser = struct {
             if (self.check(.kw_end) or self.check(.kw_elsif) or
                 self.check(.kw_else) or self.check(.eof)) break;
 
+            const reported = self.errors.items.len;
             if (self.parseStatement()) |s| stmts.append(self.allocator, s) catch {};
+            // F-0217: a statement ends at its line break or at a block closer. Without
+            // this, `x = 0 if false` left the modifier `if` to open a block that a later
+            // `end` closed, with the statements between them as its body. Not reported
+            // when the statement already was.
+            if (self.errors.items.len == reported and !self.check(.newline) and !self.check(.eof) and
+                !self.check(.kw_end) and !self.check(.kw_else) and !self.check(.kw_elsif))
+            {
+                self.addErrorFmt(lex_diag.UNSUPPORTED_STATEMENT_FMT, .{self.peek().text});
+                while (!self.check(.newline) and !self.check(.eof)) _ = self.bump();
+            }
             self.skipNewlines();
         }
 
@@ -1782,7 +1805,7 @@ const Parser = struct {
         if (self.check(.ivar)) return self.parseIvarStatement();
 
         // Variable declaration or expression statement starting with ident
-        if (self.check(.ident)) return self.parseIdentStatement();
+        if (self.check(.ident) and !isReservedStatementWord(self.peek().text)) return self.parseIdentStatement();
 
         // N-053: a token that can begin an expression begins an expression
         // statement (a private helper's last one is its implicit return
@@ -3577,6 +3600,12 @@ test "X-0030 rb keyword or/and/not refused where Ruby precedence differs" {
         .{ "assert b || not(b) == d", "KwMix.runar.rb:13:16: Unsupported statement starting with 'not'" },
         .{ "assert (not b ? d : e)", "KwMix.runar.rb:13:12: Unsupported statement starting with 'not'" },
         .{ "x = not b || d", "KwMix.runar.rb:13:8: Unsupported statement starting with 'not'" },
+        // F-0217: a statement that does not end at its line break, or that starts with a Ruby keyword.
+        .{ "x = 1 if b", "KwMix.runar.rb:13:10: Unsupported statement starting with 'if'" },
+        .{ "x = 1 unless b", "KwMix.runar.rb:13:10: Unsupported statement starting with 'unless'" },
+        .{ "@k = a if b", "KwMix.runar.rb:13:11: Unsupported statement starting with 'if'" },
+        .{ "x = a assert b", "KwMix.runar.rb:13:10: Unsupported statement starting with 'assert'" },
+        .{ "begin", "KwMix.runar.rb:13:4: Unsupported statement starting with 'begin'" },
     };
     inline for (cases) |c| {
         const r = parseRuby(arena.allocator(), x0030Source(c[0]), "KwMix.runar.rb");
@@ -3589,6 +3618,7 @@ test "X-0030 rb keyword or/and/not refused where Ruby precedence differs" {
         "assert (not b or d)",
         "x = (b or d)",
         "assert not b",
+        "if b\n      assert e else assert d end",
     }) |body| {
         const r = parseRuby(arena.allocator(), x0030Source(body), "KwMix.runar.rb");
         for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
