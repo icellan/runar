@@ -340,7 +340,7 @@ def test_unlock_wrong_key():
         c.unlock(mock_sig(), wrong_pk)
 ```
 
-Mock crypto functions (`check_sig`, `check_preimage`, `verify_wots`, etc.) always return `True` for business logic testing. Hash functions (`hash160`, `sha256`, etc.) use real hashlib implementations.
+Signature checks run real verification: `check_sig` verifies ECDSA over a fixed test message, not a transaction sighash, and `mock_sig()` / `mock_pub_key()` are a real signature and key that pass it. Only `check_preimage` is stubbed and always returns `True`. Hash functions (`hash160`, `sha256`, etc.) use real hashlib implementations.
 
 ---
 
@@ -351,7 +351,7 @@ The `runar` Python package (`packages/runar-py/`) provides:
 - **Types**: `Bigint`, `ByteString`, `PubKey`, `Sig`, `Addr`, `Point`, `Readonly[T]`, etc.
 - **Base classes**: `SmartContract`, `StatefulSmartContract`
 - **Decorators**: `@public`
-- **Mock crypto**: `check_sig`, `check_preimage`, `verify_wots`, `verify_slh_dsa_*` (always return True)
+- **Signature checks**: `check_sig`, `verify_wots`, `verify_slh_dsa_*` (real verification over the arguments; `check_sig` uses a fixed test message); `check_preimage` (stubbed, always returns True)
 - **Real hashes**: `hash160`, `hash256`, `sha256`, `ripemd160` (via hashlib)
 - **Real EC**: `ec_add`, `ec_mul`, `ec_mul_gen`, `ec_negate`, `ec_on_curve`, etc. (pure Python secp256k1)
 - **Math**: `safediv`, `sqrt`, `gcd`, `clamp`, `sign`, `pow_`, `mul_div`, `percent_of`, `log2`

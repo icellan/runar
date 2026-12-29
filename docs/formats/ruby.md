@@ -364,7 +364,7 @@ RSpec.describe P2PKH do
 end
 ```
 
-Mock crypto functions (`check_sig`, `check_preimage`, `verify_wots`, etc.) always return `true` for business logic testing. Hash functions (`hash160`, `sha256`, etc.) use real implementations via `digest` and `openssl`.
+Signature checks run real verification: `check_sig` verifies ECDSA over a fixed test message, not a transaction sighash, and `mock_sig` / `mock_pub_key` are a real signature and key that pass it. Only `check_preimage` is stubbed and always returns `true`. Hash functions (`hash160`, `sha256`, etc.) use real implementations via `digest` and `openssl`.
 
 ---
 
@@ -375,7 +375,7 @@ The `runar-lang` gem (`packages/runar-rb/`) provides:
 - **Types**: `Bigint`, `ByteString`, `PubKey`, `Sig`, `Addr`, `Point`, etc. (Ruby constants)
 - **Base classes**: `Runar::SmartContract`, `Runar::StatefulSmartContract`
 - **DSL methods**: `prop`, `runar_public`, `params`
-- **Mock crypto**: `check_sig`, `check_preimage`, `verify_wots`, `verify_slh_dsa_*` (always return true)
+- **Signature checks**: `check_sig`, `verify_wots`, `verify_slh_dsa_*` (real verification over the arguments; `check_sig` uses a fixed test message); `check_preimage` (stubbed, always returns true)
 - **Real hashes**: `hash160`, `hash256`, `sha256`, `ripemd160` (via `digest`/`openssl`)
 - **Real EC**: `ec_add`, `ec_mul`, `ec_mul_gen`, `ec_negate`, `ec_on_curve`, etc. (pure Ruby secp256k1)
 - **Math**: `safediv`, `sqrt_`, `gcd_`, `clamp`, `sign_`, `pow_`, `mul_div`, `percent_of`, `log2_`

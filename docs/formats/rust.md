@@ -497,25 +497,25 @@ use runar::prelude::*;
 
 #[test]
 fn test_unlock() {
-    let pk = mock_pub_key();
+    let pk = ALICE.pub_key.to_vec();
     let c = P2PKH { pub_key_hash: hash160(&pk) };
-    c.unlock(&mock_sig(), &pk);
+    c.unlock(&ALICE.sign_test_message(), &pk);
 }
 
 #[test]
 #[should_panic]
 fn test_unlock_wrong_key() {
-    let pk = mock_pub_key();
-    let wrong_pk = vec![0x03; 33];
+    let pk = ALICE.pub_key.to_vec();
+    let wrong_pk = BOB.pub_key.to_vec();
     let c = P2PKH { pub_key_hash: hash160(&pk) };
-    c.unlock(&mock_sig(), &wrong_pk);
+    c.unlock(&BOB.sign_test_message(), &wrong_pk);
 }
 ```
 
 The `runar` crate provides:
-- **Mock crypto:** `check_sig`, `check_preimage`, `verify_rabin_sig` always return `true`
+- **Signature checks:** `check_sig`, `check_multi_sig` and `verify_rabin_sig` run real verification; `check_sig` verifies against a fixed test message, not a transaction sighash. Only `check_preimage` is stubbed and always returns `true`
 - **Real hashes:** `hash160`, `hash256`, `sha256`, `ripemd160` compute real hashes
-- **Test helpers:** `mock_sig()`, `mock_pub_key()`, `mock_preimage()`
+- **Test helpers:** the `ALICE` / `BOB` / `CHARLIE` key pairs (`sign_test_message()` gives a signature `check_sig` accepts), and `mock_sig()`, `mock_pub_key()`, `mock_preimage()`, which are zero-filled placeholders that `check_sig` rejects
 
 Run tests with `cargo test` from the `examples/` directory.
 
