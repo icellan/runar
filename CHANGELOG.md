@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (Go compiler):** a length that is not an integer literal (`[1+1]T{...}`) is refused, as in the other compilers.
 - Accepted literals compile to the same bytes.
 
+### Ruby compiler (`.runar.rs`): `++` and `--` inside an expression are refused (F-0215)
+
+- **BREAKING:** the Ruby compiler read `--b` as a decrement and `++b` as an increment. Rust has neither: `--b` is `-(-b)`
+  there, which Go, Rust, Python and Java compile, and `++b` is an error. The Ruby compiler now refuses both, and postfix
+  `b--` inside an expression, as the TypeScript and Zig compilers do.
+
 ### Compilers (`.runar.py`): a chained comparison is refused (F-0916)
 
 - **BREAKING:** `a == b == c`, `1 < n < 3` and every other second comparison in one unparenthesised comparison are refused.

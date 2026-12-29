@@ -1748,15 +1748,8 @@ module RunarCompiler
           advance if check(TOK_MUT)
           return nested { parse_unary }
         end
-        # Prefix ++/--
-        if match_tok(TOK_PLUSPLUS)
-          operand = nested { parse_unary }
-          return IncrementExpr.new(operand: operand, prefix: true)
-        end
-        if match_tok(TOK_MINUSMINUS)
-          operand = nested { parse_unary }
-          return DecrementExpr.new(operand: operand, prefix: true)
-        end
+        # F-0215: Rust has no `++` / `--`, so neither token starts an operand.
+        # Only the statements `x++;` and `x--;` are read (parse_statement).
         parse_postfix
       end
 
@@ -1813,12 +1806,6 @@ module RunarCompiler
             index = parse_expression
             expect(TOK_RBRACKET)
             expr = IndexAccessExpr.new(object: expr, index: index)
-
-          # Postfix ++/--
-          elsif match_tok(TOK_PLUSPLUS)
-            expr = IncrementExpr.new(operand: expr, prefix: false)
-          elsif match_tok(TOK_MINUSMINUS)
-            expr = DecrementExpr.new(operand: expr, prefix: false)
 
           else
             break
