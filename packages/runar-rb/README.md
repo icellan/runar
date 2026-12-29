@@ -68,17 +68,9 @@ gem install runar-lang
 
 | Gem               | Required for                                                                                    |
 |-------------------|-------------------------------------------------------------------------------------------------|
-| `bsv-sdk`         | `Runar::SDK::LocalSigner` — real ECDSA signing with a hot key                                   |
 | `runar_compiler`  | `Runar.compile_check` — running the Rúnar frontend (parse → validate → typecheck) from Ruby     |
 
-If you only intend to write contracts, test them off-chain, and have someone else compile + deploy them, no optional gems are needed.
-
-To use the deployment SDK in production with a hot key:
-
-```ruby
-gem 'runar-lang'
-gem 'bsv-sdk'
-```
+If you only intend to write contracts, test them off-chain, and have someone else compile + deploy them, no optional gems are needed. The deployment SDK, `LocalSigner` included, needs none either.
 
 ---
 
@@ -970,7 +962,6 @@ For end-to-end validation against a real node, [`integration/ruby/`](../../integ
 Prerequisites:
 
 - A BSV regtest node listening on `localhost:18332` (user `bitcoin` / pass `bitcoin`). Override with `RPC_URL`, `RPC_USER`, `RPC_PASS`.
-- The `bsv-sdk` gem (for real ECDSA signing).
 
 ```bash
 cd integration && ./regtest.sh start
@@ -1176,7 +1167,7 @@ Require the SDK explicitly — it is not auto-loaded by `require 'runar'`:
 
 ```ruby
 require 'runar/sdk'                  # all of the below
-require 'runar/sdk/local_signer'     # opt-in: requires bsv-sdk
+require 'runar/sdk/local_signer'     # LocalSigner (runar/sdk loads it too)
 ```
 
 #### `Runar::SDK::ABI`
@@ -1239,13 +1230,14 @@ Keyword-init struct: `:content_type`, `:data`. Used with `RunarContract#with_ins
 
 #### `Runar::SDK::LocalSigner < Runar::SDK::Signer`
 
-Hot-key signer using the `bsv-sdk` gem.
+Hot-key signer. It signs with the code in this gem and Ruby's `openssl`, and loads no other gem: a gem named `bsv-sdk` on
+RubyGems is not from this project or from the BSV Association, and is never given the key.
 
 - `new(key_hex)` — accepts a 64-char hex private key.
 - `get_public_key` — 66-char hex compressed public key.
 - `get_address` — Base58Check P2PKH address.
 - `sign(tx_hex, input_index, subscript, satoshis, sighash_type = nil)` — DER + sighash byte, hex-encoded. Defaults to `SIGHASH_ALL | SIGHASH_FORKID` (0x41).
-- **Raises:** `RuntimeError` from `new` if the `bsv-sdk` gem is not installed.
+- **Raises:** `ArgumentError` from `new` if the key is not 64 hex characters or is outside `[1, n-1]`.
 
 #### `Runar::SDK::MockProvider < Runar::SDK::Provider`
 
@@ -1456,7 +1448,7 @@ The Ruby SDK uses standard Ruby exception classes throughout — no custom hiera
 | `ArgumentError`        | API misuse: wrong constructor-arg count, unknown method name, out-of-range UTXO index, insufficient funds in `select_utxos`, malformed `Utxo`. |
 | `RuntimeError`         | Runtime failures: provider returned no UTXOs, missing transaction, BIP-143 sighash with no provider/signer, `assert` failed inside a contract method. |
 | `NotImplementedError`  | An abstract base method was called without being overridden (e.g. a custom `Provider` forgot to implement `broadcast`). |
-| `LoadError`            | An optional dependency is missing — `compile_check` requires `runar_compiler`; `LocalSigner` requires `bsv-sdk`. |
+| `LoadError`            | An optional dependency is missing — `compile_check` requires `runar_compiler`. |
 
 The SDK does not export typed error classes — programmer errors and protocol errors both use plain `RuntimeError` with descriptive messages. To pattern-match, use `e.message`:
 
@@ -1488,9 +1480,6 @@ For comparison: TypeScript/JavaScript SDK throws `Error`, Go returns `(value, er
 ---
 
 ## 15. Troubleshooting / FAQ
-
-**Q: `LoadError: cannot load such file -- bsv-sdk` when constructing a `LocalSigner`.**
-A: `LocalSigner` requires the `bsv-sdk` gem. Add `gem 'bsv-sdk'` to your Gemfile, or use `MockSigner` / `ExternalSigner` instead. Core SDK functionality (offline transaction building, state encoding, ANF interpretation) does not require `bsv-sdk`.
 
 **Q: `LoadError: compile_check requires the runar_compiler gem`.**
 A: Run `gem install runar_compiler`, or add it to your Gemfile. `compile_check` is the only feature in the runtime gem that needs the compiler.

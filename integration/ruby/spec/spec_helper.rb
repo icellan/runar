@@ -7,7 +7,6 @@
 #
 # Requires:
 #   - A BSV regtest node at localhost:18332 (user=bitcoin, pass=bitcoin)
-#   - bsv-sdk gem for real ECDSA signing
 
 require 'base64'
 require 'digest'

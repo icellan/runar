@@ -8,15 +8,10 @@ require_relative 'bip143'
 
 # LocalSigner — private key held in memory.
 #
-# Priority:
-#   1. If the +bsv-sdk+ gem is installed, use it (C-backed, fastest).
-#   2. Otherwise, fall back to the bundled pure-Ruby ECDSA implementation
-#      (+Runar::ECDSA+ + +Runar::SDK::BIP143+) which provides BIP-143 sighash
-#      computation and RFC-6979 deterministic low-S signing.
-#   3. Only raise +RuntimeError+ if neither path is usable (essentially never
-#      — the fallback has no external dependencies).
+# Signs with the bundled code: Runar::SDK::BIP143 for the sighash and
+# Runar::ECDSA for RFC 6979, low-S signatures. No gem is loaded for it.
 #
-# The public API does not change between modes:
+# Public API:
 #   LocalSigner.new(key_hex)
 #   #get_public_key  -> compressed 66-hex-char public key
 #   #get_address     -> Base58Check P2PKH address (mainnet)
@@ -37,41 +32,18 @@ module Runar
     #   signer.get_address     #=> "1..."
     #   signer.sign(tx_hex, 0, subscript_hex, satoshis)
     class LocalSigner < Signer
-      # Attempt to load the bsv-sdk gem once at class definition time.
-      # We store the result in a constant so every instance can check it
-      # without rescuing again.
+      # R-213: Runar::ECDSA is the only signing implementation of this SDK; there
+      # is no `bsv-blockchain` Ruby SDK to use instead.
       #
-      # R-213: in this repository that branch cannot be taken. No such gem is
-      # published — CLAUDE.md records that there is no `bsv-blockchain` Ruby
-      # SDK, which is also why this tier ships no ScriptVM — and neither the
-      # gemspec nor the Gemfile declares one, so the require always raises
-      # LoadError and BSV_SDK_AVAILABLE is always false. The pure-Ruby ECDSA in
-      # Runar::ECDSA is therefore the ONLY signing implementation that runs
-      # here, not a fallback that rarely fires.
-      #
-      # The branch is kept rather than deleted for two reasons: it is the seam
-      # the specs stub to exercise the "neither backend usable" path, and it is
-      # where a real gem would be wired in if one ever ships. What is NOT kept
-      # is the impression that this file is library-backed today.
-      # `tests/r213-crypto-backends.test.ts` fails if the gem becomes a declared
-      # dependency without this note being revisited.
+      # F-0261: a gem named bsv-sdk exists, by an unrelated author. This file
+      # used to load it when it was installed and gave it the private key. Do
+      # not add a require of a gem here.
       #
       # F-0140: inside Runar::ECDSA, the operations on secrets (d*G here, k*G
       # and the nonce inverse when signing) now go through stdlib OpenSSL; the
       # pure-Ruby curve arithmetic is left to verification, where every
       # operand is public. RFC 6979 nonce derivation and DER/low-S handling
       # remain Ruby code, so signatures are byte-identical to before.
-      begin
-        require 'bsv-sdk'
-        BSV_SDK_AVAILABLE = true
-      rescue LoadError
-        BSV_SDK_AVAILABLE = false
-      end
-
-      # The pure-Ruby fallback only relies on stdlib + Runar's own ECDSA
-      # module, so this constant is effectively always +true+.  It exists
-      # so tests can stub it to exercise the "neither backend usable" path.
-      FALLBACK_AVAILABLE = true
 
       # Default sighash flag: SIGHASH_ALL | SIGHASH_FORKID = 0x41 (BSV).
       SIGHASH_ALL_FORKID = 0x41
@@ -82,8 +54,6 @@ module Runar
       # @param network [String] address network: 'mainnet' (0x00, the
       #   default), or 'testnet' / 'regtest' (0x6f). Any other value is refused.
       # @raise [ArgumentError] on an unsupported network
-      # @raise [RuntimeError] when neither bsv-sdk nor the pure-Ruby fallback
-      #                       is usable (essentially never)
       def initialize(key_hex, network: 'mainnet')
         super()
 
@@ -96,28 +66,12 @@ module Runar
                   "LocalSigner: unsupported network #{network.inspect} (expected 'mainnet', 'testnet' or 'regtest')"
           end
 
-        # F-0451: checked for both backends.
         raise ArgumentError, "LocalSigner: expected 64-char hex private key, got #{key_hex.length} chars" \
           unless key_hex.length == 64
         raise ArgumentError, 'LocalSigner: private key contains non-hex characters' \
           unless key_hex.match?(/\A[0-9a-fA-F]+\z/)
 
-        if BSV_SDK_AVAILABLE
-          @backend = :bsv
-          @private_key = BSV::Primitives::PrivateKey.from_hex(key_hex)
-          @public_key  = @private_key.public_key
-          return
-        end
-
-        if FALLBACK_AVAILABLE
-          @backend = :fallback
-          init_fallback(key_hex)
-          return
-        end
-
-        raise 'LocalSigner: no signing backend available. ' \
-              "Install the bsv-sdk gem (gem 'bsv-sdk') or restore the " \
-              'bundled Runar::ECDSA fallback.'
+        derive_key(key_hex)
       end
 
       # Return the hex-encoded compressed public key (66 chars).
@@ -125,8 +79,6 @@ module Runar
       # @return [String] compressed public key hex
       # rubocop:disable Naming/AccessorMethodName
       def get_public_key
-        return @public_key.compressed.unpack1('H*') if @backend == :bsv
-
         @pub_key_hex
       end
 
@@ -140,8 +92,6 @@ module Runar
           pkh = OpenSSL::Digest.new('ripemd160').digest(sha)
           return BIP143.base58check_encode([@address_version].pack('C') + pkh)
         end
-        return @public_key.address if @backend == :bsv
-
         @address
       end
       # rubocop:enable Naming/AccessorMethodName
@@ -166,56 +116,34 @@ module Runar
                 'pass the locking script of the UTXO being spent'
         end
 
-        # F-0321: a negative index used to alias the LAST input on both
-        # backends (Ruby Array negative indexing) and sign that input instead.
+        # F-0321: a negative index used to alias the LAST input (Ruby Array
+        # negative indexing) and sign that input instead.
         unless input_index.is_a?(Integer) && input_index >= 0
           raise ArgumentError, "LocalSigner: input index #{input_index} out of range"
         end
 
-        flag = sighash_type || default_sighash_flag
+        flag = sighash_type || SIGHASH_ALL_FORKID
 
-        if @backend == :bsv
-          sign_with_bsv(tx_hex, input_index, subscript, satoshis, flag)
-        else
-          sign_with_fallback(tx_hex, input_index, subscript, satoshis, flag)
+        tx_bytes = [tx_hex].pack('H*')
+        parsed = BIP143.parse_raw_tx(tx_bytes)
+
+        if input_index >= parsed[:inputs].length
+          raise ArgumentError,
+                "LocalSigner: input index #{input_index} out of range " \
+                "(tx has #{parsed[:inputs].length} inputs)"
         end
+
+        subscript_bytes = [subscript].pack('H*')
+        sighash = BIP143.bip143_sighash(parsed, input_index, subscript_bytes, satoshis.to_i, flag)
+
+        der = Runar::ECDSA.ecdsa_sign(@private_int, sighash)
+        der.unpack1('H*') + format('%02x', flag & 0xff)
       end
 
       private
 
-      attr_reader :private_key
-
-      # Default sighash flag: BSV's ALL|FORKID, taken from bsv-sdk when
-      # available and otherwise the well-known constant 0x41.
-      def default_sighash_flag
-        return BSV::Transaction::Sighash::ALL_FORK_ID if @backend == :bsv
-
-        SIGHASH_ALL_FORKID
-      end
-
-      # ---- bsv-sdk backend --------------------------------------------------
-
-      # Attach source output data to the input, compute the sighash, and sign.
-      def sign_with_bsv(tx_hex, input_index, subscript, satoshis, flag)
-        tx = BSV::Transaction::Transaction.from_hex(tx_hex)
-        locking_script = BSV::Script::Script.from_binary([subscript].pack('H*'))
-        input = tx.inputs[input_index]
-        # F-0321: an index past the end used to fail with NoMethodError on nil.
-        if input.nil?
-          raise ArgumentError,
-                "LocalSigner: input index #{input_index} out of range (tx has #{tx.inputs.length} inputs)"
-        end
-        input.source_satoshis = satoshis
-        input.source_locking_script = locking_script
-
-        hash = tx.sighash(input_index, flag, subscript: locking_script)
-        (private_key.sign(hash).to_der + [flag].pack('C')).unpack1('H*')
-      end
-
-      # ---- pure-Ruby fallback backend --------------------------------------
-
       # Derive the compressed public key + P2PKH address from a hex private key.
-      def init_fallback(key_hex)
+      def derive_key(key_hex)
         priv_int = key_hex.to_i(16)
         n = Runar::ECPrimitives::SECP256K1_N
         raise ArgumentError, 'LocalSigner: private key out of range [1, n-1]' \
@@ -234,23 +162,6 @@ module Runar
         sha = Digest::SHA256.digest(pub_key_bytes)
         pkh = OpenSSL::Digest.new('ripemd160').digest(sha)
         @address = BIP143.base58check_encode("\x00".b + pkh)
-      end
-
-      def sign_with_fallback(tx_hex, input_index, subscript, satoshis, flag)
-        tx_bytes = [tx_hex].pack('H*')
-        parsed = BIP143.parse_raw_tx(tx_bytes)
-
-        if input_index >= parsed[:inputs].length
-          raise ArgumentError,
-                "LocalSigner: input index #{input_index} out of range " \
-                "(tx has #{parsed[:inputs].length} inputs)"
-        end
-
-        subscript_bytes = [subscript].pack('H*')
-        sighash = BIP143.bip143_sighash(parsed, input_index, subscript_bytes, satoshis.to_i, flag)
-
-        der = Runar::ECDSA.ecdsa_sign(@private_int, sighash)
-        der.unpack1('H*') + format('%02x', flag & 0xff)
       end
     end
   end

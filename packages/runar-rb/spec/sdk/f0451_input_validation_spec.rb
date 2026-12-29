@@ -63,11 +63,8 @@ RSpec.describe 'F-0451 input validation' do
     expect { contract.send(:encode_arg, nil) }.to raise_error(ArgumentError, /nil has no script encoding/)
   end
 
-  # No usable bsv-sdk gem exists, so this only shows that the check runs before
-  # the backend is chosen.
   ['01 ' * 21 + '0', '0x' + '1' * 62, '1' * 63].each do |bad|
-    it "LocalSigner refuses the key text #{bad.inspect} on the gem backend too" do
-      stub_const('Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE', true)
+    it "LocalSigner refuses the key text #{bad.inspect}" do
       expect { Runar::SDK::LocalSigner.new(bad) }.to raise_error(ArgumentError, /LocalSigner/)
     end
   end

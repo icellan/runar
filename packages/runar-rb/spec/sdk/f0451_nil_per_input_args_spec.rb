@@ -12,8 +12,6 @@ require 'runar/sdk'
 # (that one is pinned to the other SDKs by the N-258 and F-0463 specs). Does not
 # prove: acceptance of the Joiner merge by a script interpreter.
 RSpec.describe 'F-0451 nil slots in additional_contract_input_args' do
-  before { stub_const('Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE', false) }
-
   let(:signer) { Runar::SDK::LocalSigner.new('3'.rjust(64, '0')) }
 
   merge_source = <<~TS

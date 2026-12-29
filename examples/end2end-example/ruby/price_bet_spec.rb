@@ -367,8 +367,8 @@ RSpec.describe 'regtest demo ordering' do
 
   let(:rpc_calls) { [] }
 
-  # Stands in for Runar::SDK::LocalSigner so these specs do not depend on which
-  # secp256k1 backend (bsv-sdk gem or the bundled fallback) the host provides.
+  # Stands in for Runar::SDK::LocalSigner so these specs do not depend on real
+  # keys.
   # Signatures are placeholders; the fake RPC never verifies them.
   let(:fake_signer_class) do
     Class.new do

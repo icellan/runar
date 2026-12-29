@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Ruby SDK: `LocalSigner` loads no `bsv-sdk` gem (F-0261)
+
+- **Security:** `LocalSigner` loaded any installed gem named `bsv-sdk` and gave it the private key. A gem of that name
+  exists on RubyGems; it is not from this project or the BSV Association. With version 0.19.1 on Ruby 4.0,
+  `LocalSigner.new` failed with `NameError`. `LocalSigner` now always signs with the bundled code, as it did when the gem was absent; keys,
+  addresses and signatures are the same.
+- The Ruby README told users to install that gem. Remove `gem 'bsv-sdk'` from your Gemfile if you added it for Rúnar.
+- The constants `LocalSigner::BSV_SDK_AVAILABLE` and `LocalSigner::FALLBACK_AVAILABLE` are gone.
+
 ### Ruby SDK: `canonical_json` refuses two keys with the same JSON form (F-0248)
 
 - **BREAKING:** `Runar::SDK::Envelope.canonical_json` and `sign_envelope` raise `ArgumentError` for a Hash that holds
