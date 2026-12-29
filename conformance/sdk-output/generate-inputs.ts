@@ -112,6 +112,7 @@ const TEST_SPECS: TestSpec[] = [
     constructorArgs: [
       { type: 'Point', value: POINT },
       { type: 'Point', value: POINT },
+      { type: 'PubKey', value: PK },
     ],
   },
   {
@@ -128,6 +129,7 @@ const TEST_SPECS: TestSpec[] = [
     source: 'examples/ts/cross-covenant/CrossCovenantRef.runar.ts',
     constructorArgs: [
       { type: 'Sha256', value: HASH32 },
+      { type: 'PubKey', value: PK },
     ],
   },
   {
@@ -312,6 +314,7 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'ByteString', value: HASH32 },
       { type: 'bigint', value: '0' },
       { type: 'ByteString', value: HASH32 },
+      { type: 'PubKey', value: PK },
     ],
   },
   {
@@ -538,6 +541,7 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'ByteString', value: HASH32 },
       { type: 'bigint', value: '0' },
       { type: 'ByteString', value: HASH32 },
+      { type: 'PubKey', value: PK },
     ],
     inscription: { contentType: 'text/plain', data: '6869' },
   },

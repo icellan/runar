@@ -1,0 +1,48 @@
+{
+  "fixture": "convergence-proof",
+  "kind": "stateless-signed",
+  "note": "ConvergenceProof on real @bsv/sdk Spend. The points are computed outside the compiler with textbook affine secp256k1 arithmetic: token T = 42, o_A = 100, o_B = 37, so R_A = 142G, R_B = 79G and deltaO = 63.",
+  "constructorArgs": {
+    "rA": "ef68a2c7ad33241d6adc31b4e7830036b5e571af914fe014c9f81b66ff472adb202632e371066766e8842c4bfd67c46c2abe221a176d0e2e786ef55ebe29887e",
+    "rB": "f13ada95103c4537305e691e74e9a4a8dd647e711a95e73cb62dc6018cfd87b8e13817b44ee14de663bf4bc808341f326949e21a6a75c2570778419bdaf5733d",
+    "owner": {
+      "$pubkey": "alice"
+    }
+  },
+  "spends": [
+    {
+      "method": "proveConvergence",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "63n"
+      ],
+      "expect": "accept",
+      "note": "R_A - R_B = 63G and the owner signed"
+    },
+    {
+      "method": "proveConvergence",
+      "args": [
+        {
+          "$sig": "bob"
+        },
+        "63n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "note": "F-0201: the right deltaO, signed by bob while owner is alice's key. deltaO is public after the first broadcast; before the owner signature was added anyone who saw it could make this spend"
+    },
+    {
+      "method": "proveConvergence",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "64n"
+      ],
+      "expect": "reject",
+      "note": "deltaO off by one: the owner signed, so only the point comparison can refuse it"
+    }
+  ]
+}

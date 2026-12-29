@@ -1,38 +1,20 @@
 {
   "fixture": "cross-covenant",
-  "_doc": [
-    "Plain-oracle witness for CrossCovenantRef (hash256 preimage + substr/bin2num).",
-    "",
-    "This fixture needs NO signature and NO transaction context: the contract",
-    "hashes a caller-supplied byte string and compares it against a constructor-",
-    "baked hash256, then substrs a field out of it. So the differential oracle",
-    "(ANF interpreter vs the @bsv/sdk-backed ScriptVM, fold-ON bytes) can execute",
-    "it directly — which is why the previous `crypto-exempt.json` entry, whose own",
-    "reason admitted 'it likely COULD be witnessed ... but nobody has written that",
-    "spec yet', has been dropped in favour of this file.",
-    "",
-    "Witness construction (all values below are derived, not arbitrary):",
-    "  referencedOutput = e803000000000000  (8-byte LE amount = 1000 sats)",
-    "                   + 22                (varint script length = 34)",
-    "                   + 6a20              (OP_RETURN, PUSH 32)",
-    "                   + 11 * 32           (the 32-byte state root)",
-    "  sourceScriptHash = hash256(referencedOutput)",
-    "                   = b62b8750350efa7d279d2de817ee4a09aa2aabcf6bb3a64b5ad6a53d68c84e4e",
-    "  stateRoot lives at byte offset 11, so substr(output, 11, 32) == 11*32.",
-    "  bin2num(substr(output, 0, 8)) == 1000 (the LE amount field).",
-    "",
-    "Both rejecting shapes are covered per method: a tampered preimage (fails the",
-    "hash256 equality) and a correct preimage with a wrong extracted value (passes",
-    "the hash check, fails the field assert) — so the hash guard and the extract",
-    "guard are each independently proven to be load-bearing."
-  ],
+  "kind": "stateless-signed",
+  "note": "CrossCovenantRef on real @bsv/sdk Spend. F-0201 added an owner signature to both methods, so this spec moved here from the plain witness set. The values are derived by hand: referencedOutput = e803000000000000 (amount 1000, 8 bytes LE) + 22 (script length 34) + 6a20 (OP_RETURN, push 32) + 11*32 (the state root); sourceScriptHash = hash256(referencedOutput). The state root is at byte offset 11, and bin2num of bytes 0..8 is 1000. Each method has a tampered-output row (hash check), a wrong-value row (extract check) or both, and a wrong-signer row (owner check).",
   "constructorArgs": {
-    "sourceScriptHash": "0xb62b8750350efa7d279d2de817ee4a09aa2aabcf6bb3a64b5ad6a53d68c84e4e"
+    "sourceScriptHash": "0xb62b8750350efa7d279d2de817ee4a09aa2aabcf6bb3a64b5ad6a53d68c84e4e",
+    "owner": {
+      "$pubkey": "alice"
+    }
   },
   "spends": [
     {
       "method": "verifyAndExtract",
       "args": [
+        {
+          "$sig": "alice"
+        },
         "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
         "0x1111111111111111111111111111111111111111111111111111111111111111",
         "11n"
@@ -43,6 +25,23 @@
     {
       "method": "verifyAndExtract",
       "args": [
+        {
+          "$sig": "bob"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "0x1111111111111111111111111111111111111111111111111111111111111111",
+        "11n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "note": "F-0201: the accepted spend above, signed by bob while owner is alice's key. Before the owner signature was added anyone could make this spend"
+    },
+    {
+      "method": "verifyAndExtract",
+      "args": [
+        {
+          "$sig": "alice"
+        },
         "0x1703000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
         "0x1111111111111111111111111111111111111111111111111111111111111111",
         "11n"
@@ -53,6 +52,9 @@
     {
       "method": "verifyAndExtract",
       "args": [
+        {
+          "$sig": "alice"
+        },
         "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "11n"
@@ -63,6 +65,9 @@
     {
       "method": "verifyAndExtractNumeric",
       "args": [
+        {
+          "$sig": "alice"
+        },
         "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
         "1000n",
         "0n",
@@ -74,6 +79,24 @@
     {
       "method": "verifyAndExtractNumeric",
       "args": [
+        {
+          "$sig": "bob"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "1000n",
+        "0n",
+        "8n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "note": "F-0201: the accepted spend above, signed by bob while owner is alice's key. Before the owner signature was added anyone could make this spend"
+    },
+    {
+      "method": "verifyAndExtractNumeric",
+      "args": [
+        {
+          "$sig": "alice"
+        },
         "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
         "1001n",
         "0n",

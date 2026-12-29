@@ -341,6 +341,8 @@ seven match byte-for-byte — so the bytes the node executed are the fixture's o
 bytes. Two of them (`babybear`, `merkle-proof`) are `compilers:["go"]` fixtures
 where the Zig port nonetheless reproduces the Go golden exactly. Their ledger
 entries now carry `kind: "integration"` with the test path and that evidence.
+`convergence-proof` has since left the ledger: it needs the owner's signature
+now and is spent by `real-crypto/convergence-proof.json`.
 
 **What is actually guaranteed today.** For the remaining 6: the bytes are stable
 (a silent regeneration fails the golden-provenance gate), the fixture parses in

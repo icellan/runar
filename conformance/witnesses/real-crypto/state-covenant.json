@@ -4,18 +4,22 @@
   "signerKey": "alice",
   "note": "N-044. The fixture carries a compilers:[\"go\"] allowlist for its bbFieldMul + merkleRootSha256 builtins, but the TS tier compiles this exact source to bytes identical to expected-script.hex (checked fold-OFF), so the real-crypto harness executes the golden's own covenant. Vectors are hand-derived, independent of the compiler: the verifying-key hash is the root of a 16-leaf SHA-256 tree whose leaf i is sha256(byte i) and whose nodes are sha256(left||right); the proof is the 4 bottom-up siblings of leaf 3; proofFieldC = 1000000 * 2000000 mod 2013265921 (Baby Bear); batchDataHash = hash256(preStateRoot || newStateRoot).",
   "goldenHashes": {
-    "expected-script.hex": "38459d2a5b3a9ea926baf0467023d460023a4ca1a0e59f4ffc2ff5f9a18be07e",
-    "expected-ir.json": "872a5ef7a196f38c72bf441fb9933ccaad216b22b3defb941952ff90b635980c"
+    "expected-script.hex": "73b65c6ee9cf38b91562db047cdb91db96733ab1028d24a9d6751ff8b12b67e3",
+    "expected-ir.json": "259e04faf16f143ff89084b812e9f519d16c459278c46e1b9dfb1782df41997b"
   },
   "constructorArgs": [
     "0000000000000000000000000000000000000000000000000000000000000000",
     "0n",
-    "c0c3fe0b145addf71ab16a54fe056bd17d2b5f4b913d11e07220e604f108a9e1"
+    "c0c3fe0b145addf71ab16a54fe056bd17d2b5f4b913d11e07220e604f108a9e1",
+    {
+      "$pubkey": "alice"
+    }
   ],
   "spends": [
     {
       "method": "advanceState",
       "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "1n",
         "0xce0e2fe11db4681b4e87109fe19898cd64522bb37dc6549f5b0a137b3bc148af",
@@ -40,6 +44,27 @@
     {
       "method": "advanceState",
       "args": [
+        null,
+        "0x2222222222222222222222222222222222222222222222222222222222222222",
+        "1n",
+        "0xce0e2fe11db4681b4e87109fe19898cd64522bb37dc6549f5b0a137b3bc148af",
+        "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "1000000n",
+        "2000000n",
+        "826940447n",
+        "0x084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5",
+        "0xdbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d98630e1867424e66e8b6d159246db94e3486778136f7e386ff5f001859d6b8484ab042ad79b36e16fe6feca0b57ca795547c49a510754ec5ff2117ce3ca1713505d602fc2d8f795b75ffce1ba31bbe8e1ac5206881268a1dc817c23d16f1f852177",
+        "3n"
+      ],
+      "expect": "reject",
+      "signerKey": "bob",
+      "cryptoNearMiss": true,
+      "note": "F-0200: the accepted call above, signed by bob while owner is alice's key. Before the owner signature was added anyone could make this call"
+    },
+    {
+      "method": "advanceState",
+      "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "1n",
         "0x9cbb2d8cea2bf8e3d96aea6ce328884354eba0a403ed82b269a6d57e38877f9f",
@@ -54,7 +79,10 @@
       "constructorArgs": [
         "0500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
         "0n",
-        "c0c3fe0b145addf71ab16a54fe056bd17d2b5f4b913d11e07220e604f108a9e1"
+        "c0c3fe0b145addf71ab16a54fe056bd17d2b5f4b913d11e07220e604f108a9e1",
+        {
+          "$pubkey": "alice"
+        }
       ],
       "expect": "accept",
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so this 128-byte stateRoot (framed 4c 80) read as EMPTY and the honest transition from it was REJECTED. Now: block 0 -> 1 from the real 128-byte pre-state",
@@ -69,6 +97,7 @@
     {
       "method": "advanceState",
       "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "6n",
         "0xbab283e4f9be71cb5699cdbc323066ed5a7433306422e63ff5318e2d8a67ba90",
@@ -83,15 +112,19 @@
       "constructorArgs": [
         "0500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
         "0n",
-        "c0c3fe0b145addf71ab16a54fe056bd17d2b5f4b913d11e07220e604f108a9e1"
+        "c0c3fe0b145addf71ab16a54fe056bd17d2b5f4b913d11e07220e604f108a9e1",
+        {
+          "$pubkey": "alice"
+        }
       ],
       "cryptoNearMiss": true,
       "expect": "reject",
-      "note": "N-044 ATTACK: on-chain stateRoot is 128 bytes (05 00..00), blockNumber 0. Before the fix the reader took stateRoot as EMPTY and blockNumber as BIN2NUM(05 00..00) = 5, so pre-state '' with block 6 was ACCEPTED \u2014 a transition from a state the covenant never held. The fixed reader sees the real root and refuses it"
+      "note": "N-044 ATTACK: on-chain stateRoot is 128 bytes (05 00..00), blockNumber 0. Before the fix the reader took stateRoot as EMPTY and blockNumber as BIN2NUM(05 00..00) = 5, so pre-state '' with block 6 was ACCEPTED — a transition from a state the covenant never held. The fixed reader sees the real root and refuses it"
     },
     {
       "method": "advanceState",
       "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "1n",
         "0xce0e2fe11db4681b4e87109fe19898cd64522bb37dc6549f5b0a137b3bc148af",
@@ -110,6 +143,7 @@
     {
       "method": "advanceState",
       "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "1n",
         "0xce0e2fe11db4681b4e87109fe19898cd64522bb37dc6549f5b0a137b3bc148af",
@@ -128,6 +162,7 @@
     {
       "method": "advanceState",
       "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "1n",
         "0xce0e2fe11db4681b4e87109fe19898cd64522bb37dc6549f5b0a137b3bc148af",
@@ -142,11 +177,12 @@
       "tamperOutput": true,
       "cryptoNearMiss": true,
       "expect": "reject",
-      "note": "tampered continuation output \u2014 the covenant must bind the new state"
+      "note": "tampered continuation output — the covenant must bind the new state"
     },
     {
       "method": "advanceState",
       "args": [
+        null,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
         "1n",
         "0xce0e2fe11db4681b4e87109fe19898cd64522bb37dc6549f5b0a137b3bc148af",

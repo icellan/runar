@@ -27,58 +27,81 @@
         {
           "name": "t3",
           "value": {
+            "kind": "load_prop",
+            "name": "owner"
+          }
+        },
+        {
+          "name": "t4",
+          "value": {
             "args": [
               "t0",
               "t1",
-              "t2"
+              "t2",
+              "t3"
             ],
             "func": "super",
             "kind": "call"
           }
         },
         {
-          "name": "t4",
+          "name": "t5",
           "value": {
             "kind": "load_prop",
             "name": "stateRoot"
           }
         },
         {
-          "name": "t5",
+          "name": "t6",
           "value": {
             "kind": "update_prop",
             "name": "stateRoot",
-            "value": "t4"
+            "value": "t5"
           }
         },
         {
-          "name": "t6",
+          "name": "t7",
           "value": {
             "kind": "load_prop",
             "name": "blockNumber"
           }
         },
         {
-          "name": "t7",
+          "name": "t8",
           "value": {
             "kind": "update_prop",
             "name": "blockNumber",
-            "value": "t6"
+            "value": "t7"
           }
         },
         {
-          "name": "t8",
+          "name": "t9",
           "value": {
             "kind": "load_prop",
             "name": "verifyingKeyHash"
           }
         },
         {
-          "name": "t9",
+          "name": "t10",
           "value": {
             "kind": "update_prop",
             "name": "verifyingKeyHash",
-            "value": "t8"
+            "value": "t9"
+          }
+        },
+        {
+          "name": "t11",
+          "value": {
+            "kind": "load_prop",
+            "name": "owner"
+          }
+        },
+        {
+          "name": "t12",
+          "value": {
+            "kind": "update_prop",
+            "name": "owner",
+            "value": "t11"
           }
         }
       ],
@@ -96,6 +119,10 @@
         {
           "name": "verifyingKeyHash",
           "type": "ByteString"
+        },
+        {
+          "name": "owner",
+          "type": "PubKey"
         }
       ]
     },
@@ -181,23 +208,25 @@
           "name": "t10",
           "value": {
             "kind": "load_param",
-            "name": "newBlockNumber"
+            "name": "sig"
           }
         },
         {
           "name": "t11",
           "value": {
             "kind": "load_prop",
-            "name": "blockNumber"
+            "name": "owner"
           }
         },
         {
           "name": "t12",
           "value": {
-            "kind": "bin_op",
-            "left": "t10",
-            "op": ">",
-            "right": "t11"
+            "args": [
+              "t10",
+              "t11"
+            ],
+            "func": "checkSig",
+            "kind": "call"
           }
         },
         {
@@ -211,14 +240,14 @@
           "name": "t14",
           "value": {
             "kind": "load_param",
-            "name": "preStateRoot"
+            "name": "newBlockNumber"
           }
         },
         {
           "name": "t15",
           "value": {
             "kind": "load_prop",
-            "name": "stateRoot"
+            "name": "blockNumber"
           }
         },
         {
@@ -226,8 +255,7 @@
           "value": {
             "kind": "bin_op",
             "left": "t14",
-            "op": "===",
-            "result_type": "bytes",
+            "op": ">",
             "right": "t15"
           }
         },
@@ -242,86 +270,117 @@
           "name": "t18",
           "value": {
             "kind": "load_param",
-            "name": "proofFieldA"
+            "name": "preStateRoot"
           }
         },
         {
           "name": "t19",
+          "value": {
+            "kind": "load_prop",
+            "name": "stateRoot"
+          }
+        },
+        {
+          "name": "t20",
+          "value": {
+            "kind": "bin_op",
+            "left": "t18",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t19"
+          }
+        },
+        {
+          "name": "t21",
+          "value": {
+            "kind": "assert",
+            "value": "t20"
+          }
+        },
+        {
+          "name": "t22",
+          "value": {
+            "kind": "load_param",
+            "name": "proofFieldA"
+          }
+        },
+        {
+          "name": "t23",
           "value": {
             "kind": "load_param",
             "name": "proofFieldB"
           }
         },
         {
-          "name": "t20",
+          "name": "t24",
           "value": {
             "args": [
-              "t18",
-              "t19"
+              "t22",
+              "t23"
             ],
             "func": "bbFieldMul",
             "kind": "call"
           }
         },
         {
-          "name": "t21",
+          "name": "t25",
           "value": {
             "kind": "load_param",
             "name": "proofFieldC"
           }
         },
         {
-          "name": "t22",
+          "name": "t26",
           "value": {
             "kind": "bin_op",
-            "left": "t20",
+            "left": "t24",
             "op": "===",
-            "right": "t21"
+            "right": "t25"
           }
         },
         {
-          "name": "t23",
+          "name": "t27",
           "value": {
             "kind": "assert",
-            "value": "t22"
+            "value": "t26"
           }
         },
         {
-          "name": "t24",
+          "name": "t28",
           "value": {
             "kind": "load_param",
             "name": "merkleLeaf"
           }
         },
         {
-          "name": "t25",
+          "name": "t29",
           "value": {
             "kind": "load_param",
             "name": "merkleProof"
           }
         },
         {
-          "name": "t26",
+          "name": "t30",
           "value": {
             "kind": "load_param",
             "name": "merkleIndex"
           }
         },
         {
-          "name": "t27",
+          "name": "t31",
           "value": {
             "kind": "load_const",
             "value": 4
           }
         },
         {
-          "name": "t28",
+          "name": "t32",
           "value": {
             "args": [
-              "t24",
-              "t25",
-              "t26",
-              "t27"
+              "t28",
+              "t29",
+              "t30",
+              "t31"
             ],
             "func": "merkleRootSha256",
             "kind": "call"
@@ -331,63 +390,63 @@
           "name": "computedRoot",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t28"
+            "value": "@ref:t32"
           }
         },
         {
-          "name": "t29",
+          "name": "t33",
           "value": {
             "kind": "load_prop",
             "name": "verifyingKeyHash"
           }
         },
         {
-          "name": "t30",
+          "name": "t34",
           "value": {
             "kind": "bin_op",
             "left": "computedRoot",
             "op": "===",
             "result_type": "bytes",
-            "right": "t29"
+            "right": "t33"
           }
         },
         {
-          "name": "t31",
+          "name": "t35",
           "value": {
             "kind": "assert",
-            "value": "t30"
+            "value": "t34"
           }
         },
         {
-          "name": "t32",
+          "name": "t36",
           "value": {
             "kind": "load_param",
             "name": "preStateRoot"
           }
         },
         {
-          "name": "t33",
+          "name": "t37",
           "value": {
             "kind": "load_param",
             "name": "newStateRoot"
           }
         },
         {
-          "name": "t34",
+          "name": "t38",
           "value": {
             "args": [
-              "t32",
-              "t33"
+              "t36",
+              "t37"
             ],
             "func": "cat",
             "kind": "call"
           }
         },
         {
-          "name": "t35",
+          "name": "t39",
           "value": {
             "args": [
-              "t34"
+              "t38"
             ],
             "func": "hash256",
             "kind": "call"
@@ -397,60 +456,30 @@
           "name": "expectedBatchHash",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t35"
+            "value": "@ref:t39"
           }
         },
         {
-          "name": "t36",
+          "name": "t40",
           "value": {
             "kind": "load_param",
             "name": "batchDataHash"
           }
         },
         {
-          "name": "t37",
+          "name": "t41",
           "value": {
             "kind": "bin_op",
-            "left": "t36",
+            "left": "t40",
             "op": "===",
             "result_type": "bytes",
             "right": "expectedBatchHash"
           }
         },
         {
-          "name": "t38",
-          "value": {
-            "kind": "assert",
-            "value": "t37"
-          }
-        },
-        {
-          "name": "t39",
-          "value": {
-            "kind": "load_param",
-            "name": "newStateRoot"
-          }
-        },
-        {
-          "name": "t40",
-          "value": {
-            "kind": "update_prop",
-            "name": "stateRoot",
-            "value": "t39"
-          }
-        },
-        {
-          "name": "t41",
-          "value": {
-            "kind": "load_param",
-            "name": "newBlockNumber"
-          }
-        },
-        {
           "name": "t42",
           "value": {
-            "kind": "update_prop",
-            "name": "blockNumber",
+            "kind": "assert",
             "value": "t41"
           }
         },
@@ -458,117 +487,111 @@
           "name": "t43",
           "value": {
             "kind": "load_param",
-            "name": "txPreimage"
+            "name": "newStateRoot"
           }
         },
         {
           "name": "t44",
           "value": {
-            "args": [
-              "t43"
-            ],
-            "func": "extractAmount",
-            "kind": "call"
+            "kind": "update_prop",
+            "name": "stateRoot",
+            "value": "t43"
           }
         },
         {
           "name": "t45",
           "value": {
             "kind": "load_param",
-            "name": "_newAmount"
+            "name": "newBlockNumber"
           }
         },
         {
           "name": "t46",
           "value": {
-            "kind": "bin_op",
-            "left": "t45",
-            "op": ">=",
-            "right": "t44"
+            "kind": "update_prop",
+            "name": "blockNumber",
+            "value": "t45"
           }
         },
         {
           "name": "t47",
-          "value": {
-            "kind": "assert",
-            "value": "t46"
-          }
-        },
-        {
-          "name": "t48",
           "value": {
             "kind": "load_param",
             "name": "txPreimage"
           }
         },
         {
-          "name": "t49",
+          "name": "t48",
           "value": {
             "args": [
-              "t48"
+              "t47"
             ],
-            "func": "extractOutpoint",
+            "func": "extractAmount",
             "kind": "call"
+          }
+        },
+        {
+          "name": "t49",
+          "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
           }
         },
         {
           "name": "t50",
           "value": {
-            "args": [
-              "t49"
-            ],
-            "func": "sha256",
-            "kind": "call"
+            "kind": "bin_op",
+            "left": "t49",
+            "op": ">=",
+            "right": "t48"
           }
         },
         {
           "name": "t51",
           "value": {
-            "kind": "update_prop",
-            "name": "_spentOutpointHash",
+            "kind": "assert",
             "value": "t50"
           }
         },
         {
           "name": "t52",
           "value": {
-            "kind": "get_state_script"
-          }
-        },
-        {
-          "name": "t53",
-          "value": {
             "kind": "load_param",
             "name": "txPreimage"
           }
         },
         {
+          "name": "t53",
+          "value": {
+            "args": [
+              "t52"
+            ],
+            "func": "extractOutpoint",
+            "kind": "call"
+          }
+        },
+        {
           "name": "t54",
           "value": {
-            "kind": "load_param",
-            "name": "_newAmount"
+            "args": [
+              "t53"
+            ],
+            "func": "sha256",
+            "kind": "call"
           }
         },
         {
           "name": "t55",
           "value": {
-            "args": [
-              "t53",
-              "t52",
-              "t54"
-            ],
-            "func": "computeStateOutput",
-            "kind": "call"
+            "kind": "update_prop",
+            "name": "_spentOutpointHash",
+            "value": "t54"
           }
         },
         {
           "name": "t56",
           "value": {
-            "args": [
-              "t55"
-            ],
-            "func": "hash256",
-            "kind": "call"
+            "kind": "get_state_script"
           }
         },
         {
@@ -581,35 +604,75 @@
         {
           "name": "t58",
           "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
+          }
+        },
+        {
+          "name": "t59",
+          "value": {
             "args": [
-              "t57"
+              "t57",
+              "t56",
+              "t58"
+            ],
+            "func": "computeStateOutput",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t60",
+          "value": {
+            "args": [
+              "t59"
+            ],
+            "func": "hash256",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t61",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t62",
+          "value": {
+            "args": [
+              "t61"
             ],
             "func": "extractOutputHash",
             "kind": "call"
           }
         },
         {
-          "name": "t59",
+          "name": "t63",
           "value": {
             "kind": "bin_op",
-            "left": "t56",
+            "left": "t60",
             "op": "===",
             "result_type": "bytes",
-            "right": "t58"
+            "right": "t62"
           }
         },
         {
-          "name": "t60",
+          "name": "t64",
           "value": {
             "isAutoInjectedStateCheck": true,
             "kind": "assert",
-            "value": "t59"
+            "value": "t63"
           }
         }
       ],
       "isPublic": true,
       "name": "advanceState",
       "params": [
+        {
+          "name": "sig",
+          "type": "Sig"
+        },
         {
           "name": "newStateRoot",
           "type": "ByteString"
@@ -678,6 +741,11 @@
       "name": "verifyingKeyHash",
       "readonly": true,
       "type": "ByteString"
+    },
+    {
+      "name": "owner",
+      "readonly": true,
+      "type": "PubKey"
     },
     {
       "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
