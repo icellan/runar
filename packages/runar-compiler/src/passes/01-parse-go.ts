@@ -26,6 +26,7 @@ import type {
   PrimitiveTypeName,
   Statement,
   Expression,
+  ArrayLiteralExpr,
   SourceLocation,
 } from '../ir/index.js';
 import type { ParseResult } from './01-parse.js';
@@ -1759,32 +1760,39 @@ class GoParser extends ParserCore<GoToken> {
       // and the legacy bracket-list form (`[a, b, c]`).
       const saved = this.pos;
       this.advance(); // skip '['
-      const isCompositeDims: number[] = [];
+      // The declared lengths, outermost first, as exact decimal text.
+      const dims: string[] = [];
       // Collect all leading `[N]` dimensions.
       if (this.current().type === 'number') {
-        const maybeLen = parseInt(this.current().value, 10);
+        const maybeLen = this.current().value;
         // Peek one more token to see if it's ']'.
         if (this.tokens[this.pos + 1]?.type === ']') {
           // Composite path: consume `N]` plus any additional `[M]` dims.
           this.advance(); // skip number
           this.advance(); // skip ']'
-          isCompositeDims.push(maybeLen);
+          dims.push(maybeLen);
           while (this.current().type === '[' && this.tokens[this.pos + 1]?.type === 'number' && this.tokens[this.pos + 2]?.type === ']') {
             this.advance(); // '['
-            isCompositeDims.push(parseInt(this.advance().value, 10));
+            dims.push(this.advance().value);
             this.advance(); // ']'
           }
           // Consume the element type: `runar.Bigint`, `bool`, etc.
+          let elemType = '';
           if (this.current().type === 'ident' && this.current().value === 'runar' && this.tokens[this.pos + 1]?.type === '.') {
             this.advance(); // runar
             this.advance(); // .
-            this.advance(); // type name
+            elemType = `runar.${this.advance().value}`; // type name
           } else if (this.current().type === 'ident') {
-            this.advance();
+            elemType = this.advance().value;
           }
           // Now expect `{` — composite literal body.
           if (this.current().type === '{') {
-            return this.parseGoBraceLiteral();
+            const lit = this.parseGoBraceLiteral();
+            const problem = goArrayLiteralProblem(lit, dims, elemType);
+            if (problem !== null) {
+              this.errors.push(makeDiagnostic(problem, 'error', { file: this.file, line: t.line, column: t.column }));
+            }
+            return lit;
           }
           // Not a composite literal after all — roll back.
           this.pos = saved;
@@ -1927,7 +1935,7 @@ class GoParser extends ParserCore<GoToken> {
    * Parse a Go composite literal body: `{elem, elem, ...}`. Each element may
    * itself be a nested `{ ... }` for multi-dimensional arrays.
    */
-  private parseGoBraceLiteral(): Expression {
+  private parseGoBraceLiteral(): ArrayLiteralExpr {
     this.expect('{');
     const elements: Expression[] = [];
     while (this.current().type !== '}' && this.current().type !== 'eof') {
@@ -1951,6 +1959,42 @@ class GoParser extends ParserCore<GoToken> {
 export function goPredeclaredShadowMessage(name: string): string {
   return `'${name}' shadows the predeclared constant '${name}'; ` +
     'shadowing true or false is not supported in .runar.go source, rename it';
+}
+
+/**
+ * F-0271 / F-0278 / F-0280 — the type of an array composite literal is checked
+ * against its elements, then dropped (`array_literal` holds the elements
+ * only). Every tier's .runar.go parser emits these verbatim.
+ */
+export function goArrayLiteralCountMessage(declared: string, listed: number): string {
+  return `array literal type declares length ${declared} but the literal lists ${listed}; ` +
+    'list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)';
+}
+export const goArrayLiteralNestingMessage =
+  'array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal';
+export function goArrayLiteralElementTypeMessage(spelled: string): string {
+  return `unsupported array literal element type '${spelled}' in .runar.go source`;
+}
+
+/** The diagnostic for a composite literal that does not match its type, or null. */
+function goArrayLiteralProblem(lit: ArrayLiteralExpr, dims: string[], elemType: string): string | null {
+  // Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+  if (!Object.hasOwn(GO_TYPE_MAP, elemType.replace(/^runar\./, '')) || elemType === 'runar.int64' || elemType === 'runar.bool') {
+    return goArrayLiteralElementTypeMessage(elemType);
+  }
+  return goArrayLiteralMismatch(lit, dims);
+}
+
+/** Compares a literal with the declared lengths, outermost first. */
+function goArrayLiteralMismatch(lit: ArrayLiteralExpr, dims: string[]): string | null {
+  const [declared, ...inner] = dims;
+  if (declared !== String(lit.elements.length)) return goArrayLiteralCountMessage(declared!, lit.elements.length);
+  for (const el of lit.elements) {
+    if ((el.kind === 'array_literal') !== inner.length > 0) return goArrayLiteralNestingMessage;
+    const problem = el.kind === 'array_literal' ? goArrayLiteralMismatch(el, inner) : null;
+    if (problem !== null) return problem;
+  }
+  return null;
 }
 
 /** F-0272 — every tier's .runar.go parser emits this verbatim. */
