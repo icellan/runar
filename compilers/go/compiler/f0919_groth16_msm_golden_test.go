@@ -62,9 +62,6 @@ func TestGroth16WAMSM_F0919_SourceContractGoldenAndRealProof(t *testing.T) {
 			len(raw), got, f0919ScriptLen, f0919ScriptSHA256)
 	}
 
-	if testing.Short() {
-		return
-	}
 	if err := executeArtifactWithWitness(t, art, w); err != nil {
 		t.Fatalf("the real SP1 v6.0.0 proof must be accepted: %v", err)
 	}

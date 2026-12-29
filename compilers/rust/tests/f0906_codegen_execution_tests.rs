@@ -664,6 +664,12 @@ fn f0906_p384_group() {
 /// held to the Go tier instead: SHA-256 of the script hex from the Go emitters
 /// (`codegen.Emit` of `codegen.OptimizeStackOps` of `codegen.EmitEcMul` etc.).
 /// Both sides run the peephole pass, as a real compile does.
+///
+/// A pin says nothing about correctness by itself. Execution of these
+/// primitives lives elsewhere, on TS-compiled bytes that conformance holds
+/// equal across tiers: conformance/witnesses/real-crypto (ec-demo,
+/// p256-primitives, p384-primitives, r1-k1-wallet) and runar-testing's
+/// p256-p384-ecdsa-verify.test.ts. A byte-moving change must re-pin these.
 #[test]
 fn f0906_scalar_ladders_and_ecdsa_match_go_bytes() {
     let pins: [(&str, Plain, &str); 8] = [
