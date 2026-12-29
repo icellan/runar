@@ -810,24 +810,22 @@ pub fn emitArtifactStamped(
     // abi
     try w.writeAll("\"abi\":{");
 
-    // abi.constructor — extract params from the ANF constructor method
+    // abi.constructor — F-0209: the properties without an initial value, in
+    // declaration order, which is what `constructorSlots[].paramIndex` and
+    // `stateFields[].ctorParamIndex` count. The IR's `constructor` method is
+    // not a source for it: no IR rule ties its params to the properties, so a
+    // reordered, short or missing one published an ABI that put deploy
+    // arguments into the wrong slots.
+    const ctor_params = try constructorParams(allocator, anf_program.properties);
+    defer allocator.free(ctor_params);
     try w.writeAll("\"constructor\":{\"params\":[");
-    {
-        var first = true;
-        for (anf_program.methods) |method| {
-            if (std.mem.eql(u8, method.name, "constructor")) {
-                for (method.params) |param| {
-                    if (!first) try w.writeByte(',');
-                    first = false;
-                    try w.writeAll("{\"name\":");
-                    try writeJsonString(w, param.name);
-                    try w.writeAll(",\"type\":");
-                    try writeJsonString(w, param.type_name);
-                    try w.writeByte('}');
-                }
-                break;
-            }
-        }
+    for (ctor_params, 0..) |param, i| {
+        if (i > 0) try w.writeByte(',');
+        try w.writeAll("{\"name\":");
+        try writeJsonString(w, param.name);
+        try w.writeAll(",\"type\":");
+        try writeJsonString(w, param.type_name);
+        try w.writeByte('}');
     }
     try w.writeAll("]},");
 
@@ -1017,14 +1015,7 @@ pub fn emitArtifactStamped(
     // pqPubKeyParams — PQ-F1: constructor params passed directly as a
     // post-quantum verifier's public key, omitted when empty (matches TS).
     {
-        var ctor_names: []const types.ParamNode = &.{};
-        for (anf_program.methods) |method| {
-            if (std.mem.eql(u8, method.name, "constructor")) {
-                ctor_names = method.params;
-                break;
-            }
-        }
-        const pq = try pqPubKeyParams(allocator, anf_program, ctor_names);
+        const pq = try pqPubKeyParams(allocator, anf_program, ctor_params);
         defer allocator.free(pq);
         if (pq.len > 0) {
             try w.writeAll(",\"pqPubKeyParams\":[");
@@ -1134,7 +1125,7 @@ fn pqPubKeyBytes(func: []const u8) ?usize {
 
 const PqWalk = struct {
     allocator: std.mem.Allocator,
-    ctor: []const types.ParamNode,
+    ctor: []const types.ANFProperty,
     prop_of: std.StringHashMapUnmanaged([]const u8) = .empty,
     out: *std.ArrayListUnmanaged(PqPubKeyParam),
 
@@ -1185,7 +1176,7 @@ fn pqLessThan(_: void, a: PqPubKeyParam, b: PqPubKeyParam) bool {
 pub fn pqPubKeyParams(
     allocator: std.mem.Allocator,
     anf_program: types.ANFProgram,
-    ctor: []const types.ParamNode,
+    ctor: []const types.ANFProperty,
 ) ![]PqPubKeyParam {
     var out: std.ArrayListUnmanaged(PqPubKeyParam) = .empty;
     errdefer out.deinit(allocator);
@@ -2128,8 +2119,9 @@ test "emitArtifact — stateful contract with state fields" {
     // Stateful: only non-readonly properties are state fields
     try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0,\"ctorParamIndex\":0}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"contractName\":\"Counter\"") != null);
-    // Constructor params come from the ANF constructor method
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"constructor\":{\"params\":[{\"name\":\"count\",\"type\":\"bigint\"}]}") != null);
+    // F-0209: constructor params come from the properties; this fixture's
+    // constructor method omits `owner`, which has no initial value.
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"constructor\":{\"params\":[{\"name\":\"count\",\"type\":\"bigint\"},{\"name\":\"owner\",\"type\":\"PubKey\"}]}") != null);
 }
 
 test "emitArtifact — state field index is the property's position, as in TS" {
@@ -2297,33 +2289,41 @@ const RegroupEntry = struct {
     initial_value: ?types.ConstValue = null,
 };
 
-/// F-0182: the `abi.constructor.params` position of the argument that seeds
-/// the property at `index`: the deploy-time properties (no initial value)
-/// declared before it, counting the expanded leaves of one FixedArray
-/// (consecutive properties whose outermost chain level names the same base)
-/// as ONE grouped parameter. No source frontend makes a FixedArray
-/// deploy-time, so the grouping only matters for a hand-built IR.
-fn ctorParamIndexOf(props: []const types.ANFProperty, index: usize) usize {
-    var n: usize = 0;
-    var j: usize = 0;
-    while (j < index and j < props.len) : (j += 1) {
-        if (props[j].initial_value != null) continue;
-        if (chainBase(props[j])) |b| {
-            if (j > 0 and props[j - 1].initial_value == null) {
-                if (chainBase(props[j - 1])) |pb| {
-                    if (std.mem.eql(u8, pb, b)) continue;
-                }
-            }
-        }
-        n += 1;
+/// F-0209: the constructor parameters, one per property without an initial
+/// value. Caller frees the slice.
+///
+/// An uninitialized FixedArray leaf is refused. No source frontend makes a
+/// FixedArray deploy-time, so only a hand-built IR has one. Grouping the leaves
+/// into one parameter would give the ABI fewer entries than the slots count.
+/// The Ruby and Python SDKs index the grouped arguments with the slot's
+/// `paramIndex` as it stands, and then splice a later argument into the slot.
+fn constructorParams(allocator: std.mem.Allocator, props: []const types.ANFProperty) ![]types.ANFProperty {
+    var out: std.ArrayListUnmanaged(types.ANFProperty) = .empty;
+    errdefer out.deinit(allocator);
+    for (props) |p| {
+        if (p.initial_value != null) continue;
+        if (p.synthetic_array_chain) |chain| if (chain.len > 0) {
+            std.log.warn(
+                "property '{s}' is an element of FixedArray '{s}' and has no initial value: a constructor parameter cannot be a FixedArray",
+                .{ p.name, chain[0].base },
+            );
+            return error.UninitializedFixedArrayProperty;
+        };
+        try out.append(allocator, p);
     }
-    return n;
+    return out.toOwnedSlice(allocator);
 }
 
-fn chainBase(p: types.ANFProperty) ?[]const u8 {
-    const chain = p.synthetic_array_chain orelse return null;
-    if (chain.len == 0) return null;
-    return chain[0].base;
+/// F-0182: the `abi.constructor.params` position of the argument that seeds
+/// the property at `index`: the deploy-time properties (no initial value)
+/// declared before it. FixedArray leaves never count: `constructorParams`
+/// refuses one without an initial value.
+fn ctorParamIndexOf(props: []const types.ANFProperty, index: usize) usize {
+    var n: usize = 0;
+    for (props[0..index]) |p| {
+        if (p.initial_value == null) n += 1;
+    }
+    return n;
 }
 
 fn regroupStateFields(allocator: std.mem.Allocator, props: []const types.ANFProperty) ![]RegroupEntry {

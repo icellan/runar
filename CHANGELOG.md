@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry (or, at the top level of `sign_envelope`, the earlier one) and signed the rest; the second wrote the key twice.
 - A Hash without such a pair gives the same bytes as before.
 
+### Zig compiler (`compile-ir`): the constructor ABI follows the properties (F-0209)
+
+- `abi.constructor.params` and `pqPubKeyParams` of an artifact compiled from an ANF IR list the properties without an
+  initial value, as in the other compilers. Zig copied the params of the IR's `constructor` method, so an IR with those
+  swapped, cut short or missing published an ABI that put deploy arguments into the wrong constructor slots. A
+  contract source whose constructor params have other names than the properties also gets the property names in the ABI,
+  as in the Go, Rust, Python, Ruby and Java compilers; positions, types and slots stay the same.
+- An IR with a FixedArray element property that has no initial value is refused. `constructorSlots[].paramIndex` counts
+  every element, and an ABI with the array as one parameter would not. No source frontend emits such an IR.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly
