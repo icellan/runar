@@ -32,8 +32,8 @@
         "mergeBalance": "0n"
       },
       "templateHash": {
-        "hash256": "1943bbed3b6a7e809db7fb4cf26d1a6215c9a9cc9fbe8c60c0274361a98d784b",
-        "codePartByteLength": 3070,
+        "hash256": "765589c80ac20c4a62589af36bc96b50b5eda24d76475c8ee188d34ccbf61afc",
+        "codePartByteLength": 3307,
         "slots": [
           {
             "param": "tokenId",
@@ -74,8 +74,8 @@
         "mergeBalance": "0n"
       },
       "templateHash": {
-        "hash256": "1943bbed3b6a7e809db7fb4cf26d1a6215c9a9cc9fbe8c60c0274361a98d784b",
-        "codePartByteLength": 3070,
+        "hash256": "765589c80ac20c4a62589af36bc96b50b5eda24d76475c8ee188d34ccbf61afc",
+        "codePartByteLength": 3307,
         "slots": [
           {
             "param": "tokenId",
@@ -136,7 +136,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "4b514e0da98ba17c43b6aab72934fd84d17403d960ec2d251656a5be7ab6a680",
-    "expected-ir.json": "d42c20113fdabb76465067584a5d0dcc03bfe08b361ac59408d6dbc6d98061bc"
+    "expected-script.hex": "f7434e07ab51c262906a9f8e132fc0670af2e0cd9573d7e35e20313641dea926",
+    "expected-ir.json": "77f32c24a1616b112f6e4c25fbdd51a1395de7eab2d56a2c9ff5ee1f07efcc48"
   }
 }

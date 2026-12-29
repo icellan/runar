@@ -50,7 +50,7 @@ basename.
 | `packages/runar-java/src/test/resources/artifacts/fund-acp.runar.json` | `fund-acp/Fund.runar.ts` (`@sighash ALL\|ANYONECANPAY\|FORKID`) | TS API | none |
 | `packages/runar-java/src/test/resources/artifacts/fund-default.runar.json` | `fund-default/Fund.runar.ts` | TS API | none |
 | `packages/runar-java/src/test/resources/artifacts/sat-counter.runar.json` | `SatCounter.runar.ts` | TS API | none |
-| `packages/runar-java/src/test/resources/artifacts/token-ft.runar.json` | `examples/ts/token-ft/FungibleTokenExample.runar.ts` (HEAD, W8 `merge` ABI) | TS API, fold ON (fold OFF differs: 3044 vs 3035 B) | none |
+| `packages/runar-java/src/test/resources/artifacts/token-ft.runar.json` | `examples/ts/token-ft/FungibleTokenExample.runar.ts` (HEAD, W8 `merge` ABI) | TS API, fold ON (fold OFF differs: 3319 vs 3307 B) | none |
 | `packages/runar-java/src/test/resources/artifacts/raw-output.runar.json` | `examples/ts/add-raw-output/RawOutputTest.runar.ts` | Go `--source ../../examples/ts/...`, cwd `packages/runar-java` | none |
 | `packages/runar-java/src/test/resources/artifacts/stateful-counter.runar.json` | `examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java` | Java `--source ... --disable-constant-folding --emit-artifact`, cwd repo root | `compilerVersion` `-java` suffix removed (bump-version.sh `--check` pins the bare version, N-157) |
 | `packages/runar-zig/src/fixtures/satcounter-artifact.json` | `SatCounter.runar.ts` (see note) | Zig `--source SatCounter.runar.ts`, cwd here | drop `sourceMap`; strip every ANF `sourceLoc` |

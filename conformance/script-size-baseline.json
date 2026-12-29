@@ -46,7 +46,7 @@
     "if-without-else": 27,
     "if-without-else-multi-temp": 266,
     "integer-boundary": 60,
-    "intent-current-block-height": 709,
+    "intent-current-block-height": 733,
     "intent-output-p2pkh": 508,
     "intent-prev-output-script": 694,
     "loop-if-merged-locals": 1507,
@@ -105,7 +105,7 @@
     "stateful-wots-gate": 20273,
     "terminal-varlen-read": 1496,
     "ternary-expression": 48,
-    "token-ft": 3079,
+    "token-ft": 3319,
     "token-nft": 1165
   }
 }

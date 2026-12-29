@@ -1,9 +1,9 @@
 {
   "fixture": "intent-current-block-height",
   "kind": "stateful",
-  "note": "spend(): currentBlockHeight() (nLockTime read as a block height, pinned < 500000000 by the compiler at every call) must be <= deadline, then count++. The call nLockTime is threaded via CallOptions.locktime. Real checkPreimage continuation. The deadline is far in the future so the timestamp-domain spend is refused by the currentBlockHeight pin alone.",
+  "note": "spend(): currentBlockHeight() (the nLockTime the spender writes, pinned < 500000000 by the compiler at every call) must be >= deadline and nSequence must not be final, then count++ (F-0258). The call nLockTime is threaded via CallOptions.locktime. Real checkPreimage continuation. Spend sees no chain height: that a non-final transaction waits for its nLockTime is a consensus rule outside the script.",
   "constructorArgs": [
-    "2000000000n",
+    "800000n",
     "1n"
   ],
   "signerKey": "alice",
@@ -11,9 +11,9 @@
     {
       "method": "spend",
       "args": [],
-      "lockTime": 500000,
+      "lockTime": 800000,
       "expect": "accept",
-      "note": "height 500000 <= deadline 2000000000, count 1->2",
+      "note": "nLockTime 800000 = deadline 800000, count 1->2",
       "expectedState": {
         "count": "2n",
         "_spentOutpointHash": {
@@ -24,14 +24,29 @@
     {
       "method": "spend",
       "args": [],
-      "lockTime": 500000000,
+      "lockTime": 799999,
       "expect": "reject",
-      "note": "nLockTime 500000000 is a Unix timestamp: refused by the currentBlockHeight() height-domain pin although it is below the deadline"
+      "note": "a spend that names a height below the deadline"
     },
     {
       "method": "spend",
       "args": [],
-      "lockTime": 500000,
+      "lockTime": 800000,
+      "sequence": 4294967295,
+      "expect": "reject",
+      "note": "an all-final spend, for which consensus ignores nLockTime"
+    },
+    {
+      "method": "spend",
+      "args": [],
+      "lockTime": 500000000,
+      "expect": "reject",
+      "note": "nLockTime 500000000 is a Unix timestamp: refused by the currentBlockHeight() height-domain pin although it is above the deadline"
+    },
+    {
+      "method": "spend",
+      "args": [],
+      "lockTime": 800000,
       "tamperOutput": true,
       "cryptoNearMiss": true,
       "expect": "reject",
@@ -39,7 +54,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "743caccf52cf93bd1bc8f3ed3e8ea943a3da837043a9a336516acf1064699ee3",
-    "expected-ir.json": "31b81806b854ece8cdb78093e017c629d8a41d3bcec60189d122a5c6cf27a285"
+    "expected-script.hex": "aee6d347e875d87965261679b341d71228533e284b0383539459dcc87fb35cd1",
+    "expected-ir.json": "1f375f22db44bae85426eeb7aac469649473e5a5811458b9a2af6a36d7df004b"
   }
 }

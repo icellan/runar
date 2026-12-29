@@ -1584,7 +1584,7 @@
           "name": "t63",
           "value": {
             "kind": "load_const",
-            "value": 0
+            "value": 1
           }
         },
         {
@@ -1592,7 +1592,7 @@
           "value": {
             "kind": "bin_op",
             "left": "companionVout",
-            "op": "===",
+            "op": "<=",
             "right": "t63"
           }
         },
@@ -1775,7 +1775,7 @@
           }
         },
         {
-          "name": "t102",
+          "name": "t117",
           "value": {
             "cond": "t84",
             "else": [],
@@ -1863,7 +1863,7 @@
                 "value": {
                   "kind": "bin_op",
                   "left": "sl",
-                  "op": "<",
+                  "op": "<=",
                   "right": "t92"
                 }
               },
@@ -1878,322 +1878,342 @@
                 "name": "t95",
                 "value": {
                   "kind": "load_const",
-                  "value": 36
+                  "value": 253
                 }
               },
               {
                 "name": "t96",
                 "value": {
                   "kind": "bin_op",
-                  "left": "off",
-                  "op": "+",
+                  "left": "sl",
+                  "op": "===",
                   "right": "t95"
                 }
               },
               {
-                "name": "t97",
+                "name": "t109",
                 "value": {
-                  "kind": "load_const",
-                  "value": 1
+                  "cond": "t96",
+                  "else": [
+                    {
+                      "name": "__merge$0",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:sl"
+                      }
+                    },
+                    {
+                      "name": "__merge$1",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:off"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$0"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$1"
+                      }
+                    }
+                  ],
+                  "kind": "if",
+                  "results": [
+                    "sl",
+                    "off"
+                  ],
+                  "then": [
+                    {
+                      "name": "t97",
+                      "value": {
+                        "kind": "load_param",
+                        "name": "otherParentTx"
+                      }
+                    },
+                    {
+                      "name": "t98",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 37
+                      }
+                    },
+                    {
+                      "name": "t99",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "off",
+                        "op": "+",
+                        "right": "t98"
+                      }
+                    },
+                    {
+                      "name": "t100",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 2
+                      }
+                    },
+                    {
+                      "name": "t101",
+                      "value": {
+                        "args": [
+                          "t97",
+                          "t99",
+                          "t100"
+                        ],
+                        "func": "substr",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "t102",
+                      "value": {
+                        "args": [
+                          "t101",
+                          "pad00"
+                        ],
+                        "func": "cat",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "t103",
+                      "value": {
+                        "args": [
+                          "t102"
+                        ],
+                        "func": "bin2num",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:t103"
+                      }
+                    },
+                    {
+                      "name": "t104",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 253
+                      }
+                    },
+                    {
+                      "name": "t105",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "sl",
+                        "op": ">=",
+                        "right": "t104"
+                      }
+                    },
+                    {
+                      "name": "t106",
+                      "value": {
+                        "kind": "assert",
+                        "value": "t105"
+                      }
+                    },
+                    {
+                      "name": "t107",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 2
+                      }
+                    },
+                    {
+                      "name": "t108",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "off",
+                        "op": "+",
+                        "right": "t107"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:t108"
+                      }
+                    },
+                    {
+                      "name": "__merge$0",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:sl"
+                      }
+                    },
+                    {
+                      "name": "__merge$1",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:off"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$0"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$1"
+                      }
+                    }
+                  ]
                 }
               },
               {
-                "name": "t98",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "t96",
-                  "op": "+",
-                  "right": "t97"
-                }
-              },
-              {
-                "name": "t99",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "t98",
-                  "op": "+",
-                  "right": "sl"
-                }
-              },
-              {
-                "name": "t100",
-                "value": {
-                  "kind": "load_const",
-                  "value": 4
-                }
-              },
-              {
-                "name": "t101",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "t99",
-                  "op": "+",
-                  "right": "t100"
-                }
-              },
-              {
-                "name": "off",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:t101"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "name": "t103",
-          "value": {
-            "kind": "load_const",
-            "value": 1
-          }
-        },
-        {
-          "name": "t104",
-          "value": {
-            "kind": "bin_op",
-            "left": "t103",
-            "op": "<",
-            "right": "inCount"
-          }
-        },
-        {
-          "name": "t122",
-          "value": {
-            "cond": "t104",
-            "else": [],
-            "kind": "if",
-            "then": [
-              {
-                "name": "t105",
-                "value": {
-                  "kind": "load_param",
-                  "name": "otherParentTx"
-                }
-              },
-              {
-                "name": "t106",
+                "name": "t110",
                 "value": {
                   "kind": "load_const",
                   "value": 36
                 }
               },
               {
-                "name": "t107",
+                "name": "t111",
                 "value": {
                   "kind": "bin_op",
                   "left": "off",
                   "op": "+",
-                  "right": "t106"
-                }
-              },
-              {
-                "name": "t108",
-                "value": {
-                  "kind": "load_const",
-                  "value": 1
-                }
-              },
-              {
-                "name": "t109",
-                "value": {
-                  "args": [
-                    "t105",
-                    "t107",
-                    "t108"
-                  ],
-                  "func": "substr",
-                  "kind": "call"
-                }
-              },
-              {
-                "name": "t110",
-                "value": {
-                  "args": [
-                    "t109",
-                    "pad00"
-                  ],
-                  "func": "cat",
-                  "kind": "call"
-                }
-              },
-              {
-                "name": "t111",
-                "value": {
-                  "args": [
-                    "t110"
-                  ],
-                  "func": "bin2num",
-                  "kind": "call"
-                }
-              },
-              {
-                "name": "sl",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:t111"
+                  "right": "t110"
                 }
               },
               {
                 "name": "t112",
                 "value": {
                   "kind": "load_const",
-                  "value": 253
+                  "value": 1
                 }
               },
               {
                 "name": "t113",
                 "value": {
                   "kind": "bin_op",
-                  "left": "sl",
-                  "op": "<",
+                  "left": "t111",
+                  "op": "+",
                   "right": "t112"
                 }
               },
               {
                 "name": "t114",
                 "value": {
-                  "kind": "assert",
-                  "value": "t113"
+                  "kind": "bin_op",
+                  "left": "t113",
+                  "op": "+",
+                  "right": "sl"
                 }
               },
               {
                 "name": "t115",
                 "value": {
                   "kind": "load_const",
-                  "value": 36
+                  "value": 4
                 }
               },
               {
                 "name": "t116",
                 "value": {
                   "kind": "bin_op",
-                  "left": "off",
+                  "left": "t114",
                   "op": "+",
                   "right": "t115"
-                }
-              },
-              {
-                "name": "t117",
-                "value": {
-                  "kind": "load_const",
-                  "value": 1
-                }
-              },
-              {
-                "name": "t118",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "t116",
-                  "op": "+",
-                  "right": "t117"
-                }
-              },
-              {
-                "name": "t119",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "t118",
-                  "op": "+",
-                  "right": "sl"
-                }
-              },
-              {
-                "name": "t120",
-                "value": {
-                  "kind": "load_const",
-                  "value": 4
-                }
-              },
-              {
-                "name": "t121",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "t119",
-                  "op": "+",
-                  "right": "t120"
                 }
               },
               {
                 "name": "off",
                 "value": {
                   "kind": "load_const",
-                  "value": "@ref:t121"
+                  "value": "@ref:t116"
                 }
               }
             ]
           }
         },
         {
-          "name": "t123",
+          "name": "t118",
           "value": {
             "kind": "load_const",
-            "value": 2
+            "value": 1
           }
         },
         {
-          "name": "t124",
+          "name": "t119",
           "value": {
             "kind": "bin_op",
-            "left": "t123",
+            "left": "t118",
             "op": "<",
             "right": "inCount"
           }
         },
         {
-          "name": "t142",
+          "name": "t152",
           "value": {
-            "cond": "t124",
+            "cond": "t119",
             "else": [],
             "kind": "if",
             "then": [
               {
-                "name": "t125",
+                "name": "t120",
                 "value": {
                   "kind": "load_param",
                   "name": "otherParentTx"
                 }
               },
               {
-                "name": "t126",
+                "name": "t121",
                 "value": {
                   "kind": "load_const",
                   "value": 36
                 }
               },
               {
-                "name": "t127",
+                "name": "t122",
                 "value": {
                   "kind": "bin_op",
                   "left": "off",
                   "op": "+",
-                  "right": "t126"
+                  "right": "t121"
                 }
               },
               {
-                "name": "t128",
+                "name": "t123",
                 "value": {
                   "kind": "load_const",
                   "value": 1
                 }
               },
               {
-                "name": "t129",
+                "name": "t124",
                 "value": {
                   "args": [
-                    "t125",
-                    "t127",
-                    "t128"
+                    "t120",
+                    "t122",
+                    "t123"
                   ],
                   "func": "substr",
                   "kind": "call"
                 }
               },
               {
-                "name": "t130",
+                "name": "t125",
                 "value": {
                   "args": [
-                    "t129",
+                    "t124",
                     "pad00"
                   ],
                   "func": "cat",
@@ -2201,10 +2221,10 @@
                 }
               },
               {
-                "name": "t131",
+                "name": "t126",
                 "value": {
                   "args": [
-                    "t130"
+                    "t125"
                   ],
                   "func": "bin2num",
                   "kind": "call"
@@ -2214,471 +2234,372 @@
                 "name": "sl",
                 "value": {
                   "kind": "load_const",
-                  "value": "@ref:t131"
+                  "value": "@ref:t126"
                 }
               },
               {
-                "name": "t132",
+                "name": "t127",
                 "value": {
                   "kind": "load_const",
                   "value": 253
                 }
               },
               {
-                "name": "t133",
+                "name": "t128",
                 "value": {
                   "kind": "bin_op",
                   "left": "sl",
-                  "op": "<",
-                  "right": "t132"
+                  "op": "<=",
+                  "right": "t127"
                 }
               },
               {
-                "name": "t134",
+                "name": "t129",
                 "value": {
                   "kind": "assert",
-                  "value": "t133"
+                  "value": "t128"
                 }
               },
               {
-                "name": "t135",
+                "name": "t130",
+                "value": {
+                  "kind": "load_const",
+                  "value": 253
+                }
+              },
+              {
+                "name": "t131",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "sl",
+                  "op": "===",
+                  "right": "t130"
+                }
+              },
+              {
+                "name": "t144",
+                "value": {
+                  "cond": "t131",
+                  "else": [
+                    {
+                      "name": "__merge$0",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:sl"
+                      }
+                    },
+                    {
+                      "name": "__merge$1",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:off"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$0"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$1"
+                      }
+                    }
+                  ],
+                  "kind": "if",
+                  "results": [
+                    "sl",
+                    "off"
+                  ],
+                  "then": [
+                    {
+                      "name": "t132",
+                      "value": {
+                        "kind": "load_param",
+                        "name": "otherParentTx"
+                      }
+                    },
+                    {
+                      "name": "t133",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 37
+                      }
+                    },
+                    {
+                      "name": "t134",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "off",
+                        "op": "+",
+                        "right": "t133"
+                      }
+                    },
+                    {
+                      "name": "t135",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 2
+                      }
+                    },
+                    {
+                      "name": "t136",
+                      "value": {
+                        "args": [
+                          "t132",
+                          "t134",
+                          "t135"
+                        ],
+                        "func": "substr",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "t137",
+                      "value": {
+                        "args": [
+                          "t136",
+                          "pad00"
+                        ],
+                        "func": "cat",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "t138",
+                      "value": {
+                        "args": [
+                          "t137"
+                        ],
+                        "func": "bin2num",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:t138"
+                      }
+                    },
+                    {
+                      "name": "t139",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 253
+                      }
+                    },
+                    {
+                      "name": "t140",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "sl",
+                        "op": ">=",
+                        "right": "t139"
+                      }
+                    },
+                    {
+                      "name": "t141",
+                      "value": {
+                        "kind": "assert",
+                        "value": "t140"
+                      }
+                    },
+                    {
+                      "name": "t142",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 2
+                      }
+                    },
+                    {
+                      "name": "t143",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "off",
+                        "op": "+",
+                        "right": "t142"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:t143"
+                      }
+                    },
+                    {
+                      "name": "__merge$0",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:sl"
+                      }
+                    },
+                    {
+                      "name": "__merge$1",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:off"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$0"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$1"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "t145",
                 "value": {
                   "kind": "load_const",
                   "value": 36
                 }
               },
               {
-                "name": "t136",
+                "name": "t146",
                 "value": {
                   "kind": "bin_op",
                   "left": "off",
                   "op": "+",
-                  "right": "t135"
+                  "right": "t145"
                 }
               },
               {
-                "name": "t137",
+                "name": "t147",
                 "value": {
                   "kind": "load_const",
                   "value": 1
                 }
               },
               {
-                "name": "t138",
+                "name": "t148",
                 "value": {
                   "kind": "bin_op",
-                  "left": "t136",
+                  "left": "t146",
                   "op": "+",
-                  "right": "t137"
+                  "right": "t147"
                 }
               },
               {
-                "name": "t139",
+                "name": "t149",
                 "value": {
                   "kind": "bin_op",
-                  "left": "t138",
+                  "left": "t148",
                   "op": "+",
                   "right": "sl"
                 }
               },
               {
-                "name": "t140",
+                "name": "t150",
                 "value": {
                   "kind": "load_const",
                   "value": 4
                 }
               },
               {
-                "name": "t141",
+                "name": "t151",
                 "value": {
                   "kind": "bin_op",
-                  "left": "t139",
+                  "left": "t149",
                   "op": "+",
-                  "right": "t140"
+                  "right": "t150"
                 }
               },
               {
                 "name": "off",
                 "value": {
                   "kind": "load_const",
-                  "value": "@ref:t141"
+                  "value": "@ref:t151"
                 }
               }
             ]
           }
         },
         {
-          "name": "t143",
-          "value": {
-            "kind": "load_param",
-            "name": "otherParentTx"
-          }
-        },
-        {
-          "name": "t144",
+          "name": "t153",
           "value": {
             "kind": "load_const",
-            "value": 1
+            "value": 2
           }
         },
         {
-          "name": "t145",
-          "value": {
-            "args": [
-              "t143",
-              "off",
-              "t144"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t146",
-          "value": {
-            "args": [
-              "t145",
-              "pad00"
-            ],
-            "func": "cat",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t147",
-          "value": {
-            "args": [
-              "t146"
-            ],
-            "func": "bin2num",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "outCountMarker",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t147"
-          }
-        },
-        {
-          "name": "outCount",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:outCountMarker"
-          }
-        },
-        {
-          "name": "t148",
-          "value": {
-            "kind": "load_const",
-            "value": 1
-          }
-        },
-        {
-          "name": "outCountSize",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t148"
-          }
-        },
-        {
-          "name": "t149",
-          "value": {
-            "kind": "load_const",
-            "value": 253
-          }
-        },
-        {
-          "name": "t150",
+          "name": "t154",
           "value": {
             "kind": "bin_op",
-            "left": "outCountMarker",
-            "op": "===",
-            "right": "t149"
+            "left": "t153",
+            "op": "<",
+            "right": "inCount"
           }
         },
         {
-          "name": "t162",
+          "name": "t187",
           "value": {
-            "cond": "t150",
-            "else": [
-              {
-                "name": "__merge$0",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCount"
-                }
-              },
-              {
-                "name": "__merge$1",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCountSize"
-                }
-              },
-              {
-                "name": "outCount",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$0"
-                }
-              },
-              {
-                "name": "outCountSize",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$1"
-                }
-              }
-            ],
+            "cond": "t154",
+            "else": [],
             "kind": "if",
-            "results": [
-              "outCount",
-              "outCountSize"
-            ],
             "then": [
               {
-                "name": "t151",
+                "name": "t155",
                 "value": {
                   "kind": "load_param",
                   "name": "otherParentTx"
                 }
               },
               {
-                "name": "t152",
-                "value": {
-                  "kind": "load_const",
-                  "value": 1
-                }
-              },
-              {
-                "name": "t153",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "off",
-                  "op": "+",
-                  "right": "t152"
-                }
-              },
-              {
-                "name": "t154",
-                "value": {
-                  "kind": "load_const",
-                  "value": 2
-                }
-              },
-              {
-                "name": "t155",
-                "value": {
-                  "args": [
-                    "t151",
-                    "t153",
-                    "t154"
-                  ],
-                  "func": "substr",
-                  "kind": "call"
-                }
-              },
-              {
                 "name": "t156",
                 "value": {
-                  "args": [
-                    "t155",
-                    "pad00"
-                  ],
-                  "func": "cat",
-                  "kind": "call"
+                  "kind": "load_const",
+                  "value": 36
                 }
               },
               {
                 "name": "t157",
                 "value": {
-                  "args": [
-                    "t156"
-                  ],
-                  "func": "bin2num",
-                  "kind": "call"
-                }
-              },
-              {
-                "name": "outCount",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:t157"
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t156"
                 }
               },
               {
                 "name": "t158",
                 "value": {
                   "kind": "load_const",
-                  "value": 253
+                  "value": 1
                 }
               },
               {
                 "name": "t159",
                 "value": {
-                  "kind": "bin_op",
-                  "left": "outCount",
-                  "op": ">=",
-                  "right": "t158"
-                }
-              },
-              {
-                "name": "t160",
-                "value": {
-                  "kind": "assert",
-                  "value": "t159"
-                }
-              },
-              {
-                "name": "t161",
-                "value": {
-                  "kind": "load_const",
-                  "value": 3
-                }
-              },
-              {
-                "name": "outCountSize",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:t161"
-                }
-              },
-              {
-                "name": "__merge$0",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCount"
-                }
-              },
-              {
-                "name": "__merge$1",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCountSize"
-                }
-              },
-              {
-                "name": "outCount",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$0"
-                }
-              },
-              {
-                "name": "outCountSize",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$1"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "name": "t163",
-          "value": {
-            "kind": "load_const",
-            "value": 254
-          }
-        },
-        {
-          "name": "t164",
-          "value": {
-            "kind": "bin_op",
-            "left": "outCountMarker",
-            "op": "===",
-            "right": "t163"
-          }
-        },
-        {
-          "name": "t176",
-          "value": {
-            "cond": "t164",
-            "else": [
-              {
-                "name": "__merge$0",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCount"
-                }
-              },
-              {
-                "name": "__merge$1",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCountSize"
-                }
-              },
-              {
-                "name": "outCount",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$0"
-                }
-              },
-              {
-                "name": "outCountSize",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$1"
-                }
-              }
-            ],
-            "kind": "if",
-            "results": [
-              "outCount",
-              "outCountSize"
-            ],
-            "then": [
-              {
-                "name": "t165",
-                "value": {
-                  "kind": "load_param",
-                  "name": "otherParentTx"
-                }
-              },
-              {
-                "name": "t166",
-                "value": {
-                  "kind": "load_const",
-                  "value": 1
-                }
-              },
-              {
-                "name": "t167",
-                "value": {
-                  "kind": "bin_op",
-                  "left": "off",
-                  "op": "+",
-                  "right": "t166"
-                }
-              },
-              {
-                "name": "t168",
-                "value": {
-                  "kind": "load_const",
-                  "value": 4
-                }
-              },
-              {
-                "name": "t169",
-                "value": {
                   "args": [
-                    "t165",
-                    "t167",
-                    "t168"
+                    "t155",
+                    "t157",
+                    "t158"
                   ],
                   "func": "substr",
                   "kind": "call"
                 }
               },
               {
-                "name": "t170",
+                "name": "t160",
                 "value": {
                   "args": [
-                    "t169",
+                    "t159",
                     "pad00"
                   ],
                   "func": "cat",
@@ -2686,158 +2607,253 @@
                 }
               },
               {
-                "name": "t171",
+                "name": "t161",
                 "value": {
                   "args": [
-                    "t170"
+                    "t160"
                   ],
                   "func": "bin2num",
                   "kind": "call"
                 }
               },
               {
-                "name": "outCount",
+                "name": "sl",
                 "value": {
                   "kind": "load_const",
-                  "value": "@ref:t171"
+                  "value": "@ref:t161"
                 }
               },
               {
-                "name": "t172",
+                "name": "t162",
                 "value": {
                   "kind": "load_const",
-                  "value": 65535
+                  "value": 253
                 }
               },
               {
-                "name": "t173",
+                "name": "t163",
                 "value": {
                   "kind": "bin_op",
-                  "left": "outCount",
-                  "op": ">",
-                  "right": "t172"
+                  "left": "sl",
+                  "op": "<=",
+                  "right": "t162"
                 }
               },
               {
-                "name": "t174",
+                "name": "t164",
                 "value": {
                   "kind": "assert",
-                  "value": "t173"
+                  "value": "t163"
                 }
               },
               {
-                "name": "t175",
+                "name": "t165",
                 "value": {
                   "kind": "load_const",
-                  "value": 5
+                  "value": 253
                 }
               },
               {
-                "name": "outCountSize",
+                "name": "t166",
                 "value": {
-                  "kind": "load_const",
-                  "value": "@ref:t175"
+                  "kind": "bin_op",
+                  "left": "sl",
+                  "op": "===",
+                  "right": "t165"
                 }
               },
-              {
-                "name": "__merge$0",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCount"
-                }
-              },
-              {
-                "name": "__merge$1",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCountSize"
-                }
-              },
-              {
-                "name": "outCount",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$0"
-                }
-              },
-              {
-                "name": "outCountSize",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$1"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "name": "t177",
-          "value": {
-            "kind": "load_const",
-            "value": 255
-          }
-        },
-        {
-          "name": "t178",
-          "value": {
-            "kind": "bin_op",
-            "left": "outCountMarker",
-            "op": "===",
-            "right": "t177"
-          }
-        },
-        {
-          "name": "t190",
-          "value": {
-            "cond": "t178",
-            "else": [
-              {
-                "name": "__merge$0",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCount"
-                }
-              },
-              {
-                "name": "__merge$1",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:outCountSize"
-                }
-              },
-              {
-                "name": "outCount",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$0"
-                }
-              },
-              {
-                "name": "outCountSize",
-                "value": {
-                  "kind": "load_const",
-                  "value": "@ref:__merge$1"
-                }
-              }
-            ],
-            "kind": "if",
-            "results": [
-              "outCount",
-              "outCountSize"
-            ],
-            "then": [
               {
                 "name": "t179",
                 "value": {
-                  "kind": "load_param",
-                  "name": "otherParentTx"
+                  "cond": "t166",
+                  "else": [
+                    {
+                      "name": "__merge$0",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:sl"
+                      }
+                    },
+                    {
+                      "name": "__merge$1",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:off"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$0"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$1"
+                      }
+                    }
+                  ],
+                  "kind": "if",
+                  "results": [
+                    "sl",
+                    "off"
+                  ],
+                  "then": [
+                    {
+                      "name": "t167",
+                      "value": {
+                        "kind": "load_param",
+                        "name": "otherParentTx"
+                      }
+                    },
+                    {
+                      "name": "t168",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 37
+                      }
+                    },
+                    {
+                      "name": "t169",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "off",
+                        "op": "+",
+                        "right": "t168"
+                      }
+                    },
+                    {
+                      "name": "t170",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 2
+                      }
+                    },
+                    {
+                      "name": "t171",
+                      "value": {
+                        "args": [
+                          "t167",
+                          "t169",
+                          "t170"
+                        ],
+                        "func": "substr",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "t172",
+                      "value": {
+                        "args": [
+                          "t171",
+                          "pad00"
+                        ],
+                        "func": "cat",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "t173",
+                      "value": {
+                        "args": [
+                          "t172"
+                        ],
+                        "func": "bin2num",
+                        "kind": "call"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:t173"
+                      }
+                    },
+                    {
+                      "name": "t174",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 253
+                      }
+                    },
+                    {
+                      "name": "t175",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "sl",
+                        "op": ">=",
+                        "right": "t174"
+                      }
+                    },
+                    {
+                      "name": "t176",
+                      "value": {
+                        "kind": "assert",
+                        "value": "t175"
+                      }
+                    },
+                    {
+                      "name": "t177",
+                      "value": {
+                        "kind": "load_const",
+                        "value": 2
+                      }
+                    },
+                    {
+                      "name": "t178",
+                      "value": {
+                        "kind": "bin_op",
+                        "left": "off",
+                        "op": "+",
+                        "right": "t177"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:t178"
+                      }
+                    },
+                    {
+                      "name": "__merge$0",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:sl"
+                      }
+                    },
+                    {
+                      "name": "__merge$1",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:off"
+                      }
+                    },
+                    {
+                      "name": "sl",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$0"
+                      }
+                    },
+                    {
+                      "name": "off",
+                      "value": {
+                        "kind": "load_const",
+                        "value": "@ref:__merge$1"
+                      }
+                    }
+                  ]
                 }
               },
               {
                 "name": "t180",
                 "value": {
                   "kind": "load_const",
-                  "value": 1
+                  "value": 36
                 }
               },
               {
@@ -2853,26 +2869,231 @@
                 "name": "t182",
                 "value": {
                   "kind": "load_const",
-                  "value": 8
+                  "value": 1
                 }
               },
               {
                 "name": "t183",
                 "value": {
+                  "kind": "bin_op",
+                  "left": "t181",
+                  "op": "+",
+                  "right": "t182"
+                }
+              },
+              {
+                "name": "t184",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "t183",
+                  "op": "+",
+                  "right": "sl"
+                }
+              },
+              {
+                "name": "t185",
+                "value": {
+                  "kind": "load_const",
+                  "value": 4
+                }
+              },
+              {
+                "name": "t186",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "t184",
+                  "op": "+",
+                  "right": "t185"
+                }
+              },
+              {
+                "name": "off",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t186"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t188",
+          "value": {
+            "kind": "load_param",
+            "name": "otherParentTx"
+          }
+        },
+        {
+          "name": "t189",
+          "value": {
+            "kind": "load_const",
+            "value": 1
+          }
+        },
+        {
+          "name": "t190",
+          "value": {
+            "args": [
+              "t188",
+              "off",
+              "t189"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t191",
+          "value": {
+            "args": [
+              "t190",
+              "pad00"
+            ],
+            "func": "cat",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t192",
+          "value": {
+            "args": [
+              "t191"
+            ],
+            "func": "bin2num",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "outCountMarker",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t192"
+          }
+        },
+        {
+          "name": "outCount",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:outCountMarker"
+          }
+        },
+        {
+          "name": "t193",
+          "value": {
+            "kind": "load_const",
+            "value": 1
+          }
+        },
+        {
+          "name": "outCountSize",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t193"
+          }
+        },
+        {
+          "name": "t194",
+          "value": {
+            "kind": "load_const",
+            "value": 253
+          }
+        },
+        {
+          "name": "t195",
+          "value": {
+            "kind": "bin_op",
+            "left": "outCountMarker",
+            "op": "===",
+            "right": "t194"
+          }
+        },
+        {
+          "name": "t207",
+          "value": {
+            "cond": "t195",
+            "else": [
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCount"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCountSize"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              }
+            ],
+            "kind": "if",
+            "results": [
+              "outCount",
+              "outCountSize"
+            ],
+            "then": [
+              {
+                "name": "t196",
+                "value": {
+                  "kind": "load_param",
+                  "name": "otherParentTx"
+                }
+              },
+              {
+                "name": "t197",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t198",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t197"
+                }
+              },
+              {
+                "name": "t199",
+                "value": {
+                  "kind": "load_const",
+                  "value": 2
+                }
+              },
+              {
+                "name": "t200",
+                "value": {
                   "args": [
-                    "t179",
-                    "t181",
-                    "t182"
+                    "t196",
+                    "t198",
+                    "t199"
                   ],
                   "func": "substr",
                   "kind": "call"
                 }
               },
               {
-                "name": "t184",
+                "name": "t201",
                 "value": {
                   "args": [
-                    "t183",
+                    "t200",
                     "pad00"
                   ],
                   "func": "cat",
@@ -2880,10 +3101,10 @@
                 }
               },
               {
-                "name": "t185",
+                "name": "t202",
                 "value": {
                   "args": [
-                    "t184"
+                    "t201"
                   ],
                   "func": "bin2num",
                   "kind": "call"
@@ -2893,44 +3114,44 @@
                 "name": "outCount",
                 "value": {
                   "kind": "load_const",
-                  "value": "@ref:t185"
+                  "value": "@ref:t202"
                 }
               },
               {
-                "name": "t186",
+                "name": "t203",
                 "value": {
                   "kind": "load_const",
-                  "value": 4294967295
+                  "value": 253
                 }
               },
               {
-                "name": "t187",
+                "name": "t204",
                 "value": {
                   "kind": "bin_op",
                   "left": "outCount",
-                  "op": ">",
-                  "right": "t186"
+                  "op": ">=",
+                  "right": "t203"
                 }
               },
               {
-                "name": "t188",
+                "name": "t205",
                 "value": {
                   "kind": "assert",
-                  "value": "t187"
+                  "value": "t204"
                 }
               },
               {
-                "name": "t189",
+                "name": "t206",
                 "value": {
                   "kind": "load_const",
-                  "value": 9
+                  "value": 3
                 }
               },
               {
                 "name": "outCountSize",
                 "value": {
                   "kind": "load_const",
-                  "value": "@ref:t189"
+                  "value": "@ref:t206"
                 }
               },
               {
@@ -2965,30 +3186,411 @@
           }
         },
         {
-          "name": "t191",
+          "name": "t208",
           "value": {
             "kind": "load_const",
-            "value": 1
+            "value": 254
           }
         },
         {
-          "name": "t192",
+          "name": "t209",
+          "value": {
+            "kind": "bin_op",
+            "left": "outCountMarker",
+            "op": "===",
+            "right": "t208"
+          }
+        },
+        {
+          "name": "t221",
+          "value": {
+            "cond": "t209",
+            "else": [
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCount"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCountSize"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              }
+            ],
+            "kind": "if",
+            "results": [
+              "outCount",
+              "outCountSize"
+            ],
+            "then": [
+              {
+                "name": "t210",
+                "value": {
+                  "kind": "load_param",
+                  "name": "otherParentTx"
+                }
+              },
+              {
+                "name": "t211",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t212",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t211"
+                }
+              },
+              {
+                "name": "t213",
+                "value": {
+                  "kind": "load_const",
+                  "value": 4
+                }
+              },
+              {
+                "name": "t214",
+                "value": {
+                  "args": [
+                    "t210",
+                    "t212",
+                    "t213"
+                  ],
+                  "func": "substr",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t215",
+                "value": {
+                  "args": [
+                    "t214",
+                    "pad00"
+                  ],
+                  "func": "cat",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t216",
+                "value": {
+                  "args": [
+                    "t215"
+                  ],
+                  "func": "bin2num",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t216"
+                }
+              },
+              {
+                "name": "t217",
+                "value": {
+                  "kind": "load_const",
+                  "value": 65535
+                }
+              },
+              {
+                "name": "t218",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "outCount",
+                  "op": ">",
+                  "right": "t217"
+                }
+              },
+              {
+                "name": "t219",
+                "value": {
+                  "kind": "assert",
+                  "value": "t218"
+                }
+              },
+              {
+                "name": "t220",
+                "value": {
+                  "kind": "load_const",
+                  "value": 5
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t220"
+                }
+              },
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCount"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCountSize"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t222",
+          "value": {
+            "kind": "load_const",
+            "value": 255
+          }
+        },
+        {
+          "name": "t223",
+          "value": {
+            "kind": "bin_op",
+            "left": "outCountMarker",
+            "op": "===",
+            "right": "t222"
+          }
+        },
+        {
+          "name": "t235",
+          "value": {
+            "cond": "t223",
+            "else": [
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCount"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCountSize"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              }
+            ],
+            "kind": "if",
+            "results": [
+              "outCount",
+              "outCountSize"
+            ],
+            "then": [
+              {
+                "name": "t224",
+                "value": {
+                  "kind": "load_param",
+                  "name": "otherParentTx"
+                }
+              },
+              {
+                "name": "t225",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t226",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t225"
+                }
+              },
+              {
+                "name": "t227",
+                "value": {
+                  "kind": "load_const",
+                  "value": 8
+                }
+              },
+              {
+                "name": "t228",
+                "value": {
+                  "args": [
+                    "t224",
+                    "t226",
+                    "t227"
+                  ],
+                  "func": "substr",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t229",
+                "value": {
+                  "args": [
+                    "t228",
+                    "pad00"
+                  ],
+                  "func": "cat",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t230",
+                "value": {
+                  "args": [
+                    "t229"
+                  ],
+                  "func": "bin2num",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t230"
+                }
+              },
+              {
+                "name": "t231",
+                "value": {
+                  "kind": "load_const",
+                  "value": 4294967295
+                }
+              },
+              {
+                "name": "t232",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "outCount",
+                  "op": ">",
+                  "right": "t231"
+                }
+              },
+              {
+                "name": "t233",
+                "value": {
+                  "kind": "assert",
+                  "value": "t232"
+                }
+              },
+              {
+                "name": "t234",
+                "value": {
+                  "kind": "load_const",
+                  "value": 9
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t234"
+                }
+              },
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCount"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:outCountSize"
+                }
+              },
+              {
+                "name": "outCount",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "outCountSize",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t236",
           "value": {
             "kind": "bin_op",
             "left": "outCount",
-            "op": ">=",
-            "right": "t191"
+            "op": ">",
+            "right": "companionVout"
           }
         },
         {
-          "name": "t193",
+          "name": "t237",
           "value": {
             "kind": "assert",
-            "value": "t192"
+            "value": "t236"
           }
         },
         {
-          "name": "t194",
+          "name": "t238",
           "value": {
             "kind": "bin_op",
             "left": "off",
@@ -3000,436 +3602,6 @@
           "name": "off",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t194"
-          }
-        },
-        {
-          "name": "t195",
-          "value": {
-            "kind": "load_param",
-            "name": "otherParentTx"
-          }
-        },
-        {
-          "name": "t196",
-          "value": {
-            "kind": "load_const",
-            "value": 8
-          }
-        },
-        {
-          "name": "t197",
-          "value": {
-            "kind": "bin_op",
-            "left": "off",
-            "op": "+",
-            "right": "t196"
-          }
-        },
-        {
-          "name": "t198",
-          "value": {
-            "kind": "load_const",
-            "value": 1
-          }
-        },
-        {
-          "name": "t199",
-          "value": {
-            "args": [
-              "t195",
-              "t197",
-              "t198"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t200",
-          "value": {
-            "args": [
-              "t199",
-              "pad00"
-            ],
-            "func": "cat",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t201",
-          "value": {
-            "args": [
-              "t200"
-            ],
-            "func": "bin2num",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "marker",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t201"
-          }
-        },
-        {
-          "name": "t202",
-          "value": {
-            "kind": "load_const",
-            "value": 253
-          }
-        },
-        {
-          "name": "t203",
-          "value": {
-            "kind": "bin_op",
-            "left": "marker",
-            "op": "===",
-            "right": "t202"
-          }
-        },
-        {
-          "name": "t204",
-          "value": {
-            "kind": "assert",
-            "value": "t203"
-          }
-        },
-        {
-          "name": "t205",
-          "value": {
-            "kind": "load_param",
-            "name": "otherParentTx"
-          }
-        },
-        {
-          "name": "t206",
-          "value": {
-            "kind": "load_const",
-            "value": 9
-          }
-        },
-        {
-          "name": "t207",
-          "value": {
-            "kind": "bin_op",
-            "left": "off",
-            "op": "+",
-            "right": "t206"
-          }
-        },
-        {
-          "name": "t208",
-          "value": {
-            "kind": "load_const",
-            "value": 2
-          }
-        },
-        {
-          "name": "t209",
-          "value": {
-            "args": [
-              "t205",
-              "t207",
-              "t208"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t210",
-          "value": {
-            "args": [
-              "t209",
-              "pad00"
-            ],
-            "func": "cat",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t211",
-          "value": {
-            "args": [
-              "t210"
-            ],
-            "func": "bin2num",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "scriptLen",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t211"
-          }
-        },
-        {
-          "name": "t212",
-          "value": {
-            "kind": "load_const",
-            "value": 11
-          }
-        },
-        {
-          "name": "t213",
-          "value": {
-            "kind": "bin_op",
-            "left": "off",
-            "op": "+",
-            "right": "t212"
-          }
-        },
-        {
-          "name": "scriptStart",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t213"
-          }
-        },
-        {
-          "name": "t214",
-          "value": {
-            "kind": "load_param",
-            "name": "otherParentTx"
-          }
-        },
-        {
-          "name": "t215",
-          "value": {
-            "args": [
-              "t214"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t216",
-          "value": {
-            "kind": "bin_op",
-            "left": "scriptStart",
-            "op": "+",
-            "right": "scriptLen"
-          }
-        },
-        {
-          "name": "t217",
-          "value": {
-            "kind": "bin_op",
-            "left": "t215",
-            "op": ">=",
-            "right": "t216"
-          }
-        },
-        {
-          "name": "t218",
-          "value": {
-            "kind": "assert",
-            "value": "t217"
-          }
-        },
-        {
-          "name": "t219",
-          "value": {
-            "kind": "load_param",
-            "name": "otherParentTx"
-          }
-        },
-        {
-          "name": "t220",
-          "value": {
-            "args": [
-              "t219",
-              "scriptStart",
-              "scriptLen"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "companionScript",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t220"
-          }
-        },
-        {
-          "name": "t221",
-          "value": {
-            "kind": "load_const",
-            "value": 49
-          }
-        },
-        {
-          "name": "t222",
-          "value": {
-            "kind": "bin_op",
-            "left": "scriptLen",
-            "op": ">",
-            "right": "t221"
-          }
-        },
-        {
-          "name": "t223",
-          "value": {
-            "kind": "assert",
-            "value": "t222"
-          }
-        },
-        {
-          "name": "t224",
-          "value": {
-            "kind": "load_param",
-            "name": "txPreimage"
-          }
-        },
-        {
-          "name": "t225",
-          "value": {
-            "args": [
-              "t224"
-            ],
-            "func": "extractScriptCode",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "sc",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t225"
-          }
-        },
-        {
-          "name": "t226",
-          "value": {
-            "kind": "load_const",
-            "value": 0
-          }
-        },
-        {
-          "name": "t227",
-          "value": {
-            "kind": "load_const",
-            "value": 1
-          }
-        },
-        {
-          "name": "t228",
-          "value": {
-            "args": [
-              "sc",
-              "t226",
-              "t227"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t229",
-          "value": {
-            "args": [
-              "t228",
-              "pad00"
-            ],
-            "func": "cat",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t230",
-          "value": {
-            "args": [
-              "t229"
-            ],
-            "func": "bin2num",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "scMarker",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t230"
-          }
-        },
-        {
-          "name": "t231",
-          "value": {
-            "kind": "load_const",
-            "value": 253
-          }
-        },
-        {
-          "name": "t232",
-          "value": {
-            "kind": "bin_op",
-            "left": "scMarker",
-            "op": "===",
-            "right": "t231"
-          }
-        },
-        {
-          "name": "t233",
-          "value": {
-            "kind": "assert",
-            "value": "t232"
-          }
-        },
-        {
-          "name": "t234",
-          "value": {
-            "kind": "load_const",
-            "value": 3
-          }
-        },
-        {
-          "name": "t235",
-          "value": {
-            "args": [
-              "sc"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t236",
-          "value": {
-            "kind": "load_const",
-            "value": 3
-          }
-        },
-        {
-          "name": "t237",
-          "value": {
-            "kind": "bin_op",
-            "left": "t235",
-            "op": "-",
-            "right": "t236"
-          }
-        },
-        {
-          "name": "t238",
-          "value": {
-            "args": [
-              "sc",
-              "t234",
-              "t237"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "myBody",
-          "value": {
-            "kind": "load_const",
             "value": "@ref:t238"
           }
         },
@@ -3437,233 +3609,243 @@
           "name": "t239",
           "value": {
             "kind": "load_const",
-            "value": 2
+            "value": 1
           }
         },
         {
           "name": "t240",
           "value": {
-            "kind": "load_const",
-            "value": 2
-          }
-        },
-        {
-          "name": "t241",
-          "value": {
             "kind": "bin_op",
-            "left": "scriptLen",
-            "op": "-",
-            "right": "t240"
-          }
-        },
-        {
-          "name": "t242",
-          "value": {
-            "args": [
-              "companionScript",
-              "t239",
-              "t241"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "companionBody",
-          "value": {
-            "kind": "load_const",
-            "value": "@ref:t242"
-          }
-        },
-        {
-          "name": "t243",
-          "value": {
-            "args": [
-              "myBody"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t244",
-          "value": {
-            "args": [
-              "companionBody"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t245",
-          "value": {
-            "kind": "bin_op",
-            "left": "t243",
+            "left": "companionVout",
             "op": "===",
-            "right": "t244"
-          }
-        },
-        {
-          "name": "t246",
-          "value": {
-            "kind": "assert",
-            "value": "t245"
-          }
-        },
-        {
-          "name": "t247",
-          "value": {
-            "args": [
-              "myBody"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t248",
-          "value": {
-            "kind": "load_const",
-            "value": 49
-          }
-        },
-        {
-          "name": "t249",
-          "value": {
-            "kind": "bin_op",
-            "left": "t247",
-            "op": ">",
-            "right": "t248"
-          }
-        },
-        {
-          "name": "t250",
-          "value": {
-            "kind": "assert",
-            "value": "t249"
-          }
-        },
-        {
-          "name": "t251",
-          "value": {
-            "kind": "load_const",
-            "value": 0
-          }
-        },
-        {
-          "name": "t252",
-          "value": {
-            "args": [
-              "myBody"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t253",
-          "value": {
-            "kind": "load_const",
-            "value": 49
-          }
-        },
-        {
-          "name": "t254",
-          "value": {
-            "kind": "bin_op",
-            "left": "t252",
-            "op": "-",
-            "right": "t253"
-          }
-        },
-        {
-          "name": "t255",
-          "value": {
-            "args": [
-              "myBody",
-              "t251",
-              "t254"
-            ],
-            "func": "substr",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t256",
-          "value": {
-            "kind": "load_const",
-            "value": 0
-          }
-        },
-        {
-          "name": "t257",
-          "value": {
-            "args": [
-              "companionBody"
-            ],
-            "func": "len",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t258",
-          "value": {
-            "kind": "load_const",
-            "value": 49
-          }
-        },
-        {
-          "name": "t259",
-          "value": {
-            "kind": "bin_op",
-            "left": "t257",
-            "op": "-",
-            "right": "t258"
-          }
-        },
-        {
-          "name": "t260",
-          "value": {
-            "args": [
-              "companionBody",
-              "t256",
-              "t259"
-            ],
-            "func": "substr",
-            "kind": "call"
+            "right": "t239"
           }
         },
         {
           "name": "t261",
           "value": {
-            "kind": "bin_op",
-            "left": "t255",
-            "op": "===",
-            "result_type": "bytes",
-            "right": "t260"
+            "cond": "t240",
+            "else": [],
+            "kind": "if",
+            "then": [
+              {
+                "name": "t241",
+                "value": {
+                  "kind": "load_param",
+                  "name": "otherParentTx"
+                }
+              },
+              {
+                "name": "t242",
+                "value": {
+                  "kind": "load_const",
+                  "value": 8
+                }
+              },
+              {
+                "name": "t243",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t242"
+                }
+              },
+              {
+                "name": "t244",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t245",
+                "value": {
+                  "args": [
+                    "t241",
+                    "t243",
+                    "t244"
+                  ],
+                  "func": "substr",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t246",
+                "value": {
+                  "args": [
+                    "t245",
+                    "pad00"
+                  ],
+                  "func": "cat",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t247",
+                "value": {
+                  "args": [
+                    "t246"
+                  ],
+                  "func": "bin2num",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "recipientMarker",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t247"
+                }
+              },
+              {
+                "name": "t248",
+                "value": {
+                  "kind": "load_const",
+                  "value": 253
+                }
+              },
+              {
+                "name": "t249",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "recipientMarker",
+                  "op": "===",
+                  "right": "t248"
+                }
+              },
+              {
+                "name": "t250",
+                "value": {
+                  "kind": "assert",
+                  "value": "t249"
+                }
+              },
+              {
+                "name": "t251",
+                "value": {
+                  "kind": "load_param",
+                  "name": "otherParentTx"
+                }
+              },
+              {
+                "name": "t252",
+                "value": {
+                  "kind": "load_const",
+                  "value": 9
+                }
+              },
+              {
+                "name": "t253",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t252"
+                }
+              },
+              {
+                "name": "t254",
+                "value": {
+                  "kind": "load_const",
+                  "value": 2
+                }
+              },
+              {
+                "name": "t255",
+                "value": {
+                  "args": [
+                    "t251",
+                    "t253",
+                    "t254"
+                  ],
+                  "func": "substr",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t256",
+                "value": {
+                  "args": [
+                    "t255",
+                    "pad00"
+                  ],
+                  "func": "cat",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "t257",
+                "value": {
+                  "args": [
+                    "t256"
+                  ],
+                  "func": "bin2num",
+                  "kind": "call"
+                }
+              },
+              {
+                "name": "recipientLen",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t257"
+                }
+              },
+              {
+                "name": "t258",
+                "value": {
+                  "kind": "load_const",
+                  "value": 11
+                }
+              },
+              {
+                "name": "t259",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "off",
+                  "op": "+",
+                  "right": "t258"
+                }
+              },
+              {
+                "name": "t260",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "t259",
+                  "op": "+",
+                  "right": "recipientLen"
+                }
+              },
+              {
+                "name": "off",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t260"
+                }
+              }
+            ]
           }
         },
         {
           "name": "t262",
           "value": {
-            "kind": "assert",
-            "value": "t261"
+            "kind": "load_param",
+            "name": "otherParentTx"
           }
         },
         {
           "name": "t263",
           "value": {
             "kind": "load_const",
-            "value": 16
+            "value": 8
           }
         },
         {
           "name": "t264",
           "value": {
             "kind": "bin_op",
-            "left": "scriptLen",
-            "op": "-",
+            "left": "off",
+            "op": "+",
             "right": "t263"
           }
         },
@@ -3671,14 +3853,14 @@
           "name": "t265",
           "value": {
             "kind": "load_const",
-            "value": 8
+            "value": 1
           }
         },
         {
           "name": "t266",
           "value": {
             "args": [
-              "companionScript",
+              "t262",
               "t264",
               "t265"
             ],
@@ -3708,7 +3890,7 @@
           }
         },
         {
-          "name": "otherPrimary",
+          "name": "marker",
           "value": {
             "kind": "load_const",
             "value": "@ref:t268"
@@ -3718,42 +3900,72 @@
           "name": "t269",
           "value": {
             "kind": "load_const",
-            "value": 8
+            "value": 253
           }
         },
         {
           "name": "t270",
           "value": {
             "kind": "bin_op",
-            "left": "scriptLen",
-            "op": "-",
+            "left": "marker",
+            "op": "===",
             "right": "t269"
           }
         },
         {
           "name": "t271",
           "value": {
-            "kind": "load_const",
-            "value": 8
+            "kind": "assert",
+            "value": "t270"
           }
         },
         {
           "name": "t272",
           "value": {
+            "kind": "load_param",
+            "name": "otherParentTx"
+          }
+        },
+        {
+          "name": "t273",
+          "value": {
+            "kind": "load_const",
+            "value": 9
+          }
+        },
+        {
+          "name": "t274",
+          "value": {
+            "kind": "bin_op",
+            "left": "off",
+            "op": "+",
+            "right": "t273"
+          }
+        },
+        {
+          "name": "t275",
+          "value": {
+            "kind": "load_const",
+            "value": 2
+          }
+        },
+        {
+          "name": "t276",
+          "value": {
             "args": [
-              "companionScript",
-              "t270",
-              "t271"
+              "t272",
+              "t274",
+              "t275"
             ],
             "func": "substr",
             "kind": "call"
           }
         },
         {
-          "name": "t273",
+          "name": "t277",
           "value": {
             "args": [
-              "t272",
+              "t276",
               "pad00"
             ],
             "func": "cat",
@@ -3761,10 +3973,698 @@
           }
         },
         {
-          "name": "t274",
+          "name": "t278",
           "value": {
             "args": [
-              "t273"
+              "t277"
+            ],
+            "func": "bin2num",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "scriptLen",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t278"
+          }
+        },
+        {
+          "name": "t279",
+          "value": {
+            "kind": "load_const",
+            "value": 11
+          }
+        },
+        {
+          "name": "t280",
+          "value": {
+            "kind": "bin_op",
+            "left": "off",
+            "op": "+",
+            "right": "t279"
+          }
+        },
+        {
+          "name": "scriptStart",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t280"
+          }
+        },
+        {
+          "name": "t281",
+          "value": {
+            "kind": "load_param",
+            "name": "otherParentTx"
+          }
+        },
+        {
+          "name": "t282",
+          "value": {
+            "args": [
+              "t281"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t283",
+          "value": {
+            "kind": "bin_op",
+            "left": "scriptStart",
+            "op": "+",
+            "right": "scriptLen"
+          }
+        },
+        {
+          "name": "t284",
+          "value": {
+            "kind": "bin_op",
+            "left": "t282",
+            "op": ">=",
+            "right": "t283"
+          }
+        },
+        {
+          "name": "t285",
+          "value": {
+            "kind": "assert",
+            "value": "t284"
+          }
+        },
+        {
+          "name": "t286",
+          "value": {
+            "kind": "load_param",
+            "name": "otherParentTx"
+          }
+        },
+        {
+          "name": "t287",
+          "value": {
+            "args": [
+              "t286",
+              "scriptStart",
+              "scriptLen"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "companionScript",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t287"
+          }
+        },
+        {
+          "name": "t288",
+          "value": {
+            "kind": "load_const",
+            "value": 49
+          }
+        },
+        {
+          "name": "t289",
+          "value": {
+            "kind": "bin_op",
+            "left": "scriptLen",
+            "op": ">",
+            "right": "t288"
+          }
+        },
+        {
+          "name": "t290",
+          "value": {
+            "kind": "assert",
+            "value": "t289"
+          }
+        },
+        {
+          "name": "t291",
+          "value": {
+            "kind": "load_const",
+            "value": 0
+          }
+        },
+        {
+          "name": "t292",
+          "value": {
+            "kind": "load_const",
+            "value": 2
+          }
+        },
+        {
+          "name": "t293",
+          "value": {
+            "args": [
+              "companionScript",
+              "t291",
+              "t292"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t294",
+          "value": {
+            "args": [
+              "t293",
+              "pad00"
+            ],
+            "func": "cat",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t295",
+          "value": {
+            "args": [
+              "t294"
+            ],
+            "func": "bin2num",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "prologue",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t295"
+          }
+        },
+        {
+          "name": "t296",
+          "value": {
+            "kind": "load_const",
+            "value": 43873
+          }
+        },
+        {
+          "name": "t297",
+          "value": {
+            "kind": "bin_op",
+            "left": "prologue",
+            "op": "===",
+            "right": "t296"
+          }
+        },
+        {
+          "name": "t298",
+          "value": {
+            "kind": "assert",
+            "value": "t297"
+          }
+        },
+        {
+          "name": "t299",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t300",
+          "value": {
+            "args": [
+              "t299"
+            ],
+            "func": "extractScriptCode",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "sc",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t300"
+          }
+        },
+        {
+          "name": "t301",
+          "value": {
+            "kind": "load_const",
+            "value": 0
+          }
+        },
+        {
+          "name": "t302",
+          "value": {
+            "kind": "load_const",
+            "value": 1
+          }
+        },
+        {
+          "name": "t303",
+          "value": {
+            "args": [
+              "sc",
+              "t301",
+              "t302"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t304",
+          "value": {
+            "args": [
+              "t303",
+              "pad00"
+            ],
+            "func": "cat",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t305",
+          "value": {
+            "args": [
+              "t304"
+            ],
+            "func": "bin2num",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "scMarker",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t305"
+          }
+        },
+        {
+          "name": "t306",
+          "value": {
+            "kind": "load_const",
+            "value": 253
+          }
+        },
+        {
+          "name": "t307",
+          "value": {
+            "kind": "bin_op",
+            "left": "scMarker",
+            "op": "===",
+            "right": "t306"
+          }
+        },
+        {
+          "name": "t308",
+          "value": {
+            "kind": "assert",
+            "value": "t307"
+          }
+        },
+        {
+          "name": "t309",
+          "value": {
+            "kind": "load_const",
+            "value": 3
+          }
+        },
+        {
+          "name": "t310",
+          "value": {
+            "args": [
+              "sc"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t311",
+          "value": {
+            "kind": "load_const",
+            "value": 3
+          }
+        },
+        {
+          "name": "t312",
+          "value": {
+            "kind": "bin_op",
+            "left": "t310",
+            "op": "-",
+            "right": "t311"
+          }
+        },
+        {
+          "name": "t313",
+          "value": {
+            "args": [
+              "sc",
+              "t309",
+              "t312"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "myBody",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t313"
+          }
+        },
+        {
+          "name": "t314",
+          "value": {
+            "kind": "load_const",
+            "value": 2
+          }
+        },
+        {
+          "name": "t315",
+          "value": {
+            "kind": "load_const",
+            "value": 2
+          }
+        },
+        {
+          "name": "t316",
+          "value": {
+            "kind": "bin_op",
+            "left": "scriptLen",
+            "op": "-",
+            "right": "t315"
+          }
+        },
+        {
+          "name": "t317",
+          "value": {
+            "args": [
+              "companionScript",
+              "t314",
+              "t316"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "companionBody",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t317"
+          }
+        },
+        {
+          "name": "t318",
+          "value": {
+            "args": [
+              "myBody"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t319",
+          "value": {
+            "args": [
+              "companionBody"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t320",
+          "value": {
+            "kind": "bin_op",
+            "left": "t318",
+            "op": "===",
+            "right": "t319"
+          }
+        },
+        {
+          "name": "t321",
+          "value": {
+            "kind": "assert",
+            "value": "t320"
+          }
+        },
+        {
+          "name": "t322",
+          "value": {
+            "args": [
+              "myBody"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t323",
+          "value": {
+            "kind": "load_const",
+            "value": 49
+          }
+        },
+        {
+          "name": "t324",
+          "value": {
+            "kind": "bin_op",
+            "left": "t322",
+            "op": ">",
+            "right": "t323"
+          }
+        },
+        {
+          "name": "t325",
+          "value": {
+            "kind": "assert",
+            "value": "t324"
+          }
+        },
+        {
+          "name": "t326",
+          "value": {
+            "kind": "load_const",
+            "value": 0
+          }
+        },
+        {
+          "name": "t327",
+          "value": {
+            "args": [
+              "myBody"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t328",
+          "value": {
+            "kind": "load_const",
+            "value": 49
+          }
+        },
+        {
+          "name": "t329",
+          "value": {
+            "kind": "bin_op",
+            "left": "t327",
+            "op": "-",
+            "right": "t328"
+          }
+        },
+        {
+          "name": "t330",
+          "value": {
+            "args": [
+              "myBody",
+              "t326",
+              "t329"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t331",
+          "value": {
+            "kind": "load_const",
+            "value": 0
+          }
+        },
+        {
+          "name": "t332",
+          "value": {
+            "args": [
+              "companionBody"
+            ],
+            "func": "len",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t333",
+          "value": {
+            "kind": "load_const",
+            "value": 49
+          }
+        },
+        {
+          "name": "t334",
+          "value": {
+            "kind": "bin_op",
+            "left": "t332",
+            "op": "-",
+            "right": "t333"
+          }
+        },
+        {
+          "name": "t335",
+          "value": {
+            "args": [
+              "companionBody",
+              "t331",
+              "t334"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t336",
+          "value": {
+            "kind": "bin_op",
+            "left": "t330",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t335"
+          }
+        },
+        {
+          "name": "t337",
+          "value": {
+            "kind": "assert",
+            "value": "t336"
+          }
+        },
+        {
+          "name": "t338",
+          "value": {
+            "kind": "load_const",
+            "value": 16
+          }
+        },
+        {
+          "name": "t339",
+          "value": {
+            "kind": "bin_op",
+            "left": "scriptLen",
+            "op": "-",
+            "right": "t338"
+          }
+        },
+        {
+          "name": "t340",
+          "value": {
+            "kind": "load_const",
+            "value": 8
+          }
+        },
+        {
+          "name": "t341",
+          "value": {
+            "args": [
+              "companionScript",
+              "t339",
+              "t340"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t342",
+          "value": {
+            "args": [
+              "t341",
+              "pad00"
+            ],
+            "func": "cat",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t343",
+          "value": {
+            "args": [
+              "t342"
+            ],
+            "func": "bin2num",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "otherPrimary",
+          "value": {
+            "kind": "load_const",
+            "value": "@ref:t343"
+          }
+        },
+        {
+          "name": "t344",
+          "value": {
+            "kind": "load_const",
+            "value": 8
+          }
+        },
+        {
+          "name": "t345",
+          "value": {
+            "kind": "bin_op",
+            "left": "scriptLen",
+            "op": "-",
+            "right": "t344"
+          }
+        },
+        {
+          "name": "t346",
+          "value": {
+            "kind": "load_const",
+            "value": 8
+          }
+        },
+        {
+          "name": "t347",
+          "value": {
+            "args": [
+              "companionScript",
+              "t345",
+              "t346"
+            ],
+            "func": "substr",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t348",
+          "value": {
+            "args": [
+              "t347",
+              "pad00"
+            ],
+            "func": "cat",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t349",
+          "value": {
+            "args": [
+              "t348"
             ],
             "func": "bin2num",
             "kind": "call"
@@ -3774,11 +4674,11 @@
           "name": "otherMerge",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t274"
+            "value": "@ref:t349"
           }
         },
         {
-          "name": "t275",
+          "name": "t350",
           "value": {
             "kind": "bin_op",
             "left": "otherPrimary",
@@ -3787,60 +4687,60 @@
           }
         },
         {
-          "name": "t276",
+          "name": "t351",
           "value": {
             "kind": "load_param",
             "name": "otherBalance"
           }
         },
         {
-          "name": "t277",
+          "name": "t352",
           "value": {
             "kind": "bin_op",
-            "left": "t275",
+            "left": "t350",
             "op": "===",
-            "right": "t276"
+            "right": "t351"
           }
         },
         {
-          "name": "t278",
+          "name": "t353",
           "value": {
             "kind": "assert",
-            "value": "t277"
+            "value": "t352"
           }
         },
         {
-          "name": "t279",
+          "name": "t354",
           "value": {
             "kind": "load_prop",
             "name": "balance"
           }
         },
         {
-          "name": "t280",
+          "name": "t355",
           "value": {
             "kind": "load_prop",
             "name": "mergeBalance"
           }
         },
         {
-          "name": "t281",
+          "name": "t356",
           "value": {
             "kind": "bin_op",
-            "left": "t279",
+            "left": "t354",
             "op": "+",
-            "right": "t280"
+            "right": "t355"
           }
         },
         {
           "name": "myBalance",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t281"
+            "value": "@ref:t356"
           }
         },
         {
-          "name": "t282",
+          "name": "t357",
           "value": {
             "kind": "bin_op",
             "left": "myOutpoint",
@@ -3850,40 +4750,40 @@
           }
         },
         {
-          "name": "t291",
+          "name": "t366",
           "value": {
-            "cond": "t282",
+            "cond": "t357",
             "else": [
               {
-                "name": "t287",
+                "name": "t362",
                 "value": {
                   "kind": "load_param",
                   "name": "outputSatoshis"
                 }
               },
               {
-                "name": "t288",
+                "name": "t363",
                 "value": {
                   "kind": "load_prop",
                   "name": "owner"
                 }
               },
               {
-                "name": "t289",
+                "name": "t364",
                 "value": {
                   "kind": "load_param",
                   "name": "otherBalance"
                 }
               },
               {
-                "name": "t290",
+                "name": "t365",
                 "value": {
                   "kind": "add_output",
                   "preimage": "",
-                  "satoshis": "t287",
+                  "satoshis": "t362",
                   "stateValues": [
-                    "t288",
-                    "t289",
+                    "t363",
+                    "t364",
                     "myBalance"
                   ]
                 }
@@ -3892,36 +4792,36 @@
             "kind": "if",
             "then": [
               {
-                "name": "t283",
+                "name": "t358",
                 "value": {
                   "kind": "load_param",
                   "name": "outputSatoshis"
                 }
               },
               {
-                "name": "t284",
+                "name": "t359",
                 "value": {
                   "kind": "load_prop",
                   "name": "owner"
                 }
               },
               {
-                "name": "t285",
+                "name": "t360",
                 "value": {
                   "kind": "load_param",
                   "name": "otherBalance"
                 }
               },
               {
-                "name": "t286",
+                "name": "t361",
                 "value": {
                   "kind": "add_output",
                   "preimage": "",
-                  "satoshis": "t283",
+                  "satoshis": "t358",
                   "stateValues": [
-                    "t284",
+                    "t359",
                     "myBalance",
-                    "t285"
+                    "t360"
                   ]
                 }
               }
@@ -3929,42 +4829,42 @@
           }
         },
         {
-          "name": "t292",
+          "name": "t367",
           "value": {
             "kind": "load_param",
             "name": "_changePKH"
           }
         },
         {
-          "name": "t293",
+          "name": "t368",
           "value": {
             "kind": "load_param",
             "name": "_changeAmount"
           }
         },
         {
-          "name": "t294",
+          "name": "t369",
           "value": {
             "kind": "load_const",
             "value": 0
           }
         },
         {
-          "name": "t295",
+          "name": "t370",
           "value": {
             "kind": "bin_op",
-            "left": "t293",
+            "left": "t368",
             "op": "!==",
-            "right": "t294"
+            "right": "t369"
           }
         },
         {
-          "name": "t298",
+          "name": "t373",
           "value": {
-            "cond": "t295",
+            "cond": "t370",
             "else": [
               {
-                "name": "t297",
+                "name": "t372",
                 "value": {
                   "kind": "load_const",
                   "value": ""
@@ -3974,11 +4874,11 @@
             "kind": "if",
             "then": [
               {
-                "name": "t296",
+                "name": "t371",
                 "value": {
                   "args": [
-                    "t292",
-                    "t293"
+                    "t367",
+                    "t368"
                   ],
                   "func": "buildChangeOutput",
                   "kind": "call"
@@ -3988,59 +4888,59 @@
           }
         },
         {
-          "name": "t299",
+          "name": "t374",
           "value": {
             "args": [
-              "t291",
-              "t298"
+              "t366",
+              "t373"
             ],
             "func": "cat",
             "kind": "call"
           }
         },
         {
-          "name": "t300",
+          "name": "t375",
           "value": {
             "args": [
-              "t299"
+              "t374"
             ],
             "func": "hash256",
             "kind": "call"
           }
         },
         {
-          "name": "t301",
+          "name": "t376",
           "value": {
             "kind": "load_param",
             "name": "txPreimage"
           }
         },
         {
-          "name": "t302",
+          "name": "t377",
           "value": {
             "args": [
-              "t301"
+              "t376"
             ],
             "func": "extractOutputHash",
             "kind": "call"
           }
         },
         {
-          "name": "t303",
+          "name": "t378",
           "value": {
             "kind": "bin_op",
-            "left": "t300",
+            "left": "t375",
             "op": "===",
             "result_type": "bytes",
-            "right": "t302"
+            "right": "t377"
           }
         },
         {
-          "name": "t304",
+          "name": "t379",
           "value": {
             "isAutoInjectedStateCheck": true,
             "kind": "assert",
-            "value": "t303"
+            "value": "t378"
           }
         }
       ],
