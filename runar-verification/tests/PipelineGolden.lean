@@ -1008,28 +1008,34 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- all four in zero-axiom `CompSim`, moving the executable model fingerprint
 -- to v2:28f:1221907b:5035c6e70fbb6317. Full live `RUNAR_VERIFICATION_REGEN=1`
 -- confirmed all 22 crypto anchors `[fresh]` (0ms–763ms) and 103/104 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1221907b:5035c6e70fbb6317"⟩,
+--
+-- Waves 83–86 (PR #312 residual sync, F-0052/F-0048/X-0005 CompSim closure,
+-- Pass-4 F-0169/F-0027/F-0167/F-0131 parity) updated `ANF/Eval/Stateful.lean`
+-- and `Frontend/Stateful.lean`, moving the executable model fingerprint to
+-- v2:28f:1238970b:7aee1ba3c336f7b7. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- confirmed all 22 crypto anchors `[fresh]` (0ms–695ms) and 103/104 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
 ]
 
 /--
