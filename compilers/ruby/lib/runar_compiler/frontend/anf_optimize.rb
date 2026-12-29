@@ -78,6 +78,10 @@ module RunarCompiler
         result.methods.each_with_index do |method, i|
           next if positional.include?(method.name) # F-0253
 
+          # F-0225: a helper a fusion minted, orphaned by a later sweep, is a
+          # candidate too: no source name is lost with it.
+          candidates[i].merge(collect_used_names(method, result.properties) -
+                              collect_used_names(program.methods[i], result.properties))
           eliminate_dead_bindings(method)
           # N-201: a rewrite inside an if arm or a loop body orphans its
           # operands there, and the DCE above filters only the top level; an

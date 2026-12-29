@@ -219,14 +219,16 @@ func removeGateSubsumedEcCalls(method *ir.ANFMethod, candidates map[string]bool)
 
 // optimizeMethodEC applies the EC rewrite rules to one method's bindings —
 // top level, if arms and loop bodies (N-201) — until none fires, and reports
-// whether any did. When one did, it also returns the names the method
-// referenced BEFORE the first rewrite (the N-201 nested-prune candidates);
+// whether any did. When one did, it also returns the nested-prune candidates:
+// the names the method referenced BEFORE the first rewrite (N-201), and the
+// helper names the rewrites minted (F-0225);
 // optimizeBodyEC never mutates its input, so the old body is still intact
 // when they are collected.
 func optimizeMethodEC(method *ir.ANFMethod, properties []ir.ANFProperty) (map[string]bool, bool) {
 	// F-086: names a minted helper binding must avoid (params, properties,
 	// nested bindings — the lookup below only covers the current scope).
 	used := collectUsedNames(method, properties)
+	source := method.Body
 	// F-269: names bound more than once; alias resolution never passes
 	// through one (see canonicalName in ec_rules_engine.go).
 	rebound := collectReboundNames(method)
@@ -256,6 +258,17 @@ func optimizeMethodEC(method *ir.ANFMethod, properties []ir.ANFProperty) (map[st
 			}
 		}
 		method.Body = body
+	}
+	if before != nil {
+		// F-0225: a helper a fusion minted, orphaned by a later sweep, is a
+		// candidate too: no source name is lost with it. Every name in used
+		// that the original method does not have was minted.
+		original := collectUsedNames(&ir.ANFMethod{Params: method.Params, Body: source}, properties)
+		for name := range used {
+			if !original[name] {
+				before[name] = true
+			}
+		}
 	}
 	return before, before != nil
 }

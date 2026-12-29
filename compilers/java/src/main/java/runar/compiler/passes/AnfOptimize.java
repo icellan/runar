@@ -122,6 +122,11 @@ public final class AnfOptimize {
             // only names the method referenced before this pass ran.
             Set<String> candidates = new HashSet<>();
             for (AnfBinding b : program.methods().get(i).body()) Dce.collectRefs(b.value(), candidates);
+            // F-0225: a helper a fusion minted, orphaned by a later sweep, is a
+            // candidate too: no source name is lost with it.
+            Set<String> minted = collectUsedNames(method, program.properties());
+            minted.removeAll(collectUsedNames(program.methods().get(i), program.properties()));
+            candidates.addAll(minted);
             AnfMethod pruned = dced.withBody(Dce.eliminateDeadAmong(dced, candidates));
             // N-113: drop the inner ecMul/ecMulGen calls a fusion orphaned
             // whose abort is still performed, then prune what that orphans.

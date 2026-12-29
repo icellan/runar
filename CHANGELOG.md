@@ -262,6 +262,13 @@ keeps the script it was created with. This list is not complete.
 - An IR with a FixedArray element property that has no initial value is refused. `constructorSlots[].paramIndex` counts
   every element, and an ABI with the array as one parameter would not. No source frontend emits such an IR.
 
+### Compilers: a chain of EC fusions leaves no dead constant (F-0225)
+
+- `ecMul`, `ecMulGen` and `ecAdd` calls with constant scalars that took more than one rewrite left the scalars of the earlier
+  rewrites in the script, 2 to 8 dead bytes in the cases measured: inside an `if` arm or a loop body, and at the top level
+  when a rewrite made an intermediate `ecMul` redundant. All seven compilers now remove them. The old scripts accept and
+  reject the same spends.
+
 ### Compilers: an `asm()` span pops the operand the source put there (F-0253)
 
 - **BREAKING:** a method with an `asm()` span whose `in_arity` is above 0, every method that reaches one through a private

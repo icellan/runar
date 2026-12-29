@@ -96,6 +96,18 @@ pub fn optimize(allocator: Allocator, program: types.ANFProgram) !types.ANFProgr
             var candidates = std.StringHashMap(void).init(allocator);
             defer candidates.deinit();
             for (program.methods[i].body) |b| try dce.collectRefs(b.value, &candidates);
+            // F-0225: a helper a fusion minted, orphaned by a later sweep, is
+            // a candidate too: no source name is lost with it.
+            var before = std.StringHashMap(void).init(allocator);
+            defer before.deinit();
+            try collectUsedNames(&before, program.methods[i], program.properties);
+            var after = std.StringHashMap(void).init(allocator);
+            defer after.deinit();
+            try collectUsedNames(&after, method.*, program.properties);
+            var names = after.keyIterator();
+            while (names.next()) |n| {
+                if (!before.contains(n.*)) try candidates.put(n.*, {});
+            }
             const pruned = try dce.eliminateDeadBindingsAmongInMethod(allocator, method.*, &candidates);
             allocator.free(method.body);
             method.body = pruned;

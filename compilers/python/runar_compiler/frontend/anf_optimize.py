@@ -86,9 +86,13 @@ def optimize_ec(program: ANFProgram) -> ANFProgram:
         return program
 
     # Dead binding elimination
-    for method, refs in zip(result.methods, candidates):
+    for method, original, refs in zip(result.methods, program.methods, candidates):
         if method.name in positional:
             continue  # F-0253
+        # F-0225: a helper a fusion minted, orphaned by a later sweep, is a
+        # candidate too: no source name is lost with it.
+        refs |= (_collect_used_names(method, result.properties)
+                 - _collect_used_names(original, result.properties))
         _eliminate_dead_bindings(method)
         # N-201: a rewrite inside an if arm or a loop body orphans its
         # operands there, and the DCE above filters only the top level; an

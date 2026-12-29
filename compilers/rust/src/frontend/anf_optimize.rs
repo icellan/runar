@@ -1061,6 +1061,12 @@ pub fn optimize_ec(program: ANFProgram) -> ANFProgram {
             if positional.contains(&m.name) {
                 return original.clone(); // F-0253
             }
+            // F-0225: a helper a fusion minted, orphaned by a later sweep, is a
+            // candidate too: no source name is lost with it.
+            let before = collect_used_names(original, &program.properties);
+            let mut refs = refs.clone();
+            refs.extend(collect_used_names(&m, &program.properties).into_iter().filter(|n| !before.contains(n)));
+            let refs = &refs;
             let mut m = super::dce::eliminate_dead_bindings_among(&m, refs);
             // N-113: drop the inner ecMul/ecMulGen calls a fusion orphaned
             // whose abort is still performed, then prune what that orphans.
