@@ -431,7 +431,7 @@ Selected example contracts demonstrate the major contract patterns implemented a
 | [SchnorrZKP](examples/ts/schnorr-zkp/) | Schnorr zero-knowledge proof (EC ops) | No | No |
 | [FunctionPatterns](examples/ts/function-patterns/) | Public/private methods, built-ins | Yes | Yes |
 | [MathDemo](examples/ts/math-demo/) | Math built-in functions | Yes | Yes |
-| [ConvergenceProof](examples/ts/convergence-proof/) | Convergence proof pattern | No | No |
+| [ConvergenceProof](examples/ts/convergence-proof/) | Convergence proof with owner signature | No | No |
 | [ECDemo](examples/ts/ec-demo/) | EC point operations | No | No |
 | [BoundedCounter](examples/ts/property-initializers/) | Property initializers with defaults | Yes | Yes |
 | [P2Blake3PKH](examples/ts/p2blake3pkh/) | BLAKE3-based pay-to-hash | No | No |

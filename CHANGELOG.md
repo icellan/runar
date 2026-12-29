@@ -53,6 +53,17 @@ keeps the script it was created with. This list is not complete.
 - `regtest.sh` sets `chronicleactivationheight=1` in a new `bitcoin.conf`, because the script uses opcodes that Chronicle
   re-enabled. With an existing file that lacks it, `start` prints a warning. Delete `regtest/n1` to start a new chain.
 
+### Examples: the covenant and proof examples need the owner's signature (F-0200, F-0201)
+
+- **BREAKING:** `StateCovenant`, `StateCovenantMechanics`, `CrossCovenantRef` and `ConvergenceProof` have a new last
+  constructor argument `owner: PubKey`, and every public method has a new first argument `sig: Sig`, in all nine formats.
+- They checked public data only. Anyone could write an arbitrary state root into the two covenants, and anyone who knew
+  the published values could spend the other two to an address of their own.
+- The signature binds the outputs only when it is made with `ALL|FORKID`, which the SDKs use for these methods. The
+  contracts do not pin the sighash flag; the header of each source says so.
+- In `StateCovenant` the proof is still not tied to the new state root: the owner vouches for the root.
+- An output already deployed keeps its old script and stays spendable by anyone. Move its funds.
+
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
 - **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all

@@ -287,25 +287,29 @@ class Counter(StatefulSmartContract):
 
 ### EC Operations (Convergence Proof)
 
-The script checks only the point relation between the committed points and `delta_o`. It does not check where they come from; see the header of `examples/python/convergence-proof/ConvergenceProof.runar.py`.
+The script checks the owner's signature and the point relation between the committed points and `delta_o`. It does not check where the points or `delta_o` come from; see the header of `examples/python/convergence-proof/ConvergenceProof.runar.py`.
 
 ```python
 from runar import (
-    SmartContract, Point, Bigint, public, assert_,
+    SmartContract, Point, Bigint, PubKey, Sig, public, assert_, check_sig,
     ec_add, ec_negate, ec_mul_gen, ec_point_x, ec_point_y, ec_on_curve,
 )
 
 class ConvergenceProof(SmartContract):
     r_a: Point
     r_b: Point
+    owner: PubKey
 
-    def __init__(self, r_a: Point, r_b: Point):
-        super().__init__(r_a, r_b)
+    def __init__(self, r_a: Point, r_b: Point, owner: PubKey):
+        super().__init__(r_a, r_b, owner)
         self.r_a = r_a
         self.r_b = r_b
+        self.owner = owner
 
     @public
-    def prove_convergence(self, delta_o: Bigint):
+    def prove_convergence(self, sig: Sig, delta_o: Bigint):
+        # delta_o is public once spent, so the proof alone authorizes nobody
+        assert_(check_sig(sig, self.owner))
         assert_(ec_on_curve(self.r_a))
         assert_(ec_on_curve(self.r_b))
         diff = ec_add(self.r_a, ec_negate(self.r_b))
