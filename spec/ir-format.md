@@ -324,7 +324,7 @@ Conditional with two branches. Both branches are sequences of bindings that prod
 | `cond` | `string` | Name of boolean binding |
 | `then` | `ANFBinding[]` | Bindings in the then branch |
 | `else` | `ANFBinding[]` | Bindings in the else branch |
-| `results` | `string[]?` | Named slots (locals or properties) that both arms leave behind, deepest first. Emitted when the arms rebind two or more outer locals, or when there is at least one result and the else arm is not empty. A property is a result when an arm writes it, itself or through a private method it calls. Not emitted when an arm emits an output, for a property-update chain the compiler flattens, or for the terminal `if` of a public method. Omitted otherwise, never `[]` |
+| `results` | `string[]?` | Named slots (locals or properties) that both arms leave behind, deepest first. Emitted when the arms rebind two or more outer locals, or when there is at least one result and the else arm is not empty. A local is a result when an arm rebinds it directly, or when an `if` nested in an arm, at any depth, has an arm that rebinds it directly and something reads it after this `if`. A rebinding that sits directly in a loop body does not count. A property is a result when an arm writes it, itself or through a private method it calls. Not emitted when an arm emits an output, for a property-update chain the compiler flattens, or for the terminal `if` of a public method. Omitted otherwise, never `[]` |
 
 Temporaries in the arms follow the naming rules of section 3.
 

@@ -1726,7 +1726,15 @@ function lowerIfStatement(
   // lowering picks a copy). Both arms then leave exactly N equally-named
   // results, which `lowerIf`'s N>=2 reconcile adopts by name — so a reference
   // after the `if` resolves to the merged value whichever branch ran.
-  const mergedLocals = collectBranchMergedLocals(thenCtx, elseCtx, ctx);
+  //
+  // A local an arm reassigns only inside a NESTED `if` changes on that arm
+  // just the same (X-0032), so it is appended when something reads it after this
+  // `if`. An arm that emits outputs has no second result to give, so there the
+  // nested names stay out and stack lowering refuses what it cannot represent.
+  const directLocals = collectBranchMergedLocals(thenCtx, elseCtx, ctx);
+  const mergedLocals = branchHasOutputs
+    ? directLocals
+    : [...directLocals, ...collectNestedMergedLocals(thenCtx, elseCtx, ctx, readsAfter, directLocals)];
 
   if (branchHasOutputs) {
     const reason = branchOutputRejectionReason(
@@ -2000,6 +2008,52 @@ function collectBranchMergedLocals(
     if (!merged.includes(name)) merged.push(name);
   }
   return merged;
+}
+
+/**
+ * X-0032: the locals an arm reassigns only inside an `if` nested in it, at any
+ * depth, and that are read after this `if`. In the order their first nested
+ * reassignment appears, then-arm first.
+ *
+ * Left out of the results, such a local's new value was one of the slots the
+ * stack lowerer trims as dead, and later reads took an earlier copy.
+ *
+ * Only live names are listed: one nothing reads again needs no result, and
+ * listing it would grow the script for nothing.
+ *
+ * What a loop body assigns directly is not listed, also in a nested arm: stack
+ * lowering updates that slot in place (F-0130).
+ */
+function collectNestedMergedLocals(
+  thenCtx: LoweringContext,
+  elseCtx: LoweringContext,
+  ctx: LoweringContext,
+  readsAfter: ReadonlySet<string>,
+  directLocals: readonly string[],
+): string[] {
+  const nested: string[] = [];
+  const visit = (bindings: readonly ANFBinding[], inNestedArm: boolean): void => {
+    for (const { name, value } of bindings) {
+      if (value.kind === 'if') {
+        visit(value.then, true);
+        visit(value.else, true);
+      } else if (value.kind === 'loop') {
+        visit(value.body, false);
+      } else if (
+        inNestedArm &&
+        (ctx.isLocal(name) || ctx.isParamSlot(name)) &&
+        !ctx.slotlessArrays.has(name) &&
+        readsAfter.has(sourceLocalName(name)) &&
+        !directLocals.includes(name) &&
+        !nested.includes(name)
+      ) {
+        nested.push(name);
+      }
+    }
+  };
+  visit(thenCtx.bindings, false);
+  visit(elseCtx.bindings, false);
+  return nested;
 }
 
 /**

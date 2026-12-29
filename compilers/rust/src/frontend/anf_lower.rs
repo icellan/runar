@@ -2149,7 +2149,17 @@ fn lower_if_statement(
     //
     // Fix: give both arms the SAME result set in the SAME order by appending
     // an explicit rebind of every merged local to each arm.
-    let merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx);
+    //
+    // A local an arm reassigns only inside a NESTED `if` changes on that arm
+    // just the same (X-0032), so it is appended when something reads it after this
+    // `if`. An arm that emits outputs has no second result to give, so there the
+    // nested names stay out and stack lowering refuses what it cannot represent.
+    let mut merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx);
+    if !branch_has_outputs {
+        let nested =
+            collect_nested_merged_locals(&then_ctx, &else_ctx, ctx, reads_after, &merged_locals);
+        merged_locals.extend(nested);
+    }
 
     if branch_has_outputs {
         if let Some(reason) = branch_output_rejection_reason(
@@ -2362,6 +2372,56 @@ fn collect_branch_merged_locals(
         }
     }
     merged
+}
+
+/// X-0032: the locals an arm reassigns only inside an `if` nested in it, at any
+/// depth, and that are read after this `if`. In the order their first nested
+/// reassignment appears, then-arm first.
+///
+/// Left out of the results, such a local's new value was one of the slots the
+/// stack lowerer trims as dead, and later reads took an earlier copy.
+///
+/// Only live names are listed: one nothing reads again needs no result, and
+/// listing it would grow the script for nothing.
+///
+/// What a loop body assigns directly is not listed, also in a nested arm: stack
+/// lowering updates that slot in place (F-0130).
+fn collect_nested_merged_locals(
+    then_ctx: &LoweringContext,
+    else_ctx: &LoweringContext,
+    ctx: &LoweringContext,
+    reads_after: &HashSet<String>,
+    direct_locals: &[String],
+) -> Vec<String> {
+    fn visit(
+        bindings: &[ANFBinding],
+        in_nested_arm: bool,
+        ctx: &LoweringContext,
+        reads_after: &HashSet<String>,
+        direct_locals: &[String],
+        nested: &mut Vec<String>,
+    ) {
+        for b in bindings {
+            if let ANFValue::If { then, else_branch, .. } = &b.value {
+                visit(then, true, ctx, reads_after, direct_locals, nested);
+                visit(else_branch, true, ctx, reads_after, direct_locals, nested);
+            } else if let ANFValue::Loop { body, .. } = &b.value {
+                visit(body, false, ctx, reads_after, direct_locals, nested);
+            } else if in_nested_arm
+                && (ctx.is_local(&b.name) || ctx.is_param_slot(&b.name))
+                && !ctx.slotless_arrays.contains(&b.name)
+                && reads_after.contains(source_local_name(&b.name))
+                && !direct_locals.contains(&b.name)
+                && !nested.contains(&b.name)
+            {
+                nested.push(b.name.clone());
+            }
+        }
+    }
+    let mut nested = Vec::new();
+    visit(&then_ctx.bindings, false, ctx, reads_after, direct_locals, &mut nested);
+    visit(&else_ctx.bindings, false, ctx, reads_after, direct_locals, &mut nested);
+    nested
 }
 
 /// Append the canonical result block to one arm of an if-statement: a copy of

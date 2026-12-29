@@ -2017,7 +2017,7 @@ public final class StackLower {
         boolean insideBranch;
         /**
          * F-0130: also set on the arms of an {@code if} without results that is nested
-         * in such an arm (it then carries the enclosing results).
+         * in such an arm (its own, empty, results apply).
          *
          * F-0130: set on the arm of an {@code if} that declares results. Null
          * everywhere else, and while an inlined helper's body is lowered. See
@@ -4555,13 +4555,11 @@ public final class StackLower {
             thenCtx.liveAtEnd = lastRebinds(f.liveAfter, thenB);
             thenCtx.parentCounts = sm.nameCounts();
             // An `if` WITHOUT results nested in such an arm gets the rule too,
-            // against its own parent's counts and with the enclosing results:
-            // whatever its arms leave behind flows straight into the enclosing
-            // arm's trim.
-            List<String> enclosingResults =
-                !results.isEmpty() ? results : (declaredArm != null ? declaredArm.results() : null);
-            if (enclosingResults != null && !f.terminalAssert && !inInlinedHelper) {
-                thenCtx.declaredArm = new DeclaredArm(thenCtx.parentCounts, enclosingResults);
+            // against its own parent's counts: whatever its arms leave behind
+            // flows straight into the enclosing arm's trim, results of the
+            // enclosing `if` included.
+            if ((!results.isEmpty() || declaredArm != null) && !f.terminalAssert && !inInlinedHelper) {
+                thenCtx.declaredArm = new DeclaredArm(thenCtx.parentCounts, results);
             }
             f.protectedRefs = protectedRefs;
             f.preIfNames = preIfNames;
@@ -5095,27 +5093,16 @@ public final class StackLower {
                     int windowSize = nDeclared + sinkBelow;
                     // F-0031: the lift is only sound for slots the results do not shadow.
                     // `x = x + 1n` copies `x` when the name is read again later, so the
-                    // previous value stays behind as a dead slot still NAMED `x`. Lifting
-                    // that slot puts it above the adopted result `x`, names resolve to
-                    // their shallowest slot, and every later read of `x` takes the stale
-                    // value: the script accepts what the source rejects. Refuse instead.
-                    // Emits no opcodes, so it moves no bytes; some correctly compiling
-                    // programs are now refused (n512 lists the measured ones).
+                    // previous value stays behind as a dead slot still NAMED `x`. Lifted
+                    // above the adopted result `x` it would win every later read. Leave the
+                    // results on top then: the stack map already describes that layout, and
+                    // an enclosing arm rolls its inherited slots back into its parent's
+                    // order itself (#178).
+                    int lifts = sinkBelow;
                     for (int d = nDeclared; d < windowSize; d++) {
-                        String dead = sm.peekAtDepth(d);
-                        if (dead != null && !dead.isEmpty() && results.contains(dead)) {
-                            throw new RuntimeException(
-                                "conditional reassigns local '" + dead + "' while an earlier copy of it "
-                                + "is still on the stack, and restoring the stack order after the "
-                                + "conditional would make every later read of '" + dead + "' take that "
-                                + "stale copy. Refusing rather than emit a script that checks the "
-                                + "wrong value: assign the value computed before the conditional to "
-                                + "a new local instead of reassigning '" + dead + "'; when the "
-                                + "conditional is nested, that reassignment of '" + dead + "' may be "
-                                + "earlier in the enclosing branch.");
-                        }
+                        if (results.contains(sm.peekAtDepth(d))) lifts = 0;
                     }
-                    for (int j = 0; j < sinkBelow; j++) {
+                    for (int j = 0; j < lifts; j++) {
                         emitOp(new PushOp(PushValue.of(windowSize - 1)));
                         sm.push("");
                         emitOp(new RollOp(windowSize - 1));

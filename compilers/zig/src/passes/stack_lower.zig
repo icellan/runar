@@ -279,11 +279,6 @@ const LowerError = error{
     /// inherit different parent slots, or the parent's post-ENDIF model is not
     /// the inherited order the arms were rolled into.
     BranchLayoutMismatch,
-    /// F-0031: a conditional reassigns a local while an earlier, dead copy of
-    /// it still sits between the adopted results and the stale slots. The
-    /// post-ENDIF sink would lift that copy above the result and every later
-    /// read of the local would take the stale value, so it is refused.
-    ConditionalReassignsLocalOverStaleCopy,
     /// X-0032: a conditional's arm reassigns a local only inside a nested
     /// conditional, so the local is not among the conditional's declared
     /// results and the result trim would drop its new value while an earlier
@@ -979,7 +974,7 @@ const LowerCtx = struct {
     current_idx: usize,
     in_branch: bool,
     /// F-0130: also set on the arms of an `if` without results that is nested
-    /// in such an arm (it then carries the enclosing results).
+    /// in such an arm (its own, empty, results apply).
     /// F-0130: set on the arm of an `if` that declares results. Null everywhere
     /// else, and while an inlined helper's body is lowered. See
     /// `dropRebindPredecessors`.
@@ -6506,19 +6501,11 @@ const LowerCtx = struct {
         then_ctx.live_at_end = &t.then_live_at_end;
         then_ctx.parent_counts = &t.parent_counts;
         // An `if` WITHOUT results nested in such an arm gets the rule too,
-        // against its own parent's counts and with the enclosing results:
-        // whatever its arms leave behind flows straight into the enclosing
-        // arm's trim.
-        const enclosing_results: ?[]const []const u8 = if (ie.results.len > 0)
-            ie.results
-        else if (self.declared_arm) |arm|
-            arm.results
-        else
-            null;
-        if (enclosing_results) |er| {
-            if (!t.terminal_assert and !self.in_inlined_helper) {
-                then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = er };
-            }
+        // against its own parent's counts: whatever its arms leave behind
+        // flows straight into the enclosing arm's trim, results of the
+        // enclosing `if` included.
+        if ((ie.results.len > 0 or self.declared_arm != null) and !t.terminal_assert and !self.in_inlined_helper) {
+            then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = ie.results };
         }
         then_ctx.copy_ref_aliases = self.copy_ref_aliases;
         then_ctx.script_level_code_separator = self.script_level_code_separator;
@@ -7150,24 +7137,21 @@ const LowerCtx = struct {
                 const window_size = n_declared + sink_below;
                 // F-0031: the lift is only sound for slots the results do not shadow.
                 // `x = x + 1n` copies `x` when the name is read again later, so the
-                // previous value stays behind as a dead slot still NAMED `x`. Lifting
-                // that slot puts it above the adopted result `x`, names resolve to
-                // their shallowest slot, and every later read of `x` takes the stale
-                // value: the script accepts what the source rejects. Refuse instead.
-                // Emits no opcodes, so it moves no bytes; some correctly compiling
-                // programs are now refused (n512 lists the measured ones).
-                // The lowerer is an error-enum channel, so the name is the
-                // diagnostic.
+                // previous value stays behind as a dead slot still NAMED `x`. Lifted
+                // above the adopted result `x` it would win every later read. Leave the
+                // results on top then: the stack map already describes that layout, and
+                // an enclosing arm rolls its inherited slots back into its parent's
+                // order itself (#178).
+                var lifts = sink_below;
                 var dd: usize = n_declared;
                 while (dd < window_size) : (dd += 1) {
-                    if (self.stack.peekAtDepth(dd)) |dead| {
-                        for (ie.results) |r| {
-                            if (std.mem.eql(u8, r, dead)) return LowerError.ConditionalReassignsLocalOverStaleCopy;
-                        }
+                    const dead = self.stack.peekAtDepth(dd) orelse continue;
+                    for (ie.results) |r| {
+                        if (std.mem.eql(u8, r, dead)) lifts = 0;
                     }
                 }
                 var sj: usize = 0;
-                while (sj < sink_below) : (sj += 1) {
+                while (sj < lifts) : (sj += 1) {
                     // N-231: TS emits `push(window_size - 1) +
                     // roll(depth=window_size - 1)`, which its peephole folds to
                     // OP_SWAP / OP_ROT at 1 / 2 (the roll used to carry depth

@@ -971,7 +971,7 @@ class LoweringContext {
   private outerProtectedRefs: Set<string> | null = null;
   /**
    * F-0130: also set on the arms of an `if` without results that is nested
-   * in such an arm (it then carries the enclosing results).
+   * in such an arm (its own, empty, results apply).
    *
    * F-0130: set on the arm of an `if` that declares results. How often the
    * parent holds each name, and the declared results. `null` everywhere else,
@@ -3342,18 +3342,17 @@ class LoweringContext {
     // F-0130: see `dropRebindPredecessors`. An `if` that declares results
     // trims its arms down to them, so its arms get the rule. An `if` WITHOUT
     // results nested in such an arm gets it too, against its own parent's
-    // counts and with the enclosing results: whatever its arms leave behind
-    // flows straight into the enclosing arm's trim. Every other `if` keeps its
-    // existing paths.
+    // counts: whatever its arms leave behind flows straight into the enclosing
+    // arm's trim, results of the enclosing `if` included. Every other `if`
+    // keeps its existing paths.
     let declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
-    const enclosingResults = results.length > 0 ? results : this.declaredArm?.results;
     const parentCounts = new Map<string, number>();
     for (let d = 0; d < this.stackMap.depth; d++) {
       const n = this.stackMap.peekAtDepth(d);
       if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
     }
-    if (enclosingResults !== undefined && !terminalAssert && !this.inInlinedHelper) {
-      declaredArm = { parentCounts, results: enclosingResults };
+    if ((results.length > 0 || this.declaredArm !== null) && !terminalAssert && !this.inInlinedHelper) {
+      declaredArm = { parentCounts, results };
     }
     thenCtx.declaredArm = declaredArm;
     thenCtx.inInlinedHelper = this.inInlinedHelper;
@@ -3959,26 +3958,18 @@ class LoweringContext {
         const windowSize = nDeclared + sinkBelow;
         // F-0031: the lift is only sound for slots the results do not shadow.
         // `x = x + 1n` copies `x` when the name is read again later, so the
-        // previous value stays behind as a dead slot still NAMED `x`. Lifting
-        // that slot puts it above the adopted result `x`, names resolve to
-        // their shallowest slot, and every later read of `x` takes the stale
-        // value: the script accepts what the source rejects. Refuse instead.
-        // Emits no opcodes, so it moves no bytes; some correctly compiling
-        // programs are now refused (n512 lists the measured ones).
+        // previous value stays behind as a dead slot still NAMED `x`. Lifted
+        // above the adopted result `x` it would win every later read. Leave the
+        // results on top then: `this.stackMap` already describes that layout,
+        // and an enclosing arm rolls its inherited slots back into its parent's
+        // order itself (`alignInheritedLayout`, #178).
+        let resultShadowed = false;
         for (let d = nDeclared; d < windowSize; d++) {
           const dead = this.stackMap.peekAtDepth(d);
-          if (dead !== null && results.includes(dead)) {
-            throw new Error(
-              `conditional reassigns local '${dead}' while an earlier copy of it is still ` +
-              `on the stack, and restoring the stack order after the conditional would ` +
-              `make every later read of '${dead}' take that stale copy. Refusing rather ` +
-              `than emit a script that checks the wrong value: assign the value computed ` +
-              `before the conditional to a new local instead of reassigning '${dead}';` +
-              ` when the conditional is nested, that reassignment of '${dead}' may be earlier in the enclosing branch.`,
-            );
-          }
+          if (dead !== null && results.includes(dead)) resultShadowed = true;
         }
-        for (let j = 0; j < sinkBelow; j++) {
+        const lifts = resultShadowed ? 0 : sinkBelow;
+        for (let j = 0; j < lifts; j++) {
           this.emitOp({ op: 'push', value: BigInt(windowSize - 1) });
           this.stackMap.push(null);
           this.emitOp({ op: 'roll', depth: windowSize - 1 });

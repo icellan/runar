@@ -66,8 +66,8 @@ Two neighbours got past all of them, again with seven tiers emitting the same
 bytes:
 
 - **Two sequential `if`s that each rebind the same two locals.** The script
-  accepted only wrong values. Every tier now refuses the shape instead of
-  compiling it (ledger row `sequential-if-rebind-k2`).
+  accepted only wrong values. Every tier now compiles it correctly
+  (ledger row `sequential-if-rebind-k2`).
 - **A local that a loop assigns without reading it first, read again after the
   loop or by the next lap.** The script used the value from before the loop. It
   compiles correctly now, and

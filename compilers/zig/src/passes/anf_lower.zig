@@ -2314,7 +2314,16 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     //
     // Fix: give both arms the SAME result set in the SAME order by appending an
     // explicit rebind of every merged local to each arm.
-    const merged_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx);
+    //
+    // A local an arm reassigns only inside a NESTED `if` changes on that arm
+    // just the same (X-0032), so it is appended when something reads it after this
+    // `if`. An arm that emits outputs has no second result to give, so there the
+    // nested names stay out and stack lowering refuses what it cannot represent.
+    const direct_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx);
+    const merged_locals = if (branch_has_outputs)
+        direct_locals
+    else
+        try withNestedMergedLocals(ctx, &then_ctx, &else_ctx, reads_after, direct_locals);
 
     if (branch_has_outputs) {
         if (try branchOutputRejectionReason(
@@ -3797,6 +3806,60 @@ fn collectBranchMergedLocals(
         }
     }
     return merged.toOwnedSlice(ctx.allocator);
+}
+
+/// X-0032: `direct_locals`, then the locals an arm reassigns only inside an
+/// `if` nested in it, at any depth, and that are read after this
+/// `if`. In the order their first nested reassignment appears, then-arm first.
+///
+/// Left out of the results, such a local's new value was one of the slots the
+/// stack lowerer trims as dead, and later reads took an earlier copy.
+///
+/// Only live names are listed: one nothing reads again needs no result, and
+/// listing it would grow the script for nothing.
+///
+/// What a loop body assigns directly is not listed, also in a nested arm: stack
+/// lowering updates that slot in place (F-0130).
+fn withNestedMergedLocals(
+    ctx: *LowerCtx,
+    then_ctx: *LowerCtx,
+    else_ctx: *LowerCtx,
+    reads_after: *const NameSet,
+    direct_locals: []const []const u8,
+) LowerError![]const []const u8 {
+    var merged: std.ArrayListUnmanaged([]const u8) = .empty;
+    try merged.appendSlice(ctx.allocator, direct_locals);
+    try appendNestedRebinds(ctx, then_ctx.bindings.items, false, reads_after, &merged);
+    try appendNestedRebinds(ctx, else_ctx.bindings.items, false, reads_after, &merged);
+    return merged.toOwnedSlice(ctx.allocator);
+}
+
+fn appendNestedRebinds(
+    ctx: *LowerCtx,
+    bindings: []const ANFBinding,
+    in_nested_arm: bool,
+    reads_after: *const NameSet,
+    merged: *std.ArrayListUnmanaged([]const u8),
+) LowerError!void {
+    bindings: for (bindings) |b| {
+        if (b.value == .@"if") {
+            try appendNestedRebinds(ctx, b.value.@"if".then, true, reads_after, merged);
+            try appendNestedRebinds(ctx, b.value.@"if".@"else", true, reads_after, merged);
+            continue;
+        }
+        if (b.value == .loop) {
+            try appendNestedRebinds(ctx, b.value.loop.body, false, reads_after, merged);
+            continue;
+        }
+        if (!in_nested_arm) continue;
+        if (!ctx.isLocal(b.name) and !ctx.isParamSlot(b.name)) continue;
+        if (ctx.slotless_arrays.contains(b.name)) continue;
+        if (!reads_after.contains(sourceLocalName(b.name))) continue;
+        for (merged.items) |existing| {
+            if (std.mem.eql(u8, existing, b.name)) continue :bindings;
+        }
+        try merged.append(ctx.allocator, b.name);
+    }
 }
 
 /// Append the canonical result block to one arm of an if-statement: a copy of

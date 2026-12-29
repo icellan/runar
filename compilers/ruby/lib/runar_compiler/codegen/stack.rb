@@ -1478,7 +1478,7 @@ module RunarCompiler::Codegen
     attr_accessor :sm, :ops, :max_depth, :properties, :private_methods,
                   :local_bindings, :outer_protected_refs, :inside_branch,
                   # F-0130: also set on the arms of an +if+ without results that is nested
-                  # in such an arm (it then carries the enclosing results).
+                  # in such an arm (its own, empty, results apply).
                   # F-0130: set on the arm of an +if+ that declares results,
                   # as [parent name counts, declared results]. nil everywhere
                   # else, and while an inlined helper's body is lowered. See
@@ -3642,14 +3642,12 @@ module RunarCompiler::Codegen
       # F-0130: see drop_rebind_predecessors. An +if+ that declares results
       # trims its arms down to them, so its arms get the rule. An +if+ WITHOUT
       # results nested in such an arm gets it too, against its own parent's
-      # counts and with the enclosing results: whatever its arms leave behind
-      # flows straight into the enclosing arm's trim. Every other +if+ keeps
-      # its existing paths.
-      enclosing_results = results
-      enclosing_results = @declared_arm[1] if enclosing_results.empty? && !@declared_arm.nil?
+      # counts: whatever its arms leave behind flows straight into the
+      # enclosing arm's trim, results of the enclosing +if+ included. Every
+      # other +if+ keeps its existing paths.
       declared_arm =
-        if !enclosing_results.empty? && !terminal_assert && !@in_inlined_helper
-          [arm_parent_counts, enclosing_results]
+        if (!results.empty? || !@declared_arm.nil?) && !terminal_assert && !@in_inlined_helper
+          [arm_parent_counts, results]
         end
       then_ctx.declared_arm = declared_arm
       then_ctx.in_inlined_helper = @in_inlined_helper
@@ -4177,26 +4175,14 @@ module RunarCompiler::Codegen
             window_size = n_declared + sink_below
             # F-0031: the lift is only sound for slots the results do not shadow.
             # `x = x + 1n` copies `x` when the name is read again later, so the
-            # previous value stays behind as a dead slot still NAMED `x`. Lifting
-            # that slot puts it above the adopted result `x`, names resolve to
-            # their shallowest slot, and every later read of `x` takes the stale
-            # value: the script accepts what the source rejects. Refuse instead.
-            # Emits no opcodes, so it moves no bytes; some correctly compiling
-            # programs are now refused (n512 lists the measured ones).
-            (n_declared...window_size).each do |d|
-              dead = @sm.peek_at_depth(d)
-              next if dead.nil? || dead.empty? || !results.include?(dead)
-
-              raise "conditional reassigns local '#{dead}' while an earlier copy of it " \
-                    "is still on the stack, and restoring the stack order after the " \
-                    "conditional would make every later read of '#{dead}' take that " \
-                    "stale copy. Refusing rather than emit a script that checks the " \
-                    "wrong value: assign the value computed before the conditional to " \
-                    "a new local instead of reassigning '#{dead}'; when the conditional " \
-                    "is nested, that reassignment of '#{dead}' may be earlier in the " \
-                    "enclosing branch."
-            end
-            sink_below.times do
+            # previous value stays behind as a dead slot still NAMED `x`. Lifted
+            # above the adopted result `x` it would win every later read. Leave the
+            # results on top then: the stack map already describes that layout, and
+            # an enclosing arm rolls its inherited slots back into its parent's
+            # order itself (#178).
+            result_shadowed = (n_declared...window_size).any? { |d| results.include?(@sm.peek_at_depth(d)) }
+            lifts = result_shadowed ? 0 : sink_below
+            lifts.times do
               emit_push_int(window_size - 1)
               @sm.push("")
               emit_op({ op: "roll", depth: window_size - 1 })

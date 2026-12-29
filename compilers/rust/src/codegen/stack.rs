@@ -1932,7 +1932,7 @@ struct LoweringContext {
     /// removal so that the same-property detection in lower_if can handle it.
     inside_branch: bool,
     /// F-0130: also set on the arms of an `if` without results that is nested
-    /// in such an arm (it then carries the enclosing results).
+    /// in such an arm (its own, empty, results apply).
     /// F-0130: set on the arm of an `if` that declares results, as
     /// `(parent name counts, declared results)`. `None` everywhere else, and
     /// while an inlined helper's body is lowered. See
@@ -4333,18 +4333,11 @@ impl LoweringContext {
         then_ctx.live_at_end = last_rebinds(&live_after, then_bindings);
         then_ctx.parent_counts = self.sm.name_counts();
         // An `if` WITHOUT results nested in such an arm gets the rule too,
-        // against its own parent's counts and with the enclosing results:
-        // whatever its arms leave behind flows straight into the enclosing
-        // arm's trim.
-        let enclosing_results: Option<Vec<String>> = if !results.is_empty() {
-            Some(results.to_vec())
-        } else {
-            self.declared_arm.as_ref().map(|arm| arm.1.clone())
-        };
-        if let Some(enclosing_results) = enclosing_results {
-            if !terminal_assert && !self.in_inlined_helper {
-                then_ctx.declared_arm = Some(std::rc::Rc::new((self.sm.name_counts(), enclosing_results)));
-            }
+        // against its own parent's counts: whatever its arms leave behind
+        // flows straight into the enclosing arm's trim, results of the
+        // enclosing `if` included.
+        if (!results.is_empty() || self.declared_arm.is_some()) && !terminal_assert && !self.in_inlined_helper {
+            then_ctx.declared_arm = Some(std::rc::Rc::new((self.sm.name_counts(), results.to_vec())));
         }
         LowerTask::If(Box::new(IfTask {
             binding_name,
@@ -4950,22 +4943,17 @@ impl LoweringContext {
                 let window_size = n_declared + sink_below;
                 // F-0031: the lift is only sound for slots the results do not shadow.
                 // `x = x + 1n` copies `x` when the name is read again later, so the
-                // previous value stays behind as a dead slot still NAMED `x`. Lifting
-                // that slot puts it above the adopted result `x`, names resolve to
-                // their shallowest slot, and every later read of `x` takes the stale
-                // value: the script accepts what the source rejects. Refuse instead.
-                // Emits no opcodes, so it moves no bytes; some correctly compiling
-                // programs are now refused (n512 lists the measured ones).
-                for d in n_declared..window_size {
+                // previous value stays behind as a dead slot still NAMED `x`. Lifted
+                // above the adopted result `x` it would win every later read. Leave the
+                // results on top then: the stack map already describes that layout, and
+                // an enclosing arm rolls its inherited slots back into its parent's
+                // order itself (#178).
+                let result_shadowed = (n_declared..window_size).any(|d| {
                     let dead = self.sm.peek_at_depth(d);
-                    if !dead.is_empty() && results.iter().any(|r| r.as_str() == dead) {
-                        panic!(
-                            "conditional reassigns local '{0}' while an earlier copy of it is still on the stack, and restoring the stack order after the conditional would make every later read of '{0}' take that stale copy. Refusing rather than emit a script that checks the wrong value: assign the value computed before the conditional to a new local instead of reassigning '{0}'; when the conditional is nested, that reassignment of '{0}' may be earlier in the enclosing branch.",
-                            dead
-                        );
-                    }
-                }
-                for _ in 0..sink_below {
+                    !dead.is_empty() && results.iter().any(|r| r.as_str() == dead)
+                });
+                let lifts = if result_shadowed { 0 } else { sink_below };
+                for _ in 0..lifts {
                     self.emit_op(StackOp::Push(PushValue::Int(BigInt::from(
                         (window_size - 1) as i128,
                     ))));

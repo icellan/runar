@@ -1778,7 +1778,15 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	//
 	// Fix: give both arms the SAME result set in the SAME order by appending
 	// an explicit rebind of every merged local to each arm.
+	//
+	// A local an arm reassigns only inside a NESTED `if` changes on that arm
+	// just the same (X-0032), so it is appended when something reads it after this
+	// `if`. An arm that emits outputs has no second result to give, so there the
+	// nested names stay out and stack lowering refuses what it cannot represent.
 	mergedLocals := ctx.collectBranchMergedLocals(thenCtx, elseCtx)
+	if !branchHasOutputs {
+		mergedLocals = append(mergedLocals, ctx.collectNestedMergedLocals(thenCtx, elseCtx, readsAfter, mergedLocals)...)
+	}
 
 	if branchHasOutputs {
 		if reason := branchOutputRejectionReason(
@@ -1943,6 +1951,54 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 			ctx.setLocalAlias(thenLast.Name, ifName)
 		}
 	}
+}
+
+// collectNestedMergedLocals (X-0032) returns the locals an arm reassigns only
+// inside an `if` nested in it, at any depth, and that are read after
+// this `if`. In the order their first nested reassignment appears, then-arm
+// first.
+//
+// Left out of the results, such a local's new value was one of the slots the
+// stack lowerer trims as dead, and later reads took an earlier copy.
+//
+// Only live names are listed: one nothing reads again needs no result, and
+// listing it would grow the script for nothing.
+//
+// What a loop body assigns directly is not listed, also in a nested arm: stack
+// lowering updates that slot in place (F-0130).
+func (ctx *lowerCtx) collectNestedMergedLocals(
+	thenCtx, elseCtx *lowerCtx, readsAfter map[string]bool, directLocals []string,
+) []string {
+	var nested []string
+	listed := map[string]bool{}
+	for _, name := range directLocals {
+		listed[name] = true
+	}
+	var visit func(bindings []ir.ANFBinding, inNestedArm bool)
+	visit = func(bindings []ir.ANFBinding, inNestedArm bool) {
+		for i := range bindings {
+			b := &bindings[i]
+			if b.Value.Kind == "if" {
+				visit(b.Value.Then, true)
+				visit(b.Value.Else, true)
+				continue
+			}
+			if b.Value.Kind == "loop" {
+				visit(b.Value.Body, false)
+				continue
+			}
+			if !inNestedArm || listed[b.Name] || ctx.slotlessArrays[b.Name] ||
+				(!ctx.isLocal(b.Name) && !ctx.isParamSlot(b.Name)) ||
+				!readsAfter[sourceLocalName(b.Name)] {
+				continue
+			}
+			listed[b.Name] = true
+			nested = append(nested, b.Name)
+		}
+	}
+	visit(thenCtx.bindings, false)
+	visit(elseCtx.bindings, false)
+	return nested
 }
 
 // collectBranchMergedLocals returns the locals from the enclosing scope that

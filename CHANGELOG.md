@@ -185,6 +185,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cancel`.
 - A game already on chain keeps its old script. Do not play the ninth mark there with `move`.
 
+### Compilers (all seven): a local reassigned only in a nested `if` keeps its value
+
+- A local that an `if` reassigns only inside a nested `if`, and that is read after the outer one, is now carried out of
+  the outer `if` like any other reassigned local. Releases up to 1.0.0-rc.1 could compile this shape to a script that
+  checked an older value of the local. Later it was refused ("conditional reassigns local ... only inside a nested
+  conditional"); it compiles now.
+- Two `if`s that reassign the same local, with a reassignment between them, compile too. They were refused with "while an
+  earlier copy of it is still on the stack".
+- The first message remains for a local that nothing reads after the `if`. Assign it directly in the arm, or remove the
+  dead assignment.
+- Scripts with this shape change, also where they were correct, and nearly all grow. Two examples change:
+  `if-without-else-multi-temp` grows by 40 bytes and `nested-if-multi-reassign` by 10. A deployed contract keeps its
+  script; use the artifact it was deployed with.
+
 ### Compilers (all seven): a SIGHASH_SINGLE continuation names the UTXO it spends
 
 - **BREAKING:** a `StatefulSmartContract` whose continuations run under `SIGHASH_SINGLE` now carries the hidden last state
@@ -200,6 +214,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state it gets has no value for it.
 - UTXOs that are already deployed keep the old script and stay exposed. Spend them with the artifact they were deployed
   with; the SDKs still accept it.
+- To tell an exposed artifact from a fixed one, look for `_spentOutpointHash` in its `stateFields`. An artifact of a
+  contract named in the first point is exposed when the field is missing. `compilerVersion` does not tell: it is
+  `1.0.0-rc.1` in both. A contract that makes every continuation with `addOutput`, none of them under `SINGLE`, does not
+  get the field.
 - **BREAKING:** `--ir` input that needs the field and lacks it is refused. Compile it again from source.
 - **BREAKING:** in a contract with an `addOutput` method under `SINGLE`, an `ALL` method can no longer merge several
   inputs of the contract into one output.

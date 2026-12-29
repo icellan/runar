@@ -1786,7 +1786,15 @@ module RunarCompiler
         #
         # Fix: give both arms the SAME result set in the SAME order by appending
         # an explicit rebind of every merged local to each arm.
+        #
+        # A local an arm reassigns only inside a NESTED +if+ changes on that arm
+        # just the same (X-0032), so it is appended when something reads it after this
+        # +if+. An arm that emits outputs has no second result to give, so there the
+        # nested names stay out and stack lowering refuses what it cannot represent.
         merged_locals = collect_branch_merged_locals(then_ctx, else_ctx)
+        unless branch_has_outputs
+          merged_locals += collect_nested_merged_locals(then_ctx, else_ctx, reads_after, merged_locals)
+        end
 
         if branch_has_outputs
           reason = Frontend._branch_output_rejection_reason(
@@ -1967,6 +1975,42 @@ module RunarCompiler
           merged << name unless merged.include?(name)
         end
         merged
+      end
+
+      # X-0032: the locals an arm reassigns only inside an +if+ nested in it, at any
+      # depth, and that are read after this +if+. In the order their first nested
+      # reassignment appears, then-arm first.
+      #
+      # Left out of the results, such a local's new value was one of the slots the
+      # stack lowerer trims as dead, and later reads took an earlier copy.
+      #
+      # Only live names are listed: one nothing reads again needs no result, and
+      # listing it would grow the script for nothing.
+      #
+      # What a loop body assigns directly is not listed, also in a nested arm: stack
+      # lowering updates that slot in place (F-0130).
+      def collect_nested_merged_locals(then_ctx, else_ctx, reads_after, direct_locals)
+        nested = []
+        visit = lambda do |bindings, in_nested_arm|
+          (bindings || []).each do |b|
+            if b.value.kind == "if"
+              visit.call(b.value.then, true)
+              visit.call(b.value.else_, true)
+            elsif b.value.kind == "loop"
+              visit.call(b.value.body, false)
+            elsif in_nested_arm &&
+                  (local?(b.name) || param_slot?(b.name)) &&
+                  !@slotless_arrays.include?(b.name) &&
+                  reads_after.include?(b.name.split("@", 2).first) &&
+                  !direct_locals.include?(b.name) &&
+                  !nested.include?(b.name)
+              nested << b.name
+            end
+          end
+        end
+        visit.call(then_ctx.bindings, false)
+        visit.call(else_ctx.bindings, false)
+        nested
       end
 
       # @param stmt [ForStmt]

@@ -1809,7 +1809,16 @@ public final class AnfLower {
             //
             // Fix: give both arms the SAME result set in the SAME order by
             // appending an explicit rebind of every merged local to each arm.
+            //
+            // A local an arm reassigns only inside a NESTED `if` changes on that arm
+            // just the same (X-0032), so it is appended when something reads it after this
+            // `if`. An arm that emits outputs has no second result to give, so there the
+            // nested names stay out and stack lowering refuses what it cannot represent.
             List<String> mergedLocals = collectBranchMergedLocals(thenCtx, elseCtx);
+            if (!branchHasOutputs) {
+                mergedLocals.addAll(
+                    collectNestedMergedLocals(thenCtx, elseCtx, readsAfter, mergedLocals));
+            }
 
             if (branchHasOutputs) {
                 String reason = branchOutputRejectionReason(
@@ -1987,6 +1996,51 @@ public final class AnfLower {
                 }
             }
             return merged;
+        }
+
+        /**
+         * X-0032: the locals an arm reassigns only inside an {@code if} nested in it, at any
+         * depth, and that are read after this {@code if}. In the order their first nested
+         * reassignment appears, then-arm first.
+         *
+         * <p>Left out of the results, such a local's new value was one of the slots the
+         * stack lowerer trims as dead, and later reads took an earlier copy.
+         *
+         * <p>Only live names are listed: one nothing reads again needs no result, and
+         * listing it would grow the script for nothing.
+         *
+         * What a loop body assigns directly is not listed, also in a nested arm: stack
+         * lowering updates that slot in place (F-0130).
+         */
+        private List<String> collectNestedMergedLocals(
+            LowerCtx thenCtx, LowerCtx elseCtx, Set<String> readsAfter, List<String> directLocals
+        ) {
+            List<String> nested = new ArrayList<>();
+            collectNestedMergedLocals(thenCtx.bindings, false, readsAfter, directLocals, nested);
+            collectNestedMergedLocals(elseCtx.bindings, false, readsAfter, directLocals, nested);
+            return nested;
+        }
+
+        private void collectNestedMergedLocals(
+            List<AnfBinding> bindings, boolean inNestedArm, Set<String> readsAfter,
+            List<String> directLocals, List<String> nested
+        ) {
+            for (AnfBinding b : bindings) {
+                String name = b.name();
+                if (b.value() instanceof If ifv) {
+                    collectNestedMergedLocals(ifv.thenBranch(), true, readsAfter, directLocals, nested);
+                    collectNestedMergedLocals(ifv.elseBranch(), true, readsAfter, directLocals, nested);
+                } else if (b.value() instanceof Loop loop) {
+                    collectNestedMergedLocals(loop.body(), false, readsAfter, directLocals, nested);
+                } else if (inNestedArm
+                    && (isLocal(name) || isParamSlot(name))
+                    && !slotlessArrays.contains(name)
+                    && readsAfter.contains(sourceLocalName(name))
+                    && !directLocals.contains(name)
+                    && !nested.contains(name)) {
+                    nested.add(name);
+                }
+            }
         }
 
         private List<String> lastRebindOrder(LowerCtx branch) {

@@ -1511,7 +1511,16 @@ class _LowerCtx:
         #
         # Fix: give both arms the SAME result set in the SAME order by appending
         # an explicit rebind of every merged local to each arm.
+        #
+        # A local an arm reassigns only inside a NESTED `if` changes on that arm
+        # just the same (X-0032), so it is appended when something reads it after this
+        # `if`. An arm that emits outputs has no second result to give, so there the
+        # nested names stay out and stack lowering refuses what it cannot represent.
         merged_locals = self._collect_branch_merged_locals(then_ctx, else_ctx)
+        if not branch_has_outputs:
+            merged_locals += self._collect_nested_merged_locals(
+                then_ctx, else_ctx, reads_after, merged_locals,
+            )
 
         if branch_has_outputs:
             reason = _branch_output_rejection_reason(
@@ -1695,6 +1704,45 @@ class _LowerCtx:
             if name not in merged:
                 merged.append(name)
         return merged
+
+    def _collect_nested_merged_locals(
+        self, then_ctx, else_ctx, reads_after: frozenset[str], direct_locals: list[str]
+    ) -> list[str]:
+        """X-0032: the locals an arm reassigns only inside an ``if`` nested in it, at any
+        depth, and that are read after this ``if``. In the order their first nested
+        reassignment appears, then-arm first.
+
+        Left out of the results, such a local's new value was one of the slots the
+        stack lowerer trims as dead, and later reads took an earlier copy.
+
+        Only live names are listed: one nothing reads again needs no result, and
+        listing it would grow the script for nothing.
+
+        What a loop body assigns directly is not listed, also in a nested arm: stack
+        lowering updates that slot in place (F-0130).
+        """
+        nested: list[str] = []
+
+        def visit(bindings, in_nested_arm: bool) -> None:
+            for b in bindings:
+                if b.value.kind == "if":
+                    visit(b.value.then or [], True)
+                    visit(b.value.else_ or [], True)
+                elif b.value.kind == "loop":
+                    visit(b.value.body or [], False)
+                elif (
+                    in_nested_arm
+                    and (self.is_local(b.name) or self.is_param_slot(b.name))
+                    and b.name not in self._slotless_arrays
+                    and _source_local_name(b.name) in reads_after
+                    and b.name not in direct_locals
+                    and b.name not in nested
+                ):
+                    nested.append(b.name)
+
+        visit(then_ctx.bindings, False)
+        visit(else_ctx.bindings, False)
+        return nested
 
     def _lower_for_statement(
         self, stmt: ForStmt, reads_after: frozenset[str] = frozenset()
