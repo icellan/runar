@@ -711,9 +711,12 @@ const PRE_FIX_HEX: Record<string, string> = {
 };
 
 /**
- * Three of those moved with X-0032: the first two reassign a local inside an `if`
+ * Some of those moved. Three with X-0032: the first two reassign a local inside an `if`
  * nested in an arm, which is a result of the outer `if` now, and the third drops
  * the superseded slot of a result inside the nested arm. Executed below.
+ *
+ * The HelperOwnIf shapes moved when the caller got its own binding set back after
+ * a private call: it no longer copies `r` and leaves the original behind.
  */
 const NOW_HEX: Record<string, string> = {
   ElseIfChainLoop:
@@ -722,6 +725,14 @@ const NOW_HEX: Record<string, string> = {
     '787600877c51879b690000537a630000a0635152797c93766e7b757b75676e687b757b755100a0635152797c93766e7b757b75676e687b757b7576527967547653797b7568537a757b755a787c957b937b9c77',
   InnerRebindsOuterResultOnly:
     '52797600877c51879b6954537a637c00a0635a775b776876675176537a7577687c7503f8d82e7c937c9c',
+  HelperOwnIfNoCallerTemp:
+    '787600877c51879b69007b00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c937b9c77',
+  HelperOwnIfOneCallerTemp:
+    '787600877c51879b6900788b537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c93935279948c7b9c77',
+  HelperOwnIfTwoCallerTemps:
+    '787600877c51879b6900788b5279529393537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c939352799452799453947b9c77',
+  HelperOwnIfThreeCallerTemps:
+    '787600877c51879b6900788b52795293935279539393537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c939352799452799452799456947b9c77',
 };
 
 function write(name: string, source: string): string {

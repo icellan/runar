@@ -46,7 +46,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "6f133b8143866735ba9ae589f823f8ca5f983e264dbff249c6997e78a0ea780f",
+    "expected-script.hex": "edee3202b5b33ea5e85dfea6b9015e3f8126987e5e91b13ad8c3354b762032b2",
     "expected-ir.json": "ab871186d8ae8a5d69d3359cd5154885e68216b45a361d4fd888759ca5440166"
   }
 }

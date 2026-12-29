@@ -16,9 +16,10 @@ import { compile } from '../index.js';
  * compiles to exactly the bytes of the same contract with the helper's name
  * changed to a fresh one, and those bytes are the ones pinned below. The
  * pre-fix bytes are pinned as `PRE_FIX` so the test shows what moved.
- * NO_COLLISION pins the pre-fix bytes of a contract with no source-name
+ * NO_COLLISION pins the bytes of a contract with no source-name
  * collision whose helper temporaries are live across a second call (an
- * earlier version of this fix renamed the second call's result away there).
+ * earlier version of this fix renamed the second call's result away there). Three
+ * pins moved when a call stopped leaving copies of the caller's later locals.
  * Execution on `@bsv/sdk` and the other six tiers are covered by
  * `conformance/negatives/x0004-inlined-helper-slot-shadow-parity.test.ts`.
  * What it does NOT prove: other source formats, stateful contracts.
@@ -66,7 +67,7 @@ const CASES = [
     for (let i = 0n; i < 2n; i++) { acc = acc + this.h(x) + i; }
     assert(acc == ex + 1n);
   }`,
-    hex: '78005379768b7c537a7c937b937651557a768b7c537a7c937b9376557a8b9c77777777',
+    hex: '78005379768b7c537a7c937b9351547a768b7c537a7c937b93537a8b9c7777',
     PRE_FIX: '78005379768b7c537a7c937c93767b7551547a768b7c537a7c937c93767b75537a8b9c7777',
   },
   {
@@ -78,7 +79,7 @@ const CASES = [
     let r: bigint = this.f(b);
     assert(i + r == ex);
   }`,
-    hex: '7b8b7b7600a063768b6700687c76537a7c93537a9c7777',
+    hex: '7b8b7b7600a063768b6700687c7b7c937b9c77',
     PRE_FIX: '7b8b7b7600a063768b6778687b757c767b7c937b9c77',
   },
 ];
@@ -99,7 +100,7 @@ const NO_COLLISION = {
     assert(r == ex);
   }`,
   ),
-  on: '000051630067516852005163006751685276587a9c7777777777777777',
+  on: '0000516300675168520051630067516852577a9c77777777777777',
   off: '00000091630067008b6852000091630067008b6852577a9c77777777777777',
 };
 
@@ -122,7 +123,7 @@ describe('X-0004/X-0005: inlined helper residue named like a caller slot', () =>
     }
   }
   for (const fold of [true, false]) {
-    it(`a contract with no source-name collision keeps its pre-fix bytes (fold ${fold ? 'ON' : 'OFF'})`, () => {
+    it(`a contract with no source-name collision compiles to its pinned bytes (fold ${fold ? 'ON' : 'OFF'})`, () => {
       expect(hexOf(NO_COLLISION.src, !fold)).toBe(fold ? NO_COLLISION.on : NO_COLLISION.off);
     });
   }

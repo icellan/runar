@@ -360,8 +360,9 @@ class TestExpandFixedArrays < Minitest::Test
     # F-0169 took it 7729 -> 7988: the lift no longer flattens an if/else-if property-update chain inside a private helper, so placeMove's position dispatch takes the declared-results path (+259); equals the TS reference.
     # AG-BUG-055 took it 7988 -> 8106: move asserts countOccupied() < 8, so the ninth mark goes through moveAndWin or moveAndTie (+118); equals the TS reference.
     # A SIGHASH_SINGLE contract carries _spentOutpointHash, which took it 8106 -> 8225 (+119); equals the TS reference.
-    assert_equal 8225, v1.script.length / 2, "v1 script must be 8225 bytes" # outpoint field: +119; AG-BUG-055: +118; F-0169: +259; F-0097: +14; D25: -89; Ports #170: -36 (six C=1 binding blobs); #180/#213: +42
-    assert_equal 8225, v2.script.length / 2, "v2 script must be 8225 bytes"
+    # An inlined private call no longer leaves the caller's later locals twice on the stack, which took it 8225 -> 8010 (-215); equals the TS reference.
+    assert_equal 8010, v1.script.length / 2, "v1 script must be 8010 bytes" # caller locals after a call: -215; outpoint field: +119; AG-BUG-055: +118; F-0169: +259; F-0097: +14; D25: -89; Ports #170: -36 (six C=1 binding blobs); #180/#213: +42
+    assert_equal 8010, v2.script.length / 2, "v2 script must be 8010 bytes"
     assert_equal v1.script, v2.script, "TicTacToe v1 and v2 scripts must be byte-identical"
   end
 

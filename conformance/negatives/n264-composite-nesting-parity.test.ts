@@ -43,9 +43,10 @@ import { isCiEnv } from '../env.js';
 const CASE_TIMEOUT_MS = 600_000;
 // N-216 (2026-10-21): re-pinned to the post-fix Go output (D=32: 30586 -> 30525 B, D=127: 121406 -> 121155 B); the opcode diff vs the 5b75534ec pin is only the branch-reconcile `<k> OP_ROLL` -> OP_SWAP / OP_ROT folds.
 // X-0004/X-0005 (c23deb24d) re-pin: inlined helpers no longer share the caller's stack namespace (x, r, tN collide); D=8 7629 -> 7615 B, D=32 30525 -> 30463 B, D=127 121155 -> 120903 B; the opcode diff is residue-cleanup placement only (ROT/DROP/NIP/DUP); Go, Rust and TS moved identically, and old and new scripts execute as the source on @bsv/sdk Spend. Regenerate: build compilers/go, then `runar-go --source compDk120.runar.ts --hex | tr -d '\n' | shasum -a 256`, with comp(D, 120) as the n264 tests generate it.
-const GO_DIGEST_D32 = '0821d70d5a7e14b513853415f64676d13eb5f264571948d4012bf64b6e08c7c7';
+// Restoring the caller's own bindings after an inlined call re-pins it: D=8 7615 -> 7592 B, D=32 30463 -> 30368 B, D=127 120903 -> 120523 B; the new scripts execute as the source on @bsv/sdk Spend.
+const GO_DIGEST_D32 = '87e116949a48159665604885703cae31d96429dac4ba6870a20f2f9f3edfff6a';
 /** sha256 of the Go-printed script hex for D=127 (regeneration command in the note above). */
-const GO_DIGEST_D127 = '26a2df950b42b9e493e3ba36897f075b1ff57830916f8018340b4c41fe39cbee';
+const GO_DIGEST_D127 = '47f47568d2ce2d7968d9c8feafb76d25a6cd6771f8fec1b9b697201197c7f827';
 
 /** remediation-logs/N-180/compgen.py, verbatim. */
 function comp(d: number, k: number): string {
