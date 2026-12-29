@@ -287,11 +287,20 @@ def _param_needs_width_gate(
     if not fixed_width_state_bytes(t):
         return False
     if t == "PubKey":
-        return not _only_verified_param(name, method, private_methods) or _some_reachable_binding(
-            method.body, private_methods, None,
-            lambda b: b.value.kind == "raw_script" and b.value.in_arity > 0,
-        )
+        return not _only_verified_param(name, method, private_methods) or _pops_slots(method, private_methods)
     return True
+
+
+def _pops_slots(method: ANFMethod, private_methods: dict[str, ANFMethod]) -> bool:
+    """Whether ``method`` reaches an ``asm()`` span that pops stack slots."""
+    return _some_reachable_binding(
+        method.body, private_methods, None,
+        lambda b: b.value.kind == "raw_script" and b.value.in_arity > 0,
+    )
+
+
+# Marks an output of an ``asm()`` span that an inlined helper left on the stack.
+_SPAN_OUTPUT_SUFFIX = "#@asm"
 
 
 def _leaves_slot(
@@ -1387,6 +1396,11 @@ class _LoweringContext:
         # again, so a name its loop body binds can also name a slot of the
         # CALLER that is live across the call.
         self.in_inlined_helper: bool = False
+        # True when the public method being lowered reaches an ``asm()`` span
+        # that pops slots (raw_script with in_arity above 0), in every arm
+        # context too. Such a span finds its operands by position, so an inlined
+        # helper may leave only its result. See _drop_helper_leftovers.
+        self.slots_read_by_position: bool = False
         # F-0032: enclosing-loop locals whose value at the end of the sequence
         # being lowered is read again, by the next lap or after the loop. The
         # last-use map does not say so for a name the sequence does not read
@@ -1974,6 +1988,44 @@ class _LoweringContext:
         self.sm.pop()
 
         self._track_depth()
+
+    def _slot_names(self) -> list[Optional[str]]:
+        """The slot names, bottom first."""
+        return [self.sm.peek_at_depth(d) for d in reversed(range(self.sm.depth()))]
+
+    def _drop_helper_leftovers(
+        self, method: ANFMethod, caller_slots: list[Optional[str]], result_on_top: bool,
+    ) -> None:
+        """Drop what an inlined helper leaves on the stack besides its result:
+        an unread parameter or local. Everywhere else the method epilogue
+        removes it, but an ``asm()`` span in the caller would pop it as if it
+        were a value the caller computed. The outputs of a span in the helper
+        stay: leaving them there is what the span declares.
+
+        ``caller_slots`` are the slots below the helper's arguments when its
+        body started. The body can consume some of them; what is left of them is
+        still at the bottom, in the same order.
+        """
+        slots = self._slot_names()
+        own = 0
+        c = 0
+        while own < len(slots):
+            while c < len(caller_slots) and caller_slots[c] != slots[own]:
+                c += 1
+            if c >= len(caller_slots):
+                break
+            c += 1
+            own += 1
+        spans = {b.name for b in _flatten_bindings(method.body) if b.value.kind == "raw_script"}
+        for i in range(own, len(slots) - (1 if result_on_top else 0)):
+            depth = len(slots) - 1 - i
+            n = slots[i] or ""
+            if n.endswith(_SPAN_OUTPUT_SUFFIX):
+                continue
+            if re.sub(r"#[0-9]+$", "", n) in spans:
+                self.sm.rename_at_depth(depth, n + _SPAN_OUTPUT_SUFFIX)
+            else:
+                self.drop_slot_at_depth(depth)
 
     def drop_slot_at_depth(self, depth: int) -> None:
         """Physically remove the stack slot ``depth`` places below the top."""
@@ -2928,6 +2980,9 @@ class _LoweringContext:
         # X-0004 / X-0005: the caller's slots that carry one of the helper's
         # own names are out of the helper's sight while its body is lowered.
         hidden_names, hidden_suffix = self._hide_caller_slots(method, len(args))
+        caller_slots: list[Optional[str]] = []
+        if self.slots_read_by_position:
+            caller_slots = self._slot_names()[:self.sm.depth() - len(args)]
 
         # Lower the method body
         # A caller-scope slot the helper reads and the caller reads again after
@@ -2953,7 +3008,12 @@ class _LoweringContext:
         # The helper's arrays and the caller's share no names either way.
         caller_arrays = (self.array_elements, self.array_lengths)
         self.array_elements, self.array_lengths = {}, {}
+        # The caller's own bindings, for its ``@ref:`` aliases after the call:
+        # with the helper's names left here, each of them was copied and the
+        # original stayed on the stack.
+        prev_local_bindings = self.local_bindings
         yield self._lower_bindings_task(method.body, False)
+        self.local_bindings = prev_local_bindings
         self.array_elements, self.array_lengths = caller_arrays
         self.live_at_end = prev_live_at_end
         self.in_inlined_helper = prev_in_inlined_helper
@@ -2964,6 +3024,8 @@ class _LoweringContext:
         # identified here, by position, before any renaming below.
         result_on_top = bool(method.body) and self.sm.depth() > 0 and \
             self.sm.peek_at_depth(0) == method.body[-1].name
+        if self.slots_read_by_position:
+            self._drop_helper_leftovers(method, caller_slots, result_on_top)
 
         # X-0004 / X-0005: what the helper left below its result under a name
         # it hid from the caller (an unread parameter, an unread local) must
@@ -3230,6 +3292,7 @@ class _LoweringContext:
         )
         then_ctx.declared_arm = declared_arm
         then_ctx.in_inlined_helper = self.in_inlined_helper
+        then_ctx.slots_read_by_position = self.slots_read_by_position
         then_ctx.live_at_end = _last_rebinds(live_after, then_bindings)
         then_ctx.parent_counts = arm_parent_counts
         yield then_ctx._lower_bindings_task(then_bindings, terminal_assert, self.array_elements)
@@ -3266,6 +3329,7 @@ class _LoweringContext:
         else_ctx.inside_branch = True
         else_ctx.declared_arm = declared_arm  # F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper
+        else_ctx.slots_read_by_position = self.slots_read_by_position
         else_ctx.live_at_end = _last_rebinds(live_after, else_bindings)
         else_ctx.parent_counts = arm_parent_counts
         yield else_ctx._lower_bindings_task(else_bindings, terminal_assert, self.array_elements)
@@ -7430,6 +7494,7 @@ def _lower_method_with_private_methods(
         param_names = ["_codePart"] + param_names
 
     ctx = _LoweringContext(param_names, properties)
+    ctx.slots_read_by_position = _pops_slots(method, private_methods)
     ctx.private_methods = private_methods
     # R-010: when the emitter places the script-level separator,
     # _lower_check_preimage must NOT emit a per-method one — a later separator

@@ -524,12 +524,20 @@ fn param_needs_width_gate(
     }
     if t == "PubKey" {
         return !only_verified_param(name, method, private_methods)
-            || some_reachable_binding(&method.body, Some(private_methods), |v| {
-                matches!(v, ANFValue::RawScript { in_arity, .. } if *in_arity > 0)
-            });
+            || pops_slots(method, private_methods);
     }
     true
 }
+
+/// Whether `method` reaches an `asm()` span that pops stack slots.
+fn pops_slots(method: &ANFMethod, private_methods: &HashMap<String, ANFMethod>) -> bool {
+    some_reachable_binding(&method.body, Some(private_methods), |v| {
+        matches!(v, ANFValue::RawScript { in_arity, .. } if *in_arity > 0)
+    })
+}
+
+/// Marks an output of an `asm()` span that an inlined helper left on the stack.
+const SPAN_OUTPUT_SUFFIX: &str = "#@asm";
 
 /// Does every binding of `name` in `m` leave a stack slot of that name? One that
 /// leaves none (an assert, an array literal, a call of a helper without a
@@ -1689,6 +1697,12 @@ struct InlineTask<'a> {
     /// The caller's array metadata: the helper's arrays and the caller's share
     /// no names either way.
     prev_arrays: (HashMap<String, Vec<String>>, HashMap<String, usize>),
+    /// The caller's own bindings, for its `@ref:` aliases after the call: with
+    /// the helper's names left here, each of them was copied and the original
+    /// stayed on the stack.
+    prev_local_bindings: HashSet<String>,
+    /// The slots below the helper's arguments (see `drop_helper_leftovers`).
+    caller_slots: Vec<String>,
 }
 
 impl<'a> InlineTask<'a> {
@@ -1706,6 +1720,7 @@ impl<'a> InlineTask<'a> {
             ctx.in_inlined_helper = true;
             self.prev_live_at_end = std::mem::take(&mut ctx.live_at_end);
             self.prev_arrays = (std::mem::take(&mut ctx.array_elements), std::mem::take(&mut ctx.array_lengths));
+            self.prev_local_bindings = ctx.local_bindings.clone();
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
@@ -1715,7 +1730,8 @@ impl<'a> InlineTask<'a> {
         ctx.in_inlined_helper = self.prev_in_inlined_helper;
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
-        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden);
+        ctx.local_bindings = std::mem::take(&mut self.prev_local_bindings);
+        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden, &self.caller_slots);
         LowerStep::Done
     }
 }
@@ -1944,6 +1960,11 @@ struct LoweringContext {
     /// body binds can also name a slot of the CALLER that is live across the
     /// call.
     in_inlined_helper: bool,
+    /// True when the public method being lowered reaches an `asm()` span that
+    /// pops slots (`raw_script` with `in_arity` above 0), in every arm context
+    /// too. Such a span finds its operands by position, so an inlined helper may
+    /// leave only its result. See `drop_helper_leftovers`.
+    slots_read_by_position: bool,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -2145,6 +2166,7 @@ impl LoweringContext {
             inside_branch: false,
             declared_arm: None,
             in_inlined_helper: false,
+            slots_read_by_position: false,
             live_at_end: HashMap::new(),
             parent_counts: HashMap::new(),
             current_source_loc: None,
@@ -4002,6 +4024,11 @@ impl LoweringContext {
         // X-0004 / X-0005: the caller's slots that carry one of the helper's
         // own names are out of the helper's sight while its body is lowered.
         let hidden = self.hide_caller_slots(method, args.len());
+        let caller_slots = if self.slots_read_by_position {
+            self.sm.slots[..self.sm.depth() - args.len()].to_vec()
+        } else {
+            Vec::new()
+        };
 
         // A caller-scope slot the helper reads and the caller reads again
         // after this call must survive the helper's body: protect it exactly
@@ -4027,6 +4054,8 @@ impl LoweringContext {
             prev_in_inlined_helper: false,
             prev_live_at_end: HashMap::new(),
             prev_arrays: Default::default(),
+            prev_local_bindings: HashSet::new(),
+            caller_slots,
         })
     }
 
@@ -4036,6 +4065,7 @@ impl LoweringContext {
         binding_name: &str,
         method: &ANFMethod,
         hidden: &(HashSet<String>, String),
+        caller_slots: &[String],
     ) {
         let (hidden_names, suffix) = hidden;
         // The last binding's result should be on top of the stack. It is
@@ -4043,6 +4073,9 @@ impl LoweringContext {
         let result_on_top = !method.body.is_empty()
             && self.sm.depth() > 0
             && self.sm.peek_at_depth(0) == method.body[method.body.len() - 1].name;
+        if self.slots_read_by_position {
+            self.drop_helper_leftovers(method, caller_slots, result_on_top);
+        }
 
         // X-0004 / X-0005: what the helper left below its result under a name
         // it hid from the caller (an unread parameter, an unread local) must
@@ -4068,6 +4101,56 @@ impl LoweringContext {
             if let Some(orig) = n.strip_suffix(suffix.as_str()) {
                 let orig = orig.to_string();
                 self.sm.rename_at_depth(d, &orig);
+            }
+        }
+    }
+
+    /// Drop what an inlined helper leaves on the stack besides its result: an
+    /// unread parameter or local. Everywhere else the method epilogue removes
+    /// it, but an `asm()` span in the caller would pop it as if it were a value
+    /// the caller computed. The outputs of a span in the helper stay: leaving
+    /// them there is what the span declares.
+    ///
+    /// `caller_slots` are the slots below the helper's arguments when its body
+    /// started. The body can consume some of them; what is left of them is still
+    /// at the bottom, in the same order.
+    fn drop_helper_leftovers(&mut self, method: &ANFMethod, caller_slots: &[String], result_on_top: bool) {
+        let slots = self.sm.slots.clone();
+        let mut own = 0;
+        let mut c = 0;
+        while own < slots.len() {
+            while c < caller_slots.len() && caller_slots[c] != slots[own] {
+                c += 1;
+            }
+            if c >= caller_slots.len() {
+                break;
+            }
+            c += 1;
+            own += 1;
+        }
+        let mut body = Vec::new();
+        flatten_bindings(&method.body, &mut body);
+        let spans: HashSet<&str> = body
+            .iter()
+            .filter(|b| matches!(b.value, ANFValue::RawScript { .. }))
+            .map(|b| b.name.as_str())
+            .collect();
+        let end = slots.len() - usize::from(result_on_top);
+        for i in own..end {
+            let depth = slots.len() - 1 - i;
+            let n = slots[i].as_str();
+            if n.ends_with(SPAN_OUTPUT_SUFFIX) {
+                continue;
+            }
+            // A span with several outputs names them `<binding>#<index>`.
+            let base = match n.rsplit_once('#') {
+                Some((base, k)) if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) => base,
+                _ => n,
+            };
+            if spans.contains(base) {
+                self.sm.rename_at_depth(depth, &format!("{}{}", n, SPAN_OUTPUT_SUFFIX));
+            } else {
+                self.drop_slot_at_depth(depth);
             }
         }
     }
@@ -4322,6 +4405,7 @@ impl LoweringContext {
         // results trims its arms down to them; every other `if` keeps its
         // existing paths. The else-arm takes the same value in `lower_if_mid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
+        then_ctx.slots_read_by_position = self.slots_read_by_position;
         // F-0032: names an enclosing loop reads again although nothing after
         // this `if` in its body does, unless the rest of the body rebinds them.
         let live_after: HashSet<String> = self
@@ -4403,6 +4487,7 @@ impl LoweringContext {
         else_ctx.inside_branch = true;
         else_ctx.declared_arm = then_ctx.declared_arm.clone(); // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
+        else_ctx.slots_read_by_position = self.slots_read_by_position;
         else_ctx.live_at_end = last_rebinds(live_after, else_bindings); // F-0032, see then_ctx
         else_ctx.parent_counts = then_ctx.parent_counts.clone();
         else_ctx
@@ -9117,6 +9202,7 @@ fn lower_method_with_private_methods(
     }
 
     let mut ctx = LoweringContext::new(&param_names, properties);
+    ctx.slots_read_by_position = pops_slots(method, private_methods);
     ctx.private_methods = std::rc::Rc::new(private_methods.clone());
     // R-010: when `emit` places the script-level separator, `lower_check_preimage`
     // must NOT emit a per-method one — a later separator would win and re-narrow

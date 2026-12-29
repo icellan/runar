@@ -32,11 +32,9 @@ import { isCiEnv } from '../env.js';
  * when the span or the code it depends on is two calls away.
  *
  * What it does NOT prove: that a span's declared arity is true, or that its
- * body does not read below it (OP_PICK, OP_DEPTH). Both are trusted. Nor that a
- * span that pops TWO OR MORE slots after a call to a private helper finds one
- * per local: it does not. In `v = this.k(x); u = x + 3n; asm(OP_ADD, 2 in)` a
- * second copy of `u` sits above `v`, with and without the optimizers, in all
- * tiers. That is a separate defect.
+ * body does not read below it (OP_PICK, OP_DEPTH). Both are trusted. Spans that
+ * pop two or more slots after a call to a private method are the subject of
+ * asm-operands-after-helper-call-execution-parity.test.ts.
  */
 
 const P = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';

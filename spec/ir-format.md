@@ -541,7 +541,7 @@ A verbatim span of opcode bytes, emitted by the `asm()` escape hatch on an `Unsa
 
 **This node is opaque to every analysis.** Dead-code elimination must never remove it, the stack model cannot verify its declared arity, and no type information crosses it. See `spec/grammar.md` for the `UnsafeSmartContract` base class that admits it.
 
-A `raw_script` with `in_arity` above 0 reads its operands by stack position; no field names the bindings it pops. The optimizer passes between ANF and Stack IR (constant folding, EC rewriting, dead-code elimination) therefore leave a method unchanged when it contains such a node at any depth, when it reaches one through `method_call`, and when it is called from such a method.
+A `raw_script` with `in_arity` above 0 reads its operands by stack position; no field names the bindings it pops. The optimizer passes between ANF and Stack IR (constant folding, EC rewriting, dead-code elimination) therefore leave a method unchanged when it contains such a node at any depth, when it reaches one through `method_call`, and when it is called from such a method. For the same reason, in a public method that reaches such a node, stack lowering drops what an inlined private method leaves below its result (an unread parameter or local); it keeps the outputs of a `raw_script` in that method.
 
 ---
 

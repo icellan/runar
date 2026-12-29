@@ -1210,11 +1210,18 @@ module RunarCompiler::Codegen
     return false if fixed_width_state_bytes(type).zero?
     return true unless type == "PubKey"
 
-    !only_verified_param?(name, method, private_methods) ||
-      some_reachable_binding?(method.body, private_methods, nil) do |b|
-        b.value.kind == "raw_script" && b.value.in_arity.to_i.positive?
-      end
+    !only_verified_param?(name, method, private_methods) || pops_slots?(method, private_methods)
   end
+
+  # Whether +method+ reaches an `asm()` span that pops stack slots.
+  def self.pops_slots?(method, private_methods)
+    some_reachable_binding?(method.body, private_methods, nil) do |b|
+      b.value.kind == "raw_script" && b.value.in_arity.to_i.positive?
+    end
+  end
+
+  # Marks an output of an `asm()` span that an inlined helper left on the stack.
+  SPAN_OUTPUT_SUFFIX = "#" + "@asm"
 
   # F-0408: the first use of a PubKey parameter that
   # `param_needs_width_gate?` does not see.
@@ -1490,6 +1497,7 @@ module RunarCompiler::Codegen
                   # from t0 again, so a name its loop body binds can also name
                   # a slot of the CALLER that is live across the call.
                   :in_inlined_helper,
+                  :slots_read_by_position,
                   # F-0032: enclosing-loop locals whose value at the end of the
                   # sequence being lowered is read again, by the next lap or
                   # after the loop. The last-use map does not say so for a name
@@ -1618,6 +1626,11 @@ module RunarCompiler::Codegen
       @inside_branch = false
       @declared_arm = nil
       @in_inlined_helper = false
+      # True when the public method being lowered reaches an `asm()` span that
+      # pops slots (raw_script with in_arity above 0), in every arm context too.
+      # Such a span finds its operands by position, so an inlined helper may
+      # leave only its result. See _drop_helper_leftovers.
+      @slots_read_by_position = false
       @live_at_end = {}
       @parent_counts = Hash.new(0)
       @current_source_loc = nil
@@ -3368,6 +3381,7 @@ module RunarCompiler::Codegen
       # X-0004 / X-0005: the caller's slots that carry one of the helper's own
       # names are out of the helper's sight while its body is lowered.
       hidden = _hide_caller_slots(method, args.length)
+      caller_slots = @slots_read_by_position ? _slot_names[0...(@sm.depth - args.length)] : []
 
       # A caller-scope slot the helper reads and the caller reads again after
       # this call must survive the helper's body: protect it exactly as
@@ -3380,6 +3394,10 @@ module RunarCompiler::Codegen
       prev_live_at_end = @live_at_end # F-0032
       # The helper's arrays and the caller's share no names either way.
       prev_arrays = [@array_elements, @array_lengths]
+      # The caller's own bindings, for its `@ref:` aliases after the call: with
+      # the helper's names left here, each of them was copied and the original
+      # stayed on the stack.
+      prev_local_bindings = @local_bindings
       protected_refs = Set.new(prev_protected || [])
       _helper_reads(method).each do |n|
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
@@ -3401,21 +3419,23 @@ module RunarCompiler::Codegen
         lambda do
           @live_at_end = prev_live_at_end
           @array_elements, @array_lengths = prev_arrays
+          @local_bindings = prev_local_bindings
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
-          _inline_method_call_tail(binding_name, method, hidden)
+          _inline_method_call_tail(binding_name, method, hidden, caller_slots)
           nil
         end
       )
     end
 
-    def _inline_method_call_tail(binding_name, method, hidden)
+    def _inline_method_call_tail(binding_name, method, hidden, caller_slots)
       hidden_names, suffix = hidden
       # The last binding's result should be on top of the stack. It is
       # identified here, by position, before any renaming below.
       result_on_top = method.body && !method.body.empty? && @sm.depth > 0 &&
                       @sm.peek_at_depth(0) == method.body.last.name
+      _drop_helper_leftovers(method, caller_slots, result_on_top) if @slots_read_by_position
 
       # X-0004 / X-0005: what the helper left below its result under a name it
       # hid from the caller (an unread parameter, an unread local) must not
@@ -3437,6 +3457,46 @@ module RunarCompiler::Codegen
       (0...@sm.depth).each do |d|
         n = @sm.peek_at_depth(d)
         @sm.rename_at_depth(d, n[0...(n.length - suffix.length)]) if n.is_a?(String) && n.end_with?(suffix)
+      end
+    end
+
+    # The slot names, bottom first.
+    def _slot_names
+      (0...@sm.depth).map { |d| @sm.peek_at_depth(d) }.reverse
+    end
+
+    # Drop what an inlined helper leaves on the stack besides its result: an
+    # unread parameter or local. Everywhere else the method epilogue removes it,
+    # but an `asm()` span in the caller would pop it as if it were a value the
+    # caller computed. The outputs of a span in the helper stay: leaving them
+    # there is what the span declares.
+    #
+    # +caller_slots+ are the slots below the helper's arguments when its body
+    # started. The body can consume some of them; what is left of them is still
+    # at the bottom, in the same order.
+    def _drop_helper_leftovers(method, caller_slots, result_on_top)
+      slots = _slot_names
+      own = 0
+      c = 0
+      while own < slots.length
+        c += 1 while c < caller_slots.length && caller_slots[c] != slots[own]
+        break if c >= caller_slots.length
+
+        c += 1
+        own += 1
+      end
+      spans = RunarCompiler::Codegen.flatten_bindings(method.body)
+                                    .select { |b| b.value.kind == "raw_script" }.map(&:name).to_set
+      (own...(slots.length - (result_on_top ? 1 : 0))).each do |i|
+        depth = slots.length - 1 - i
+        n = slots[i].to_s
+        next if n.end_with?(SPAN_OUTPUT_SUFFIX)
+
+        if spans.include?(n.sub(/#[0-9]+\z/, ""))
+          @sm.rename_at_depth(depth, n + SPAN_OUTPUT_SUFFIX)
+        else
+          drop_slot_at_depth(depth)
+        end
       end
     end
 
@@ -3651,6 +3711,7 @@ module RunarCompiler::Codegen
         end
       then_ctx.declared_arm = declared_arm
       then_ctx.in_inlined_helper = @in_inlined_helper
+      then_ctx.slots_read_by_position = @slots_read_by_position
       then_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, then_bindings)
       then_ctx.parent_counts = arm_parent_counts
       then_ctx.private_methods = @private_methods
@@ -3707,6 +3768,7 @@ module RunarCompiler::Codegen
         else_ctx.inside_branch = true
         else_ctx.declared_arm = declared_arm # F-0130, see then_ctx
         else_ctx.in_inlined_helper = @in_inlined_helper
+        else_ctx.slots_read_by_position = @slots_read_by_position
         else_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, else_bindings)
         else_ctx.parent_counts = arm_parent_counts
         else_ctx.private_methods = @private_methods
@@ -6856,6 +6918,7 @@ module RunarCompiler::Codegen
     param_names = ["_codePart"] + param_names if uses_code_part
 
     ctx = LoweringContext.new(param_names, properties)
+    ctx.slots_read_by_position = pops_slots?(method, private_methods)
     ctx.private_methods = private_methods
     # R-010: when the emitter places the script-level separator,
     # _lower_check_preimage must NOT emit a per-method one -- a later separator

@@ -840,6 +840,9 @@ function inlinedHelperNames(method: ANFMethod): string[] {
   return [...names];
 }
 
+/** Marks an output of an `asm()` span that an inlined helper left on the stack. */
+const SPAN_OUTPUT_SUFFIX = '#@asm';
+
 /**
  * {@link helperOuterReads} memo, shared by every lowering context of one
  * contract: branch-arm contexts share the contract's `privateMethods` map, so
@@ -985,6 +988,13 @@ class LoweringContext {
    * binds can also name a slot of the CALLER that is live across the call.
    */
   private inInlinedHelper = false;
+  /**
+   * True when the public method being lowered reaches an `asm()` span that pops
+   * slots (`raw_script` with `in_arity` above 0), in every arm context too. Such
+   * a span finds its operands by position, so an inlined helper may leave only
+   * its result. See `dropHelperLeftovers`.
+   */
+  slotsReadByPosition = false;
   /**
    * F-0032: enclosing-loop locals whose value at the end of the sequence being
    * lowered is read again, by the next lap or after the loop. `lastUses` does
@@ -3043,6 +3053,7 @@ class LoweringContext {
     // this call must survive the helper's body: protect it exactly as lowerIf
     // protects a parent-scope ref still needed after the `if`. One whose last
     // caller use IS this call may be consumed by the helper's own last read.
+    const callerSlots = this.slotsReadByPosition ? this.slotNames().slice(0, this.stackMap.depth - args.length) : [];
     const prevProtected = this.outerProtectedRefs;
     const protectedRefs = new Set(prevProtected ?? []);
     for (const n of this.helperReads(method)) {
@@ -3061,7 +3072,12 @@ class LoweringContext {
     const callerArrays = [this.arrayElements, this.arrayLengths] as const;
     this.arrayElements = new Map();
     this.arrayLengths = new Map();
+    // The caller's own bindings, for its `@ref:` aliases after the call: with
+    // the helper's names left here, each of them was copied and the original
+    // stayed on the stack.
+    const prevLocalBindings = this.localBindings;
     yield this.lowerBindingsTask(method.body);
+    this.localBindings = prevLocalBindings;
     [this.arrayElements, this.arrayLengths] = callerArrays;
     this.liveAtEnd = prevLiveAtEnd;
     this.inInlinedHelper = prevInInlinedHelper;
@@ -3072,6 +3088,7 @@ class LoweringContext {
     // identified here, by position, before any renaming below.
     const resultOnTop = method.body.length > 0 && this.stackMap.depth > 0 &&
       this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
+    if (this.slotsReadByPosition) this.dropHelperLeftovers(method, callerSlots, resultOnTop);
 
     // X-0004 / X-0005: what the helper left below its result under a name it
     // hid from the caller (an unread parameter, an unread local) must not
@@ -3145,6 +3162,42 @@ class LoweringContext {
       names.add(n);
     }
     return { names, suffix };
+  }
+
+  /** The slot names, bottom first. */
+  private slotNames(): (string | null)[] {
+    return Array.from({ length: this.stackMap.depth }, (_u, i) => this.stackMap.peekAtDepth(this.stackMap.depth - 1 - i));
+  }
+
+  /**
+   * Drop what an inlined helper leaves on the stack besides its result: an
+   * unread parameter or local. Everywhere else the method epilogue removes it,
+   * but an `asm()` span in the caller would pop it as if it were a value the
+   * caller computed. The outputs of a span in the helper stay: leaving them
+   * there is what the span declares.
+   *
+   * `callerSlots` are the slots below the helper's arguments when its body
+   * started. The body can consume some of them; what is left of them is still
+   * at the bottom, in the same order.
+   */
+  private dropHelperLeftovers(method: ANFMethod, callerSlots: (string | null)[], resultOnTop: boolean): void {
+    const slots = this.slotNames();
+    let own = 0;
+    for (let c = 0; own < slots.length; own++) {
+      while (c < callerSlots.length && callerSlots[c] !== slots[own]) c++;
+      if (c++ >= callerSlots.length) break;
+    }
+    const spans = new Set(
+      flattenBindings(method.body).filter((b) => b.value.kind === 'raw_script').map((b) => b.name),
+    );
+    const end = slots.length - (resultOnTop ? 1 : 0);
+    for (let i = own; i < end; i++) {
+      const depth = slots.length - 1 - i;
+      const n = slots[i] ?? '';
+      if (n.endsWith(SPAN_OUTPUT_SUFFIX)) continue;
+      if (spans.has(n.replace(/#\d+$/, ''))) this.stackMap.renameAtDepth(depth, n + SPAN_OUTPUT_SUFFIX);
+      else this.dropSlotAtDepth(depth);
+    }
   }
 
   /** Physically remove the stack slot `depth` places below the top. */
@@ -3356,6 +3409,7 @@ class LoweringContext {
     }
     thenCtx.declaredArm = declaredArm;
     thenCtx.inInlinedHelper = this.inInlinedHelper;
+    thenCtx.slotsReadByPosition = this.slotsReadByPosition;
     thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings); // F-0032
     thenCtx.parentCounts = parentCounts;
     yield thenCtx.lowerBindingsTask(thenBindings, terminalAssert, this.arrayElements);
@@ -3408,6 +3462,7 @@ class LoweringContext {
     elseCtx._insideBranch = true;
     elseCtx.declaredArm = declaredArm; // F-0130, see thenCtx
     elseCtx.inInlinedHelper = this.inInlinedHelper;
+    elseCtx.slotsReadByPosition = this.slotsReadByPosition;
     elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings); // F-0032
     elseCtx.parentCounts = parentCounts;
     yield elseCtx.lowerBindingsTask(elseBindings, terminalAssert, this.arrayElements);
@@ -8028,9 +8083,14 @@ function paramNeedsWidthGate(
   if (fixedWidthStateBytes(type) === undefined) return false;
   if (type === 'PubKey') {
     return !onlyVerifiedParam(name, method, privateMethods)
-      || someReachableBinding(method.body, privateMethods, (b) => b.value.kind === 'raw_script' && b.value.in_arity > 0);
+      || popsSlots(method, privateMethods);
   }
   return true;
+}
+
+/** Whether `method` reaches an `asm()` span that pops stack slots. */
+function popsSlots(method: ANFMethod, privateMethods: Map<string, ANFMethod>): boolean {
+  return someReachableBinding(method.body, privateMethods, (b) => b.value.kind === 'raw_script' && b.value.in_arity > 0);
 }
 
 /**
@@ -8437,6 +8497,7 @@ function lowerMethod(
   }
 
   const ctx = new LoweringContext(paramNames, properties, privateMethods);
+  ctx.slotsReadByPosition = popsSlots(method, privateMethods);
   // R-010: when the emitter places the script-level separator, `checkPreimage`
   // must NOT emit a per-method one — a later separator would win and re-narrow
   // `scriptCode`, undoing the `_codePart` authentication.

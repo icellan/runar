@@ -396,11 +396,19 @@ public final class StackLower {
         if (fixedWidthStateBytes(type) == 0) return false;
         if ("PubKey".equals(type)) {
             return !onlyVerifiedParam(name, method, privateMethods)
-                || someReachableBinding(method.body(), privateMethods, Set.of(),
-                    v -> v instanceof RawScript rs && rs.inArity() > 0);
+                || popsSlots(method, privateMethods);
         }
         return true;
     }
+
+    /** Whether {@code method} reaches an {@code asm()} span that pops stack slots. */
+    private static boolean popsSlots(AnfMethod method, Map<String, AnfMethod> privateMethods) {
+        return someReachableBinding(method.body(), privateMethods, Set.of(),
+            v -> v instanceof RawScript rs && rs.inArity() > 0);
+    }
+
+    /** Marks an output of an {@code asm()} span that an inlined helper left on the stack. */
+    private static final String SPAN_OUTPUT_SUFFIX = "#@asm";
 
     /**
      * F-0408: the first use of a PubKey parameter that
@@ -1724,6 +1732,7 @@ public final class StackLower {
         }
 
         LoweringContext ctx = new LoweringContext(paramNames, properties, privateMethods);
+        ctx.slotsReadByPosition = popsSlots(method, privateMethods);
         ctx.scriptLevelCodeSeparator = scriptLevelCodeSeparator;
 
         // W3 / BoolBamboozle: a public method's `boolean` parameters arrive from
@@ -2033,6 +2042,14 @@ public final class StackLower {
          */
         boolean inInlinedHelper;
         /**
+         * True when the public method being lowered reaches an {@code asm()}
+         * span that pops slots ({@code raw_script} with {@code in_arity} above
+         * 0), in every arm context too. Such a span finds its operands by
+         * position, so an inlined helper may leave only its result. See
+         * {@link #dropHelperLeftovers}.
+         */
+        boolean slotsReadByPosition;
+        /**
          * F-0032: enclosing-loop locals whose value at the end of the sequence
          * being lowered is read again, by the next lap or after the loop. The
          * last-use map does not say so for a name the sequence does not read
@@ -2240,6 +2257,7 @@ public final class StackLower {
             c.privateMethods = this.privateMethods;
             c.helperReadsMemo = this.helperReadsMemo; // shared: one contract
             c.gssConsumable = this.gssConsumable; // F-0048
+            c.slotsReadByPosition = this.slotsReadByPosition;
             // Issue #130: a `load_param` for a shadowed param inside a branch
             // body must resolve to the same reserved renamed slot the parent set
             // up (the parent copied its renamed slot names into c.sm above).
@@ -2430,6 +2448,42 @@ public final class StackLower {
          * {@code preIfNames} are kept. Process deepest-first so removing a
          * deeper slot doesn't shift a shallower slot's depth-from-top.
          */
+        /**
+         * Drop what an inlined helper leaves on the stack besides its result:
+         * an unread parameter or local. Everywhere else the method epilogue
+         * removes it, but an {@code asm()} span in the caller would pop it as if
+         * it were a value the caller computed. The outputs of a span in the
+         * helper stay: leaving them there is what the span declares.
+         *
+         * <p>{@code callerSlots} are the slots below the helper's arguments when
+         * its body started. The body can consume some of them; what is left of
+         * them is still at the bottom, in the same order.
+         */
+        void dropHelperLeftovers(AnfMethod m, List<String> callerSlots, boolean resultOnTop) {
+            List<String> slots = new ArrayList<>(sm.slots);
+            int own = 0;
+            for (int c = 0; own < slots.size(); own++) {
+                while (c < callerSlots.size() && !java.util.Objects.equals(callerSlots.get(c), slots.get(own))) c++;
+                if (c >= callerSlots.size()) break;
+                c++;
+            }
+            Set<String> spans = new java.util.HashSet<>();
+            for (AnfBinding b : flattenBindings(m.body(), new ArrayList<>())) {
+                if (b.value() instanceof RawScript) spans.add(b.name());
+            }
+            int end = slots.size() - (resultOnTop ? 1 : 0);
+            for (int i = own; i < end; i++) {
+                int depth = slots.size() - 1 - i;
+                String n = slots.get(i) == null ? "" : slots.get(i);
+                if (n.endsWith(SPAN_OUTPUT_SUFFIX)) continue;
+                if (spans.contains(n.replaceFirst("#[0-9]+$", ""))) {
+                    sm.renameAtDepth(depth, n + SPAN_OUTPUT_SUFFIX);
+                } else {
+                    dropSlotAtDepth(depth);
+                }
+            }
+        }
+
         /** Physically remove the stack slot {@code depth} places below the top. */
         void dropSlotAtDepth(int depth) {
             if (depth == 0) {
@@ -4107,6 +4161,14 @@ public final class StackLower {
             /** The caller's array metadata: the helper's arrays and the caller's share no names either way. */
             private Map<String, List<String>> prevArrayElements;
             private Map<String, Integer> prevArrayLengths;
+            /**
+             * The caller's own bindings, for its {@code @ref:} aliases after
+             * the call: with the helper's names left here, each of them was
+             * copied and the original stayed on the stack.
+             */
+            private Map<String, Boolean> prevLocalBindings;
+            /** The slots below the helper's arguments (see {@link #dropHelperLeftovers}). */
+            private List<String> callerSlots = List.of();
 
             InlineTask(String bindingName, AnfMethod m, List<String> args,
                        int idx, Map<String, Integer> lastUses) {
@@ -4126,6 +4188,9 @@ public final class StackLower {
                     // helper's own names are out of the helper's sight while
                     // its body is lowered.
                     hiddenSuffix = hideCallerSlots(m, args.size(), hiddenNames);
+                    if (slotsReadByPosition) {
+                        callerSlots = new ArrayList<>(sm.slots.subList(0, sm.depth() - args.size()));
+                    }
                     // A caller-scope slot the helper reads and the caller reads
                     // again after this call must survive the helper's body:
                     // protect it exactly as lowerIf protects a parent-scope ref
@@ -4148,19 +4213,21 @@ public final class StackLower {
                     inInlinedHelper = true;
                     prevLiveAtEnd = liveAtEnd; // F-0032
                     liveAtEnd = Map.of();
+                    prevLocalBindings = localBindings;
                     prevArrayElements = arrayElements;
                     prevArrayLengths = arrayLengths;
                     arrayElements = new HashMap<>();
                     arrayLengths = new HashMap<>();
                     return new BindingsTask(m.body(), false, null);
                 }
+                localBindings = prevLocalBindings;
                 arrayElements = prevArrayElements;
                 arrayLengths = prevArrayLengths;
                 liveAtEnd = prevLiveAtEnd;
                 inInlinedHelper = prevInInlinedHelper;
                 declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
-                inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix);
+                inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix, callerSlots);
                 return null;
             }
         }
@@ -4224,11 +4291,13 @@ public final class StackLower {
         }
 
         void inlineMethodCallTail(String bindingName, AnfMethod m,
-                                  Set<String> hiddenNames, String hiddenSuffix) {
+                                  Set<String> hiddenNames, String hiddenSuffix,
+                                  List<String> callerSlots) {
             // The last binding's result should be on top of the stack. It is
             // identified here, by position, before any renaming below.
             boolean resultOnTop = !m.body().isEmpty() && sm.depth() > 0
                 && m.body().get(m.body().size() - 1).name().equals(sm.peekAtDepth(0));
+            if (slotsReadByPosition) dropHelperLeftovers(m, callerSlots, resultOnTop);
 
             // X-0004 / X-0005: what the helper left below its result under a
             // name it hid from the caller (an unread parameter, an unread

@@ -540,6 +540,19 @@ const InlineTask = struct {
         elements: std.StringHashMapUnmanaged([]const []const u8),
         lengths: std.StringHashMapUnmanaged(usize),
     } = null,
+    /// The caller's own bindings while the body lowers, for its `@ref:` aliases
+    /// after the call: with the helper's names left there, each of them was
+    /// copied and the original stayed on the stack.
+    prev_local_bindings: ?std.StringHashMapUnmanaged(void) = null,
+    /// The slots below the helper's arguments (see `dropHelperLeftovers`).
+    caller_slots: []const ?[]const u8 = &.{},
+
+    fn restoreLocalBindings(t: *InlineTask) void {
+        const prev = t.prev_local_bindings orelse return;
+        t.ctx.local_bindings.deinit(t.ctx.allocator);
+        t.ctx.local_bindings = prev;
+        t.prev_local_bindings = null;
+    }
 
     fn restoreArrays(t: *InlineTask) void {
         const prev = t.prev_arrays orelse return;
@@ -569,9 +582,12 @@ const InlineTask = struct {
             t.prev_arrays = .{ .elements = t.ctx.array_elements, .lengths = t.ctx.array_lengths };
             t.ctx.array_elements = .empty;
             t.ctx.array_lengths = .empty;
+            t.prev_local_bindings = t.ctx.local_bindings;
+            t.ctx.local_bindings = .empty;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
         t.restoreArrays();
+        t.restoreLocalBindings();
         t.ctx.live_at_end = t.prev_live_at_end;
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
@@ -583,6 +599,8 @@ const InlineTask = struct {
     fn destroy(t: *InlineTask) void {
         const self = t.ctx;
         t.restoreArrays();
+        t.restoreLocalBindings();
+        self.allocator.free(t.caller_slots);
         if (self.outer_protected_refs == @as(?*const std.StringHashMapUnmanaged(void), &t.protected)) {
             self.outer_protected_refs = t.prev_protected;
         }
@@ -985,6 +1003,11 @@ const LowerCtx = struct {
     /// body binds can also name a slot of the CALLER that is live across the
     /// call.
     in_inlined_helper: bool = false,
+    /// True when the public method being lowered reaches an `asm()` span that
+    /// pops slots (`raw_script` with `in_arity` above 0), in every arm context
+    /// too. Such a span finds its operands by position, so an inlined helper may
+    /// leave only its result. See `dropHelperLeftovers`.
+    slots_read_by_position: bool = false,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -2431,18 +2454,14 @@ const LowerCtx = struct {
         // X-0004 / X-0005: the caller's slots that carry one of the helper's
         // own names are out of the helper's sight while its body is lowered.
         try self.hideCallerSlots(t, @min(args.len, method.params.len));
+        if (self.slots_read_by_position) {
+            const slots = self.stack.slots.items;
+            t.caller_slots = try self.allocator.dupe(?[]const u8, slots[0 .. slots.len - bound]);
+        }
 
-        // Match TS reference compiler: `inlineMethodCall` calls
-        // `this.lowerBindings(method.body)`, which overwrites
-        // `this.localBindings` with the inlined method's body binding names.
-        // TS does NOT restore the caller's localBindings afterwards — this
-        // "bug" is load-bearing: subsequent `@ref:<caller_binding>` lookups
-        // after the inlining miss the caller's scope and fall back to
-        // `consume=false` (PICK/DUP), keeping values alive. Zig previously
-        // restored local_bindings which caused divergent byte output.
-        //
-        // last_uses IS restored because in TS `lastUses` is a local variable
-        // inside each `lowerBindings` call, so the caller's analysis survives.
+        // last_uses is restored after the body, like `prev_local_bindings`: in
+        // TS `lastUses` is a local variable inside each `lowerBindings` call, so
+        // the caller's analysis survives.
         // A caller-scope slot the helper reads and the caller reads again after
         // this call must survive the helper's body: protect it exactly as
         // lowerIf protects a parent-scope ref still needed after the `if`. One
@@ -2474,6 +2493,57 @@ const LowerCtx = struct {
         return .{ .inline_call = t };
     }
 
+    /// Drop what an inlined helper leaves on the stack besides its result: an
+    /// unread parameter or local. Everywhere else the method epilogue removes
+    /// it, but an `asm()` span in the caller would pop it as if it were a value
+    /// the caller computed. The outputs of a span in the helper stay: leaving
+    /// them there is what the span declares.
+    ///
+    /// `caller_slots` are the slots below the helper's arguments when its body
+    /// started. The body can consume some of them; what is left of them is still
+    /// at the bottom, in the same order.
+    fn dropHelperLeftovers(
+        self: *LowerCtx,
+        method: types.ANFMethod,
+        caller_slots: []const ?[]const u8,
+        result_on_top: bool,
+    ) LowerError!void {
+        const slots = try self.allocator.dupe(?[]const u8, self.stack.slots.items);
+        defer self.allocator.free(slots);
+        var own: usize = 0;
+        var c: usize = 0;
+        while (own < slots.len) : (own += 1) {
+            while (c < caller_slots.len and !sameSlotName(caller_slots[c], slots[own])) c += 1;
+            if (c >= caller_slots.len) break;
+            c += 1;
+        }
+        var body: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
+        defer body.deinit(self.allocator);
+        try flattenBindings(self.allocator, method.body, &body);
+        const end = if (result_on_top) slots.len - 1 else slots.len;
+        var i = own;
+        while (i < end) : (i += 1) {
+            const d = slots.len - 1 - i;
+            const n = slots[i] orelse "";
+            if (std.mem.endsWith(u8, n, span_output_suffix)) continue;
+            // A span with several outputs names them `<binding>#<index>`.
+            var base = n;
+            if (std.mem.lastIndexOfScalar(u8, n, '#')) |at| {
+                if (at + 1 < n.len and std.mem.indexOfNone(u8, n[at + 1 ..], "0123456789") == null) base = n[0..at];
+            }
+            const is_span_output = for (body.items) |b| {
+                if (b.value == .raw_script and std.mem.eql(u8, b.name, base)) break true;
+            } else false;
+            if (is_span_output) {
+                const kept = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, span_output_suffix });
+                try self.owned_push_data.append(self.allocator, kept);
+                try self.stack.renameAtDepth(self.allocator, d, kept);
+            } else {
+                try removeBranchValueAtDepth(self, d);
+            }
+        }
+    }
+
     /// The part of `inlineMethodCall` after the body is lowered (N-264).
     fn inlineMethodCallTail(self: *LowerCtx, t: *InlineTask) LowerError!void {
         const method = t.method;
@@ -2488,6 +2558,8 @@ const LowerCtx = struct {
                 result_on_top = std.mem.eql(u8, top_name, method.body[method.body.len - 1].name);
             }
         }
+
+        if (self.slots_read_by_position) try self.dropHelperLeftovers(method, t.caller_slots, result_on_top);
 
         // X-0004 / X-0005: what the helper left below its result under a name
         // it hid from the caller (an unread parameter, an unread local) must
@@ -6498,6 +6570,7 @@ const LowerCtx = struct {
         // results trims its arms down to them; every other `if` keeps its
         // existing paths. The else-arm takes the same value in `lowerIfMid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
+        then_ctx.slots_read_by_position = self.slots_read_by_position;
         then_ctx.live_at_end = &t.then_live_at_end;
         then_ctx.parent_counts = &t.parent_counts;
         // An `if` WITHOUT results nested in such an arm gets the rule too,
@@ -6563,6 +6636,7 @@ const LowerCtx = struct {
         else_ctx.in_branch = true;
         else_ctx.declared_arm = then_ctx.declared_arm; // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
+        else_ctx.slots_read_by_position = self.slots_read_by_position;
         else_ctx.live_at_end = &t.else_live_at_end;
         else_ctx.parent_counts = &t.parent_counts;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
@@ -8205,6 +8279,7 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
 
         try setupMethodStack(&ctx, program, method);
         ctx.copy_ref_aliases = false;
+        ctx.slots_read_by_position = try reachesRawScriptInput(allocator, method, program.methods);
         ctx.script_level_code_separator = script_level_code_separator;
 
         // W3 / BoolBamboozle: a public method's `boolean` parameters arrive
@@ -8465,6 +8540,14 @@ fn flattenBindings(
             else => {},
         }
     }
+}
+
+/// Marks an output of an `asm()` span that an inlined helper left on the stack.
+const span_output_suffix = "#@asm";
+
+fn sameSlotName(a: ?[]const u8, b: ?[]const u8) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return std.mem.eql(u8, a.?, b.?);
 }
 
 fn sliceHasName(names: []const []const u8, name: []const u8) bool {

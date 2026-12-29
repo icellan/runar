@@ -288,8 +288,17 @@ keeps the script it was created with. This list is not complete.
   `const d = 2n; asm(...); const e = d * 3n`. Recompile a contract that has such a span; a deployed script keeps its bytes.
 - **BREAKING:** a local read again after the span that popped it is refused with folding ON too. Folding OFF always refused it.
 - An EC expression in such a method is not reduced and costs its full size. Move it to another public method.
-- Not fixed: a span that pops two or more slots after a call to a private method can find two copies of a later local where
-  the source computed two values. Compute the operands without such a call before them.
+
+### Compilers: a call to a private method leaves no extra stack slots for an `asm()` span
+
+- **BREAKING:** an `asm()` span that pops two or more slots after a call to a private method finds one slot per local, in all
+  seven compilers. After such a call each later local of the caller was a copy with its original left under it, and what the
+  called method did not read stayed on the stack. `const v = this.k(x); const u = x + 3n; asm({ body: '93', in_arity: 2,
+  out_arity: 1 })` with `k(q) = q * 2n` computed `u + u`: the script accepted `x = -1`, which the source rejects. Recompile
+  a contract that has such a span; a deployed script keeps its bytes.
+- Contracts without `asm()` get smaller when a local is copied after a private call, and mean the same. In the examples,
+  TicTacToe goes from 8,231 to 8,016 bytes and FunctionPatterns from 2,836 to 2,823, without constant folding. A script
+  compiled again no longer matches one deployed before.
 
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 

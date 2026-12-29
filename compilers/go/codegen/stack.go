@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1202,6 +1203,66 @@ func lastReadsReachingEnd(body []ir.ANFBinding) map[string]bool {
 	return reaching
 }
 
+// spanOutputSuffix marks an output of an asm() span that an inlined helper left
+// on the stack.
+const spanOutputSuffix = "#@asm"
+
+// spanOutputIndex is what a span with several outputs adds to its slot names.
+var spanOutputIndex = regexp.MustCompile(`#\d+$`)
+
+// slotNames returns the slot names, bottom first.
+func (ctx *loweringContext) slotNames() []string {
+	names := make([]string, ctx.sm.depth())
+	for i := range names {
+		names[i] = ctx.sm.peekAtDepth(len(names) - 1 - i)
+	}
+	return names
+}
+
+// dropHelperLeftovers drops what an inlined helper leaves on the stack besides
+// its result: an unread parameter or local. Everywhere else the method epilogue
+// removes it, but an asm() span in the caller would pop it as if it were a
+// value the caller computed. The outputs of a span in the helper stay: leaving
+// them there is what the span declares.
+//
+// callerSlots are the slots below the helper's arguments when its body started.
+// The body can consume some of them; what is left of them is still at the
+// bottom, in the same order.
+func (ctx *loweringContext) dropHelperLeftovers(method *ir.ANFMethod, callerSlots []string, resultOnTop bool) {
+	slots := ctx.slotNames()
+	own := 0
+	for c := 0; own < len(slots); own++ {
+		for c < len(callerSlots) && callerSlots[c] != slots[own] {
+			c++
+		}
+		if c >= len(callerSlots) {
+			break
+		}
+		c++
+	}
+	spans := map[string]bool{}
+	for _, b := range flattenBindings(method.Body, nil) {
+		if b.Value.Kind == "raw_script" {
+			spans[b.Name] = true
+		}
+	}
+	end := len(slots)
+	if resultOnTop {
+		end--
+	}
+	for i := own; i < end; i++ {
+		depth, n := len(slots)-1-i, slots[i]
+		if strings.HasSuffix(n, spanOutputSuffix) {
+			continue
+		}
+		if spans[spanOutputIndex.ReplaceAllString(n, "")] {
+			ctx.sm.renameAtDepth(depth, n+spanOutputSuffix)
+		} else {
+			ctx.dropSlotAtDepth(depth)
+		}
+	}
+}
+
 // dropSlotAtDepth physically removes the stack slot `depth` places below the
 // top.
 func (ctx *loweringContext) dropSlotAtDepth(depth int) {
@@ -1330,6 +1391,12 @@ type loweringContext struct {
 	// helper's bindings are numbered from t0 again, so a name its loop body
 	// binds can also name a slot of the CALLER that is live across the call.
 	inInlinedHelper bool
+	// slotsReadByPosition is true when the public method being lowered
+	// reaches an asm() span that pops slots (raw_script with in_arity above
+	// 0), in every arm context too. Such a span finds its operands by
+	// position, so an inlined helper may leave only its result. See
+	// dropHelperLeftovers.
+	slotsReadByPosition bool
 	// F-0032: enclosing-loop locals whose value at the end of the sequence
 	// being lowered is read again, by the next lap or after the loop. The
 	// last-use map does not say so for a name the sequence does not read last,
@@ -3263,6 +3330,11 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// X-0004 / X-0005: the caller's slots that carry one of the helper's own
 	// names are out of the helper's sight while its body is lowered.
 	hiddenNames, hiddenSuffix := ctx.hideCallerSlots(method, len(args))
+	var callerSlots []string
+	if ctx.slotsReadByPosition {
+		callerSlots = ctx.slotNames()
+		callerSlots = callerSlots[:len(callerSlots)-len(args)]
+	}
 
 	// A caller-scope slot the helper reads and the caller reads again after
 	// this call must survive the helper's body: protect it exactly as lowerIf
@@ -3297,7 +3369,12 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// The helper's arrays and the caller's share no names either way.
 	callerElements, callerLengths := ctx.arrayElements, ctx.arrayLengths
 	ctx.arrayElements, ctx.arrayLengths = make(map[string][]string), make(map[string]int)
+	// The caller's own bindings, for its `@ref:` aliases after the call: with
+	// the helper's names left here, each of them was copied and the original
+	// stayed on the stack.
+	prevLocalBindings := ctx.localBindings
 	ctx.lowerBindings(method.Body, false)
+	ctx.localBindings = prevLocalBindings
 	ctx.arrayElements, ctx.arrayLengths = callerElements, callerLengths
 	ctx.liveAtEnd = prevLiveAtEnd
 	ctx.inInlinedHelper = prevInInlinedHelper
@@ -3309,6 +3386,9 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// identified here, by position, before any renaming below.
 	resultOnTop := len(method.Body) > 0 && ctx.sm.depth() > 0 &&
 		ctx.sm.peekAtDepth(0) == method.Body[len(method.Body)-1].Name
+	if ctx.slotsReadByPosition {
+		ctx.dropHelperLeftovers(method, callerSlots, resultOnTop)
+	}
 
 	// X-0004 / X-0005: what the helper left below its result under a name it
 	// hid from the caller (an unread parameter, an unread local) must not
@@ -3657,6 +3737,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	}
 	thenCtx.declaredArm = declaredArm
 	thenCtx.inInlinedHelper = ctx.inInlinedHelper
+	thenCtx.slotsReadByPosition = ctx.slotsReadByPosition
 	thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings) // F-0032
 	thenCtx.parentCounts = parentCounts
 	thenCtx.lowerBindingsWithArrays(thenBindings, ta, ctx.arrayElements)
@@ -3697,6 +3778,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx.insideBranch = true
 	elseCtx.declaredArm = declaredArm // F-0130, see thenCtx
 	elseCtx.inInlinedHelper = ctx.inInlinedHelper
+	elseCtx.slotsReadByPosition = ctx.slotsReadByPosition
 	elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings) // F-0032
 	elseCtx.parentCounts = parentCounts
 	elseCtx.lowerBindingsWithArrays(elseBindings, ta, ctx.arrayElements)
@@ -7993,6 +8075,7 @@ func lowerMethodWithPrivateMethodsAndOptions(method *ir.ANFMethod, properties []
 	}
 
 	ctx := newLoweringContext(paramNames, properties)
+	ctx.slotsReadByPosition = reachesRawScriptInput(method, privateMethods)
 	ctx.privateMethods = privateMethods
 	ctx.helperReadsMemo = map[string]map[string]bool{}
 	// R-010: when Emit places the script-level separator, lowerCheckPreimage
