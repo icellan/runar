@@ -3247,7 +3247,9 @@ test "checkSig refuses non-canonical DER INTEGERs shorter than 32 bytes (F-242)"
         priv_bytes[31] = @intCast(k & 0xff);
         const priv = try bsvz.crypto.PrivateKey.fromBytes(priv_bytes);
         const pub_key = try priv.publicKey();
-        const sig = try priv.signSha256(test_message);
+        // F-0137: bsvz signs with a high S about half the time, and checkSig
+        // refuses that; canonicalized, only the DER shape can refuse it.
+        const sig = der_mod.canonicalizeDer(try priv.signSha256(test_message));
         const der = sig.asSlice();
         try std.testing.expect(checkSig(der, &pub_key.bytes));
 
