@@ -487,7 +487,36 @@ const REVIEW_ROWS: Row[] = [
   want(java('JavaAddOutput', 'this.addDataOutput(Bigint.ZERO, ByteString.fromHex("6a"));'), outputSentence('addDataOutput')),
 ];
 
-const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS, ...ASSERT_ROWS, ...CALL_ROWS];
+/** An exported `Init()` without parameters looks like the `init()` hook, so it is refused rather than guessed at. */
+const EXPORTED_INIT_ROWS: Row[] = [
+  {
+    id: 'GoInit1',
+    ext: 'go',
+    source: `package contract
+
+import "github.com/icellan/runar/packages/runar-go"
+
+type GoInit1 struct {
+	runar.SmartContract
+	C runar.Int \`runar:"readonly"\`
+	K runar.Int \`runar:"readonly"\`
+}
+
+func (c *GoInit1) Init() {
+	c.C = 5
+	c.C = 7
+}
+
+func (c *GoInit1) M(x runar.Int, y runar.Int) {
+	runar.Assert(x == c.C)
+	runar.Assert(y == c.K)
+}
+`,
+    want: 'exported Init() is not the property-initializer hook',
+  },
+];
+
+const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS, ...ASSERT_ROWS, ...CALL_ROWS, ...EXPORTED_INIT_ROWS];
 
 // ---------------------------------------------------------------------------
 // Controls: the honoured forms, with the value in the script
@@ -572,32 +601,32 @@ pub const ${id} = struct {
       hex,
     })),
   ),
-  // `Init` and `init` are one name to Rúnar.
-  ...['init', 'Init'].map((name, i) => ({
-    id: `GoInit${i}`,
+  // `init` sets the property defaults; an exported `Init` is refused (EXPORTED_INIT_ROWS).
+  {
+    id: 'GoInit0',
     ext: 'go',
     source: `package contract
 
 import "github.com/icellan/runar/packages/runar-go"
 
-type GoInit${i} struct {
+type GoInit0 struct {
 	runar.SmartContract
 	C runar.Int \`runar:"readonly"\`
 	K runar.Int \`runar:"readonly"\`
 }
 
-func (c *GoInit${i}) ${name}() {
+func (c *GoInit0) init() {
 	c.C = 5
 	c.C = 7
 }
 
-func (c *GoInit${i}) M(x runar.Int, y runar.Int) {
+func (c *GoInit0) M(x runar.Int, y runar.Int) {
 	runar.Assert(x == c.C)
 	runar.Assert(y == c.K)
 }
 `,
     hex: BAKED,
-  })),
+  },
   // `init` is an ordinary function on .runar.move.
   {
     id: 'MovePublicInit',
