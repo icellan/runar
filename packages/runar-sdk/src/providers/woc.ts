@@ -8,6 +8,7 @@ import type { Provider } from './provider.js';
 import type { TransactionData, TxInput, TxOutput, UTXO } from '../types.js';
 import { InputLimits } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit } from '../errors.js';
+import { isBareP2PKHScript } from '../script-utils.js';
 
 // ---------------------------------------------------------------------------
 // WoC API response shapes (partial)
@@ -115,6 +116,9 @@ export class WhatsOnChainProvider implements Provider {
    * value equals the listed value. Any failure throws; no UTXO is ever
    * returned with an empty script.
    *
+   * Outputs whose script is not a bare P2PKH are left out (F-0198): they can be
+   * ordinals or tokens, which a fee input would destroy.
+   *
    * Note: WoC caps this legacy listing at about 1000 entries, so an address
    * holding more UTXOs is returned truncated.
    */
@@ -152,6 +156,7 @@ export class WhatsOnChainProvider implements Provider {
         script, InputLimits.MAX_SCRIPT_BYTES,
         `WhatsOnChainProvider.getUtxos(${address})`,
       );
+      if (!isBareP2PKHScript(script)) continue;
       utxos.push({ txid: e.tx_hash, outputIndex: e.tx_pos, satoshis: e.value, script });
     }
     return utxos;

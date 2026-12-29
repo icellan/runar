@@ -552,6 +552,14 @@ pub fn extractConstructorArgs(
     return result;
 }
 
+/// True when `script_hex` is exactly a 25-byte P2PKH script. Providers list only
+/// such outputs as funding (F-0198): an ordinal or token output also pays the
+/// address, and spending it as a fee input destroys the inscription or token.
+pub fn isBareP2PKHScript(script_hex: []const u8) bool {
+    return script_hex.len == 50 and isHexBytes(script_hex) and
+        std.ascii.startsWithIgnoreCase(script_hex, "76a914") and std.ascii.endsWithIgnoreCase(script_hex, "88ac");
+}
+
 /// True when `s` is an even-length string of ASCII hex digits (N-317).
 pub fn isHexBytes(s: []const u8) bool {
     if (s.len % 2 != 0) return false;

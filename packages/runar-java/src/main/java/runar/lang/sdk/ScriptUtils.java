@@ -473,6 +473,15 @@ public final class ScriptUtils {
         return opcode <= 0x4f || (opcode >= 0x51 && opcode <= 0x60);
     }
 
+    /**
+     * True when {@code scriptHex} is exactly a 25-byte P2PKH script. Providers list
+     * only such outputs as funding (F-0198): an ordinal or token output also pays
+     * the address, and spending it as a fee input destroys the inscription or token.
+     */
+    static boolean isBareP2PKHScript(String scriptHex) {
+        return scriptHex.matches("(?i)76a914[0-9a-f]{40}88ac");
+    }
+
     /** True when {@code hex} is an even-length string of hex digits (N-317). */
     public static boolean isHexBytes(String hex) {
         if (hex.length() % 2 != 0) return false;

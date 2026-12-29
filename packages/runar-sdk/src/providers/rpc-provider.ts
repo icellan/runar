@@ -7,6 +7,7 @@ import type { Provider } from './provider.js';
 import type { TransactionData, TxOutput, UTXO } from '../types.js';
 import { InputLimits } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit } from '../errors.js';
+import { isBareP2PKHScript } from '../script-utils.js';
 
 export interface RPCProviderOptions {
   /** Auto-mine 1 block after broadcast (for regtest). Default: false. */
@@ -157,6 +158,10 @@ export class RPCProvider implements Provider {
     return txid;
   }
 
+  /**
+   * Lists the address's bare P2PKH outputs. Any other output is left out
+   * (F-0198): it can be an ordinal or token, which a fee input would destroy.
+   */
   async getUtxos(address: string): Promise<UTXO[]> {
     const utxoList = (await this.rpcCall('listunspent', 0, 9999999, [address])) as Array<
       Record<string, unknown>
@@ -177,7 +182,7 @@ export class RPCProvider implements Provider {
         );
       }
     }
-    return utxos;
+    return utxos.filter((u) => isBareP2PKHScript(u.script));
   }
 
   async getContractUtxo(_scriptHash: string): Promise<UTXO | null> {

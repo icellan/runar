@@ -2,6 +2,8 @@ const std = @import("std");
 const types = @import("sdk_types.zig");
 const provider_mod = @import("sdk_provider.zig");
 const errors_mod = @import("sdk_errors.zig");
+const script_utils = @import("sdk_script_utils.zig");
+const rpc_mod = @import("sdk_rpc_provider.zig");
 const bsvz = @import("bsvz");
 
 // ---------------------------------------------------------------------------
@@ -281,6 +283,11 @@ pub const WhatsOnChainProvider = struct {
             const c = std.fmt.allocPrint(allocator, "WhatsOnChainProvider.getUtxos({s})", .{address}) catch return provider_mod.ProviderError.OutOfMemory;
             defer allocator.free(c);
             errors_mod.assertScriptHexUnderLimit(script, errors_mod.MAX_SCRIPT_BYTES, c) catch return provider_mod.ProviderError.ScriptSizeExceeded;
+            // F-0198: only a bare P2PKH is funding.
+            if (!script_utils.isBareP2PKHScript(script)) {
+                allocator.free(script);
+                continue;
+            }
             result[filled] = .{
                 .txid = allocator.dupe(u8, tx_hash) catch return provider_mod.ProviderError.OutOfMemory,
                 .output_index = @intCast(tx_pos),
@@ -290,7 +297,7 @@ pub const WhatsOnChainProvider = struct {
             filled += 1;
         }
 
-        return result;
+        return allocator.realloc(result, filled) catch return provider_mod.ProviderError.OutOfMemory;
     }
 
     /// GET /tx/{txid}/hex, verify it hashes to txid, and return output
@@ -623,6 +630,73 @@ test "F-040 getUtxos returns the recorded locking scripts" {
         try std.testing.expectEqual(e.object.get("satoshis").?.integer, u.satoshis);
         try std.testing.expectEqualStrings(e.object.get("script").?.string, u.script);
     }
+}
+
+fn f0198ExpectRows(expected: []const std.json.Value, utxos: []const types.UTXO) !void {
+    try std.testing.expectEqual(expected.len, utxos.len);
+    for (expected, utxos) |e, u| {
+        try std.testing.expectEqualStrings(e.object.get("txid").?.string, u.txid);
+        try std.testing.expectEqual(e.object.get("outputIndex").?.integer, @as(i64, u.output_index));
+        try std.testing.expectEqual(e.object.get("satoshis").?.integer, u.satoshis);
+        try std.testing.expectEqualStrings(e.object.get("script").?.string, u.script);
+    }
+}
+
+const F0198RpcNode = struct {
+    reply: []const u8,
+
+    fn post(ctx: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const u8, _: []const u8, _: []const u8) rpc_mod.RPCError![]u8 {
+        const self: *F0198RpcNode = @ptrCast(@alignCast(ctx));
+        return allocator.dupe(u8, self.reply) catch return rpc_mod.RPCError.OutOfMemory;
+    }
+};
+
+// F-0198: the WhatsOnChain and RPC providers returned ordinal and token outputs
+// from getUtxos, and deploy and call spent them as fee inputs.
+// Proves: over conformance/sdk-woc/funding-script-vectors.json both return only
+// the bare P2PKH outputs, without a leak. The effect on deploy is shown by the
+// TS test f0198-funding-listing-scripts.test.ts. Does not prove: anything about
+// an ordinal in a bare P2PKH output.
+test "F-0198 funding listings hold bare P2PKH outputs only" {
+    const allocator = std.testing.allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "../../conformance/sdk-woc/funding-script-vectors.json", allocator, .limited(1024 * 1024));
+    defer allocator.free(bytes);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, bytes, .{});
+    defer parsed.deinit();
+    const v = parsed.value.object;
+    const address = v.get("address").?.string;
+    const expected = v.get("expected").?.array.items;
+    try std.testing.expect(expected.len > 0 and expected.len < v.get("outputs").?.array.items.len);
+
+    var routes = F040RoutingTransport{
+        .address = address,
+        .unspent_body = v.get("unspentBody").?.string,
+        .raw_tx_hex = v.get("rawTxHex").?.object,
+    };
+    var woc = WhatsOnChainProvider.init(allocator, .mainnet);
+    defer woc.deinit();
+    woc.setTransport(routes.transport());
+    const woc_utxos = try woc.provider().getUtxos(allocator, address);
+    defer {
+        for (woc_utxos) |*u| u.deinit(allocator);
+        allocator.free(woc_utxos);
+    }
+    try f0198ExpectRows(expected, woc_utxos);
+
+    const listing = try std.json.Stringify.valueAlloc(allocator, v.get("listunspent").?, .{});
+    defer allocator.free(listing);
+    const reply = try std.fmt.allocPrint(allocator, "{{\"result\":{s},\"error\":null,\"id\":\"x\"}}", .{listing});
+    defer allocator.free(reply);
+    var node = F0198RpcNode{ .reply = reply };
+    var rpc = rpc_mod.RPCProvider.init(allocator, "http://localhost", "u", "p");
+    defer rpc.deinit();
+    rpc.setTransport(.{ .ctx = @ptrCast(&node), .post = F0198RpcNode.post });
+    const rpc_utxos = try rpc.provider().getUtxos(allocator, address);
+    defer {
+        for (rpc_utxos) |*u| u.deinit(allocator);
+        allocator.free(rpc_utxos);
+    }
+    try f0198ExpectRows(expected, rpc_utxos);
 }
 
 test "F-040 getUtxos rejection vectors" {

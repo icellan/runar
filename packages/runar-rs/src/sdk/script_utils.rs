@@ -566,6 +566,14 @@ pub fn matches_artifact(artifact: &RunarArtifact, script_hex: &str) -> Result<bo
     Ok(true)
 }
 
+/// True when `script_hex` is exactly a 25-byte P2PKH script. Providers list only
+/// such outputs as funding (F-0198): an ordinal or token output also pays the
+/// address, and spending it as a fee input destroys the inscription or token.
+pub(crate) fn is_bare_p2pkh_script(script_hex: &str) -> bool {
+    let s = script_hex.to_ascii_lowercase();
+    is_hex(&s, 50) && s.starts_with("76a914") && s.ends_with("88ac")
+}
+
 /// OP_0, a data push, OP_1NEGATE or OP_1..OP_16: what encodeArg can write.
 fn is_push_opcode(opcode: u8) -> bool {
     opcode <= 0x4f || (0x51..=0x60).contains(&opcode)

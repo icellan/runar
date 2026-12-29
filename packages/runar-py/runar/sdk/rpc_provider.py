@@ -16,6 +16,7 @@ from runar.sdk.provider import Provider
 from runar.sdk.types import TransactionData, TxOutput, Utxo
 from runar.sdk.errors import assert_script_hex_under_limit
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
+from runar.sdk.script_utils import is_bare_p2pkh_script
 
 
 class RPCNodeError(RuntimeError):
@@ -187,6 +188,11 @@ class RPCProvider(Provider):
         return txid
 
     def get_utxos(self, address: str) -> list[Utxo]:
+        """Return the bare P2PKH outputs of ``address``.
+
+        Any other output is left out (F-0198): it can be an ordinal or token,
+        which a fee input would destroy.
+        """
         result = self._rpc_call('listunspent', 0, 9999999, [address])
         if not isinstance(result, list):
             raise RuntimeError(
@@ -208,7 +214,7 @@ class RPCProvider(Provider):
                 u.script, MAX_SCRIPT_BYTES,
                 f"RPCProvider.get_utxos({address})",
             )
-        return utxos
+        return [u for u in utxos if is_bare_p2pkh_script(u.script)]
 
     def get_contract_utxo(self, script_hash: str) -> Utxo | None:
         return None

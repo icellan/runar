@@ -297,9 +297,9 @@ class RPCProviderTest {
     @Test
     void listUtxosOrderingPreservedAcrossMultipleEntries() {
         String body = rpcOk("["
-            + "{\"txid\":\"" + "11".repeat(32) + "\",\"vout\":0,\"amount\":0.0001,\"scriptPubKey\":\"00\"},"
-            + "{\"txid\":\"" + "22".repeat(32) + "\",\"vout\":2,\"amount\":0.0002,\"scriptPubKey\":\"00\"},"
-            + "{\"txid\":\"" + "33".repeat(32) + "\",\"vout\":7,\"amount\":0.0003,\"scriptPubKey\":\"00\"}"
+            + "{\"txid\":\"" + "11".repeat(32) + "\",\"vout\":0,\"amount\":0.0001,\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"},"
+            + "{\"txid\":\"" + "22".repeat(32) + "\",\"vout\":2,\"amount\":0.0002,\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"},"
+            + "{\"txid\":\"" + "33".repeat(32) + "\",\"vout\":7,\"amount\":0.0003,\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"}"
             + "]");
         FakeTransport t = new FakeTransport().queue(200, body);
         RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);

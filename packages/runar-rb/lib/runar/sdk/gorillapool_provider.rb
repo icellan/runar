@@ -7,6 +7,7 @@ require 'uri'
 require_relative 'provider'
 require_relative 'types'
 require_relative 'errors'
+require_relative 'script_utils'
 
 # GorillaPoolProvider -- HTTP-based BSV provider for 1sat Ordinals.
 #
@@ -90,7 +91,7 @@ module Runar
       def get_utxos(address)
         entries = api_get("/txos/address/#{address}/unspent", 'getUtxos')
         txs = {}
-        entries.reject { |e| !e['origin'].nil? }.map do |e|
+        entries.reject { |e| !e['origin'].nil? }.filter_map do |e|
           txid = e['txid']
           vout = e['vout']
           tx = (txs[txid] ||= self.class.decode_raw_tx(txid.downcase, fetch_verified_raw(txid, 'getUtxos')))
@@ -108,6 +109,9 @@ module Runar
             out.script, SDK::MAX_SCRIPT_BYTES,
             "GorillaPoolProvider.get_utxos(#{address})"
           )
+          # F-0198: only a bare P2PKH is funding.
+          next unless ScriptUtils.bare_p2pkh_script?(out.script)
+
           Utxo.new(txid: txid, output_index: vout, satoshis: out.satoshis, script: out.script)
         end
       end

@@ -3,6 +3,7 @@ const bsvz = @import("bsvz");
 const types = @import("sdk_types.zig");
 const provider_mod = @import("sdk_provider.zig");
 const errors_mod = @import("sdk_errors.zig");
+const script_utils = @import("sdk_script_utils.zig");
 
 // ---------------------------------------------------------------------------
 // RPCProvider — JSON-RPC provider for Bitcoin nodes
@@ -289,7 +290,9 @@ pub const RPCProvider = struct {
         allocator.free(r);
     }
 
-    /// GetUtxos returns UTXOs for the given address using listunspent. Each
+    /// GetUtxos returns the bare P2PKH outputs of the given address using
+    /// listunspent; any other output is left out (F-0198): it can be an ordinal
+    /// or token, which a fee input would destroy. Each
     /// returned UTXO owns its txid/script (free with UTXO.deinit).
     pub fn getUtxos(self: *RPCProvider, allocator: std.mem.Allocator, address: []const u8) RPCError![]types.UTXO {
         const quoted = try jsonString(allocator, address);
@@ -323,6 +326,8 @@ pub const RPCProvider = struct {
             const ctx = std.fmt.allocPrint(allocator, "RPCProvider.getUtxos({s})", .{address}) catch return RPCError.OutOfMemory;
             defer allocator.free(ctx);
             errors_mod.assertScriptHexUnderLimit(script_v.string, errors_mod.MAX_SCRIPT_BYTES, ctx) catch return RPCError.ScriptSizeExceeded;
+            // F-0198: only a bare P2PKH is funding.
+            if (!script_utils.isBareP2PKHScript(script_v.string)) continue;
 
             const txid = allocator.dupe(u8, txid_v.string) catch return RPCError.OutOfMemory;
             errdefer allocator.free(txid);
@@ -335,7 +340,7 @@ pub const RPCProvider = struct {
             };
             filled += 1;
         }
-        return out;
+        return allocator.realloc(out, filled) catch return RPCError.OutOfMemory;
     }
 
     /// getrawtransaction <txid> 0: the serialized transaction hex. Caller frees.

@@ -14,6 +14,7 @@ from runar.sdk.provider import Provider
 from runar.sdk.types import TransactionData, TxInput, TxOutput, Utxo
 from runar.sdk.errors import assert_script_hex_under_limit
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
+from runar.sdk.script_utils import is_bare_p2pkh_script
 # The GorillaPool provider's bounds-checked raw-tx decoder (F-027).
 from runar.sdk.gorillapool import _decode_raw_tx
 
@@ -125,6 +126,9 @@ class WhatsOnChainProvider(Provider):
         must be an output whose value equals the listed value. Any failure
         raises; no UTXO is returned with an empty script.
 
+        Outputs whose script is not a bare P2PKH are left out (F-0198): they
+        can be ordinals or tokens, which a fee input would destroy.
+
         Note: WoC caps this legacy listing at about 1000 entries, so an
         address holding more UTXOs is returned truncated.
         """
@@ -157,6 +161,8 @@ class WhatsOnChainProvider(Provider):
                 out.script, MAX_SCRIPT_BYTES,
                 f"WhatsOnChainProvider.get_utxos({address})",
             )
+            if not is_bare_p2pkh_script(out.script):
+                continue
             utxos.append(Utxo(txid=txid, output_index=tx_pos, satoshis=value, script=out.script))
         return utxos
 

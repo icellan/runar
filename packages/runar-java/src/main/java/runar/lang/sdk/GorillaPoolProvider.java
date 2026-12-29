@@ -141,7 +141,8 @@ public final class GorillaPoolProvider implements Provider {
                 script, InputLimits.MAX_SCRIPT_BYTES,
                 "GorillaPoolProvider.listUtxos(" + address + ")"
             );
-            utxos.add(new UTXO(txid, vout, sats, script));
+            // F-0198: only a bare P2PKH is funding.
+            if (ScriptUtils.isBareP2PKHScript(script)) utxos.add(new UTXO(txid, vout, sats, script));
         }
         return utxos;
     }

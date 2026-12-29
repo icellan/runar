@@ -173,8 +173,9 @@ class N025GorillaPoolEndpointsTest {
                 }
             }
         }
-        // N-159 added a 21st applicable call (mixed ordinal + plain getUtxos listing).
-        assertEquals(21, replayed, "applicable calls replayed");
+        // N-159 added a 21st applicable call (mixed ordinal + plain getUtxos listing),
+        // F-0198 a 22nd (outputs that are not bare P2PKH, without an origin).
+        assertEquals(22, replayed, "applicable calls replayed");
         assertTrue(failures.isEmpty(), failures.size() + " failure(s):\n" + String.join("\n", failures));
     }
 }

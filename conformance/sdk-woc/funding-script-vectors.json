@@ -1,0 +1,156 @@
+{
+  "comment": "F-0198 shared funding-listing vector. getUtxos lists the outputs that deploy and call spend as fee inputs, so it keeps only an output whose whole script is a bare 25-byte P2PKH (76a914<20 bytes>88ac). An ordinal or token output also pays the address and is spendable with <sig> <pubkey>; spending it as a fee destroys the inscription or token. WhatsOnChain: serve unspentBody at /address/{address}/unspent and rawTxHex at /tx/{txid}/hex. RPC: listunspent returns the listunspent array. Both must return expected, in this order. outputs describes each output of the transaction. Replayed by all 7 SDKs.",
+  "provenance": "Synthetic. Written by a script from the rule above; no SDK output was copied.",
+  "network": "mainnet",
+  "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+  "outputs": [
+    {
+      "vout": 0,
+      "what": "plain",
+      "satoshis": 600,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "kept": true
+    },
+    {
+      "vout": 1,
+      "what": "1-sat ordinal, envelope before P2PKH",
+      "satoshis": 1,
+      "script": "0063036f7264510a746578742f706c61696e000568656c6c6f6876a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "kept": false
+    },
+    {
+      "vout": 2,
+      "what": "BSV-20 token, envelope before P2PKH",
+      "satoshis": 1000,
+      "script": "0063036f726451126170706c69636174696f6e2f6273762d3230004c757b2270223a226273762d3230222c226f70223a227472616e73666572222c226964223a22616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261625f30222c22616d74223a2231303030227d6876a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "kept": false
+    },
+    {
+      "vout": 3,
+      "what": "envelope after P2PKH",
+      "satoshis": 1000,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac0063036f7264510a746578742f706c61696e000568656c6c6f68",
+      "kept": false
+    },
+    {
+      "vout": 4,
+      "what": "P2PKH with an OP_RETURN trailer",
+      "satoshis": 900,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac6a0568656c6c6f",
+      "kept": false
+    },
+    {
+      "vout": 5,
+      "what": "pay to public key",
+      "satoshis": 800,
+      "script": "210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "kept": false
+    },
+    {
+      "vout": 6,
+      "what": "25 bytes, OP_EQUAL in place of OP_EQUALVERIFY",
+      "satoshis": 750,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd687ac",
+      "kept": false
+    },
+    {
+      "vout": 7,
+      "what": "plain",
+      "satoshis": 700,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "kept": true
+    }
+  ],
+  "unspentBody": "[{\"height\":900000,\"tx_pos\":0,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":600},{\"height\":900000,\"tx_pos\":1,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":1},{\"height\":900000,\"tx_pos\":2,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":1000},{\"height\":900000,\"tx_pos\":3,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":1000},{\"height\":900000,\"tx_pos\":4,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":900},{\"height\":900000,\"tx_pos\":5,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":800},{\"height\":900000,\"tx_pos\":6,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":750},{\"height\":900000,\"tx_pos\":7,\"tx_hash\":\"3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c\",\"value\":700}]",
+  "rawTxHex": {
+    "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c": "010000000111111111111111111111111111111111111111111111111111111111111111110000000000ffffffff0858020000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688ac0100000000000000330063036f7264510a746578742f706c61696e000568656c6c6f6876a914751e76e8199196d454941c45d1b3a323f1433bd688ace803000000000000ac0063036f726451126170706c69636174696f6e2f6273762d3230004c757b2270223a226273762d3230222c226f70223a227472616e73666572222c226964223a22616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261625f30222c22616d74223a2231303030227d6876a914751e76e8199196d454941c45d1b3a323f1433bd688ace8030000000000003376a914751e76e8199196d454941c45d1b3a323f1433bd688ac0063036f7264510a746578742f706c61696e000568656c6c6f6884030000000000002076a914751e76e8199196d454941c45d1b3a323f1433bd688ac6a0568656c6c6f200300000000000023210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798acee020000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd687acbc020000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688ac00000000"
+  },
+  "listunspent": [
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 0,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "amount": 6e-06,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 1,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "0063036f7264510a746578742f706c61696e000568656c6c6f6876a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "amount": 1e-08,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 2,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "0063036f726451126170706c69636174696f6e2f6273762d3230004c757b2270223a226273762d3230222c226f70223a227472616e73666572222c226964223a22616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261625f30222c22616d74223a2231303030227d6876a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "amount": 1e-05,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 3,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac0063036f7264510a746578742f706c61696e000568656c6c6f68",
+      "amount": 1e-05,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 4,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac6a0568656c6c6f",
+      "amount": 9e-06,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 5,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "amount": 8e-06,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 6,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "76a914751e76e8199196d454941c45d1b3a323f1433bd687ac",
+      "amount": 7.5e-06,
+      "confirmations": 10,
+      "spendable": true
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "vout": 7,
+      "address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+      "scriptPubKey": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+      "amount": 7e-06,
+      "confirmations": 10,
+      "spendable": true
+    }
+  ],
+  "expected": [
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "outputIndex": 0,
+      "satoshis": 600,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+    },
+    {
+      "txid": "3a4d8dd5ae41038acee295d96598f0c35922de1ad055d7a2d9f3b5ec76d0a58c",
+      "outputIndex": 7,
+      "satoshis": 700,
+      "script": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+    }
+  ]
+}

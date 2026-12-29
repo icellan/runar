@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDKs: ordinal and token outputs are not spent as fee inputs (F-0198)
+
+- **BREAKING:** `getUtxos` of the WhatsOnChain, RPC and GorillaPool providers returns only outputs whose script is exactly
+  a 25-byte P2PKH, in all seven SDKs. It returned everything the service listed for the address, so `deploy` and `call`
+  could spend an inscription or a BSV-20/BSV-21 output for fees and destroy it. GorillaPool already left out outputs with
+  an `origin`; an inscription without one was still returned.
+- An address that holds only such outputs now has no funds: `deploy` and `call` refuse instead of spending them.
+- Not covered: an ordinal in a bare P2PKH output has the script of a plain coin. Keep ordinals on a separate address. A
+  provider of your own has to filter its own listing.
+
 ### Ruby SDK: `LocalSigner` loads no `bsv-sdk` gem (F-0261)
 
 - **Security:** `LocalSigner` loaded any installed gem named `bsv-sdk` and gave it the private key. A gem of that name

@@ -313,6 +313,15 @@ export function extractConstructorArgs(
 // Script matching
 // ---------------------------------------------------------------------------
 
+/**
+ * True when `scriptHex` is exactly a 25-byte P2PKH script. Providers list only
+ * such outputs as funding (F-0198): an ordinal or token output also pays the
+ * address, and spending it as a fee input destroys the inscription or token.
+ */
+export function isBareP2PKHScript(scriptHex: string): boolean {
+  return /^76a914[0-9a-f]{40}88ac$/i.test(scriptHex);
+}
+
 /** True when `hex` is an even-length string of hex digits (N-317). */
 export function isHexBytes(hex: string): boolean {
   return hex.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(hex);

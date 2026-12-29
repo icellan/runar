@@ -270,6 +270,17 @@ def restore_constructor_args(
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
+def is_bare_p2pkh_script(script_hex: str) -> bool:
+    """True when ``script_hex`` is exactly a 25-byte P2PKH script.
+
+    Providers list only such outputs as funding (F-0198): an ordinal or token
+    output also pays the address, and spending it as a fee input destroys the
+    inscription or token.
+    """
+    s = script_hex.lower()
+    return len(s) == 50 and is_hex_bytes(s) and s.startswith('76a914') and s.endswith('88ac')
+
+
 def is_hex_bytes(s: str) -> bool:
     """True when ``s`` is an even-length string of hex digits (N-317)."""
     return len(s) % 2 == 0 and all(ch in _HEX_DIGITS for ch in s)

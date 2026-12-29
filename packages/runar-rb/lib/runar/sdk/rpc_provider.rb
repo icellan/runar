@@ -6,6 +6,7 @@ require 'json'
 require_relative 'provider'
 require_relative 'types'
 require_relative 'errors'
+require_relative 'script_utils'
 
 # RPCProvider — JSON-RPC provider for Bitcoin nodes.
 #
@@ -104,7 +105,9 @@ module Runar
         rpc_call('sendrawtransaction', raw_tx).to_s
       end
 
-      # Return all UTXOs for the given address using listunspent.
+      # Return the bare P2PKH outputs of the given address using listunspent.
+      # Any other output is left out (F-0198): it can be an ordinal or token,
+      # which a fee input would destroy.
       #
       # @param address [String] BSV address
       # @return [Array<Utxo>]
@@ -127,7 +130,7 @@ module Runar
             "RPCProvider.get_utxos(#{address})"
           )
         end
-        utxos
+        utxos.select { |u| ScriptUtils.bare_p2pkh_script?(u.script.to_s) }
       end
 
       # Script-hash UTXO lookup is not supported over node RPC.

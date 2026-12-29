@@ -224,7 +224,8 @@ func (p *GorillaPoolProvider) Broadcast(tx *transaction.Transaction) (string, er
 // error. N-159: entries whose origin is set (1-sat ordinal inscriptions,
 // BSV-20 / BSV-21 token outputs) are dropped before any fetch — spending one
 // as a fee input destroys the inscription or token. They remain available via
-// GetInscriptionsByAddress / GetBSV20Utxos / GetBSV21Utxos.
+// GetInscriptionsByAddress / GetBSV20Utxos / GetBSV21Utxos. An output whose
+// script is not a bare P2PKH is dropped too (F-0198).
 func (p *GorillaPoolProvider) GetUtxos(address string) ([]UTXO, error) {
 	var entries []gpTxo
 	if err := p.getJSON(fmt.Sprintf("/txos/address/%s/unspent", address), "getUtxos", &entries); err != nil {
@@ -268,6 +269,9 @@ func (p *GorillaPoolProvider) GetUtxos(address string) ([]UTXO, error) {
 			fmt.Sprintf("GorillaPoolProvider.GetUtxos(%s)", address),
 		); err != nil {
 			return nil, err
+		}
+		if !isBareP2PKHScript(script) {
+			continue
 		}
 		utxos = append(utxos, UTXO{Txid: e.Txid, OutputIndex: e.Vout, Satoshis: e.Satoshis, Script: script})
 	}

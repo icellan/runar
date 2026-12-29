@@ -95,6 +95,8 @@ public final class RPCProvider implements Provider {
                 "RPCProvider.listUtxos(" + address + ")"
             );
         }
+        // F-0198: only a bare P2PKH is funding.
+        utxos.removeIf(u -> !ScriptUtils.isBareP2PKHScript(u.scriptHex()));
         return utxos;
     }
 

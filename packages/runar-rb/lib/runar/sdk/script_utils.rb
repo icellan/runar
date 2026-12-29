@@ -228,6 +228,14 @@ module Runar
         result
       end
 
+      # True when +script_hex+ is exactly a 25-byte P2PKH script. Providers list
+      # only such outputs as funding (F-0198): an ordinal or token output also
+      # pays the address, and spending it as a fee input destroys the
+      # inscription or token.
+      def bare_p2pkh_script?(script_hex)
+        script_hex.match?(/\A76a914\h{40}88ac\z/i)
+      end
+
       # True when +s+ is an even-length string of hex digits (N-317). \A/\z,
       # not ^/$, so a trailing newline is not accepted.
       def hex_bytes?(s)

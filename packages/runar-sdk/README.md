@@ -504,7 +504,7 @@ If you supply `newState` explicitly, the SDK trusts you. If your value is wrong,
 
 ## UTXO and fee management
 
-`Provider.getUtxos(address)` returns spendable P2PKH UTXOs for the funding address. `selectUtxos(utxos, target, scriptByteLen, feeRate)` ([src/deployment.ts](src/deployment.ts)) picks the smallest set of inputs (largest-first) such that `total >= target + estimatedFee`. If the total is insufficient, the selector returns everything it has and `buildDeployTransaction` throws `insufficient funds. Need <X> sats, have <Y>`.
+`Provider.getUtxos(address)` returns spendable P2PKH UTXOs for the funding address. The WhatsOnChain, RPC and GorillaPool providers leave out every output whose script is not exactly a 25-byte P2PKH (F-0198), because it can be an ordinal or token that a fee input would destroy; a provider of your own has to do the same. An ordinal that was moved to a bare P2PKH output looks like a plain coin, so keep ordinals on a separate address. `selectUtxos(utxos, target, scriptByteLen, feeRate)` ([src/deployment.ts](src/deployment.ts)) picks the smallest set of inputs (largest-first) such that `total >= target + estimatedFee`. If the total is insufficient, the selector returns everything it has and `buildDeployTransaction` throws `insufficient funds. Need <X> sats, have <Y>`.
 
 Fees are computed from actual script sizes (not hardcoded P2PKH assumptions):
 

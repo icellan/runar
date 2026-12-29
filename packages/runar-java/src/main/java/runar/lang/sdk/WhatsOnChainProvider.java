@@ -119,7 +119,8 @@ public final class WhatsOnChainProvider implements Provider {
                 script, InputLimits.MAX_SCRIPT_BYTES,
                 "WhatsOnChainProvider.listUtxos(" + address + ")"
             );
-            utxos.add(new UTXO(txid, pos, value, script));
+            // F-0198: only a bare P2PKH is funding.
+            if (ScriptUtils.isBareP2PKHScript(script)) utxos.add(new UTXO(txid, pos, value, script));
         }
         return utxos;
     }

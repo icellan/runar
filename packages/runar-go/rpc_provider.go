@@ -234,7 +234,9 @@ func (p *RPCProvider) Broadcast(tx *transaction.Transaction) (string, error) {
 	return txid, nil
 }
 
-// GetUtxos returns UTXOs for the given address using listunspent.
+// GetUtxos returns the bare P2PKH outputs of the given address using
+// listunspent. Any other output is left out (F-0198): it can be an ordinal or
+// token, which a fee input would destroy.
 func (p *RPCProvider) GetUtxos(address string) ([]UTXO, error) {
 	result, err := p.rpcCall("listunspent", 0, 9999999, []string{address})
 	if err != nil {
@@ -260,6 +262,7 @@ func (p *RPCProvider) GetUtxos(address string) ([]UTXO, error) {
 		})
 	}
 	// DoS-bound: reject pathological scripts at the provider boundary.
+	var funding []UTXO
 	for _, u := range utxos {
 		if u.Script == "" {
 			continue
@@ -270,8 +273,11 @@ func (p *RPCProvider) GetUtxos(address string) ([]UTXO, error) {
 		); err != nil {
 			return nil, err
 		}
+		if isBareP2PKHScript(u.Script) {
+			funding = append(funding, u)
+		}
 	}
-	return utxos, nil
+	return funding, nil
 }
 
 // GetContractUtxo is not implemented for RPCProvider.

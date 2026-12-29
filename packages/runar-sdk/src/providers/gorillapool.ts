@@ -16,6 +16,7 @@ import type { Provider } from './provider.js';
 import type { TransactionData, TxInput, TxOutput, UTXO } from '../types.js';
 import { InputLimits } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit } from '../errors.js';
+import { isBareP2PKHScript } from '../script-utils.js';
 
 // ---------------------------------------------------------------------------
 // GorillaPool API response shapes
@@ -139,7 +140,8 @@ export class GorillaPoolProvider implements Provider {
    * N-159: entries whose `origin` is set (1-sat ordinal inscriptions, BSV-20 /
    * BSV-21 token outputs) are dropped before any fetch — spending one as a
    * fee input destroys the inscription or token. They remain available via
-   * getInscriptionsByAddress / getBSV20Utxos / getBSV21Utxos.
+   * getInscriptionsByAddress / getBSV20Utxos / getBSV21Utxos. An output whose
+   * script is not a bare P2PKH is dropped too (F-0198).
    */
   async getUtxos(address: string): Promise<UTXO[]> {
     const entries = await this.getJson<GpTxo[]>(`/txos/address/${address}/unspent`, 'getUtxos');
@@ -166,6 +168,7 @@ export class GorillaPoolProvider implements Provider {
         throw new Error(`GorillaPool getUtxos: empty locking script for ${e.txid}_${e.vout}`);
       }
       assertScriptHexUnderLimit(script, InputLimits.MAX_SCRIPT_BYTES, `GorillaPoolProvider.getUtxos(${address})`);
+      if (!isBareP2PKHScript(script)) continue;
       utxos.push({ txid: e.txid, outputIndex: e.vout, satoshis: e.satoshis, script });
     }
     return utxos;

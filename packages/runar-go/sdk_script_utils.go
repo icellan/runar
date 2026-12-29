@@ -41,6 +41,15 @@ func needHexChars(hexStr string, offset, chars int, what string) error {
 	return nil
 }
 
+// isBareP2PKHScript reports whether scriptHex is exactly a 25-byte P2PKH script.
+// Providers list only such outputs as funding (F-0198): an ordinal or token
+// output also pays the address, and spending it as a fee input destroys the
+// inscription or token.
+func isBareP2PKHScript(scriptHex string) bool {
+	s := strings.ToLower(scriptHex)
+	return len(s) == 50 && isHexBytes(s) && strings.HasPrefix(s, "76a914") && strings.HasSuffix(s, "88ac")
+}
+
 // isHexBytes reports whether s is an even-length string of hex digits (N-317).
 func isHexBytes(s string) bool {
 	if len(s)%2 != 0 {
