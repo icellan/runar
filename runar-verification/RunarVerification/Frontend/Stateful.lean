@@ -253,18 +253,32 @@ private def renameSExprs (ren : List (String × String)) : List SExpr → List S
 end
 
 mutual
+private def declaredLocalsSStmt : SStmt → List String
+  | .varDecl nm _ => [nm]
+  | .ifStmt _ thn els => declaredLocalsSStmts thn ++ declaredLocalsSStmts els
+  | .ifOutput _ thn els bn => bn :: (declaredLocalsSStmts thn ++ declaredLocalsSStmts els)
+  | .forLoop iv _ _ _ body => iv :: declaredLocalsSStmts body
+  | .addOutput _ _ (some bn) | .addRawOutput _ _ (some bn) | .addDataOutput _ _ (some bn) => [bn]
+  | _ => []
+
+private def declaredLocalsSStmts : List SStmt → List String
+  | [] => []
+  | s :: rest => declaredLocalsSStmt s ++ declaredLocalsSStmts rest
+end
+
+mutual
 private def renameSStmt (ren : List (String × String)) : SStmt → SStmt
-  | .varDecl nm e => .varDecl nm (renameSExpr ren e)
+  | .varDecl nm e => .varDecl (lookupRename ren nm) (renameSExpr ren e)
   | .assign nm e => .assign (lookupRename ren nm) (renameSExpr ren e)
   | .updateProp nm e => .updateProp nm (renameSExpr ren e)
   | .assert e => .assert (renameSExpr ren e)
   | .ifStmt c thn els => .ifStmt (renameSExpr ren c) (renameSStmts ren thn) (renameSStmts ren els)
-  | .ifOutput c thn els bn => .ifOutput (renameSExpr ren c) (renameSStmts ren thn) (renameSStmts ren els) bn
-  | .forLoop iv st cnt step body => .forLoop iv st cnt step (renameSStmts ren body)
+  | .ifOutput c thn els bn => .ifOutput (renameSExpr ren c) (renameSStmts ren thn) (renameSStmts ren els) (lookupRename ren bn)
+  | .forLoop iv st cnt step body => .forLoop (lookupRename ren iv) st cnt step (renameSStmts ren body)
   | .deserializeState p => .deserializeState (renameSExpr ren p)
-  | .addOutput sats svs bn => .addOutput (renameSExpr ren sats) (renameSExprs ren svs) bn
-  | .addRawOutput sats sb bn => .addRawOutput (renameSExpr ren sats) (renameSExpr ren sb) bn
-  | .addDataOutput sats sb bn => .addDataOutput (renameSExpr ren sats) (renameSExpr ren sb) bn
+  | .addOutput sats svs bn => .addOutput (renameSExpr ren sats) (renameSExprs ren svs) (bn.map (lookupRename ren))
+  | .addRawOutput sats sb bn => .addRawOutput (renameSExpr ren sats) (renameSExpr ren sb) (bn.map (lookupRename ren))
+  | .addDataOutput sats sb bn => .addDataOutput (renameSExpr ren sats) (renameSExpr ren sb) (bn.map (lookupRename ren))
   | .callMethod m args => .callMethod m (renameSExprs ren args)
   | .exprStmt e => .exprStmt (renameSExpr ren e)
   | .returnStmt e => .returnStmt (renameSExpr ren e)
@@ -274,33 +288,48 @@ private def renameSStmts (ren : List (String × String)) : List SStmt → List S
   | s :: rest => renameSStmt ren s :: renameSStmts ren rest
 end
 
-/-- Inline top-level calls to private helpers that emit `addOutput`/`addRawOutput`/
-`addDataOutput` directly into a public stateful method's body before output tagging,
-matching `04-anf-lower.ts` `inlinePrivateMethodCall` (`private-helper-outputs`). -/
-def inlineOutputHelpersGo (methods : List SMethodAST) (idx : Nat) : List SStmt → List SStmt
+/-- Helper for `inlineOutputHelpersGo` tracking `usedLocals` across caller statements
+and previously inlined helper bodies (PR #312 `F-0167`): a local declared inside an
+inlined helper is renamed to `___inl_<idx>_<nm>` when an enclosing/prior scope already
+declared `<nm>`, preventing local-name collisions on repeated inlines while keeping
+single non-colliding inlines byte-identical. -/
+def inlineOutputHelpersGoWith (methods : List SMethodAST) (usedLocals : List String) (idx : Nat) :
+    List SStmt → List SStmt
   | [] => []
   | st :: rest =>
-      let tryInline (nm : String) (args : List SExpr) : Option (List SStmt) :=
+      let tryInline (nm : String) (args : List SExpr) : Option (List SStmt × List String) :=
         match lookupSMethod methods nm with
         | some callee =>
             if !callee.isPublic && hasAnyOutputSStmts callee.body &&
                args.length == callee.params.length && noMethodCallSStmts callee.body then
-              let ren := callee.params.map (fun p => (p.name, s!"___inl_{idx}_{p.name}"))
+              let paramRen := callee.params.map (fun p => (p.name, s!"___inl_{idx}_{p.name}"))
+              let calleeLocs := declaredLocalsSStmts callee.body
+              let locRen := (calleeLocs.filter (usedLocals.contains ·)).map
+                (fun l => (l, s!"___inl_{idx}_{l}"))
+              let ren := paramRen ++ locRen
               let binds := (callee.params.zip args).map (fun (p, a) =>
                 SStmt.varDecl s!"___inl_{idx}_{p.name}" a)
-              some (binds ++ renameSStmts ren callee.body)
+              let addedLocs := (callee.params.map (fun p => s!"___inl_{idx}_{p.name}")) ++
+                calleeLocs.map (lookupRename ren)
+              some (binds ++ renameSStmts ren callee.body, usedLocals ++ addedLocs)
             else none
         | none => none
       match st with
       | .callMethod nm args =>
           match tryInline nm args with
-          | some inlined => inlined ++ inlineOutputHelpersGo methods (idx + 1) rest
-          | none => st :: inlineOutputHelpersGo methods idx rest
+          | some (inlined, used') => inlined ++ inlineOutputHelpersGoWith methods used' (idx + 1) rest
+          | none => st :: inlineOutputHelpersGoWith methods usedLocals idx rest
       | .exprStmt (.methodCall nm args) =>
           match tryInline nm args with
-          | some inlined => inlined ++ inlineOutputHelpersGo methods (idx + 1) rest
-          | none => st :: inlineOutputHelpersGo methods idx rest
-      | _ => st :: inlineOutputHelpersGo methods idx rest
+          | some (inlined, used') => inlined ++ inlineOutputHelpersGoWith methods used' (idx + 1) rest
+          | none => st :: inlineOutputHelpersGoWith methods usedLocals idx rest
+      | _ => st :: inlineOutputHelpersGoWith methods (usedLocals ++ declaredLocalsSStmt st) idx rest
+
+/-- Inline top-level calls to private helpers that emit `addOutput`/`addRawOutput`/
+`addDataOutput` directly into a public stateful method's body before output tagging,
+matching `04-anf-lower.ts` `inlinePrivateMethodCall` (`private-helper-outputs` + `F-0167`). -/
+def inlineOutputHelpersGo (methods : List SMethodAST) (idx : Nat) (ss : List SStmt) : List SStmt :=
+  inlineOutputHelpersGoWith methods [] idx ss
 
 /-- Implicit parameters appended by Pass 4 (`04-anf-lower.ts`) for each continuation mode. -/
 def implicitStatefulParams : ContinuationMode → List ANFParam
@@ -522,16 +551,49 @@ def liftUpdateChainToSStmts (baseId : Nat) (x : String)
     , SStmt.updateProp p (.ternary (.var effNm) e (.var oldNm)) ])
   (condDecls ++ effDecls ++ [guardStmt] ++ updates, afterEffId + n)
 
-/-- Top-level pass rewriting liftable `updateProp` chains in a method body. -/
-def liftUpdateChainsGo (propNames : List String) (nextId : Nat) : List SStmt → List SStmt
+-- Collect variable/local names bound or reassigned by a stateful statement
+-- (mirroring PR #312 `F-0169` `liftWrittenNames` in `04-anf-lower.ts`).
+mutual
+def sStmtWrittenNames : SStmt → List String
+  | .varDecl nm _ => [nm]
+  | .assign nm _ => [nm]
+  | .ifStmt _ thn els => sStmtsWrittenNames thn ++ sStmtsWrittenNames els
+  | .ifOutput _ thn els bn => bn :: (sStmtsWrittenNames thn ++ sStmtsWrittenNames els)
+  | .forLoop iv _ _ _ body => iv :: sStmtsWrittenNames body
+  | .addOutput _ _ (some bn) | .addRawOutput _ _ (some bn) | .addDataOutput _ _ (some bn) => [bn]
+  | _ => []
+
+def sStmtsWrittenNames : List SStmt → List String
+  | [] => []
+  | st :: rest => sStmtWrittenNames st ++ sStmtsWrittenNames rest
+end
+
+/-- Recognize a liftable `updateProp` chain whose discriminant `x` was NOT bound or
+reassigned by an earlier statement in the method (`F-0169`). Chains whose arms contain
+local rebindings are already excluded by `extractUpdateChain`/`peelUpdateChain` (`F-0027`). -/
+def extractSafeUpdateChain (propNames written : List String) (st : SStmt) :
+    Option (String × List (Int × String × SExpr)) :=
+  match extractUpdateChain propNames st with
+  | some (x, branches) => if !written.contains x then some (x, branches) else none
+  | none => none
+
+/-- Top-level pass rewriting liftable `updateProp` chains while tracking `written`
+variable names (`F-0169`). -/
+def liftUpdateChainsWithWritten (propNames written : List String) (nextId : Nat) :
+    List SStmt → List SStmt
   | [] => []
   | st :: rest =>
-      match extractUpdateChain propNames st with
+      match extractSafeUpdateChain propNames written st with
       | some (x, branches) =>
           let (lifted, nextId') := liftUpdateChainToSStmts nextId x branches
-          lifted ++ liftUpdateChainsGo propNames nextId' rest
+          lifted ++ liftUpdateChainsWithWritten propNames written nextId' rest
       | none =>
-          st :: liftUpdateChainsGo propNames nextId rest
+          st :: liftUpdateChainsWithWritten propNames (sStmtWrittenNames st ++ written) nextId rest
+
+/-- Top-level pass rewriting liftable `updateProp` chains in a method body,
+respecting PR #312 `F-0169` (`written`-name tracking) and `F-0027` (no arm local rebinds). -/
+def liftUpdateChainsGo (propNames : List String) (nextId : Nat) (ss : List SStmt) : List SStmt :=
+  liftUpdateChainsWithWritten propNames [] nextId ss
 
 /-- Full statement list of a stateful method after Pass-4 helper inlining,
 output tagging, and prologue/epilogue expansion (prior to C20 lifting). -/
@@ -1512,5 +1574,59 @@ def lowerStatefulContract (c : SContractAST) : ANFProgram :=
   { contractName := c.contractName
     properties := c.properties
     methods := c.methods.map (lowerStatefulMethodIn propNames c.methods) }
+
+-- Wave 86 (PR #312 Pass 4 parity `#guard` regression suite):
+-- 1. F-0169: chain whose discriminant `x` was bound/reassigned earlier (`let x = ~d`) is NOT lifted,
+--    whereas an untouched parameter discriminant `sel` IS lifted.
+#guard
+  let chain (v : String) : SStmt :=
+    .ifStmt (.binOp "===" (.var v) (.intLit 0) (some "bigint"))
+      [.updateProp "a" (.intLit 1)]
+      [.ifStmt (.binOp "===" (.var v) (.intLit 1) (some "bigint"))
+        [.updateProp "b" (.intLit 2)]
+        [.assert (.boolLit false)]]
+  let unsafeOk :=
+    match liftUpdateChainsGo ["a", "b"] 0 [.varDecl "x" (.unaryOp "~" (.var "d") none), chain "x"] with
+    | [.varDecl "x" _, .ifStmt _ _ _] => true
+    | _ => false
+  let safeOk :=
+    match liftUpdateChainsGo ["a", "b"] 0 [chain "sel"] with
+    | .varDecl "___lu_0" _ :: _ => true
+    | _ => false
+  unsafeOk && safeOk
+
+-- 2. F-0027: chain whose arm rebinds a local variable (`k = 5; this.a = 1`) is NOT lifted.
+#guard
+  let armRebindChain : SStmt :=
+    .ifStmt (.binOp "===" (.var "sel") (.intLit 0) (some "bigint"))
+      [.assign "k" (.intLit 5), .updateProp "a" (.intLit 1)]
+      [.ifStmt (.binOp "===" (.var "sel") (.intLit 1) (some "bigint"))
+        [.updateProp "b" (.intLit 2)]
+        [.assert (.boolLit false)]]
+  (extractUpdateChain ["a", "b"] armRebindChain).isNone
+
+-- 3. F-0167: inlining an output helper with local `tmp` twice renames the second inline's
+--    `tmp` to `___inl_1_tmp` (preventing collision) while keeping the first inline's `tmp` unchanged.
+#guard
+  let helper : SMethodAST :=
+    { name := "emitOut", params := [{ name := "amt", type := .bigint }], isPublic := false,
+      body := [.varDecl "tmp" (.binOp "+" (.var "amt") (.intLit 1) (some "bigint")),
+               .addRawOutput (.var "tmp") (.bytesLit ByteArray.empty) none] }
+  let body : List SStmt := [.callMethod "emitOut" [.intLit 10], .callMethod "emitOut" [.intLit 20]]
+  match inlineOutputHelpersGo [helper] 0 body with
+  | [ .varDecl "___inl_0_amt" _
+    , .varDecl "tmp" _
+    , .addRawOutput (.var "tmp") _ none
+    , .varDecl "___inl_1_amt" _
+    , .varDecl "___inl_1_tmp" _
+    , .addRawOutput (.var "___inl_1_tmp") _ none ] => true
+  | _ => false
+
+-- 4. F-0131: returning an outer local `r` from an empty stateful branch/context emits `@ref:r`.
+#guard
+  let emptyCtx : LowerCtx := { nextTemp := 4, params := ["p"], locals := ["r"], bindings := [] }
+  match (lowerSStmt [] emptyCtx (.returnStmt (.var "r"))).bindings with
+  | [⟨"t4", .loadConst (.refAlias "r"), none⟩] => true
+  | _ => false
 
 end RunarVerification.Frontend
