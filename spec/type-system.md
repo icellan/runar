@@ -42,6 +42,7 @@ RabinSig RabinPubKey
 
 - Represents arbitrary-precision integers.
 - Encoded as Bitcoin Script numbers (little-endian, sign-magnitude, minimal encoding).
+- All Bitcoin Script numbers are little-endian (sign-magnitude), and hex of contract bytes is in Script order: the number `256n` is `0001`, not `0100`. This rule is about numbers. Fixed-format values keep their own order; a `Point`, for example, is big-endian `x` then `y`.
 - Script numbers in BSV have a configurable maximum size; by default the consensus limit is large (post-Genesis BSV removed the 4-byte restriction).
 - Supports arithmetic, comparison, and bitwise operations.
 

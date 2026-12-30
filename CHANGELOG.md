@@ -1059,6 +1059,8 @@ and weak-coverage-kind policies.
   Chronicle section is no longer headed "Future" and the unsound alternative OP_PUSH_TX description is gone (F-1440).
 - `spec/semantics.md` gives the loop trip count for `<`, `<=`, `>` and `>=`, including empty ranges (F-1436).
 - `spec/semantics.md` defines `ecAdd(P, -P)`, the all-zero operand and `ecOnCurve` of the all-zero point (F-1465).
+- The language reference and type system say that Script numbers are little-endian and hex of contract bytes is in Script
+  order.
 
 ## [1.0.0-rc.1] — 2026-06-22
 

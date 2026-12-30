@@ -257,6 +257,8 @@ private square(x: bigint): bigint {
 
 `bigint` literals use the `n` suffix: `0n`, `42n`, `-1n`.
 
+> **Byte order.** All Bitcoin Script numbers are little-endian (sign-magnitude), and hex of contract bytes is in Script order: the number `256n` is `0001`, not `0100`. This rule is about numbers. Fixed-format values keep their own order; a `Point`, for example, is big-endian `x` then `y`.
+
 A `boolean` parameter of a public method arrives from the unlocking script,
 where the spender can write any bytes at all. The compiler therefore emits a
 domain check at method entry — `OP_DUP OP_0 OP_EQUAL OP_SWAP OP_1 OP_EQUAL
