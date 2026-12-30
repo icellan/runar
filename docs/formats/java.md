@@ -140,11 +140,19 @@ Both directives are annotations from `runar.lang.annotations`:
 ```java
 class Directives extends SmartContract {
     @Readonly Addr pubKeyHash;
-    @Readonly @EmbedAlways ByteString deployTag;          // @embedAlways
+    @Readonly @EmbedAlways ByteString deployTag;          // embed-always field
 
     @Public
-    @Sighash("SINGLE|FORKID")                              // @sighash
-    void spendSingle(Sig sig, PubKey pubKey) { ... }
+    @Sighash("SINGLE|FORKID")                              // sighash flags
+    void spendSingle(Sig sig, PubKey pubKey) {
+        assertThat(checkSig(sig, pubKey));
+    }
+
+    Directives(Addr pubKeyHash, ByteString deployTag) {
+        super(pubKeyHash, deployTag);
+        this.pubKeyHash = pubKeyHash;
+        this.deployTag = deployTag;
+    }
 }
 ```
 

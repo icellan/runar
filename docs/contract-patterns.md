@@ -41,7 +41,7 @@ This is exactly the standard P2PKH script that most Bitcoin wallets use.
 
 ## Multi-Party Escrow
 
-An escrow contract where funds can be released to the seller or refunded to the buyer, with an arbiter who can authorize either action.
+An escrow contract where funds can be released to the seller or refunded to the buyer, where each action also needs an arbiter's signature.
 
 ```typescript
 import { SmartContract, assert, PubKey, Sig, checkSig } from 'runar-lang';
@@ -58,23 +58,26 @@ class Escrow extends SmartContract {
     this.arbiter = arbiter;
   }
 
-  public release(sig: Sig) {
-    assert(checkSig(sig, this.seller) || checkSig(sig, this.arbiter));
+  public release(sellerSig: Sig, arbiterSig: Sig) {
+    assert(checkSig(sellerSig, this.seller));
+    assert(checkSig(arbiterSig, this.arbiter));
   }
 
-  public refund(sig: Sig) {
-    assert(checkSig(sig, this.buyer) || checkSig(sig, this.arbiter));
+  public refund(buyerSig: Sig, arbiterSig: Sig) {
+    assert(checkSig(buyerSig, this.buyer));
+    assert(checkSig(arbiterSig, this.arbiter));
   }
 }
 ```
 
 **How it works:**
 
-- **`release`**: The seller can release funds to themselves, or the arbiter can authorize release. Either signature suffices.
-- **`refund`**: The buyer can reclaim funds, or the arbiter can authorize a refund.
-- The `||` operator SHORT-CIRCUITS: it lowers to a branch, so the second `checkSig` only runs when the first returns false. Both branches are present in the locking script, but only one is executed for any given spend.
+- **`release`**: needs the seller's and the arbiter's signatures.
+- **`refund`**: needs the buyer's and the arbiter's signatures.
+- The contract does not enforce who is paid. The two signers build and verify the payout transaction.
+- Each signature is its own parameter. A `Sig` value can be consumed only once, so `checkSig(sig, a) || checkSig(sig, b)` does not compile.
 
-Because this contract has two public methods, the compiler generates a dispatch table. The unlocking script includes a method index (`0n` for `release`, `1n` for `refund`) in addition to the signature.
+Because this contract has two public methods, the compiler generates a dispatch table. The unlocking script includes a method index (`0n` for `release`, `1n` for `refund`) in addition to the signatures.
 
 ---
 

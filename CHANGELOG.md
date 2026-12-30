@@ -1039,6 +1039,8 @@ and weak-coverage-kind policies.
   carries a status note saying it describes an earlier state (F-0871).
 - Byte-identity across compilers is now described as tested on the conformance corpus, not promised for every source (F-1434).
 - The README pipeline table lists pass 3b, fixed-array expansion (F-1957).
+- The Escrow pattern in `contract-patterns.md` compiles, and the TypeScript guide's `ByteString` literal example has no
+  `0x` prefix (F-1433).
 
 ## [1.0.0-rc.1] — 2026-06-22
 

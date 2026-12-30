@@ -83,7 +83,7 @@ export class GameBoard extends StatefulSmartContract {
 }
 ```
 
-- Initializers must be literals: `BigIntLiteral` (`0n`), `BoolLiteral` (`true`/`false`), or `ByteStringLiteral` (`'0xdeadbeef'`).
+- Initializers must be literals: `BigIntLiteral` (`0n`), `BoolLiteral` (`true`/`false`), or `ByteStringLiteral` (`'deadbeef'`, hex with no `0x` prefix).
 - Initialized properties are excluded from the constructor parameter list — only un-initialized properties are passed in.
 - The AST `PropertyNode` carries an optional `initializer`; the ANF lowering populates `initialValue` from it.
 

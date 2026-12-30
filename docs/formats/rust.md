@@ -131,42 +131,25 @@ Reassigning a binding declared without `mut` is a compile error in every compile
 
 ### add_output (Stateful Contracts)
 
-For contracts that produce multiple outputs, define an output type and tracking field:
+A stateful contract creates several outputs by calling `self.add_output(satoshis, ...)`, with one value per mutable
+field in declaration order. No output type or tracking field is needed:
 
 ```rust
-#[derive(Clone)]
-pub struct FtOutput {
-    pub satoshis: Bigint,
-    pub owner: PubKey,
-    pub balance: Bigint,
-}
-
 #[runar::contract]
 pub struct FungibleToken {
     pub owner: PubKey,
     pub balance: Bigint,
     #[readonly]
     pub token_id: ByteString,
-    pub outputs: Vec<FtOutput>,
 }
-```
 
-Then define `add_output` as a method, using `.clone()` where the borrow checker requires it:
-
-```rust
 impl FungibleToken {
-    pub fn add_output(&mut self, satoshis: Bigint, owner: PubKey, balance: Bigint) {
-        self.outputs.push(FtOutput { satoshis, owner, balance });
-    }
-
     pub fn transfer(&mut self, sig: &Sig, to: PubKey, amount: Bigint, output_satoshis: Bigint) {
         assert!(check_sig(sig, &self.owner));
         assert!(amount > 0);
-        assert!(amount <= self.balance);
-        let change_owner = self.owner.clone();
-        let change_balance = self.balance - amount;
+        assert!(amount < self.balance);
         self.add_output(output_satoshis, to, amount);
-        self.add_output(output_satoshis, change_owner, change_balance);
+        self.add_output(output_satoshis, self.owner.clone(), self.balance - amount);
     }
 }
 ```
@@ -239,13 +222,15 @@ pub struct Directives {
     #[readonly]
     pub pub_key_hash: Addr,
     #[readonly]
-    #[embed_always]                       // @embedAlways
+    #[embed_always]                       // embed-always field
     pub deploy_tag: ByteString,
 }
 
 impl Directives {
-    #[sighash(SINGLE | FORKID)]           // @sighash
-    pub fn spend_single(&self, sig: &Sig, pub_key: &PubKey) { ... }
+    #[sighash(SINGLE | FORKID)]           // sighash flags
+    pub fn spend_single(&self, sig: &Sig, pub_key: &PubKey) {
+        assert!(check_sig(sig, pub_key));
+    }
 }
 ```
 
