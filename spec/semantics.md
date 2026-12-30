@@ -337,7 +337,11 @@ For loops are unrolled at compile time. The ANF IR `loop` node stores a `count` 
     start = evaluate_const(e_init)
     bound = evaluate_const(e_bound)
     step  = +1 for i++ / i < bound,  -1 for i-- / i > bound
-    count = |bound - start|
+    count = max(0, n), where n depends on the comparison:
+        i <  bound  (i++):   n = bound - start
+        i <= bound  (i++):   n = bound - start + 1
+        i >  bound  (i--):   n = start - bound
+        i >= bound  (i--):   n = start - bound + 1
 
     <S_body[i := start + 0*step], env, sigma> ==> <env_1, sigma_1>
     <S_body[i := start + 1*step], env_1, sigma_1> ==> <env_2, sigma_2>
