@@ -239,7 +239,7 @@ private key, BouncyCastle, RFC 6979 deterministic ECDSA, low-S),
 [`MockSigner`](src/main/java/runar/lang/sdk/MockSigner.java) (deterministic
 72-byte placeholder for tests), and
 [`ExternalSigner`](src/main/java/runar/lang/sdk/ExternalSigner.java)
-(marker sub-interface for hardware wallets / HSMs / multi-party flows).
+(calls a function you supply: hardware wallets, HSMs, multi-party flows).
 
 ### Wallet — [`BRC100Wallet`](src/main/java/runar/lang/sdk/BRC100Wallet.java)
 
@@ -589,7 +589,7 @@ Auto-computed slots inside `args`:
 `stateUpdates` lets the caller force the next state explicitly. Pass
 `null` for stateless contracts; for stateful ones it's an escape hatch
 for tests that want to assert that the on-chain VM rejects a forged
-state (see Section 11b).
+state (see Section 13b).
 
 ### 9b. Multi-signer (`prepareCall` / `finalizeCall`)
 
@@ -684,7 +684,7 @@ input being signed, not its scriptSig, so the signatures stay valid.
 The Java SDK's
 [`WalletProvider`](src/main/java/runar/lang/sdk/WalletProvider.java) is
 **special among the seven Rúnar SDKs**: it implements both `Provider`
-**and** `ExternalSigner` from a single class. The TS / Go / Rust /
+**and** `Signer` from a single class. The TS / Go / Rust /
 Python / Ruby / Zig SDKs split the two roles into a `WalletProvider` and
 a separate `WalletSigner`. The Java collapse is intentional — BRC-100
 wallets typically expose both the outpoint store and the signing
@@ -801,7 +801,7 @@ it out.
 Off-chain (under the simulator), all three intrinsics route into the
 simulator's
 [`OutputCapture`](src/main/java/runar/lang/runtime/ContractSimulator.java)
-so tests can inspect what was emitted (see Section 11a).
+so tests can inspect what was emitted (see Section 13a).
 
 ### ANF interpreter for off-chain state computation
 
@@ -831,10 +831,9 @@ Two modes:
   evaluate their condition and throw `AssertionFailureException` if
   false. Returns an `ExecutionResult(newState, dataOutputs)`.
 
-Crypto primitives that aren't locally implementable
-(BN254/Poseidon2/SLH-DSA/sha256Compress) bubble up
-`UnsupportedOperationException` from `MockCrypto` rather than silently
-returning a wrong value; test those contracts via the compiler+VM path.
+Crypto primitives the interpreter does not implement
+(BN254/Poseidon2/SLH-DSA) throw `UnsupportedOperationException` rather
+than silently returning a wrong value; test those contracts via the compiler+VM path.
 
 ---
 
@@ -1173,8 +1172,8 @@ assertTrue(result.dataOutputs.isEmpty());
 In strict mode an `assert` binding throws
 `AnfInterpreter.AssertionFailureException`; in `computeNewState` mode it
 silently no-ops. Either mode skips on-chain-only ops
-(`check_preimage`, `deserialize_state`, `get_state_script`,
-`add_raw_output`).
+(`check_preimage`, `deserialize_state`, `get_state_script`).
+`add_raw_output` is recorded in `result.rawOutputs` and `result.outputs`.
 
 #### `CompileCheck` in tests
 
@@ -1327,16 +1326,16 @@ The same rule applies to `GorillaPoolProvider`.
 GorillaPoolProvider provider = new GorillaPoolProvider("mainnet");
 String balance = provider.getBSV20Balance(address, "RUNAR");
 List<UTXO> utxos = provider.getBSV21Utxos(address, "<txid>_<vout>");
-List<UTXO> contractUtxos = provider.getContractUtxos(scriptHash);
 ```
 
 In addition to the `Provider` surface, GorillaPool exposes BSV-20 /
-BSV-21 token-balance + token-UTXO helpers and a script-hash UTXO lookup
-useful for stateful-contract continuations.
+BSV-21 token-balance + token-UTXO helpers. The GorillaPool API has no
+lookup by script hash, so `getContractUtxos(...)` always throws
+`ProviderException`.
 
 ### `WalletProvider` — BRC-100 wallet
 
-See Section 7c.
+See Section 9c.
 
 ### Custom providers
 
@@ -1768,6 +1767,8 @@ public static Map<String, Object> loadAnf(String json);
 public static final class ExecutionResult {
     public final Map<String, Object> newState;
     public final List<DataOutput> dataOutputs;
+    public final List<DataOutput> rawOutputs;
+    public final List<OrderedOutput> outputs;   // state and raw outputs, in source order
 }
 
 public record DataOutput(long satoshis, String script) {}
@@ -1810,10 +1811,18 @@ public final class CompileException extends RuntimeException {
 
 ### `runar.lang.sdk.ExternalSigner`
 
-Marker sub-interface of `Signer`.
+A `Signer` with a fixed public key and address that calls your function
+for each signature. The function returns DER bytes without the sighash
+flag byte.
 
 ```java
-public interface ExternalSigner extends Signer {}
+public final class ExternalSigner implements Signer {
+    @FunctionalInterface
+    public interface SignCallback {
+        byte[] sign(byte[] sighash, String derivationKey);
+    }
+    public ExternalSigner(byte[] pubKey, String address, SignCallback signFn);
+}
 ```
 
 ### `runar.lang.sdk.FeeEstimator`
@@ -1851,7 +1860,7 @@ public UTXO getUtxo(String txid, int vout);
 
 // Provider extensions
 public String getRawTransaction(String txid);
-public List<UTXO> getContractUtxos(String scriptHash);
+public List<UTXO> getContractUtxos(String scriptHash); // always throws ProviderException
 
 // Token helpers
 public String getBSV20Balance(String address, String tick);
@@ -2174,7 +2183,7 @@ public String broadcastRaw(String txHex);
 public UTXO getUtxo(String txid, int vout);
 public long getFeeRate();
 
-// ExternalSigner
+// Signer
 public byte[] sign(byte[] sighash, String derivationKey);
 public byte[] pubKey();
 public byte[] pubKey(String derivationPath);
@@ -2355,7 +2364,7 @@ suspects are number encoding (script-number vs. push-data) for
 constructor args that crossed the 16-or-less / negative threshold.
 
 **"Why does `WalletProvider` implement both `Provider` and
-`ExternalSigner`?"**
+`Signer`?"**
 
 Pragmatic fit. BRC-100 wallets typically expose both an outpoint store
 and signing, and the Java SDK collapses the two roles into one adapter

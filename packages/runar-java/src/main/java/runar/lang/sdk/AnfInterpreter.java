@@ -35,11 +35,10 @@ import runar.lang.runtime.MockCrypto;
  *   <li>{@link #computeNewState computeNewState(...)} — state-tracking
  *       simulation matching the Python/Go/Rust references. Skips
  *       {@code assert}, {@code check_preimage}, {@code deserialize_state},
- *       {@code get_state_script}, and {@code add_raw_output}; returns the
+ *       and {@code get_state_script}; returns the
  *       new state map merged with {@code currentState}. Crypto primitives
- *       that aren't locally implementable
- *       (BN254/Poseidon2/SLH-DSA) propagate
- *       {@link UnsupportedOperationException} from {@link MockCrypto}.</li>
+ *       it does not implement (BN254/Poseidon2/SLH-DSA) throw
+ *       {@link UnsupportedOperationException}.</li>
  *   <li>{@link #executeStrict executeStrict(...)} — strict mode: same
  *       walk as {@code computeNewState} except {@code assert} bindings
  *       evaluate their condition and throw
@@ -1749,13 +1748,6 @@ public final class AnfInterpreter {
             // [0, size(data)]. Unmodelled before this (fell through to the
             // `default` arm's `null`), the same bug shape F-274 fixed for
             // `left`/`right`.
-            //
-            // `substr` is deliberately NOT fixed here: its default
-            // `extractScriptCode` mock is empty, and FungibleToken's `merge`
-            // method computes `substr(sc, 0, 1)` on that placeholder during
-            // off-chain state derivation -- a POSITIVE overflow this check
-            // would have to reject, breaking state derivation for every
-            // token-ft-shaped contract (escalated, not fixed here).
             case "split": {
                 String h = asString(args.get(0));
                 int index = toBigInt(args.get(1)).intValueExact();
@@ -1890,9 +1882,8 @@ public final class AnfInterpreter {
             case "verifyWOTS":
                 return verifyWots(args);
 
-            // Post-quantum / proof-system primitives — delegate to MockCrypto
-            // so they raise UnsupportedOperationException loudly. Never silently
-            // truthy.
+            // Post-quantum / proof-system primitives: refused loudly, never
+            // silently truthy.
             case "verifySLHDSA_SHA2_128s":
             case "verifySLHDSA_SHA2_128f":
             case "verifySLHDSA_SHA2_192s":
