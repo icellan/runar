@@ -10,7 +10,7 @@ import type { Provider } from './providers/provider.js';
 import type { Signer } from './signers/signer.js';
 
 /** Allowed deployment modes produced by `runarVerify` / `runar compile --verify-lean`. */
-const VALID_DEPLOYMENTS = new Set(['direct', 'canonical-ctor']);
+const VALID_DEPLOYMENTS = new Set(['direct', 'parametric-ctor', 'canonical-ctor']);
 
 /** Allowed constant-folding modes produced by `runarVerify`. */
 const VALID_FOLDS = new Set(['fold-off', 'fold-on']);
@@ -170,11 +170,11 @@ export function verifyLeanCertificate(
 
   if (typeof cert.deployment !== 'string' || !VALID_DEPLOYMENTS.has(cert.deployment)) {
     reasons.push(
-      `leanCertificate.deployment must be "direct" or "canonical-ctor", got ${JSON.stringify(cert.deployment)}`,
+      `leanCertificate.deployment must be "direct", "parametric-ctor", or "canonical-ctor", got ${JSON.stringify(cert.deployment)}`,
     );
   } else if (requireDirect && cert.deployment !== 'direct') {
     reasons.push(
-      `leanCertificate.deployment must be "direct" when requireDirect=true, got "${cert.deployment}" (template-only canonical-ctor certificate)`,
+      `leanCertificate.deployment must be "direct" when requireDirect=true, got "${cert.deployment}" (template certificate)`,
     );
   }
 
@@ -414,6 +414,8 @@ export async function deployVerifiedContract(
  * Wave 74: JSON specification consumed directly by `runarVerify --verify-deployed <spec.json>`
  * (backed by Lean's `DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone`).
  */
+export type LeanDeployedStateVal = string | boolean | LeanDeployedStateVal[];
+
 export interface LeanDeployedVerifySpec {
   name: string;
   templateHex: string;
@@ -424,8 +426,13 @@ export interface LeanDeployedVerifySpec {
   encodedConstructorArgs: string[];
   inscription?: { contentType: string; dataHex: string };
   stateHex?: string;
-  stateFields?: Array<{ name: string; type: string; index: number }>;
-  stateValues?: Record<string, string | boolean>;
+  stateFields?: Array<{
+    name: string;
+    type: string;
+    index: number;
+    fixedArray?: { elementType: string; length: number; syntheticNames: string[] };
+  }>;
+  stateValues?: Record<string, LeanDeployedStateVal>;
   ir?: unknown;
 }
 
@@ -498,28 +505,97 @@ export function buildLeanDeployedVerifySpec(
   }
   if (stateHex && stateHex.length > 0) {
     spec.stateHex = stateHex;
-    // Wave 85: emit scalar stateFields + stateValues so Lean's `--verify-deployed`
-    // independently derives and cross-checks `stateHex` via `sdkSerializeState`.
+    // Wave 85 & Wave 89: emit scalar and FixedArray stateFields + stateValues so Lean's
+    // `--verify-deployed` independently derives and cross-checks `stateHex` via `sdkSerializeState`.
     const rawFields = artifact.stateFields ?? [];
-    if (rawFields.length > 0 && rawFields.every((f) => !f.fixedArray)) {
+    if (rawFields.length > 0) {
       const stateRecord = contract.state;
-      const stateValues: Record<string, string | boolean> = {};
+      const unwrapLeaf = (ty: string): string => {
+        let cur = ty.trim();
+        while (cur.startsWith('FixedArray<') && cur.endsWith('>')) {
+          const inner = cur.slice('FixedArray<'.length, -1);
+          let depth = 0;
+          let splitAt = -1;
+          for (let i = inner.length - 1; i >= 0; i--) {
+            const ch = inner[i]!;
+            if (ch === '>') depth++;
+            else if (ch === '<') depth--;
+            else if (ch === ',' && depth === 0) { splitAt = i; break; }
+          }
+          if (splitAt < 0) break;
+          cur = inner.slice(0, splitAt).trim();
+        }
+        return cur;
+      };
+      const serializeVal = (val: unknown, leafTy: string): LeanDeployedStateVal | undefined => {
+        if (Array.isArray(val)) {
+          const out: LeanDeployedStateVal[] = [];
+          for (const el of val) {
+            const s = serializeVal(el, leafTy);
+            if (s === undefined) return undefined;
+            out.push(s);
+          }
+          return out;
+        }
+        if (leafTy === 'bigint' && (typeof val === 'bigint' || typeof val === 'number')) {
+          return BigInt(val).toString(10);
+        }
+        if (leafTy === 'boolean' && typeof val === 'boolean') {
+          return val;
+        }
+        if (typeof val === 'string') {
+          return val.toLowerCase();
+        }
+        return undefined;
+      };
+      const stateValues: Record<string, LeanDeployedStateVal> = {};
       let allSerializable = true;
       for (const f of rawFields) {
-        const val = stateRecord[f.name];
-        if (f.type === 'bigint' && (typeof val === 'bigint' || typeof val === 'number')) {
-          stateValues[f.name] = BigInt(val).toString(10);
-        } else if (f.type === 'boolean' && typeof val === 'boolean') {
-          stateValues[f.name] = val;
-        } else if (typeof val === 'string') {
-          stateValues[f.name] = val.toLowerCase();
+        const leafTy = f.fixedArray ? unwrapLeaf(f.type) : f.type;
+        if (f.fixedArray) {
+          const grouped = stateRecord[f.name];
+          let hadGrouped = false;
+          if (grouped !== undefined) {
+            const sv = serializeVal(grouped, leafTy);
+            if (sv === undefined) { allSerializable = false; break; }
+            stateValues[f.name] = sv;
+            hadGrouped = true;
+          }
+          let allSynthPresent = true;
+          for (const sn of f.fixedArray.syntheticNames) {
+            if (sn in stateRecord && stateRecord[sn] !== undefined) {
+              const sv = serializeVal(stateRecord[sn], leafTy);
+              if (sv === undefined) { allSerializable = false; break; }
+              stateValues[sn] = sv;
+            } else {
+              allSynthPresent = false;
+            }
+          }
+          if (!allSerializable || (!hadGrouped && !allSynthPresent)) {
+            allSerializable = false;
+            break;
+          }
         } else {
-          allSerializable = false;
-          break;
+          const sv = serializeVal(stateRecord[f.name], leafTy);
+          if (sv === undefined) { allSerializable = false; break; }
+          stateValues[f.name] = sv;
         }
       }
       if (allSerializable) {
-        spec.stateFields = rawFields.map((f) => ({ name: f.name, type: f.type, index: f.index }));
+        spec.stateFields = rawFields.map((f) =>
+          f.fixedArray
+            ? {
+                name: f.name,
+                type: f.type,
+                index: f.index,
+                fixedArray: {
+                  elementType: f.fixedArray.elementType,
+                  length: f.fixedArray.length,
+                  syntheticNames: [...f.fixedArray.syntheticNames],
+                },
+              }
+            : { name: f.name, type: f.type, index: f.index },
+        );
         spec.stateValues = stateValues;
       }
     }

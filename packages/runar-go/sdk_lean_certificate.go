@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math/big"
+	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -128,10 +131,10 @@ func VerifyLeanCertificate(artifact *RunarArtifact, opts VerifyLeanCertificateOp
 		reasons = append(reasons, fmt.Sprintf("leanCertificate.theorem must start with %q, got %q", expectedPrefix, cert.Theorem))
 	}
 
-	if cert.Deployment != "direct" && cert.Deployment != "canonical-ctor" {
-		reasons = append(reasons, fmt.Sprintf("leanCertificate.deployment must be \"direct\" or \"canonical-ctor\", got %q", cert.Deployment))
+	if cert.Deployment != "direct" && cert.Deployment != "parametric-ctor" && cert.Deployment != "canonical-ctor" {
+		reasons = append(reasons, fmt.Sprintf("leanCertificate.deployment must be \"direct\", \"parametric-ctor\", or \"canonical-ctor\", got %q", cert.Deployment))
 	} else if opts.RequireDirect && cert.Deployment != "direct" {
-		reasons = append(reasons, fmt.Sprintf("leanCertificate.deployment must be \"direct\" when requireDirect=true, got %q (template-only canonical-ctor certificate)", cert.Deployment))
+		reasons = append(reasons, fmt.Sprintf("leanCertificate.deployment must be \"direct\" when requireDirect=true, got %q (template certificate)", cert.Deployment))
 	}
 
 	if cert.Fold != "fold-off" && cert.Fold != "fold-on" {
@@ -250,4 +253,269 @@ func AssertValidLeanCertificate(artifact *RunarArtifact, opts VerifyLeanCertific
 		return nil, fmt.Errorf("invalid Lean 4 certificate: %s", strings.Join(res.Reasons, "; "))
 	}
 	return res.Certificate, nil
+}
+
+// LeanDeployedVerifySpec is the exact JSON specification consumed by Lean's
+// `runarVerify --verify-deployed <spec.json>` (Wave 89 cross-SDK parity).
+type LeanDeployedVerifySpec struct {
+	Name                   string                     `json:"name"`
+	TemplateHex            string                     `json:"templateHex"`
+	DeployedHex            string                     `json:"deployedHex"`
+	ConstructorSlots       []LeanCtorSlotSpec         `json:"constructorSlots"`
+	CodeSepIndexSlots      []LeanCodeSepSlotSpec      `json:"codeSepIndexSlots"`
+	CodePartLenSlots       []LeanCodePartLenSlotSpec  `json:"codePartLenSlots"`
+	EncodedConstructorArgs []string                   `json:"encodedConstructorArgs"`
+	Inscription            *LeanInscriptionSpec       `json:"inscription,omitempty"`
+	StateHex               string                     `json:"stateHex,omitempty"`
+	StateFields            []LeanStateFieldSpec       `json:"stateFields,omitempty"`
+	StateValues            map[string]interface{}     `json:"stateValues,omitempty"`
+	IR                     interface{}                `json:"ir,omitempty"`
+}
+
+type LeanCtorSlotSpec struct {
+	ParamIndex int `json:"paramIndex"`
+	ByteOffset int `json:"byteOffset"`
+}
+
+type LeanCodeSepSlotSpec struct {
+	ByteOffset   int `json:"byteOffset"`
+	CodeSepIndex int `json:"codeSepIndex"`
+}
+
+type LeanCodePartLenSlotSpec struct {
+	ByteOffset int `json:"byteOffset"`
+}
+
+type LeanInscriptionSpec struct {
+	ContentType string `json:"contentType"`
+	DataHex     string `json:"dataHex"`
+}
+
+type LeanStateFieldSpec struct {
+	Name       string         `json:"name"`
+	Type       string         `json:"type"`
+	Index      int            `json:"index"`
+	FixedArray *ABIFixedArray `json:"fixedArray,omitempty"`
+}
+
+type BuildLeanDeployedVerifySpecOptions struct {
+	Name        string
+	DeployedHex string
+	IncludeIR   *bool
+}
+
+func unwrapFixedArrayLeafGo(ty string) string {
+	cur := strings.TrimSpace(ty)
+	for strings.HasPrefix(cur, "FixedArray<") && strings.HasSuffix(cur, ">") {
+		inner := cur[len("FixedArray<") : len(cur)-1]
+		depth := 0
+		splitAt := -1
+		for i := len(inner) - 1; i >= 0; i-- {
+			switch inner[i] {
+			case '>':
+				depth++
+			case '<':
+				depth--
+			case ',':
+				if depth == 0 {
+					splitAt = i
+				}
+			}
+			if splitAt >= 0 {
+				break
+			}
+		}
+		if splitAt < 0 {
+			break
+		}
+		cur = strings.TrimSpace(inner[:splitAt])
+	}
+	return cur
+}
+
+func serializeLeanStateValGo(val interface{}, leafTy string) (interface{}, bool) {
+	if val == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(val)
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		out := make([]interface{}, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			sv, ok := serializeLeanStateValGo(rv.Index(i).Interface(), leafTy)
+			if !ok {
+				return nil, false
+			}
+			out[i] = sv
+		}
+		return out, true
+	}
+	if leafTy == "bigint" {
+		switch v := val.(type) {
+		case *big.Int:
+			if v == nil {
+				return nil, false
+			}
+			return v.String(), true
+		case big.Int:
+			return v.String(), true
+		case int:
+			return strconv.FormatInt(int64(v), 10), true
+		case int64:
+			return strconv.FormatInt(v, 10), true
+		case uint64:
+			return strconv.FormatUint(v, 10), true
+		case string:
+			return strings.TrimSuffix(v, "n"), true
+		default:
+			return nil, false
+		}
+	}
+	if leafTy == "boolean" {
+		b, ok := val.(bool)
+		return b, ok
+	}
+	s, ok := val.(string)
+	if !ok {
+		return nil, false
+	}
+	return strings.ToLower(s), true
+}
+
+// BuildLeanDeployedVerifySpec builds the exact JSON specification consumed by
+// Lean's `runarVerify --verify-deployed <spec.json>` from a live RunarContract.
+func BuildLeanDeployedVerifySpec(
+	contract *RunarContract,
+	constructorArgs []interface{},
+	opts BuildLeanDeployedVerifySpecOptions,
+) LeanDeployedVerifySpec {
+	artifact := contract.Artifact
+	computedDeployed := strings.ToLower(contract.GetLockingScript())
+	codePartHex := strings.ToLower(contract.buildCodeScript())
+	if contract.inscription != nil {
+		codePartHex += strings.ToLower(BuildInscriptionEnvelope(contract.inscription.ContentType, contract.inscription.Data))
+	}
+	deployedHex := computedDeployed
+	if opts.DeployedHex != "" {
+		deployedHex = strings.ToLower(opts.DeployedHex)
+	}
+
+	var stateHex string
+	if len(computedDeployed) > len(codePartHex) && strings.HasPrefix(computedDeployed, codePartHex+"6a") {
+		stateHex = computedDeployed[len(codePartHex)+2:]
+	}
+
+	ctorSlots := make([]LeanCtorSlotSpec, len(artifact.ConstructorSlots))
+	maxParamIdx := len(constructorArgs) - 1
+	for i, s := range artifact.ConstructorSlots {
+		ctorSlots[i] = LeanCtorSlotSpec{ParamIndex: s.ParamIndex, ByteOffset: s.ByteOffset}
+		if s.ParamIndex > maxParamIdx {
+			maxParamIdx = s.ParamIndex
+		}
+	}
+	csSlots := make([]LeanCodeSepSlotSpec, len(artifact.CodeSepIndexSlots))
+	for i, s := range artifact.CodeSepIndexSlots {
+		csSlots[i] = LeanCodeSepSlotSpec{ByteOffset: s.ByteOffset, CodeSepIndex: s.CodeSepIndex}
+	}
+	lenSlots := make([]LeanCodePartLenSlotSpec, len(artifact.CodePartLenSlots))
+	for i, s := range artifact.CodePartLenSlots {
+		lenSlots[i] = LeanCodePartLenSlotSpec{ByteOffset: s.ByteOffset}
+	}
+
+	flatArgs := flattenFixedArrayCtorArgs(constructorArgs, artifact.ABI.Constructor.Params)
+	if len(flatArgs)-1 > maxParamIdx {
+		maxParamIdx = len(flatArgs) - 1
+	}
+	encodedArgs := make([]string, 0)
+	for i := 0; i <= maxParamIdx; i++ {
+		if i < len(flatArgs) && flatArgs[i] != nil {
+			encodedArgs = append(encodedArgs, strings.ToLower(encodeArg(flatArgs[i])))
+		} else {
+			encodedArgs = append(encodedArgs, "00")
+		}
+	}
+
+	name := opts.Name
+	if name == "" {
+		name = artifact.ContractName
+	}
+	spec := LeanDeployedVerifySpec{
+		Name:                   name,
+		TemplateHex:            strings.ToLower(artifact.Script),
+		DeployedHex:            deployedHex,
+		ConstructorSlots:       ctorSlots,
+		CodeSepIndexSlots:      csSlots,
+		CodePartLenSlots:       lenSlots,
+		EncodedConstructorArgs: encodedArgs,
+	}
+	if contract.inscription != nil {
+		spec.Inscription = &LeanInscriptionSpec{
+			ContentType: contract.inscription.ContentType,
+			DataHex:     strings.ToLower(contract.inscription.Data),
+		}
+	}
+	if stateHex != "" {
+		spec.StateHex = stateHex
+		if len(artifact.StateFields) > 0 {
+			sv := make(map[string]interface{})
+			allOk := true
+			for _, f := range artifact.StateFields {
+				leafTy := f.Type
+				if f.FixedArray != nil {
+					leafTy = unwrapFixedArrayLeafGo(f.Type)
+					hadGrouped := false
+					if g, exists := contract.state[f.Name]; exists && g != nil {
+						enc, ok := serializeLeanStateValGo(g, leafTy)
+						if !ok {
+							allOk = false
+							break
+						}
+						sv[f.Name] = enc
+						hadGrouped = true
+					}
+					allSynth := true
+					for _, sn := range f.FixedArray.SyntheticNames {
+						if v, exists := contract.state[sn]; exists && v != nil {
+							enc, ok := serializeLeanStateValGo(v, leafTy)
+							if !ok {
+								allOk = false
+								break
+							}
+							sv[sn] = enc
+						} else {
+							allSynth = false
+						}
+					}
+					if !allOk || (!hadGrouped && !allSynth) {
+						allOk = false
+						break
+					}
+				} else {
+					enc, ok := serializeLeanStateValGo(contract.state[f.Name], leafTy)
+					if !ok {
+						allOk = false
+						break
+					}
+					sv[f.Name] = enc
+				}
+			}
+			if allOk {
+				sfs := make([]LeanStateFieldSpec, len(artifact.StateFields))
+				for i, f := range artifact.StateFields {
+					sfs[i] = LeanStateFieldSpec{
+						Name:       f.Name,
+						Type:       f.Type,
+						Index:      f.Index,
+						FixedArray: f.FixedArray,
+					}
+				}
+				spec.StateFields = sfs
+				spec.StateValues = sv
+			}
+		}
+	}
+	includeIR := opts.IncludeIR == nil || *opts.IncludeIR
+	if includeIR && artifact.ANF != nil {
+		spec.IR = artifact.ANF
+	}
+	return spec
 }

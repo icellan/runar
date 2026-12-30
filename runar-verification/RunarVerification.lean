@@ -123,6 +123,9 @@ import RunarVerification.Frontend.FullPipelineCapstone
 import RunarVerification.Stack.CompSim.Wave81Remediation
 import RunarVerification.Stack.CompSim.Wave82Remediation
 import RunarVerification.Stack.CompSim.Wave83Remediation
+import RunarVerification.Stack.CompSim.ParametricPeephole
+import RunarVerification.Stack.CompSim.ParametricCtor
+import RunarVerification.Stack.CompSim.ParametricCtorStateful
 import RunarVerification.AxiomAuditCmd
 
 /-!

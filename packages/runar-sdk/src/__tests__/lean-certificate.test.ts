@@ -468,9 +468,68 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       expect(p2pkhRes.templateVerified).toBe(true);
       expect(p2pkhRes.deployedByteMatch).toBe(true);
       expect(p2pkhRes.deployedMinimalData).toBe(true);
-      expect(p2pkhRes.theorem).toContain('compileSafe_compSim_straightLine_acceptAgrees');
+      expect(p2pkhRes.theorem).toContain('parametricCtor_cf_splice_acceptAgrees');
       expect(p2pkhRes.theorem).toContain('sdkGetLockingScript_splits_codePart_and_state');
       expect(p2pkhRes.theorem).not.toContain('txBound_verifyOnly_capstone');
+
+      // Case 3 (Wave 89): Nested FixedArray state derivation via buildLeanDeployedVerifySpec -> runarVerify --verify-deployed
+      const faScript = '00ab000400000000819c6951';
+      const faArtifact: RunarArtifact = {
+        ...makeFullCertifiedArtifact({
+          deployment: 'parametric-ctor',
+          scriptSha256: computeArtifactScriptSha256(faScript),
+        }),
+        script: faScript,
+        abi: {
+          constructor: {
+            params: [
+              { name: 'tag', type: 'ByteString' },
+            ],
+          },
+          methods: [{ name: 'step', params: [], isPublic: true }],
+        },
+        constructorSlots: [{ paramIndex: 0, byteOffset: 0 }],
+        codeSepIndexSlots: [{ byteOffset: 2, codeSepIndex: 1 }],
+        codePartLenSlots: [{ byteOffset: 4 }],
+        stateFields: [
+          {
+            name: 'grid',
+            type: 'FixedArray<FixedArray<bigint, 2>, 2>',
+            index: 1,
+            initialValue: [
+              [1n, 2n],
+              [3n, 4n],
+            ],
+            fixedArray: {
+              elementType: 'FixedArray<bigint, 2>',
+              length: 2,
+              syntheticNames: ['grid__0', 'grid__1', 'grid__2', 'grid__3'],
+            },
+          },
+        ],
+      };
+      const faCertRes = verifyLeanCertificate(faArtifact);
+      expect(faCertRes.valid).toBe(true);
+      expect(verifyLeanCertificate(faArtifact, { requireDirect: true }).valid).toBe(false);
+      const faContract = new RunarContract(faArtifact, ['aabbcc']);
+      const faSpec = buildLeanDeployedVerifySpec(faContract, ['aabbcc'], { name: 'sdk-wave89-fixedarray' });
+      expect(faSpec.stateFields?.[0]?.fixedArray?.syntheticNames).toEqual([
+        'grid__0',
+        'grid__1',
+        'grid__2',
+        'grid__3',
+      ]);
+      expect(faSpec.stateValues?.['grid']).toEqual([
+        ['1', '2'],
+        ['3', '4'],
+      ]);
+      const faSpecPath = join(tmpDir, 'deployed-fixedarray.json');
+      writeFileSync(faSpecPath, JSON.stringify(faSpec), 'utf8');
+      const faOut = execFileSync(verifyBin, ['--verify-deployed', faSpecPath, '--allow-assembly-only', '--json'], { encoding: 'utf8' });
+      const faRes = JSON.parse(faOut);
+      expect(faRes.ok).toBe(true);
+      expect(faRes.assemblyMatch).toBe(true);
+      expect(faRes.deployedByteMatch).toBe(true);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

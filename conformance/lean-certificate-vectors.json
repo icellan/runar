@@ -19,6 +19,41 @@
       "expectScope": "direct"
     },
     {
+      "name": "valid-template-parametric-ctor",
+      "artifact": {
+        "script": "76a90088ac",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_splice_acceptAgrees",
+          "deployment": "parametric-ctor",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "2cb6b5842f9d353ef44bb46407b03fed4673f4afff473b7a0be550f390d00362"
+        }
+      },
+      "options": {},
+      "expectValid": true,
+      "expectScope": "template"
+    },
+    {
+      "name": "reject-parametric-ctor-when-require-direct",
+      "artifact": {
+        "script": "76a90088ac",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_splice_acceptAgrees",
+          "deployment": "parametric-ctor",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "2cb6b5842f9d353ef44bb46407b03fed4673f4afff473b7a0be550f390d00362"
+        }
+      },
+      "options": {
+        "requireDirect": true
+      },
+      "expectValid": false
+    },
+    {
       "name": "valid-template-canonical-ctor",
       "artifact": {
         "script": "76a90088ac",

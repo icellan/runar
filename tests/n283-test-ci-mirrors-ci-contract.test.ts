@@ -300,6 +300,11 @@ const JOB_EXPLANATIONS: Record<string, string> = {
     'covered-by-wrapper: mirrored by scripts/lean-verify.sh (RUNAR_LEAN_STRICT=1 pnpm run lean:verify), ' +
     'kept in sync with this job by name (binaries/scripts/build-targets, not literal text) by ' +
     'tests/f174-lean-verify-mirrors-ci.test.ts.',
+  'runar-verification-cross-tier':
+    'covered-by-wrapper: mirrored by scripts/lean-verify.sh (RUNAR_LEAN_STRICT=1 pnpm run lean:verify), ' +
+    'which builds runarVerify/vmOracle/frontendVerify and runs verify-control-flow-suite.sh, ' +
+    'verify-vm-differential.sh, verify-go-frontend-ast.sh, and the live RUNAR_REQUIRE_LEAN_VERIFY=1 ' +
+    'runar-sdk lean-certificate vitest suite (after pnpm run test:all builds the TS packages).',
   integration:
     'covered-by-wrapper: mirrored by integration/run-all.sh (RUNAR_INTEGRATION_STRICT=1 pnpm run ' +
     "integration:all). Each per-tier command matches run-all.sh's by flags/semantics, not literal " +

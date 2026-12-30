@@ -111,3 +111,55 @@ func TestVerifyContractInstanceCoverageLevels(t *testing.T) {
 		t.Fatalf("expected allowStatefulOpReturnSuffix acceptance, got %+v", allowed)
 	}
 }
+
+func TestBuildLeanDeployedVerifySpecWave89(t *testing.T) {
+	tplHex := "00ab000400000000819c6951"
+	art := &RunarArtifact{
+		Version:      "runar-v0.4.4",
+		ContractName: "SampleGrid",
+		Script:       tplHex,
+		ABI: ABI{
+			Constructor: ABIConstructor{Params: []ABIParam{{Name: "tag", Type: "ByteString"}}},
+		},
+		ConstructorSlots:  []ConstructorSlot{{ParamIndex: 0, ByteOffset: 0}},
+		CodeSepIndexSlots: []CodeSepIndexSlot{{ByteOffset: 2, CodeSepIndex: 1}},
+		CodePartLenSlots:  []CodePartLenSlot{{ByteOffset: 4}},
+		StateFields: []StateField{{
+			Name:         "grid",
+			Type:         "FixedArray<FixedArray<bigint, 2>, 2>",
+			Index:        1,
+			InitialValue: []interface{}{[]interface{}{int64(1), int64(2)}, []interface{}{int64(3), int64(4)}},
+			FixedArray: &ABIFixedArray{
+				ElementType:    "FixedArray<bigint, 2>",
+				Length:         2,
+				SyntheticNames: []string{"grid__0", "grid__1", "grid__2", "grid__3"},
+			},
+		}},
+	}
+	c := NewRunarContract(art, []interface{}{"aabbcc"})
+	spec := BuildLeanDeployedVerifySpec(c, []interface{}{"aabbcc"}, BuildLeanDeployedVerifySpecOptions{})
+	if spec.TemplateHex != tplHex {
+		t.Fatalf("templateHex = %q, want %q", spec.TemplateHex, tplHex)
+	}
+	if len(spec.EncodedConstructorArgs) != 1 || spec.EncodedConstructorArgs[0] != "03aabbcc" {
+		t.Fatalf("encodedConstructorArgs = %v", spec.EncodedConstructorArgs)
+	}
+	wantState := "0100000000000000020000000000000003000000000000000400000000000000"
+	if spec.StateHex != wantState {
+		t.Fatalf("stateHex = %q, want %q", spec.StateHex, wantState)
+	}
+	if len(spec.StateFields) != 1 || spec.StateFields[0].FixedArray == nil || len(spec.StateFields[0].FixedArray.SyntheticNames) != 4 {
+		t.Fatalf("unexpected stateFields: %+v", spec.StateFields)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("json.Marshal(spec): %v", err)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if decoded["deployedHex"] != c.GetLockingScript() {
+		t.Fatalf("deployedHex mismatch")
+	}
+}
