@@ -154,10 +154,15 @@ function readsOutputs(contract: ContractNode, method: string): boolean {
  * depend on them, unless the method reads the output digest itself: then it
  * proves something only if the body finished and the outputs are its own.
  */
-function refusedOutputsOnly(spec: ContractCallSpec, e: ScriptEvaluationError, lockingScript: LockingScript): boolean {
+function refusedOutputsOnly(
+  spec: ContractCallSpec,
+  e: ScriptEvaluationError,
+  lockingScript: LockingScript,
+  wrongOutputs: boolean,
+): boolean {
   if (e.context === 'LockingScript' && e.programCounter >= lockingScript.chunks.length) return true;
   return (
-    spec.stoppedBy !== undefined &&
+    wrongOutputs &&
     spec.preimageBytes['outputHash'] === undefined &&
     readsOutputs(spec.contract, spec.method)
   );
@@ -228,6 +233,8 @@ function execute(spec: ContractCallSpec): ScriptVerdict {
     return contract.getLockingScript();
   };
   const caveats: string[] = [];
+  /** Why the offered outputs may not be the ones the body would build. */
+  let wrongOutputs = spec.stoppedBy && `the interpreter stopped before the end of the method: ${spec.stoppedBy}`;
   let outputs: { satoshis: number; lockingScript: LockingScript }[] = [];
   try {
     const built = spec.outputs.map((o) => ({
@@ -252,7 +259,9 @@ function execute(spec: ContractCallSpec): ScriptVerdict {
     // A rejected call may be rejected BECAUSE its outputs cannot exist. The
     // script must still refuse the spend, so run it without outputs.
     if (!spec.rejected) throw e;
-    caveats.push(`the outputs of the rejected call cannot be built (${e instanceof Error ? e.message : String(e)})`);
+    const why = `the outputs of the rejected call cannot be built (${e instanceof Error ? e.message : String(e)})`;
+    caveats.push(why);
+    wrongOutputs = why;
   }
 
   // The same digests the interpreter's extract* builtins read, zeros when unset.
@@ -368,10 +377,10 @@ function execute(spec: ContractCallSpec): ScriptVerdict {
   } catch (e) {
     if (!(e instanceof ScriptEvaluationError)) throw e;
     const hasOutputs = stateNames.length > 0 && method.isTerminal !== true;
-    if (spec.rejected && hasOutputs && refusedOutputsOnly(spec, e, lockingScript)) {
+    if (spec.rejected && hasOutputs && refusedOutputsOnly(spec, e, lockingScript, wrongOutputs !== undefined)) {
       throw new ScriptNotExecutedError(
         `the script refused the outputs it was offered, so it did not show that it refuses the call` +
-          (spec.stoppedBy === undefined ? '' : `; the outputs may be wrong because the interpreter stopped before the end of the method: ${spec.stoppedBy}`),
+          (wrongOutputs === undefined ? '' : `; the outputs may be wrong: ${wrongOutputs}`),
       );
     }
     return { accepted: false, error: e.message, caveats, lockingHex, unlockingHex };

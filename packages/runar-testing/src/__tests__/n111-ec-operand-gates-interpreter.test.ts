@@ -107,13 +107,14 @@ describe('N-111: TestContract interpreter applies the on-chain EC operand gates'
       // (#180), so a wrong-width operand never reaches the predicate, whatever
       // the witness. The predicate's own answer is asserted on a ByteString
       // operand, which has no such check, as in the on-chain twin.
-      if (r.fn === 'ecOnCurve' && r.p!.length !== 128) {
+      const refusedAtEntry = r.fn === 'ecOnCurve' && r.p!.length !== 128;
+      if (refusedAtEntry) {
         for (const e of [true, false]) {
           expect(c.call('eq_ecOnCurve', args(r, e)).success, label).toBe(false);
           expect(c.call('ne_ecOnCurve', args(r, e)).success, label).toBe(false);
         }
       }
-      const fn = BOOL_FNS.has(r.fn) ? `${r.fn}Bytes` : r.fn;
+      const fn = refusedAtEntry ? `${r.fn}Bytes` : r.fn;
       const ok = c.call(`eq_${fn}`, args(r, witness(r)));
       expect(ok.success, ok.error).toBe(true);
       expect(c.call(`eq_${fn}`, args(r, wrongWitness(r))).success, label).toBe(false);
