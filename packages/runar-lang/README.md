@@ -378,6 +378,22 @@ const flags = SigHash.ALL | SigHash.FORKID;
 
 ---
 
+## Running a Contract Class Natively
+
+A contract class can run as ordinary TypeScript in a vitest test. JavaScript's operators are not Script's (`5n & 256n` is `0n` and aborts on chain), so the test build has to replace them:
+
+```typescript
+// vitest.config.ts
+import { defineConfig } from 'vitest/config';
+import { scriptOperators } from 'runar-lang/vitest';
+
+export default defineConfig({ plugins: [scriptOperators()] });
+```
+
+The plugin rewrites the operators in every class that extends `SmartContract`, `StatefulSmartContract` or `UnsafeSmartContract`. Without it the constructor of such a class throws. `TestContract` from `runar-testing` does not need it. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
+---
+
 ## Design Decisions
 
 ### Why No Decorators

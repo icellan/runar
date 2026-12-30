@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { Hash, Signature, PublicKey, TransactionSignature } from '@bsv/sdk';
+import { encodeScriptNumber, decodeScriptNumber, num2binOperand } from '../script-operators.js';
 import { wotsPlusVerifyBytes } from './wots-plus.js';
 import type {
   ByteString,
@@ -235,40 +236,8 @@ export function reverseBytes(data: ByteString): ByteString {
 // Conversion — script number encoding
 // ---------------------------------------------------------------------------
 
-function encodeScriptNumber(n: bigint): number[] {
-  if (n === 0n) return [];
-  const negative = n < 0n;
-  let abs = negative ? -n : n;
-  const bytes: number[] = [];
-  while (abs > 0n) {
-    bytes.push(Number(abs & 0xffn));
-    abs >>= 8n;
-  }
-  if (bytes[bytes.length - 1]! & 0x80) {
-    bytes.push(negative ? 0x80 : 0x00);
-  } else if (negative) {
-    bytes[bytes.length - 1]! |= 0x80;
-  }
-  return bytes;
-}
-
-function decodeScriptNumber(bytes: number[] | Uint8Array): bigint {
-  if (bytes.length === 0) return 0n;
-  const last = bytes[bytes.length - 1]!;
-  const negative = (last & 0x80) !== 0;
-  let result = 0n;
-  for (let i = bytes.length - 1; i >= 0; i--) {
-    result = (result << 8n) | BigInt(bytes[i]!);
-  }
-  if (negative) {
-    // Clear sign bit
-    result -= 1n << BigInt(bytes.length * 8 - 1);
-  }
-  return negative ? -result : result;
-}
-
 export function num2bin(value: bigint, byteLen: bigint): ByteString {
-  const encoded = encodeScriptNumber(value);
+  const encoded = encodeScriptNumber(num2binOperand(value));
   // F-0199: OP_NUM2BIN fails on a negative size or one too small for the
   // number; it does not truncate.
   if (byteLen < 0n || BigInt(encoded.length) > byteLen) {

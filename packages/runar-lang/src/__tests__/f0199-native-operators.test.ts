@@ -10,11 +10,9 @@ import * as rt from '../runtime/index.js';
 //
 // Proves: num2bin, safediv, safemod, divmod and abs return the script's result
 // for every row, or throw where the script fails; JavaScript's own `/ % + - *`
-// on bigint agree with Script on every row.
-// Does not prove: that `<< >> & | ^ ~` agree. JavaScript has no operator
-// overloading, so a class run as plain TypeScript keeps bigint semantics for
-// them; the last test pins that they differ. Use TestContract, whose
-// interpreter follows the script.
+// on bigint agree with Script on every row; `<< >> & | ^ ~` do not.
+// Does not prove: what a contract class does. Its operators are rewritten, see
+// f0199-script-operators.test.ts.
 
 interface Row { rpn: string[]; bytes: string; num?: string }
 const { rows } = JSON.parse(

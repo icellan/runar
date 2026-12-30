@@ -10,6 +10,7 @@
 // private, readonly, abstract) provide all the expressiveness needed.
 // ---------------------------------------------------------------------------
 
+import { requireScriptOperators } from './script-operators.js';
 import type { ByteString, Addr, SigHashPreimage as SigHashPreimageType } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -259,8 +260,10 @@ export abstract class SmartContract {
    */
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   constructor(..._args: unknown[]) {
-    // Intentionally empty.  The compiler extracts constructor parameters
-    // from the TypeScript AST — no runtime bookkeeping is needed.
+    // The compiler extracts constructor parameters from the TypeScript AST, so
+    // nothing is recorded here. An instance means the contract is about to run
+    // as plain TypeScript, which needs Script's operators.
+    requireScriptOperators(new.target);
   }
 
   // -----------------------------------------------------------------------
