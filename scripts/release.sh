@@ -58,9 +58,11 @@ set -euo pipefail
 #                  RUNAR_REQUIRE_NATIVE_COMPILERS=1 so no cross-tier block
 #                  can skip (F-0154).
 #
-# Gate 6 is `pnpm run test:all`, not `pnpm run test:ci`. test:ci additionally
-# requires a live regtest node (`RUNAR_INTEGRATION_STRICT=1 integration:all`)
-# and a Lean toolchain (`lean:verify`); a gate that cannot run on a release
+# Gate 6 is `pnpm run test:all`, not `pnpm run test:ci`. test:all itself needs
+# the mock wallet and a regtest node for wallet-client:all (see README.md).
+# test:ci additionally runs the integration suites
+# (`RUNAR_INTEGRATION_STRICT=1 integration:all`) and needs a Lean toolchain
+# (`lean:verify`); a gate that cannot run on a release
 # machine is a gate everyone disables. Those two run in CI, on the commit this
 # script pushes.
 #
