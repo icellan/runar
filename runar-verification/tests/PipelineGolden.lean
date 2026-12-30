@@ -1014,28 +1014,33 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- and `Frontend/Stateful.lean`, moving the executable model fingerprint to
 -- v2:28f:1238970b:7aee1ba3c336f7b7. Full live `RUNAR_VERIFICATION_REGEN=1`
 -- confirmed all 22 crypto anchors `[fresh]` (0ms–695ms) and 103/104 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1238970b:7aee1ba3c336f7b7"⟩,
+-- 2026-12-30 (#320): `pack` lowers to `OP_BIN2NUM OP_SIZE OP_NUM2BIN` and
+-- `unpack` to `OP_BIN2NUM` in `Stack/Lower.lean`, moving the executable model
+-- fingerprint to v2:28f:1241123b:0132c1e5789780d9. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]`
+-- (0ms–553ms) and 104/105 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
 ]
 
 /--
@@ -1215,7 +1220,9 @@ number. It is pinned from both sides:
 -- 2026-12-12 (Wave 5a-3): 5 secp256k1 fixtures (`convergence-proof`, `ec-demo`,
 -- `ec-primitives`, `ec-unit`, `schnorr-zkp`) live-matched byte-exact:
 -- 102 = baselineMatches (80) + (22 - 0). Every non-Go-only fixture is byte-exact!
-def expectedByteExact : Nat := 103
+-- 2026-12-30 (#320): `pack-unpack` (byte-exact, baselineMatches; `pack(n)` lowered
+-- to OP_BIN2NUM OP_SIZE OP_NUM2BIN): one baselineMatches row more, 103 -> 104.
+def expectedByteExact : Nat := 104
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1253,8 +1260,9 @@ compiles to `OP_RUNAR_UNKNOWN_BUILTIN` and is not byte-exact).
 the terminal assert).
 2026-12-07: 102 -> 103 for `post-quantum-wots-plus` (RFC 8391 verifyWOTSPlus;
 byte-exact via `Stack/WotsPlus.lean`, in `baselineMatches`).
+2026-12-30 (#320): 104 -> 105 for `pack-unpack` (byte-exact, in `baselineMatches`).
 -/
-def expectedFixtureTotal : Nat := 104
+def expectedFixtureTotal : Nat := 105
 
 def baselineMatches : List String := [
   -- 2026-09 R-010 Lean port: 20 pre-R-010 matches plus 19 recovered
@@ -1307,6 +1315,7 @@ def baselineMatches : List String := [
   "multisig-verify-fused",
   "oracle-price",
   "oversize-bigint-shift",
+  "pack-unpack",
   "p256-encode-negate",
   "p384-encode-negate",
   "param-shadow-branch-arm",
@@ -1645,7 +1654,7 @@ double-push bug in `lowerIf` was closed. Baseline 33 → 34.
 -/
 example : baselineMatches.length + goOnlyFixtures.length
         + cryptoAxiomPending.length + mathBuiltinsPending.length
-        + lowerDivergencePending.length = 104 := by rfl
+        + lowerDivergencePending.length = 105 := by rfl
 
 /-! ### Finding #24 — the hand-maintained counts are pinned to the buckets
 

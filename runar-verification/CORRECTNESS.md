@@ -207,7 +207,7 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
-  methods (`102/103` certified in `tests/FoldParity.lean` and
+  methods (`104/105` certified in `tests/FoldParity.lean` and
   `runarVerify --self-test`).
 * **Complex control flow & arbitrary-depth private helper chains
   (`Stack/CompSim/{ControlFlow,Dispatch,StatefulBody,StatefulDispatch,ControlFlowSuite}.lean`):**
@@ -260,7 +260,7 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     `emitFast_minimalData`, `compileSafe_minimalData` (single-method + multi-method
     dispatch), and `compileHexSafe_prePatch_minimalData` (including R-095 patched
     constructor pins), plus kernel `#guard`s on both 422-byte low-S `OP_PUSH_TX`
-    blobs (`0x41`/`0x43`) and 103/103 checked-in conformance `expected-script.hex` scripts.
+    blobs (`0x41`/`0x43`) and 105/105 checked-in conformance `expected-script.hex` scripts.
   - **Deployment Wrappers (`Stack/CompSim/DeployWrappers.lean`, Wave 20b):**
     Proves W3 / BoolBamboozle `booleanParamGateOps` (`OP_DUP OP_0NOTEQUAL OP_EQUALVERIFY`)
     accepts canonical booleans and rejects non-canonical bytes, #180/#213
@@ -468,7 +468,7 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
    engine — both hand-crafted adversarial vectors (`tests/VmOracle.lean` +
    `scripts/verify-vm-differential.sh`, **175/175 exact consensus matches, 0 drifts**,
-   plus **103/103 conformance scripts BIP-62 `MINIMALDATA`**; Wave 55a also aligned
+   plus **105/105 conformance scripts BIP-62 `MINIMALDATA`**; Wave 55a also aligned
    `OP_0NOTEQUAL` in `Stack/Eval/Defs.lean` to `asNum?`, matching `@bsv/sdk` on
    `01 11 92` and `OP_BIN2NUM` minimalization, and proved post-Genesis `OP_RETURN`
    stateful suffix isolation, universal numeric `MINIMALDATA`, and tx-bound
@@ -494,7 +494,7 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation
    validation (`runarVerify` / `scripts/verify-with-lean.sh` /
    `scripts/fuzz-verify-lean.sh`).
-5. **Go-only `bn254-pairing` (1/103 fixtures) and `@bindingVariant all` runtime
+5. **Go-only `bn254-pairing` (1/105 fixtures) and `@bindingVariant all` runtime
    acceptance:** Explicitly out of Lean scope (lowering & parse round-trip of
    `.all` are proved; runtime requires `nVersion > 1`).
 6. **Template (`artifact.script`) vs deployed locking script (`getLockingScript()`):**

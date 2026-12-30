@@ -975,14 +975,14 @@ export class TS_AST_StatefulMultiOutput extends StatefulSmartContract {
 
 /**
  * Wave 17 + Wave 21b + Wave 26a + Wave 28 + Wave 32 + Wave 33 + Wave 83 Conformance Corpus Suite:
- * 99 fast/standard + 4 multi-MB (`--include-large`) = **103 real `.runar.ts`
- * conformance fixtures** (100% of all 103 in-scope fixtures) verified BYTE-EXACT
+ * 100 fast/standard + 4 multi-MB (`--include-large`) = **104 real `.runar.ts`
+ * conformance fixtures** (100% of all 104 in-scope fixtures) verified BYTE-EXACT
  * (`--hex-file`) AND zero-axiom certified (`ast_to_script_*` / `ast_to_script_stateful*`)
  * from real Pass-3 TS ASTs through Lean's verified Pass 4 → Pass 4.25 → Pass 4.5 (EC
  * optimizer, always-on) → Pass 5 → Pass 6 pipeline with default TS compilation.
  */
 const CORPUS_FIXTURES: string[] = [
-  // 52 fast/standard stateless conformance fixtures (byte-exact + zero-axiom certified)
+  // 53 fast/standard stateless conformance fixtures (byte-exact + zero-axiom certified)
   'arithmetic',
   'asm-raw-script',
   'babybear',
@@ -1015,6 +1015,7 @@ const CORPUS_FIXTURES: string[] = [
   'multisig',
   'multisig-verify-fused',
   'oracle-price',
+  'pack-unpack',
   'p256-encode-negate',
   'p256-primitives',
   'p256-wallet',
@@ -1085,7 +1086,7 @@ const CORPUS_FIXTURES: string[] = [
   'token-nft',
 ];
 
-/** 4 multi-MB (>1.7 MB script) crypto fixtures — verified with `--include-large` (total: 102/102 = 100%). */
+/** 4 multi-MB (>1.7 MB script) crypto fixtures — verified with `--include-large` (total: 104/104 = 100%). */
 const LARGE_CRYPTO_FIXTURES: string[] = [
   'ec-demo',
   'ec-primitives',

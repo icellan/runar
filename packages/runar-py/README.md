@@ -1024,9 +1024,9 @@ Merkle root of one leaf, matching the on-chain implementation. `proof` is `depth
 
 NUM2BIN / BIN2NUM equivalents — fixed-width LE sign-magnitude bytes.
 
-#### `pack(n: int) -> bytes` / `unpack(data: bytes) -> int`
+#### `pack(v: int) -> bytes` / `unpack(data: bytes) -> int`
 
-The minimal script-number encoding of `n` (`0` is `b''`), and its inverse (same as `bin2num`).
+The minimal script-number encoding of `v` (`0` is `b''`), and its inverse (same as `bin2num`).
 
 #### `p256_keygen() -> P256KeyPair` / `p256_sign(msg: bytes, sk: int) -> bytes`
 

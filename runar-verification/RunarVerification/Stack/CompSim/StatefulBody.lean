@@ -13,7 +13,7 @@ stateful invariant `SStateInv`, covering:
 * `loadParam`, `loadProp` (both on-stack mutable and off-stack readonly/default),
   `loadConst` (`int`, `bool`, `bytes`, `refAlias`, `thisRef`)
 * `binOp`, `unaryOp`, `assert`
-* `call`: all 15 `simpleBuiltinSig?` builtins, `len`, `substr`, all 13 BIP-143
+* `call`: all 17 `simpleBuiltinSig?` builtins, `len`, `substr`, all 13 BIP-143
   `isPreimageExtractor` extractors, `buildChangeOutput`, `computeStateOutput`
 * `deserializeState` (fixed-width state fields)
 * `updateProp` (top-level mutable state update with stale-slot cleanup)
@@ -1615,10 +1615,11 @@ theorem callBuiltinStateful?_of_simple (cp : ByteArray) (func : String) (args : 
       func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
       func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
       func = "max" ∨ func = "within" ∨ func = "bool" ∨ func = "bin2num" ∨
-      func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" := by
+      func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" ∨
+      func = "pack" ∨ func = "unpack" := by
     unfold simpleBuiltinSig? at hSig
     split at hSig <;> simp_all
-  rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
     unfold ANF.Eval.callBuiltinStateful?
     rw [if_neg (by decide +kernel)]
@@ -4673,9 +4674,10 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                               func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
                               func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
                               func = "max" ∨ func = "within" ∨ func = "bool" ∨ func = "bin2num" ∨
-                              func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" := by
+                              func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" ∨
+                              func = "pack" ∨ func = "unpack" := by
                             unfold simpleBuiltinSig? at hSig; split at hSig <;> simp_all
-                          rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [noFlatIfTokens, Lower.builtinOpcode]
+                          rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [noFlatIfTokens, Lower.builtinOpcode]
                         have hNoIf : noFlatIfTokens
                             ((Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++
                              (Lower.builtinOpcode func).map (.opcode)) = true := by
@@ -7642,9 +7644,10 @@ private theorem sim_statefulBinding_nonCF (progMethods : List ANFMethod) (props 
                               func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
                               func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
                               func = "max" ∨ func = "within" ∨ func = "bool" ∨ func = "bin2num" ∨
-                              func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" := by
+                              func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" ∨
+                              func = "pack" ∨ func = "unpack" := by
                             unfold simpleBuiltinSig? at hSig; split at hSig <;> simp_all
-                          rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [noFlatIfTokens, Lower.builtinOpcode]
+                          rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [noFlatIfTokens, Lower.builtinOpcode]
                         have hNoIf : noFlatIfTokens
                             ((Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++
                              (Lower.builtinOpcode func).map (.opcode)) = true := by
