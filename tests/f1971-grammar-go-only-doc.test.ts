@@ -13,4 +13,8 @@ describe('F-1971: grammar.md frames the Go-only families as conformance scope', 
   it('does not say the codegen exists in the Go compiler alone', () => {
     expect(read('spec/grammar.md').replace(/\s+/g, ' ')).not.toContain('codegen in the Go reference compiler alone');
   });
+
+  it('says which fixtures carry the allowlist', () => {
+    expect(read('spec/grammar.md').replace(/\s+/g, ' ')).toContain('The fixtures for these families carry');
+  });
 });

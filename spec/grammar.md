@@ -945,8 +945,9 @@ part of the Rúnar language in ALL SEVEN tiers. They deliberately do not list th
 EVM/STARK proof-system primitives — BabyBear (`bb*`), KoalaBear (`kb*`), BN254
 (`bn254*`) and Merkle (`merkleRoot*`), 35 names in total — which are **Go-only by
 project policy** (see CLAUDE.md). That scope is about
-conformance testing: other tiers may carry partial ports, their fixtures carry an explicit `"compilers": ["go"]`
-allowlist, and they are not a conformance target for the other six tiers. A
+conformance testing; other tiers may carry partial ports. The fixtures for these families carry an
+explicit `"compilers": ["go"]` allowlist, and the families are not a conformance target for the other
+six tiers. A
 contract that calls one is not portable Rúnar, so the language grammar does not
 define it.
 
