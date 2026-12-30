@@ -462,9 +462,10 @@ export function verifyRabinSig(
  * Public key size: 64 bytes — `pubSeed(32) || pkRoot(32)`.
  * Estimated script size: ~12 KB.
  *
- * One-time use: each keypair can securely sign only one message.
- * This is a natural fit for Bitcoin's UTXO model where each output is spent
- * exactly once.
+ * SECURITY: a WOTS+ key must never sign twice. Two signatures under one key
+ * can be enough for a third party to forge another, and the script cannot
+ * detect reuse. Fund a locking script only once and never re-sign a pending
+ * spend; no compiler or SDK enforces this.
  *
  * @param msg    - The message to verify.
  * @param sig    - WOTS+ signature (2,144 bytes).

@@ -20,4 +20,10 @@ describe('F-1348: the PQ docs state the key-reuse hazard instead of calling one-
   it('language-reference.md carries the warning next to verifyWOTS', () => {
     expect(read('docs/language-reference.md')).toContain('never sign twice');
   });
+
+  it.each(['packages/runar-lang/README.md', 'packages/runar-lang/src/builtins.ts'])('%s carries the warning', (f) => {
+    const text = read(f).replace(/\n \* /g, ' ');
+    expect(text).not.toMatch(/natural fit for Bitcoin's UTXO/);
+    expect(text).toContain('must never sign twice');
+  });
 });

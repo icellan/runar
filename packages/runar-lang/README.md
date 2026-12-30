@@ -310,7 +310,7 @@ Hash-based signature schemes for quantum-resistant contract security. These are 
 |---|---|---|
 | `verifyWOTS` | `(msg: ByteString, sig: ByteString, pubkey: ByteString) => boolean` | WOTS+ signature verification (SHA-256, w=16, n=32) |
 
-One-time use: each keypair can securely sign only one message. This is a natural fit for Bitcoin's UTXO model where each output is spent exactly once. Estimated script size: ~12 KB.
+**A WOTS+ key must never sign twice.** Two signatures under one key can be enough for a third party to forge another, and the script cannot detect reuse. Fund a locking script only once and never re-sign a pending spend; no compiler or SDK enforces this. Estimated script size: ~12 KB.
 
 ### SLH-DSA (SPHINCS+, FIPS 205)
 
