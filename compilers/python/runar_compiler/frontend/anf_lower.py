@@ -1102,6 +1102,8 @@ class _LowerCtx:
             self.array_plan,
             self._scalar_arrays,
             self._slotless_arrays,
+            # F-0622: the caller's statement goes on after the helper returns.
+            self.current_source_loc,
         )
         self._scope_renames = {}
         self._scalar_arrays = {}
@@ -1119,6 +1121,7 @@ class _LowerCtx:
             self.array_plan,
             self._scalar_arrays,
             self._slotless_arrays,
+            self.current_source_loc,
         ) = saved
 
     def local_target(self, name: str) -> str:

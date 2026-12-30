@@ -44,7 +44,9 @@ import runar.compiler.ir.ast.Statement;
  *       arms use fresh sub-contexts that start with no location). Inlining is
  *       gated on the helper having output side effects, so the shape below is
  *       a stateful private helper that calls {@code addOutput} and returns a
- *       value which the caller keeps computing with.</li>
+ *       value which the caller keeps computing with. Since F-0622 both tiers
+ *       restore the calling statement's location when the helper returns, so
+ *       the rest of that statement is mapped.</li>
  *   <li>TS assigns {@code ctx.currentSourceLoc = stmt.sourceLocation}
  *       unconditionally, so a statement with no location clears the inherited
  *       one. Java only assigned when the statement had one. No TS parser and
@@ -55,8 +57,8 @@ import runar.compiler.ir.ast.Statement;
  *
  * <p>Test 1 proves: for the inline source below, the Java CLI's
  * {@code --emit-source-map} (fold off) maps exactly the opcodes, lines and
- * columns the TS tier maps; TS leaves the two opcodes emitted after the
- * inlined helper ({@code load_const 7n}, {@code min}) unmapped. The TS map is
+ * columns the TS tier maps, including the two opcodes emitted after the
+ * inlined helper ({@code load_const 7n}, {@code min}). The TS map is
  * pinned (regenerate with {@code runar compile InlLoc.runar.ts -o <dir>
  * --disable-constant-folding --emit-source-map <out.json>} on the exact text
  * below) and is not recomputed here.
@@ -101,9 +103,11 @@ class N471AnfLowerSourceLocationTest {
      * for the `_changePKH` entry width gate.
      * F-0197: re-pinned again, +317: the checkPreimage binding block counts
      * as the 318 opcodes it holds, not as one.
+     * F-0622: opcodes 493 and 494, after the inlined helper, are mapped to the
+     * line of the call. They had no entry.
      */
     private static final int[][] TS_RUNS = {
-        {425, 428, 17, 4}, {429, 491, 12, 4}, {492, 492, 13, 4}, {495, 497, 18, 4},
+        {425, 428, 17, 4}, {429, 491, 12, 4}, {492, 492, 13, 4}, {493, 494, 17, 4}, {495, 497, 18, 4},
     };
 
     private static final Pattern MAPPING = Pattern.compile(

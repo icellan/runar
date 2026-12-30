@@ -1172,9 +1172,10 @@ module RunarCompiler
       # N-047: an inlined private helper's body is its own lexical scope: none
       # of the caller's renames apply inside it, and none of its locals outlive
       # it. Returns the state leave_inlined_scope restores.
+      # F-0622: that state includes the location of the caller's statement.
       def enter_inlined_scope
         saved = [@scope_renames, @local_names.dup, @local_aliases.dup, @loop_vars.dup,
-                 @array_plan, @scalar_arrays, @slotless_arrays]
+                 @array_plan, @scalar_arrays, @slotless_arrays, @current_source_loc]
         @scope_renames = {}
         @scalar_arrays = {}
         @slotless_arrays = Set.new
@@ -1185,7 +1186,7 @@ module RunarCompiler
       def leave_inlined_scope(saved)
         @method_scope.inlined_binding_names.merge!(@method_scope.inlined_bodies.pop)
         @scope_renames, @local_names, @local_aliases, @loop_vars,
-          @array_plan, @scalar_arrays, @slotless_arrays = saved
+          @array_plan, @scalar_arrays, @slotless_arrays, @current_source_loc = saved
       end
 
       # N-016: the binding a write to the bare identifier +name+ rebinds -- the

@@ -604,6 +604,8 @@ interface InlinedScopeState {
   arrayPlan: ArrayLocalPlan;
   scalarArrays: Map<string, number>;
   slotlessArrays: Set<string>;
+  /** F-0622: the caller's statement goes on after the helper returns. */
+  currentSourceLoc: LoweringContext['currentSourceLoc'];
 }
 
 function replaceSet(target: Set<string>, source: Set<string>): void {
@@ -885,6 +887,7 @@ class LoweringContext {
       arrayPlan: this.arrayPlan,
       scalarArrays: this.scalarArrays,
       slotlessArrays: this.slotlessArrays,
+      currentSourceLoc: this.currentSourceLoc,
     };
     this.scopeRenames = new Map();
     this.scalarArrays = new Map();
@@ -903,6 +906,7 @@ class LoweringContext {
     this.arrayPlan = saved.arrayPlan;
     this.scalarArrays = saved.scalarArrays;
     this.slotlessArrays = saved.slotlessArrays;
+    this.currentSourceLoc = saved.currentSourceLoc;
   }
 
   /** N-016: record a private helper's parameter that shadows a property. */

@@ -1308,6 +1308,9 @@ type inlinedScopeState struct {
 	arrayPlan      arrayLocalPlan
 	scalarArrays   map[string]int
 	slotlessArrays map[string]bool
+
+	// F-0622: the caller's statement goes on after the helper returns.
+	currentSourceLoc *ir.SourceLocation
 }
 
 func copyBoolMap(m map[string]bool) map[string]bool {
@@ -1335,6 +1338,8 @@ func (ctx *lowerCtx) enterInlinedScope() inlinedScopeState {
 		arrayPlan:      ctx.arrayPlan,
 		scalarArrays:   ctx.scalarArrays,
 		slotlessArrays: ctx.slotlessArrays,
+
+		currentSourceLoc: ctx.currentSourceLoc,
 	}
 	ctx.scopeRenames = nil
 	ctx.scalarArrays = nil
@@ -1360,6 +1365,7 @@ func (ctx *lowerCtx) leaveInlinedScope(saved inlinedScopeState) {
 	ctx.arrayPlan = saved.arrayPlan
 	ctx.scalarArrays = saved.scalarArrays
 	ctx.slotlessArrays = saved.slotlessArrays
+	ctx.currentSourceLoc = saved.currentSourceLoc
 }
 
 // subContext creates a sub-context for nested blocks (if/else, loops).

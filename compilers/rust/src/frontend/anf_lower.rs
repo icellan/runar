@@ -973,6 +973,8 @@ struct InlinedScopeState {
     array_plan: Rc<ArrayLocalPlan>,
     scalar_arrays: HashMap<String, usize>,
     slotless_arrays: HashSet<String>,
+    /// F-0622: the caller's statement goes on after the helper returns.
+    current_source_loc: Option<SourceLocation>,
 }
 
 struct LoweringContext<'a> {
@@ -1366,6 +1368,7 @@ impl<'a> LoweringContext<'a> {
             array_plan: Rc::clone(&self.array_plan),
             scalar_arrays: std::mem::take(&mut self.scalar_arrays),
             slotless_arrays: std::mem::take(&mut self.slotless_arrays),
+            current_source_loc: self.current_source_loc.clone(),
         }
     }
 
@@ -1382,6 +1385,7 @@ impl<'a> LoweringContext<'a> {
         self.array_plan = saved.array_plan;
         self.scalar_arrays = saved.scalar_arrays;
         self.slotless_arrays = saved.slotless_arrays;
+        self.current_source_loc = saved.current_source_loc;
     }
 
     /// N-016: the binding a write to the bare identifier `name` rebinds — the

@@ -99,6 +99,11 @@ keeps the script it was created with. This list is not complete.
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.
 
+### All compilers: source map covers a statement after a helper call (F-0622)
+
+- After a call to a private helper that adds an output, the rest of the statement had no line in the source map of the
+  TypeScript, Go, Rust, Python, Ruby and Java compilers. It has the line of the statement now. No script changes.
+
 ### `runar-ir-schema`: README and types match the wire format (F-1573, F-1574, F-1634)
 
 - The README lists every ANF kind, Stack IR operation and artifact field, and says that no compiler and no SDK calls the

@@ -1208,7 +1208,9 @@ public final class AnfLower {
             Set<String> loopVars,
             ArrayLocals.Plan arrayPlan,
             Map<String, Integer> scalarArrays,
-            Set<String> slotlessArrays
+            Set<String> slotlessArrays,
+            // F-0622: the caller's statement goes on after the helper returns.
+            runar.compiler.ir.ast.SourceLocation currentSourceLoc
         ) {}
 
         /**
@@ -1224,7 +1226,8 @@ public final class AnfLower {
                 new HashSet<>(loopVars),
                 arrayPlan,
                 scalarArrays,
-                slotlessArrays);
+                slotlessArrays,
+                currentSourceLoc);
             scopeRenames = new HashMap<>();
             scalarArrays = new java.util.TreeMap<>();
             slotlessArrays = new HashSet<>();
@@ -1244,6 +1247,7 @@ public final class AnfLower {
             arrayPlan = saved.arrayPlan();
             scalarArrays = saved.scalarArrays();
             slotlessArrays = saved.slotlessArrays();
+            currentSourceLoc = saved.currentSourceLoc();
         }
 
         /**
