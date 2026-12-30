@@ -1131,8 +1131,8 @@ export function bn254G1OnCurve(_p: Point): boolean {
  * is passed as its four Fp limbs (x0, x1, y0, y1).
  *
  * No compiler accepts a call: the result is twelve Fp limbs, which no Rúnar
- * type can hold, so the Go compiler refuses it (F-0159) and the others do not
- * provide it. Use {@link bn254MultiPairing4} to check a pairing equation.
+ * type can hold, so the Go compiler refuses it (F-0159), and the others do not
+ * support it. Use {@link bn254MultiPairing4} to check a pairing equation.
  */
 export function bn254Pairing(
   _p: Point, _qx0: bigint, _qx1: bigint, _qy0: bigint, _qy1: bigint,

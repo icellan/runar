@@ -107,7 +107,7 @@ describe('F-1747: debug and an oversized source file', () => {
     const r = spawnSync(
       process.execPath,
       ['--import', LOADER, path.join(ROOT, 'packages/runar-cli/src/bin.ts'), ...args],
-      { cwd: dir, encoding: 'utf8', input, timeout: 120_000 },
+      { cwd: dir, encoding: 'utf8', input, timeout: 90_000 },
     );
     return { status: r.status, out: `${r.stdout}${r.stderr}` };
   }
