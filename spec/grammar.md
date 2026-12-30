@@ -943,8 +943,8 @@ BuiltinConstant
 part of the Rúnar language in ALL SEVEN tiers. They deliberately do not list the
 EVM/STARK proof-system primitives — BabyBear (`bb*`), KoalaBear (`kb*`), BN254
 (`bn254*`) and Merkle (`merkleRoot*`), 35 names in total — which are **Go-only by
-project policy** (see CLAUDE.md). Those ship Stack-IR codegen in the Go
-reference compiler alone, their fixtures carry an explicit `"compilers": ["go"]`
+project policy** (see CLAUDE.md). That scope is about
+conformance testing: other tiers may carry partial ports, their fixtures carry an explicit `"compilers": ["go"]`
 allowlist, and they are not a conformance target for the other six tiers. A
 contract that calls one is not portable Rúnar, so the language grammar does not
 define it.
