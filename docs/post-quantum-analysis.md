@@ -93,7 +93,11 @@ The simplest viable post-quantum scheme. Verification is completing hash chains.
 
 > **Warning: funds can be locked.** A wallet that commits to the public key by hash must use hash160 of the full 64-byte key (`pubSeed ‖ pkRoot`). A commitment to a 32-byte value has no accepting spend, and nothing at deploy time can detect it from the 20-byte hash.
 
-**UTXO compatibility:** The one-time constraint is natural for Bitcoin's UTXO model — each output is spent exactly once. Address reuse is already discouraged.
+**One-time key hazard:** A WOTS+ key must never sign twice. Two signatures under one key can be enough for a third party to forge another, and the script cannot detect reuse. One output being spent once is not enough protection:
+
+- Fund a WOTS+ locking script only once. A second output with the same commitment reuses the key.
+- Do not re-sign a pending spend. In the hybrid wallet a fee bump or retry changes the ECDSA signature, which is a second WOTS+ message.
+- Generate a fresh key for each spend attempt. No compiler or SDK enforces this.
 
 **Script structure:** 67 chains x 15 conditional SHA-256 iterations (like the GCD builtin's conditional loop pattern). Stack depth ~75 items.
 
@@ -229,7 +233,7 @@ The same pattern applies with SLH-DSA instead of WOTS+, providing NIST-standardi
 
 ## Recommendation
 
-1. **Hybrid ECDSA + WOTS+** for simplest quantum-resistant wallet — one-time signature, natural UTXO fit, ~20 KB script, real transaction binding via ECDSA
+1. **Hybrid ECDSA + WOTS+** for simplest quantum-resistant wallet — one-time signature (the key must never sign twice), ~20 KB script, real transaction binding via ECDSA
 2. **Hybrid ECDSA + SLH-DSA-SHA2-128s** for production — NIST-standardized (FIPS 205), stateless, multi-use, ~200 KB script
 3. **Pure WOTS+/SLH-DSA** for demonstration or message-signing use cases only
 4. **ML-DSA** only if BSV adds OP_KECCAK — until then, hash-based is 1000x more practical

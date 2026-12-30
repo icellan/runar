@@ -970,6 +970,10 @@ method 'm' compares currentBlockHeight() against a Unix-timestamp bound: current
 
 > These functions are experimental and APIs may change.
 
+> **Warning (`verifyWOTS`, `verifyWOTSPlus`):** a WOTS+ key must never sign twice. Two signatures under one key can
+> be enough to forge a third, and the script cannot detect reuse. Fund a locking script once, and never re-sign a
+> pending spend. No compiler or SDK enforces this.
+
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `verifyWOTS` | `(msg, sig, pubkey) => boolean` | WOTS+ verification (w=16, SHA-256). One-time use per keypair. Sig: 2,144 B. |

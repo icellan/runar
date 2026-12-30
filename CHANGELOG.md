@@ -1050,6 +1050,8 @@ and weak-coverage-kind policies.
 - The Solidity, Move, Python and Rust format guides say that bitwise operators bind looser than comparisons (F-1599).
 - The Ruby format guide warns that a contract method named `send` shadows `Object#send` (F-0573).
 - The Rust format guide documents that a `0x` hex token is a ByteString (F-1970).
+- The post-quantum analysis and the language reference warn that a WOTS+ key must never sign twice; they no longer call
+  one-time use a natural fit for UTXOs (F-1348).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
