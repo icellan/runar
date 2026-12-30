@@ -111,4 +111,4 @@ All non-TypeScript formats are **experimental**. This means:
 3. Error messages from alternative parsers may be less precise than the TypeScript parser.
 4. The conformance suite parses every fixture in all nine formats with all seven compilers, but edge-case coverage may lag behind the TypeScript parser for newly added language features.
 
-The underlying compilation pipeline (validate through emit) is the same regardless of input format and is fully stable.
+Every input format goes through the same pipeline (validate through emit). Output equality across formats and compilers is tested on the conformance corpus; it is not proven for every source.

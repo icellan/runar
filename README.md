@@ -13,7 +13,7 @@
 
 ## Write Once, Compile Anywhere
 
-Rúnar lets you write Bitcoin SV smart contracts in the language you already know. All nine surface formats parse into the same AST and run the same pipeline, and every compiler produces byte-identical Bitcoin Script for every contract that is not explicitly scoped to one tier.
+Rúnar lets you write Bitcoin SV smart contracts in the language you already know. All nine surface formats parse into the same AST and run the same pipeline, and the seven compilers are held to byte-identical Bitcoin Script on the conformance corpus, except for fixtures explicitly scoped to some tiers. That is a tested property of the corpus, not a proof for every source: compare the script hex before relying on two compilers agreeing on your contract.
 
 <table>
 <tr>
