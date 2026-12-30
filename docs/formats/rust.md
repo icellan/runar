@@ -485,12 +485,14 @@ EC constants are available from `runar::prelude`:
 
 ## Testing
 
-Contracts can be tested natively with `cargo test`. Each test file includes the contract via `#[path]`:
+Contracts can be tested natively with `cargo test`. Each test file includes the contract through `runar::native_contract!`, which gives the contract's operators Bitcoin Script semantics (see [Native operators](../testing-guide.md#native-operators-are-not-script-operators)):
 
 ```rust
 // p2pkh/P2PKH_test.rs
-#[path = "P2PKH.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "P2PKH.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

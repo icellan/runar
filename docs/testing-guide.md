@@ -581,7 +581,7 @@ The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documente
 
 ### Native operators are not Script operators
 
-The compiled opcodes for `<< >> & | ^ ~` work on the bytes of a script number, not on its integer value, and `/` and `%` truncate toward zero. The host language's own operators often answer differently:
+The compiled opcodes for `<< >> & | ^ ~` work on the bytes of a script number, not on its integer value, and `/` and `%` truncate toward zero. The host language's own operators often answer differently, so every tier's test setup replaces them in contract methods:
 
 | Expression | Script | Go, Rust, Zig, JavaScript | Python, Ruby |
 |---|---|---|---|
@@ -593,18 +593,29 @@ The compiled opcodes for `<< >> & | ^ ~` work on the bytes of a script number, n
 
 A number that is not minimally encoded is refused by `@bsv/sdk`, and by `go-sdk` when its `VerifyMinimalData` flag is on. That is a policy rule, not a consensus rule. Treat the failure as a bug in the contract, never as a guard that stops a spend.
 
-A shift or bitwise result keeps its raw bytes until the public method ends. The state continuation then writes the property at a fixed width, so the next spend reads a minimal number: after `count = 1 >> 1`, `count | 5` succeeds in the same method and fails in the next spend. Python, Ruby and the Java `ContractSimulator` do the same. A Java contract method called directly, without the simulator, keeps the raw bytes in its field, because Java gives the runtime no way to see the call end.
+A shift or bitwise result keeps its raw bytes until the public method ends. The state continuation then writes the property at a fixed width, so the next spend reads a minimal number: after `count = 1 >> 1`, `count | 5` succeeds in the same method and fails in the next spend. Every tier does the same, Java through the `ContractSimulator`. A Java contract method called directly, without the simulator, keeps the raw bytes in its field, because Java gives the runtime no way to see the call end.
 
-What a native test does with them depends on the tier:
+How a native test gets Script's operators depends on the tier:
 
-| Tier | Operators in a contract method |
-|---|---|
-| Python, Ruby | Follow Script. The base class re-reads the contract's source and recompiles its methods. If the source of a method cannot be read, defining the class raises. Test code outside the contract keeps the host operators. |
-| Java | Follow Script on `Bigint` (`a.shl(b)`, `a.and(b)`, `a.mod(b)`, ...). A contract that spells them on `BigInteger` runs the JDK's integer methods. |
-| Go, Rust, Zig | **Host operators on a 64-bit integer.** These languages give the runtime no way to redefine them. A native test can pass where the script fails. |
-| TypeScript | `TestContract` follows Script. A contract class run as plain JavaScript through `runar-lang/runtime` uses JavaScript's operators. |
+| Tier | Setup | A contract run without it |
+|---|---|---|
+| Python, Ruby | None. The base class re-reads the contract's source and recompiles its methods. | Defining the class raises when the source cannot be read. |
+| Java | Operators are methods on `Bigint` (`a.shl(b)`, `a.and(b)`, `a.mod(b)`, ...). | A contract that spells them on `BigInteger` runs the JDK's integer methods. |
+| Go | `func TestMain(m *testing.M) { runar.TestMain(m) }` in the package of the contract. It rebuilds the test binary from a rewritten copy of the `.runar.go` files. | `runar.Assert` panics and `runar.CompileCheck` returns an error. |
+| Rust | `runar::native_contract! { #[path = "X.runar.rs"] mod contract; }` | Does not compile. |
+| TypeScript | `plugins: [scriptOperators()]` from `runar-lang/vitest` in the vitest config, for a contract class that is imported and run. `TestContract` needs no setup. | The constructor throws. |
+| Zig | `scriptOperators()` from `runar-zig`'s `build.zig`. It writes a copy of the source directory, from which the test is built. | `runar.assert` does not compile. |
 
-In Go, Rust and Zig, test a method that uses `<< >> & | ^ ~` through the SDK's ANF interpreter, which follows Script: `ExecuteStrict` (Go), `execute_strict` (Rust), `executeStrict` (Zig). `ScriptVM` in Go and Rust is weaker here: it runs the real byte operators and their length checks, but with its default options it does not reject a number that is not minimally encoded, so it accepts `(1 >> 1) == 0`. `@bsv/sdk` rejects it, and so does `go-sdk` with its `VerifyMinimalData` flag.
+Where this does not reach:
+
+- Go: a contract without a `runar.Assert`, in a package without the `TestMain` whose tests never call `runar.CompileCheck`, runs on Go's operators and nothing reports it. `TestMain` needs the `go` command when the test runs, and refuses `go test -cover`, which cannot measure rewritten files.
+- Zig: a contract method without a `runar.assert`, built without `scriptOperators()`, runs on Zig's operators and nothing reports it.
+- All tiers: test code outside the contract keeps the host's operators, and so does a helper in a file that is not a contract.
+- Go and Rust `switch` / `match` on numbers, compound operators with no Script opcode (Go's `&^`, Zig's `+%`) and similar forms are refused, not translated.
+
+In Go, Rust and Zig a value stays a 64-bit integer. A result that 64 bits cannot hold, or that is not a minimal number, is kept aside, and the integer is a stand-in for it until the method ends. If you print such a value inside a contract method, you see the stand-in, a number near -7.7e18. State, outputs and builtin arguments never hold one; a wide number that reaches them panics.
+
+`ScriptVM` in Go and Rust runs the real byte operators and their length checks, but with its default options it does not reject a number that is not minimally encoded, so it accepts `(1 >> 1) == 0`. `@bsv/sdk` rejects it, and so does `go-sdk` with its `VerifyMinimalData` flag. The SDKs' strict ANF interpreters (`ExecuteStrict`, `execute_strict`, `executeStrict`) reject it too.
 
 The math builtins (`safediv`, `safemod`, `divmod`, `abs`, `num2bin`, ...) follow Script in every tier. In Go, Rust and Zig a result that does not fit 64 bits panics.
 
@@ -1032,6 +1043,9 @@ import (
 	runar "github.com/icellan/runar/packages/runar-go"
 )
 
+// Gives the operators in this package's contracts Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestP2PKH_Unlock(t *testing.T) {
 	pk := runar.Alice.PubKey
 	c := &P2PKH{PubKeyHash: runar.Hash160(pk)}
@@ -1055,6 +1069,8 @@ func TestP2PKH_Compile(t *testing.T) {
 	}
 }
 ```
+
+Every package that runs contracts needs the `TestMain`, once. It rebuilds the test binary with [Script semantics for the contract's operators](#native-operators-are-not-script-operators); without it `runar.Assert` and `runar.CompileCheck` panic or fail.
 
 Contracts call `runar.Assert()` which panics on failure. Tests that expect a failure use `defer/recover` to catch the panic.
 
@@ -1175,8 +1191,10 @@ path = "stateful-counter/Counter_test.rs"
 ### Basic Test Structure
 
 ```rust
-#[path = "P2PKH.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "P2PKH.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;
@@ -1207,7 +1225,7 @@ fn test_compile() {
 ```
 
 Key patterns:
-- **`#[path = "Contract.runar.rs"] mod contract;`** imports the contract source as a Rust module.
+- **`runar::native_contract! { #[path = "Contract.runar.rs"] mod contract; }`** imports the contract source as a Rust module and gives its operators [Script semantics](#native-operators-are-not-script-operators). A contract included without it does not compile.
 - **`use runar::prelude::*;`** brings all mock types and functions into scope.
 - **`#[should_panic]`** cleanly asserts that a contract method panics (no need for `catch_unwind`).
 - **`include_str!()`** embeds the contract source for `compile_check()`.
@@ -1326,7 +1344,7 @@ All seven tiers run native unit tests with their language's standard test runner
 |--------|-----------|----|------|--------|-----|------|------|
 | **Test framework** | vitest | `testing.T` | `#[test]` | pytest | `zig build test` | rspec | JUnit 5 |
 | **Failure assertion** | `expectScriptFailure(result)` (see note below) | `defer/recover` | `#[should_panic]` | `pytest.raises(AssertionError)` | `testing.expectError` | `expect { ... }.to raise_error` | `assertThrows(...)` |
-| **Contract loading** | `TestContract.fromSource(source, state)` | Struct literal in same package | `#[path = "..."] mod contract;` | `load_contract("File.runar.py")` (conftest helper) | `@import("./contract.zig")` + struct literal | `require_relative` + class instantiation | Class instantiation in same package |
+| **Contract loading** | `TestContract.fromSource(source, state)` | Struct literal in same package | `runar::native_contract! { #[path = "..."] mod contract; }` | `load_contract("File.runar.py")` (conftest helper) | `@import("./contract.zig")` + struct literal | `require_relative` + class instantiation | Class instantiation in same package |
 | **Type imports** | `import { ... } from 'runar-testing'` | `import runar "github.com/icellan/runar/packages/runar-go"` | `use runar::prelude::*;` | `from runar import ...` | `const runar = @import("runar");` | `require "runar"` | `import runar.lang.*;` |
 | **Byte types** | Hex strings / `Uint8Array` | `string` (for `==`) | `Vec<u8>` (for `==` via `PartialEq`) | `bytes` | `[]const u8` | `String` (binary-encoded) | `byte[]` / `ByteString` wrapper |
 | **Scalar types** | `bigint` | `int64` aliases | `i64` aliases | `int` (arbitrary precision) | `i64` aliases | `Integer` | `long` / `BigInteger` |

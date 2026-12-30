@@ -300,6 +300,9 @@ expect(counter.state.count).toBe(1n);
 
 **Go** (go test):
 ```go
+// Gives the operators in this package's contracts Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestCounter_Increment(t *testing.T) {
     c := &Counter{Count: 0}
     c.Increment()
@@ -315,8 +318,10 @@ func TestCounter_Compile(t *testing.T) {
 
 **Rust** (cargo test):
 ```rust
-#[path = "Counter.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Counter.runar.rs"]
+    mod contract;
+}
 use contract::*;
 
 #[test]

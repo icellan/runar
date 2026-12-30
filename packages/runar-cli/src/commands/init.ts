@@ -626,6 +626,9 @@ import (
 \trunar "github.com/icellan/runar/packages/runar-go"
 )
 
+// TestMain gives the operators in the contract Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestCounter_Increment(t *testing.T) {
 \tc := &Counter{Count: 0}
 \tc.Increment()
@@ -696,8 +699,10 @@ impl Counter {
 }
 `);
 
-  fs.writeFileSync(path.join(projectDir, 'tests', 'Counter_test.rs'), `#[path = "../Counter.runar.rs"]
-mod contract;
+  fs.writeFileSync(path.join(projectDir, 'tests', 'Counter_test.rs'), `runar::native_contract! {
+    #[path = "../Counter.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

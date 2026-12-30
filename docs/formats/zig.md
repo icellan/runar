@@ -239,6 +239,8 @@ See the repo examples under:
 
 Compiler-specific notes and benchmark commands live in `compilers/zig/README.md`.
 
+A native test of a contract is built from the copy that `scriptOperators()` in `packages/runar-zig/build.zig` writes, so that the operators follow Script. See the [runar-zig README](../../packages/runar-zig/README.md#13-testing).
+
 Native Zig testing commands:
 
 ```bash

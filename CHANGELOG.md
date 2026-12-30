@@ -65,9 +65,14 @@ keeps the script it was created with. This list is not complete.
   `ContractSimulator`.
 - Java: `Bigint.value()`, `equals` and the comparisons throw `ArithmeticException` when a byte operator left bytes that
   are not a minimal script number. `Bigint.mod` of a negative dividend is negative, as `OP_MOD` gives.
-- Not changed: Go, Rust and Zig contracts still use the host's 64-bit operators, and so does a TypeScript class run
-  through `runar-lang/runtime`. Test those operators with the SDK's strict ANF interpreter, or with
-  `TestContract` in TypeScript. See "Native operators are not Script operators" in `docs/testing-guide.md`.
+- **BREAKING (tests):** Go, Rust and Zig contracts, and TypeScript contract classes run natively, get the same semantics
+  by rewriting the contract when the test is built. Each needs a setup, and a contract run without it is refused:
+  - Go: `func TestMain(m *testing.M) { runar.TestMain(m) }` in the contract's package. `go test -cover` is refused there.
+  - Rust: `runar::native_contract! { #[path = "X.runar.rs"] mod contract; }` instead of the bare `mod`.
+  - TypeScript: `scriptOperators()` from `runar-lang/vitest` in the vitest `plugins`. `TestContract` needs nothing.
+  - Zig: build the test from `scriptOperators()` in `runar-zig`'s `build.zig`.
+  The limits are in "Native operators are not Script operators" in `docs/testing-guide.md`.
+- `runar-lang` (Rust) needs Rust 1.88 or newer; it was 1.87.
 - `num2bin` in Python, Ruby, TypeScript (`runar-lang/runtime`) and Zig fails on a negative size, and in the first three
   on a size too small for the number, as `OP_NUM2BIN` does. It truncated or returned an empty string.
 - Go `Safediv` and `Divmod` panic on the smallest int64 divided by -1 instead of wrapping. Rust and Zig `safemod` return
