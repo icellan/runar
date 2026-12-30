@@ -347,6 +347,17 @@ keeps the script it was created with. This list is not complete.
   dropped it, so `require(a == 7, checkSig(sig, pk))` compiled to a script without the signature check. The TypeScript and
   Rust tiers already refused it; all seven tiers now report the same error. Write one `require` for each condition.
 
+### Compilers (`.runar.move`): one rule for a stateful contract (F-0455)
+
+- **BREAKING: `&mut` on a parameter that is not the contract receiver is refused.** All tiers dropped it, although a method
+  gets a copy and its writes do not reach the caller. The TypeScript and Go tiers also made the contract stateful for it, so
+  the same source had two scripts. `&` on a value parameter still has no effect.
+- A contract is stateful in all seven tiers when its struct is `resource`, has a `&mut` field, or is taken as
+  `contract: &mut Name`. The Rust tier ignored the last one, and the Zig tier ignored the last two: such a contract compiled
+  without the state checks there. The Go tier refused a `&mut` field without a `&mut` receiver; it now accepts it.
+- The Rust tier accepts a list after `has`, as in `has key, store`. It no longer reads `has StatefulSmartContract` as the base
+  class; the other six tiers never did. Write `resource struct`.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

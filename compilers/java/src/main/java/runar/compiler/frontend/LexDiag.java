@@ -426,6 +426,13 @@ final class LexDiag {
         "require takes one argument: a second one, such as an error message, is not supported";
 
     /**
+     * F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+     * TypeScript and Go tiers made the contract stateful for it.
+     */
+    static final String MOVE_MUT_PARAM =
+        "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";
+
+    /**
      * F-0424: anything else in a .runar.move module, such as a misspelled public,
      * was skipped, so a method written there was lost.
      */

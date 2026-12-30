@@ -863,13 +863,15 @@ module RunarCompiler
         params = []
         while !check(TOK_RPAREN) && !check(TOK_EOF)
           # Skip &self, &mut self, self: &ContractName
+          is_mut = false
           if check(TOK_AMP)
             advance
             if check_ident("mut")
               advance
-              has_mut_receiver = true
+              is_mut = true
             end
             if check_ident("self")
+              has_mut_receiver = true if is_mut
               advance
               match_tok(TOK_COMMA)
               next
@@ -881,6 +883,7 @@ module RunarCompiler
             next
           end
 
+          p_loc = loc
           p_name_raw = expect(TOK_IDENT).value
 
           # Check if this is "contract: &Type" pattern (skip it)
@@ -891,17 +894,19 @@ module RunarCompiler
               advance
               if check_ident("mut")
                 advance
-                # If this is the contract/self param, it indicates statefulness
-                has_mut_receiver = true if p_name_raw == "contract" || p_name_raw == "self"
+                is_mut = true
               end
             end
             p_type = parse_move_type
 
             # If param name is 'contract' or 'self', skip it
             if p_name_raw == "contract" || p_name_raw == "self"
+              has_mut_receiver = true if is_mut
               match_tok(TOK_COMMA)
               next
             end
+
+            @errors << Frontend.lex_error(MOVE_MUT_PARAM, @file_name, p_loc.line, p_loc.column) if is_mut
 
             params << ParamNode.new(
               name: declare(p_name_raw),

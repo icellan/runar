@@ -1056,6 +1056,7 @@ public final class MoveParser {
                     }
                 }
 
+                SourceLocation nameLoc = loc();
                 Token nameTok = expect(Kind.IDENT);
                 String paramName = nameTok.value();
 
@@ -1079,6 +1080,9 @@ public final class MoveParser {
                     break;
                 }
 
+                if (isMut || typeIsMut) {
+                    errors.add(LexDiag.at(nameLoc.file(), nameLoc.line(), nameLoc.column(), LexDiag.MOVE_MUT_PARAM));
+                }
                 String camelName = idents.declare(paramName, snakeToCamel(paramName));
                 params.add(new ParamNode(camelName, mapType(typeName)));
 

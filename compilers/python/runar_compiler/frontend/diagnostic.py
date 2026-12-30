@@ -217,6 +217,10 @@ OUTSIDE_CONTRACT = "unexpected source outside the contract: a contract file hold
 # F-0424: a second struct in a .runar.move module added its fields to the constructor.
 MOVE_SECOND_STRUCT = "more than one struct in the module: a contract module holds exactly one struct"
 
+# F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+# TypeScript and Go tiers made the contract stateful for it.
+MOVE_MUT_PARAM = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller"
+
 # F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
 # function also marked private became a spending entry point.
 SOL_SECOND_VISIBILITY = "more than one visibility on a function: write exactly one of public, private, external or internal"

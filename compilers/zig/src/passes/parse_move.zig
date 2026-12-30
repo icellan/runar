@@ -693,6 +693,8 @@ const Parser = struct {
     /// reference does.
     move_prev_decl: ?[]const u8 = null,
     nest_error: ?[]const u8 = null,
+    /// F-0455: a function takes the contract receiver by `&mut`.
+    has_mut_receiver: bool = false,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
 
@@ -966,8 +968,11 @@ const Parser = struct {
                 } else {
                     self.addError(lex_diag.MOVE_SECOND_STRUCT);
                 }
-                const props = self.parseMoveStruct(parent_class);
-                for (props) |p| properties.append(self.allocator, p) catch {};
+                const props = self.parseMoveStruct(is_unsafe);
+                for (props) |p| {
+                    if (!p.readonly) parent_class = .stateful_smart_contract;
+                    properties.append(self.allocator, p) catch {};
+                }
                 continue;
             }
 
@@ -986,12 +991,9 @@ const Parser = struct {
         _ = self.expect(.rbrace);
         if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
-        // Finalize property readonly flags based on parent class
-        if (parent_class == .stateful_smart_contract) {
-            // Properties with explicit &mut type marker are already mutable.
-            // Others remain as parsed (readonly by default in struct definitions).
-            _ = &properties; // intentional no-op — properties are finalized above
-        }
+        // F-0455: a `&mut` contract receiver makes the contract stateful, as
+        // `resource` and a `&mut` field do.
+        if (self.has_mut_receiver and !is_unsafe) parent_class = .stateful_smart_contract;
 
         // Build constructor from properties (auto-generate)
         const constructor = self.buildMoveConstructor(properties.items, ctor_loc);
@@ -1015,7 +1017,7 @@ const Parser = struct {
 
     // ---- Struct parsing ----
 
-    fn parseMoveStruct(self: *Parser, parent_class: ParentClass) []PropertyNode {
+    fn parseMoveStruct(self: *Parser, is_unsafe: bool) []PropertyNode {
         if (!self.matchIdent("struct")) {
             self.addError("expected 'struct' keyword");
             return &.{};
@@ -1082,13 +1084,8 @@ const Parser = struct {
                 }
             }
 
-            // Determine readonly based on parent class and mutability markers
-            const readonly = if (parent_class == .smart_contract or parent_class == .unsafe_smart_contract)
-                true
-            else if (is_mutable)
-                false
-            else
-                true;
+            // Only `&mut` makes a field mutable, and never in an `unsafe module`.
+            const readonly = is_unsafe or !is_mutable;
 
             // Optional initializer: = value
             var initializer: ?Expression = null;
@@ -1378,14 +1375,14 @@ const Parser = struct {
             }
 
             // Check for & prefix (reference params)
+            var is_mut = false;
             if (self.current.kind == .ampersand) {
                 _ = self.bump();
-                if (self.matchIdent("mut")) {
-                    // &mut — skip
-                }
+                if (self.matchIdent("mut")) is_mut = true;
             }
 
             if (self.current.kind != .ident) break;
+            const name_loc = self.currentSourceLoc();
             const name_tok = self.bump();
             const param_name = name_tok.text;
 
@@ -1394,9 +1391,7 @@ const Parser = struct {
             // Check for & in type position
             if (self.current.kind == .ampersand) {
                 _ = self.bump();
-                if (self.matchIdent("mut")) {
-                    // &mut Type
-                }
+                if (self.matchIdent("mut")) is_mut = true;
             }
 
             var spelled_type: []const u8 = "";
@@ -1404,6 +1399,7 @@ const Parser = struct {
 
             // Skip self/contract parameters (first param that refers to the contract)
             if (std.mem.eql(u8, param_name, "self") or std.mem.eql(u8, param_name, "contract")) {
+                if (is_mut) self.has_mut_receiver = true;
                 if (self.current.kind == .comma) {
                     _ = self.bump();
                     continue;
@@ -1411,6 +1407,7 @@ const Parser = struct {
                 break;
             }
 
+            if (is_mut) self.addErrorAtLoc(name_loc, lex_diag.MOVE_MUT_PARAM);
             const camel_name = self.declare(param_name);
 
             params.append(self.allocator, .{

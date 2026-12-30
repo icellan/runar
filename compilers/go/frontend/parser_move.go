@@ -720,6 +720,11 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 			}
 			props := p.parseMoveStruct()
 			properties = append(properties, props...)
+			for _, prop := range props {
+				if !prop.Readonly && !isUnsafe {
+					parentClass = "StatefulSmartContract"
+				}
+			}
 			continue
 		}
 
@@ -1154,12 +1159,11 @@ func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 		}
 
 		// Check for & prefix
-		isRef := false
+		isMut := false
 		if p.check(moveTokAmp) {
-			isRef = true
 			p.advance()
 			if p.matchIdent("mut") {
-				hasMutRecv = true
+				isMut = true
 			}
 		}
 
@@ -1172,7 +1176,7 @@ func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 		if p.check(moveTokAmp) {
 			p.advance()
 			if p.matchIdent("mut") {
-				hasMutRecv = true
+				isMut = true
 			}
 		}
 
@@ -1180,14 +1184,18 @@ func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 
 		// Skip self/contract parameters
 		if paramName == "self" || paramName == "contract" {
+			if isMut {
+				hasMutRecv = true
+			}
 			if p.match(moveTokComma) {
 				continue
 			}
 			break
 		}
 
-		// If param was a reference and there's no type (malformed), skip
-		_ = isRef
+		if isMut {
+			p.errors = append(p.errors, lexDiag(MoveMutParamMsg, p.fileName, nameTok.line, nameTok.col))
+		}
 
 		camelName := p.idents.declare(paramName, snakeToCamel(paramName))
 		params = append(params, ParamNode{

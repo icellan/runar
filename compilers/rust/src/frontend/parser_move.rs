@@ -7,7 +7,7 @@
 //!
 //! ```move
 //! module p2pkh {
-//!     struct P2PKH has SmartContract {
+//!     struct P2PKH {
 //!         pub_key_hash: Addr,  // readonly by default in SmartContract
 //!     }
 //!
@@ -20,7 +20,7 @@
 //!
 //! Key mappings:
 //! - `module` wraps the contract
-//! - `struct Name has SmartContract/StatefulSmartContract` defines the contract
+//! - `struct Name` defines the contract; abilities after `has` are skipped
 //! - `public fun` / `fun` for method visibility
 //! - `assert!(x)` -> assert(x)
 //! - `assert_eq!(a, b)` -> assert(a === b)
@@ -33,7 +33,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -578,6 +578,8 @@ struct MoveParser<'a> {
     file: &'a str,
     errors: &'a mut Vec<Diagnostic>,
     struct_name: String,
+    /// F-0455: a function takes the contract receiver by `&mut`.
+    has_mut_receiver: bool,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: super::identifier_collision::DeclaredIdents,
     /// F-213 measure (A): parse nesting.
@@ -598,6 +600,7 @@ impl<'a> MoveParser<'a> {
             file,
             errors,
             struct_name: String::new(),
+            has_mut_receiver: false,
             idents: Default::default(),
             nest: NestingCounter::new(),
         }
@@ -817,12 +820,9 @@ impl<'a> MoveParser<'a> {
                         ctor_loc = Some(if *self.peek() == Token::Struct { self.loc() } else { resource_loc });
                     }
                     if *self.peek() == Token::Struct {
-                        let (name, pc, props) = self.parse_struct();
+                        let (name, props) = self.parse_struct();
                         contract_name = Some(name.clone());
                         self.struct_name = name;
-                        if !is_unsafe {
-                            parent_class = pc;
-                        }
                         properties = props;
                     } else {
                         self.errors.push(Diagnostic::error(format!(
@@ -835,12 +835,9 @@ impl<'a> MoveParser<'a> {
                     if ctor_loc.is_none() {
                         ctor_loc = Some(self.loc());
                     }
-                    let (name, pc, props) = self.parse_struct();
+                    let (name, props) = self.parse_struct();
                     contract_name = Some(name.clone());
                     self.struct_name = name;
-                    if !is_unsafe {
-                        parent_class = pc;
-                    }
                     properties = props;
                 }
                 Token::Public => {
@@ -892,11 +889,11 @@ impl<'a> MoveParser<'a> {
             }
         };
 
-        // If struct was marked as "resource" or has mutable fields, it's
-        // stateful — UNLESS the module is marked `unsafe`, in which case it
+        // If struct was marked as "resource", has mutable fields or is taken
+        // by a function as `contract: &mut Name`, it's stateful — UNLESS the module is marked `unsafe`, in which case it
         // stays an UnsafeSmartContract regardless of structural shape.
         if !is_unsafe {
-            if is_resource {
+            if is_resource || self.has_mut_receiver {
                 parent_class = "StatefulSmartContract".to_string();
             } else {
                 let has_mutable = properties.iter().any(|p| !p.readonly);
@@ -934,17 +931,18 @@ impl<'a> MoveParser<'a> {
     // Struct
     // -----------------------------------------------------------------------
 
-    fn parse_struct(&mut self) -> (String, String, Vec<PropertyNode>) {
+    fn parse_struct(&mut self) -> (String, Vec<PropertyNode>) {
         self.advance(); // consume 'struct'
         let name = self.expect_ident();
 
-        // 'has' BaseClass
-        let parent_class = if *self.peek() == Token::Has {
+        // `has key, store`: the abilities are skipped. They do not choose the
+        // base class (F-0455).
+        if *self.peek() == Token::Has {
             self.advance();
-            self.expect_ident()
-        } else {
-            "SmartContract".to_string()
-        };
+            while !matches!(self.peek(), Token::LBrace | Token::Eof) {
+                self.advance();
+            }
+        }
 
         self.expect(&Token::LBrace);
 
@@ -959,7 +957,7 @@ impl<'a> MoveParser<'a> {
         }
         self.expect(&Token::RBrace);
 
-        (name, parent_class, properties)
+        (name, properties)
     }
 
     fn parse_struct_field(&mut self) -> PropertyNode {
@@ -1249,9 +1247,18 @@ impl<'a> MoveParser<'a> {
 
     fn parse_one_param(&mut self) -> ParamNode {
         // Move style: name: Type
+        let loc = self.loc();
         let raw_name = self.expect_ident();
         self.expect(&Token::Colon);
+        let is_mut = *self.peek() == Token::Amp && self.tokens.get(self.pos + 1) == Some(&Token::Mut);
         let param_type = self.parse_type();
+        if is_mut {
+            if raw_name == "self" || raw_name == "contract" {
+                self.has_mut_receiver = true;
+            } else {
+                self.errors.push(Diagnostic::error(MOVE_MUT_PARAM, Some(loc)));
+            }
+        }
         let name = map_builtin_name(&raw_name);
         // The receiver (`self` / `contract`) is not a parameter (F-017).
         if raw_name != "self" && raw_name != "contract" {

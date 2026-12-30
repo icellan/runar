@@ -1239,6 +1239,27 @@
       "file": "C.runar.sol",
       "want": "require takes one argument: a second one, such as an error message, is not supported",
       "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y, x > 0, x < 9);\n    }\n}\n"
+    },
+    {
+      "item": "F-0455",
+      "name": "move &mut value parameter",
+      "file": "C.runar.move",
+      "want": "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: &mut bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n"
+    },
+    {
+      "item": "F-0455",
+      "name": "move &mut value parameter of a private helper",
+      "file": "C.runar.move",
+      "want": "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    fun bump(contract: &C, x: &mut bigint) {\n        x = x + 1;\n    }\n\n    public fun unlock(contract: &C, a: bigint) {\n        let mut n = a;\n        bump(contract, n);\n        assert!(n == contract.y, 0);\n    }\n}\n"
+    },
+    {
+      "item": "F-0455",
+      "name": "move &mut before a value parameter name",
+      "file": "C.runar.move",
+      "want": null,
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, &mut x: bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n"
     }
   ],
   "accept": [
@@ -1520,6 +1541,48 @@
       "name": "sol function with one visibility after sighash",
       "file": "C.runar.sol",
       "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) sighash(ALL|FORKID) public {\n        require(x == y);\n    }\n}\n",
+      "hex": "009c"
+    },
+    {
+      "item": "F-0455",
+      "name": "move &mut contract receiver on a plain struct is stateful",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &mut C, x: bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n",
+      "hex": "76ab76aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad698254947f7701007e8101419d009c"
+    },
+    {
+      "item": "F-0455",
+      "name": "move &mut field in a plain struct is stateful",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C {\n        y: &mut bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n",
+      "hex": "76ab76aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad69768254947f7701007e8101419d01687f7782012c947f758258947f758258947f77817c789c77"
+    },
+    {
+      "item": "F-0455",
+      "name": "move &mut field in a plain struct, written",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C {\n        y: &mut bigint,\n    }\n\n    public fun unlock(contract: &mut C, x: bigint) {\n        assert!(x == contract.y, 0);\n        contract.y = x + 1;\n    }\n}\n",
+      "hex": "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201299d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820128947f77587f7c817c547952799d547a8b7b755279820134947f77587f758154797ca269527901447f7701247f75a87b757c58807c8201209d7e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f758777"
+    },
+    {
+      "item": "F-0455",
+      "name": "move abilities after has do not make a struct stateful",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C has key, store {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n",
+      "hex": "009c"
+    },
+    {
+      "item": "F-0455",
+      "name": "move base class name after has does not make a struct stateful",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C has StatefulSmartContract {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n",
+      "hex": "009c"
+    },
+    {
+      "item": "F-0455",
+      "name": "move & on a value parameter",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: &bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n",
       "hex": "009c"
     }
   ]

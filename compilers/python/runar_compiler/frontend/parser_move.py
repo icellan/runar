@@ -25,6 +25,7 @@ from runar_compiler.frontend.parser_dispatch import ParseResult
 from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    MOVE_MUT_PARAM,
     MOVE_SECOND_STRUCT,
     MOVE_UNKNOWN_ITEM,
     OUTSIDE_CONTRACT,
@@ -962,14 +963,13 @@ class _MoveParser:
                 break
 
             # Check for & prefix
-            is_ref = False
             is_mut = False
             if self.check(TOK_AMP):
-                is_ref = True
                 self.advance()
                 if self.match_ident("mut"):
                     is_mut = True
 
+            name_loc = self.loc()
             name_tok = self.expect(TOK_IDENT)
             param_name = name_tok.value
 
@@ -992,6 +992,8 @@ class _MoveParser:
                     continue
                 break
 
+            if is_mut or type_is_mut:
+                self.errors.append(Diagnostic(message=MOVE_MUT_PARAM, severity=Severity.ERROR, loc=name_loc))
             camel_name = self.declare(param_name)
             params.append(ParamNode(
                 name=camel_name,

@@ -95,6 +95,10 @@ pub const OUTSIDE_CONTRACT: &str = "unexpected source outside the contract: a co
 /// F-0424: a second struct in a .runar.move module replaced the first one.
 pub const MOVE_SECOND_STRUCT: &str = "more than one struct in the module: a contract module holds exactly one struct";
 
+/// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+/// TypeScript and Go tiers made the contract stateful for it.
+pub const MOVE_MUT_PARAM: &str = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";
+
 /// F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
 /// function also marked private became a spending entry point.
 pub const SOL_SECOND_VISIBILITY: &str = "more than one visibility on a function: write exactly one of public, private, external or internal";

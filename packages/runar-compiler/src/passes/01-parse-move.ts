@@ -19,7 +19,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { promoteTailReturns } from './tail-return.js';
 import { normalizeLoopCondition } from './loop-condition.js';
@@ -615,13 +615,15 @@ class MoveParser {
     let hasMutReceiver = false;
     while (this.current().type !== ')' && this.current().type !== 'eof') {
       // Skip &self, &mut self, contract: &ContractName
+      let isMut = false;
       if (this.current().type === '&') {
         this.advance();
         if (this.current().type === 'mut') {
-          hasMutReceiver = true;
+          isMut = true;
           this.advance();
         }
         if (this.current().type === 'ident' && this.current().value === 'self') {
+          if (isMut) hasMutReceiver = true;
           this.advance();
           if (this.current().type === ',') this.advance();
           continue;
@@ -633,6 +635,7 @@ class MoveParser {
         continue;
       }
 
+      const pLoc = this.loc();
       const pNameRaw = this.expect('ident').value;
 
       // Check if this is "contract: &Type" pattern (skip it)
@@ -642,7 +645,7 @@ class MoveParser {
         if (this.current().type === '&') {
           this.advance();
           if (this.current().type === 'mut') {
-            hasMutReceiver = true;
+            isMut = true;
             this.advance();
           }
         }
@@ -650,10 +653,12 @@ class MoveParser {
 
         // If param name is 'contract' or 'self', skip it
         if (pNameRaw === 'contract' || pNameRaw === 'self') {
+          if (isMut) hasMutReceiver = true;
           if (this.current().type === ',') this.advance();
           continue;
         }
 
+        if (isMut) this.errors.push(makeDiagnostic(MOVE_MUT_PARAM, 'error', pLoc));
         params.push({
           kind: 'param',
           name: this.declare(pNameRaw),

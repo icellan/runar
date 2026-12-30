@@ -45,7 +45,7 @@ module ContractName {
 }
 ```
 
-The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. The contract model (stateless vs stateful) is determined by the struct keyword: plain `struct` for stateless contracts (SmartContract), `resource struct` for stateful contracts (StatefulSmartContract).
+The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. A contract is stateful (StatefulSmartContract) when its struct is a `resource struct`, has a `&mut` field, or is taken by a function as `contract: &mut Name`. Otherwise it is stateless (SmartContract). The abilities after `has` do not change this.
 
 A file holds exactly one module, and a module holds at most one struct. A second struct, a second module, and any other source before or after the module are refused, including a `use` line before `module`. Inside the module, anything that is not a `use` line, the struct or a function (for example a `const`, a `friend` line or a misspelled `public`) is refused. `public` stands alone before `fun`: `public(friend) fun`, `public friend fun` and `public entry fun` are refused.
 
@@ -166,7 +166,7 @@ The `contract` parameter is passed explicitly as the first function argument wit
 
 ### Reference Stripping
 
-Move uses `&` and `&mut` references extensively. The Runar Move parser strips these from regular parameters:
+Move uses `&` and `&mut` references extensively. The Runar Move parser strips `&` from regular parameters:
 
 ```move
 public fun settle(contract: &OraclePriceFeed, price: &bigint, sig: &Sig) {
@@ -174,7 +174,7 @@ public fun settle(contract: &OraclePriceFeed, price: &bigint, sig: &Sig) {
 }
 ```
 
-References have no semantic effect in the Runar compilation model -- there is no heap, no borrow checker, and all values are stack-based. The `contract` parameter's reference type (`&` vs `&mut`) does have semantic meaning: it determines whether the function can mutate contract state.
+`&` has no semantic effect in the Runar compilation model -- there is no heap, no borrow checker, and all values are stack-based. `&mut` on a parameter other than the contract is an error: a method gets a copy, so its writes would not reach the caller. The `contract` parameter's reference type (`&` vs `&mut`) does have semantic meaning: it determines whether the function can mutate contract state.
 
 ### State Mutation
 
