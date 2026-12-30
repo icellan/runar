@@ -2494,13 +2494,14 @@ const Parser = struct {
                 ia.* = .{ .object = expr, .index = idx };
                 expr = .{ .index_access = ia };
             } else if (self.current.kind == .lparen) {
+                const bare_callee = name_chain;
                 name_chain = false;
                 // Direct call: f(args)
                 switch (expr) {
                     .identifier => |id| {
                         _ = self.bump();
                         const hex_tok = self.current;
-                        const is_asm = name_chain and std.mem.eql(u8, id, "asm");
+                        const is_asm = bare_callee and std.mem.eql(u8, id, "asm");
                         self.hex_allowed = if (is_asm) hex_tok.text else null;
                         const args = self.parseArgList();
                         if (is_asm) self.refuseUnconsumedString(hex_tok, args, std.math.maxInt(usize));
@@ -3222,6 +3223,7 @@ test "F-0426: a string literal is hex only for the asm and fromHex intrinsics (J
     ;
     const cases = [_]struct { stmt: []const u8, want: ?[]const u8 }{
         .{ .stmt = "assertThat(b.equals(ByteString.fromHex(\"0000\")));", .want = null },
+        .{ .stmt = "asm(\"51\", 0, 1);", .want = null },
         .{ .stmt = "assertThat(b.equals(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
         .{ .stmt = "assertThat(this.asm(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
         .{ .stmt = "assertThat(b.equals(this.fromHex(\"0000\")));", .want = lex_diag.JAVA_FROM_HEX_RECEIVER },
