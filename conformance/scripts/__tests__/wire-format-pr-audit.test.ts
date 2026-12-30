@@ -1729,6 +1729,8 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)';
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
+    const wave89Reviewer =
+      'pr:324 (Wave 89 Lean certificate parametric-ctor & deployed-verify parity)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
         expires: '2027-06-16',
@@ -1740,6 +1742,12 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-ir-schema/src/artifact.ts': { expires: '2027-06-27', reviewer: wave89Reviewer },
+      'packages/runar-ir-schema/src/schemas/artifact.schema.json': {
+        expires: '2027-06-27',
+        reviewer: wave89Reviewer,
+      },
+      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-27', reviewer: wave89Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
