@@ -140,6 +140,7 @@ pub struct FungibleToken {
     pub owner: PubKey,
     pub balance: Bigint,
     #[readonly]
+    #[embed_always]
     pub token_id: ByteString,
 }
 

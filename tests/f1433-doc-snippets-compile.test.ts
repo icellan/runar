@@ -41,4 +41,13 @@ describe('F-1433: guide snippets the TypeScript compiler rejected', () => {
     const r = compile(src, { fileName });
     expect(r.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message)).toEqual([]);
   });
+
+  it('the rust.md FungibleToken keeps token_id in the script', () => {
+    const src = read('docs/formats/rust.md')
+      .split('```rust\n')
+      .map((b) => b.split('\n```')[0]!)
+      .find((b) => b.includes('pub struct FungibleToken'))!;
+    const r = compile(src, { fileName: 'X.runar.rs' });
+    expect(r.diagnostics.map((d) => d.message).filter((m) => m.includes('token_id') || m.includes('tokenId'))).toEqual([]);
+  });
 });
