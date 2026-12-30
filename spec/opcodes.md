@@ -84,7 +84,7 @@ Means: `b` is on top, `a` is below it. The operation consumes both and pushes `a
 | `0x67` | `OP_ELSE` | `( -- )` | Execute if the preceding OP_IF/OP_NOTIF was not taken |
 | `0x68` | `OP_ENDIF` | `( -- )` | End conditional block |
 | `0x69` | `OP_VERIFY` | `(cond -- )` | Fail script if top is falsy; otherwise remove top |
-| `0x6a` | `OP_RETURN` | `( -- )` | Mark transaction output as unspendable. Immediately fails script |
+| `0x6a` | `OP_RETURN` | `( -- )` | Ends script execution. It does not fail the script by itself: success is decided by the top stack item at that point. Stateful locking scripts place their state after it |
 
 ### 3.1 Rúnar Mapping
 
@@ -419,12 +419,6 @@ The **OP_PUSH_TX** pattern is not a single opcode but a technique using existing
 3. The locking script uses a known public key and constructs a signature that signs the same sighash.
 4. `OP_CHECKSIG` verifies the signature, which implicitly verifies the preimage is correct.
 
-Alternatively (more commonly in BSV):
-
-1. The preimage is provided.
-2. The contract hashes it with `OP_SHA256` and checks that the sighash matches.
-3. The contract then parses the preimage to extract transaction data (outputs, amounts, etc.).
-
 ### 11.2 Preimage Structure (BIP143 / BSV Sighash)
 
 The sighash preimage for BSV (with SIGHASH_FORKID) has this structure:
@@ -491,9 +485,10 @@ The loop runs **257** iterations, not 256, because the ladder multiplies `k + 3n
 
 ---
 
-## 13. Chronicle Extensions (Future)
+## 13. Chronicle Opcode Policy and Possible Extensions
 
-The following notes document potential future opcodes or extensions that may be available on Chronicle (BSV-derived chains) but are **not part of BSV consensus as of this specification**.
+Section 13.1 describes the policy Rúnar compiles for today. Section 13.2 lists opcodes that are only proposals and are
+**not part of BSV consensus as of this specification**.
 
 ### 13.1 Chronicle, not pre-Genesis BSV
 

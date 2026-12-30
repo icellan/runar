@@ -755,7 +755,7 @@ All Rúnar operations are deterministic. Given the same unlocking script and loc
 | `<<` / `>>` with a negative shift count | Script fails (`OP_LSHIFT` / `OP_RSHIFT`) |
 | Array index out of bounds | Compile-time error (if index is constant) or undefined behavior |
 | Stack overflow (>800 items) | Compile-time rejection |
-| `OP_RETURN` reached | Script terminates immediately; transaction marked invalid |
+| `OP_RETURN` reached | Script execution ends there. It succeeds if the top stack item is truthy, otherwise it fails |
 
 A binding the source evaluates is evaluated by the script even when nothing
 reads its value: an optimiser may delete an unused binding only if its

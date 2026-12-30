@@ -1055,6 +1055,8 @@ and weak-coverage-kind policies.
 - The language reference explains what partial SHA-256 verification does and does not prove (F-1462).
 - `spec/type-system.md` no longer shows a `FixedArray` local or an `arr.length` operation (F-1438).
 - `spec/grammar.md` no longer says the Go-only families have codegen in the Go compiler alone (F-1971).
+- `spec/opcodes.md` and `spec/semantics.md` describe `OP_RETURN` as ending execution, not failing the script; the
+  Chronicle section is no longer headed "Future" and the unsound alternative OP_PUSH_TX description is gone (F-1440).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
