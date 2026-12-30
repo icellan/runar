@@ -23,6 +23,9 @@
   },
   "files": ["dist", "fingerprints.json", "templates-data.json", "coverage-baseline.json"],
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "dependencies": {
     "runar-compiler": "workspace:*",
     "runar-testing": "workspace:*",

@@ -382,6 +382,11 @@ keeps the script it was created with. This list is not complete.
   can only be spent into itself. It now declares `struct` and gives the script of the `.runar.ts` example. The stateless
   examples in the README and `docs/formats/move.md` had the same fault, and the Counter there now has a `&mut` field.
 
+### npm packages: `engines` declares Node 22.12 (F-1964)
+
+- All seven published npm packages now declare `"node": ">=22.12.0"`, the floor of the repository. `@bsv/sdk` needs Node 22,
+  so an older Node was already unsupported. npm warns about it; pnpm and yarn with strict engines refuse the install.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly
