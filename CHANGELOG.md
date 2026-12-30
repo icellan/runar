@@ -99,6 +99,11 @@ keeps the script it was created with. This list is not complete.
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.
 
+### `runar-ir-schema`: README and types match the wire format (F-1573, F-1574, F-1634)
+
+- The README lists every ANF kind, Stack IR operation and artifact field, and says that no compiler and no SDK calls the
+  schema validators. `StackMethod` declares `usesCodePart` and `needsCodeSeparator`, which the compiler sets.
+
 ### `TestContract` runs the compiled script too (F-0214)
 
 - **BREAKING (`runar-testing`):** `TestContract.call` used to run the contract in the interpreter only, so a test could
