@@ -3,6 +3,7 @@ import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.Stack.CompSim.VerifierSoundness
 import RunarVerification.Stack.CompSim.ParametricCtor
 import RunarVerification.Stack.CompSim.ParametricCtorStateful
+import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.ANF.Json
 open RunarVerification ANF Pipeline Stack Script
 
@@ -212,6 +213,7 @@ private def isParametricCtor (q : ANFProgram) : Bool :=
   | [_] =>
       CompSim.ParametricCtor.parametricCtorCFVerifiedB q ||
       CompSim.ParametricCtor.parametricCtorCFFuelVerifiedB q ||
+      CompSim.ParametricCtorComplete.parametricCtorWotsTailVerifiedB q ||
       CompSim.ParametricCtorStateful.parametricCtorStatefulLowSVerifiedB q ||
       CompSim.ParametricCtorStateful.parametricCtorStatefulLowSFuelVerifiedB q
   | _ :: _ :: _ =>

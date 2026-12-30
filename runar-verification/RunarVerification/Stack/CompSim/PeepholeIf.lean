@@ -4126,7 +4126,7 @@ private theorem asNum?_some_of_scalar {v : Value} (h : ∃ t : ValType, valMatch
 /-- Abstract stack-depth transition for scalar/bytes-preserving flat opcodes
 (used to validate `applyDoubleSwap` + `applyNumEqualVerifyFuse` across mixed
 `tInt`/`tBytes` bitwise arithmetic without needing `ValType`-strict `twoInts`). -/
-private def stepScalarDepth (op : StackOp) (d : Nat) : Option Nat :=
+def stepScalarDepth (op : StackOp) (d : Nat) : Option Nat :=
   match op with
   | .push (.bigint _) | .push (.bool _) | .push (.bytes _) => some (d + 1)
   | .dup => if d ≥ 1 then some (d + 1) else none
@@ -4155,7 +4155,7 @@ private def stepScalarDepth (op : StackOp) (d : Nat) : Option Nat :=
       | _ => none
   | _ => none
 
-private def checkScalarDepth : List StackOp → Nat → Bool
+def checkScalarDepth : List StackOp → Nat → Bool
   | [], _ => true
   | op :: rest, d =>
       match stepScalarDepth op d with
@@ -4862,6 +4862,15 @@ private theorem applyNumEqualVerifyFuse_sound_of_scalarDepth :
           | ok s' =>
               have ⟨hLen', hSc'⟩ := stepScalarDepth_preserves op d d' s s' hStep hLen hSc hRun
               exact ih d' s' hChk hLen' hSc'
+
+theorem runOps_swapNumEqFuse_eq_of_scalarDepth
+    (ops : List StackOp) (ts : List ValType) (s : StackState)
+    (hMatch : StackMatchesTypes s.stack ts)
+    (hDepth : checkScalarDepth ops ts.length = true) :
+    runOps (applyNumEqualVerifyFuse (applyDoubleSwap ops)) s = runOps ops s := by
+  have ⟨hSc, hLen⟩ := allScalar_of_stackMatchesTypes hMatch
+  have ⟨hDepth1, hRun1⟩ := applyDoubleSwap_sound_of_scalarDepth ops ts.length s hDepth hLen hSc
+  rw [applyNumEqualVerifyFuse_sound_of_scalarDepth (applyDoubleSwap ops) ts.length s hDepth1 hLen hSc, hRun1]
 
 def checkSwapNumEqFuseOK (ops : List StackOp) (ts : List ValType) : Bool :=
   noIfOpBool ops &&

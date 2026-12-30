@@ -1486,6 +1486,291 @@ def runCovenantVaultSpendConcreteWitness : ConcreteWitnessReport :=
                 rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := codeBytes.size,
                 detail := "serializeBip143Preimage failed" }
 
+/-- Tier 1 / Wave 91: Exportable concrete spend transaction for cross-checking against
+external BSV consensus oracles (`bsv-script-lean` `bsvs corpus --config sv` and `--config teranode`). -/
+structure ConcreteSpendExport where
+  id : String
+  rule : String
+  tx : SpendingTx
+  deployedBytes : ByteArray
+  unlockBytes : ByteArray
+  expectValid : Bool
+  consensus : Bool := false
+
+private def cwHexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+private def cwBytesToHex (bs : ByteArray) : String := Id.run do
+  let mut s := ""
+  for i in [:bs.size] do
+    let b := (bs.get! i).toNat
+    s := s.push (cwHexDigit (b / 16))
+    s := s.push (cwHexDigit (b % 16))
+  return s
+
+/-- Serialize a `ConcreteSpendExport` as a single `bsvs corpus` JSONL line (inserting
+`unlockBytes` into input 0's `scriptSig` and formatting prevout `txid`s in Bitcoin display
+byte order). -/
+def ConcreteSpendExport.toBsvsJsonl (e : ConcreteSpendExport) : String :=
+  let txWithSig : SpendingTx :=
+    { e.tx with
+      inputs := match e.tx.inputs with
+        | i0 :: rest => { i0 with scriptSig := e.unlockBytes } :: rest
+        | [] => [] }
+  let txHex := cwBytesToHex (serializeSpendingTx txWithSig)
+  let rec fmtPrevouts (idx : Nat) : List TxInput → List String
+    | [] => []
+    | inp :: rest =>
+        let txidDisp := cwBytesToHex (reverseBytes inp.prevTxid)
+        let lockHex := if idx == 0 then cwBytesToHex e.deployedBytes else "51"
+        let item :=
+          s!"\{\"txid\":\"{txidDisp}\",\"vout\":{inp.prevVout.toNat},\"script\":\"{lockHex}\",\"satoshis\":{inp.prevSatoshis.toNat},\"height\":967896}"
+        item :: fmtPrevouts (idx + 1) rest
+  let prevoutsJson := String.intercalate "," (fmtPrevouts 0 e.tx.inputs)
+  let ver := e.tx.version.toNat
+  s!"\{\"id\":\"{e.id}\",\"family\":\"runar-spend\",\"rule\":\"{e.rule}\",\"tx\":\"{txHex}\",\"prevouts\":[{prevoutsJson}],\"params\":\{\"spend_height\":967896,\"era\":\"post-chronicle\",\"consensus\":{e.consensus},\"tx_version\":{ver}},\"expect\":\{\"valid\":{e.expectValid}}}"
+
+private def mkThreeExports (prefixName rule : String) (deployedBytes : ByteArray)
+    (txValid txBadSpend : SpendingTx)
+    (argsValid argsBadSig argsBadSpend : List PushVal) (sel? : Option Nat) :
+    List ConcreteSpendExport :=
+  [ { id := s!"{prefixName}.valid", rule, tx := txValid, deployedBytes,
+      unlockBytes := encodeSdkUnlockingScript argsValid sel?, expectValid := true }
+  , { id := s!"{prefixName}.badSig", rule, tx := txValid, deployedBytes,
+      unlockBytes := encodeSdkUnlockingScript argsBadSig sel?, expectValid := false }
+  , { id := s!"{prefixName}.badSpend", rule, tx := txBadSpend, deployedBytes,
+      unlockBytes := encodeSdkUnlockingScript argsBadSpend sel?, expectValid := false } ]
+
+/-- Export all 30 concrete strict-BSV `nVersion = 1` spend transactions (10 flagship contracts ×
+3: valid + badSig + domain-tampered spend) for `runarVerify --dump-concrete-witnesses` and
+Tier 1 `bsv-script-lean` (`bsvs corpus --config sv` & `--config teranode`) cross-checking. -/
+def exportAllConcreteSpendWitnesses : List ConcreteSpendExport := Id.run do
+  let mut out : List ConcreteSpendExport := []
+  -- 1. P2PKH.unlock
+  let alicePriv : Int := 2
+  let alicePub := ecEncodeCompressed (ecMulGen alicePriv)
+  let bobPub := ecEncodeCompressed (ecMulGen 3)
+  let alicePkh := ANF.Eval.Crypto.hash160 alicePub
+  if let .ok hex := Pipeline.compileHexSafe (concreteP2pkhProgram alicePkh) then
+    if let some codeBytes := CompileHexSafeCapstone.hexToBytes hex then
+      let tx : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x11, prevVout := 0, prevSatoshis := 10000, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 9500, lockingScript := ByteArray.mk #[0x51] }]
+          locktime := 0 }
+      if let some pre := serializeBip143Preimage tx 0 codeBytes 0x41 then
+        let sig := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+        out := out ++ mkThreeExports "P2PKH.unlock" "p2pkh" codeBytes tx tx
+          [.bytes sig, .bytes alicePub] [.bytes (tamperDerSig sig), .bytes alicePub] [.bytes sig, .bytes bobPub] none
+  -- 2. Auction.bid
+  let auctioneerPriv : Int := 3
+  let auctioneerPub := ecEncodeCompressed (ecMulGen auctioneerPriv)
+  let oldBidderPub := ecEncodeCompressed (ecMulGen 4)
+  let newBidderPriv : Int := 5
+  let newBidderPub := ecEncodeCompressed (ecMulGen newBidderPriv)
+  if let .ok hex := Pipeline.compileHexSafe (lowerStatefulContract (shippedAuctionContract auctioneerPub 500)) then
+    if let some codeBytes := CompileHexSafeCapstone.hexToBytes hex then
+      let oldState := oldBidderPub ++ ANF.Eval.Crypto.numToBinFixed 1000 8
+      let deployedBytes := assembleDeployedLockingScript codeBytes (some oldState)
+      let nextLocking := assembleDeployedLockingScript codeBytes (some (newBidderPub ++ ANF.Eval.Crypto.numToBinFixed 1500 8))
+      let underbidLocking := assembleDeployedLockingScript codeBytes (some (newBidderPub ++ ANF.Eval.Crypto.numToBinFixed 900 8))
+      let txBid : SpendingTx :=
+        { version := 1
+          inputs :=
+            [ { prevTxid := dummyTxid32 0x22, prevVout := 0, prevSatoshis := 1000, sequence := 0xfffffffe }
+            , { prevTxid := dummyTxid32 0x23, prevVout := 1, prevSatoshis := 2000, sequence := 0xfffffffe } ]
+          outputs := [{ satoshis := 2500, lockingScript := nextLocking }]
+          locktime := 100 }
+      let txUnder : SpendingTx := { txBid with outputs := [{ satoshis := 1900, lockingScript := underbidLocking }] }
+      let csOff := initialCodeSepOffset codeBytes
+      let scriptCode := deployedBytes.extract csOff deployedBytes.size
+      if let (some pre, some preU) := (serializeBip143Preimage txBid 0 scriptCode 0x43, serializeBip143Preimage txUnder 0 scriptCode 0x43) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der newBidderPriv (ANF.Eval.Crypto.hash256 pre) 0x43
+        let sigU := testOnlyInsecureK1SignSecp256k1Der newBidderPriv (ANF.Eval.Crypto.hash256 preU) 0x43
+        out := out ++ mkThreeExports "Auction.bid" "stateful-auction-bid" deployedBytes txBid txUnder
+          [.bytes codeBytes, .bytes sig, .bytes newBidderPub, .bigint 1500, .bigint 2500, .bytes pre]
+          [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes newBidderPub, .bigint 1500, .bigint 2500, .bytes pre]
+          [.bytes codeBytes, .bytes sigU, .bytes newBidderPub, .bigint 900, .bigint 1900, .bytes preU] (some 0)
+      -- 3. Auction.close
+      let txClose : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x25, prevVout := 0, prevSatoshis := 2500, sequence := 0xfffffffe }]
+          outputs := [{ satoshis := 2400, lockingScript := ByteArray.mk #[0x51] }]
+          locktime := 500 }
+      let txEarly : SpendingTx := { txClose with locktime := 499 }
+      if let (some pre, some preE) := (serializeBip143Preimage txClose 0 scriptCode 0x41, serializeBip143Preimage txEarly 0 scriptCode 0x41) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
+        let sigE := testOnlyInsecureK1SignSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 preE) 0x41
+        out := out ++ mkThreeExports "Auction.close" "stateful-auction-close" deployedBytes txClose txEarly
+          [.bytes sig, .bytes pre] [.bytes (tamperDerSig sig), .bytes pre] [.bytes sigE, .bytes preE] (some 1)
+  -- 4 & 5. SimpleNFT.transfer & SimpleNFT.burn
+  let ownerPriv : Int := 7
+  let ownerPub := ecEncodeCompressed (ecMulGen ownerPriv)
+  let newOwnerPub := ecEncodeCompressed (ecMulGen 8)
+  let attackerPriv : Int := 9
+  let nftTokenId := ByteArray.mk #[0x4e, 0x46, 0x54, 0x01]
+  let nftMeta := ByteArray.mk #[0x69, 0x70, 0x66, 0x73]
+  if let .ok hex := Pipeline.compileHexSafe (lowerStatefulContract (shippedSimpleNftContract nftTokenId nftMeta)) then
+    if let some codeBytes := CompileHexSafeCapstone.hexToBytes hex then
+      let deployedBytes := assembleDeployedLockingScript codeBytes (some ownerPub)
+      let nextLocking := assembleDeployedLockingScript codeBytes (some newOwnerPub)
+      let csOff := initialCodeSepOffset codeBytes
+      let scriptCode := deployedBytes.extract csOff deployedBytes.size
+      let txTr : SpendingTx :=
+        { version := 1
+          inputs :=
+            [ { prevTxid := dummyTxid32 0x33, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
+            , { prevTxid := dummyTxid32 0x34, prevVout := 1, prevSatoshis := 500, sequence := 0xffffffff } ]
+          outputs := [{ satoshis := 1000, lockingScript := nextLocking }]
+          locktime := 0 }
+      let txWrong : SpendingTx := { txTr with outputs := [{ satoshis := 1000, lockingScript := deployedBytes }] }
+      let zeroPkh := ByteArray.mk (Array.replicate 20 0)
+      if let (some pre, some preW) := (serializeBip143Preimage txTr 0 scriptCode 0x41, serializeBip143Preimage txWrong 0 scriptCode 0x41) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
+        let sigW := testOnlyInsecureK1SignSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preW) 0x41
+        out := out ++ mkThreeExports "SimpleNFT.transfer" "stateful-nft-transfer" deployedBytes txTr txWrong
+          [.bytes codeBytes, .bytes sig, .bytes newOwnerPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes newOwnerPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes sigW, .bytes newOwnerPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preW] (some 0)
+      let txBurn : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x35, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 900, lockingScript := ByteArray.mk #[0x51] }]
+          locktime := 0 }
+      if let some pre := serializeBip143Preimage txBurn 0 scriptCode 0x41 then
+        let d := ANF.Eval.Crypto.hash256 pre
+        let sig := testOnlyInsecureK1SignSecp256k1Der ownerPriv d 0x41
+        let aSig := testOnlyInsecureK1SignSecp256k1Der attackerPriv d 0x41
+        out := out ++ mkThreeExports "SimpleNFT.burn" "stateful-nft-burn" deployedBytes txBurn txBurn
+          [.bytes sig, .bytes pre] [.bytes (tamperDerSig sig), .bytes pre] [.bytes aSig, .bytes pre] (some 1)
+  -- 6, 7 & 8. FungibleToken.transfer, send, merge
+  let ftAlicePriv : Int := 11
+  let ftAlicePub := ecEncodeCompressed (ecMulGen ftAlicePriv)
+  let ftBobPub := ecEncodeCompressed (ecMulGen 12)
+  let ftTokenId := ByteArray.mk #[0x46, 0x54, 0x01]
+  if let .ok hex := Pipeline.compileHexSafe (lowerStatefulContract (shippedFungibleTokenContract ftTokenId)) then
+    if let some codeBytes := CompileHexSafeCapstone.hexToBytes hex then
+      let stateOf (pk : ByteArray) (bal mergeBal : Int) : ByteArray :=
+        pk ++ ANF.Eval.Crypto.numToBinFixed bal 8 ++ ANF.Eval.Crypto.numToBinFixed mergeBal 8
+      let zeroPkh := ByteArray.mk (Array.replicate 20 0)
+      let csOff := initialCodeSepOffset codeBytes
+      -- transfer
+      let depTr := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 0))
+      let outBob := assembleDeployedLockingScript codeBytes (some (stateOf ftBobPub 400 0))
+      let outAlice := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 600 0))
+      let outInf := assembleDeployedLockingScript codeBytes (some (stateOf ftBobPub 401 0))
+      let txFtTr : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x44, prevVout := 0, prevSatoshis := 2500, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 1000, lockingScript := outBob }, { satoshis := 1000, lockingScript := outAlice }]
+          locktime := 0 }
+      let txFtInf : SpendingTx :=
+        { txFtTr with outputs := [{ satoshis := 1000, lockingScript := outInf }, { satoshis := 1000, lockingScript := outAlice }] }
+      let scTr := depTr.extract csOff depTr.size
+      if let (some pre, some preI) := (serializeBip143Preimage txFtTr 0 scTr 0x41, serializeBip143Preimage txFtInf 0 scTr 0x41) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+        let sigI := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 preI) 0x41
+        out := out ++ mkThreeExports "FungibleToken.transfer" "stateful-ft-transfer" depTr txFtTr txFtInf
+          [.bytes codeBytes, .bytes sig, .bytes ftBobPub, .bigint 400, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes ftBobPub, .bigint 400, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes sigI, .bytes ftBobPub, .bigint 400, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preI] (some 0)
+      -- send
+      let depSend := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 700 300))
+      let outSendBob := assembleDeployedLockingScript codeBytes (some (stateOf ftBobPub 1000 0))
+      let outSendShort := assembleDeployedLockingScript codeBytes (some (stateOf ftBobPub 999 0))
+      let txSend : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x45, prevVout := 0, prevSatoshis := 1500, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 1000, lockingScript := outSendBob }]
+          locktime := 0 }
+      let txSendShort : SpendingTx := { txSend with outputs := [{ satoshis := 1000, lockingScript := outSendShort }] }
+      let scSend := depSend.extract csOff depSend.size
+      if let (some pre, some preS) := (serializeBip143Preimage txSend 0 scSend 0x41, serializeBip143Preimage txSendShort 0 scSend 0x41) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+        let sigS := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 preS) 0x41
+        out := out ++ mkThreeExports "FungibleToken.send" "stateful-ft-send" depSend txSend txSendShort
+          [.bytes codeBytes, .bytes sig, .bytes ftBobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes ftBobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes sigS, .bytes ftBobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preS] (some 1)
+      -- merge
+      let depMerge := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 0))
+      let compDep := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 200 50))
+      let otherParentTx : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x51, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 1000, lockingScript := compDep }]
+          locktime := 0 }
+      let otherParentTxBytes := serializeSpendingTx otherParentTx
+      let companionTxid := txidOf otherParentTx
+      let outMerged := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 250))
+      let outMergeInf := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 251))
+      let txMerge : SpendingTx :=
+        { version := 1
+          inputs :=
+            [ { prevTxid := dummyTxid32 0x55, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
+            , { prevTxid := companionTxid, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
+          outputs := [{ satoshis := 1000, lockingScript := outMerged }]
+          locktime := 0 }
+      let txMergeInf : SpendingTx := { txMerge with outputs := [{ satoshis := 1000, lockingScript := outMergeInf }] }
+      let allPrevouts := serializeAllPrevouts txMerge.inputs
+      let scMerge := depMerge.extract csOff depMerge.size
+      if let (some pre, some preI) := (serializeBip143Preimage txMerge 0 scMerge 0x41, serializeBip143Preimage txMergeInf 0 scMerge 0x41) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+        let sigI := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 preI) 0x41
+        out := out ++ mkThreeExports "FungibleToken.merge" "stateful-ft-merge" depMerge txMerge txMergeInf
+          [.bytes codeBytes, .bytes sig, .bigint 250, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes (tamperDerSig sig), .bigint 250, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+          [.bytes codeBytes, .bytes sigI, .bigint 251, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preI] (some 2)
+  -- 9. Escrow.release
+  let buyerPriv : Int := 13
+  let sellerPriv : Int := 14
+  let arbiterPriv : Int := 15
+  let buyerPub := ecEncodeCompressed (ecMulGen buyerPriv)
+  let sellerPub := ecEncodeCompressed (ecMulGen sellerPriv)
+  let arbiterPub := ecEncodeCompressed (ecMulGen arbiterPriv)
+  if let .ok hex := Pipeline.compileHexSafe (shippedEscrowProg buyerPub sellerPub arbiterPub) then
+    if let some codeBytes := CompileHexSafeCapstone.hexToBytes hex then
+      let txEsc : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x66, prevVout := 0, prevSatoshis := 5000, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 4800, lockingScript := ByteArray.mk #[0x51] }]
+          locktime := 0 }
+      let csOff := initialCodeSepOffset codeBytes
+      let scEsc := codeBytes.extract csOff codeBytes.size
+      if let some pre := serializeBip143Preimage txEsc 0 scEsc 0x41 then
+        let d := ANF.Eval.Crypto.hash256 pre
+        let sSig := testOnlyInsecureK1SignSecp256k1Der sellerPriv d 0x41
+        let aSig := testOnlyInsecureK1SignSecp256k1Der arbiterPriv d 0x41
+        let bSig := testOnlyInsecureK1SignSecp256k1Der buyerPriv d 0x41
+        out := out ++ mkThreeExports "Escrow.release" "escrow-2of2" codeBytes txEsc txEsc
+          [.bytes sSig, .bytes aSig] [.bytes sSig, .bytes (tamperDerSig aSig)] [.bytes bSig, .bytes aSig] (some 0)
+  -- 10. CovenantVault.spend
+  let vOwnerPriv : Int := 17
+  let vOwnerPub := ecEncodeCompressed (ecMulGen vOwnerPriv)
+  let vRecipPub := ecEncodeCompressed (ecMulGen 18)
+  let vRecipPkh := ANF.Eval.Crypto.hash160 vRecipPub
+  if let .ok hex := Pipeline.compileHexSafe (shippedCovenantVaultProg vOwnerPub vRecipPkh 5000) then
+    if let some codeBytes := CompileHexSafeCapstone.hexToBytes hex then
+      let p2pkhOut := ByteArray.mk #[0x76, 0xa9, 0x14] ++ vRecipPkh ++ ByteArray.mk #[0x88, 0xac]
+      let txV : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x77, prevVout := 0, prevSatoshis := 6000, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 5000, lockingScript := p2pkhOut }]
+          locktime := 0 }
+      let txVUnder : SpendingTx := { txV with outputs := [{ satoshis := 4999, lockingScript := p2pkhOut }] }
+      let csOff := firstCodeSepEndOffset codeBytes
+      let scPostCs := codeBytes.extract csOff codeBytes.size
+      if let (some preSig, some prePT, some preSigU, some prePTU) :=
+          (serializeBip143Preimage txV 0 codeBytes 0x41,
+           serializeBip143Preimage txV 0 scPostCs 0x41,
+           serializeBip143Preimage txVUnder 0 codeBytes 0x41,
+           serializeBip143Preimage txVUnder 0 scPostCs 0x41) then
+        let sig := testOnlyInsecureK1SignSecp256k1Der vOwnerPriv (ANF.Eval.Crypto.hash256 preSig) 0x41
+        let sigU := testOnlyInsecureK1SignSecp256k1Der vOwnerPriv (ANF.Eval.Crypto.hash256 preSigU) 0x41
+        out := out ++ mkThreeExports "CovenantVault.spend" "covenant-mid-codesep" codeBytes txV txVUnder
+          [.bytes sig, .bytes prePT] [.bytes (tamperDerSig sig), .bytes prePT] [.bytes sigU, .bytes prePTU] none
+  return out
+
 /-- Run all 10 concrete end-to-end strict-BSV ECDSA-signed spend witnesses + decompression parity check. -/
 def runAllConcreteSpendWitnesses : Bool × List ConcreteWitnessReport :=
   let decompAnySOk := ecDecompressPubKeyRaw anySPubKey == some (makePoint anySPubX anySPubY)
