@@ -612,22 +612,18 @@ type Escrow struct {
     Arbiter runar.PubKey `runar:"readonly"`
 }
 
-func (c *Escrow) ReleaseBySeller(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Seller))
+func (c *Escrow) Release(sellerSig runar.Sig, arbiterSig runar.Sig) {
+    runar.Assert(runar.CheckSig(sellerSig, c.Seller))
+    runar.Assert(runar.CheckSig(arbiterSig, c.Arbiter))
 }
 
-func (c *Escrow) ReleaseByArbiter(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Arbiter))
-}
-
-func (c *Escrow) RefundToBuyer(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Buyer))
-}
-
-func (c *Escrow) RefundByArbiter(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Arbiter))
+func (c *Escrow) Refund(buyerSig runar.Sig, arbiterSig runar.Sig) {
+    runar.Assert(runar.CheckSig(buyerSig, c.Buyer))
+    runar.Assert(runar.CheckSig(arbiterSig, c.Arbiter))
 }
 ```
+
+Each path needs two signatures, so no single party can spend alone. The contract does not enforce who is paid. The three keys must be distinct and independently controlled; the contract does not check it. There is no timeout: if the arbiter's key is lost, or the other parties refuse to sign, the funds stay locked.
 
 ### Auction
 
@@ -776,7 +772,7 @@ Go uses PascalCase for exported identifiers. The parser converts to camelCase fo
 | `PubKeyHash` (field) | `pubKeyHash` (property) |
 | `HighestBidder` (field) | `highestBidder` (property) |
 | `Unlock` (method) | `unlock` (method) |
-| `ReleaseBySeller` (method) | `releaseBySeller` (method) |
+| `Release` (method) | `release` (method) |
 
 Unexported identifiers (lowercase first letter) are kept as-is.
 

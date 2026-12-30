@@ -75,6 +75,7 @@ class Escrow extends SmartContract {
 - **`release`**: needs the seller's and the arbiter's signatures.
 - **`refund`**: needs the buyer's and the arbiter's signatures.
 - The contract does not enforce who is paid. The two signers build and verify the payout transaction.
+- The three keys must be distinct and independently controlled; the contract does not check it. There is no timeout: if the arbiter's key is lost, or the other parties refuse to sign, the funds stay locked.
 - Each signature is its own parameter. A `Sig` value can be consumed only once, so `checkSig(sig, a) || checkSig(sig, b)` does not compile.
 
 Because this contract has two public methods, the compiler generates a dispatch table. The unlocking script includes a method index (`0n` for `release`, `1n` for `refund`) in addition to the signatures.

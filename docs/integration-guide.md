@@ -468,8 +468,8 @@ For `Counter.increment` that is `<_codePart> <_newAmount> <txPreimage> <method s
 For contracts with multiple public methods, the unlocking script includes a method selector index:
 
 ```typescript
-// Escrow has 4 methods: releaseBySeller(0), releaseByArbiter(1), refundToBuyer(2), refundByArbiter(3)
-const unlock = contract.buildUnlockingScript('releaseByArbiter', [sigHex]);
+// Escrow has 2 methods: release(0), refund(1). Each takes two signatures.
+const unlock = contract.buildUnlockingScript('refund', [buyerSigHex, arbiterSigHex]);
 // Internally appends OP_1 (method index 1) after the arguments
 ```
 

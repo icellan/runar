@@ -603,23 +603,19 @@ pub struct Escrow {
 }
 
 impl Escrow {
-    pub fn release_by_seller(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.seller));
+    pub fn release(&self, seller_sig: &Sig, arbiter_sig: &Sig) {
+        assert!(check_sig(seller_sig, &self.seller));
+        assert!(check_sig(arbiter_sig, &self.arbiter));
     }
 
-    pub fn release_by_arbiter(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.arbiter));
-    }
-
-    pub fn refund_to_buyer(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.buyer));
-    }
-
-    pub fn refund_by_arbiter(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.arbiter));
+    pub fn refund(&self, buyer_sig: &Sig, arbiter_sig: &Sig) {
+        assert!(check_sig(buyer_sig, &self.buyer));
+        assert!(check_sig(arbiter_sig, &self.arbiter));
     }
 }
 ```
+
+Each path needs two signatures, so no single party can spend alone. The contract does not enforce who is paid. The three keys must be distinct and independently controlled; the contract does not check it. There is no timeout: if the arbiter's key is lost, or the other parties refuse to sign, the funds stay locked.
 
 ---
 
@@ -629,7 +625,7 @@ impl Escrow {
 |-------------------|-----------------|
 | `pub_key_hash` | `pubKeyHash` |
 | `highest_bidder` | `highestBidder` |
-| `release_by_seller` | `releaseBySeller` |
+| `seller_sig` | `sellerSig` |
 | `tx_preimage` | `txPreimage` |
 
 Type names and struct names remain PascalCase (unchanged).

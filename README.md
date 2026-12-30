@@ -424,7 +424,7 @@ Selected example contracts demonstrate the major contract patterns implemented a
 |----------|---------|----------|-------------|
 | [P2PKH](examples/ts/p2pkh/) | Pay-to-Public-Key-Hash | No | No |
 | [R1K1Wallet](examples/ts/r1-k1-wallet/) | P-256 hardware key with K1 recovery | No | Yes (2 paths) |
-| [Escrow](examples/ts/escrow/) | Multi-party authorization | No | Yes (4 paths) |
+| [Escrow](examples/ts/escrow/) | Multi-party authorization | No | Yes (2 paths) |
 | [Counter](examples/ts/stateful-counter/) | Stateful state machine | Yes | Yes |
 | [Auction](examples/ts/auction/) | Bidding with deadline | Yes | Yes |
 | [CovenantVault](examples/ts/covenant-vault/) | Spending constraints | No | No |
