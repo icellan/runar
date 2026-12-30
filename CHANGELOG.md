@@ -1052,6 +1052,7 @@ and weak-coverage-kind policies.
 - The Rust format guide documents that a `0x` hex token is a ByteString (F-1970).
 - The post-quantum analysis and the language reference warn that a WOTS+ key must never sign twice; they no longer call
   one-time use a natural fit for UTXOs (F-1348).
+- The language reference explains what partial SHA-256 verification does and does not prove (F-1462).
 
 ## [1.0.0-rc.1] — 2026-06-22
 

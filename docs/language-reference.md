@@ -614,6 +614,21 @@ helper as an `if`/`else`, or as guards at its top level. The full rule is in
 | `blake3Compress` | `(chainingValue: ByteString, block: ByteString) => ByteString` | BLAKE3 single-block compression. Takes a 32-byte chaining value and a 64-byte block, returns the 32-byte hash. Hardcodes blockLen=64, counter=0, flags=11 (CHUNK_START\|CHUNK_END\|ROOT), so it cannot chain blocks or compress tree parent nodes. Inlines ~10,000 opcodes (~11 KB). |
 | `blake3Hash` | `(message: ByteString) => ByteString` | BLAKE3 hash for messages up to 64 bytes. Zero-pads the message to 64 bytes and calls the compression function with the BLAKE3 IV as the chaining value and the real message length as blockLen. Returns the 32-byte hash. |
 
+#### Using partial SHA-256 safely
+
+`sha256Compress` and `sha256Finalize` do not check how the midstate was produced. Matching a digest with them shows
+that the spender knows a midstate and a tail that lead to it, not the whole message.
+
+- **Trusted digest.** Compare the result with a digest the spender cannot choose. If the spender supplies the digest,
+  any consistent midstate, tail and length pass, because the script cannot check that the midstate was reached from the
+  SHA-256 initial value.
+- **The split is not unique.** One message can be presented as different midstate and `remaining` pairs, for example
+  with 2 or with 66 bytes left. Parse fields of `remaining` from its end, or constrain `msgBitLen` and `len(remaining)`
+  so only one split is accepted.
+- **Length extension.** Anyone who knows `sha256(m)` and the length of `m` can compute the digest of `m`, its padding
+  and further bytes, without knowing `m`. Do not use `sha256(secret || data)` to authenticate data.
+- **Domain.** `remaining` is 0 to 119 bytes; 120 or more aborts the script.
+
 ### Byte Operations
 
 | Function | Signature | Opcode(s) |
