@@ -170,12 +170,16 @@ def valueIsWFAux (fuel : Nat) (env : ScopeEnv) : ANFValue → Bool
       | 0 => false
       | f + 1 =>
           env.resolves cond && bindingsAreWFAux f env t && bindingsAreWFAux f env e
-  | .loop _ body iterVar _ _ =>
+  | .loop _ body iterVar _ step =>
       match fuel with
       | 0 => false
-      | f + 1 => bindingsAreWFAux f (env.addParam iterVar) body
+      | f + 1 =>
+          -- F-0415: loop step must be 1 or -1.
+          (step == 1 || step == -1) && bindingsAreWFAux f (env.addParam iterVar) body
   | .assert v => env.resolves v
-  | .updateProp _ v => env.resolves v
+  | .updateProp propName v =>
+      -- F-0164: target must be a declared non-readonly property.
+      env.props.contains propName && !env.readonlyProps.contains propName && env.resolves v
   | .getStateScript => true
   | .checkPreimage p _ _ => env.resolves p
   | .deserializeState p => env.resolves p
@@ -349,19 +353,140 @@ def propertyIsWF (p : ANFProperty) : Bool :=
   | none   => true
   | some c => constIsLiteral c
 
+/-- F-0164 S1/S2: list has no duplicate names. -/
+def namesUnique : List String → Bool
+  | [] => true
+  | x :: rest => !rest.contains x && namesUnique rest
+
+/-- F-0171: compiler-injected parameter names that a method body must never rebind. -/
+def isInjectedParamName (stateful : Bool) (name : String) : Bool :=
+  (stateful && name == "txPreimage") ||
+  name == "_changePKH" ||
+  name == "_changeAmount" ||
+  name == "_newAmount" ||
+  name == "_serialisedOutputs" ||
+  (name.startsWith "_prevOutScript_" &&
+    let suf := name.drop 15
+    !suf.isEmpty && suf.all Char.isDigit)
+
+/-- F-0128: scan a method (and its reachable private helpers) for sighash-sensitive
+preimage reads and output commitments, mirroring `passes/ir-sighash-usage.ts`. -/
+structure SighashScan where
+  hasHashPrevouts : Bool := false
+  hasHashSequence : Bool := false
+  hasHashOutputs  : Bool := false
+  hasPrevoutScript : Bool := false
+  hasOutputAssert : Bool := false
+  stateOutputs    : Nat := 0
+  dataOutputs     : Nat := 0
+  checkPreimageFlags : List Nat := []
+  deriving Repr
+
+private def isPrevOutScriptWitness (name : String) : Bool :=
+  name.startsWith "_prevOutScript_" &&
+    let suf := name.drop 15
+    !suf.isEmpty && suf.all Char.isDigit
+
+private def scanBindingsSighashAux (privates : List ANFMethod) :
+    Nat → Bool → List String → List ANFBinding → SighashScan → SighashScan
+  | 0, _, _, _, acc => acc
+  | _, _, _, [], acc => acc
+  | f + 1, inHelper, visiting, b :: rest, acc =>
+      let acc1 :=
+        match b.value with
+        | .call fn _ =>
+            { acc with
+              hasHashPrevouts := acc.hasHashPrevouts || fn == "extractHashPrevouts"
+              hasHashSequence := acc.hasHashSequence || fn == "extractHashSequence"
+              hasHashOutputs  := acc.hasHashOutputs || fn == "extractOutputHash" || fn == "extractOutputs" }
+        | .loadParam n =>
+            { acc with
+              hasPrevoutScript := acc.hasPrevoutScript || isPrevOutScriptWitness n
+              hasOutputAssert  := acc.hasOutputAssert || n == "_serialisedOutputs" }
+        | .addOutput _ _ _ | .addRawOutput _ _ =>
+            if inHelper then acc else { acc with stateOutputs := acc.stateOutputs + 1 }
+        | .addDataOutput _ _ =>
+            if inHelper then acc else { acc with dataOutputs := acc.dataOutputs + 1 }
+        | .checkPreimage _ (some fl) _ =>
+            { acc with checkPreimageFlags := fl :: acc.checkPreimageFlags }
+        | .methodCall _ mName _ =>
+            if visiting.contains mName then acc
+            else match privates.find? (·.name == mName) with
+              | some target =>
+                  scanBindingsSighashAux privates f true (mName :: visiting) target.body acc
+              | none => acc
+        | .ifVal _ t e _ =>
+            let accT := scanBindingsSighashAux privates f inHelper visiting t acc
+            scanBindingsSighashAux privates f inHelper visiting e accT
+        | .loop _ body _ _ _ =>
+            scanBindingsSighashAux privates f inHelper visiting body acc
+        | _ => acc
+      scanBindingsSighashAux privates f inHelper visiting rest acc1
+
+private def hasStateContinuationInBody : Nat → List ANFBinding → Bool
+  | 0, _ => false
+  | _, [] => false
+  | f + 1, b :: rest =>
+      let here :=
+        match b.value with
+        | .updateProp _ _ | .addOutput _ _ _ | .addRawOutput _ _ | .addDataOutput _ _ => true
+        | .ifVal _ t e _ => hasStateContinuationInBody f t || hasStateContinuationInBody f e
+        | .loop _ body _ _ _ => hasStateContinuationInBody f body
+        | _ => false
+      here || hasStateContinuationInBody f rest
+
+/-- Check F-0128 `@sighash` field-usage rules for a given `sigHashType` mode. -/
+def sighashModeUsageOK (stateful : Bool) (scan : SighashScan) (needsContinuation : Bool) (mode : Nat) : Bool :=
+  let base := mode &&& 0x1f
+  let acp := (mode &&& 0x80) != 0
+  let acpOk := !acp || (!scan.hasHashPrevouts && !scan.hasPrevoutScript)
+  let seqOk := (base == 1 && !acp) || !scan.hasHashSequence
+  let noneOk :=
+    base != 2 ||
+      (!needsContinuation && !scan.hasHashOutputs && !scan.hasOutputAssert &&
+       scan.stateOutputs + scan.dataOutputs == 0)
+  let singleOk :=
+    base != 3 ||
+      (!scan.hasOutputAssert &&
+        let mutateOnly := needsContinuation && scan.stateOutputs == 0 && scan.dataOutputs == 0
+        let stOut := if scan.stateOutputs > 0 then scan.stateOutputs else if needsContinuation then 1 else 0
+        let committed := stOut + scan.dataOutputs
+        mutateOnly || committed ≤ 1)
+  let _ := stateful
+  acpOk && seqOk && noneOk && singleOk
+
+/-- F-0128: every `checkPreimage` with an explicit `sighashFlag` in a public method
+must respect the sighash field-usage rules. -/
+def methodSighashUsageOK (p : ANFProgram) (m : ANFMethod) : Bool :=
+  if !m.isPublic then true
+  else
+    let privates := p.methods.filter (fun q => !q.isPublic && q.name != "constructor")
+    let scan := scanBindingsSighashAux privates 1000 false [] m.body {}
+    let stateful := p.methods.any (fun q => q.isPublic && q.params.any (·.name == "txPreimage"))
+    let needsContinuation := stateful && hasStateContinuationInBody 1000 m.body
+    scan.checkPreimageFlags.all (sighashModeUsageOK stateful scan needsContinuation)
+
 /--
 The full method-level WF check: build the initial scope from contract
 properties + method parameters, then recurse over the body.
 -/
-def methodIsWF (props : List ANFProperty) (m : ANFMethod) (implicitParams : List String := []) : Bool :=
+def methodIsWF (props : List ANFProperty) (m : ANFMethod) (implicitParams : List String := [])
+    (stateful : Bool := false) : Bool :=
   let propNames := props.map ANFProperty.name
-  let readonlyProps := (props.filter (·.readonly)).map ANFProperty.name
+  -- Constructors initialize readonly properties via `update_prop`; non-constructor
+  -- methods may never `update_prop` a readonly property (F-0164).
+  let readonlyProps :=
+    if m.name == "constructor" then []
+    else (props.filter (·.readonly)).map ANFProperty.name
   let env : ScopeEnv :=
     { params := m.params.map (·.name) ++ implicitParams
       props := propNames ++ implicitParams
       defined := []
       readonlyProps := readonlyProps }
-  bindingsAreWF env m.body && methodSSAUnique m
+  namesUnique (m.params.map (·.name))
+    && !(collectAllBindingNames m.body).any (isInjectedParamName stateful)
+    && bindingsAreWF env m.body
+    && methodSSAUnique m
 
 /--
 Implicit parameters a method may reference without declaring them. A
@@ -383,8 +508,10 @@ def privateImplicitParams (p : ANFProgram) (m : ANFMethod) : List String :=
 
 /-- Top-level well-formedness for an entire ANF program. -/
 def programIsWF (p : ANFProgram) : Bool :=
-  p.properties.all propertyIsWF
-    && p.methods.all (fun m => methodIsWF p.properties m (privateImplicitParams p m))
+  let stateful := p.methods.any (fun q => q.isPublic && q.params.any (·.name == "txPreimage"))
+  namesUnique (p.properties.map ANFProperty.name)
+    && p.properties.all propertyIsWF
+    && p.methods.all (fun m => methodIsWF p.properties m (privateImplicitParams p m) stateful && methodSighashUsageOK p m)
 
 /-! ## Predicate form
 
@@ -410,13 +537,13 @@ proof is by definitional unfolding — the recursive Boolean checker
 -/
 theorem wf_implies_def_before_use
     (p : ANFProgram) (h : ANF p) :
-    ∀ m, m ∈ p.methods → methodIsWF p.properties m (privateImplicitParams p m) = true := by
+    ∀ m, m ∈ p.methods →
+      methodIsWF p.properties m (privateImplicitParams p m)
+        (p.methods.any (fun q => q.isPublic && q.params.any (·.name == "txPreimage"))) = true := by
   intro m hm
   unfold ANF programIsWF at h
-  -- Decompose the conjunction; the second conjunct says all methods are WF.
-  have hMethods : p.methods.all (fun m => methodIsWF p.properties m (privateImplicitParams p m)) = true :=
-    (Bool.and_eq_true _ _).mp h |>.2
-  exact (List.all_eq_true.mp hMethods) m hm
+  have hMethods := ((Bool.and_eq_true _ _).mp h).2
+  exact ((Bool.and_eq_true _ _).mp ((List.all_eq_true.mp hMethods) m hm)).1
 
 /--
 If a program is WF, then within each method body the SSA temporary
@@ -429,7 +556,7 @@ theorem wf_implies_no_duplicate_tN
   intro m hm
   have hM := wf_implies_def_before_use p h m hm
   unfold methodIsWF at hM
-  exact (Bool.and_eq_true _ _).mp hM |>.2
+  exact ((Bool.and_eq_true _ _).mp hM).2
 
 end WF
 end RunarVerification.ANF

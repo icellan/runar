@@ -649,8 +649,7 @@ export class GssKeepInt extends StatefulSmartContract {
   },
   {
     name: 'f0048-gss-keep-bool',
-    // Byte-exact parity with TS reference (`flag: boolean` mutable prop; CompSim bool-state gate tracked separately).
-    expectCertified: false,
+    expectCertified: true,
     src: `
 import { StatefulSmartContract, assert, len } from 'runar-lang';
 export class GssKeep extends StatefulSmartContract {
@@ -947,11 +946,9 @@ export class X0005X5L extends SmartContract {
 `,
   },
   {
-    // Single-arm void-if with unused branch-local `i` leaves 1 residue slot in `thn`
-    // (padded with OP_0 in `els`): 100% byte-exact with TS; outside `checkIfValPost`'s
-    // zero-residue empty-else certifier fragment (certified two-arm twin below).
+    // Wave 84: certified via 1-slot `.dead` branch-local residue admission in `checkIfValPost`.
     name: 'x0005-arm-local',
-    expectCertified: false,
+    expectCertified: true,
     src: `
 import { SmartContract, assert } from 'runar-lang';
 export class X0005ArmLocal extends SmartContract {
@@ -982,10 +979,9 @@ export class X0005ArmLocalCert extends SmartContract {
 `,
   },
   {
-    // Single-arm void-if with unused branch-local `i` shadowing caller param `i`:
-    // 100% byte-exact with TS; outside empty-else residue certifier fragment.
+    // Wave 84: certified via 1-slot `.dead` branch-local residue admission in `checkIfValPost`.
     name: 'x0005-arm-local-param',
-    expectCertified: false,
+    expectCertified: true,
     src: `
 import { SmartContract, assert } from 'runar-lang';
 export class X0005ArmLocalParam extends SmartContract {
@@ -1408,7 +1404,7 @@ try {
     }
     const f52Cases = [
       { name: 'f0052-zero-mutable-cso', anf: zeroMutableIr(twinRes.anf, false), expectCertified: true },
-      { name: 'f0052-zero-mutable-csoh', anf: zeroMutableIr(twinRes.anf, true), expectCertified: false },
+      { name: 'f0052-zero-mutable-csoh', anf: zeroMutableIr(twinRes.anf, true), expectCertified: true },
       { name: 'f0052-has-state-twin', anf: twinRes.anf, expectCertified: true },
     ];
     const irLines: string[] = [];

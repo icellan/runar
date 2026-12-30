@@ -107,10 +107,20 @@ structure Outcome where
   label : String
   deriving BEq, Repr
 
-/-- Direct VERIFIED tier — structural-ref fragment, single public
-method, all static premises of the A15 capstone discharge unconditionally. -/
+/-- Direct VERIFIED tier — certified directly on the fixture's own ANF IR without
+substituting canonical dummy constructor arguments. -/
+def Outcome.verifiedDirect : Outcome :=
+  ⟨"VERIFIED-direct"⟩
+
+/-- Canonical-constructor VERIFIED tier — template fixture with unbound readonly constructor
+properties certified under `CompSim.bindCanonicalCtorProps` (deployment-level verification
+re-checks concrete bound constructor args via `runarVerify --require-direct` / `--verify-deployed`). -/
+def Outcome.verifiedCanonicalCtor : Outcome :=
+  ⟨"VERIFIED-canonical-ctor"⟩
+
+/-- Legacy alias for backwards compatibility. -/
 def Outcome.verified : Outcome :=
-  ⟨"VERIFIED"⟩
+  Outcome.verifiedDirect
 
 /-- Phase D per-family sub-omnibus tiers (Tier 1 O1 split, 2026-05-17). -/
 def Outcome.verifiedModuloArithCodegen : Outcome :=
@@ -201,24 +211,25 @@ def checkFixture (irJson : String) : Outcome :=
           match anfPublic with
           | []      => Outcome.deferredNoPublicMethod
           | [anfM]  =>
-              -- Wave 66: gate `Outcome.verified` strictly on `VerifierSoundness.checkStrictVerifyKind`
-              -- (exact kernel-proved `CompileHexSafeComplete` gate, eliminating raw `compSim*VerifiedB`
-              -- mismatches with `runarVerify`).
+              -- Wave 66 & Wave 85: gate strictly on `VerifierSoundness.checkStrictVerifyKind`
+              -- and distinguish `VERIFIED-direct` vs `VERIFIED-canonical-ctor` explicitly.
               let isStrict (q : ANFProgram) : Bool :=
                 (CompSim.VerifierSoundness.checkStrictVerifyKind q).isSome
               let pDeployed := CompSim.bindCanonicalCtorProps p
-              if isStrict p
-                 || (isStrict pDeployed && (compileSafe pDeployed).isOk) then
-                Outcome.verified
+              if isStrict p then
+                Outcome.verifiedDirect
+              else if isStrict pDeployed && (compileSafe pDeployed).isOk then
+                Outcome.verifiedCanonicalCtor
               else
                 classifyByFamily p anfM
           | anfM :: _ :: _ =>
               let isStrict (q : ANFProgram) : Bool :=
                 (CompSim.VerifierSoundness.checkStrictVerifyKind q).isSome
               let pDeployed := CompSim.bindCanonicalCtorProps p
-              if isStrict p
-                 || (isStrict pDeployed && (compileSafe pDeployed).isOk) then
-                Outcome.verified
+              if isStrict p then
+                Outcome.verifiedDirect
+              else if isStrict pDeployed && (compileSafe pDeployed).isOk then
+                Outcome.verifiedCanonicalCtor
               else
                 classifyByFamily p anfM
 
@@ -229,7 +240,8 @@ becomes one row.
 def groupByOutcome (results : List (String × Outcome)) :
     List (String × List String) :=
   let knownLabels : List String := [
-    Outcome.verified.label,
+    Outcome.verifiedDirect.label,
+    Outcome.verifiedCanonicalCtor.label,
     Outcome.verifiedModuloArithCodegen.label,
     Outcome.verifiedModuloMathByteCallCodegen.label,
     Outcome.verifiedModuloCryptoCallCodegen.label,
@@ -270,7 +282,9 @@ def main : IO Unit := do
   let countOf (o : Outcome) : Nat :=
     results.filter (fun r => r.2 == o) |>.length
 
-  let verifiedCount             := countOf Outcome.verified
+  let verifiedDirectCount       := countOf Outcome.verifiedDirect
+  let verifiedCanonicalCount    := countOf Outcome.verifiedCanonicalCtor
+  let verifiedCount             := verifiedDirectCount + verifiedCanonicalCount
   let arithCount                := countOf Outcome.verifiedModuloArithCodegen
   let mathByteCount             := countOf Outcome.verifiedModuloMathByteCallCodegen
   let cryptoCount               := countOf Outcome.verifiedModuloCryptoCallCodegen
@@ -288,6 +302,8 @@ def main : IO Unit := do
   IO.println s!"PipelineConformance: {total} fixtures"
   IO.println ""
   IO.println s!"  VERIFIED                                       : {verifiedCount}"
+  IO.println s!"    VERIFIED-direct                              : {verifiedDirectCount}"
+  IO.println s!"    VERIFIED-canonical-ctor                      : {verifiedCanonicalCount}"
   IO.println s!"  VERIFIED-modulo-arith-codegen-axioms           : {arithCount}"
   IO.println s!"  VERIFIED-modulo-math-byte-call-codegen-axioms  : {mathByteCount}"
   IO.println s!"  VERIFIED-modulo-crypto-call-codegen-axioms     : {cryptoCount}"
@@ -346,8 +362,8 @@ def main : IO Unit := do
 
   if verifiedCount > 0 then
     IO.println ""
-    IO.println "VERIFIED fixtures:"
+    IO.println s!"VERIFIED fixtures ({verifiedDirectCount} direct, {verifiedCanonicalCount} canonical-ctor):"
     let verifiedNames := results.filterMap (fun (n, o) =>
-      if o == Outcome.verified then some n else none)
+      if o == Outcome.verifiedDirect || o == Outcome.verifiedCanonicalCtor then some n else none)
     for n in verifiedNames.mergeSort (· ≤ ·) do
       IO.println s!"  {n}"

@@ -35,12 +35,12 @@ theorem evalValuePFuel_eq_core (fuel : Nat) (ms : List ANFMethod) (s : State) (v
     | exact absurd rfl (hNM _ _ _)
     | (unfold evalValuePFuel; rfl)
 
-theorem evalValuePFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v : ANFValue)
+theorem evalValuePFuel_bindings_shadow_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v : ANFValue)
     (s s' : State) (val : Value)
     (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
     (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
     (hEv : evalValuePFuel fuel ms s v = .ok (val, s')) :
-    s'.bindings = s.bindings := by
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters := by
   cases v with
   | ifVal c t e r => exact absurd rfl (hNoIf c t e r)
   | loop n b iv st sp => exact absurd rfl (hNoLoop n b iv st sp)
@@ -69,13 +69,21 @@ theorem evalValuePFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v
                           | none => simp [hR] at hEv
                           | some rv =>
                               simp only [hR, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hEv
-                              rw [← hEv.2]
+                              rw [← hEv.2]; exact ⟨rfl, rfl⟩
   | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _
   | call _ _ | assert _ | updateProp _ _ | getStateScript | checkPreimage _ _ _
   | deserializeState _ | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _
   | arrayLiteral _ | rawScript _ _ _ =>
       unfold evalValuePFuel at hEv
-      exact evalValue_bindings_eq_nonNest _ s s' val hNoIf hNoLoop hEv
+      exact evalValue_bindings_shadow_eq_nonNest _ s s' val hNoIf hNoLoop hEv
+
+theorem evalValuePFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v : ANFValue)
+    (s s' : State) (val : Value)
+    (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
+    (hEv : evalValuePFuel fuel ms s v = .ok (val, s')) :
+    s'.bindings = s.bindings :=
+  (evalValuePFuel_bindings_shadow_eq_nonNest fuel ms v s s' val hNoIf hNoLoop hEv).1
 
 /-! ### Part 1a: `evalBindingsPFuel` Constant Folding Preservation -/
 
@@ -84,7 +92,8 @@ mutual
 theorem evalValuePFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMethod) :
     ∀ (v : ANFValue) (s s' : State) (val : Value),
       evalValuePFuel fuel ms s v = .ok (val, s') →
-      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNamesVal v →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | .ifVal cond thn els _, s, s', val, hEv, x, hx => by
       unfold evalValuePFuel at hEv
       cases hC : lookupRef s cond with
@@ -133,9 +142,9 @@ theorem evalValuePFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMetho
           rcases hEv with ⟨_, rfl⟩
           exact runLoopPFuel_preserves_not_boundNames fuel ms count body iv s s1 start step hL x hx
   | .methodCall obj method args, s, s', val, hEv, x, _ => by
-      have hB := evalValuePFuel_bindings_eq_nonNest fuel ms (.methodCall obj method args) s s' val
+      have ⟨hB, hS⟩ := evalValuePFuel_bindings_shadow_eq_nonNest fuel ms (.methodCall obj method args) s s' val
         (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hEv
-      unfold State.lookupBinding; rw [hB]
+      exact ⟨by unfold State.lookupBinding; rw [hB], by rw [hS]; exact .refl _⟩
   | .loadParam _, s, s', val, hEv, x, _
   | .loadProp _, s, s', val, hEv, x, _
   | .loadConst _, s, s', val, hEv, x, _
@@ -152,18 +161,19 @@ theorem evalValuePFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMetho
   | .addDataOutput _ _, s, s', val, hEv, x, _
   | .arrayLiteral _, s, s', val, hEv, x, _
   | .rawScript _ _ _, s, s', val, hEv, x, _ => by
-      have hB := evalValuePFuel_bindings_eq_nonNest fuel ms _ s s' val
+      have ⟨hB, hS⟩ := evalValuePFuel_bindings_shadow_eq_nonNest fuel ms _ s s' val
         (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hEv
-      unfold State.lookupBinding; rw [hB]
+      exact ⟨by unfold State.lookupBinding; rw [hB], by rw [hS]; exact .refl _⟩
 termination_by v _ _ _ _ _ _ => (sizeOf v, 0)
 decreasing_by all_goals (simp_wf; try omega)
 
 theorem evalBindingsPFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMethod) :
     ∀ (bs : List ANFBinding) (s s' : State),
       evalBindingsPFuel fuel ms s bs = .ok s' →
-      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNames bs →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | [], s, s', hEv, _, _ => by
-      rw [evalBindingsPFuel.eq_1, Except.ok.injEq] at hEv; subst hEv; rfl
+      rw [evalBindingsPFuel.eq_1, Except.ok.injEq] at hEv; subst hEv; exact ⟨rfl, .refl _⟩
   | .mk nm bv _ :: rest, s, s', hEv, x, hx => by
       have hne : x ≠ nm := by intro heq; exact hx (by simp [boundNames, heq])
       have hnv : x ∉ boundNamesVal bv := by intro hm; exact hx (by simp [boundNames, hm])
@@ -179,27 +189,28 @@ theorem evalBindingsPFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMe
           have hNe : (nm == x) = false := beq_false_of_ne (Ne.symm hne)
           have hAdd : (s1.addBinding nm val).lookupBinding x = s1.lookupBinding x := by
             simp [State.addBinding, State.lookupBinding, hNe]
-          exact h2.trans (hAdd.trans h1)
+          exact ⟨h2.1.trans (hAdd.trans h1.1), h2.2.trans (List.filter_sublist.trans h1.2)⟩
 termination_by bs _ _ _ _ _ => (sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; try omega)
 
 theorem runLoopPFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMethod) :
     ∀ (rem : Nat) (body : List ANFBinding) (iv : String) (s s' : State) (cur step : Int),
       runLoopPFuel fuel ms rem body iv s cur step = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNames body →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | 0, _, _, s, s', _, _, hEv, _, _ => by
-      unfold runLoopPFuel at hEv; injection hEv with h; subst h; rfl
+      unfold runLoopPFuel at hEv; injection hEv with h; subst h; exact ⟨rfl, .refl _⟩
   | rem + 1, body, iv, s, s', cur, step, hEv, x, hx => by
       unfold runLoopPFuel at hEv
-      cases hB : evalBindingsPFuel fuel ms { s with params := (iv, .vBigint cur) :: s.params } body with
+      cases hB : evalBindingsPFuel fuel ms (s.enterLoopIter iv cur) body with
       | error _ => simp [hB, Bind.bind, Except.bind] at hEv
       | ok s1 =>
           simp only [hB, Bind.bind, Except.bind] at hEv
           have h1 := evalBindingsPFuel_preserves_not_boundNames fuel ms body
-            { s with params := (iv, .vBigint cur) :: s.params } s1 hB x hx
+            (s.enterLoopIter iv cur) s1 hB x hx
           have h2 := runLoopPFuel_preserves_not_boundNames fuel ms rem body iv
-            { s1 with params := s1.params.filter (·.fst != iv) } s' (cur + step) step hEv x hx
-          exact h2.trans h1
+            (s1.exitLoopIter iv) s' (cur + step) step hEv x hx
+          exact ⟨h2.1.trans h1.1, h2.2.trans (State.sublist_erase_of_sublist_cons h1.2)⟩
 termination_by rem body _ _ _ _ _ _ _ => (sizeOf body, rem + 1)
 decreasing_by all_goals (simp_wf; try omega)
 
@@ -235,10 +246,10 @@ private theorem constEnvAgrees_after_foldStepPFuel {fuel : Nat} {ms : List ANFMe
               dsimp only; rw [hLk]
               exact h1.addBinding_delete nm val
           | some tc =>
-              have hS1B : s1.bindings = s.bindings :=
-                evalValuePFuel_bindings_eq_nonNest fuel ms (.loadConst (.refAlias target)) s s1 val
+              have ⟨hS1B, hS1S⟩ :=
+                evalValuePFuel_bindings_shadow_eq_nonNest fuel ms (.loadConst (.refAlias target)) s s1 val
                   (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hEv
-              have h1S : ConstEnvAgrees env s := h1.of_bindings_eq hS1B.symm
+              have h1S : ConstEnvAgrees env s := h1.of_bindings_shadow_eq hS1B.symm hS1S.symm
               obtain ⟨tv, htv, hRef⟩ := h1S.lookupRef_eq hLk
               unfold evalValuePFuel evalValue at hEv
               simp only [hRef, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hEv
@@ -301,16 +312,18 @@ theorem evalValuePFuel_foldValue_eq (p : ANFProgram) :
           | true => simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl; cases hl
           | false =>
               simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hNotT : x ∉ boundNames thn := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCt; cases hCt
               have hNotE : x ∉ boundNames els := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCe; cases hCe
               have hKeep := evalValuePFuel_preserves_not_boundNames fuel p.methods (.ifVal cond thn els res) s s' val hEv x
                 (by simp [boundNamesVal, hNotT, hNotE])
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | fuel, .loop count body iv start step, env, s, h => by
       simp only [foldValue]
       have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
         (h.of_deleteMany (boundNames body)).of_delete iv
+      have hNoIv : ((env.deleteMany (boundNames body)).delete iv).lookup iv = none := by
+        rw [ConstEnv.lookup_delete]; simp
       have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
         rw [ConstEnv.lookup_delete] at hl
@@ -318,7 +331,7 @@ theorem evalValuePFuel_foldValue_eq (p : ANFProgram) :
         · cases hl
         · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
           simp at hl
-      have hLoop := runLoopPFuel_foldBindings_eq p fuel count body iv ((env.deleteMany (boundNames body)).delete iv) hDisj s start step hBodyEnv
+      have hLoop := runLoopPFuel_foldBindings_eq p fuel count body iv ((env.deleteMany (boundNames body)).delete iv) hNoIv hDisj s start step hBodyEnv
       refine ⟨?_, ?_⟩
       · unfold evalValuePFuel; simp only [Bind.bind, Except.bind, hLoop.1]
       · intro val s' hEv
@@ -330,15 +343,15 @@ theorem evalValuePFuel_foldValue_eq (p : ANFProgram) :
             simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
             have hNotB : x ∉ boundNames body := by
               intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
-            obtain ⟨v, hv, hb⟩ := h x c hl
+            obtain ⟨v, hv, hb, hsh⟩ := h x c hl
             have hKeep := evalValuePFuel_preserves_not_boundNames fuel p.methods (.loop count body iv start step) s s' val hEv x
               (by simpa [boundNamesVal] using hNotB)
-            exact ⟨v, hv, hKeep.trans hb⟩
+            exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | 0, .methodCall obj method args, env, s, h =>
       ⟨by unfold foldValue evalValuePFuel; rfl,
        fun val s' hEv => by simp [evalValuePFuel] at hEv⟩
   | fuel + 1, .methodCall obj method args, env, s, h => by
-      refine ⟨?_, fun val s' hEv => h.of_bindings_eq (evalValuePFuel_bindings_eq_nonNest (fuel + 1) p.methods _ s s' val
+      refine ⟨?_, fun val s' hEv => h.of_bindings_shadow_pair (evalValuePFuel_bindings_shadow_eq_nonNest (fuel + 1) p.methods _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
       unfold foldValue evalValuePFuel
       rw [show (foldConstants p).methods = p.methods.map foldMethod from rfl, lookupMethod_foldConstants]
@@ -412,7 +425,7 @@ theorem evalValuePFuel_foldValue_eq (p : ANFProgram) :
   | fuel, .addDataOutput _ _, env, s, h | fuel, .arrayLiteral _, env, s, h
   | fuel, .rawScript _ _ _, env, s, h =>
       ⟨by unfold foldValue evalValuePFuel; rfl,
-       fun val s' hEv => h.of_bindings_eq (evalValuePFuel_bindings_eq_nonNest fuel p.methods _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValuePFuel_bindings_shadow_eq_nonNest fuel p.methods _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
 termination_by fuel v _ _ _ => (fuel, sizeOf v, 0)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
@@ -455,42 +468,45 @@ decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply 
 
 theorem runLoopPFuel_foldBindings_eq (p : ANFProgram) :
     ∀ (fuel : Nat) (rem : Nat) (body : List ANFBinding) (iv : String) (bodyEnv : ConstEnv),
+      bodyEnv.lookup iv = none →
       (∀ x c, bodyEnv.lookup x = some c → x ∉ boundNames body) →
       ∀ (s : State) (cur step : Int),
         ConstEnvAgrees bodyEnv s →
         runLoopPFuel fuel (foldConstants p).methods rem (foldBindings bodyEnv body).1 iv s cur step =
           runLoopPFuel fuel p.methods rem body iv s cur step ∧
         (∀ s', runLoopPFuel fuel p.methods rem body iv s cur step = .ok s' → ConstEnvAgrees bodyEnv s')
-  | _, 0, _, _, _, _, s, _, _, h =>
+  | _, 0, _, _, _, _, _, s, _, _, h =>
       ⟨by unfold runLoopPFuel; rfl, fun s' hEv => by unfold runLoopPFuel at hEv; injection hEv with hEv; subst hEv; exact h⟩
-  | fuel, n + 1, body, iv, bodyEnv, hDisj, s, cur, step, h => by
+  | fuel, n + 1, body, iv, bodyEnv, hNoIv, hDisj, s, cur, step, h => by
       have hBody := evalBindingsPFuel_foldBindings_eq p fuel body bodyEnv
-        { s with params := (iv, .vBigint cur) :: s.params } h
+        (s.enterLoopIter iv cur) (h.enterLoopIter iv cur hNoIv)
       refine ⟨?_, ?_⟩
       · unfold runLoopPFuel
         simp only [Bind.bind, Except.bind, hBody.1]
-        cases hB : evalBindingsPFuel fuel p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsPFuel fuel p.methods (s.enterLoopIter iv cur) body with
         | error _ => rfl
         | ok s1 =>
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindingsPFuel_preserves_not_boundNames fuel p.methods body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoopPFuel_foldBindings_eq p fuel n body iv bodyEnv hDisj _ (cur + step) step hS1).1
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoopPFuel_foldBindings_eq p fuel n body iv bodyEnv hNoIv hDisj _ (cur + step) step hS1).1
       · intro s' hEv
         unfold runLoopPFuel at hEv
-        cases hB : evalBindingsPFuel fuel p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsPFuel fuel p.methods (s.enterLoopIter iv cur) body with
         | error _ => simp [hB, Bind.bind, Except.bind] at hEv
         | ok s1 =>
             simp only [hB, Bind.bind, Except.bind] at hEv
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindingsPFuel_preserves_not_boundNames fuel p.methods body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoopPFuel_foldBindings_eq p fuel n body iv bodyEnv hDisj _ (cur + step) step hS1).2 s' hEv
-termination_by fuel rem body _ _ _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoopPFuel_foldBindings_eq p fuel n body iv bodyEnv hNoIv hDisj _ (cur + step) step hS1).2 s' hEv
+termination_by fuel rem body _ _ _ _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 end
@@ -528,7 +544,7 @@ theorem pFuelLaws (fuel : Nat) (ms : List ANFMethod) : (pFuelFam fuel ms).Laws w
       Except.bind (evalBindingsPFuel fuel ms _ b) (fun s' => runLoopPFuel fuel ms n b iv _ (cur + step) step)
     rw [runLoopPFuel.eq_2]; rfl
   leafBind s v val s' hNN h :=
-    evalValuePFuel_bindings_eq_nonNest fuel ms v s s' val (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
+    evalValuePFuel_bindings_shadow_eq_nonNest fuel ms v s s' val (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
   safe B s v hS hB := by
     have hNM : ∀ o m a, v ≠ .methodCall o m a := by
       intro o m a heq; subst heq; simp [isSafeToDrop] at hS
@@ -625,12 +641,12 @@ theorem evalValuePSFuel_eq_noCall (fuel : Nat) (ms : List ANFMethod) (s : State)
     | exact absurd rfl (hNM _ _ _)
     | (unfold evalValuePSFuel; rfl)
 
-theorem evalValuePSFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v : ANFValue)
+theorem evalValuePSFuel_bindings_shadow_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v : ANFValue)
     (s s' : State) (val : Value)
     (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
     (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
     (hEv : evalValuePSFuel props uc cp fuel ms s v = .ok (val, s')) :
-    s'.bindings = s.bindings := by
+    s'.bindings = s.bindings ∧ s'.shadowedIters = s.shadowedIters := by
   cases v with
   | ifVal c t e r => exact absurd rfl (hNoIf c t e r)
   | loop n b iv st sp => exact absurd rfl (hNoLoop n b iv st sp)
@@ -658,20 +674,29 @@ theorem evalValuePSFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (
                         | none => simp [hR] at hEv
                         | some rv =>
                             simp only [hR, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hEv
-                            rw [← hEv.2]
+                            rw [← hEv.2]; exact ⟨rfl, rfl⟩
   | loadParam _ | loadProp _ | loadConst _ | binOp _ _ _ _ | unaryOp _ _ _
   | call _ _ | assert _ | updateProp _ _ | getStateScript | checkPreimage _ _ _
   | deserializeState _ | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _
   | arrayLiteral _ | rawScript _ _ _ =>
       unfold evalValuePSFuel at hEv
-      exact evalValuePSNoCall_bindings_eq_nonNest props uc cp _ s s' val hNoIf hNoLoop hEv
+      exact evalValuePSNoCall_bindings_shadow_eq_nonNest props uc cp _ s s' val hNoIf hNoLoop hEv
+
+theorem evalValuePSFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v : ANFValue)
+    (s s' : State) (val : Value)
+    (hNoIf : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNoLoop : ∀ n b iv st sp, v ≠ .loop n b iv st sp)
+    (hEv : evalValuePSFuel props uc cp fuel ms s v = .ok (val, s')) :
+    s'.bindings = s.bindings :=
+  (evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp fuel ms v s s' val hNoIf hNoLoop hEv).1
 
 mutual
 
 theorem evalValuePSFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMethod) :
     ∀ (v : ANFValue) (s s' : State) (val : Value),
       evalValuePSFuel props uc cp fuel ms s v = .ok (val, s') →
-      ∀ x, x ∉ boundNamesVal v → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNamesVal v →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | .ifVal cond thn els _, s, s', val, hEv, x, hx => by
       unfold evalValuePSFuel at hEv
       cases hC : lookupRef s cond with
@@ -720,9 +745,9 @@ theorem evalValuePSFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMeth
           rcases hEv with ⟨_, rfl⟩
           exact runLoopPSFuel_preserves_not_boundNames fuel ms iv body count s s1 start step hL x hx
   | .methodCall obj method args, s, s', val, hEv, x, _ => by
-      have hB := evalValuePSFuel_bindings_eq_nonNest props uc cp fuel ms (.methodCall obj method args) s s' val
+      have ⟨hB, hS⟩ := evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp fuel ms (.methodCall obj method args) s s' val
         (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hEv
-      unfold State.lookupBinding; rw [hB]
+      exact ⟨by unfold State.lookupBinding; rw [hB], by rw [hS]; exact .refl _⟩
   | .loadParam _, s, s', val, hEv, x, _
   | .loadProp _, s, s', val, hEv, x, _
   | .loadConst _, s, s', val, hEv, x, _
@@ -739,18 +764,19 @@ theorem evalValuePSFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMeth
   | .addDataOutput _ _, s, s', val, hEv, x, _
   | .arrayLiteral _, s, s', val, hEv, x, _
   | .rawScript _ _ _, s, s', val, hEv, x, _ => by
-      have hB := evalValuePSFuel_bindings_eq_nonNest props uc cp fuel ms _ s s' val
+      have ⟨hB, hS⟩ := evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp fuel ms _ s s' val
         (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hEv
-      unfold State.lookupBinding; rw [hB]
+      exact ⟨by unfold State.lookupBinding; rw [hB], by rw [hS]; exact .refl _⟩
 termination_by v _ _ _ _ _ _ => (sizeOf v, 0)
 decreasing_by all_goals (simp_wf; try omega)
 
 theorem evalBindingsPSFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMethod) :
     ∀ (bs : List ANFBinding) (s s' : State),
       evalBindingsPSFuel props uc cp fuel ms s bs = .ok s' →
-      ∀ x, x ∉ boundNames bs → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNames bs →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | [], s, s', hEv, _, _ => by
-      rw [evalBindingsPSFuel.eq_1, Except.ok.injEq] at hEv; subst hEv; rfl
+      rw [evalBindingsPSFuel.eq_1, Except.ok.injEq] at hEv; subst hEv; exact ⟨rfl, .refl _⟩
   | .mk nm bv _ :: rest, s, s', hEv, x, hx => by
       have hne : x ≠ nm := by intro heq; exact hx (by simp [boundNames, heq])
       have hnv : x ∉ boundNamesVal bv := by intro hm; exact hx (by simp [boundNames, hm])
@@ -766,27 +792,28 @@ theorem evalBindingsPSFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFM
           have hNe : (nm == x) = false := beq_false_of_ne (Ne.symm hne)
           have hAdd : (s1.addBinding nm val).lookupBinding x = s1.lookupBinding x := by
             simp [State.addBinding, State.lookupBinding, hNe]
-          exact h2.trans (hAdd.trans h1)
+          exact ⟨h2.1.trans (hAdd.trans h1.1), h2.2.trans (List.filter_sublist.trans h1.2)⟩
 termination_by bs _ _ _ _ _ => (sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; try omega)
 
 theorem runLoopPSFuel_preserves_not_boundNames (fuel : Nat) (ms : List ANFMethod) :
     ∀ (iv : String) (body : List ANFBinding) (rem : Nat) (s s' : State) (cur step : Int),
       runLoopPSFuel props uc cp fuel ms iv body rem s cur step = .ok s' →
-      ∀ x, x ∉ boundNames body → s'.lookupBinding x = s.lookupBinding x
+      ∀ x, x ∉ boundNames body →
+        s'.lookupBinding x = s.lookupBinding x ∧ s'.shadowedIters.Sublist s.shadowedIters
   | _, _, 0, s, s', _, _, hEv, _, _ => by
-      unfold runLoopPSFuel at hEv; injection hEv with h; subst h; rfl
+      unfold runLoopPSFuel at hEv; injection hEv with h; subst h; exact ⟨rfl, .refl _⟩
   | iv, body, rem + 1, s, s', cur, step, hEv, x, hx => by
       unfold runLoopPSFuel at hEv
-      cases hB : evalBindingsPSFuel props uc cp fuel ms { s with params := (iv, .vBigint cur) :: s.params } body with
+      cases hB : evalBindingsPSFuel props uc cp fuel ms (s.enterLoopIter iv cur) body with
       | error _ => simp [hB, Bind.bind, Except.bind] at hEv
       | ok s1 =>
           simp only [hB, Bind.bind, Except.bind] at hEv
           have h1 := evalBindingsPSFuel_preserves_not_boundNames fuel ms body
-            { s with params := (iv, .vBigint cur) :: s.params } s1 hB x hx
+            (s.enterLoopIter iv cur) s1 hB x hx
           have h2 := runLoopPSFuel_preserves_not_boundNames fuel ms iv body rem
-            { s1 with params := s1.params.filter (·.fst != iv) } s' (cur + step) step hEv x hx
-          exact h2.trans h1
+            (s1.exitLoopIter iv) s' (cur + step) step hEv x hx
+          exact ⟨h2.1.trans h1.1, h2.2.trans (State.sublist_erase_of_sublist_cons h1.2)⟩
 termination_by _ body rem _ _ _ _ _ _ _ => (sizeOf body, rem + 1)
 decreasing_by all_goals (simp_wf; try omega)
 
@@ -822,10 +849,10 @@ private theorem constEnvAgrees_after_foldStepPSFuel {fuel : Nat} {ms : List ANFM
               dsimp only; rw [hLk]
               exact h1.addBinding_delete nm val
           | some tc =>
-              have hS1B : s1.bindings = s.bindings :=
-                evalValuePSFuel_bindings_eq_nonNest props uc cp fuel ms (.loadConst (.refAlias target)) s s1 val
+              have ⟨hS1B, hS1S⟩ :=
+                evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp fuel ms (.loadConst (.refAlias target)) s s1 val
                   (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h) hEv
-              have h1S : ConstEnvAgrees env s := h1.of_bindings_eq hS1B.symm
+              have h1S : ConstEnvAgrees env s := h1.of_bindings_shadow_eq hS1B.symm hS1S.symm
               obtain ⟨tv, htv, hRef⟩ := h1S.lookupRef_eq hLk
               unfold evalValuePSFuel evalValuePSNoCall at hEv
               simp only [hRef, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hEv
@@ -893,16 +920,18 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
           | true => simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl; cases hl
           | false =>
               simp only [hCe, hCt, Bool.false_eq_true, ↓reduceIte] at hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hNotT : x ∉ boundNames thn := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCt; cases hCt
               have hNotE : x ∉ boundNames els := by intro hm; rw [List.contains_iff_mem.mpr hm] at hCe; cases hCe
               have hKeep := evalValuePSFuel_preserves_not_boundNames props uc cp fuel p.methods (.ifVal cond thn els res) s s' val hEv x
                 (by simp [boundNamesVal, hNotT, hNotE])
-              exact ⟨v, hv, hKeep.trans hb⟩
+              exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | fuel, .loop count body iv start step, env, s, h => by
       simp only [foldValue]
       have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
         (h.of_deleteMany (boundNames body)).of_delete iv
+      have hNoIv : ((env.deleteMany (boundNames body)).delete iv).lookup iv = none := by
+        rw [ConstEnv.lookup_delete]; simp
       have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
         rw [ConstEnv.lookup_delete] at hl
@@ -910,7 +939,7 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
         · cases hl
         · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
           simp at hl
-      have hLoop := runLoopPSFuel_foldBindings_eq p fuel iv body count ((env.deleteMany (boundNames body)).delete iv) hDisj s start step hBodyEnv
+      have hLoop := runLoopPSFuel_foldBindings_eq p fuel iv body count ((env.deleteMany (boundNames body)).delete iv) hNoIv hDisj s start step hBodyEnv
       refine ⟨?_, ?_⟩
       · unfold evalValuePSFuel; simp only [Bind.bind, Except.bind, hLoop.1]
       · intro val s' hEv
@@ -922,15 +951,15 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
             simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
             have hNotB : x ∉ boundNames body := by
               intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
-            obtain ⟨v, hv, hb⟩ := h x c hl
+            obtain ⟨v, hv, hb, hsh⟩ := h x c hl
             have hKeep := evalValuePSFuel_preserves_not_boundNames props uc cp fuel p.methods (.loop count body iv start step) s s' val hEv x
               (by simpa [boundNamesVal] using hNotB)
-            exact ⟨v, hv, hKeep.trans hb⟩
+            exact ⟨v, hv, hKeep.1.trans hb, State.contains_eq_false_of_sublist hKeep.2 hsh⟩
   | 0, .methodCall obj method args, env, s, h =>
       ⟨by unfold foldValue evalValuePSFuel; rfl,
        fun val s' hEv => by simp [evalValuePSFuel] at hEv⟩
   | fuel + 1, .methodCall obj method args, env, s, h => by
-      refine ⟨?_, fun val s' hEv => h.of_bindings_eq (evalValuePSFuel_bindings_eq_nonNest props uc cp (fuel + 1) p.methods _ s s' val
+      refine ⟨?_, fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp (fuel + 1) p.methods _ s s' val
         (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
       unfold foldValue evalValuePSFuel
       rw [show (foldConstants p).methods = p.methods.map foldMethod from rfl, lookupMethod_foldConstants]
@@ -1041,7 +1070,7 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
   | fuel, .addDataOutput _ _, env, s, h | fuel, .arrayLiteral _, env, s, h
   | fuel, .rawScript _ _ _, env, s, h =>
       ⟨by unfold foldValue evalValuePSFuel; rfl,
-       fun val s' hEv => h.of_bindings_eq (evalValuePSFuel_bindings_eq_nonNest props uc cp fuel p.methods _ s s' val
+       fun val s' hEv => h.of_bindings_shadow_pair (evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp fuel p.methods _ s s' val
          (by intro _ _ _ _ heq; cases heq) (by intro _ _ _ _ _ heq; cases heq) hEv)⟩
 termination_by fuel v _ _ _ => (fuel, sizeOf v, 0)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
@@ -1086,6 +1115,7 @@ decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply 
 
 theorem runLoopPSFuel_foldBindings_eq (p : ANFProgram) :
     ∀ (fuel : Nat) (iv : String) (body : List ANFBinding) (rem : Nat) (bodyEnv : ConstEnv),
+      bodyEnv.lookup iv = none →
       (∀ x c, bodyEnv.lookup x = some c → x ∉ boundNames body) →
       ∀ (s : State) (cur step : Int),
         ConstEnvAgrees bodyEnv s →
@@ -1093,36 +1123,38 @@ theorem runLoopPSFuel_foldBindings_eq (p : ANFProgram) :
           runLoopPSFuel props uc cp fuel p.methods iv body rem s cur step ∧
         (∀ s', runLoopPSFuel props uc cp fuel p.methods iv body rem s cur step = .ok s' →
           ConstEnvAgrees bodyEnv s')
-  | _, _, _, 0, _, _, s, _, _, h =>
+  | _, _, _, 0, _, _, _, s, _, _, h =>
       ⟨by unfold runLoopPSFuel; rfl, fun s' hEv => by unfold runLoopPSFuel at hEv; injection hEv with hEv; subst hEv; exact h⟩
-  | fuel, iv, body, n + 1, bodyEnv, hDisj, s, cur, step, h => by
+  | fuel, iv, body, n + 1, bodyEnv, hNoIv, hDisj, s, cur, step, h => by
       have hBody := evalBindingsPSFuel_foldBindings_eq p fuel body bodyEnv
-        { s with params := (iv, .vBigint cur) :: s.params } h
+        (s.enterLoopIter iv cur) (h.enterLoopIter iv cur hNoIv)
       refine ⟨?_, ?_⟩
       · unfold runLoopPSFuel
         simp only [Bind.bind, Except.bind, hBody.1]
-        cases hB : evalBindingsPSFuel props uc cp fuel p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsPSFuel props uc cp fuel p.methods (s.enterLoopIter iv cur) body with
         | error _ => rfl
         | ok s1 =>
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindingsPSFuel_preserves_not_boundNames props uc cp fuel p.methods body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoopPSFuel_foldBindings_eq p fuel iv body n bodyEnv hDisj _ (cur + step) step hS1).1
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoopPSFuel_foldBindings_eq p fuel iv body n bodyEnv hNoIv hDisj _ (cur + step) step hS1).1
       · intro s' hEv
         unfold runLoopPSFuel at hEv
-        cases hB : evalBindingsPSFuel props uc cp fuel p.methods { s with params := (iv, .vBigint cur) :: s.params } body with
+        cases hB : evalBindingsPSFuel props uc cp fuel p.methods (s.enterLoopIter iv cur) body with
         | error _ => simp [hB, Bind.bind, Except.bind] at hEv
         | ok s1 =>
             simp only [hB, Bind.bind, Except.bind] at hEv
-            have hS1 : ConstEnvAgrees bodyEnv { s1 with params := s1.params.filter (·.fst != iv) } := by
+            have hS1 : ConstEnvAgrees bodyEnv (s1.exitLoopIter iv) := by
               intro x c hl
-              obtain ⟨v, hv, hb⟩ := h x c hl
+              obtain ⟨v, hv, hb, hsh⟩ := h x c hl
               have hKeep := evalBindingsPSFuel_preserves_not_boundNames props uc cp fuel p.methods body _ s1 hB x (hDisj x c hl)
-              exact ⟨v, hv, hKeep.trans hb⟩
-            exact (runLoopPSFuel_foldBindings_eq p fuel iv body n bodyEnv hDisj _ (cur + step) step hS1).2 s' hEv
-termination_by fuel _ body rem _ _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
+              exact ⟨v, hv, hKeep.1.trans hb,
+                State.contains_eq_false_of_sublist (State.sublist_erase_of_sublist_cons hKeep.2) hsh⟩
+            exact (runLoopPSFuel_foldBindings_eq p fuel iv body n bodyEnv hNoIv hDisj _ (cur + step) step hS1).2 s' hEv
+termination_by fuel _ body rem _ _ _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 end
@@ -1160,7 +1192,7 @@ theorem psFuelLaws (fuel : Nat) (ms : List ANFMethod) : (psFuelFam props uc cp f
   runS b iv n s cur step := by
     show runLoopPSFuel props uc cp fuel ms iv b (n + 1) s cur step = _; rw [runLoopPSFuel.eq_2]; rfl
   leafBind s v val s' hNN h :=
-    evalValuePSFuel_bindings_eq_nonNest props uc cp fuel ms v s s' val
+    evalValuePSFuel_bindings_shadow_eq_nonNest props uc cp fuel ms v s s' val
       (isNonNest_noIf hNN) (isNonNest_noLoop hNN) h
   safe B s v hS hB := by
     have hNM : ∀ o m a, v ≠ .methodCall o m a := by

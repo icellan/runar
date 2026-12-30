@@ -163,4 +163,12 @@ def lowerContract (c : ContractAST) : ANFProgram :=
     properties := c.properties
     methods := c.methods.map lowerMethod }
 
+-- Wave 86 (PR #312 F-0131): returning an outer local from an empty branch/context
+-- MUST emit an explicit `@ref:` binding so the branch/helper carries the return value.
+#guard
+  let emptyCtx : LowerCtx := { nextTemp := 3, params := ["p"], locals := ["r"], bindings := [] }
+  match (lowerStmt emptyCtx (.returnStmt (.var "r"))).bindings with
+  | [⟨"t3", .loadConst (.refAlias "r"), none⟩] => true
+  | _ => false
+
 end RunarVerification.Frontend

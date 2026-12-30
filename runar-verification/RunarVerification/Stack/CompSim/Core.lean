@@ -420,14 +420,17 @@ theorem runOps_bringToTop {sm : StackMap} {anf : ANF.Eval.State} {stk : StackSta
 /-- `resolveRef` after `addBinding` for the newly bound name. -/
 theorem resolveRef_addBinding_self (anf : ANF.Eval.State) (bn : String) (v : Value) :
     (anf.addBinding bn v).resolveRef bn = some v := by
-  simp [ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
+  rw [ANF.Eval.State.resolveRef, ANF.Eval.State.shadowedIters_contains_addBinding_self]
+  simp [ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
 
 /-- `resolveRef` after `addBinding` for any other name `nm ≠ bn`. -/
 theorem resolveRef_addBinding_ne (anf : ANF.Eval.State) (bn nm : String) (v : Value)
     (hne : nm ≠ bn) :
     (anf.addBinding bn v).resolveRef nm = anf.resolveRef nm := by
   have hbeq : (bn == nm) = false := beq_false_of_ne (Ne.symm hne)
-  simp [ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding,
+  rw [ANF.Eval.State.resolveRef, ANF.Eval.State.resolveRef,
+    ANF.Eval.State.shadowedIters_contains_addBinding_ne anf bn nm v hne]
+  simp [ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding,
     ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, hbeq]
 
 /-- Freshness predicate: `bn` does not occur as any named slot in `sm`. -/
@@ -1190,13 +1193,13 @@ theorem runOps_removeAtDepthOps {d : Nat} {stk : StackState}
               have hNotGe : ¬(d3 + 3 ≥ st.length) := by omega
               simp [runOps, stepNonIf, Stack.Eval.applyRoll, Stack.Eval.applyDrop, hNotGe]
 
-/-- Prepending `(iterVar, .vBigint iVal)` to `anf.params` and pushing `iterVar`
+/-- Entering a loop iteration (`anf.enterLoopIter iterVar iVal`) and pushing `iterVar`
 onto `sm`/`stk` with tag `.param` preserves `StackInvLive` (masking any older
 slots named `iterVar` to `.dead`). -/
 theorem stackInvLive_withIter {sm : StackMap} {tags : List SlotTag}
     {anf : ANF.Eval.State} {stk : StackState}
     (hInv : StackInvLive sm tags anf stk) (iterVar : String) (iVal : Int) :
-    let anf' : ANF.Eval.State := { anf with params := (iterVar, .vBigint iVal) :: anf.params }
+    let anf' : ANF.Eval.State := anf.enterLoopIter iterVar iVal
     StackInvLive (sm.push iterVar) (.param :: maskParam sm tags iterVar) anf' (stk.push (.vBigint iVal)) where
   lenEq := by simp [StackMap.push, StackState.push, hInv.lenEq]
   tagsLenEq := by simp [StackMap.push, length_maskParam sm tags iterVar hInv.tagsLenEq]
@@ -1206,7 +1209,7 @@ theorem stackInvLive_withIter {sm : StackMap} {tags : List SlotTag}
     | zero =>
         simp only [StackMap.push, List.getElem?_cons_zero, Option.some.injEq] at hi
         subst hi
-        simp [StackState.push, ANF.Eval.State.lookupParam]
+        simp [StackState.push, ANF.Eval.State.lookupParam_enterLoopIter_self]
     | succ j =>
         simp only [StackMap.push, List.getElem?_cons_succ] at hi
         simp only [List.getElem?_cons_succ, StackState.push]
@@ -1217,45 +1220,23 @@ theorem stackInvLive_withIter {sm : StackMap} {tags : List SlotTag}
             by_cases hEq : nm = iterVar
             · subst hEq; simp
             · have hbeq1 : (some nm == some iterVar) = false := beq_false_of_ne (fun h => hEq (Option.some.inj h))
-              have hbeq2 : (iterVar == nm) = false := beq_false_of_ne (Ne.symm hEq)
               simp only [hbeq1, Bool.false_eq_true, ↓reduceIte]
               have hSlot := hInv.slotEq j nm hi
               rw [hti] at hSlot
               cases t with
               | dead  => trivial
               | param =>
-                  simpa [ANF.Eval.State.lookupParam, hbeq2] using hSlot
+                  simpa [ANF.Eval.State.lookupParam_enterLoopIter_ne anf iterVar nm iVal hEq] using hSlot
               | ref   =>
-                  simpa [ANF.Eval.State.resolveRef, ANF.Eval.State.lookupBinding,
-                    ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, hbeq2] using hSlot
+                  simpa [ANF.Eval.State.resolveRef_enterLoopIter_ne anf iterVar nm iVal hEq] using hSlot
   txCtxEq := hInv.txCtxEq
 
-/-- Helper: `find?` after filtering out entries with key `iterVar` equals original `find?`
-for any `nm ≠ iterVar`. -/
-private theorem find?_filter_ne_key (ps : List (String × Value)) (iterVar nm : String)
-    (hNe : nm ≠ iterVar) :
-    (ps.filter (·.fst != iterVar)).find? (·.fst == nm) = ps.find? (·.fst == nm) := by
-  induction ps with
-  | nil => rfl
-  | cons p rest ih =>
-      rcases p with ⟨k, v⟩
-      by_cases hk : k = iterVar
-      · subst hk
-        have hbeq : (k == nm) = false := beq_false_of_ne (Ne.symm hNe)
-        simp [hbeq, ih]
-      · have hbne : (k != iterVar) = true := bne_iff_ne.mpr hk
-        simp only [List.filter_cons, hbne, ↓reduceIte, List.find?_cons]
-        by_cases hkm : k = nm
-        · subst hkm; simp
-        · have hbeq : (k == nm) = false := beq_false_of_ne hkm
-          simp [hbeq, ih]
-
-/-- Stripping `iterVar` from `anf.params` preserves `StackInvLive` after masking
-all `iterVar` slots to `.dead`. -/
+/-- Exiting a loop iteration (`anf.exitLoopIter iterVar`) preserves `StackInvLive`
+after masking all `iterVar` slots to `.dead`. -/
 theorem stackInvLive_stripIter {sm : StackMap} {tags : List SlotTag}
     {anf : ANF.Eval.State} {stk : StackState}
     (hInv : StackInvLive sm tags anf stk) (iterVar : String) :
-    let anf' : ANF.Eval.State := { anf with params := anf.params.filter (·.fst != iterVar) }
+    let anf' : ANF.Eval.State := anf.exitLoopIter iterVar
     StackInvLive sm (maskParam sm tags iterVar) anf' stk where
   lenEq := hInv.lenEq
   tagsLenEq := length_maskParam sm tags iterVar hInv.tagsLenEq
@@ -1274,11 +1255,9 @@ theorem stackInvLive_stripIter {sm : StackMap} {tags : List SlotTag}
           cases t with
           | dead  => trivial
           | param =>
-              simpa [ANF.Eval.State.lookupParam, find?_filter_ne_key anf.params iterVar nm hEq] using hSlot
+              simpa [ANF.Eval.State.lookupParam_exitLoopIter_ne anf iterVar nm hEq] using hSlot
           | ref   =>
-              simpa [ANF.Eval.State.resolveRef, ANF.Eval.State.lookupBinding,
-                ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
-                find?_filter_ne_key anf.params iterVar nm hEq] using hSlot
+              simpa [ANF.Eval.State.resolveRef_exitLoopIter_ne anf iterVar nm hEq] using hSlot
   txCtxEq := hInv.txCtxEq
 
 end CompSim

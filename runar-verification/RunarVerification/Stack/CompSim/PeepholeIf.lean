@@ -4881,12 +4881,751 @@ theorem peepholePassAll_runOps_eq_of_checkSwapNumEqFuseOK
   have ⟨hDepth1, hRun1⟩ := applyDoubleSwap_sound_of_scalarDepth ops ts.length s hDepth hLen hSc
   rw [applyNumEqualVerifyFuse_sound_of_scalarDepth (applyDoubleSwap ops) ts.length s hDepth1 hLen hSc, hRun1]
 
+/-! ### Wave 84: Optional-Type Peephole Gate for Mixed-Type Dead `.ifOp` Slots (`checkOptPass2OK`) -/
+
+private def valMatchesOpt : Value → Option ValType → Prop
+  | _, none => True
+  | v, some t => valMatchesType v t
+
+private def StackMatchesOpt : List Value → List (Option ValType) → Prop
+  | [], [] => True
+  | v :: vs, t :: ts => valMatchesOpt v t ∧ StackMatchesOpt vs ts
+  | _, _ => False
+
+private theorem stackMatchesOpt_of_stackMatchesTypes :
+    ∀ (vs : List Value) (ts : List ValType),
+      StackMatchesTypes vs ts → StackMatchesOpt vs (ts.map some)
+  | [], [], _ => trivial
+  | _ :: vs, _ :: ts, ⟨hv, hvs⟩ => ⟨hv, stackMatchesOpt_of_stackMatchesTypes vs ts hvs⟩
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
+private def joinOptStack : List (Option ValType) → List (Option ValType) → Option (List (Option ValType))
+  | [], [] => some []
+  | a :: as, b :: bs =>
+      (joinOptStack as bs).map fun rest => (if a == b then a else none) :: rest
+  | _, _ => none
+
+private theorem stackMatchesOpt_join_left :
+    ∀ (vs : List Value) (ts1 ts2 tsJ : List (Option ValType)),
+      StackMatchesOpt vs ts1 → joinOptStack ts1 ts2 = some tsJ → StackMatchesOpt vs tsJ
+  | [], [], [], _, _, hJ => by simp [joinOptStack] at hJ; subst hJ; trivial
+  | _ :: vs, a :: as, b :: bs, tsJ, ⟨hv, hvs⟩, hJ => by
+      simp only [joinOptStack] at hJ
+      cases hR : joinOptStack as bs with
+      | none => simp [hR] at hJ
+      | some rest =>
+          simp only [hR, Option.map_some, Option.some.injEq] at hJ; subst hJ
+          refine ⟨?_, stackMatchesOpt_join_left vs as bs rest hvs hR⟩
+          by_cases hEq : (a == b) = true
+          · simp [hEq]; exact hv
+          · simp [hEq, valMatchesOpt]
+  | [], _ :: _, _, _, h, _ | _ :: _, [], _, _, h, _ => False.elim h
+  | [], [], _ :: _, _, _, hJ | _ :: _, _ :: _, [], _, _, hJ => by simp [joinOptStack] at hJ
+
+private theorem stackMatchesOpt_join_right :
+    ∀ (vs : List Value) (ts1 ts2 tsJ : List (Option ValType)),
+      StackMatchesOpt vs ts2 → joinOptStack ts1 ts2 = some tsJ → StackMatchesOpt vs tsJ
+  | [], [], [], _, _, hJ => by simp [joinOptStack] at hJ; subst hJ; trivial
+  | _ :: vs, a :: as, b :: bs, tsJ, ⟨hv, hvs⟩, hJ => by
+      simp only [joinOptStack] at hJ
+      cases hR : joinOptStack as bs with
+      | none => simp [hR] at hJ
+      | some rest =>
+          simp only [hR, Option.map_some, Option.some.injEq] at hJ; subst hJ
+          refine ⟨?_, stackMatchesOpt_join_right vs as bs rest hvs hR⟩
+          by_cases hEq : (a == b) = true
+          · have hAB : a = b := beq_iff_eq.mp hEq; subst hAB; simp; exact hv
+          · simp [hEq, valMatchesOpt]
+  | [], _, _ :: _, _, h, _ | _ :: _, _, [], _, h, _ => False.elim h
+  | [], _ :: _, [], _, _, hJ | _ :: _, [], _ :: _, _, _, hJ => by simp [joinOptStack] at hJ
+
+private theorem stackMatchesOpt_length_eq :
+    ∀ (vs : List Value) (ts : List (Option ValType)),
+      StackMatchesOpt vs ts → vs.length = ts.length
+  | [], [], _ => rfl
+  | _ :: vs, _ :: ts, ⟨_, hvs⟩ => congrArg Nat.succ (stackMatchesOpt_length_eq vs ts hvs)
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
+private theorem stackMatchesOpt_getElem?_some :
+    ∀ (vs : List Value) (ts : List (Option ValType)) (d : Nat) (t : Option ValType),
+      StackMatchesOpt vs ts → ts[d]? = some t →
+      ∃ v, vs[d]? = some v ∧ valMatchesOpt v t
+  | [], [], _, _, _, h => by simp at h
+  | v :: _, _ :: _, 0, _, ⟨hv, _⟩, h => by simp at h; subst h; exact ⟨v, rfl, hv⟩
+  | _ :: vs, _ :: ts, d + 1, t', ⟨_, hvs⟩, h => by
+      simpa using stackMatchesOpt_getElem?_some vs ts d t' hvs h
+  | [], _ :: _, _, _, h, _ | _ :: _, [], _, _, h, _ => False.elim h
+
+private theorem stackMatchesOpt_eraseIdx :
+    ∀ (vs : List Value) (ts : List (Option ValType)) (d : Nat),
+      StackMatchesOpt vs ts → StackMatchesOpt (vs.eraseIdx d) (ts.eraseIdx d)
+  | [], [], _, _ => trivial
+  | _ :: _, _ :: _, 0, ⟨_, hvs⟩ => hvs
+  | _ :: vs, _ :: ts, d + 1, ⟨hv, hvs⟩ => ⟨hv, stackMatchesOpt_eraseIdx vs ts d hvs⟩
+  | [], _ :: _, _, h | _ :: _, [], _, h => False.elim h
+
+private def stepOptOpcode (nm : String) (ts : List (Option ValType)) : Option (List (Option ValType)) :=
+  match nm with
+  | "OP_ADD" | "OP_SUB" | "OP_MUL" | "OP_MIN" | "OP_MAX" =>
+      match ts with | some .tInt :: some .tInt :: r => some (some .tInt :: r) | _ => none
+  | "OP_1ADD" | "OP_1SUB" | "OP_NEGATE" | "OP_ABS" =>
+      match ts with | some .tInt :: r => some (some .tInt :: r) | _ => none
+  | "OP_GREATERTHAN" | "OP_LESSTHAN"
+  | "OP_GREATERTHANOREQUAL" | "OP_LESSTHANOREQUAL"
+  | "OP_NUMEQUAL" | "OP_NUMNOTEQUAL" =>
+      match ts with | some .tInt :: some .tInt :: r => some (some .tBool :: r) | _ => none
+  | "OP_EQUAL" =>
+      match ts with | _ :: _ :: r => some (some .tBool :: r) | _ => none
+  | "OP_VERIFY" =>
+      match ts with | _ :: r => some r | _ => none
+  | "OP_NUMEQUALVERIFY" =>
+      match ts with | _ :: _ :: r => some r | _ => none
+  | "OP_NOT" =>
+      match ts with | _ :: r => some (some .tBool :: r) | _ => none
+  | _ => none
+
+private def stepOptNonIf (op : StackOp) (ts : List (Option ValType)) : Option (List (Option ValType)) :=
+  match op with
+  | .push (.bigint _) => some (some .tInt :: ts)
+  | .push (.bool _) => some (some .tBool :: ts)
+  | .push (.bytes _) => some (some .tBytes :: ts)
+  | .dup => match ts with | a :: r => some (a :: a :: r) | _ => none
+  | .swap => match ts with | a :: b :: r => some (b :: a :: r) | _ => none
+  | .drop => match ts with | _ :: r => some r | _ => none
+  | .nip => match ts with | a :: _ :: r => some (a :: r) | _ => none
+  | .over => match ts with | a :: b :: r => some (b :: a :: b :: r) | _ => none
+  | .rot => match ts with | a :: b :: c :: r => some (c :: a :: b :: r) | _ => none
+  | .tuck => match ts with | a :: b :: r => some (a :: b :: a :: r) | _ => none
+  | .roll d => match ts[d]? with | some t => some (t :: ts.eraseIdx d) | none => none
+  | .pick d | .pickStruct d => match ts[d]? with | some t => some (t :: ts) | none => none
+  | .opcode nm => stepOptOpcode nm ts
+  | _ => none
+
+private theorem stepOptNonIf_notIf {op : StackOp} {ts ts' : List (Option ValType)}
+    (h : stepOptNonIf op ts = some ts') : ∀ t e, op ≠ .ifOp t e := by
+  intro t e hEq; subst hEq; simp [stepOptNonIf] at h
+
+private theorem liftIntBinNum_opt_ok {s s' : StackState} {f : Int → Int → Value}
+    {r : List (Option ValType)} {tRes : ValType}
+    (hF : ∀ a b, valMatchesType (f a b) tRes)
+    (hM : StackMatchesOpt s.stack (some .tInt :: some .tInt :: r))
+    (hRun : liftIntBinNum s f = .ok s') :
+    StackMatchesOpt s'.stack (some tRes :: r) := by
+  cases hs : s.stack with
+  | nil => rw [hs] at hM; exact False.elim hM
+  | cons v0 vs1 => cases vs1 with
+    | nil => rw [hs] at hM; exact False.elim hM.2
+    | cons v1 vs =>
+        rw [hs] at hM
+        simp only [liftIntBinNum, popN, StackState.pop?, hs] at hRun
+        cases hA : asNum? v1 with | none => simp [hA] at hRun | some a =>
+        cases hB : asNum? v0 with | none => simp [hA, hB] at hRun | some b =>
+        simp only [hA, hB, StackState.push, Except.ok.injEq] at hRun
+        rw [← hRun]; exact ⟨hF a b, hM.2.2⟩
+
+private theorem liftIntUnary_opt_ok {s s' : StackState} {f : Int → Value}
+    {r : List (Option ValType)} {tRes : ValType}
+    (hF : ∀ a, valMatchesType (f a) tRes)
+    (hM : StackMatchesOpt s.stack (some .tInt :: r))
+    (hRun : liftIntUnary s f = .ok s') :
+    StackMatchesOpt s'.stack (some tRes :: r) := by
+  cases hs : s.stack with
+  | nil => rw [hs] at hM; exact False.elim hM
+  | cons v0 vs =>
+      rw [hs] at hM
+      simp only [liftIntUnary, StackState.pop?, hs] at hRun
+      cases v0 with
+      | vBigint i =>
+          have hAn : asNum? (.vBigint i) = some i := rfl
+          rw [hAn] at hRun
+          simp only [StackState.push, Except.ok.injEq] at hRun
+          rw [← hRun]; exact ⟨hF i, hM.2⟩
+      | vBytes _ | vBool _ | vOpaque _ | vThis => exact False.elim hM.1
+
+private theorem stepOptNonIf_preserves (op : StackOp) (ts ts' : List (Option ValType))
+    (s s' : StackState)
+    (hStep : stepOptNonIf op ts = some ts') (hM : StackMatchesOpt s.stack ts)
+    (hRun : stepNonIf op s = .ok s') :
+    StackMatchesOpt s'.stack ts' := by
+  cases op with
+  | push pv =>
+      cases pv <;> simp [stepOptNonIf] at hStep <;> subst hStep <;>
+        simp [stepNonIf, StackState.push] at hRun <;> rw [← hRun] <;> exact ⟨trivial, hM⟩
+  | dup =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applyDup, StackState.push, hs] at hRun; rw [← hRun]; exact ⟨hM.1, hM.1, hM.2⟩
+  | swap =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r1 =>
+      cases r1 with | nil => simp [stepOptNonIf] at hStep | cons b r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v0 vs1 =>
+      cases vs1 with | nil => simp [hs, StackMatchesOpt] at hM | cons v1 vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applySwap, hs] at hRun; rw [← hRun]; exact ⟨hM.2.1, hM.1, hM.2.2⟩
+  | drop =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applyDrop, hs] at hRun; rw [← hRun]; exact hM.2
+  | nip =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r1 =>
+      cases r1 with | nil => simp [stepOptNonIf] at hStep | cons b r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v0 vs1 =>
+      cases vs1 with | nil => simp [hs, StackMatchesOpt] at hM | cons v1 vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applyNip, hs] at hRun; rw [← hRun]; exact ⟨hM.1, hM.2.2⟩
+  | over =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r1 =>
+      cases r1 with | nil => simp [stepOptNonIf] at hStep | cons b r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v0 vs1 =>
+      cases vs1 with | nil => simp [hs, StackMatchesOpt] at hM | cons v1 vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applyOver, hs] at hRun; rw [← hRun]; exact ⟨hM.2.1, hM.1, hM.2.1, hM.2.2⟩
+  | rot =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r1 =>
+      cases r1 with | nil => simp [stepOptNonIf] at hStep | cons b r2 =>
+      cases r2 with | nil => simp [stepOptNonIf] at hStep | cons c r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v0 vs1 =>
+      cases vs1 with | nil => simp [hs, StackMatchesOpt] at hM | cons v1 vs2 =>
+      cases vs2 with | nil => simp [hs, StackMatchesOpt] at hM | cons v2 vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applyRot, hs] at hRun; rw [← hRun]; exact ⟨hM.2.2.1, hM.1, hM.2.1, hM.2.2.2⟩
+  | tuck =>
+      cases ts with | nil => simp [stepOptNonIf] at hStep | cons a r1 =>
+      cases r1 with | nil => simp [stepOptNonIf] at hStep | cons b r =>
+      simp [stepOptNonIf] at hStep; subst hStep
+      cases hs : s.stack with | nil => simp [hs, StackMatchesOpt] at hM | cons v0 vs1 =>
+      cases vs1 with | nil => simp [hs, StackMatchesOpt] at hM | cons v1 vs =>
+      simp [hs, StackMatchesOpt] at hM
+      simp [stepNonIf, applyTuck, hs] at hRun; rw [← hRun]; exact ⟨hM.1, hM.2.1, hM.1, hM.2.2⟩
+  | roll d =>
+      simp only [stepOptNonIf] at hStep
+      cases hG : ts[d]? with | none => simp [hG] at hStep | some t =>
+      simp only [hG, Option.some.injEq] at hStep; subst hStep
+      obtain ⟨v, hV, hMv⟩ := stackMatchesOpt_getElem?_some s.stack ts d t hM hG
+      have hLt : d < s.stack.length := by
+        rw [stackMatchesOpt_length_eq s.stack ts hM]
+        exact (List.getElem?_eq_some_iff.mp hG).1
+      have hNotGe : ¬(d ≥ s.stack.length) := by omega
+      have hBang : s.stack[d]! = v := by rw [List.getElem!_eq_getElem?_getD, hV]; rfl
+      simp only [stepNonIf, applyRoll, if_neg hNotGe, hBang, Except.ok.injEq] at hRun
+      rw [← hRun]
+      exact ⟨hMv, stackMatchesOpt_eraseIdx s.stack ts d hM⟩
+  | pick d =>
+      simp only [stepOptNonIf] at hStep
+      cases hG : ts[d]? with | none => simp [hG] at hStep | some t =>
+      simp only [hG, Option.some.injEq] at hStep; subst hStep
+      obtain ⟨v, hV, hMv⟩ := stackMatchesOpt_getElem?_some s.stack ts d t hM hG
+      have hLt : d < s.stack.length := by
+        rw [stackMatchesOpt_length_eq s.stack ts hM]
+        exact (List.getElem?_eq_some_iff.mp hG).1
+      have hNotGe : ¬(d ≥ s.stack.length) := by omega
+      have hBang : s.stack[d]! = v := by rw [List.getElem!_eq_getElem?_getD, hV]; rfl
+      simp only [stepNonIf, applyPick, if_neg hNotGe, hBang, StackState.push, Except.ok.injEq] at hRun
+      rw [← hRun]
+      exact ⟨hMv, hM⟩
+  | pickStruct d =>
+      simp only [stepOptNonIf] at hStep
+      cases hG : ts[d]? with | none => simp [hG] at hStep | some t =>
+      simp only [hG, Option.some.injEq] at hStep; subst hStep
+      obtain ⟨v, hV, hMv⟩ := stackMatchesOpt_getElem?_some s.stack ts d t hM hG
+      have hLt : d < s.stack.length := by
+        rw [stackMatchesOpt_length_eq s.stack ts hM]
+        exact (List.getElem?_eq_some_iff.mp hG).1
+      have hNotGe : ¬(d ≥ s.stack.length) := by omega
+      have hBang : s.stack[d]! = v := by rw [List.getElem!_eq_getElem?_getD, hV]; rfl
+      simp only [stepNonIf, applyPickStruct, if_neg hNotGe, hBang, StackState.push, Except.ok.injEq] at hRun
+      rw [← hRun]
+      exact ⟨hMv, hM⟩
+  | opcode nm =>
+      change stepOptOpcode nm ts = some ts' at hStep
+      unfold stepOptOpcode at hStep
+      split at hStep
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBigint (a + b)) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBigint (a - b)) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBigint (a * b)) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBigint (min a b)) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBigint (max a b)) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntUnary_opt_ok (f := fun i => .vBigint (i + 1)) (fun _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntUnary_opt_ok (f := fun i => .vBigint (i - 1)) (fun _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntUnary_opt_ok (f := fun i => .vBigint (-i)) (fun _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntUnary_opt_ok (f := fun i => .vBigint i.natAbs) (fun _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBool (decide (a > b))) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBool (decide (a < b))) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBool (decide (a ≥ b))) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBool (decide (a ≤ b))) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBool (decide (a = b))) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        cases a with | none => cases hStep | some ta => cases ta with | tBool | tBytes => cases hStep | tInt =>
+        cases b with | none => cases hStep | some tb => cases tb with | tBool | tBytes => cases hStep | tInt =>
+        injection hStep with hTs; subst hTs
+        exact liftIntBinNum_opt_ok (f := fun a b => .vBool (decide (a ≠ b))) (fun _ _ => trivial) hM hRun
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        injection hStep with hTs; subst hTs
+        cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs1 =>
+        cases vs1 with | nil => rw [hs] at hM; exact False.elim hM.2 | cons v1 vs =>
+        rw [hs] at hM
+        unfold stepNonIf runOpcode at hRun; dsimp only at hRun
+        simp only [popN, StackState.pop?, hs, StackState.push, Except.ok.injEq] at hRun
+        rw [← hRun]; exact ⟨trivial, hM.2.2⟩
+      · cases ts with | nil => cases hStep | cons a r =>
+        injection hStep with hTs; subst hTs
+        cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs =>
+        rw [hs] at hM
+        unfold stepNonIf runOpcode at hRun; dsimp only at hRun
+        simp only [StackState.pop?, hs] at hRun
+        cases hB : asBool? v0 with
+        | none => simp [hB] at hRun
+        | some b => cases b with | false => simp [hB] at hRun | true => simp [hB] at hRun; rw [← hRun]; exact hM.2
+      · cases ts with | nil => cases hStep | cons a r1 => cases r1 with | nil => simp at hStep | cons b r =>
+        injection hStep with hTs; subst hTs
+        cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs1 =>
+        cases vs1 with | nil => rw [hs] at hM; exact False.elim hM.2 | cons v1 vs =>
+        rw [hs] at hM
+        unfold stepNonIf runOpcode at hRun; dsimp only at hRun
+        simp only [popN, StackState.pop?, hs] at hRun
+        cases hA : asNum? v1 with | none => simp [hA] at hRun | some a =>
+        cases hB : asNum? v0 with | none => simp [hA, hB] at hRun | some b =>
+        simp only [hA, hB] at hRun
+        by_cases hEq : a = b
+        · simp only [hEq, decide_true, ↓reduceIte, Except.ok.injEq] at hRun
+          rw [← hRun]; exact hM.2.2
+        · simp [hEq] at hRun
+      · cases ts with | nil => cases hStep | cons a r =>
+        injection hStep with hTs; subst hTs
+        cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs =>
+        rw [hs] at hM
+        unfold stepNonIf runOpcode at hRun; dsimp only at hRun
+        simp only [StackState.pop?, hs] at hRun
+        cases hB : asBool? v0 with | none => simp [hB] at hRun | some b =>
+        simp only [hB, StackState.push, Except.ok.injEq] at hRun
+        rw [← hRun]; exact ⟨trivial, hM.2⟩
+      · cases hStep
+  | ifOp _ _ | placeholder _ _ | pushCodesepIndex | rawBytes _ => simp [stepOptNonIf] at hStep
+
+/-- Classify a 2-op window for `applyOptPass1` (returns `some replacementOps` when a rule fires). -/
+private def optPairRule? : StackOp → StackOp → Option (List StackOp)
+  | .swap, .swap => some []
+  | .push _, .drop => some []
+  | .push (.bigint 1), .opcode "OP_ADD" => some [.opcode "OP_1ADD"]
+  | .push (.bigint 1), .opcode "OP_SUB" => some [.opcode "OP_1SUB"]
+  | .dup, .drop => some []
+  | .swap, .drop => some [.nip]
+  | _, _ => none
+
+private def checkOptPairRule (op1 op2 : StackOp) (ts : List (Option ValType)) : Option (List (Option ValType)) :=
+  match op1, op2 with
+  | .swap, .swap => match ts with | _ :: _ :: _ => some ts | _ => none
+  | .push _, .drop => some ts
+  | .push (.bigint 1), .opcode "OP_ADD" => match ts with | some .tInt :: _ => some ts | _ => none
+  | .push (.bigint 1), .opcode "OP_SUB" => match ts with | some .tInt :: _ => some ts | _ => none
+  | .dup, .drop => match ts with | _ :: _ => some ts | _ => none
+  | .swap, .drop => match ts with | a :: _ :: r => some (a :: r) | _ => none
+  | _, _ => none
+
+private theorem optPairRule_sound (op1 op2 : StackOp) (repl : List StackOp)
+    (ts ts' : List (Option ValType)) (s : StackState)
+    (hRule : optPairRule? op1 op2 = some repl)
+    (hChk : checkOptPairRule op1 op2 ts = some ts')
+    (hM : StackMatchesOpt s.stack ts) :
+    ∃ s1, (∀ tail, runOps (repl ++ tail) s = runOps tail s1) ∧
+          (∀ tail, runOps (op1 :: op2 :: tail) s = runOps tail s1) ∧
+          StackMatchesOpt s1.stack ts' := by
+  cases op1 <;> cases op2 <;> simp [optPairRule?] at hRule
+  case push.drop pv =>
+    subst hRule; simp [checkOptPairRule] at hChk; subst hChk
+    refine ⟨s, fun _ => rfl, fun tail => ?_, hM⟩
+    rw [Stack.Eval.runOps_cons_nonIf_eq (.push pv) _ s (by intro _ _ h; cases h)]
+    cases pv <;>
+      (simp only [stepNonIf, StackState.push];
+       rw [Stack.Eval.runOps_cons_nonIf_eq .drop _ _ (by intro _ _ h; cases h)];
+       simp only [stepNonIf, applyDrop])
+  case push.opcode pv nm =>
+    cases pv with | bool _ | bytes _ => simp at hRule | bigint k =>
+    by_cases hk : k = 1
+    · subst hk
+      by_cases hAdd : nm = "OP_ADD"
+      · subst hAdd; simp at hRule; subst hRule
+        cases ts with | nil => simp [checkOptPairRule] at hChk | cons a r =>
+        cases a with | none => simp [checkOptPairRule] at hChk | some ta =>
+        cases ta with | tBool | tBytes => simp [checkOptPairRule] at hChk | tInt =>
+        simp [checkOptPairRule] at hChk; subst hChk
+        cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs =>
+        rw [hs] at hM
+        cases v0 with
+        | vBigint i =>
+            refine ⟨{ s with stack := .vBigint (i + 1) :: vs }, fun tail => ?_, fun tail => ?_, ⟨trivial, hM.2⟩⟩
+            · simp only [List.cons_append, List.nil_append]
+              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_1ADD") _ s (by intro _ _ h; cases h)]
+              simp only [stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push, hs]; rfl
+            · rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint 1)) _ s (by intro _ _ h; cases h)]
+              simp only [stepNonIf, StackState.push, hs]
+              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ADD") _ _ (by intro _ _ h; cases h)]
+              simp only [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.push, asNum?]; rfl
+        | vBytes _ | vBool _ | vOpaque _ | vThis => exact False.elim hM.1
+      · by_cases hSub : nm = "OP_SUB"
+        · subst hSub; simp at hRule; subst hRule
+          cases ts with | nil => simp [checkOptPairRule] at hChk | cons a r =>
+          cases a with | none => simp [checkOptPairRule] at hChk | some ta =>
+          cases ta with | tBool | tBytes => simp [checkOptPairRule] at hChk | tInt =>
+          simp [checkOptPairRule] at hChk; subst hChk
+          cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs =>
+          rw [hs] at hM
+          cases v0 with
+          | vBigint i =>
+              refine ⟨{ s with stack := .vBigint (i - 1) :: vs }, fun tail => ?_, fun tail => ?_, ⟨trivial, hM.2⟩⟩
+              · simp only [List.cons_append, List.nil_append]
+                rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_1SUB") _ s (by intro _ _ h; cases h)]
+                simp only [stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push, hs]; rfl
+              · rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint 1)) _ s (by intro _ _ h; cases h)]
+                simp only [stepNonIf, StackState.push, hs]
+                rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_SUB") _ _ (by intro _ _ h; cases h)]
+                simp only [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.push, asNum?]; rfl
+          | vBytes _ | vBool _ | vOpaque _ | vThis => exact False.elim hM.1
+        · simp [hAdd, hSub] at hRule
+    · simp [hk] at hRule
+  case dup.drop =>
+    subst hRule
+    cases ts with | nil => simp [checkOptPairRule] at hChk | cons a r =>
+    simp [checkOptPairRule] at hChk; subst hChk
+    cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs =>
+    refine ⟨s, fun _ => rfl, fun tail => ?_, hM⟩
+    rw [Stack.Eval.runOps_cons_nonIf_eq .dup _ s (by intro _ _ h; cases h)]
+    simp only [stepNonIf, applyDup, StackState.push, hs]
+    rw [Stack.Eval.runOps_cons_nonIf_eq .drop _ _ (by intro _ _ h; cases h)]
+    simp only [stepNonIf, applyDrop]
+    have hS : { s with stack := v0 :: vs } = s := by cases s; simp only at hs; subst hs; rfl
+    rw [hS]
+  case swap.swap =>
+    subst hRule
+    cases ts with | nil => simp [checkOptPairRule] at hChk | cons a r1 =>
+    cases r1 with | nil => simp [checkOptPairRule] at hChk | cons b r =>
+    simp [checkOptPairRule] at hChk; subst hChk
+    cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs1 =>
+    cases vs1 with | nil => rw [hs] at hM; exact False.elim hM.2 | cons v1 vs =>
+    refine ⟨s, fun _ => rfl, fun tail => ?_, hM⟩
+    rw [Stack.Eval.runOps_cons_nonIf_eq .swap _ s (by intro _ _ h; cases h)]
+    simp only [stepNonIf, applySwap, hs]
+    rw [Stack.Eval.runOps_cons_nonIf_eq .swap _ _ (by intro _ _ h; cases h)]
+    simp only [stepNonIf, applySwap]
+    have hS : { s with stack := v0 :: v1 :: vs } = s := by cases s; simp only at hs; subst hs; rfl
+    rw [hS]
+  case swap.drop =>
+    subst hRule
+    cases ts with | nil => simp [checkOptPairRule] at hChk | cons a r1 =>
+    cases r1 with | nil => simp [checkOptPairRule] at hChk | cons b r =>
+    simp [checkOptPairRule] at hChk; subst hChk
+    cases hs : s.stack with | nil => rw [hs] at hM; exact False.elim hM | cons v0 vs1 =>
+    cases vs1 with | nil => rw [hs] at hM; exact False.elim hM.2 | cons v1 vs =>
+    rw [hs] at hM
+    refine ⟨{ s with stack := v0 :: vs }, fun tail => ?_, fun tail => ?_, ⟨hM.1, hM.2.2⟩⟩
+    · simp only [List.cons_append, List.nil_append]
+      rw [Stack.Eval.runOps_cons_nonIf_eq .nip _ s (by intro _ _ h; cases h)]
+      simp only [stepNonIf, applyNip, hs]
+    · rw [Stack.Eval.runOps_cons_nonIf_eq .swap _ s (by intro _ _ h; cases h)]
+      simp only [stepNonIf, applySwap, hs]
+      rw [Stack.Eval.runOps_cons_nonIf_eq .drop _ _ (by intro _ _ h; cases h)]
+      simp only [stepNonIf, applyDrop]
+
+private def applyOptPass1 : List StackOp → List StackOp
+  | [] => []
+  | op :: rest =>
+      match op with
+      | .ifOp thn els =>
+          let els' := match els with | none => none | some eOps => some (applyOptPass1 eOps)
+          .ifOp (applyOptPass1 thn) els' :: applyOptPass1 rest
+      | _ =>
+          match rest with
+          | [] => [op]
+          | op2 :: rest2 =>
+              match optPairRule? op op2 with
+              | some repl => repl ++ applyOptPass1 rest2
+              | none => op :: applyOptPass1 (op2 :: rest2)
+termination_by ops => sizeOf ops
+
+private def checkOptPass1 : List StackOp → List (Option ValType) → Option (List (Option ValType))
+  | [], ts => some ts
+  | op :: rest, ts =>
+      match op with
+      | .ifOp thn els =>
+          match ts with
+          | _ :: r =>
+              match checkOptPass1 thn r with
+              | none => none
+              | some tThn =>
+                  match els with
+                  | none =>
+                      match joinOptStack tThn r with
+                      | some tJ => checkOptPass1 rest tJ
+                      | none => none
+                  | some eOps =>
+                      match checkOptPass1 eOps r with
+                      | none => none
+                      | some tEls =>
+                          match joinOptStack tThn tEls with
+                          | some tJ => checkOptPass1 rest tJ
+                          | none => none
+          | [] => none
+      | _ =>
+          match rest with
+          | [] => stepOptNonIf op ts
+          | op2 :: rest2 =>
+              match optPairRule? op op2 with
+              | some _ =>
+                  match checkOptPairRule op op2 ts with
+                  | some ts1 => checkOptPass1 rest2 ts1
+                  | none => none
+              | none =>
+                  match stepOptNonIf op ts with
+                  | some ts1 => checkOptPass1 (op2 :: rest2) ts1
+                  | none => none
+termination_by ops _ => sizeOf ops
+
+private theorem applyOptPass1_nonIf_eq {op : StackOp} (hNotIf : ∀ t e, op ≠ .ifOp t e)
+    (rest : List StackOp) :
+    applyOptPass1 (op :: rest) =
+      match rest with
+      | [] => [op]
+      | op2 :: rest2 =>
+          match optPairRule? op op2 with
+          | some repl => repl ++ applyOptPass1 rest2
+          | none => op :: applyOptPass1 (op2 :: rest2) := by
+  cases op with
+  | ifOp t e => exact False.elim (hNotIf t e rfl)
+  | _ => conv => lhs; unfold applyOptPass1
+
+private theorem checkOptPass1_nonIf_eq {op : StackOp} (hNotIf : ∀ t e, op ≠ .ifOp t e)
+    (rest : List StackOp) (ts : List (Option ValType)) :
+    checkOptPass1 (op :: rest) ts =
+      match rest with
+      | [] => stepOptNonIf op ts
+      | op2 :: rest2 =>
+          match optPairRule? op op2 with
+          | some _ =>
+              match checkOptPairRule op op2 ts with
+              | some ts1 => checkOptPass1 rest2 ts1
+              | none => none
+          | none =>
+              match stepOptNonIf op ts with
+              | some ts1 => checkOptPass1 (op2 :: rest2) ts1
+              | none => none := by
+  cases op with
+  | ifOp t e => exact False.elim (hNotIf t e rfl)
+  | _ => conv => lhs; unfold checkOptPass1
+
+private theorem applyOptPass1_sound :
+    ∀ (ops : List StackOp) (ts ts' : List (Option ValType)) (s : StackState),
+      checkOptPass1 ops ts = some ts' →
+      StackMatchesOpt s.stack ts →
+      runOps (applyOptPass1 ops) s = runOps ops s ∧
+      (∀ s', runOps ops s = .ok s' → StackMatchesOpt s'.stack ts')
+  | [], ts, ts', s, hChk, hM => by
+      simp [checkOptPass1] at hChk; subst hChk
+      refine ⟨by simp [applyOptPass1], fun s' hR => ?_⟩
+      simp [runOps] at hR; subst hR; exact hM
+  | op :: rest, ts, ts', s, hChk, hM => by
+      by_cases hIsIf : ∃ thn els, op = .ifOp thn els
+      · obtain ⟨thn, els, rfl⟩ := hIsIf
+        cases ts with | nil => simp [checkOptPass1] at hChk | cons c r =>
+        simp only [checkOptPass1] at hChk
+        cases hThn : checkOptPass1 thn r with
+        | none => simp [hThn] at hChk
+        | some tThn =>
+            simp only [hThn] at hChk
+            cases els with
+            | none =>
+                cases hJ : joinOptStack tThn r with
+                | none => simp [hJ] at hChk
+                | some tJ =>
+                    simp only [hJ] at hChk
+                    rw [applyOptPass1]
+                    cases hs : s.stack with
+                    | nil => rw [hs] at hM; exact False.elim hM
+                    | cons vCond vs =>
+                        rw [hs] at hM
+                        unfold runOps; simp only [StackState.pop?, hs]
+                        cases asBool? vCond with
+                        | none => exact ⟨rfl, fun _ h => by cases h⟩
+                        | some b =>
+                            cases b with
+                            | false =>
+                                exact applyOptPass1_sound rest tJ ts' { s with stack := vs } hChk
+                                  (stackMatchesOpt_join_right vs tThn r tJ hM.2 hJ)
+                            | true =>
+                                have ⟨hThnRun, hThnPost⟩ := applyOptPass1_sound thn r tThn { s with stack := vs } hThn hM.2
+                                rw [hThnRun]
+                                cases hR : runOps thn { s with stack := vs } with
+                                | error e => exact ⟨rfl, fun _ h => by cases h⟩
+                                | ok sMid =>
+                                    exact applyOptPass1_sound rest tJ ts' sMid hChk
+                                      (stackMatchesOpt_join_left sMid.stack tThn r tJ (hThnPost sMid hR) hJ)
+            | some eOps =>
+                cases hEls : checkOptPass1 eOps r with
+                | none => simp [hEls] at hChk
+                | some tEls =>
+                    simp only [hEls] at hChk
+                    cases hJ : joinOptStack tThn tEls with
+                    | none => simp [hJ] at hChk
+                    | some tJ =>
+                        simp only [hJ] at hChk
+                        rw [applyOptPass1]
+                        cases hs : s.stack with
+                        | nil => rw [hs] at hM; exact False.elim hM
+                        | cons vCond vs =>
+                            rw [hs] at hM
+                            unfold runOps; simp only [StackState.pop?, hs]
+                            cases asBool? vCond with
+                            | none => exact ⟨rfl, fun _ h => by cases h⟩
+                            | some b =>
+                                cases b with
+                                | true =>
+                                    have ⟨hThnRun, hThnPost⟩ := applyOptPass1_sound thn r tThn { s with stack := vs } hThn hM.2
+                                    rw [hThnRun]
+                                    cases hR : runOps thn { s with stack := vs } with
+                                    | error e => exact ⟨rfl, fun _ h => by cases h⟩
+                                    | ok sMid =>
+                                        exact applyOptPass1_sound rest tJ ts' sMid hChk
+                                          (stackMatchesOpt_join_left sMid.stack tThn tEls tJ (hThnPost sMid hR) hJ)
+                                | false =>
+                                    have ⟨hElsRun, hElsPost⟩ := applyOptPass1_sound eOps r tEls { s with stack := vs } hEls hM.2
+                                    rw [hElsRun]
+                                    cases hR : runOps eOps { s with stack := vs } with
+                                    | error e => exact ⟨rfl, fun _ h => by cases h⟩
+                                    | ok sMid =>
+                                        exact applyOptPass1_sound rest tJ ts' sMid hChk
+                                          (stackMatchesOpt_join_right sMid.stack tThn tEls tJ (hElsPost sMid hR) hJ)
+      · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e hEq => hIsIf ⟨t, e, hEq⟩
+        rw [checkOptPass1_nonIf_eq hNotIf] at hChk
+        rw [applyOptPass1_nonIf_eq hNotIf]
+        cases rest with
+        | nil =>
+            dsimp only at hChk ⊢
+            refine ⟨rfl, fun s' hR => ?_⟩
+            rw [Stack.Eval.runOps_cons_nonIf_eq op [] s hNotIf] at hR
+            cases hRun : stepNonIf op s with
+            | error e => rw [hRun] at hR; cases hR
+            | ok sMid =>
+                rw [hRun] at hR; simp only [runOps] at hR
+                injection hR with hEq; subst hEq
+                exact stepOptNonIf_preserves op ts ts' s sMid hChk hM hRun
+        | cons op2 rest2 =>
+            dsimp only at hChk ⊢
+            cases hRule : optPairRule? op op2 with
+            | some repl =>
+                simp only [hRule] at hChk ⊢
+                cases hPair : checkOptPairRule op op2 ts with
+                | none => rw [hPair] at hChk; cases hChk
+                | some ts1 =>
+                    rw [hPair] at hChk
+                    obtain ⟨s1, hRepl, hOrig, hM1⟩ := optPairRule_sound op op2 repl ts ts1 s hRule hPair hM
+                    have ⟨hIHRun, hIHPost⟩ := applyOptPass1_sound rest2 ts1 ts' s1 hChk hM1
+                    exact ⟨by rw [hRepl, hOrig]; exact hIHRun,
+                           fun s' hR => hIHPost s' (by rw [← hOrig]; exact hR)⟩
+            | none =>
+                simp only [hRule] at hChk ⊢
+                cases hStep : stepOptNonIf op ts with
+                | none => rw [hStep] at hChk; cases hChk
+                | some ts1 =>
+                    rw [hStep] at hChk
+                    rw [Stack.Eval.runOps_cons_nonIf_eq op _ s hNotIf,
+                        Stack.Eval.runOps_cons_nonIf_eq op _ s hNotIf]
+                    cases hRun : stepNonIf op s with
+                    | error e => exact ⟨rfl, fun _ h => by cases h⟩
+                    | ok sMid =>
+                        exact applyOptPass1_sound (op2 :: rest2) ts1 ts' sMid hChk
+                          (stepOptNonIf_preserves op ts ts1 s sMid hStep hM hRun)
+termination_by ops => sizeOf ops
+
+def checkOptPass2OK (ops : List StackOp) (ts : List ValType) : Bool :=
+  if ops.length > 2000 then false
+  else
+    let ops1 := applyOptPass1 ops
+    let ops2 := applyOptPass1 ops1
+    let tsOpt := ts.map some
+    stackOpsEqIf (peepholePassAll ops) ops2 &&
+    (checkOptPass1 ops tsOpt).isSome &&
+    (checkOptPass1 ops1 tsOpt).isSome
+
+theorem peepholePassAll_runOps_eq_of_checkOptPass2OK
+    (ops : List StackOp) (ts : List ValType) (s : StackState)
+    (hMatch : StackMatchesTypes s.stack ts)
+    (hOK : checkOptPass2OK ops ts = true) :
+    runOps (peepholePassAll ops) s = runOps ops s := by
+  unfold checkOptPass2OK at hOK
+  by_cases hBig : ops.length > 2000
+  · simp [hBig] at hOK
+  · simp only [hBig, ↓reduceIte, Bool.and_eq_true, Option.isSome_iff_exists] at hOK
+    obtain ⟨⟨hEq, ⟨t1, hC1⟩⟩, ⟨t2, hC2⟩⟩ := hOK
+    have hM := stackMatchesOpt_of_stackMatchesTypes s.stack ts hMatch
+    have h1 := (applyOptPass1_sound ops (ts.map some) t1 s hC1 hM).1
+    have h2 := (applyOptPass1_sound (applyOptPass1 ops) (ts.map some) t2 s hC2 hM).1
+    rw [stackOpsEqIf_sound _ _ hEq, h2, h1]
+
 /-! ## Headline Recursive Peephole Gate & Theorem (`peepholeIfTypesOK`) -/
 
 /-- Decidable static gate certifying the full 4-phase peephole pipeline across
 arbitrary nested `.ifOp` trees (including altstack ops, `OP_CHECKMULTISIG; OP_VERIFY`
-fusion, and mixed-type double-swap + `OP_NUMEQUALVERIFY` fusion) starting from
-abstract stack types `(ts, [])`. -/
+fusion, mixed-type double-swap + `OP_NUMEQUALVERIFY` fusion, and mixed-type dead `.ifOp`
+slots via `checkOptPass2OK`) starting from abstract stack types `(ts, [])`. -/
 def peepholeIfTypesOK (ops : List StackOp) (ts : List ValType) : Bool :=
   let stagePass := peepholePassAll ops
   let stagePost := peepholePostFold stagePass
@@ -4897,7 +5636,8 @@ def peepholeIfTypesOK (ops : List StackOp) (ts : List ValType) : Bool :=
    (noIfOpBool ops && checkMultiSigFusePreOK ops && stackOpsEqIf stagePass (applyCheckMultiSigVerifyFuse ops)) ||
    checkCMSFlatPassOK ops ts ||
    checkSwapNumEqFuseOK ops ts ||
-   checkPassAllIf ops st0) &&
+   checkPassAllIf ops st0 ||
+   checkOptPass2OK ops ts) &&
   (stackOpsEqIf stageChain stagePost || checkChainFoldIf stagePost st0) &&
   (stackOpsEqIf stageRoll stageChain || checkRollPickIf stageChain st0)
 
@@ -4922,13 +5662,14 @@ theorem peepholeMethodOps_runOps_eq_of_ifTypesOK
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hOK
   obtain ⟨⟨hPass, hChain⟩, hRoll⟩ := hOK
   have h1 : runOps (peepholePassAll ops) s = runOps ops s := by
-    rcases hPass with (((hEq | ⟨⟨hNoIfB, hCMSPre⟩, hEqCMS⟩) | hCMSFlat) | hSwapNE) | hChk
+    rcases hPass with ((((hEq | ⟨⟨hNoIfB, hCMSPre⟩, hEqCMS⟩) | hCMSFlat) | hSwapNE) | hChk) | hOpt2
     · rw [stackOpsEqIf_sound _ _ hEq]
     · rw [stackOpsEqIf_sound _ _ hEqCMS]
       exact applyCheckMultiSigVerifyFuse_sound_of_preOK ops ((noIfOpBool_iff ops).mp hNoIfB) hCMSPre s
     · exact peepholePassAll_runOps_eq_of_checkCMSFlatPassOK ops ts s hMatch hAlt hCMSFlat
     · exact peepholePassAll_runOps_eq_of_checkSwapNumEqFuseOK ops ts s hMatch hSwapNE
     · exact peepholePassAll_runOps_eq_of_checkPassAllIf ops (ts, []) s hChk hAltMatch
+    · exact peepholePassAll_runOps_eq_of_checkOptPass2OK ops ts s hMatch hOpt2
   have h2 : runOps (peepholePostFold (peepholePassAll ops)) s = runOps (peepholePassAll ops) s :=
     peepholePostFold_runOps_eq_any _ s
   have h3 : runOps (peepholeChainFold (peepholePostFold (peepholePassAll ops))) s =

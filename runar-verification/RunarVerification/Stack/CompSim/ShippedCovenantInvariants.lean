@@ -135,7 +135,8 @@ theorem shippedEscrow_release_anf_iff
     ANF.Eval.evalValueP, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding,
     ANF.Eval.lookupRef, ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?,
-    List.find?, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
+    List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+    List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     Option.map, Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true]
   cases h1 : Crypto.checkSigTx ByteArray.empty sellerSig seller <;>
@@ -154,7 +155,8 @@ theorem shippedEscrow_refund_anf_iff
     ANF.Eval.evalValueP, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding,
     ANF.Eval.lookupRef, ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?,
-    List.find?, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
+    List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+    List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     Option.map, Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true]
   cases h1 : Crypto.checkSigTx ByteArray.empty buyerSig buyer <;>
@@ -535,14 +537,15 @@ theorem shippedCovenantVault_anf_ok_implies_spec
     ANF.Eval.State.lookupBinding, ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding,
     ANF.Eval.lookupRef, ANF.Eval.Value.asBytes?, ANF.Eval.evalBinOp,
     callBuiltinStateful?_checkSig_eq,
-    List.find?, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
+    List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+    List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse,
     Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true] at hOk
   cases hSig : Crypto.checkSigTx txCtx sig owner
   · rw [hSig] at hOk; simp [Except.isOk, Except.toBool] at hOk
   · rw [hSig] at hOk
-    simp only [List.find?, String.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte] at hOk
+    simp only [List.find?, List.filter_nil, List.contains_nil, String.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte] at hOk
     cases hPre : Crypto.checkPreimageTx txCtx pre
     · rw [hPre] at hOk; simp [Except.isOk, Except.toBool] at hOk
     · rw [hPre] at hOk
@@ -550,19 +553,22 @@ theorem shippedCovenantVault_anf_ok_implies_spec
       cases hCast : Eval.castToBoolBytes pre
       · rw [hCast] at hOk; simp [Except.isOk, Except.toBool] at hOk
       · rw [hCast] at hOk
-        simp only [List.find?, callBuiltinStateful?_cat_eq, callBuiltinStateful?_num2bin8_eq,
+        simp only [List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+          callBuiltinStateful?_cat_eq, callBuiltinStateful?_num2bin8_eq,
           String.reduceBEq, beq_self_eq_true] at hOk
         cases hN2b : RunarVerification.Stack.num2binEncode? minAmount 8 with
         | none => rw [hN2b] at hOk; simp [Except.isOk, Except.toBool] at hOk
         | some amt8 =>
             rw [hN2b] at hOk
-            simp only [List.find?, callBuiltinStateful?_cat_eq, callBuiltinStateful?_hash256_eq,
+            simp only [List.find?, List.filter_nil, List.contains_nil, Bool.false_eq_true, ↓reduceIte,
+              callBuiltinStateful?_cat_eq, callBuiltinStateful?_hash256_eq,
               callBuiltinStateful?_extractOutputHash_eq,
               String.reduceBEq, beq_self_eq_true] at hOk
             by_cases hLt40 : pre.size < 40
             · simp [hLt40, Except.isOk, Except.toBool] at hOk
             · have hGe40 : pre.size ≥ 40 := Nat.le_of_not_lt hLt40
-              simp only [hLt40, ↓reduceIte, List.find?, String.reduceBEq, beq_self_eq_true] at hOk
+              simp only [hLt40, ↓reduceIte, List.find?, List.filter_nil, List.contains_nil,
+                Bool.false_eq_true, String.reduceBEq, beq_self_eq_true] at hOk
               let outBytes := amt8 ++ (ByteArray.mk #[0x19, 0x76, 0xa9, 0x14] ++ recipient ++ ByteArray.mk #[0x88, 0xac])
               cases hEq : decide ((Crypto.hash256 outBytes).toList = (pre.extract (pre.size - 40) (pre.size - 8)).toList)
               · rw [hEq] at hOk; simp [Except.isOk, Except.toBool] at hOk
@@ -831,14 +837,16 @@ theorem shippedCrossCovenantRef_verifyAndExtract_anf_iff
     ANF.Eval.evalValueP, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding,
     ANF.Eval.lookupRef, callBuiltin?_hash256_eq, ANF.Eval.Value.asBytes?,
-    ANF.Eval.evalBinOp, List.find?, List.mapM, List.mapM.loop,
+    ANF.Eval.evalBinOp, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, List.mapM, List.mapM.loop,
     List.reverse, List.reverseAux, Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse,
     Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true]
   unfold ShippedCrossCovenantExtractSpec
   by_cases hH : (Crypto.hash256 referencedOutput).toList = sourceScriptHash.toList
   · have hH' : Crypto.hash256 referencedOutput = sourceScriptHash := (byteArray_toList_eq_iff_sc _ _).mp hH
-    simp only [hH, decide_true, List.find?, callBuiltin?_substr_eq, String.reduceBEq, beq_self_eq_true]
+    simp only [hH, decide_true, List.find?, List.filter_nil, List.contains_nil,
+      Bool.false_eq_true, ↓reduceIte, callBuiltin?_substr_eq, String.reduceBEq, beq_self_eq_true]
     by_cases hNeg : stateRootOffset < 0
     · have hNotGe : ¬(0 ≤ stateRootOffset) := by omega
       simp [hNeg, hNotGe, Except.isOk, Except.toBool]
@@ -851,7 +859,8 @@ theorem shippedCrossCovenantRef_verifyAndExtract_anf_iff
       · have hNotLe : ¬(stateRootOffset.toNat + 32 ≤ referencedOutput.size) := by omega
         simp [hOob, hNotLe, Except.isOk, Except.toBool]
       · have hLe : stateRootOffset.toNat + 32 ≤ referencedOutput.size := by omega
-        simp only [hOob, ↓reduceIte, List.find?, String.reduceBEq, beq_self_eq_true]
+        simp only [hOob, ↓reduceIte, List.find?, List.filter_nil, List.contains_nil,
+          Bool.false_eq_true, String.reduceBEq, beq_self_eq_true]
         by_cases hEx : (referencedOutput.extract stateRootOffset.toNat (stateRootOffset.toNat + 32)).toList =
             expectedStateRoot.toList
         · have hEx' := (byteArray_toList_eq_iff_sc _ _).mp hEx
@@ -876,14 +885,16 @@ theorem shippedCrossCovenantRef_verifyAndExtractNumeric_anf_iff
     ANF.Eval.evalValueP, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding,
     ANF.Eval.lookupRef, callBuiltin?_hash256_eq,
-    ANF.Eval.Value.asBytes?, ANF.Eval.evalBinOp, List.find?, List.mapM, List.mapM.loop,
+    ANF.Eval.Value.asBytes?, ANF.Eval.evalBinOp, List.find?, List.filter_nil, List.contains_nil,
+    Bool.false_eq_true, ↓reduceIte, List.mapM, List.mapM.loop,
     List.reverse, List.reverseAux, Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse,
     Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true]
   unfold ShippedCrossCovenantNumericSpec
   by_cases hH : (Crypto.hash256 referencedOutput).toList = sourceScriptHash.toList
   · have hH' : Crypto.hash256 referencedOutput = sourceScriptHash := (byteArray_toList_eq_iff_sc _ _).mp hH
-    simp only [hH, decide_true, List.find?, callBuiltin?_substr_eq, String.reduceBEq, beq_self_eq_true]
+    simp only [hH, decide_true, List.find?, List.filter_nil, List.contains_nil,
+      Bool.false_eq_true, ↓reduceIte, callBuiltin?_substr_eq, String.reduceBEq, beq_self_eq_true]
     by_cases hNeg1 : valueOffset < 0
     · have hNotGe : ¬(0 ≤ valueOffset) := by omega
       simp [hNeg1, hNotGe, Except.isOk, Except.toBool]
@@ -897,7 +908,8 @@ theorem shippedCrossCovenantRef_verifyAndExtractNumeric_anf_iff
         · have hNotLe : ¬(valueOffset.toNat + valueLen.toNat ≤ referencedOutput.size) := by omega
           simp [hOob, hNotLe, Except.isOk, Except.toBool]
         · have hLe : valueOffset.toNat + valueLen.toNat ≤ referencedOutput.size := by omega
-          simp only [hOob, ↓reduceIte, List.find?, callBuiltin?_bin2num_eq, String.reduceBEq, beq_self_eq_true]
+          simp only [hOob, ↓reduceIte, List.find?, List.filter_nil, List.contains_nil,
+            Bool.false_eq_true, callBuiltin?_bin2num_eq, String.reduceBEq, beq_self_eq_true]
           by_cases hEq : Stack.decodeMinimalLE (referencedOutput.extract valueOffset.toNat (valueOffset.toNat + valueLen.toNat)) = expectedValue
           · simp [hEq, hH', hGe1, hGe2, hLe, Except.isOk, Except.toBool]
           · simp [hEq, Except.isOk, Except.toBool]

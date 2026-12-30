@@ -228,14 +228,21 @@ private def fromJsonANFValueAux? (fuel : Nat) (j : Json) : Except String ANFValu
       let op ← j.getObjValAs? String "op"
       let left ← j.getObjValAs? String "left"
       let right ← j.getObjValAs? String "right"
-      let resultType :=
-        (j.getObjValAs? String "result_type").toOption
+      -- N-208: present non-null `result_type` must be a string.
+      let resultType ← match j.getObjVal? "result_type" with
+        | .ok .null => .ok none
+        | .ok (.str s) => .ok (some s)
+        | .ok v => .error s!"bin_op: result_type must be a string, got {v.compress}"
+        | .error _ => .ok none
       return .binOp op left right resultType
   | "unary_op" =>
       let op ← j.getObjValAs? String "op"
       let operand ← j.getObjValAs? String "operand"
-      let resultType :=
-        (j.getObjValAs? String "result_type").toOption
+      let resultType ← match j.getObjVal? "result_type" with
+        | .ok .null => .ok none
+        | .ok (.str s) => .ok (some s)
+        | .ok v => .error s!"unary_op: result_type must be a string, got {v.compress}"
+        | .error _ => .ok none
       return .unaryOp op operand resultType
   | "call" =>
       let func ← j.getObjValAs? String "func"
@@ -272,14 +279,20 @@ private def fromJsonANFValueAux? (fuel : Nat) (j : Json) : Except String ANFValu
       let bodyArr ← bodyJ.getArr?
       let body ← bodyArr.toList.mapM (fromJsonANFBindingAux? f)
       let iterVar ← j.getObjValAs? String "iterVar"
-      let start : Int :=
-        match j.getObjValAs? Int "start" with
-        | .ok n => n
-        | .error _ => 0
-      let step : Int :=
-        match j.getObjValAs? Int "step" with
-        | .ok n => n
-        | .error _ => 1
+      let start : Int ←
+        match j.getObjVal? "start" with
+        | .ok .null => .ok 0
+        | .ok v => FromJson.fromJson? (α := Int) v
+        | .error _ => .ok 0
+      -- F-0415: `step`, when present and non-null, must be 1 or -1.
+      let step : Int ←
+        match j.getObjVal? "step" with
+        | .ok .null => .ok 1
+        | .ok v => do
+            let n ← FromJson.fromJson? (α := Int) v
+            if n == 1 || n == -1 then .ok n
+            else .error s!"loop: step must be 1 or -1, got {n}"
+        | .error _ => .ok 1
       return .loop count body iterVar start step
   | "assert" =>
       let value ← j.getObjValAs? String "value"

@@ -993,24 +993,38 @@ private theorem checkSStmtsWF_liftUpdates {propNames : List String} {methods : L
                 · exact Or.inl h1
                 · exact Or.inr ⟨j, by simp at hj ⊢; omega, hEq⟩))
 
-private theorem checkSStmtsWF_liftUpdateChainsGo_aux
+private theorem extractSafeUpdateChain_implies_extract
+    {propNames written : List String} {st : SStmt} {xb : String × List (Int × String × SExpr)}
+    (h : extractSafeUpdateChain propNames written st = some xb) :
+    extractUpdateChain propNames st = some xb := by
+  unfold extractSafeUpdateChain at h
+  cases hE : extractUpdateChain propNames st with
+  | none => rw [hE] at h; cases h
+  | some xb' =>
+      rw [hE] at h; dsimp only at h
+      split at h
+      · exact h
+      · cases h
+
+private theorem checkSStmtsWF_liftUpdateChainsWithWritten_aux
     {propNames : List String} {methods : List SMethodAST} {params : List String}
     (hNoLuPar : ∀ p ∈ params, isLuName p = false)
     (hNoLuProps : ∀ p ∈ propNames, isLuName p = false)
     (hPropNePre : ∀ p ∈ propNames, p ≠ "txPreimage") :
-    ∀ (ss : List SStmt) (nextId : Nat) (locsOrig locsLifted : List String),
+    ∀ (ss : List SStmt) (written : List String) (nextId : Nat) (locsOrig locsLifted : List String),
       (∀ x, x ∈ locsOrig → x ∈ locsLifted) →
       (∀ x, x ∈ locsOrig → isLuName x = false) →
       (∀ x, x ∈ locsLifted → isLuName x = false ∨ ∃ k < nextId, x = luName k) →
       (∀ x, x ∈ locsLifted → x ∉ locsOrig → isLuName x = true) →
       noLuPrefixSStmts ss = true →
       checkSStmtsWF propNames methods false true params locsOrig ss = true →
-      checkSStmtsWF propNames methods false true params locsLifted (liftUpdateChainsGo propNames nextId ss) = true
-  | [], _, _, _, _, _, _, _, _, _ => by simp [liftUpdateChainsGo, checkSStmtsWF]
-  | st :: rest, nextId, locsOrig, locsLifted, hSub, hOrigNoLu, hLifB, hExtra, hNoLu, hWF => by
-      simp only [liftUpdateChainsGo]
-      cases hExt : extractUpdateChain propNames st with
+      checkSStmtsWF propNames methods false true params locsLifted (liftUpdateChainsWithWritten propNames written nextId ss) = true
+  | [], _, _, _, _, _, _, _, _, _, _ => by simp [liftUpdateChainsWithWritten, checkSStmtsWF]
+  | st :: rest, written, nextId, locsOrig, locsLifted, hSub, hOrigNoLu, hLifB, hExtra, hNoLu, hWF => by
+      simp only [liftUpdateChainsWithWritten]
+      cases hSafe : extractSafeUpdateChain propNames written st with
       | some xb =>
+          have hExt := extractSafeUpdateChain_implies_extract hSafe
           rcases xb with ⟨x, branches⟩
           have hStIf : ∃ c t e, st = .ifStmt c t e := by
             cases st with
@@ -1040,7 +1054,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   let oldNm := luName ((buildLiftEffs nextId (nextId + branches.length) 0 [] branches).2.2 + i)
                   [ SStmt.varDecl oldNm (.prop p)
                   , SStmt.updateProp p (.ternary (.var effNm) e (.var oldNm)) ]) ++
-              liftUpdateChainsGo propNames
+              liftUpdateChainsWithWritten propNames written
                 ((buildLiftEffs nextId (nextId + branches.length) 0 [] branches).2.2 + branches.length) rest))
             (fun k hk => by simpa using hCondsMem k (by simpa using hk))
             (fun _ h => by cases h) (by simpa using hLoc1B)
@@ -1083,7 +1097,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                     · exact hExt1 y h1 h0
                   · exact hExt2 y h2 h1
                 · exact hExt3 y hy h2
-              exact checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest
+              exact checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest written
                 ((buildLiftEffs nextId (nextId + branches.length) 0 [] branches).2.2 + branches.length)
                 locsOrig locals3
                 (fun y hy => hSub3 y (hSub2 y (hSub1 y (hSub y hy))))
@@ -1110,26 +1124,26 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
               have hNotLoc2 := not_mem_of_not_lu hExtra hWF.1.1.1.2 hNoLu.1
               have ⟨hS, hO, hL, hE⟩ := hExtend nm hNoLu.1
               exact ⟨⟨⟨⟨hWF.1.1.1.1, hNotLoc2⟩, hWF.1.1.2⟩, checkSExprWF_mono hSub init hWF.1.2⟩,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId (nm :: locsOrig) (nm :: locsLifted)
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId (nm :: locsOrig) (nm :: locsLifted)
                   hS hO hL hE hNoLu.2 hWF.2⟩
           | assign nm val =>
               simp only [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
               exact ⟨⟨⟨hWF.1.1.1, List.contains_iff_mem.mpr (hSub nm (List.contains_iff_mem.mp hWF.1.1.2))⟩,
                 checkSExprWF_mono hSub val hWF.1.2⟩,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | updateProp nm val =>
               simp only [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
               exact ⟨⟨⟨hWF.1.1.1, hWF.1.1.2⟩, checkSExprWF_mono hSub val hWF.1.2⟩,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | assert cond =>
               simp only [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
               exact ⟨checkSExprWF_mono hSub cond hWF.1,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | ifStmt cond thn els =>
               simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true] at hNoLu
@@ -1141,7 +1155,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                 (by simp only [checkSStmtsWF, Bool.and_eq_true, and_true]; exact hWF.1)
               simp only [checkSStmtsWF, Bool.and_eq_true, and_true] at hHeadWF
               exact ⟨hHeadWF,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | ifOutput cond thn els bn =>
               simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true, Bool.not_eq_true'] at hNoLu
@@ -1152,7 +1166,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                 hWF.1.1.1.1.1.2⟩, hWF.1.1.1.1.2⟩, checkSExprWF_mono hSub cond hWF.1.1.1.2⟩,
                 checkSStmtsWF_add_lu hNoLuProps thn params locsOrig locsLifted hSub hExtra hNoLu.1.1.2 hWF.1.1.2⟩,
                 checkSStmtsWF_add_lu hNoLuProps els params locsOrig locsLifted hSub hExtra hNoLu.1.2 hWF.1.2⟩,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId (bn :: locsOrig) (bn :: locsLifted)
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId (bn :: locsOrig) (bn :: locsLifted)
                   hS hO hL hE hNoLu.2 hWF.2⟩
           | forLoop iv st cnt step body =>
               simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true, Bool.not_eq_true'] at hNoLu
@@ -1160,13 +1174,13 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
               have hNotLoc2 := not_mem_of_not_lu hExtra hWF.1.1.1.2 hNoLu.1.1
               exact ⟨⟨⟨⟨hWF.1.1.1.1, hNotLoc2⟩, hWF.1.1.2⟩,
                 checkSStmtsWF_add_lu hNoLuProps body (iv :: params) locsOrig locsLifted hSub hExtra hNoLu.1.2 hWF.1.2⟩,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | deserializeState pre =>
               simp only [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
               exact ⟨checkSExprWF_mono hSub pre hWF.1,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | addOutput sats svs bn =>
               cases bn with
@@ -1174,7 +1188,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true] at hNoLu
                   simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
                   exact ⟨⟨checkSExprWF_mono hSub sats hWF.1.1, checkSExprsWF_mono hSub svs hWF.1.2⟩,
-                    checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                    checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                       hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
               | some nm =>
                   simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true, Bool.not_eq_true'] at hNoLu
@@ -1183,7 +1197,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   have ⟨hS, hO, hL, hE⟩ := hExtend nm hNoLu.1
                   exact ⟨⟨checkSExprWF_mono hSub sats hWF.1.1, checkSExprsWF_mono hSub svs hWF.1.2⟩,
                     ⟨⟨hWF.2.1.1.1, hNotLoc2⟩, hWF.2.1.2⟩,
-                    checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId (nm :: locsOrig) (nm :: locsLifted)
+                    checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId (nm :: locsOrig) (nm :: locsLifted)
                       hS hO hL hE hNoLu.2 hWF.2.2⟩
           | addRawOutput sats sb bn =>
               cases bn with
@@ -1191,7 +1205,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true] at hNoLu
                   simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
                   exact ⟨⟨checkSExprWF_mono hSub sats hWF.1.1, checkSExprWF_mono hSub sb hWF.1.2⟩,
-                    checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                    checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                       hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
               | some nm =>
                   simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true, Bool.not_eq_true'] at hNoLu
@@ -1200,7 +1214,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   have ⟨hS, hO, hL, hE⟩ := hExtend nm hNoLu.1
                   exact ⟨⟨checkSExprWF_mono hSub sats hWF.1.1, checkSExprWF_mono hSub sb hWF.1.2⟩,
                     ⟨⟨hWF.2.1.1.1, hNotLoc2⟩, hWF.2.1.2⟩,
-                    checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId (nm :: locsOrig) (nm :: locsLifted)
+                    checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId (nm :: locsOrig) (nm :: locsLifted)
                       hS hO hL hE hNoLu.2 hWF.2.2⟩
           | addDataOutput sats sb bn =>
               cases bn with
@@ -1208,7 +1222,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true] at hNoLu
                   simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
                   exact ⟨⟨checkSExprWF_mono hSub sats hWF.1.1, checkSExprWF_mono hSub sb hWF.1.2⟩,
-                    checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                    checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                       hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
               | some nm =>
                   simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true, Bool.not_eq_true'] at hNoLu
@@ -1217,19 +1231,19 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
                   have ⟨hS, hO, hL, hE⟩ := hExtend nm hNoLu.1
                   exact ⟨⟨checkSExprWF_mono hSub sats hWF.1.1, checkSExprWF_mono hSub sb hWF.1.2⟩,
                     ⟨⟨hWF.2.1.1.1, hNotLoc2⟩, hWF.2.1.2⟩,
-                    checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId (nm :: locsOrig) (nm :: locsLifted)
+                    checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId (nm :: locsOrig) (nm :: locsLifted)
                       hS hO hL hE hNoLu.2 hWF.2.2⟩
           | callMethod nm args =>
               simp only [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
               exact ⟨⟨⟨hWF.1.1.1, checkSExprsWF_mono hSub args hWF.1.1.2⟩, hWF.1.2⟩,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
           | exprStmt e =>
               simp only [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
               exact ⟨checkSExprWF_mono hSub e hWF.1,
-                checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre rest nextId locsOrig locsLifted
+                checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre rest _ nextId locsOrig locsLifted
                   hSub hOrigNoLu hLifB hExtra hNoLu.2 hWF.2⟩
 
 /-- **Headline Lemma 1:** `liftUpdateChainsGo` preserves `checkSStmtsWF`. -/
@@ -1242,7 +1256,7 @@ theorem checkSStmtsWF_liftUpdateChainsGo
     (hNoLuSs : noLuPrefixSStmts ss = true)
     (hWF : checkSStmtsWF propNames methods false true params [] ss = true) :
     checkSStmtsWF propNames methods false true params [] (liftUpdateChainsGo propNames 0 ss) = true :=
-  checkSStmtsWF_liftUpdateChainsGo_aux hNoLuPar hNoLuProps hPropNePre ss 0 [] []
+  checkSStmtsWF_liftUpdateChainsWithWritten_aux hNoLuPar hNoLuProps hPropNePre ss [] 0 [] []
     (fun _ h => h) (fun _ h => by cases h) (fun _ h => by cases h) (fun _ h => by cases h)
     hNoLuSs hWF
 
@@ -2994,7 +3008,7 @@ private theorem eval_buildLiftEffs_ok (props : List ANFProperty) (uc : Bool) (cp
               .ok (none, s1) := by
             have hSub : condBase + (i' + 1) - 1 = condBase + i' := by omega
             rw [hSub]
-            simp [evalSStmt, evalSExpr, hPrevC, evalUnaryOp, Bind.bind, Except.bind, Pure.pure, Except.pure, s1, negVal]
+            simp [evalSStmt, evalSExpr, hPrevC, evalUnaryOpStateful, evalUnaryOp, Bind.bind, Except.bind, Pure.pure, Except.pure, s1, negVal]
           have hNegs1Len : (negNames ++ [luName nextId]).length = i' + 1 := by
             simp at hNegLen ⊢; omega
           let negBools := (allBs.take (i' + 1)).map (fun b => !decide (nVal = b.1))
@@ -3509,13 +3523,12 @@ private theorem eval_peelUpdateChain_eq (props : List ANFProperty) (uc : Bool) (
                       | _ => simp [peelUpdateChain] at hPeel
           | _ => simp [peelUpdateChain] at hPeel
 
-/-- **Headline Lemma 2:** `liftUpdateChainsGo` preserves exact `evalSStmts` semantics
-(errors, accept/reject, params, outputs, `lookupProp`, and all non-`___lu_` locals). -/
-theorem evalSStmts_liftUpdateChainsGo_eq
+/-- Helper for **Headline Lemma 2** parameterized over `written` (`F-0169`). -/
+theorem evalSStmts_liftUpdateChainsWithWritten_eq
     (props : List ANFProperty) (uc : Bool) (cp : ByteArray) (methods : List SMethodAST)
     (params : List String)
     (hNoLuPar : ∀ p ∈ params, isLuName p = false) :
-    ∀ (ss : List SStmt) (nextId : Nat) (locals : List String) (sLifted sOrig : SASTState),
+    ∀ (ss : List SStmt) (written : List String) (nextId : Nat) (locals : List String) (sLifted sOrig : SASTState),
       SASTEqNonLu sLifted sOrig →
       (∀ p ∈ props, (sOrig.lookupProp p.name).isSome = true) →
       (∀ l ∈ locals, isLuName l = false) →
@@ -3523,18 +3536,19 @@ theorem evalSStmts_liftUpdateChainsGo_eq
       checkSStmtsWF (props.map (·.name)) methods false true params locals ss = true →
       match evalSStmts props uc cp methods sOrig ss with
       | .error err =>
-          evalSStmts props uc cp methods sLifted (liftUpdateChainsGo (props.map (·.name)) nextId ss) = .error err
+          evalSStmts props uc cp methods sLifted (liftUpdateChainsWithWritten (props.map (·.name)) written nextId ss) = .error err
       | .ok (_, sOrig') =>
           ∃ v' sLifted',
-            evalSStmts props uc cp methods sLifted (liftUpdateChainsGo (props.map (·.name)) nextId ss) = .ok (v', sLifted') ∧
+            evalSStmts props uc cp methods sLifted (liftUpdateChainsWithWritten (props.map (·.name)) written nextId ss) = .ok (v', sLifted') ∧
             SASTEqNonLu sLifted' sOrig'
-  | [], _, _, sLifted, sOrig, hEq, _, _, _, _ => by
+  | [], _, _, _, sLifted, sOrig, hEq, _, _, _, _ => by
       rw [evalSStmts]
-      exact ⟨none, sLifted, by rw [liftUpdateChainsGo, evalSStmts], hEq⟩
-  | st :: rest, nextId, locals, sLifted, sOrig, hEq, hPropsB, hNoLuLoc, hNoLu, hWF => by
-      simp only [liftUpdateChainsGo]
-      cases hExt : extractUpdateChain (props.map (·.name)) st with
+      exact ⟨none, sLifted, by rw [liftUpdateChainsWithWritten, evalSStmts], hEq⟩
+  | st :: rest, written, nextId, locals, sLifted, sOrig, hEq, hPropsB, hNoLuLoc, hNoLu, hWF => by
+      simp only [liftUpdateChainsWithWritten]
+      cases hSafe : extractSafeUpdateChain (props.map (·.name)) written st with
       | some xb =>
+          have hExt := extractSafeUpdateChain_implies_extract hSafe
           rcases xb with ⟨x, branches⟩
           have hStIf : ∃ c p0 e0 els0, st = .ifStmt c [.updateProp p0 e0] els0 := by
             cases st with
@@ -3773,7 +3787,7 @@ theorem evalSStmts_liftUpdateChainsGo_eq
           -- Now compose `hLiftOne` with `rest`!
           cases hRest : rest with
           | nil =>
-              simp only [liftUpdateChainsGo, List.append_nil, evalSStmts]
+              simp only [liftUpdateChainsWithWritten, List.append_nil, evalSStmts]
               cases hEv1 : evalSStmt props uc cp methods sOrig
                   (.ifStmt (.binOp "===" (.var x) (.intLit k0) rt0) [.updateProp p0 e0] els0) with
               | error err => rw [hEv1] at hLiftOne; exact hLiftOne
@@ -3782,9 +3796,9 @@ theorem evalSStmts_liftUpdateChainsGo_eq
                   obtain ⟨sLifted1, hL1, hEq1⟩ := hLiftOne
                   exact ⟨none, sLifted1, hL1, hEq1⟩
           | cons st2 rest' =>
-              have hTailNe : liftUpdateChainsGo (props.map (·.name)) (liftUpdateChainToSStmts nextId x branches).2 (st2 :: rest') ≠ [] := by
-                simp only [liftUpdateChainsGo]
-                cases hE2 : extractUpdateChain (props.map (·.name)) st2 with
+              have hTailNe : liftUpdateChainsWithWritten (props.map (·.name)) written (liftUpdateChainToSStmts nextId x branches).2 (st2 :: rest') ≠ [] := by
+                simp only [liftUpdateChainsWithWritten]
+                cases hE2 : extractSafeUpdateChain (props.map (·.name)) written st2 with
                 | none => exact List.cons_ne_nil _ _
                 | some xb2 =>
                     intro hNil
@@ -3800,8 +3814,8 @@ theorem evalSStmts_liftUpdateChainsGo_eq
                   obtain ⟨sLifted1, hL1, hEq1⟩ := hLiftOne
                   simp only [Bind.bind, Except.bind, hL1]
                   have hPropsB1 := evalSStmt_propsBound_pres props uc cp methods _ sOrig hPropsB _ _ hEv1
-                  exact evalSStmts_liftUpdateChainsGo_eq props uc cp methods params hNoLuPar
-                    (st2 :: rest') (liftUpdateChainToSStmts nextId x branches).2 locals sLifted1 sOrig1
+                  exact evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+                    (st2 :: rest') written (liftUpdateChainToSStmts nextId x branches).2 locals sLifted1 sOrig1
                     hEq1 hPropsB1 hNoLuLoc (by rw [← hRest]; exact hNoLu.2) (by rw [← hRest]; exact hWF.2)
       | none =>
           rw [noLuPrefixSStmts, Bool.and_eq_true] at hNoLu
@@ -3819,7 +3833,7 @@ theorem evalSStmts_liftUpdateChainsGo_eq
             hNoLuPar hNoLuLoc st sLifted sOrig hEq hNoLu.1 hHeadWF
           cases rest with
           | nil =>
-              simp only [liftUpdateChainsGo, evalSStmts]
+              simp only [liftUpdateChainsWithWritten, evalSStmts]
               cases hEv1 : evalSStmt props uc cp methods sOrig st with
               | error err => rw [hEv1] at hStCongr; exact hStCongr
               | ok p =>
@@ -3827,15 +3841,15 @@ theorem evalSStmts_liftUpdateChainsGo_eq
                   obtain ⟨sLifted1, hL1, hEq1⟩ := hStCongr
                   exact ⟨v1, sLifted1, hL1, hEq1⟩
           | cons st2 rest' =>
-              have hTailNe : liftUpdateChainsGo (props.map (·.name)) nextId (st2 :: rest') ≠ [] := by
-                simp only [liftUpdateChainsGo]
-                cases hE2 : extractUpdateChain (props.map (·.name)) st2 with
+              have hTailNe : liftUpdateChainsWithWritten (props.map (·.name)) (sStmtWrittenNames st ++ written) nextId (st2 :: rest') ≠ [] := by
+                simp only [liftUpdateChainsWithWritten]
+                cases hE2 : extractSafeUpdateChain (props.map (·.name)) (sStmtWrittenNames st ++ written) st2 with
                 | none => exact List.cons_ne_nil _ _
                 | some xb2 =>
                     intro hNil
                     have h1 : (liftUpdateChainToSStmts _ xb2.1 xb2.2).1 = [] := (List.append_eq_nil_iff.mp hNil).1
                     simp [liftUpdateChainToSStmts] at h1
-              cases hLt : liftUpdateChainsGo (props.map (·.name)) nextId (st2 :: rest') with
+              cases hLt : liftUpdateChainsWithWritten (props.map (·.name)) (sStmtWrittenNames st ++ written) nextId (st2 :: rest') with
               | nil => exact absurd hLt hTailNe
               | cons l0 ls =>
                   rw [evalSStmts, evalSStmts]
@@ -3854,34 +3868,56 @@ theorem evalSStmts_liftUpdateChainsGo_eq
                           have hLoc' : ∀ l ∈ nm :: locals, isLuName l = false := by
                             intro l hl; simp only [List.mem_cons] at hl
                             rcases hl with rfl | hl'; exact hNoLu.1; exact hNoLuLoc l hl'
-                          exact evalSStmts_liftUpdateChainsGo_eq props uc cp methods params hNoLuPar
-                            (st2 :: rest') nextId (nm :: locals) sLifted1 sOrig1 hEq1 hPropsB1 hLoc' hNoLu.2 hWF.2
+                          exact evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+                            (st2 :: rest') _ nextId (nm :: locals) sLifted1 sOrig1 hEq1 hPropsB1 hLoc' hNoLu.2 hWF.2
                       | ifOutput _ _ _ bn =>
                           simp only [noLuPrefixSStmt, Bool.and_eq_true, Bool.not_eq_true'] at hNoLu
                           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
                           have hLoc' : ∀ l ∈ bn :: locals, isLuName l = false := by
                             intro l hl; simp only [List.mem_cons] at hl
                             rcases hl with rfl | hl'; exact hNoLu.1.1.1; exact hNoLuLoc l hl'
-                          exact evalSStmts_liftUpdateChainsGo_eq props uc cp methods params hNoLuPar
-                            (st2 :: rest') nextId (bn :: locals) sLifted1 sOrig1 hEq1 hPropsB1 hLoc' hNoLu.2 hWF.2
+                          exact evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+                            (st2 :: rest') _ nextId (bn :: locals) sLifted1 sOrig1 hEq1 hPropsB1 hLoc' hNoLu.2 hWF.2
                       | addOutput _ _ bn | addRawOutput _ _ bn | addDataOutput _ _ bn =>
                           cases bn with
                           | none =>
                               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
-                              exact evalSStmts_liftUpdateChainsGo_eq props uc cp methods params hNoLuPar
-                                (st2 :: rest') nextId locals sLifted1 sOrig1 hEq1 hPropsB1 hNoLuLoc hNoLu.2 hWF.2
+                              exact evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+                                (st2 :: rest') _ nextId locals sLifted1 sOrig1 hEq1 hPropsB1 hNoLuLoc hNoLu.2 hWF.2
                           | some nm =>
                               simp only [noLuPrefixSStmt, Bool.not_eq_true'] at hNoLu
                               simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
                               have hLoc' : ∀ l ∈ nm :: locals, isLuName l = false := by
                                 intro l hl; simp only [List.mem_cons] at hl
                                 rcases hl with rfl | hl'; exact hNoLu.1; exact hNoLuLoc l hl'
-                              exact evalSStmts_liftUpdateChainsGo_eq props uc cp methods params hNoLuPar
-                                (st2 :: rest') nextId (nm :: locals) sLifted1 sOrig1 hEq1 hPropsB1 hLoc' hNoLu.2 hWF.2.2
+                              exact evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+                                (st2 :: rest') _ nextId (nm :: locals) sLifted1 sOrig1 hEq1 hPropsB1 hLoc' hNoLu.2 hWF.2.2
                       | assign _ _ | updateProp _ _ | assert _ | ifStmt _ _ _ | forLoop _ _ _ _ _
                       | deserializeState _ | callMethod _ _ | exprStmt _ =>
                           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
-                          exact evalSStmts_liftUpdateChainsGo_eq props uc cp methods params hNoLuPar
-                            (st2 :: rest') nextId locals sLifted1 sOrig1 hEq1 hPropsB1 hNoLuLoc hNoLu.2 hWF.2
+                          exact evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+                            (st2 :: rest') _ nextId locals sLifted1 sOrig1 hEq1 hPropsB1 hNoLuLoc hNoLu.2 hWF.2
+
+/-- **Headline Lemma 2:** `liftUpdateChainsGo` preserves exact `evalSStmts` semantics
+(errors, accept/reject, params, outputs, `lookupProp`, and all non-`___lu_` locals). -/
+theorem evalSStmts_liftUpdateChainsGo_eq
+    (props : List ANFProperty) (uc : Bool) (cp : ByteArray) (methods : List SMethodAST)
+    (params : List String)
+    (hNoLuPar : ∀ p ∈ params, isLuName p = false)
+    (ss : List SStmt) (nextId : Nat) (locals : List String) (sLifted sOrig : SASTState)
+    (hEq : SASTEqNonLu sLifted sOrig)
+    (hPropsB : ∀ p ∈ props, (sOrig.lookupProp p.name).isSome = true)
+    (hNoLuLoc : ∀ l ∈ locals, isLuName l = false)
+    (hNoLu : noLuPrefixSStmts ss = true)
+    (hWF : checkSStmtsWF (props.map (·.name)) methods false true params locals ss = true) :
+    match evalSStmts props uc cp methods sOrig ss with
+    | .error err =>
+        evalSStmts props uc cp methods sLifted (liftUpdateChainsGo (props.map (·.name)) nextId ss) = .error err
+    | .ok (_, sOrig') =>
+        ∃ v' sLifted',
+          evalSStmts props uc cp methods sLifted (liftUpdateChainsGo (props.map (·.name)) nextId ss) = .ok (v', sLifted') ∧
+          SASTEqNonLu sLifted' sOrig' :=
+  evalSStmts_liftUpdateChainsWithWritten_eq props uc cp methods params hNoLuPar
+    ss [] nextId locals sLifted sOrig hEq hPropsB hNoLuLoc hNoLu hWF
 
 end RunarVerification.Frontend

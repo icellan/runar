@@ -160,14 +160,14 @@ theorem sim_sArgsGeneral {props : List ANFProperty} {cp : ByteArray}
                   have hCGuard : c = false ∨ pushedVals.length ≤ d := by
                     simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hCond
                     exact hCond.2
-                  obtain ⟨va, hBindA, hMatchA⟩ := hInv.tBind a ty ht
+                  obtain ⟨va, hBindA, hShA, hMatchA⟩ := hInv.tBind a ty ht
                   have hGetSm : sm[d]? = some (some a) := (depth?_some_getElem? hd).2
                   have hValAtD : stk.stack[d]? = some va := by
                     have hSlot := hInv.stkInv.slotEq d a hGetSm
                     rw [hTagBind] at hSlot
                     rw [hSlot, hBindA]
                   have hResA : anf.resolveRef a = some va := by
-                    unfold ANF.Eval.State.resolveRef; rw [hBindA]; rfl
+                    unfold ANF.Eval.State.resolveRef; rw [hShA]; simp [hBindA]
                   obtain ⟨hRun1, _, hSInv1⟩ :=
                     runOps_bringToTop_stateful c hInv.stkInv hd hValAtD hTagBind
                   let stk1 : StackState :=
