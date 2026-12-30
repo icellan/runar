@@ -1,11 +1,9 @@
 /**
  * Integration tests for Baby Bear field arithmetic.
  *
- * These tests verify the full pipeline: parse → validate → typecheck → ANF →
- * stack-lower → emit → interpret. Both happy and unhappy paths are tested.
- *
- * The TestContract interpreter runs real Baby Bear arithmetic, so these tests
- * verify mathematical correctness — not just that compilation succeeds.
+ * The compile tests run the pipeline from parse to emit. The value tests use
+ * TestContract, which runs the interpreter and the compiled script and fails
+ * when they disagree. Accepted and rejected values are both tested.
  */
 import { describe, it, expect } from 'vitest';
 import { compile } from '../index.js';

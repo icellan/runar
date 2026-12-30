@@ -1309,7 +1309,7 @@ end
 
     it('does not throw on lambda syntax (-> { ... })', () => {
       // '->' tokenizes as two tokens: '-' and '>'.
-      // '{' and '}' are silently skipped.
+      // '{' and '}' are refused as unsupported characters.
       // The result is a malformed expression that produces parse errors.
       const rb = `
 class Foo < Runar::SmartContract

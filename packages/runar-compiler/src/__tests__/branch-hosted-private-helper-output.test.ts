@@ -39,12 +39,9 @@
  *   - It covers the `if`-arm sub-context only. `subContext()` is also used for
  *     loop bodies, ternary arms, and the compiler-generated change-output arms;
  *     those inherit the same fix but are not pinned here.
- *   - `subContext()` still does NOT copy `sighashFlag` or `paramAliasStack`.
- *     The `paramAliasStack` omission is a SEPARATE, pre-existing defect with a
- *     different trigger (it does not depend on `sideEffects`): a private
- *     helper's parameter referenced inside an `if` arm of the HELPER's own body
- *     lowers to a `load_param` for a parameter the calling method does not
- *     have. Tracked separately; deliberately not fixed here.
+ *   - `subContext()` also copies `sighashFlag` and `paramAliasStack`. Those are
+ *     pinned by r082-sighash-branch-arm.test.ts and
+ *     n079-inlined-param-alias-branch-arm.test.ts, not here.
  *   - This is the TypeScript tier only. The Go / Rust / Python / Zig / Ruby /
  *     Java lowerers need their own port + pin.
  */

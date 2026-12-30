@@ -126,11 +126,8 @@ describe('ArrayLiteralExpression', () => {
 
   it('matches pinned ANF + script goldens for the canonical 2-of-3 multisig example', () => {
     // Compiling examples/ts/multisig-2of3/MultiSig2of3.runar.ts must produce
-    // ANF and script bytes that match the pinned fixture. This is the only
-    // golden coverage for the `array_literal` ANF kind today — peer compilers'
-    // parsers do not yet support array literal expressions, so a cross-compiler
-    // conformance fixture is not viable until the peer compilers support
-    // array literal expressions.
+    // ANF and script bytes that match the pinned fixture. The cross-compiler
+    // golden for the same contract is conformance/tests/multisig.
     const exampleSource = readFileSync(
       join(__dirname, '../../../../examples/ts/multisig-2of3/MultiSig2of3.runar.ts'),
       'utf8',
