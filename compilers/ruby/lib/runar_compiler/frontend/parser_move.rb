@@ -1020,6 +1020,10 @@ module RunarCompiler
           left_expr = parse_expression
           expect(TOK_COMMA)
           right_expr = parse_expression
+          if match_tok(TOK_COMMA)
+            @errors << Frontend.lex_error(MOVE_ASSERT_EQ_CODE, @file_name, peek.line, peek.col)
+            parse_expression
+          end
           expect(TOK_RPAREN)
           match_tok(TOK_SEMICOLON)
           return ExpressionStmt.new(

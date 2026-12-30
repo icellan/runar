@@ -365,7 +365,10 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING: `assert(x == y, checkSig(sig, pk))` no longer compiles.** The second argument is a message that is not
   compiled, so the signature check was missing from the script, on every surface whose parser accepts a second argument
   (`.ts`, `.sol`, `.go`, `.zig`, `.java`, and `.py` in three tiers). It must now be a string literal.
-- **BREAKING: the error code of a `.runar.move` `assert!` or `assert_eq!` must be an integer literal**, for the same reason.
+- **BREAKING: the error code of a `.runar.move` `assert!` must be an integer literal**, for the same reason.
+- **BREAKING: `assert_eq!` in `.runar.move` takes two arguments only.** The Go, Python, Zig and Java tiers accepted and
+  dropped an error code, `assert_eq!(a, b, 0)`; the TypeScript, Rust and Ruby tiers already refused it. All seven now report
+  the same error.
 
 ### Go SDK (`bn254witness`): the witness generator checks the verifying key (F-1669)
 

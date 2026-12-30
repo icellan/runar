@@ -26,6 +26,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_li
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     MOVE_ASSERT_CODE,
+    MOVE_ASSERT_EQ_CODE,
     MOVE_MUT_PARAM,
     MOVE_SECOND_STRUCT,
     MOVE_UNKNOWN_ITEM,
@@ -1047,7 +1048,7 @@ class _MoveParser:
         if self.check_ident("let"):
             return self._parse_move_let_decl(location)
 
-        # assert!(expr, code) or assert_eq!(a, b, code)
+        # assert!(expr, code) or assert_eq!(a, b)
         if self.check_ident("assert!") or self.check_ident("assert_eq!"):
             return self._parse_move_assert(location)
 
@@ -1112,13 +1113,14 @@ class _MoveParser:
         self.expect(TOK_LPAREN)
 
         if tok.value == "assert_eq!":
-            # assert_eq!(a, b, code) -> assert(a === b)
+            # assert_eq!(a, b) -> assert(a === b)
             start = self.loc()
             left = self._parse_move_expression()
             self.expect(TOK_COMMA)
             right = self._parse_move_expression()
-            # Skip optional error code
-            self._parse_assert_code()
+            if self.match(TOK_COMMA):
+                self.errors.append(Diagnostic(message=MOVE_ASSERT_EQ_CODE, severity=Severity.ERROR, loc=self.loc()))
+                self._parse_move_expression()
             self.expect(TOK_RPAREN)
             self.expect(TOK_SEMICOLON)
 

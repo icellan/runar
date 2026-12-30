@@ -1158,7 +1158,7 @@ public final class MoveParser {
             return new VariableDeclStatement(varName, typeNode, init, location);
         }
 
-        /** Skips the optional error code of an assert, an integer literal (F-0484). */
+        /** Skips the optional error code of an assert!, an integer literal (F-0484). */
         private void parseAssertCode() {
             if (!match(Kind.COMMA)) return;
             SourceLocation l = loc();
@@ -1176,7 +1176,11 @@ public final class MoveParser {
                 Expression left = parseExpression();
                 expect(Kind.COMMA);
                 Expression right = parseExpression();
-                parseAssertCode();
+                if (match(Kind.COMMA)) {
+                    SourceLocation l = loc();
+                    errors.add(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.MOVE_ASSERT_EQ_CODE));
+                    parseExpression();
+                }
                 expect(Kind.RPAREN);
                 expect(Kind.SEMICOLON);
 

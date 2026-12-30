@@ -438,6 +438,9 @@ final class LexDiag {
      */
     static final String MOVE_ASSERT_CODE = "the error code of a Move assert must be an integer literal";
 
+    /** F-0484: assert_eq! has no error code; four tiers accepted one. */
+    static final String MOVE_ASSERT_EQ_CODE = "assert_eq! takes two arguments, without an error code";
+
     /**
      * F-0424: anything else in a .runar.move module, such as a misspelled public,
      * was skipped, so a method written there was lost.

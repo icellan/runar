@@ -303,6 +303,9 @@ const MoveMutParamMsg = "&mut on a parameter that is not the contract receiver: 
 // was accepted there, so a check_sig written there was not in the script.
 const MoveAssertCodeMsg = "the error code of a Move assert must be an integer literal"
 
+// MoveAssertEqCodeMsg (F-0484): assert_eq! has no error code; four tiers accepted one.
+const MoveAssertEqCodeMsg = "assert_eq! takes two arguments, without an error code"
+
 // MoveUnknownItemMsg:
 // F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 // was skipped, so a method written there was lost.

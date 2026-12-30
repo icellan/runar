@@ -1151,8 +1151,8 @@ func (p *moveParser) parseMoveFunction(attrs []moveAttribute) (MethodNode, bool)
 	}, hasMutRecv
 }
 
-// parseAssertCode skips the optional error code of assert! and assert_eq!,
-// which must be an integer literal (F-0484).
+// parseAssertCode skips the optional error code of assert!, which must be an
+// integer literal (F-0484).
 func (p *moveParser) parseAssertCode() {
 	if !p.match(moveTokComma) {
 		return
@@ -1442,7 +1442,7 @@ func (p *moveParser) parseMoveStatementInner() Statement {
 		return p.parseMoveLetDecl(loc)
 	}
 
-	// assert!(expr, code) or assert_eq!(a, b, code)
+	// assert!(expr, code) or assert_eq!(a, b)
 	if p.checkIdent("assert!") || p.checkIdent("assert_eq!") {
 		return p.parseMoveAssert(loc)
 	}
@@ -1514,12 +1514,14 @@ func (p *moveParser) parseMoveAssert(loc SourceLocation) Statement {
 	p.expect(moveTokLParen)
 
 	if tok.value == "assert_eq!" {
-		// assert_eq!(a, b, code) -> assert(a === b)
+		// assert_eq!(a, b) -> assert(a === b)
 		left := p.parseMoveExpression()
 		p.expect(moveTokComma)
 		right := p.parseMoveExpression()
-		// Skip optional error code
-		p.parseAssertCode()
+		if p.match(moveTokComma) {
+			p.errors = append(p.errors, lexDiag(MoveAssertEqCodeMsg, p.fileName, p.peek().line, p.peek().col))
+			p.parseMoveExpression()
+		}
 		p.expect(moveTokRParen)
 		p.expect(moveTokSemicolon)
 

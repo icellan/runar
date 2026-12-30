@@ -99,6 +99,9 @@ pub const MOVE_SECOND_STRUCT: &str = "more than one struct in the module: a cont
 /// was accepted there, so a check_sig written there was not in the script.
 pub const MOVE_ASSERT_CODE: &str = "the error code of a Move assert must be an integer literal";
 
+/// F-0484: `assert_eq!` has no error code; four tiers accepted one.
+pub const MOVE_ASSERT_EQ_CODE: &str = "assert_eq! takes two arguments, without an error code";
+
 /// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
 /// TypeScript and Go tiers made the contract stateful for it.
 pub const MOVE_MUT_PARAM: &str = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";

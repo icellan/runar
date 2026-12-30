@@ -13,7 +13,7 @@
 //!   - First param `contract: &ContractName` or `contract: &mut ContractName` is `self` — stripped
 //!   - Property access: `contract.field` maps to `this.field`
 //!   - `assert!(cond, code)` maps to `assert(cond)`
-//!   - `assert_eq!(a, b, code)` maps to `assert(a === b)`
+//!   - `assert_eq!(a, b)` maps to `assert(a === b)`
 //!   - `==` maps to `===`, `!=` maps to `!==`
 //!   - `let` / `let mut` for variable declarations
 //!   - `if (cond) { ... } else { ... }` — conditions
@@ -1518,7 +1518,7 @@ const Parser = struct {
         // let [mut] name [: Type] = expr;
         if (self.checkIdent("let")) return self.parseMoveLetDecl();
 
-        // assert!(expr, code) or assert_eq!(a, b, code)
+        // assert!(expr, code) or assert_eq!(a, b)
         if (self.checkIdent("assert!") or self.checkIdent("assert_eq!")) return self.parseMoveAssert();
 
         // if condition { ... } [else { ... }]
@@ -1589,12 +1589,15 @@ const Parser = struct {
         if (self.expect(.lparen) == null) return null;
 
         if (std.mem.eql(u8, tok.text, "assert_eq!")) {
-            // assert_eq!(a, b, code) → assert(a === b)
+            // assert_eq!(a, b) → assert(a === b)
             const left = self.parseExpression() orelse return null;
             if (self.expect(.comma) == null) return null;
             const right = self.parseExpression() orelse return null;
-            // Skip optional error code
-            self.parseAssertCode();
+            if (self.current.kind == .comma) {
+                _ = self.bump();
+                self.addErrorAtLoc(self.currentSourceLoc(), lex_diag.MOVE_ASSERT_EQ_CODE);
+                _ = self.parseExpression() orelse return null;
+            }
             if (self.expect(.rparen) == null) return null;
             self.skipSemicolons();
 
