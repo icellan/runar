@@ -47,8 +47,13 @@ export function scriptOperators(): ScriptOperatorsPlugin {
   };
 }
 
-/** Rewrites the contract classes of an ESTree program. Exported for the tests. */
-export function rewriteContracts(code: string, program: Node): string {
+/**
+ * Rewrites the contract classes of an ESTree program. `runtime` is where the
+ * result imports the operators from. Exported for the tests and for the build of
+ * this package, which rewrites the contracts in `runar-lang/tokens`.
+ */
+export function rewriteContracts(code: string, program: Node, runtime = 'runar-lang/script-operators'): string {
+  if (code.includes(S)) return code; // published already rewritten
   let found = false;
 
   const children = (node: Node): Node[] =>
@@ -73,6 +78,13 @@ export function rewriteContracts(code: string, program: Node): string {
     return out + code.slice(pos, node.end);
   };
 
+  // The line breaks between two offsets, so that the lines keep their numbers.
+  const breaks = (from: number, to: number): string => '\n'.repeat(code.slice(from, to).split('\n').length - 1);
+
+  // The operands of `node`, as arguments of a call.
+  const operands = (node: Node, left: Node, right: Node, leftText: string): string =>
+    breaks(node.start, left.start) + leftText + ', ' + breaks(left.end, right.start) + inside(right) + breaks(right.end, node.end);
+
   const outside = (node: Node): string => {
     if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
       const parent = node['superClass'] as Node | null;
@@ -95,7 +107,7 @@ export function rewriteContracts(code: string, program: Node): string {
         return refuse(node, 'a switch compares with ===; use if statements in a contract');
       case 'BinaryExpression':
         if (HOST.has(op)) break;
-        return `${S}.binary("${op}", ${inside(at('left'))}, ${inside(at('right'))})`;
+        return `${S}.binary("${op}", ${operands(node, at('left'), at('right'), inside(at('left')))})`;
       case 'CallExpression': {
         // A builtin reads its integers as numbers; num2bin and a contract's own
         // methods take a stack item as it is.
@@ -107,11 +119,12 @@ export function rewriteContracts(code: string, program: Node): string {
       }
       case 'UnaryExpression':
         if ((op !== '-' && op !== '~') || (op === '-' && at('argument').type === 'Literal')) break;
-        return `${S}.unary("${op}", ${inside(at('argument'))})`;
+        return `${S}.unary("${op}", ${breaks(node.start, at('argument').start)}${inside(at('argument'))}${breaks(at('argument').end, node.end)})`;
       case 'AssignmentExpression': {
         if (['=', '&&=', '||=', '??='].includes(op)) break;
         const target = assignable(at('left'));
-        return `(${target} = ${S}.binary("${op.slice(0, -1)}", ${target}, ${inside(at('right'))}))`;
+        // The first spelling keeps the line breaks of the target.
+        return `(${target} = ${S}.binary("${op.slice(0, -1)}", ${operands(node, at('left'), at('right'), target.replaceAll('\n', ' '))}))`;
       }
       case 'UpdateExpression': {
         const target = assignable(at('argument'));
@@ -138,7 +151,7 @@ export function rewriteContracts(code: string, program: Node): string {
   const body = outside(program);
   if (!found) return code;
   return (
-    "import * as __runarScript from 'runar-lang/script-operators'; " +
+    `import * as __runarScript from '${runtime}'; ` +
     code.slice(0, program.start) + body + code.slice(program.end)
   );
 }

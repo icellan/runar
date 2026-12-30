@@ -85,7 +85,7 @@ const Edit = struct {
 
     fn before(_: void, a: Edit, b: Edit) bool {
         if (a.at != b.at) return a.at < b.at;
-        if (a.rank != b.rank) return @backingInt(a.rank) < @backingInt(b.rank);
+        if (a.rank != b.rank) return @intFromEnum(a.rank) < @intFromEnum(b.rank);
         return a.span > b.span;
     }
 };
@@ -119,7 +119,7 @@ const Rewriter = struct {
     fn wrap(self: *Rewriter, node: Ast.Node.Index, prefix: []const u8, kind: enum { operator, argument }) Error!void {
         const from = self.start(node);
         const to = self.end(node);
-        try self.edits.append(self.arena, .{ .at = from, .end = from, .text = prefix, .rank = .open, .span = to - from + @backingInt(kind) });
+        try self.edits.append(self.arena, .{ .at = from, .end = from, .text = prefix, .rank = .open, .span = to - from + @intFromEnum(kind) });
         try self.edits.append(self.arena, .{ .at = to, .end = to, .text = ")", .rank = .close });
     }
 
@@ -263,7 +263,7 @@ pub fn rewrite(gpa: std.mem.Allocator, source: [:0]const u8, path: []const u8, c
         if (std.mem.indexOf(u8, source, "const runar = @import(\"runar\");") == null)
             return refused(gpa, path, "a contract needs `const runar = @import(\"runar\");`");
         var rewriter: Rewriter = .{ .arena = arena, .ast = &ast, .path = path };
-        for (1..ast.nodes.len) |i| try rewriter.visit(@fromBackingInt(@intCast(i)));
+        for (1..ast.nodes.len) |i| try rewriter.visit(@enumFromInt(@as(u32, @intCast(i))));
         if (rewriter.refusal) |why| return refused(gpa, why, "the contract cannot run natively");
         edits = rewriter.edits;
     } else {

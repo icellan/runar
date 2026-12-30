@@ -608,8 +608,9 @@ How a native test gets Script's operators depends on the tier:
 
 Where this does not reach:
 
-- Go: a contract without a `runar.Assert`, in a package without the `TestMain` whose tests never call `runar.CompileCheck`, runs on Go's operators and nothing reports it. `TestMain` needs the `go` command when the test runs, and refuses `go test -cover`, which cannot measure rewritten files.
+- Go: a contract without a `runar.Assert`, in a package without the `TestMain` whose tests never call `runar.CompileCheck`, runs on Go's operators and nothing reports it. `TestMain` needs the `go` command when the test runs. It refuses `go test -cover`, which cannot measure rewritten files, and it refuses to run a binary from `go test -c` outside its package directory.
 - Zig: a contract method without a `runar.assert`, built without `scriptOperators()`, runs on Zig's operators and nothing reports it.
+- TypeScript: the plugin rewrites a class whose direct parent is one of the three base classes. Vitest does not run it over `node_modules`, so `runar-lang/tokens` is published already rewritten; a contract class from another package is refused unless that package does the same. A class that extends a token class is refused; the compiler refuses it too.
 - All tiers: test code outside the contract keeps the host's operators, and so does a helper in a file that is not a contract.
 - Go and Rust `switch` / `match` on numbers, compound operators with no Script opcode (Go's `&^`, Zig's `+%`) and similar forms are refused, not translated.
 

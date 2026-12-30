@@ -134,3 +134,8 @@ func (c *Ops) Double()                { c.Count *= 2 }
 func (c *Ops) Average(b runar.Bigint) { c.Count = (c.Count + b) / 2 }
 func (c *Ops) AbsRaw() runar.Bigint   { return runar.Abs(c.Count >> 1) }
 func (c *Ops) Index() runar.Bigint    { return c.Cells[c.Count>>1] }
+
+// Go's own min and max, which the Rúnar compiler accepts too.
+func (c *Ops) MinSquare(b runar.Bigint) runar.Bigint { return min(c.Count*c.Count, b) }
+func (c *Ops) MaxRaw(b runar.Bigint) runar.Bigint    { return max(b, c.Count>>1) }
+func (c *Ops) MinPlain(b runar.Bigint) runar.Bigint  { return min(c.Count*2, b, 100) }

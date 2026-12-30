@@ -9,6 +9,8 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,4 +197,48 @@ func TestNumbersWiderThanInt64(t *testing.T) {
 	mustPanic(t, "reserve", c.Double)
 	c.Count = 0
 	mustPanic(t, "reserve", func() { c.Average(reserved) })
+}
+
+func TestGoMinAndMaxReadNumbers(t *testing.T) {
+	c := &Ops{Count: 1 << 40}
+	mustPanic(t, "does not fit int64", func() { c.MinSquare(7) })
+	c.Count = 1
+	mustPanic(t, "non-minimal", func() { c.MaxRaw(7) })
+	c.Count = 4
+	if got := [...]runar.Bigint{c.MinPlain(7), c.MinPlain(9)}; got != [...]runar.Bigint{7, 8} {
+		t.Errorf("min: %v", got)
+	}
+}
+
+// Proves: a binary from `go test -c` follows Script in its package directory and
+// refuses to run anywhere else, where it cannot find the contracts to rewrite.
+func TestAPrebuiltBinaryRunsOnlyInItsPackageDirectory(t *testing.T) {
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "RUNAR_SCRIPT_OPERATORS_BUILT=") {
+			env = append(env, e)
+		}
+	}
+	for _, flags := range [][]string{nil, {"-trimpath"}} {
+		bin := filepath.Join(t.TempDir(), "x.test")
+		build := exec.Command("go", append(append([]string{"test", "-c", "-o", bin}, flags...), ".")...)
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		for dir, ok := range map[string]bool{here: true, t.TempDir(): false, filepath.Join(here, "hostoperators"): false} {
+			run := exec.Command(bin, "-test.v", "-test.run", "^TestLiteralsAssignmentsAndStrings$")
+			run.Dir, run.Env = dir, env
+			out, err := run.CombinedOutput()
+			if ok != (err == nil) || ok != strings.Contains(string(out), "--- PASS") {
+				t.Errorf("%v in %s: %v\n%s", flags, dir, err, out)
+			}
+			if !ok && !strings.Contains(string(out), "package directory") {
+				t.Errorf("%v in %s: %s", flags, dir, out)
+			}
+		}
+	}
 }

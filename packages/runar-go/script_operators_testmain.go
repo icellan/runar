@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -25,8 +26,10 @@ import (
 // It rewrites the operators in the package's .runar.go files into calls, builds
 // the test binary again with `go test -c -overlay`, and runs that binary with
 // the same arguments. The files on disk do not change, and line numbers stay the
-// same. It needs the `go` command and does not work with -cover. When the rewrite or the build fails, the
-// tests fail; they never fall back to Go's operators.
+// same. It needs the `go` command and does not work with -cover. A binary from
+// `go test -c` runs only in its package directory, where the contracts are. When
+// the rewrite or the build fails, the tests fail; they never fall back to Go's
+// operators.
 //
 // Go test code, and Go files other than .runar.go, keep Go's operators.
 func TestMain(m interface{ Run() int }) {
@@ -48,6 +51,11 @@ func runWithScriptOperators(m interface{ Run() int }) (int, error) {
 		return 0, err
 	}
 	rebuilt := os.Getenv(rebuiltEnv) == dir
+	if !rebuilt {
+		if err := inPackageDirectory(dir); err != nil {
+			return 0, err
+		}
+	}
 	overlay := map[string]string{}
 	tmp := ""
 	for _, file := range files {
@@ -107,6 +115,41 @@ func runWithScriptOperators(m interface{ Run() int }) (int, error) {
 		return exit.ExitCode(), nil
 	}
 	return 0, err
+}
+
+// inPackageDirectory refuses a test binary that runs anywhere but in its package
+// directory, as `go test` runs it. Elsewhere its contracts are not found, and
+// would keep Go's operators.
+func inPackageDirectory(dir string) error {
+	// The package's TestMain is what main.main called.
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+	file := ""
+	for {
+		f, more := frames.Next()
+		if f.Function == "main.main" {
+			break
+		}
+		file = f.File
+		if !more {
+			return errors.New("call runar.TestMain from the package's TestMain")
+		}
+	}
+	built := filepath.Dir(file)
+	if filepath.IsAbs(file) {
+		a, errA := os.Stat(built)
+		b, errB := os.Stat(dir)
+		if errA == nil && errB == nil && os.SameFile(a, b) {
+			return nil
+		}
+	} else { // -trimpath leaves the import path
+		out, err := exec.Command("go", "list", "-f", "{{.ImportPath}}", ".").Output()
+		if err == nil && strings.TrimSpace(string(out)) == filepath.ToSlash(built) {
+			return nil
+		}
+	}
+	return fmt.Errorf("this test binary runs only in its package directory, %s, with the source and the go command: "+
+		"it has to rewrite the contracts there", built)
 }
 
 // rebuiltEnv tells the rebuilt binary, by its package directory, that it is one.
@@ -211,8 +254,9 @@ func rewriteContract(file string) ([]byte, bool, error) {
 			// A call is not a constant expression, so an operator in a
 			// package-level declaration cannot be rewritten.
 			ast.Inspect(d, func(n ast.Node) bool {
-				if b, ok := n.(*ast.BinaryExpr); ok {
-					r.fail(b, "an operator outside a method cannot follow Script")
+				unary, ok := n.(*ast.UnaryExpr)
+				if _, binary := n.(*ast.BinaryExpr); binary || ok && unary.Op == token.XOR {
+					r.fail(n, "an operator outside a method cannot follow Script")
 				}
 				return true
 			})
@@ -359,6 +403,10 @@ func (r *rewriter) visit(n ast.Node) bool {
 func (r *rewriter) arguments(call *ast.CallExpr) {
 	ast.Inspect(call.Fun, r.visit)
 	name := ""
+	if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "min" || id.Name == "max") {
+		// Go's own; no other builtin the Rúnar compiler accepts takes an integer.
+		name = id.Name
+	}
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == r.pkg {
 			name = sel.Sel.Name

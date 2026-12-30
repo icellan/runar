@@ -584,7 +584,8 @@ The off-chain interpreter that the SDK uses to derive new state for stateful con
 Go's integer operators are not Script's: `5 & 256` is 0 in Go and aborts on chain. `runar.TestMain` rebuilds the test
 binary from a copy of the package's `.runar.go` files in which `<< >> & | ^`, arithmetic and comparisons follow the
 compiled script. Without it `runar.Assert` panics and `runar.CompileCheck` returns an error. It refuses `go test -cover`,
-because Go's coverage tool ignores the rewritten files. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+because Go's coverage tool ignores the rewritten files, and it refuses a `go test -c` binary that runs outside its package
+directory. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 11.2. Integration testing against a regtest node
 

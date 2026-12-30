@@ -390,7 +390,7 @@ import { scriptOperators } from 'runar-lang/vitest';
 export default defineConfig({ plugins: [scriptOperators()] });
 ```
 
-The plugin rewrites the operators in every class that extends `SmartContract`, `StatefulSmartContract` or `UnsafeSmartContract`. Without it the constructor of such a class throws. `TestContract` from `runar-testing` does not need it. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+The plugin rewrites the operators in every class that extends `SmartContract`, `StatefulSmartContract` or `UnsafeSmartContract`. Without it the constructor of such a class throws. `TestContract` from `runar-testing` does not need it, and neither do the token contracts in `runar-lang/tokens`, which are published already rewritten. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ---
 

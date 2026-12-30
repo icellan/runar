@@ -67,7 +67,8 @@ keeps the script it was created with. This list is not complete.
   are not a minimal script number. `Bigint.mod` of a negative dividend is negative, as `OP_MOD` gives.
 - **BREAKING (tests):** Go, Rust and Zig contracts, and TypeScript contract classes run natively, get the same semantics
   by rewriting the contract when the test is built. Each needs a setup, and a contract run without it is refused:
-  - Go: `func TestMain(m *testing.M) { runar.TestMain(m) }` in the contract's package. `go test -cover` is refused there.
+  - Go: `func TestMain(m *testing.M) { runar.TestMain(m) }` in the contract's package. `go test -cover` is refused there,
+    and so is a `go test -c` binary run outside that directory.
   - Rust: `runar::native_contract! { #[path = "X.runar.rs"] mod contract; }` instead of the bare `mod`.
   - TypeScript: `scriptOperators()` from `runar-lang/vitest` in the vitest `plugins`. `TestContract` needs nothing.
   - Zig: build the test from `scriptOperators()` in `runar-zig`'s `build.zig`.

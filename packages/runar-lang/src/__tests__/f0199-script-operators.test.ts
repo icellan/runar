@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { SmartContract, StatefulSmartContract, abs, bool, divmod, num2bin, safediv, safemod } from '../runtime/index.js';
 import { StatefulSmartContract as PlainBase } from '../index.js';
 import { RawNumber, encodeScriptNumber } from '../script-operators.js';
-import { scriptOperators } from '../vitest.js';
+import { rewriteContracts, scriptOperators } from '../vitest.js';
+import { parseAst } from 'vitest/node';
 
 // F-0199: contract classes run as plain TypeScript, with their operators
 // rewritten by the plugin in ../vitest.ts (installed by the root
@@ -182,5 +183,27 @@ describe('F-0199: a contract that was not rewritten is refused', () => {
   it('and forms the rewrite cannot express fail the transform', () => {
     expect(() => transform('switch (x) {}')).toThrow(/if statements/);
     expect(() => transform('x()++')).toThrow(/side effect/);
+  });
+
+  it('a rewritten expression keeps its lines, and a rewritten file is left alone', () => {
+    const code = `class A extends SmartContract {
+  m(x) {
+    const y = (
+      x
+      + 1n
+    ) * -(
+      x
+    );
+    this.z
+      += y
+        << 2n;
+    return y;
+  }
+}`;
+    const out = rewriteContracts(code, parseAst(code) as never);
+    expect(out).not.toMatch(/ \+=? |<< 2n/);
+    expect(out.split('\n')).toHaveLength(code.split('\n').length);
+    expect(out.split('\n').indexOf('    return y;')).toBe(code.split('\n').indexOf('    return y;'));
+    expect(rewriteContracts(out, parseAst(out) as never)).toBe(out);
   });
 });
