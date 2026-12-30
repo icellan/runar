@@ -116,6 +116,16 @@ require(condition);
 
 `require(expr)` maps directly to `assert(expr)`. Both are accepted; `require` is idiomatic Solidity, `assert` is idiomatic Rúnar. They compile to the same `OP_VERIFY`. `require` takes one argument: Solidity's error message, or any other second argument, is an error.
 
+### for loops
+
+```solidity
+for (int i = 0; i < 5; i++) {
+    total = total + x;
+}
+```
+
+The update clause must be `i++`, `++i`, `i--` or `--i`. Any other step, for example `i += 1` or `i += 2`, is an error.
+
 ### Operators
 
 | Solidity syntax | Rúnar equivalent | Notes |
