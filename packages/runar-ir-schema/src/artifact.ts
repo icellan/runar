@@ -350,7 +350,7 @@ export interface ScriptCodePath {
 export interface LeanCertificate {
   /** Fully-qualified Lean 4 soundness theorem name. */
   theorem: string;
-  /** Deployment lowering mode certified (`"direct"` or `"canonical-ctor"`). */
+  /** Deployment lowering mode certified (`"direct"`, `"parametric-ctor"`, or `"canonical-ctor"`). */
   deployment: string;
   /** Constant-folding mode certified (`"fold-off"` or `"fold-on"`). */
   fold: string;

@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 164 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
+| Lean compiler warnings | 0 | Across all 167 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Wave 87) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -75,6 +75,21 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   pure-Lean-4-core `Secp256k1GroupOrder` proof** (`secp256k1GroupOrder`, `secp256k1CurveMath_unconditional`,
   `secp256k1GroupLaw_unconditional`, via 254-bit checked Jacobian walk + 3-coset `Fin (2p + 1)` pigeonhole,
   ZERO EC/group-order hypotheses, ZERO Mathlib, `native_decide in TCB: false`).
+* **Universal Parametric Constructor-Template Certification (Wave 88, `Stack/CompSim/{ParametricPeephole,ParametricCtor,ParametricCtorStateful}.lean`):**
+  Upgrades template contracts with unbound readonly constructor properties from single-instance
+  `canonical-ctor` checking to **universal parametric soundness quantified over ALL well-typed
+  deployed constructor arguments** (`ReadonlyCtorArgsValid`) spliced into `.placeholder` slots
+  (both `acceptAgrees` and BIP-62 `MINIMALDATA`):
+  `parametricCtor_cf_splice_acceptAgrees`, `parametricCtor_cf_nestedCall_splice_acceptAgrees`,
+  `parametricCtor_dispatch_splice_acceptAgrees`, `parametricCtor_dispatch_nestedCall_splice_acceptAgrees`,
+  `parametricCtor_dispatch_splice_invalid_selector_rejects`,
+  `parametricCtor_stateful_splice_acceptAgrees_lowS`, `parametricCtor_stateful_nestedCall_splice_acceptAgrees_lowS`,
+  `parametricCtor_statefulDispatch_splice_acceptAgrees_lowS`,
+  `parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS`,
+  `parametricCtor_statefulDispatch_splice_statelessArm_acceptAgrees`, and
+  `parametricCtor_statefulDispatch_splice_invalid_selector_rejects`
+  (all 12 `#audit_axioms`-gated with `native_decide in TCB: false`, 0 compiler axioms; upgrades
+  **44/49** template conformance fixtures — 98/103 = 95.1% `direct` + `parametric-ctor`!).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
@@ -89,7 +104,8 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**103/103 = 100%**
   of real conformance fixtures / **230/230 = 100%** of AST runs passing BOTH `cleanStack=true`
   and `minimalData=true` live, also certified live by `runarVerify --self-test` with **103/103**
-  certified split explicitly into **54 `direct` + 49 `canonical-ctor`**, **103/103** `fullWrapper`,
+  certified split explicitly into **54 `direct` + 44 `parametric-ctor` + 5 `canonical-ctor`** in
+  Fold-OFF (and **54 `direct` + 49 `canonical-ctor`** in Fold-ON), **103/103** `fullWrapper`,
   and **103/103** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
   tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
@@ -113,7 +129,7 @@ inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
 replaced all 121 remaining legacy `native_decide` sample proofs with
 kernel-checked `decide` / `simp` proofs. All **103/103** in-scope conformance
 fixtures (104 total; only Go-only `bn254-pairing` is deferred) are `VERIFIED`
-(explicitly split into **54 `direct` + 49 `canonical-ctor`**)
+(explicitly split into **54 `direct` + 44 universal `parametric-ctor` + 5 `canonical-ctor`** in Fold-OFF)
 by zero-axiom, zero-`native_decide` compositional simulation theorems
 in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
 **103/103** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated

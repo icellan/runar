@@ -1,6 +1,7 @@
 const std = @import("std");
 const sdk_types = @import("sdk_types.zig");
 const sdk_contract = @import("sdk_contract.zig");
+const sdk_state = @import("sdk_state.zig");
 
 pub const LeanCertificate = sdk_types.LeanCertificate;
 pub const RunarArtifact = sdk_types.RunarArtifact;
@@ -118,11 +119,13 @@ pub fn verifyLeanCertificate(
         }
     }
 
-    const valid_dep = std.mem.eql(u8, cert.deployment, "direct") or std.mem.eql(u8, cert.deployment, "canonical-ctor");
+    const valid_dep = std.mem.eql(u8, cert.deployment, "direct") or
+        std.mem.eql(u8, cert.deployment, "parametric-ctor") or
+        std.mem.eql(u8, cert.deployment, "canonical-ctor");
     if (!valid_dep) {
         try res.reasons.append(allocator, try std.fmt.allocPrint(
             allocator,
-            "leanCertificate.deployment must be \"direct\" or \"canonical-ctor\", got \"{s}\"",
+            "leanCertificate.deployment must be \"direct\", \"parametric-ctor\", or \"canonical-ctor\", got \"{s}\"",
             .{cert.deployment},
         ));
     } else if (options.require_direct and !std.mem.eql(u8, cert.deployment, "direct")) {
@@ -257,6 +260,243 @@ pub fn verifyContractInstance(
     return res;
 }
 
+pub const BuildLeanDeployedVerifySpecOptions = struct {
+    name: ?[]const u8 = null,
+    deployed_hex: ?[]const u8 = null,
+};
+
+fn unwrapFixedArrayLeafZig(ty: []const u8) []const u8 {
+    var cur = std.mem.trim(u8, ty, " \t\r\n");
+    while (std.mem.startsWith(u8, cur, "FixedArray<") and std.mem.endsWith(u8, cur, ">")) {
+        const inner = cur["FixedArray<".len .. cur.len - 1];
+        var depth: i32 = 0;
+        var split_at: ?usize = null;
+        var i: usize = inner.len;
+        while (i > 0) {
+            i -= 1;
+            const ch = inner[i];
+            if (ch == '>') depth += 1 else if (ch == '<') depth -= 1 else if (ch == ',' and depth == 0) {
+                split_at = i;
+                break;
+            }
+        }
+        const k = split_at orelse break;
+        cur = std.mem.trim(u8, inner[0..k], " \t\r\n");
+    }
+    return cur;
+}
+
+fn writeJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
+    try out.append(allocator, '"');
+    for (s) |c| {
+        switch (c) {
+            '"' => try out.appendSlice(allocator, "\\\""),
+            '\\' => try out.appendSlice(allocator, "\\\\"),
+            '\n' => try out.appendSlice(allocator, "\\n"),
+            '\r' => try out.appendSlice(allocator, "\\r"),
+            '\t' => try out.appendSlice(allocator, "\\t"),
+            else => try out.append(allocator, c),
+        }
+    }
+    try out.append(allocator, '"');
+}
+
+fn writeStateValueJson(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    val: sdk_types.StateValue,
+    leaf_ty: []const u8,
+) !bool {
+    switch (val) {
+        .array_value => |items| {
+            try out.append(allocator, '[');
+            for (items, 0..) |it, idx| {
+                if (idx > 0) try out.append(allocator, ',');
+                if (!try writeStateValueJson(allocator, out, it, leaf_ty)) return false;
+            }
+            try out.append(allocator, ']');
+            return true;
+        },
+        .int => |n| {
+            if (!std.mem.eql(u8, leaf_ty, "bigint")) return false;
+            const s = try std.fmt.allocPrint(allocator, "{d}", .{n});
+            defer allocator.free(s);
+            try writeJsonString(allocator, out, s);
+            return true;
+        },
+        .big_int => |s| {
+            if (!std.mem.eql(u8, leaf_ty, "bigint")) return false;
+            try writeJsonString(allocator, out, s);
+            return true;
+        },
+        .boolean => |b| {
+            if (!std.mem.eql(u8, leaf_ty, "boolean")) return false;
+            try out.appendSlice(allocator, if (b) "true" else "false");
+            return true;
+        },
+        .bytes => |s| {
+            if (std.mem.eql(u8, leaf_ty, "bigint") or std.mem.eql(u8, leaf_ty, "boolean")) return false;
+            const lower = try std.ascii.allocLowerString(allocator, s);
+            defer allocator.free(lower);
+            try writeJsonString(allocator, out, lower);
+            return true;
+        },
+        else => return false,
+    }
+}
+
+/// Wave 89: Build the exact JSON string consumed by Lean's `runarVerify --verify-deployed <spec.json>`.
+/// Caller owns the returned slice and must free it with `allocator.free`.
+pub fn buildLeanDeployedVerifySpecJson(
+    allocator: std.mem.Allocator,
+    contract: *const RunarContract,
+    constructor_args: []const sdk_types.StateValue,
+    options: BuildLeanDeployedVerifySpecOptions,
+) ![]u8 {
+    const artifact = contract.artifact;
+    const raw_deployed = try contract.getLockingScript();
+    defer contract.allocator.free(raw_deployed);
+    const computed_deployed = try std.ascii.allocLowerString(allocator, raw_deployed);
+    defer allocator.free(computed_deployed);
+
+    const raw_code_part = try contract.getCodePartHex();
+    defer contract.allocator.free(raw_code_part);
+    const code_part_hex = try std.ascii.allocLowerString(allocator, raw_code_part);
+    defer allocator.free(code_part_hex);
+
+    const deployed_hex = if (options.deployed_hex) |ov|
+        try std.ascii.allocLowerString(allocator, ov)
+    else
+        try allocator.dupe(u8, computed_deployed);
+    defer allocator.free(deployed_hex);
+
+    const tpl_hex = try std.ascii.allocLowerString(allocator, artifact.script);
+    defer allocator.free(tpl_hex);
+
+    var state_hex: ?[]const u8 = null;
+    if (computed_deployed.len > code_part_hex.len + 2 and
+        std.mem.startsWith(u8, computed_deployed, code_part_hex) and
+        std.mem.eql(u8, computed_deployed[code_part_hex.len .. code_part_hex.len + 2], "6a"))
+    {
+        state_hex = computed_deployed[code_part_hex.len + 2 ..];
+    }
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    try out.appendSlice(allocator, "{\"name\":");
+    try writeJsonString(allocator, &out, options.name orelse artifact.contract_name);
+    try out.appendSlice(allocator, ",\"templateHex\":");
+    try writeJsonString(allocator, &out, tpl_hex);
+    try out.appendSlice(allocator, ",\"deployedHex\":");
+    try writeJsonString(allocator, &out, deployed_hex);
+
+    try out.appendSlice(allocator, ",\"constructorSlots\":[");
+    var max_param_idx: i64 = @as(i64, @intCast(constructor_args.len)) - 1;
+    for (artifact.constructor_slots, 0..) |s, i| {
+        if (i > 0) try out.append(allocator, ',');
+        const entry = try std.fmt.allocPrint(allocator, "{{\"paramIndex\":{d},\"byteOffset\":{d}}}", .{ s.param_index, s.byte_offset });
+        defer allocator.free(entry);
+        try out.appendSlice(allocator, entry);
+        if (s.param_index > max_param_idx) max_param_idx = s.param_index;
+    }
+    try out.appendSlice(allocator, "],\"codeSepIndexSlots\":[");
+    for (artifact.code_sep_index_slots, 0..) |s, i| {
+        if (i > 0) try out.append(allocator, ',');
+        const entry = try std.fmt.allocPrint(allocator, "{{\"byteOffset\":{d},\"codeSepIndex\":{d}}}", .{ s.byte_offset, s.code_sep_index });
+        defer allocator.free(entry);
+        try out.appendSlice(allocator, entry);
+    }
+    try out.appendSlice(allocator, "],\"codePartLenSlots\":[");
+    for (artifact.code_part_len_slots, 0..) |s, i| {
+        if (i > 0) try out.append(allocator, ',');
+        const entry = try std.fmt.allocPrint(allocator, "{{\"byteOffset\":{d}}}", .{s.byte_offset});
+        defer allocator.free(entry);
+        try out.appendSlice(allocator, entry);
+    }
+    try out.appendSlice(allocator, "],\"encodedConstructorArgs\":[");
+    var arg_i: i64 = 0;
+    while (arg_i <= max_param_idx) : (arg_i += 1) {
+        if (arg_i > 0) try out.append(allocator, ',');
+        const idx: usize = @intCast(arg_i);
+        if (idx < constructor_args.len) {
+            const enc = try sdk_state.encodeArg(allocator, constructor_args[idx]);
+            defer allocator.free(enc);
+            const enc_lower = try std.ascii.allocLowerString(allocator, enc);
+            defer allocator.free(enc_lower);
+            try writeJsonString(allocator, &out, enc_lower);
+        } else {
+            try writeJsonString(allocator, &out, "00");
+        }
+    }
+    try out.append(allocator, ']');
+
+    if (contract.inscription) |ins| {
+        try out.appendSlice(allocator, ",\"inscription\":{\"contentType\":");
+        try writeJsonString(allocator, &out, ins.content_type);
+        try out.appendSlice(allocator, ",\"dataHex\":");
+        const data_lower = try std.ascii.allocLowerString(allocator, ins.data);
+        defer allocator.free(data_lower);
+        try writeJsonString(allocator, &out, data_lower);
+        try out.append(allocator, '}');
+    }
+
+    if (state_hex) |sh| {
+        if (sh.len > 0) {
+            try out.appendSlice(allocator, ",\"stateHex\":");
+            try writeJsonString(allocator, &out, sh);
+            if (artifact.state_fields.len > 0 and contract.state.len == artifact.state_fields.len) {
+                var sv_buf: std.ArrayListUnmanaged(u8) = .empty;
+                defer sv_buf.deinit(allocator);
+                try sv_buf.append(allocator, '{');
+                var all_ok = true;
+                for (artifact.state_fields, 0..) |f, i| {
+                    if (i > 0) try sv_buf.append(allocator, ',');
+                    try writeJsonString(allocator, &sv_buf, f.name);
+                    try sv_buf.append(allocator, ':');
+                    const leaf_ty = if (f.fixed_array != null) unwrapFixedArrayLeafZig(f.type_name) else f.type_name;
+                    if (!try writeStateValueJson(allocator, &sv_buf, contract.state[i], leaf_ty)) {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                try sv_buf.append(allocator, '}');
+                if (all_ok) {
+                    try out.appendSlice(allocator, ",\"stateFields\":[");
+                    for (artifact.state_fields, 0..) |f, i| {
+                        if (i > 0) try out.append(allocator, ',');
+                        try out.appendSlice(allocator, "{\"name\":");
+                        try writeJsonString(allocator, &out, f.name);
+                        try out.appendSlice(allocator, ",\"type\":");
+                        try writeJsonString(allocator, &out, f.type_name);
+                        const idx_str = try std.fmt.allocPrint(allocator, ",\"index\":{d}", .{f.index});
+                        defer allocator.free(idx_str);
+                        try out.appendSlice(allocator, idx_str);
+                        if (f.fixed_array) |fa| {
+                            try out.appendSlice(allocator, ",\"fixedArray\":{\"elementType\":");
+                            try writeJsonString(allocator, &out, fa.element_type);
+                            const len_str = try std.fmt.allocPrint(allocator, ",\"length\":{d},\"syntheticNames\":[", .{fa.length});
+                            defer allocator.free(len_str);
+                            try out.appendSlice(allocator, len_str);
+                            for (fa.synthetic_names, 0..) |sn, sni| {
+                                if (sni > 0) try out.append(allocator, ',');
+                                try writeJsonString(allocator, &out, sn);
+                            }
+                            try out.appendSlice(allocator, "]}");
+                        }
+                        try out.append(allocator, '}');
+                    }
+                    try out.appendSlice(allocator, "],\"stateValues\":");
+                    try out.appendSlice(allocator, sv_buf.items);
+                }
+            }
+        }
+    }
+
+    try out.append(allocator, '}');
+    return out.toOwnedSlice(allocator);
+}
+
 test "shared lean-certificate-vectors.json parity" {
     const allocator = std.testing.allocator;
     const raw = try std.Io.Dir.cwd().readFileAlloc(
@@ -327,4 +567,34 @@ test "verifyContractInstance coverage levels" {
     try std.testing.expect(dep.valid);
     try std.testing.expect(dep.exact_locking_script_covered);
     try std.testing.expectEqual(DeployedCoverageLevel.deployed_exact, dep.coverage_level.?);
+}
+
+test "buildLeanDeployedVerifySpecJson with FixedArray state (Wave 89)" {
+    const allocator = std.testing.allocator;
+    const art_json =
+        \\{"version":"runar-v0.4.4","contractName":"SampleGrid","parentClass":"StatefulSmartContract","script":"00ab000400000000819c6951","abi":{"constructor":{"params":[{"name":"tag","type":"ByteString"}]},"methods":[]},"constructorSlots":[{"paramIndex":0,"byteOffset":0}],"codeSepIndexSlots":[{"byteOffset":2,"codeSepIndex":1}],"codePartLenSlots":[{"byteOffset":4}],"stateFields":[{"name":"grid","type":"FixedArray<FixedArray<bigint, 2>, 2>","index":1,"initialValue":[[1,2],[3,4]],"fixedArray":{"elementType":"FixedArray<bigint, 2>","length":2,"syntheticNames":["grid__0","grid__1","grid__2","grid__3"]}}]}
+    ;
+    var art = try RunarArtifact.fromJson(allocator, art_json);
+    defer art.deinit();
+
+    const ctor_args = [_]sdk_types.StateValue{.{ .bytes = "aabbcc" }};
+    var contract = try RunarContract.init(allocator, &art, &ctor_args);
+    defer contract.deinit();
+
+    const spec_json = try buildLeanDeployedVerifySpecJson(allocator, &contract, &ctor_args, .{});
+    defer allocator.free(spec_json);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, spec_json, .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqualStrings("00ab000400000000819c6951", obj.get("templateHex").?.string);
+    try std.testing.expectEqualStrings("03aabbcc", obj.get("encodedConstructorArgs").?.array.items[0].string);
+    try std.testing.expectEqualStrings(
+        "0100000000000000020000000000000003000000000000000400000000000000",
+        obj.get("stateHex").?.string,
+    );
+    const grid_val = obj.get("stateValues").?.object.get("grid").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), grid_val.len);
+    try std.testing.expectEqualStrings("1", grid_val[0].array.items[0].string);
+    try std.testing.expectEqualStrings("4", grid_val[1].array.items[1].string);
 }

@@ -1,20 +1,23 @@
 package runar.lang.sdk;
 
+import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Runtime guard for Lean 4 proof certificates (Wave 62 cross-SDK parity).
+ * Runtime guard for Lean 4 proof certificates (Wave 62 & Wave 89 cross-SDK parity).
  */
 public final class LeanCertificateVerifier {
 
-    private static final Set<String> VALID_DEPLOYMENTS = Set.of("direct", "canonical-ctor");
+    private static final Set<String> VALID_DEPLOYMENTS = Set.of("direct", "parametric-ctor", "canonical-ctor");
     private static final Set<String> VALID_FOLDS = Set.of("fold-off", "fold-on");
     private static final Pattern SHA256_HEX_RE = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern EVEN_HEX_RE = Pattern.compile("^(?:[0-9a-fA-F]{2})*$");
@@ -116,7 +119,7 @@ public final class LeanCertificateVerifier {
         }
 
         if (cert.deployment() == null || !VALID_DEPLOYMENTS.contains(cert.deployment())) {
-            reasons.add("leanCertificate.deployment must be \"direct\" or \"canonical-ctor\", got \"" + cert.deployment() + "\"");
+            reasons.add("leanCertificate.deployment must be \"direct\", \"parametric-ctor\", or \"canonical-ctor\", got \"" + cert.deployment() + "\"");
         } else if (opts.requireDirect() && !"direct".equals(cert.deployment())) {
             reasons.add("leanCertificate.deployment must be \"direct\" when requireDirect=true, got \"" + cert.deployment() + "\"");
         }
@@ -266,5 +269,186 @@ public final class LeanCertificateVerifier {
             throw new IllegalArgumentException("Invalid Lean 4 certificate: " + String.join("; ", res.reasons()));
         }
         return res.certificate();
+    }
+
+    private static String unwrapFixedArrayLeaf(String ty) {
+        String cur = ty == null ? "" : ty.trim();
+        while (cur.startsWith("FixedArray<") && cur.endsWith(">")) {
+            String inner = cur.substring("FixedArray<".length(), cur.length() - 1);
+            int depth = 0;
+            int splitAt = -1;
+            for (int i = inner.length() - 1; i >= 0; i--) {
+                char ch = inner.charAt(i);
+                if (ch == '>') depth++;
+                else if (ch == '<') depth--;
+                else if (ch == ',' && depth == 0) {
+                    splitAt = i;
+                    break;
+                }
+            }
+            if (splitAt < 0) break;
+            cur = inner.substring(0, splitAt).trim();
+        }
+        return cur;
+    }
+
+    private static Object serializeStateValForSpec(Object val, String leafTy) {
+        if (val == null) return null;
+        if (val instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object el : list) {
+                Object sv = serializeStateValForSpec(el, leafTy);
+                if (sv == null) return null;
+                out.add(sv);
+            }
+            return out;
+        }
+        if ("bigint".equals(leafTy)) {
+            if (val instanceof BigInteger bi) return bi.toString(10);
+            if (val instanceof Long || val instanceof Integer || val instanceof Short || val instanceof Byte) {
+                return Long.toString(((Number) val).longValue());
+            }
+            return null;
+        }
+        if ("boolean".equals(leafTy)) {
+            return val instanceof Boolean ? val : null;
+        }
+        if (val instanceof String s) {
+            return s.toLowerCase(Locale.ROOT);
+        }
+        return null;
+    }
+
+    /**
+     * Wave 89: Build the exact JSON-compatible Map consumed by Lean's
+     * {@code runarVerify --verify-deployed <spec.json>} from a live {@link RunarContract}.
+     */
+    public static Map<String, Object> buildLeanDeployedVerifySpec(
+        RunarContract contract,
+        List<Object> constructorArgs,
+        String nameOverride,
+        String deployedHexOverride
+    ) {
+        RunarArtifact artifact = contract.artifact();
+        String computedDeployed = contract.lockingScript().toLowerCase(Locale.ROOT);
+        String codePartHex = ContractScript.renderCodePart(artifact, constructorArgs, contract.inscription())
+            .toLowerCase(Locale.ROOT);
+        String deployedHex = (deployedHexOverride != null ? deployedHexOverride : computedDeployed)
+            .toLowerCase(Locale.ROOT);
+
+        String stateHex = null;
+        if (computedDeployed.length() > codePartHex.length()
+            && computedDeployed.startsWith(codePartHex + "6a")) {
+            stateHex = computedDeployed.substring(codePartHex.length() + 2);
+        }
+
+        List<Map<String, Object>> ctorSlots = new ArrayList<>();
+        int maxParamIdx = (constructorArgs != null ? constructorArgs.size() : 0) - 1;
+        for (RunarArtifact.ConstructorSlot s : artifact.constructorSlots()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("paramIndex", s.paramIndex());
+            m.put("byteOffset", s.byteOffset());
+            ctorSlots.add(m);
+            if (s.paramIndex() > maxParamIdx) maxParamIdx = s.paramIndex();
+        }
+        List<Map<String, Object>> csSlots = new ArrayList<>();
+        for (RunarArtifact.CodeSepIndexSlot s : artifact.codeSepIndexSlots()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("byteOffset", s.byteOffset());
+            m.put("codeSepIndex", s.codeSepIndex());
+            csSlots.add(m);
+        }
+        List<Map<String, Object>> lenSlots = new ArrayList<>();
+        for (RunarArtifact.CodePartLenSlot s : artifact.codePartLenSlots()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("byteOffset", s.byteOffset());
+            lenSlots.add(m);
+        }
+
+        List<String> encodedArgs = new ArrayList<>();
+        List<RunarArtifact.ABIParam> ctorParams = artifact.abi().constructor().params();
+        for (int i = 0; i <= maxParamIdx; i++) {
+            if (constructorArgs != null && i < constructorArgs.size() && constructorArgs.get(i) != null) {
+                String pType = i < ctorParams.size() ? ctorParams.get(i).type() : "";
+                encodedArgs.add(ContractScript.encodeConstructorArg(constructorArgs.get(i), pType)
+                    .toLowerCase(Locale.ROOT));
+            } else {
+                encodedArgs.add("00");
+            }
+        }
+
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("name", nameOverride != null ? nameOverride : artifact.contractName());
+        spec.put("templateHex", artifact.scriptHex().toLowerCase(Locale.ROOT));
+        spec.put("deployedHex", deployedHex);
+        spec.put("constructorSlots", ctorSlots);
+        spec.put("codeSepIndexSlots", csSlots);
+        spec.put("codePartLenSlots", lenSlots);
+        spec.put("encodedConstructorArgs", encodedArgs);
+
+        if (contract.inscription() != null) {
+            Map<String, Object> ins = new LinkedHashMap<>();
+            ins.put("contentType", contract.inscription().contentType());
+            ins.put("dataHex", contract.inscription().data().toLowerCase(Locale.ROOT));
+            spec.put("inscription", ins);
+        }
+
+        if (stateHex != null && !stateHex.isEmpty()) {
+            spec.put("stateHex", stateHex);
+            List<RunarArtifact.StateField> rawFields = artifact.stateFields();
+            if (!rawFields.isEmpty()) {
+                Map<String, Object> stateRecord = contract.state();
+                Map<String, Object> stateValues = new LinkedHashMap<>();
+                boolean allOk = true;
+                for (RunarArtifact.StateField f : rawFields) {
+                    RunarArtifact.FixedArrayMeta fa = f.fixedArray();
+                    String leafTy = fa != null ? unwrapFixedArrayLeaf(f.type()) : f.type();
+                    if (fa != null) {
+                        boolean hadGrouped = false;
+                        if (stateRecord.containsKey(f.name()) && stateRecord.get(f.name()) != null) {
+                            Object sv = serializeStateValForSpec(stateRecord.get(f.name()), leafTy);
+                            if (sv == null) { allOk = false; break; }
+                            stateValues.put(f.name(), sv);
+                            hadGrouped = true;
+                        }
+                        boolean allSynth = true;
+                        for (String sn : fa.syntheticNames()) {
+                            if (stateRecord.containsKey(sn) && stateRecord.get(sn) != null) {
+                                Object sv = serializeStateValForSpec(stateRecord.get(sn), leafTy);
+                                if (sv == null) { allOk = false; break; }
+                                stateValues.put(sn, sv);
+                            } else {
+                                allSynth = false;
+                            }
+                        }
+                        if (!allOk || (!hadGrouped && !allSynth)) { allOk = false; break; }
+                    } else {
+                        Object sv = serializeStateValForSpec(stateRecord.get(f.name()), leafTy);
+                        if (sv == null) { allOk = false; break; }
+                        stateValues.put(f.name(), sv);
+                    }
+                }
+                if (allOk) {
+                    List<Map<String, Object>> sfs = new ArrayList<>();
+                    for (RunarArtifact.StateField f : rawFields) {
+                        Map<String, Object> fm = new LinkedHashMap<>();
+                        fm.put("name", f.name());
+                        fm.put("type", f.type());
+                        fm.put("index", f.index());
+                        if (f.fixedArray() != null) {
+                            Map<String, Object> fam = new LinkedHashMap<>();
+                            fam.put("elementType", f.fixedArray().elementType());
+                            fam.put("length", f.fixedArray().length());
+                            fam.put("syntheticNames", new ArrayList<>(f.fixedArray().syntheticNames()));
+                            fm.put("fixedArray", fam);
+                        }
+                        sfs.add(fm);
+                    }
+                    spec.put("stateFields", sfs);
+                    spec.put("stateValues", stateValues);
+                }
+            }
+        }
+        return spec;
     }
 }

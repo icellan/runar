@@ -136,7 +136,7 @@
       "additionalProperties": false,
       "properties": {
         "theorem": { "type": "string", "minLength": 1 },
-        "deployment": { "type": "string", "enum": ["direct", "canonical-ctor"] },
+        "deployment": { "type": "string", "enum": ["direct", "parametric-ctor", "canonical-ctor"] },
         "fold": { "type": "string", "enum": ["fold-off", "fold-on"] },
         "compilerAxioms": { "type": "integer", "minimum": 0 },
         "nativeDecideInTCB": { "type": "boolean" },

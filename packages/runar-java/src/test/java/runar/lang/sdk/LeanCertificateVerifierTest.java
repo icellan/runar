@@ -100,4 +100,43 @@ class LeanCertificateVerifierTest {
         assertTrue(allowed.valid());
         assertEquals(LeanCertificateVerifier.DeployedCoverageLevel.DIRECT_STATEFUL_PREFIX, allowed.coverageLevel());
     }
+
+    @Test
+    void buildsLeanDeployedVerifySpecWithFixedArrayState() {
+        String tplHex = "00ab000400000000819c6951";
+        RunarArtifact.FixedArrayMeta fa = new RunarArtifact.FixedArrayMeta(
+            "FixedArray<bigint, 2>", 2, List.of("grid__0", "grid__1", "grid__2", "grid__3")
+        );
+        RunarArtifact art = new RunarArtifact(
+            "runar-v0.4.4", "1.0.0", "SampleGrid", "StatefulSmartContract",
+            new RunarArtifact.ABI(
+                new RunarArtifact.ABIConstructor(List.of(new RunarArtifact.ABIParam("tag", "ByteString", null))),
+                List.of()
+            ),
+            tplHex, "", "",
+            List.of(new RunarArtifact.StateField(
+                "grid", "FixedArray<FixedArray<bigint, 2>, 2>", 1, null,
+                List.of(List.of(BigInteger.ONE, BigInteger.TWO), List.of(BigInteger.valueOf(3), BigInteger.valueOf(4))),
+                fa
+            )),
+            List.of(new RunarArtifact.ConstructorSlot(0, 0)),
+            List.of(new RunarArtifact.CodeSepIndexSlot(2, 1)),
+            null, List.of(), null, List.of(),
+            List.of(new RunarArtifact.CodePartLenSlot(4)),
+            null, null
+        );
+        List<Object> args = List.of("aabbcc");
+        RunarContract contract = new RunarContract(art, args);
+        Map<String, Object> spec = LeanCertificateVerifier.buildLeanDeployedVerifySpec(contract, args, null, null);
+        assertEquals(tplHex, spec.get("templateHex"));
+        assertEquals(contract.lockingScript().toLowerCase(), spec.get("deployedHex"));
+        assertEquals(List.of("03aabbcc"), spec.get("encodedConstructorArgs"));
+        assertEquals(
+            "0100000000000000020000000000000003000000000000000400000000000000",
+            spec.get("stateHex")
+        );
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sv = (Map<String, Object>) spec.get("stateValues");
+        assertEquals(List.of(List.of("1", "2"), List.of("3", "4")), sv.get("grid"));
+    }
 }

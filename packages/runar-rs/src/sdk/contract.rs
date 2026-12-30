@@ -3057,6 +3057,24 @@ impl RunarContract {
         script
     }
 
+    pub(crate) fn inscription_ref(&self) -> Option<&Inscription> {
+        self.inscription.as_ref()
+    }
+
+    pub(crate) fn build_code_part_hex_for_spec(&self) -> String {
+        let built_from_template = self.code_script.is_none();
+        let mut code = self
+            .code_script
+            .clone()
+            .unwrap_or_else(|| self.build_code_script());
+        if built_from_template {
+            if let Some(ref insc) = self.inscription {
+                code.push_str(&build_inscription_envelope(&insc.content_type, &insc.data));
+            }
+        }
+        code
+    }
+
     /// Build the code portion of the locking script from the artifact and
     /// constructor args. This is the script without any state suffix.
     ///
@@ -4041,7 +4059,7 @@ fn method_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool)
 }
 
 /// Encode an argument value as a Bitcoin Script push data element.
-fn encode_arg(value: &SdkValue) -> String {
+pub(crate) fn encode_arg(value: &SdkValue) -> String {
     match value {
         SdkValue::Int(n) => encode_script_number(*n),
         SdkValue::BigInt(n) => encode_bigint_script_number(n),

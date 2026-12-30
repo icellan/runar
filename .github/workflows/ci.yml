@@ -1424,7 +1424,7 @@ jobs:
       - name: Build (lean lib + test exes)
         working-directory: runar-verification
         run: |
-          ./scripts/lean-verify.sh
+          RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh
           lake build pipelineGolden goldenLoad roundtrip pipelineConformance wotsPlusKat cryptoSpecKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
       - name: Save Lake build cache
         if: steps.lake-cache.outputs.cache-hit != 'true'
@@ -1584,6 +1584,74 @@ jobs:
             printf 'Trust manifest: see `runar-verification/TRUST_MANIFEST.md`\n'
             printf 'Phase history: see `runar-verification/HANDOFF.md`\n'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  runar-verification-cross-tier:
+    # Wave 87: Live cross-tier bridges between the Lean verified compiler model
+    # and the real TS / Go compilers, BSV VMs (@bsv/sdk & go-sdk), and TS SDK
+    # (`--verify-deployed`). Runs after `runar-verification` so it hits the exact
+    # `lake-full-` build cache with zero Lean recompilation (~2–3 min total).
+    name: Runar Verification — Cross-Tier Bridges (TS / Go / 3-Way VM / SDK)
+    runs-on: ubuntu-latest
+    needs: [runar-verification]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: |
+            compilers/go/go.sum
+            conformance/go.sum
+      - name: Install elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore elan toolchain cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain') }}
+      - name: Restore Lake build cache (from runar-verification)
+        uses: actions/cache/restore@v4
+        with:
+          path: runar-verification/.lake/build
+          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean') }}-${{ hashFiles('runar-verification/tests/**/*.lean') }}
+          restore-keys: |
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean') }}-
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+      - name: Restore turbo build outputs
+        uses: actions/cache/restore@v4
+        with:
+          path: .turbo/cache
+          key: turbo-dist-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', 'package.json') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-dist-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', 'package.json') }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Ensure Lean cross-tier binaries are present
+        working-directory: runar-verification
+        run: |
+          if [ ! -x .lake/build/bin/runarVerify ] || [ ! -x .lake/build/bin/vmOracle ] || [ ! -x .lake/build/bin/frontendVerify ]; then
+            lake build runarVerify vmOracle frontendVerify
+          fi
+      - name: Live TS-to-Lean control-flow & F-0052 suite (Fold-OFF & Fold-ON)
+        working-directory: runar-verification
+        run: ./scripts/verify-control-flow-suite.sh
+      - name: Live 3-way adversarial VM differential (Lean vs @bsv/sdk vs go-sdk)
+        working-directory: runar-verification
+        run: ./scripts/verify-vm-differential.sh
+      - name: Live Go 9-language Pass 1-3 -> Lean Pass 4-6 AST bridge (strict pass3Ok)
+        working-directory: runar-verification
+        run: ./scripts/verify-go-frontend-ast.sh
+      - name: Live SDK --verify-deployed & derived-state tests (RUNAR_REQUIRE_LEAN_VERIFY=1)
+        env:
+          RUNAR_REQUIRE_LEAN_VERIFY: '1'
+        run: pnpm --filter runar-sdk exec vitest run src/__tests__/lean-certificate.test.ts
 
   decompiler-roundtrip:
     # v0 decompiler (Bitcoin Script → Rúnar TS source). Gates on coverage

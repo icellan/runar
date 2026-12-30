@@ -24,6 +24,30 @@
       "expires": "2027-06-18",
       "sha256": "ea041cd136d8f0adda86f4daf7d20830980bf802609b6f69a2d72494126a1f28",
       "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
+    },
+    {
+      "path": "packages/runar-ir-schema/src/artifact.ts",
+      "reason": "doc-comment-only (Wave 89): updates LeanCertificate.deployment JSDoc comment to mention \"parametric-ctor\"; zero runtime or wire-format code changed, so no pinned byte can move",
+      "date": "2026-12-30",
+      "expires": "2027-06-27",
+      "sha256": "b8e980abbd748f3a3661481398691b9d2c4d5267b737e0f3a1dd97cfc07743a0",
+      "reviewer": "pr:324 (Wave 89 Lean certificate parametric-ctor & deployed-verify parity)"
+    },
+    {
+      "path": "packages/runar-ir-schema/src/schemas/artifact.schema.json",
+      "reason": "metadata-only (Wave 89): adds \"parametric-ctor\" to optional LeanCertificate.deployment enum; zero compiler or SDK script/state wire bytes changed, so no pinned byte can move",
+      "date": "2026-12-30",
+      "expires": "2027-06-27",
+      "sha256": "7e42ac8d7963dd16a2eb9a6476fe59302b4dd95465f9addf6738c74ceb5f8ea4",
+      "reviewer": "pr:324 (Wave 89 Lean certificate parametric-ctor & deployed-verify parity)"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/contract.rs",
+      "reason": "read-only helpers (Wave 89): adds pub(crate) inscription_ref / build_code_part_hex_for_spec accessors and widens encode_arg visibility to pub(crate) for lean_certificate.rs deployed-verify spec construction; zero splicing, state, or locking-script byte logic changed, so no pinned byte can move",
+      "date": "2026-12-30",
+      "expires": "2027-06-27",
+      "sha256": "5f30b1d69c76775b0f1a9814a7e0bdb88a2d8badca614a8ef6f73e0e932f5271",
+      "reviewer": "pr:324 (Wave 89 Lean certificate parametric-ctor & deployed-verify parity)"
     }
   ]
 }

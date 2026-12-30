@@ -61,6 +61,7 @@ pub use lean_certificate::{
     DeployedLockingScriptVerificationResult, compute_artifact_script_sha256,
     verify_lean_certificate, verify_contract_instance, verify_deployed_locking_script,
     assert_valid_lean_certificate,
+    LeanDeployedVerifySpec, BuildLeanDeployedVerifySpecOptions, build_lean_deployed_verify_spec,
 };
 pub use errors::{ScriptSizeExceededError, assert_script_hex_under_limit, MAX_SCRIPT_BYTES};
 pub use envelope::{

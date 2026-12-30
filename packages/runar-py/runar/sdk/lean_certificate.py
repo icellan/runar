@@ -7,10 +7,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from runar.sdk.contract import RunarContract
+from runar.sdk.contract import RunarContract, _encode_arg
+from runar.sdk.ordinals import build_inscription_envelope
 from runar.sdk.types import LeanCertificate, RunarArtifact
 
-VALID_DEPLOYMENTS = frozenset({'direct', 'canonical-ctor'})
+VALID_DEPLOYMENTS = frozenset({'direct', 'parametric-ctor', 'canonical-ctor'})
 VALID_FOLDS = frozenset({'fold-off', 'fold-on'})
 SHA256_HEX_RE = re.compile(r'^[0-9a-f]{64}$')
 EVEN_HEX_RE = re.compile(r'^(?:[0-9a-fA-F]{2})*$')
@@ -80,7 +81,7 @@ def verify_lean_certificate(
 
     if not isinstance(cert.deployment, str) or cert.deployment not in VALID_DEPLOYMENTS:
         reasons.append(
-            f'leanCertificate.deployment must be "direct" or "canonical-ctor", got {cert.deployment!r}'
+            f'leanCertificate.deployment must be "direct", "parametric-ctor", or "canonical-ctor", got {cert.deployment!r}'
         )
     elif opts.require_direct and cert.deployment != 'direct':
         reasons.append(
@@ -232,3 +233,164 @@ def assert_valid_lean_certificate(
     if not res.valid or res.certificate is None:
         raise ValueError(f'Invalid Lean 4 certificate: {"; ".join(res.reasons)}')
     return res.certificate
+
+
+def _unwrap_fixed_array_leaf(ty: str) -> str:
+    cur = ty.strip()
+    while cur.startswith('FixedArray<') and cur.endswith('>'):
+        inner = cur[len('FixedArray<'):-1]
+        depth = 0
+        split_at = -1
+        for i in range(len(inner) - 1, -1, -1):
+            ch = inner[i]
+            if ch == '>':
+                depth += 1
+            elif ch == '<':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                split_at = i
+                break
+        if split_at < 0:
+            break
+        cur = inner[:split_at].strip()
+    return cur
+
+
+def _serialize_state_val_for_spec(val: Any, leaf_ty: str) -> Any:
+    if isinstance(val, (list, tuple)):
+        out = []
+        for el in val:
+            sv = _serialize_state_val_for_spec(el, leaf_ty)
+            if sv is None:
+                return None
+            out.append(sv)
+        return out
+    if leaf_ty == 'bigint':
+        if isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return str(val)
+        return None
+    if leaf_ty == 'boolean':
+        return val if isinstance(val, bool) else None
+    if isinstance(val, str):
+        return val.lower()
+    return None
+
+
+def build_lean_deployed_verify_spec(
+    contract: RunarContract,
+    constructor_args: list[Any],
+    *,
+    name: str | None = None,
+    deployed_hex: str | None = None,
+    include_ir: bool = True,
+) -> dict[str, Any]:
+    """Wave 89: Build the exact JSON spec consumed by `runarVerify --verify-deployed`."""
+    artifact = contract.artifact
+    computed_deployed = contract.get_locking_script().lower()
+    code_part_hex = contract._build_code_script().lower()
+    if contract.inscription is not None:
+        code_part_hex += build_inscription_envelope(
+            contract.inscription.content_type,
+            contract.inscription.data,
+        ).lower()
+    final_deployed = (deployed_hex if deployed_hex is not None else computed_deployed).lower()
+
+    state_hex: str | None = None
+    if len(computed_deployed) > len(code_part_hex) and computed_deployed.startswith(f'{code_part_hex}6a'):
+        state_hex = computed_deployed[len(code_part_hex) + 2:]
+
+    ctor_slots = [
+        {'paramIndex': s.param_index, 'byteOffset': s.byte_offset}
+        for s in artifact.constructor_slots
+    ]
+    cs_slots = [
+        {'byteOffset': s.byte_offset, 'codeSepIndex': s.code_sep_index}
+        for s in artifact.code_sep_index_slots
+    ]
+    len_slots = [
+        {'byteOffset': s.byte_offset}
+        for s in artifact.code_part_len_slots
+    ]
+
+    max_param_idx = max([s.param_index for s in artifact.constructor_slots] + [len(constructor_args) - 1], default=-1)
+    encoded_args: list[str] = []
+    for i in range(max_param_idx + 1):
+        if i < len(constructor_args) and constructor_args[i] is not None:
+            encoded_args.append(_encode_arg(constructor_args[i]).lower())
+        else:
+            encoded_args.append('00')
+
+    spec: dict[str, Any] = {
+        'name': name if name is not None else artifact.contract_name,
+        'templateHex': artifact.script.lower(),
+        'deployedHex': final_deployed,
+        'constructorSlots': ctor_slots,
+        'codeSepIndexSlots': cs_slots,
+        'codePartLenSlots': len_slots,
+        'encodedConstructorArgs': encoded_args,
+    }
+    if contract.inscription is not None:
+        spec['inscription'] = {
+            'contentType': contract.inscription.content_type,
+            'dataHex': contract.inscription.data.lower(),
+        }
+    if state_hex:
+        spec['stateHex'] = state_hex
+        if artifact.state_fields:
+            state_record = contract._state
+            state_values: dict[str, Any] = {}
+            all_ok = True
+            for f in artifact.state_fields:
+                leaf_ty = _unwrap_fixed_array_leaf(f.type) if f.fixed_array else f.type
+                if f.fixed_array:
+                    had_grouped = False
+                    if f.name in state_record and state_record[f.name] is not None:
+                        sv = _serialize_state_val_for_spec(state_record[f.name], leaf_ty)
+                        if sv is None:
+                            all_ok = False
+                            break
+                        state_values[f.name] = sv
+                        had_grouped = True
+                    all_synth = True
+                    for sn in f.fixed_array.get('syntheticNames', []):
+                        if sn in state_record and state_record[sn] is not None:
+                            sv = _serialize_state_val_for_spec(state_record[sn], leaf_ty)
+                            if sv is None:
+                                all_ok = False
+                                break
+                            state_values[sn] = sv
+                        else:
+                            all_synth = False
+                    if not all_ok or (not had_grouped and not all_synth):
+                        all_ok = False
+                        break
+                else:
+                    sv = _serialize_state_val_for_spec(state_record.get(f.name), leaf_ty)
+                    if sv is None:
+                        all_ok = False
+                        break
+                    state_values[f.name] = sv
+            if all_ok:
+                spec['stateFields'] = [
+                    (
+                        {
+                            'name': f.name,
+                            'type': f.type,
+                            'index': f.index,
+                            'fixedArray': {
+                                'elementType': f.fixed_array['elementType'],
+                                'length': f.fixed_array['length'],
+                                'syntheticNames': list(f.fixed_array['syntheticNames']),
+                            },
+                        }
+                        if f.fixed_array
+                        else {'name': f.name, 'type': f.type, 'index': f.index}
+                    )
+                    for f in artifact.state_fields
+                ]
+                spec['stateValues'] = state_values
+    if include_ir and artifact.anf is not None:
+        spec['ir'] = artifact.anf
+    return spec

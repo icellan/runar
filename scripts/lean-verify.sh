@@ -70,3 +70,8 @@ lake env ./.lake/build/bin/runarVerify --self-test
 lake env ./.lake/build/bin/controlFlowVerify
 lake env ./.lake/build/bin/frontendVerify
 lake env ./.lake/build/bin/vmOracle --self-test
+# Wave 87: Cross-tier bridges (mirrors `runar-verification-cross-tier` in ci.yml)
+./scripts/verify-control-flow-suite.sh
+./scripts/verify-vm-differential.sh
+./scripts/verify-go-frontend-ast.sh
+(cd .. && RUNAR_REQUIRE_LEAN_VERIFY=1 pnpm --filter runar-sdk exec vitest run src/__tests__/lean-certificate.test.ts)

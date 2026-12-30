@@ -115,6 +115,10 @@
       "check": "Runar Verification (Lean 4)"
     },
     {
+      "job": "runar-verification-cross-tier",
+      "check": "Runar Verification — Cross-Tier Bridges (TS / Go / 3-Way VM / SDK)"
+    },
+    {
       "job": "decompiler-roundtrip",
       "check": "Decompiler — round-trip + fingerprint regression"
     },
