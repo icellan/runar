@@ -3,8 +3,8 @@
 // ---------------------------------------------------------------------------
 
 import * as path from 'node:path';
-import { InputLimits, STATE_FIELD_WIDTHS, abiValueEncoding } from 'runar-ir-schema';
-import { readBoundedFile } from '../input-bounds.js';
+import { STATE_FIELD_WIDTHS, abiValueEncoding } from 'runar-ir-schema';
+import { MAX_ARTIFACT_BYTES, readBoundedFile } from '../input-bounds.js';
 import {
   WhatsOnChainProvider,
   RunarContract,
@@ -46,7 +46,7 @@ export async function verifyCommand(
   const artifactPath = path.resolve(process.cwd(), options.artifact);
   let artifact: RunarArtifact;
   try {
-    const raw = readBoundedFile(artifactPath, InputLimits.MAX_IR_BYTES);
+    const raw = readBoundedFile(artifactPath, MAX_ARTIFACT_BYTES);
     artifact = JSON.parse(raw) as RunarArtifact;
   } catch (err) {
     console.error(`Failed to load artifact: ${(err as Error).message}`);

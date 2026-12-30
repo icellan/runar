@@ -133,7 +133,10 @@ keeps the script it was created with. This list is not complete.
   undefined, which a comparison read as 0, so strict mode refused a correct `=== 65n` assert and accepted `=== 0n`.
   Strict mode refuses the call in a stateless method, whose sighash type it cannot know.
 - **`runar deploy`, `codegen`, `decompile` and `compile` check the size of a file before they read it** (F-1747), as
-  `verify`, `analyze` and `debug` do. `debug` also skips a source file above 4 MiB, with a warning.
+  `verify`, `verify-deployed`, `analyze` and `debug` do. `debug` also skips a source file above 4 MiB, with a warning.
+- **The CLI reads artifacts up to 256 MiB and hex files up to 32 MiB** (F-1747). `verify`, `verify-deployed`, `analyze`
+  and `debug` stopped at 16 MiB and `analyze` at 8 MiB of hex, below what `runar compile` writes for a P-256 or P-384
+  wallet (25 MB and 46 MB). `compile --from-ir` still stops at 16 MiB of IR.
 - **`runar-lang` declares `asm<T>()`** (F-1637) for `bigint`, `boolean` and `ByteString`. The compiler already accepted
   it, but the contract source failed `tsc`.
 - **`runar-lang` declares `exit`** (F-1638), a documented builtin that a contract could not import. `pack` and `unpack`

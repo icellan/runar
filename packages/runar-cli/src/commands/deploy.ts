@@ -11,8 +11,8 @@ import {
   verifyContractInstance,
 } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-sdk';
-import { InputLimits, abiValueEncoding } from 'runar-ir-schema';
-import { readBoundedFile } from '../input-bounds.js';
+import { abiValueEncoding } from 'runar-ir-schema';
+import { MAX_ARTIFACT_BYTES, readBoundedFile } from '../input-bounds.js';
 
 interface DeployCommandOptions {
   network: string;
@@ -199,7 +199,7 @@ export async function deployCommand(
   const resolvedPath = path.resolve(process.cwd(), artifactPath);
   let artifact: RunarArtifact;
   try {
-    const raw = readBoundedFile(resolvedPath, InputLimits.MAX_IR_BYTES);
+    const raw = readBoundedFile(resolvedPath, MAX_ARTIFACT_BYTES);
     artifact = JSON.parse(raw) as RunarArtifact;
   } catch (err) {
     console.error(`Failed to load artifact: ${(err as Error).message}`);

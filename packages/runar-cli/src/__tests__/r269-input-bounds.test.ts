@@ -14,7 +14,7 @@
  * themselves. It is that these commands take a path, and a path is a thing that
  * arrives in a script, a Makefile, or a CI job that fetched an artifact from
  * somewhere. "It crashed with a JS heap out-of-memory after ninety seconds" is a
- * worse answer than "that file is 2 GB, the limit is 16 MiB".
+ * worse answer than "that file is 2 GB, the limit is 256 MiB".
  *
  * The test drives the real commands against a file just over the limit and
  * requires a bounded refusal, plus controls at a normal size so the bound cannot
@@ -23,11 +23,11 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { InputLimits } from 'runar-ir-schema';
+import { MAX_ARTIFACT_BYTES } from '../input-bounds.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -63,11 +63,11 @@ function run(args: string[]): { status: number | null; out: string } {
   return { status: res.status, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
 }
 
-/** A JSON file one byte past the IR limit, cheap to build. */
+/** A sparse file one byte past the artifact limit. */
 function oversizedJson(name: string): string {
   const p = join(dir, name);
-  const filler = 'a'.repeat(InputLimits.MAX_IR_BYTES);
-  writeFileSync(p, `{"script":"00","pad":"${filler}"}`);
+  writeFileSync(p, '{');
+  truncateSync(p, MAX_ARTIFACT_BYTES + 1);
   return p;
 }
 
@@ -103,7 +103,7 @@ describe('R-269: every command that reads a file bounds it', () => {
         out,
         `${cmd} failed for some other reason; the message should name the size ` +
           `and the limit:\n${out.slice(0, 400)}`,
-      ).toMatch(/limit is \d+|exceeds|too large/i);
+      ).toContain(`limit is ${MAX_ARTIFACT_BYTES}`);
     });
   }
 

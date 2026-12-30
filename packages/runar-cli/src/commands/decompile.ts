@@ -21,9 +21,8 @@ import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import { decompile, type DecompileOptions as RecoveryOptions, type DecompileResult } from 'runar-decompiler';
 import { loadANFFromJSON } from 'runar-compiler';
-import { InputLimits } from 'runar-ir-schema';
 import { hexToBytes } from 'runar-testing';
-import { readBoundedFile } from '../input-bounds.js';
+import { MAX_ARTIFACT_BYTES, MAX_SCRIPT_HEX_BYTES, readBoundedFile } from '../input-bounds.js';
 
 export interface DecompileOptions {
   outFile?: string;
@@ -78,7 +77,7 @@ function resolveInput(input: string): { hex: string; info: ArtifactInfo } {
   if (existsSync(input)) {
     const ext = extname(input).toLowerCase();
     if (ext === '.json') {
-      const content = readBoundedFile(input, InputLimits.MAX_IR_BYTES);
+      const content = readBoundedFile(input, MAX_ARTIFACT_BYTES);
       const artifact = JSON.parse(content) as ArtifactJson;
       const hex = artifact.script ?? artifact.scriptHex;
       if (typeof hex !== 'string') {
@@ -86,8 +85,7 @@ function resolveInput(input: string): { hex: string; info: ArtifactInfo } {
       }
       return { hex, info: artifactInfo(artifact) };
     }
-    // Two hex characters per script byte.
-    return { hex: readBoundedFile(input, InputLimits.MAX_SCRIPT_BYTES * 2).trim(), info: {} };
+    return { hex: readBoundedFile(input, MAX_SCRIPT_HEX_BYTES).trim(), info: {} };
   }
   return { hex: input, info: {} };
 }

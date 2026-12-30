@@ -8,8 +8,7 @@
  */
 
 import { readFileSync, existsSync } from 'node:fs';
-import { InputLimits } from 'runar-ir-schema';
-import { readBoundedFile } from '../input-bounds.js';
+import { MAX_ARTIFACT_BYTES, MAX_SCRIPT_HEX_BYTES, readBoundedFile } from '../input-bounds.js';
 import { extname } from 'node:path';
 import { analyzeScript } from 'runar-testing';
 import type { AnalysisResult, FindingSeverity, RawScriptSpan } from 'runar-testing';
@@ -42,7 +41,7 @@ function resolveInput(input: string): ResolvedInput {
 
     if (ext === '.json') {
       // Read artifact JSON and extract the "script" field
-      const content = readBoundedFile(input, InputLimits.MAX_IR_BYTES);
+      const content = readBoundedFile(input, MAX_ARTIFACT_BYTES);
       const artifact = JSON.parse(content);
       if (typeof artifact.script !== 'string') {
         throw new Error(`Artifact JSON at ${input} does not contain a "script" field`);
@@ -54,9 +53,7 @@ function resolveInput(input: string): ResolvedInput {
     }
 
     // .hex file or any other file — read as raw hex
-    // A hex FILE holds two characters per script byte, so the bound is the
-    // script limit doubled, not the script limit.
-    return { hex: readBoundedFile(input, InputLimits.MAX_SCRIPT_BYTES * 2).trim() };
+    return { hex: readBoundedFile(input, MAX_SCRIPT_HEX_BYTES).trim() };
   }
 
   // Anything that looks like a path but does not exist is a missing file, not

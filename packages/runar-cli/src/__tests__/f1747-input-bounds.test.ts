@@ -24,6 +24,7 @@ import { deployCommand } from '../commands/deploy.js';
 import { codegenCommand } from '../commands/codegen.js';
 import { decompileCommand } from '../commands/decompile.js';
 import { compileCommand } from '../commands/compile.js';
+import { MAX_ARTIFACT_BYTES, MAX_SCRIPT_HEX_BYTES } from '../input-bounds.js';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const LOADER = [
@@ -80,10 +81,10 @@ describe('F-1747: a file is measured before it is read', () => {
 
   const deployOpts = { network: 'testnet', key: 'not-a-key', satoshis: '1000' };
   const CASES: [string, number, string, string, (f: string) => unknown][] = [
-    ['deploy', InputLimits.MAX_IR_BYTES, 'json', ARTIFACT, (f) => deployCommand(f, deployOpts)],
-    ['codegen', InputLimits.MAX_IR_BYTES, 'json', ARTIFACT, (f) => codegenCommand([f], { lang: 'ts' })],
-    ['decompile (artifact)', InputLimits.MAX_IR_BYTES, 'json', ARTIFACT, (f) => decompileCommand(f, {})],
-    ['decompile (hex)', InputLimits.MAX_SCRIPT_BYTES * 2, 'hex', '51', (f) => decompileCommand(f, {})],
+    ['deploy', MAX_ARTIFACT_BYTES, 'json', ARTIFACT, (f) => deployCommand(f, deployOpts)],
+    ['codegen', MAX_ARTIFACT_BYTES, 'json', ARTIFACT, (f) => codegenCommand([f], { lang: 'ts' })],
+    ['decompile (artifact)', MAX_ARTIFACT_BYTES, 'json', ARTIFACT, (f) => decompileCommand(f, {})],
+    ['decompile (hex)', MAX_SCRIPT_HEX_BYTES, 'hex', '51', (f) => decompileCommand(f, {})],
     ['compile --from-ir', InputLimits.MAX_IR_BYTES, 'json', '{}', (f) => compileCommand([], { output: path.join(dir, 'o'), fromIr: f })],
     ['compile', InputLimits.MAX_SOURCE_BYTES, 'runar.ts', SOURCE, (f) => compileCommand([f], { output: path.join(dir, 'o') })],
   ];

@@ -8,10 +8,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { InputLimits } from 'runar-ir-schema';
 import { RunarContract, buildLeanDeployedVerifySpec } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-sdk';
-import { readBoundedFile } from '../input-bounds.js';
+import { MAX_ARTIFACT_BYTES, readBoundedFile } from '../input-bounds.js';
 import { locateRunarVerifyBin } from './compile.js';
 import { parseConstructorArgs } from './deploy.js';
 
@@ -65,7 +64,7 @@ export async function verifyDeployedCommand(
   const artifactPath = path.resolve(process.cwd(), artifactArg);
   let artifact: RunarArtifact;
   try {
-    const raw = readBoundedFile(artifactPath, InputLimits.MAX_IR_BYTES);
+    const raw = readBoundedFile(artifactPath, MAX_ARTIFACT_BYTES);
     artifact = JSON.parse(raw) as RunarArtifact;
   } catch (err) {
     console.error(`Failed to load artifact: ${(err as Error).message}`);
