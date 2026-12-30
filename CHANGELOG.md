@@ -92,9 +92,10 @@ keeps the script it was created with. This list is not complete.
 
 ### All compilers: a string literal with an escape is refused (F-0426)
 
-- **BREAKING:** a `\` in a string literal of a `.runar.rs`, `.runar.rb` or `.runar.zig` source is refused, as it
-  already was in the other formats. Several compilers dropped the backslash and kept the next character, so `"a\bcd"`
-  compiled to the bytes `ab cd`.
+- **BREAKING:** a `\` in a string literal of a `.runar.rs`, `.runar.rb` or `.runar.zig` source is refused. Several
+  compilers dropped the backslash and kept the next character, so `"a\bcd"` compiled to the bytes `ab cd`. The Rust
+  compiler also refuses an escape in a `.runar.ts` source now, as the other six compilers did; it compiled `'8\8ac'` to
+  the bytes `88 ac`. `.runar.go` and `.runar.py` still decode an escape as their language does.
 - **BREAKING:** the TypeScript, Go, Rust, Zig and Ruby compilers refuse a bare string in a `.runar.java` source, as the
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.

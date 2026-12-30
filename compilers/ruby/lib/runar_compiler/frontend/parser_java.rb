@@ -1928,7 +1928,7 @@ module RunarCompiler
         # layer unwraps, or the body of asm("hex", ...). F-0426: Java reads any
         # other as text, never as hex bytes, so it is refused.
         if tok.kind == TOK_STRING
-          unless @pos >= 2 && @tokens[@pos - 1].kind == TOK_LPAREN && %w[fromHex asm].include?(@tokens[@pos - 2].value)
+          unless intrinsic_string_arg?
             @errors << Frontend.lex_error(JAVA_BARE_STRING, @file_name, tok.line, tok.col)
           end
           advance
@@ -2094,6 +2094,20 @@ module RunarCompiler
         # F-0453: anything else cannot start an expression. It used to be
         # consumed and read as 0, compiling a weaker predicate.
         fatal("line #{tok.line}, column #{tok.col}: unexpected token #{tok.value.inspect} in #{@file_name}")
+      end
+
+      # F-0426: the current token is the first argument of +X.fromHex(+ or of a
+      # bare +asm(+. +this.asm(+ and +this.fromHex(+ are the contract's own methods.
+      def intrinsic_string_arg?
+        back = ->(n) { @pos >= n ? @tokens[@pos - n] : nil }
+        return false unless back.(1)&.kind == TOK_LPAREN
+
+        member = back.(3)&.kind == TOK_DOT
+        case back.(2)&.value
+        when "asm" then !member
+        when "fromHex" then member && back.(4).kind != TOK_THIS
+        else false
+        end
       end
 
       def parse_number(s)

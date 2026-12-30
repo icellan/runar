@@ -2000,9 +2000,10 @@ fn parse_expression(expr: &Expr, file: &str, errors: &mut Vec<Diagnostic>, cm: &
         Expr::Lit(Lit::Bool(b)) => Expression::BoolLiteral { value: b.value },
 
         Expr::Lit(Lit::Str(s)) => {
-            // String literals are hex-encoded ByteString values
+            // String literals are hex-encoded ByteString values. F-0426: an
+            // escape keeps its backslash, so the hex check refuses it.
             Expression::ByteStringLiteral {
-                value: str_value(s),
+                value: str_source_text(s),
                 source_location: Some(real_loc(cm, file, s.span.lo)),
             }
         }

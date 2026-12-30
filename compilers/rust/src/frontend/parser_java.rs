@@ -675,6 +675,22 @@ impl<'a> JavaParser<'a> {
         self.errors.push(Diagnostic::error(message, Some(loc)));
     }
 
+    /// F-0426: the current token is the first argument of `X.fromHex(` or of a
+    /// bare `asm(`. `this.asm(` and `this.fromHex(` are the contract's own
+    /// methods.
+    fn is_intrinsic_string_arg(&self) -> bool {
+        let back = |n: usize| self.pos.checked_sub(n).map(|i| &self.tokens[i].typ);
+        if back(1) != Some(&TokenType::LParen) {
+            return false;
+        }
+        let is_member = back(3) == Some(&TokenType::Dot);
+        match back(2) {
+            Some(TokenType::Ident(n)) if n == "asm" => !is_member,
+            Some(TokenType::Ident(n)) if n == "fromHex" => is_member && back(4) != Some(&TokenType::This),
+            _ => false,
+        }
+    }
+
     /// F-0363: `promote_literal_calls`, reporting a `fromHex("...")` whose
     /// receiver is not a Rúnar byte-string type (the fold used to erase any
     /// receiver; it now leaves such a call unfolded). Round 3: `name_chain`
@@ -2311,10 +2327,7 @@ impl<'a> JavaParser<'a> {
                 // (`promote_literal_calls` unwraps it after the postfix parse)
                 // or the body of `asm("hex", ...)`. F-0426: Java reads any
                 // other as text, never as hex bytes, so it is refused.
-                let is_hex = self.pos >= 2
-                    && self.tokens[self.pos - 1].typ == TokenType::LParen
-                    && matches!(&self.tokens[self.pos - 2].typ, TokenType::Ident(n) if n == "fromHex" || n == "asm");
-                if !is_hex {
+                if !self.is_intrinsic_string_arg() {
                     self.error(JAVA_BARE_STRING);
                 }
                 let lit_loc = self.loc();

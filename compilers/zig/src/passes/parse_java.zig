@@ -3196,6 +3196,35 @@ test "ByteString.fromHex literal (Java)" {
     }
 }
 
+test "F-0426: a string literal is hex only for the asm and fromHex intrinsics (Java)" {
+    const head =
+        \\class C extends SmartContract {
+        \\    private boolean asm(ByteString x) { return x.equals(x); }
+        \\    private ByteString fromHex(ByteString x) { return x; }
+        \\    @Public
+        \\    void check(ByteString b) {
+        \\
+    ;
+    const cases = [_]struct { stmt: []const u8, want: ?[]const u8 }{
+        .{ .stmt = "assertThat(b.equals(ByteString.fromHex(\"0000\")));", .want = null },
+        .{ .stmt = "assertThat(b.equals(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
+        .{ .stmt = "assertThat(this.asm(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
+        .{ .stmt = "assertThat(b.equals(this.fromHex(\"0000\")));", .want = lex_diag.JAVA_FROM_HEX_RECEIVER },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for (cases) |case| {
+        const source = try std.mem.concat(arena.allocator(), u8, &.{ head, case.stmt, "\n    }\n}\n" });
+        const r = parseJava(arena.allocator(), source, "C.runar.java");
+        if (case.want) |want| {
+            try std.testing.expectEqual(@as(usize, 1), r.errors.len);
+            try std.testing.expect(std.mem.indexOf(u8, r.errors[0], want) != null);
+        } else {
+            try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+        }
+    }
+}
+
 test "BigInteger.valueOf literal (Java)" {
     const source =
         \\class C extends SmartContract {

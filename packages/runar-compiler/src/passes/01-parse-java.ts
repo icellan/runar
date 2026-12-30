@@ -1392,6 +1392,18 @@ class JavaParser {
   }
 
   /**
+   * F-0426: the current token is the first argument of `X.fromHex(` or of a
+   * bare `asm(`. `this.asm(` and `this.fromHex(` are the contract's own methods.
+   */
+  private isIntrinsicStringArg(): boolean {
+    if (this.lookahead(-1).type !== '(') return false;
+    const name = this.lookahead(-2).value;
+    const isMember = this.lookahead(-3).type === '.';
+    if (name === 'asm') return !isMember;
+    return name === 'fromHex' && isMember && this.lookahead(-4).type !== 'this';
+  }
+
+  /**
    * Build a call expression, special-casing the "call as literal" forms and
    * the Bigint wrapper identity transforms:
    *   `X.fromHex("deadbeef")`       → ByteStringLiteral("deadbeef")
@@ -1531,7 +1543,7 @@ class JavaParser {
         // asm("...", ...); the buildCallExpr helper above unwraps fromHex.
         // F-0426: anywhere else it is refused. Java reads it as text, and
         // `b.equals("0000")` used to compile as a comparison with two bytes.
-        if (!(this.lookahead(-1).type === '(' && /^(fromHex|asm)$/.test(this.lookahead(-2).value))) {
+        if (!this.isIntrinsicStringArg()) {
           this.errorAt(t, JAVA_BARE_STRING);
         }
         this.advance();

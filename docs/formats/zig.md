@@ -87,6 +87,9 @@ The refusal covers `ByteString` and every subtype (`PubKey`, `Sig`, `Addr`,
 bytes either way) and the opcode body of `runar.asm("51", 0, 1)`, which is not a
 ByteString value.
 
+A backslash escape in the argument of `runar.hexToBytes` is refused. Write the hex
+digits themselves.
+
 ### Bitwise operators
 
 Zig gives `&`, `^` and `|` one precedence level; Rúnar's other surfaces bind `&`

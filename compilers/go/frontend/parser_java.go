@@ -2243,6 +2243,21 @@ func (p *javaParser) parsePostfix() Expression {
 	}
 }
 
+// isIntrinsicStringArg is F-0426: the current token is the first argument of
+// `X.fromHex(` or of a bare `asm(`. `this.asm(` and `this.fromHex(` are the
+// contract's own methods.
+func (p *javaParser) isIntrinsicStringArg() bool {
+	back := func(n int) javaToken { return p.tokens[max(p.pos-n, 0)] }
+	if back(1).kind != javaTokLParen {
+		return false
+	}
+	isMember := back(3).kind == javaTokDot
+	if back(2).value == "asm" {
+		return !isMember
+	}
+	return back(2).value == "fromHex" && isMember && back(4).value != "this"
+}
+
 // recogniseLiteralCall folds:
 //   - Xxx.fromHex("deadbeef")             → ByteStringLiteral
 //   - BigInteger.valueOf(<intlit>)        → BigIntLiteral
@@ -2512,7 +2527,7 @@ func (p *javaParser) parsePrimary() Expression {
 	case javaTokString:
 		// F-0426: a string literal is only the argument of fromHex or the body
 		// of asm; Java reads any other as text, never as hex bytes.
-		if name := p.tokens[max(p.pos-2, 0)].value; p.tokens[max(p.pos-1, 0)].kind != javaTokLParen || (name != "fromHex" && name != "asm") {
+		if !p.isIntrinsicStringArg() {
 			p.addErrorAt(javaBareStringMsg, t)
 		}
 		p.advance()

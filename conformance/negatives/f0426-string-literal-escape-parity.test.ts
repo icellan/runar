@@ -69,11 +69,18 @@ pub const Probe = struct {
     pub fn unlock(self: *const Probe, b: runar.ByteString) void { runar.assert(runar.bytesEq(b, runar.hexToBytes(${lit}))); }
 };
 `;
-const java = (stmt: string, base = 'SmartContract') => `import runar.lang.${base};
+const ts = (lit: string) => `import { SmartContract, assert, ByteString } from 'runar-lang';
+class Probe extends SmartContract {
+  constructor() { super(); }
+  public unlock(b: ByteString) { assert(b === ${lit}); }
+}
+`;
+const java = (stmt: string, base = 'SmartContract', helper = '') => `import runar.lang.${base};
 import runar.lang.annotations.Public;
 import runar.lang.types.ByteString;
 import static runar.lang.Builtins.*;
 class Probe extends ${base} {
+    ${helper}
     @Public
     void unlock(ByteString b) { ${stmt} }
 }
@@ -130,9 +137,40 @@ describe('F-0426: a bare .runar.java string literal is refused', () => {
     }, 900_000);
   }
 
+  // The contract's own method of that name is not the intrinsic.
+  for (const [helper, stmt, base] of [
+    ['private boolean asm(ByteString x) { return x.equals(x); }', 'assertThat(this.asm("0000"));', 'SmartContract'],
+    ['private boolean asm(ByteString x) { return x.equals(x); }', 'assertThat(asm("0000"));', 'UnsafeSmartContract'],
+    ['private ByteString fromHex(ByteString x) { return x; }', 'assertThat(b.equals(this.fromHex("0000")));', 'SmartContract'],
+    ['private ByteString fromHex(ByteString x) { return x; }', 'assertThat(b.equals(fromHex("0000")));', 'SmartContract'],
+  ] as const) {
+    it(`own method: ${stmt}`, () => {
+      const path = write('java', java(stmt, base, helper));
+      const got = Object.fromEntries(
+        TIERS.map((t) => {
+          const r = judge(t, path);
+          return [t.id, r.verdict !== 'rejected' ? `ACCEPTED: ${compileHex(t, path)}` : /bare String literals are not allowed|fromHex\("..."\) is only supported|asm\(/.test(r.diag) ? 'refused' : r.diag.slice(-240)];
+        }),
+      );
+      expect(got).toEqual(all('refused'));
+    }, 900_000);
+  }
+
   it('fromHex("...") and asm("...", ...) still compile', () => {
     const hex = (path: string) => Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, path)]));
     expect(hex(write('java', java('assertThat(b.equals(ByteString.fromHex("0000")));')))).toEqual(all('02000087'));
     expect(hex(write('java', java('assertThat(b.equals(ByteString.fromHex("00"))); asm("51", 0, 1);', 'UnsafeSmartContract')))).toEqual(all('01008851'));
   }, 900_000);
+});
+
+describe('F-0426: a .runar.ts string escape is never decoded', () => {
+  for (const body of ['8\\8ac', '\\x388ac', '88a\\c', '88\\u0061c']) {
+    it(`'${body}' is refused`, () => {
+      const path = write('ts', ts(`'${body}'`));
+      const got = Object.fromEntries(
+        TIERS.map((t) => [t.id, judge(t, path).verdict === 'rejected' ? 'refused' : `ACCEPTED: ${compileHex(t, path)}`]),
+      );
+      expect(got).toEqual(all('refused'));
+    }, 900_000);
+  }
 });

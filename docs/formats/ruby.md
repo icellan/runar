@@ -252,7 +252,7 @@ the same values here that it does in Ruby.
 ## Byte Literals
 
 ```ruby
-data = 'deadbeef'                  # single-quoted hex byte string
+data = 'deadbeef'                  # single-quoted hex byte string; a backslash escape is refused
 hash = "cafebabe"                  # double-quoted also works
 ```
 
