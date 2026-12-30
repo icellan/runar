@@ -414,4 +414,48 @@ theorem n2b_zero_size_zero : num2binEncode? 0 0 = some ByteArray.empty := by
 theorem n2b_zero_size_nonzero : num2binEncode? 1 0 = none := by
   simp [num2binEncode?, encodeMinimalLE, absToBytesLE_1]; decide
 
+/-! ### `OP_NUM2BIN` at the minimal length -/
+
+private theorem uint8_forall {P : UInt8 → Prop}
+    (h : ∀ i : Fin 256, P (UInt8.ofNat i.val)) (b : UInt8) : P b := by
+  have hb := h ⟨b.toNat, b.toNat_lt⟩
+  simpa using hb
+
+private theorem uint8_strip_of_clear :
+    ∀ b : UInt8, ¬ (b &&& 0x80 ≠ 0) → b &&& 0x7f = b :=
+  uint8_forall (by decide +kernel)
+
+private theorem uint8_strip_or_of_clear :
+    ∀ b : UInt8, ¬ (b &&& 0x80 ≠ 0) → ((b ||| 0x80) &&& 0x7f) ||| 0x80 = b ||| 0x80 :=
+  uint8_forall (by decide +kernel)
+
+/-- `OP_NUM2BIN` at exactly the minimal length is the identity on the minimal
+encoding: re-encoding `n` at `(encodeMinimalLE n).size` bytes gives
+`encodeMinimalLE n` back. This is the arithmetic fact behind `pack(n)`
+(`OP_BIN2NUM OP_SIZE OP_NUM2BIN`). -/
+theorem num2binEncode?_minimal_size (n : Int) :
+    num2binEncode? n (encodeMinimalLE n).size = some (encodeMinimalLE n) := by
+  by_cases h0 : n = 0
+  · subst h0
+    rw [encodeMinimalLE_zero]; exact n2b_zero_size_zero
+  have hNe : absToBytesLE n.natAbs ≠ [] := by
+    unfold absToBytesLE
+    simp [Int.natAbs_ne_zero.mpr h0]
+  unfold num2binEncode?
+  simp only [h0, ↓reduceIte, Nat.lt_irrefl, gt_iff_lt, Nat.sub_self]
+  unfold encodeMinimalLE
+  simp only [h0, ↓reduceIte]
+  cases hRev : (absToBytesLE n.natAbs).reverse with
+  | nil => exact absurd (List.reverse_eq_nil_iff.mp hRev) hNe
+  | cons last revBody =>
+      have hOrig : absToBytesLE n.natAbs = revBody.reverse ++ [last] := by
+        simpa using congrArg List.reverse hRev
+      by_cases hSign : last &&& 0x80 ≠ 0
+      · by_cases hNeg : n < 0 <;>
+          simp [hSign, hNeg, byteArray_toList_eq_data_toList]
+        decide
+      · by_cases hNeg : n < 0
+        · simp [hSign, hNeg, byteArray_toList_eq_data_toList, uint8_strip_or_of_clear last hSign]
+        · simp [hSign, hNeg, byteArray_toList_eq_data_toList, hOrig, uint8_strip_of_clear last hSign]
+
 end RunarVerification.Stack

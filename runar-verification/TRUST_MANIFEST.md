@@ -27,7 +27,7 @@ document disagrees with this section, **this section is correct**.
 
 The verified pipeline covers the **front-end stateless & stateful typechecker
 (Pass 3: all 80 builtins + `checkMultiSig` + arbitrary-depth private helpers +
-`expandFixedArrays` + `deserializeState` typing; 102/103 = 99.0% conformance fixtures
+`expandFixedArrays` + `deserializeState` typing; 103/104 = 99.0% conformance fixtures
 passing `pass3=true`, with only intentional NEW-008 `oversize-bigint-shift` excluded)**,
 **ANF lowering pass (Pass 4: core post-typecheck AST → ANF)**,
 **constant folding & pruning (Pass 4.25)**, and **EC algebraic optimization
@@ -35,9 +35,9 @@ passing `pass3=true`, with only intentional NEW-008 `oversize-bigint-shift` excl
 **full back half** (ANF IR → `[ConstantFold + Prune]` → `[EcOptimize]` → Stack IR →
 peephole → emit → bytes → parse → execute) in **both Fold-OFF and Fold-ON** modes. The 9
 surface-syntax parsers remain outside the Lean kernel (covered by cross-tier
-conformance tests, with **103/103 = 100%** in-scope conformance fixtures bridged
+conformance tests, with **104/104 = 100%** in-scope conformance fixtures bridged
 byte-for-byte from TypeScript Pass 1–3 AST JSON into Lean via `verify-frontend-ast.sh`,
-and **762/762 (0 failures)** multi-language source contracts bridged byte-for-byte from
+and **771/771 (0 failures)** multi-language source contracts bridged byte-for-byte from
 Go's Pass 1–3 frontend across all 9 surface languages `.runar.{go,rs,ts,py,sol,move,rb,zig,java}`
 into Lean via `verify-go-frontend-ast.sh`). The property proved
 is **observational (accept/reject) agreement** between the reference operational
@@ -95,7 +95,7 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `parametricCtor_statefulDispatch_splice_invalid_selector_rejects`, and all 11 Fold-ON
   `parametricCtor_foldOn_*` capstones
   (all `#audit_axioms`-gated with `native_decide in TCB: false`, 0 compiler axioms; achieves
-  **103/103 = 100.0% universal certification** = **54 `direct` + 49 `parametric-ctor` + 0 `canonical-ctor`**
+  **104/104 = 100.0% universal certification** = **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`**
   in BOTH Fold-OFF and Fold-ON!).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
@@ -108,12 +108,12 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `Stack/CompSim/{ConsensusHardening,CleanStackParsed,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins,CompileHexSafeComplete,ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean`):**
   Proves `SCRIPT_VERIFY_MINIMALDATA` + `SCRIPT_VERIFY_CLEANSTACK` for stateless,
   dispatch, stateful, stateful-dispatch (`OP_PUSH_TX` low-S), constant-arity
-  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**103/103 = 100%**
-  of real conformance fixtures / **230/230 = 100%** of AST runs passing BOTH `cleanStack=true`
-  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **103/103**
-  certified split explicitly into **54 `direct` + 49 `parametric-ctor` + 0 `canonical-ctor`** in
-  BOTH Fold-OFF and Fold-ON, **103/103** `fullWrapper`,
-  and **103/103** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
+  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**104/104 = 100%**
+  of real conformance fixtures / **232/232 = 100%** of AST runs passing BOTH `cleanStack=true`
+  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **104/104**
+  certified split explicitly into **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`** in
+  BOTH Fold-OFF and Fold-ON, **104/104** `fullWrapper`,
+  and **104/104** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
   tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
   (dropping `hNoPin`, proving R-095/N-051 truncated-`_codePart` rejection) with active W3 boolean /
@@ -134,12 +134,12 @@ a concrete FIPS 180-4 / RIPEMD-160 `def` and proved the true FIPS 180-4 §6.2
 `sha256_compose` theorem; Wave 24 retired all 36 unused (and in part provably
 inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
 replaced all 121 remaining legacy `native_decide` sample proofs with
-kernel-checked `decide` / `simp` proofs. All **103/103** in-scope conformance
-fixtures (104 total; only Go-only 9.45 MB `bn254-pairing` is deferred) are `VERIFIED`
-(explicitly split into **54 `direct` + 49 universal `parametric-ctor` + 0 `canonical-ctor`** in BOTH Fold-OFF and Fold-ON)
+kernel-checked `decide` / `simp` proofs. All **104/104** in-scope conformance
+fixtures (105 total; only Go-only 9.45 MB `bn254-pairing` is deferred) are `VERIFIED`
+(explicitly split into **54 `direct` + 50 universal `parametric-ctor` + 0 `canonical-ctor`** in BOTH Fold-OFF and Fold-ON)
 by zero-axiom, zero-`native_decide` compositional simulation theorems
 in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
-**103/103** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated
+**104/104** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated
 crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
 hash-backend, and `Crypto/Spec` axioms were retired across Waves 4c–24 and
 removed from `AxiomAuditCmd.allowedSubstrings`.
@@ -186,7 +186,7 @@ are **zero** `sorry`/`admit` in the tree.
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`, Waves 6 & 8).**
   Proves Fold-ON (`foldConstantsAndPrune`) preserves ANF evaluation semantics
   (including arbitrary-depth nested helpers and stateful methods) and composes
-  end-to-end with `CompSim` (`ConstantFoldEndToEnd.lean`, 102/103 certified).
+  end-to-end with `CompSim` (`ConstantFoldEndToEnd.lean`, 104/105 certified).
 * **Front-end Pass 4 AST → ANF lowering (`Frontend/{AST,Eval,Lower,LowerProof}.lean`, Wave 9).**
   Proves direct big-step AST operational semantics (with lexical block scoping)
   agree with ANF evaluation of `lowerContract` across expressions, locals,
@@ -237,7 +237,7 @@ interface (0 compiler/codegen axioms):
   cross-tier frontend parity tests; Lean verification begins at the core
   post-typecheck AST (`Frontend/AST.lean`) or ANF IR (`ANF/Syntax.lean`).
 * **Go-only BN254 pairing (`bn254-pairing`)** — Go-only by project policy;
-  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/103 fixtures).
+  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/105 fixtures).
 * **`@bindingVariant all` runtime acceptance** — requires `nVersion > 1` on
   chain; lowering and parse round-trip are proved, runtime acceptance is out of
   scope.

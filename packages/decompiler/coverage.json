@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-12-07T19:04:19.846Z",
+  "generatedAt": "2026-12-30T10:41:03.907Z",
   "summary": {
-    "byte-match": 94,
+    "byte-match": 95,
     "byte-diff": 0,
     "compile-error": 0,
     "parse-error": 0,
     "skipped": 6
   },
   "pathBreakdown": {
-    "template": 89,
+    "template": 90,
     "assert-recognizer": 1,
     "symexec": 0,
     "raw_script": 4
@@ -316,6 +316,11 @@
     },
     {
       "id": "p384-wallet/P384Wallet",
+      "outcome": "byte-match",
+      "recoveryPath": "template"
+    },
+    {
+      "id": "pack-unpack/PackUnpack",
       "outcome": "byte-match",
       "recoveryPath": "template"
     },

@@ -1597,9 +1597,12 @@ def builtinOpcode (name : String) : List String :=
   | "bin2num"     => ["OP_BIN2NUM"]
   -- `int2str(n, size)` is the same opcode as `num2bin` (TS BUILTIN_OPCODES).
   | "int2str"     => ["OP_NUM2BIN"]
-  -- Casts (no-op — argument is already on the stack with the right repr)
+  -- Cast (no-op — argument is already on the stack with the right repr)
   | "toByteString" => []
-  | "pack"         => []
+  -- `pack(n)` re-encodes: a script number may carry padding (`0500` is 5), so
+  -- the result is normalised to its minimal encoding (TS `lowerPack`, #320).
+  | "pack"         => ["OP_BIN2NUM", "OP_SIZE", "OP_NUM2BIN"]
+  | "unpack"       => ["OP_BIN2NUM"]
   -- substr(data, start, length) → SPLIT NIP SPLIT DROP (TS lowerSubstr)
   | "substr"       => ["OP_SPLIT", "OP_NIP", "OP_SPLIT", "OP_DROP"]
   -- Note (Wave 81 / F-0166): `__array_access` is lowered directly in

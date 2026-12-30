@@ -205,6 +205,14 @@ module Kernel
     Runar.bin2num(data)
   end
 
+  def pack(v)
+    Runar.pack(v)
+  end
+
+  def unpack(data)
+    Runar.unpack(data)
+  end
+
   def cat(a, b)
     Runar.cat(a, b)
   end

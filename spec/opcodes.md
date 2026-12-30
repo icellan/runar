@@ -368,7 +368,7 @@ These opcodes were disabled in BTC but are **re-enabled in BSV**:
 | `right(data, len)` | `OP_SWAP OP_SIZE OP_ROT OP_SUB OP_SPLIT OP_NIP` |
 | `substr(data, start, len)` | `OP_SPLIT OP_NIP` + `OP_SPLIT OP_DROP` |
 | `len(data)` | `OP_SIZE OP_NIP` |
-| `pack(n)` | No-op (type-level cast) |
+| `pack(n)` | `OP_BIN2NUM OP_SIZE OP_NUM2BIN` |
 | `unpack(data)` | `OP_BIN2NUM` |
 
 ### 8.2 OP_CAT Significance
@@ -564,7 +564,7 @@ Rúnar's IR is designed to be opcode-agnostic at the ANF level. The `check_preim
 | `checkMultiSig(...)` | `OP_CHECKMULTISIG` | `0xae` |
 | `assert(x)` (non-final) | `OP_VERIFY` | `0x69` |
 | `len(x)` | `OP_SIZE OP_NIP` | `0x82 0x77` |
-| `pack(n)` | No-op (type-level cast) | — |
+| `pack(n)` | `OP_BIN2NUM OP_SIZE OP_NUM2BIN` | `0x81 0x82 0x80` |
 | `unpack(bs)` | `OP_BIN2NUM` | `0x81` |
 | `a & b` | `OP_AND` | `0x84` |
 | `a \| b` | `OP_OR` | `0x85` |

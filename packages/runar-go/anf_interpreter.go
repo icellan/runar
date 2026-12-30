@@ -884,8 +884,11 @@ func anfEvalValue(
 		// builtins decode with fRequireMinimal on chain — a ByteString
 		// argument can never carry an entry here, so gating every argument
 		// costs nothing and cannot miss a builtin.
-		for _, name := range argNames {
-			anfAssertMinimalNumericOperand("numeric operand", name, env, scriptBytes)
+		// `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
+		if funcName != "pack" {
+			for _, name := range argNames {
+				anfAssertMinimalNumericOperand("numeric operand", name, env, scriptBytes)
+			}
 		}
 		// Strict mode: a `call(assert, x)` lowering path enforces the
 		// predicate the same way the dedicated `assert` ANF node does.
@@ -1416,7 +1419,12 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		}
 		return anfNum2binHex(n, int(w.Int64()))
 
-	case "bin2num":
+	// #320: OP_BIN2NUM OP_SIZE OP_NUM2BIN, the minimal encoding of the value.
+	case "pack":
+		n := anfToBigInt(args[0])
+		return anfNum2binHex(n, anfMinimalNumLen(n))
+
+	case "bin2num", "unpack":
 		return anfBin2numBigInt(anfToString(args[0]))
 
 	case "cat":

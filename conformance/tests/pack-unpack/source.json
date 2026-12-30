@@ -1,0 +1,13 @@
+{
+  "sources": {
+    ".runar.ts": "../../../examples/ts/pack-unpack/PackUnpack.runar.ts",
+    ".runar.sol": "../../../examples/sol/pack-unpack/PackUnpack.runar.sol",
+    ".runar.move": "../../../examples/move/pack-unpack/PackUnpack.runar.move",
+    ".runar.go": "../../../examples/go/pack-unpack/PackUnpack.runar.go",
+    ".runar.rs": "../../../examples/rust/pack-unpack/PackUnpack.runar.rs",
+    ".runar.py": "../../../examples/python/pack-unpack/PackUnpack.runar.py",
+    ".runar.zig": "../../../examples/zig/pack-unpack/PackUnpack.runar.zig",
+    ".runar.rb": "../../../examples/ruby/pack-unpack/PackUnpack.runar.rb",
+    ".runar.java": "../../../examples/java/src/main/java/runar/examples/pack-unpack/PackUnpack.runar.java"
+  }
+}

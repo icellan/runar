@@ -7,7 +7,8 @@ Proves general, arbitrary-depth single-step simulation for every straight-line
 ANF constructor (`loadParam`, `loadProp`, `loadConst`, `binOp`, `unaryOp`,
 `assert`, and 1-op/0-op builtin `call`s including `sha256`, `ripemd160`,
 `hash160`, `hash256`, `checkSig`, `cat`, `abs`, `min`, `max`, `within`,
-`bool`, `bin2num`, `num2bin`, `int2str`, `toByteString`), composes them by
+`bool`, `bin2num`, `num2bin`, `int2str`, `toByteString`, `pack`, `unpack`),
+composes them by
 induction over arbitrary binding lists `lowerBindingsP`, and lifts to
 `lowerMethod` including terminal-assert `OP_VERIFY` elision and excess-stack
 `OP_NIP` cleanup.
@@ -94,6 +95,8 @@ def simpleBuiltinSig? : String → Option (List ValType × ValType)
   | "num2bin"      => some ([.tInt, .tInt], .tBytes)
   | "int2str"      => some ([.tInt, .tInt], .tBytes)
   | "toByteString" => some ([.tBytes], .tBytes)
+  | "pack"         => some ([.tInt], .tBytes)
+  | "unpack"       => some ([.tBytes], .tInt)
   | _              => none
 
 /-- Helper: simulate `lowerArgsLive` statically on a `StackMap` while checking
@@ -625,10 +628,11 @@ theorem lowerValueP_call_simple (progMethods : List ANFMethod) (props : List ANF
       func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
       func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
       func = "max" ∨ func = "within" ∨ func = "bool" ∨ func = "bin2num" ∨
-      func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" := by
+      func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" ∨
+      func = "pack" ∨ func = "unpack" := by
     unfold simpleBuiltinSig? at hSig
     split at hSig <;> simp_all
-  rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
     unfold Lower.lowerValueP Lower.isExtractor
     simp only [
@@ -647,6 +651,8 @@ theorem lowerValueP_call_simple (progMethods : List ANFMethod) (props : List ANF
       show "num2bin".startsWith "extract" = false by decide +kernel,
       show "int2str".startsWith "extract" = false by decide +kernel,
       show "toByteString".startsWith "extract" = false by decide +kernel,
+      show "pack".startsWith "extract" = false by decide +kernel,
+      show "unpack".startsWith "extract" = false by decide +kernel,
       String.reduceEq, decide_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
 
 private theorem runOps_singleton_opcode (code : String) (s : StackState) :
@@ -1117,6 +1123,49 @@ theorem step_unaryOp_exec (op : String) (rt : Option String)
     change runOps [.opcode "OP_INVERT"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_INVERT _ _ _ _ _ _ _ hB]
   · cases hTy
 
+section Pack
+open Stack.Eval
+
+/-- `OP_BIN2NUM` on any stack element that reads as the number `n`: a byte
+string with that value (minimal or padded), or a numeric element. -/
+theorem runOpcode_BIN2NUM_of_number (v : Value) (n : Int) (st alt : List Value) (o p pre)
+    (h : (∃ b, asBytes? v = some b ∧ decodeMinimalLE b = n) ∨ v = .vBigint n) :
+    runOpcode "OP_BIN2NUM"
+      { stack := v :: st, altstack := alt, outputs := o, props := p, preimage := pre } =
+    .ok { stack := .vBigint n :: st, altstack := alt, outputs := o, props := p, preimage := pre } := by
+  rcases h with ⟨b, hb, rfl⟩ | rfl
+  · simp [runOpcode, StackState.pop?, StackState.push, hb]
+  · by_cases h0 : n = 0
+    · subst h0
+      simp [runOpcode, StackState.pop?, StackState.push, asBytes?, decodeMinimalLE_empty]
+    · have hB : asBytes? (.vBigint n) = none := by
+        unfold asBytes?; split <;> simp_all
+      simp [runOpcode, StackState.pop?, StackState.push, hB]
+
+/-- The opcodes of `pack(n)` leave the minimal encoding of `n`, whatever bytes
+the number arrived as. The first case covers an unlocking argument with
+padding, such as `0500` for 5 (#320). -/
+theorem runOps_pack (v : Value) (n : Int) (st alt : List Value) (o p pre)
+    (h : (∃ b, asBytes? v = some b ∧ decodeMinimalLE b = n) ∨ v = .vBigint n) :
+    runOps [.opcode "OP_BIN2NUM", .opcode "OP_SIZE", .opcode "OP_NUM2BIN"]
+      { stack := v :: st, altstack := alt, outputs := o, props := p, preimage := pre } =
+    .ok { stack := .vBytes (encodeMinimalLE n) :: st, altstack := alt, outputs := o,
+          props := p, preimage := pre } := by
+  rw [runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
+  simp only [stepNonIf, runOpcode_BIN2NUM_of_number v n st alt o p pre h]
+  rw [runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
+  have hS : ∀ (s : StackState), s.stack = .vBigint n :: st →
+      runOpcode "OP_SIZE" s = .ok (s.push (.vBigint (encodeMinimalLE n).size)) := by
+    intro s hs; simp [runOpcode, hs, asBytesNum?_vBigint]
+  simp only [stepNonIf]; rw [hS _ rfl]
+  dsimp only
+  rw [runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
+  have hNN : ¬ (((encodeMinimalLE n).size : Int) < 0) := by omega
+  simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, hNN,
+    num2binEncode?_minimal_size, runOps_nil]
+
+end Pack
+
 /-- Helper: 1-op / 0-op builtin execution on loaded stack arguments matches
 `ANF.Eval.callBuiltin?`. -/
 theorem step_call_simple_exec (func : String) (argTys : List ValType) (retTy : ValType)
@@ -1137,26 +1186,11 @@ theorem step_call_simple_exec (func : String) (argTys : List ValType) (retTy : V
       func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
       func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
       func = "max" ∨ func = "within" ∨ func = "bool" ∨ func = "bin2num" ∨
-      func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" := by
+      func = "num2bin" ∨ func = "int2str" ∨ func = "toByteString" ∨
+      func = "pack" ∨ func = "unpack" := by
     unfold simpleBuiltinSig? at hSig
-    split at hSig
-    · exact Or.inl rfl
-    · exact Or.inr (Or.inl rfl)
-    · exact Or.inr (Or.inr (Or.inl rfl))
-    · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))))))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))))))))))
-    · cases hSig
-  rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    split at hSig <;> simp_all
+  rcases hFunc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
     simp [simpleBuiltinSig?] at hSig
     obtain ⟨rfl, rfl⟩ := hSig
@@ -1286,6 +1320,14 @@ theorem step_call_simple_exec (func : String) (argTys : List ValType) (retTy : V
     rcases v0 with _ | _ | bs | _ | _ <;> try exact False.elim hMatch
     left; refine ⟨_, rfl, ?_, trivial⟩
     change runOps [] _ = _; exact Stack.Eval.runOps_nil _
+  · rcases argVs with _ | ⟨v0, _ | _⟩ <;> simp [StackMatchesTypes] at hMatch
+    rcases v0 with i | _ | _ | _ | _ <;> try exact False.elim hMatch
+    left; refine ⟨.vBytes (Stack.encodeMinimalLE i), rfl, ?_, trivial⟩
+    exact runOps_pack _ i rest alt _ _ _ (Or.inr rfl)
+  · rcases argVs with _ | ⟨v0, _ | _⟩ <;> simp [StackMatchesTypes] at hMatch
+    rcases v0 with _ | _ | bs | _ | _ <;> try exact False.elim hMatch
+    left; refine ⟨_, rfl, ?_, trivial⟩
+    change runOps [.opcode "OP_BIN2NUM"] _ = _; rw [runOps_singleton_opcode]; rfl
 
 /-! ## Fast Per-Constructor Unfolding Lemmas (`lowerValueP` & `evalValueP`) -/
 

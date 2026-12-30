@@ -2630,8 +2630,27 @@ func (ctx *loweringContext) lowerCall(bindingName, funcName string, args []strin
 		return
 	}
 
-	// pack() and toByteString() are type-level casts — no-ops at the script level
-	if funcName == "pack" || funcName == "toByteString" {
+	// pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+	// cast: an unlocking argument is spender-chosen and may be padded, so
+	// OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+	if funcName == "pack" {
+		if len(args) >= 1 {
+			arg := args[0]
+			ctx.bringToTop(arg, ctx.isLastUse(arg, bindingIndex, lastUses))
+			ctx.emitOp(StackOp{Op: "opcode", Code: "OP_BIN2NUM"})
+			ctx.emitOp(StackOp{Op: "opcode", Code: "OP_SIZE"})
+			ctx.sm.push("")
+			ctx.trackDepth()
+			ctx.emitOp(StackOp{Op: "opcode", Code: "OP_NUM2BIN"})
+			ctx.sm.pop()
+			ctx.sm.pop()
+			ctx.sm.push(bindingName)
+		}
+		return
+	}
+
+	// toByteString() is a type-level cast — a no-op at the script level
+	if funcName == "toByteString" {
 		if len(args) >= 1 {
 			arg := args[0]
 			isLast := ctx.isLastUse(arg, bindingIndex, lastUses)

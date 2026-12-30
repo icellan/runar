@@ -69,6 +69,8 @@ export {
   num2bin,
   bin2num,
   int2str,
+  pack,
+  unpack,
   // Assertion
   assert,
   // Math

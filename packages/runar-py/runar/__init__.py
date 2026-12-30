@@ -18,7 +18,7 @@ from runar.builtins import (
     extract_hash_prevouts, extract_outpoint, extract_script_code,
     extract_prev_output_script, require_output_p2pkh, current_block_height,
     continuation_amount, set_mock_continuation_amount,
-    num2bin, bin2num, int_to_str, cat, substr, reverse_bytes, len_,
+    num2bin, bin2num, pack, unpack, int_to_str, cat, substr, reverse_bytes, len_,
     verify_rabin_sig,
     safediv, safemod, clamp, sign, pow_, mul_div, percent_of,
     sqrt, gcd, divmod_, log2, bool_cast,
@@ -120,7 +120,7 @@ __all__ = [
     # N-027: test-mode knob for continuation_amount()
     'set_mock_continuation_amount',
     # Binary utilities
-    'num2bin', 'bin2num', 'int_to_str', 'cat', 'substr', 'reverse_bytes', 'len_',
+    'num2bin', 'bin2num', 'pack', 'unpack', 'int_to_str', 'cat', 'substr', 'reverse_bytes', 'len_',
     # Math
     'within', 'safediv', 'safemod', 'clamp', 'sign', 'pow_',
     'mul_div', 'percent_of', 'sqrt', 'gcd', 'divmod_', 'log2', 'bool_cast',

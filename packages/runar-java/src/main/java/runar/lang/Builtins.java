@@ -331,6 +331,25 @@ public final class Builtins {
         if (!SimulatorContext.isActive()) throw notInSimulator("bin2num");
         return MockCrypto.bin2num(bs);
     }
+    /**
+     * The MINIMAL script-number encoding of {@code v} (empty for 0). Compiles to
+     * {@code OP_BIN2NUM OP_SIZE OP_NUM2BIN}, so the result is minimal even for
+     * an unlocking argument the spender padded. Use {@code num2bin} for a fixed
+     * width.
+     */
+    public static ByteString pack(BigInteger v) {
+        if (!SimulatorContext.isActive()) throw notInSimulator("pack");
+        return MockCrypto.pack(v);
+    }
+    /** {@link Bigint} overload of {@link #pack(BigInteger)}. */
+    public static ByteString pack(Bigint v) {
+        return pack(v.value());
+    }
+    /** Decode a script number of any width; same operation as {@code bin2num}. */
+    public static BigInteger unpack(ByteString bs) {
+        if (!SimulatorContext.isActive()) throw notInSimulator("unpack");
+        return MockCrypto.unpack(bs);
+    }
     public static ByteString int2str(BigInteger v, BigInteger len) {
         if (!SimulatorContext.isActive()) throw notInSimulator("int2str");
         return MockCrypto.int2str(v, len);

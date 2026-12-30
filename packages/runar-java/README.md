@@ -1403,6 +1403,8 @@ public static ByteString split(ByteString bs, BigInteger idx);   // RIGHT half
 public static ByteString reverseBytes(ByteString bs);
 public static ByteString num2bin(BigInteger v, BigInteger len);
 public static BigInteger bin2num(ByteString bs);
+public static ByteString pack(BigInteger v);                     // minimal encoding
+public static BigInteger unpack(ByteString bs);                  // same as bin2num
 public static ByteString int2str(BigInteger v, BigInteger len);
 
 // secp256k1 EC

@@ -972,8 +972,12 @@ public final class AnfInterpreter {
                 // builtins decode with fRequireMinimal on chain — a ByteString
                 // argument can never carry an entry here, so gating every
                 // argument costs nothing and cannot miss a builtin.
-                for (String n : argNames) {
-                    assertMinimalNumericOperand(scriptBytes, n, env.get(n));
+                // `pack` is exempt (#320): it opens with OP_BIN2NUM, which
+                // normalises.
+                if (!"pack".equals(func)) {
+                    for (String n : argNames) {
+                        assertMinimalNumericOperand(scriptBytes, n, env.get(n));
+                    }
                 }
                 List<Object> argVals = new ArrayList<>(argNames.size());
                 for (String n : argNames) argVals.add(env.get(n));
@@ -1622,6 +1626,9 @@ public final class AnfInterpreter {
                 int len = toBigInt(args.get(1)).intValueExact();
                 return num2binHex(n, len);
             }
+            // #320: OP_BIN2NUM OP_SIZE OP_NUM2BIN, the minimal encoding.
+            case "pack":       return HEX.formatHex(MockCrypto.encodeScriptNumber(toBigInt(args.get(0))));
+            case "unpack":
             case "bin2num":    return bin2numBigInt(asString(args.get(0)));
             case "cat":        return asString(args.get(0)) + asString(args.get(1));
             // R67: `substr` compiles to `<data> <start> OP_SPLIT OP_NIP

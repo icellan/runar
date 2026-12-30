@@ -136,6 +136,10 @@ module RubyLsp
           '(Bitcoin Script number encoding).',
         'bin2num' => '`bin2num(data) -> Bigint` — Decode a little-endian sign-magnitude hex ' \
           'string to an integer (Bitcoin Script number encoding).',
+        'pack' => '`pack(value) -> ByteString` — Minimal Bitcoin Script number encoding of ' \
+          'value, as hex (empty for 0).',
+        'unpack' => '`unpack(data) -> Bigint` — Decode a script number of any width; same as ' \
+          'bin2num.',
 
         # EC operations
         'ec_add' => '`ec_add(p, q) -> Point` — Add two secp256k1 elliptic curve points.',

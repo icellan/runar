@@ -710,6 +710,21 @@ pub fn bin2num(bytes: base.ByteString) i64 {
     return signedBigintFromScriptNum(&script_num).toI64Exact() catch @panic("bin2num: value exceeds i64");
 }
 
+/// The MINIMAL script-number encoding of `value` (empty for 0). Lowers to
+/// OP_BIN2NUM OP_SIZE OP_NUM2BIN, so the result is minimal even for an
+/// unlocking argument the spender padded. Use `num2bin` for a fixed width.
+pub fn pack(value: anytype) base.ByteString {
+    // CONTRACT-ABORT: in-contract builtin; OOM = script-abort.
+    var script_num = scriptNumFromValue(std.heap.page_allocator, value) catch @panic("OOM");
+    defer script_num.deinit();
+    return script_num.encodeOwned(std.heap.page_allocator) catch @panic("OOM");
+}
+
+/// Decode a script number of any width. Same operation as `bin2num`.
+pub fn unpack(bytes: base.ByteString) i64 {
+    return bin2num(bytes);
+}
+
 /// Bitcoin Script's OP_WITHIN semantics: `lo <= value < hi` (half-open).
 /// Used by the BUG-001 schnorr s-bound malleability gate.
 pub fn within(value: base.Bigint, lo: base.Bigint, hi: base.Bigint) bool {
@@ -2588,6 +2603,26 @@ test "extractOutputHash returns hashOutputs, not the leading bytes (N-246)" {
     defer freeIfOwned(extracted);
     try std.testing.expect(std.mem.eql(u8, extracted, output_hash));
     try std.testing.expect(!std.mem.eql(u8, extracted, prevouts_hash));
+}
+
+test "pack is the minimal script-number encoding and unpack inverts it (#320)" {
+    const cases = [_]struct { n: i64, want: []const u8 }{
+        .{ .n = 0, .want = &.{} },
+        .{ .n = 5, .want = &.{ 0x05 } },
+        .{ .n = -1, .want = &.{ 0x81 } },
+        .{ .n = 127, .want = &.{ 0x7f } },
+        .{ .n = 128, .want = &.{ 0x80, 0x00 } },
+        .{ .n = -127, .want = &.{ 0xff } },
+        .{ .n = -128, .want = &.{ 0x80, 0x80 } },
+        .{ .n = 255, .want = &.{ 0xff, 0x00 } },
+        .{ .n = 256, .want = &.{ 0x00, 0x01 } },
+        .{ .n = -32768, .want = &.{ 0x00, 0x80, 0x80 } },
+    };
+    for (cases) |c| {
+        const packed_bytes = pack(c.n);
+        try std.testing.expectEqualSlices(u8, c.want, packed_bytes);
+        try std.testing.expectEqual(c.n, unpack(packed_bytes));
+    }
 }
 
 test "num2bin and bin2num follow signed magnitude semantics" {

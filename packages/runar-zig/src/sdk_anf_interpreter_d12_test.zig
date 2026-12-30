@@ -139,3 +139,20 @@ test "D12 D2: extractOutpoint answers the MockEnv outpoint" {
     try std.testing.expectEqual(@as(i64, 500), (try run(a, "extractLocktime", &.{.{ .int = 0 }}, &me)).int);
     try std.testing.expectEqual(@as(i64, 0xffffffff), (try run(a, "extractSequence", &.{.{ .int = 0 }}, &me)).int);
 }
+
+test "#320: pack is the minimal encoding and unpack is OP_BIN2NUM" {
+    try expectOut("pack", &.{.{ .int = 0 }}, .{ .bytes = "" });
+    try expectOut("pack", &.{.{ .int = 5 }}, .{ .bytes = "05" });
+    try expectOut("pack", &.{.{ .int = -1 }}, .{ .bytes = "81" });
+    try expectOut("pack", &.{.{ .int = 127 }}, .{ .bytes = "7f" });
+    try expectOut("pack", &.{.{ .int = 128 }}, .{ .bytes = "8000" });
+    try expectOut("pack", &.{.{ .int = -127 }}, .{ .bytes = "ff" });
+    try expectOut("pack", &.{.{ .int = -128 }}, .{ .bytes = "8080" });
+    try expectOut("pack", &.{.{ .int = 255 }}, .{ .bytes = "ff00" });
+    try expectOut("pack", &.{.{ .int = 256 }}, .{ .bytes = "0001" });
+    try expectOut("pack", &.{.{ .int = -32768 }}, .{ .bytes = "008080" });
+    try expectOut("pack", &.{.{ .int = std.math.minInt(i64) }}, .{ .bytes = "000000000000008080" });
+    try expectOut("unpack", &.{.{ .bytes = "0500" }}, .{ .int = 5 });
+    try expectOut("unpack", &.{.{ .bytes = "8080" }}, .{ .int = -128 });
+    try expectOut("unpack", &.{.{ .bytes = "ff" ** 32 }}, .abort);
+}

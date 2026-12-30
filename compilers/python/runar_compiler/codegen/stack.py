@@ -2443,8 +2443,25 @@ class _LoweringContext:
             self._lower_right(binding_name, args, binding_index, last_uses)
             return
 
-        # pack() and toByteString() are type-level casts -- no-ops at the script level
-        if func_name in ("pack", "toByteString"):
+        # pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+        # cast: an unlocking argument is spender-chosen and may be padded, so
+        # OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+        if func_name == "pack":
+            if args:
+                arg = args[0]
+                self.bring_to_top(arg, self._is_last_use(arg, binding_index, last_uses))
+                self.emit_op(StackOp(op="opcode", code="OP_BIN2NUM"))
+                self.emit_op(StackOp(op="opcode", code="OP_SIZE"))
+                self.sm.push("")
+                self._track_depth()
+                self.emit_op(StackOp(op="opcode", code="OP_NUM2BIN"))
+                self.sm.pop()
+                self.sm.pop()
+                self.sm.push(binding_name)
+            return
+
+        # toByteString() is a type-level cast -- a no-op at the script level
+        if func_name == "toByteString":
             if args:
                 arg = args[0]
                 is_last = self._is_last_use(arg, binding_index, last_uses)
