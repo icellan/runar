@@ -62,8 +62,8 @@ public final class MockCrypto {
     }
 
     public static byte[] ripemd160(byte[] data) {
-        // Prefer BouncyCastle if present (testImplementation); else use the
-        // pure-Java fallback so the production jar doesn't require BC.
+        // A registered JCA provider (BouncyCastle, if the application added
+        // it) wins; the JDK has no RIPEMD160, so usually this is Ripemd160.
         try {
             MessageDigest md = MessageDigest.getInstance("RIPEMD160");
             return md.digest(data);

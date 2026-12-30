@@ -1,15 +1,9 @@
 package runar.lang.runtime;
 
 /**
- * Pure-Java RIPEMD-160 implementation used as a fallback when BouncyCastle
- * is not on the classpath. JDK's {@code MessageDigest} does not include
- * RIPEMD-160 by default, so we roll a small port of RFC 1320's reference
- * implementation rather than pull a crypto jar into the production
- * classpath. Algorithm reference: RIPEMD-160 (Dobbertin, Bosselaers,
- * Preneel 1996).
- *
- * <p>Hash is deterministic and verified against the "abc" test vector
- * (8eb208f7e05d987a9b044a8e98c6b087f15a0bfc) in {@code MockCryptoTest}.
+ * Pure-Java RIPEMD-160 (Dobbertin, Bosselaers, Preneel 1996). {@link MockCrypto}
+ * uses it when no JCA provider offers the algorithm; the JDK's own providers do
+ * not. The SDK's P2PKH hashes use BouncyCastle instead.
  */
 final class Ripemd160 {
 
