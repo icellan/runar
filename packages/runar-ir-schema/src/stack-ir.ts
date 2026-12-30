@@ -19,6 +19,11 @@ export interface StackMethod {
   name: string;
   ops: StackOp[];
   maxStackDepth: number;
+  /** True if the unlocking script is prefixed with `_codePart` (issue #100). */
+  usesCodePart?: boolean;
+  /** True if this method's lowering needs the script-level OP_CODESEPARATOR
+   *  the emitter places at offset 1 of the locking script (R-010). */
+  needsCodeSeparator?: boolean;
 }
 
 /** Optional source location for debug source maps. */
