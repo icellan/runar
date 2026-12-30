@@ -7,10 +7,9 @@
 //! @divTrunc / @rem agree with OP_DIV / OP_MOD on them.
 //! Does NOT prove: native aborts. A row the script fails ends in a Zig panic,
 //! which a test cannot observe in-process; builtins_n173_panic_text_test.zig
-//! covers num2bin's negative size out of process. Nor that the HOST operators
-//! `<< >> & | ^ ~` in a .runar.zig method body follow Script. They are i64
-//! operators and Zig has no operator overloading; the last test pins that they
-//! differ.
+//! covers num2bin's negative size out of process. Nor that the operators in a
+//! contract follow Script: script_operators_f0199_test.zig proves that for a
+//! rewritten contract. The last test pins that Zig's own do not.
 
 const std = @import("std");
 const builtins = @import("builtins.zig");

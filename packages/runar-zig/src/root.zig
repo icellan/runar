@@ -155,7 +155,14 @@ pub const compileCheckSource = compile_check.compileCheckSource;
 pub const compileCheckFile = compile_check.compileCheckFile;
 pub const bigint = builtins.SignedBigint.from;
 
-pub const assert = builtins.assert;
+/// Only the rewritten copy of a contract has an assertion, so a native test of a
+/// contract whose operators still are Zig's does not compile (F-0199).
+pub const assert = @compileError(
+    "a .runar.zig contract runs natively only through its rewritten copy, whose operators follow Script: " ++
+        "build the test from scriptOperators() in runar-zig's build.zig, see packages/runar-zig/README.md",
+);
+/// For the source that script_operators_rewrite.zig writes, not for contracts.
+pub const script_operators = @import("script_operators.zig");
 pub const sha256 = builtins.sha256;
 pub const ripemd160 = builtins.ripemd160;
 pub const hash160 = builtins.hash160;

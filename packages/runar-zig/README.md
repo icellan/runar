@@ -1172,10 +1172,22 @@ cd packages/runar-zig
 zig build test
 ```
 
-Native operators are not Script operators. In a contract run as native code, `<< >> & | ^` and bitwise NOT act on the
-64-bit host integer, while the compiled script applies them to the script number's bytes, so a native test can pass where
-the script fails: `5 & 256` is 0 here and aborts on chain. Test such a method with `executeStrict`, which follows
-Script. The math builtins follow Script. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+Zig's integer operators are not Script's: `5 & 256` is 0 in Zig and aborts on chain. So a test that runs a contract must
+be built from the copy of its directory that `scriptOperators()` writes, in which `<< >> & | ^ ~`, arithmetic and
+comparisons follow the compiled script:
+
+```zig
+const src = @import("runar_zig").scriptOperators(
+    b,
+    runar_dep.path("src/script_operators_rewrite.zig"),
+    b.path("src"),
+);
+// then, in the test module: .root_source_file = src.path(b, "Counter_test.zig")
+```
+
+The test keeps its `@import("Counter.runar.zig")`; the copy points it at the rewritten contract. A contract with a
+`runar.assert` that is built without this does not compile. A method without an assertion does compile, and then runs on
+Zig's operators. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 13b. Integration testing
 

@@ -17,6 +17,25 @@ fn createConfiguredRootModule(
     return root_module;
 }
 
+/// A copy of `source` in which the operators of every `.runar.zig` contract have
+/// Script semantics (F-0199). Native tests of a contract must be built from the
+/// copy. In a project that depends on this package:
+///
+///     const runar_dep = b.dependency("runar_zig", .{ ... });
+///     const src = @import("runar_zig").scriptOperators(
+///         b, runar_dep.path("src/script_operators_rewrite.zig"), b.path("src"));
+///     // .root_source_file = src.path(b, "my_test.zig")
+pub fn scriptOperators(b: *std.Build, rewriter: std.Build.LazyPath, source: std.Build.LazyPath) std.Build.LazyPath {
+    const run = b.addRunArtifact(b.addExecutable(.{
+        .name = "runar-script-operators",
+        .root_module = b.createModule(.{ .root_source_file = rewriter, .target = b.graph.host }),
+    }));
+    run.addDirectoryArg(source);
+    // The build system does not see which files the tool reads.
+    run.has_side_effects = true;
+    return run.addOutputDirectoryArg("contracts");
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -88,6 +107,46 @@ pub fn build(b: *std.Build) void {
     });
     const install_n173_panic_probe = b.addInstallArtifact(n173_panic_probe_exe, .{});
     run_tests.step.dependOn(&install_n173_panic_probe.step);
+
+    // ── F-0199 Script semantics for contract operators ──
+    // A Zig panic ends the process, so the test runs every row of the shared
+    // operator table in a probe built from the rewritten fixture contract.
+    const script_ops_module = b.createModule(.{
+        .root_source_file = scriptOperators(
+            b,
+            b.path("src/script_operators_rewrite.zig"),
+            b.path("src/fixtures/script_operators"),
+        ).path(b, "ScriptOps.script.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    script_ops_module.addImport("runar", runar_module);
+    const f0199_probe_module = b.createModule(.{
+        .root_source_file = b.path("src/script_operators_f0199_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    f0199_probe_module.addImport("runar", runar_module);
+    f0199_probe_module.addImport("ScriptOps", script_ops_module);
+    const f0199_options = b.addOptions();
+    f0199_options.addOptionPath("probe", b.addExecutable(.{
+        .name = "runar-f0199-script-operators-probe",
+        .root_module = f0199_probe_module,
+    }).getEmittedBin());
+    const f0199_test_module = b.createModule(.{
+        .root_source_file = b.path("src/script_operators_f0199_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    f0199_test_module.addImport("options", f0199_options.createModule());
+    f0199_test_module.addImport("ScriptOps", script_ops_module);
+    const run_f0199_test = b.addRunArtifact(b.addTest(.{
+        .root_module = f0199_test_module,
+        .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
+    }));
+    const f0199_step = b.step("script-operators", "Run the shared operator table through rewritten contract operators (F-0199)");
+    f0199_step.dependOn(&run_f0199_test.step);
+    test_step.dependOn(&run_f0199_test.step);
 
     // ── F-0007 non-test compileCheckFile probe ──
     // `compileCheckFile` read through `std.testing.io`, which is a
