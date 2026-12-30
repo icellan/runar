@@ -183,6 +183,8 @@ func TestCounter_Compile(t *testing.T) {
 }
 ```
 
+The test package also needs `func TestMain(m *testing.M) { runar.TestMain(m) }`; `CompileCheck` returns an error without it. See [Off-chain testing](#111-off-chain-testing).
+
 `CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, call `compiler.CompileFromSource(path)` from [`compilers/go/compiler`](../../compilers/go/compiler), which runs the whole pipeline (parse, validate, typecheck, fixed-array expansion, ANF lowering, constant folding, stack lowering, emit). It returns the compiler's own `*compiler.Artifact`; serialize it with `compiler.ArtifactToJSON` and unmarshal into `runar.RunarArtifact` to hand it to the SDK, as [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) does. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
 
 ---
