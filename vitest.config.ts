@@ -10,6 +10,7 @@ export default defineConfig({
       'runar-ir-schema': resolve(__dirname, 'packages/runar-ir-schema/src/index.ts'),
       'runar-lang/runtime': resolve(__dirname, 'packages/runar-lang/src/runtime/index.ts'),
       'runar-lang': resolve(__dirname, 'packages/runar-lang/src/index.ts'),
+      'runar-sdk/codegen': resolve(__dirname, 'packages/runar-sdk/src/codegen/index.ts'),
       'runar-sdk': resolve(__dirname, 'packages/runar-sdk/src/index.ts'),
     },
   },

@@ -107,7 +107,7 @@ program
   .description('Generate typed contract wrappers from compiled artifacts')
   .argument('<artifacts...>', 'artifact JSON files (supports globs)')
   .option('-o, --output <dir>', 'output directory (default: same as artifact)')
-  .option('-l, --lang <lang>', 'target language (ts)', 'ts')
+  .option('-l, --lang <lang>', 'target language (ts, go, rust, python, zig)', 'ts')
   .action(codegenCommand);
 
 program

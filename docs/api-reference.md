@@ -166,7 +166,7 @@ The `<artifacts...>` argument accepts one or more artifact paths and supports sh
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--output <dir>` | Same directory as artifact | Output directory for generated files |
-| `--lang <lang>` | `ts` | Target language (`ts` supported) |
+| `--lang <lang>` | `ts` | Target language: `ts`, `go`, `rust`, `python` or `zig` |
 
 **Examples:**
 
@@ -184,7 +184,7 @@ runar codegen artifacts/*.json -o src/generated/
 runar compile contracts/*.runar.ts && runar codegen artifacts/*.json -o src/generated/
 ```
 
-Each artifact produces a `<ContractName>Contract.ts` file in the output directory.
+Each artifact produces one file in the output directory, for example `<ContractName>Contract.ts` for TypeScript and `<contract_name>_contract.go` for Go. If any artifact cannot be read or used, the command exits with code 1 and writes no file.
 
 ---
 

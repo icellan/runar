@@ -127,6 +127,8 @@ keeps the script it was created with. This list is not complete.
   `MockProvider` already refuses that transaction (F-0148).
 - **`MockProvider` accepts a correct spend whose input carries only `sourceTransaction`** (F-0627). It validated the
   signature with no source txid and refused it.
+- **`runar codegen` writes every wrapper or none** (F-1748). An artifact with no ABI ended the command with an uncaught
+  `TypeError` after the wrappers before it had been written. There is still no Ruby or Java generator.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
