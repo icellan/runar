@@ -789,8 +789,8 @@ private theorem splitAtPlaceholderGo_eq (ops acc : List StackOp) :
   | nil => simp [splitAtPlaceholderGo, splitAtPlaceholder]
   | cons op rest ih =>
       unfold splitAtPlaceholderGo splitAtPlaceholder
-      cases hPH : hasPlaceholderOp op with
-      | true => simp [hPH]
+      cases hasPlaceholderOp op with
+      | true => simp
       | false =>
           simp only [Bool.false_eq_true, ↓reduceIte]
           rw [ih (op :: acc)]
