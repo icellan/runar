@@ -22,11 +22,13 @@ npx runar <command> [options]
 
 ### `runar init`
 
-Initialize a new Rúnar project in the current directory.
+Create a new Rúnar project in a directory named after it, under the current directory.
 
 ```bash
 runar init [project-name] [-l ts|zig|go|rust|python|ruby]
 ```
+
+If the directory exists and is not empty, the command exits with code 1 and writes nothing.
 
 The default TypeScript scaffold has:
 - `package.json` and `tsconfig.json` at the root

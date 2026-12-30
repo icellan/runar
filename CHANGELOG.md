@@ -120,6 +120,8 @@ keeps the script it was created with. This list is not complete.
 - **`assembleMultiContractCall` refuses outputs that add up to more than the inputs hold** (F-1736), before it signs
   anything and also with `dryRun: false`. It used to return the signed transaction. A fee that is too large is still
   not reported.
+- **`runar init` refuses a directory that is not empty** (F-0478). It used to overwrite `package.json`, `README.md` and
+  every other file it creates.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

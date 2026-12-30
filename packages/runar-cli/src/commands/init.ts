@@ -53,6 +53,17 @@ export async function initCommand(name: string | undefined, options: InitOptions
     return;
   }
 
+  // F-0478: every scaffold writes its files unconditionally, so only a new or
+  // empty directory is a safe target.
+  const existing = fs.statSync(projectDir, { throwIfNoEntry: false });
+  if (existing && (!existing.isDirectory() || fs.readdirSync(projectDir).length > 0)) {
+    console.error(
+      `Refusing to initialize ${projectDir}: it exists and is ${existing.isDirectory() ? 'not empty' : 'not a directory'}.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   console.log(`Initializing Rúnar project: ${projectName} (${lang})`);
 
   if (lang === 'zig') {

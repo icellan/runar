@@ -22,7 +22,7 @@ npx runar-cli compile MyContract.runar.ts
 
 ### `runar init [name]`
 
-Scaffold a new Rúnar project.
+Scaffold a new Rúnar project. Refuses a directory that is not empty.
 
 ```bash
 runar init my-contract
