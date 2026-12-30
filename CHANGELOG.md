@@ -205,6 +205,8 @@ keeps the script it was created with. This list is not complete.
   Before, there was no size limit, and a server that sent its headers and then stalled held the call for ever (F-1711).
 - `GorillaPoolProvider` and `WhatsOnChainProvider` refuse an address that is not ASCII letters and digits. It went into
   the request path as it was, so `/`, `?` or `..` in it changed the request (F-1712).
+- `MockBRC100Wallet` is safe to use from several threads, as `BRC100Wallet` requires: concurrent `sign` calls lost
+  counts. `signers()` returns a copy, not a live view (F-1758).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
