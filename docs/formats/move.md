@@ -150,7 +150,7 @@ assert!(condition, 0);
 assert_eq!(a, b);     // equivalent to assert!(a == b, 0)
 ```
 
-Both use the macro call syntax (`!`). `assert!` maps to `assert(expr)` and `assert_eq!(a, b)` maps to `assert(a === b)`. The second argument is an error code (conventionally `0`).
+Both use the macro call syntax (`!`). `assert!` maps to `assert(expr)` and `assert_eq!(a, b)` maps to `assert(a === b)`. The second argument of `assert!` is an error code (conventionally `0`). It must be an integer literal, and it is not in the script.
 
 ### Property Access
 

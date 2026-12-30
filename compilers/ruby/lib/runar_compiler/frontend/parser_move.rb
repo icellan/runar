@@ -995,7 +995,10 @@ module RunarCompiler
           expr = parse_expression
           # Skip optional error code
           if match_tok(TOK_COMMA)
-            parse_expression # skip error code
+            code_loc = loc
+            unless parse_expression.is_a?(BigIntLiteral)
+              @errors << Frontend.lex_error(MOVE_ASSERT_CODE, @file_name, code_loc.line, code_loc.column)
+            end
           end
           expect(TOK_RPAREN)
           match_tok(TOK_SEMICOLON)

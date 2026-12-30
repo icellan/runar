@@ -2150,6 +2150,10 @@ func (tc *typeChecker) checkCallArgs(funcName string, sig funcSig, args []Expres
 		}
 		if len(args) >= 2 {
 			tc.inferExprType(args[1], env)
+			// F-0484: the message is not compiled, so a check written here would be lost.
+			if _, ok := args[1].(ByteStringLiteral); !ok {
+				tc.addError("assert() message must be a string literal")
+			}
 		}
 		return sig.returnType
 	}

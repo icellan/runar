@@ -2889,7 +2889,11 @@ const TypeChecker = struct {
                     self.addError("assert() condition must be boolean, got '{s}'", .{types.runarTypeToString(cond_type)});
                 }
             }
-            if (args.len >= 2) _ = self.inferExprType(args[1], env);
+            if (args.len >= 2) {
+                _ = self.inferExprType(args[1], env);
+                // F-0484: the message is not compiled, so a check written here would be lost.
+                if (args[1] != .literal_bytes) self.addError("assert() message must be a string literal", .{});
+            }
             return func_sig.return_type;
         }
 

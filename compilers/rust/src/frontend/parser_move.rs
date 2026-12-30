@@ -33,7 +33,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -1537,7 +1537,10 @@ impl<'a> MoveParser<'a> {
         // Skip optional error code: assert!(expr, error_code)
         if *self.peek() == Token::Comma {
             self.advance();
-            let _error_code = self.parse_expression();
+            let loc = self.loc();
+            if !matches!(self.parse_expression(), Expression::BigIntLiteral { .. }) {
+                self.errors.push(Diagnostic::error(MOVE_ASSERT_CODE, Some(loc)));
+            }
         }
         self.expect(&Token::RParen);
         self.expect(&Token::Semicolon);

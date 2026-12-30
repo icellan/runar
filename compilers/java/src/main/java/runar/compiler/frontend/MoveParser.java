@@ -1155,6 +1155,15 @@ public final class MoveParser {
             return new VariableDeclStatement(varName, typeNode, init, location);
         }
 
+        /** Skips the optional error code of an assert, an integer literal (F-0484). */
+        private void parseAssertCode() {
+            if (!match(Kind.COMMA)) return;
+            SourceLocation l = loc();
+            if (!(parseExpression() instanceof runar.compiler.ir.ast.BigIntLiteral)) {
+                errors.add(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.MOVE_ASSERT_CODE));
+            }
+        }
+
         Statement parseAssert(SourceLocation location) {
             Token tok = advance();
 
@@ -1164,9 +1173,7 @@ public final class MoveParser {
                 Expression left = parseExpression();
                 expect(Kind.COMMA);
                 Expression right = parseExpression();
-                if (match(Kind.COMMA)) {
-                    parseExpression();
-                }
+                parseAssertCode();
                 expect(Kind.RPAREN);
                 expect(Kind.SEMICOLON);
 
@@ -1178,9 +1185,7 @@ public final class MoveParser {
             }
 
             Expression expr = parseExpression();
-            if (match(Kind.COMMA)) {
-                parseExpression();
-            }
+            parseAssertCode();
             expect(Kind.RPAREN);
             expect(Kind.SEMICOLON);
 

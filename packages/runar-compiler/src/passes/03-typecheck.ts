@@ -2666,6 +2666,10 @@ class TypeChecker {
       }
       if (args.length >= 2) {
         this.inferExprType(args[1]!, env);
+        // F-0484: the message is not compiled, so a check written here would be lost.
+        if (args[1]!.kind !== 'bytestring_literal') {
+          this.errors.push(makeDiagnostic('assert() message must be a string literal', 'error', args[1]!.sourceLocation));
+        }
       }
       return sig.returnType;
     }

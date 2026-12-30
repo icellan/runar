@@ -25,6 +25,7 @@ from runar_compiler.frontend.parser_dispatch import ParseResult
 from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    MOVE_ASSERT_CODE,
     MOVE_MUT_PARAM,
     MOVE_SECOND_STRUCT,
     MOVE_UNKNOWN_ITEM,
@@ -948,6 +949,14 @@ class _MoveParser:
             source_location=location,
         ), has_mut
 
+    def _parse_assert_code(self) -> None:
+        """Skip the optional error code of assert!, an integer literal (F-0484)."""
+        if not self.match(TOK_COMMA):
+            return
+        loc = self.loc()
+        if not isinstance(self._parse_move_expression(), BigIntLiteral):
+            self.errors.append(Diagnostic(message=MOVE_ASSERT_CODE, severity=Severity.ERROR, loc=loc))
+
     def _parse_move_params(self) -> tuple[list[ParamNode], bool]:
         """Returns (params, has_mut_receiver)."""
         self.expect(TOK_LPAREN)
@@ -1105,8 +1114,7 @@ class _MoveParser:
             self.expect(TOK_COMMA)
             right = self._parse_move_expression()
             # Skip optional error code
-            if self.match(TOK_COMMA):
-                self._parse_move_expression()
+            self._parse_assert_code()
             self.expect(TOK_RPAREN)
             self.expect(TOK_SEMICOLON)
 
@@ -1121,8 +1129,7 @@ class _MoveParser:
         # assert!(expr, code)
         expr = self._parse_move_expression()
         # Skip optional error code
-        if self.match(TOK_COMMA):
-            self._parse_move_expression()
+        self._parse_assert_code()
         self.expect(TOK_RPAREN)
         self.expect(TOK_SEMICOLON)
 

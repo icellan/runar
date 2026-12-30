@@ -358,6 +358,13 @@ keeps the script it was created with. This list is not complete.
 - The Rust tier accepts a list after `has`, as in `has key, store`. It no longer reads `has StatefulSmartContract` as the base
   class; the other six tiers never did. Write `resource struct`.
 
+### All compilers: the second argument of `assert` must be a literal (F-0484)
+
+- **BREAKING: `assert(x == y, checkSig(sig, pk))` no longer compiles.** The second argument is a message that is not
+  compiled, so the signature check was missing from the script, on every surface whose parser accepts a second argument
+  (`.ts`, `.sol`, `.go`, `.zig`, `.java`, and `.py` in three tiers). It must now be a string literal.
+- **BREAKING: the error code of a `.runar.move` `assert!` or `assert_eq!` must be an integer literal**, for the same reason.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

@@ -1359,6 +1359,15 @@ const Parser = struct {
         };
     }
 
+    /// Skips the optional error code of an assert, an integer literal (F-0484).
+    fn parseAssertCode(self: *Parser) void {
+        if (self.current.kind != .comma) return;
+        _ = self.bump();
+        const loc = self.currentSourceLoc();
+        const code = self.parseExpression() orelse return;
+        if (code != .literal_int and code != .literal_bigint) self.addErrorAtLoc(loc, lex_diag.MOVE_ASSERT_CODE);
+    }
+
     fn parseMoveParams(self: *Parser) []ParamNode {
         if (self.expect(.lparen) == null) return &.{};
         var params: std.ArrayListUnmanaged(ParamNode) = .empty;
@@ -1582,10 +1591,7 @@ const Parser = struct {
             if (self.expect(.comma) == null) return null;
             const right = self.parseExpression() orelse return null;
             // Skip optional error code
-            if (self.current.kind == .comma) {
-                _ = self.bump();
-                _ = self.parseExpression();
-            }
+            self.parseAssertCode();
             if (self.expect(.rparen) == null) return null;
             self.skipSemicolons();
 
@@ -1599,10 +1605,7 @@ const Parser = struct {
         // assert!(expr, code)
         const expr = self.parseExpression() orelse return null;
         // Skip optional error code
-        if (self.current.kind == .comma) {
-            _ = self.bump();
-            _ = self.parseExpression();
-        }
+        self.parseAssertCode();
         if (self.expect(.rparen) == null) return null;
         self.skipSemicolons();
 

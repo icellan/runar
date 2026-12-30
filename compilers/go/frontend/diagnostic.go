@@ -298,6 +298,11 @@ const SolRequireArgsMsg = "require takes one argument: a second one, such as an 
 // TypeScript and Go tiers made the contract stateful for it.
 const MoveMutParamMsg = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller"
 
+// MoveAssertCodeMsg:
+// F-0484: the error code of a .runar.move assert is not compiled. Any expression
+// was accepted there, so a check_sig written there was not in the script.
+const MoveAssertCodeMsg = "the error code of a Move assert must be an integer literal"
+
 // MoveUnknownItemMsg:
 // F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 // was skipped, so a method written there was lost.

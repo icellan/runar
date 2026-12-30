@@ -2192,6 +2192,9 @@ class _TypeChecker:
                     )
             if len(args) >= 2:
                 self._infer_expr_type(args[1], env)
+                # F-0484: the message is not compiled, so a check written here would be lost.
+                if not isinstance(args[1], ByteStringLiteral):
+                    self._add_error("assert() message must be a string literal")
             return sig.return_type
 
         # checkMultiSig special case (Sig[] / PubKey[] arrays). Only

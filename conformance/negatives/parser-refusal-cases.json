@@ -1260,6 +1260,27 @@
       "file": "C.runar.move",
       "want": null,
       "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, &mut x: bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n"
+    },
+    {
+      "item": "F-0484",
+      "name": "move assert! with a check_sig as its error code",
+      "file": "C.runar.move",
+      "want": "the error code of a Move assert must be an integer literal",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint, s: Sig, p: PubKey) {\n        assert!(x == contract.y, check_sig(s, p));\n    }\n}\n"
+    },
+    {
+      "item": "F-0484",
+      "name": "move assert! with a comparison as its error code",
+      "file": "C.runar.move",
+      "want": "the error code of a Move assert must be an integer literal",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint, s: Sig, p: PubKey) {\n        assert!(x == contract.y, x > 0);\n    }\n}\n"
+    },
+    {
+      "item": "F-0484",
+      "name": "move assert_eq! with a check_sig as its error code",
+      "file": "C.runar.move",
+      "want": null,
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint, s: Sig, p: PubKey) {\n        assert_eq!(x, contract.y, check_sig(s, p));\n    }\n}\n"
     }
   ],
   "accept": [
@@ -1584,6 +1605,13 @@
       "file": "C.runar.move",
       "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: &bigint) {\n        assert!(x == contract.y, 0);\n    }\n}\n",
       "hex": "009c"
+    },
+    {
+      "item": "F-0484",
+      "name": "move assert! with an integer error code",
+      "file": "C.runar.move",
+      "src": "module C {\n    struct C {\n        y: bigint,\n    }\n\n    public fun unlock(contract: &C, x: bigint, s: Sig, p: PubKey) {\n        assert!(x == contract.y, 7);\n    }\n}\n",
+      "hex": "7b009c7777"
     }
   ]
 }

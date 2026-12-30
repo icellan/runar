@@ -2376,7 +2376,11 @@ module RunarCompiler
               add_error("assert() condition must be boolean, got '#{cond_type}'")
             end
           end
-          infer_expr_type(args[1], env) if args.length >= 2
+          if args.length >= 2
+            infer_expr_type(args[1], env)
+            # F-0484: the message is not compiled, so a check written here would be lost.
+            add_error("assert() message must be a string literal") unless args[1].is_a?(ByteStringLiteral)
+          end
           return sig.return_type
         end
 

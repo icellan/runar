@@ -1753,6 +1753,10 @@ public final class Typecheck {
                 }
                 if (args.size() >= 2) {
                     inferExpr(args.get(1), env);
+                    // F-0484: the message is not compiled, so a check written here would be lost.
+                    if (!(args.get(1) instanceof ByteStringLiteral)) {
+                        error("assert() message must be a string literal");
+                    }
                 }
                 return returnType;
             }

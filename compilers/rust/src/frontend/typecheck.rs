@@ -2358,6 +2358,10 @@ terminal (no state mutation)",
             }
             if args.len() >= 2 {
                 self.infer_expr_type(&args[1], env);
+                // F-0484: the message is not compiled, so a check written here would be lost.
+                if !matches!(args[1], Expression::ByteStringLiteral { .. }) {
+                    self.add_error("assert() message must be a string literal".to_string());
+                }
             }
             return return_type.to_string();
         }

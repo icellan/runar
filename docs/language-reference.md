@@ -564,6 +564,8 @@ assert(condition);            // fails the script if condition is false
 assert(condition, "message"); // message is stripped at compile time; TestContract reports it when the assert fails
 ```
 
+The message must be a string literal. The compiler refuses any other second argument, because a check written there would not be in the script.
+
 `assert` compiles to `OP_VERIFY` (or the condition is left on the stack if it is the final statement).
 
 ### Return (private methods only)
