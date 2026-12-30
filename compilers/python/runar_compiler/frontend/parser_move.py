@@ -612,9 +612,9 @@ class _MoveParser:
                     ctor_loc = kind_loc
                 else:
                     self.errors.append(Diagnostic(message=MOVE_SECOND_STRUCT, severity=Severity.ERROR, loc=kind_loc))
-                props = self._parse_move_struct()
+                props, names_stateful = self._parse_move_struct()
                 if not is_unsafe and (
-                    is_resource or any(not p.readonly for p in props)
+                    is_resource or names_stateful or any(not p.readonly for p in props)
                 ):
                     parent_class = "StatefulSmartContract"
                 properties.extend(props)
@@ -658,17 +658,21 @@ class _MoveParser:
 
     # -- Struct parsing ------------------------------------------------------
 
-    def _parse_move_struct(self) -> list[PropertyNode]:
+    def _parse_move_struct(self) -> tuple[list[PropertyNode], bool]:
+        """Returns the properties, and whether ``has`` names
+        ``StatefulSmartContract`` as the base class (F-0455)."""
         self.expect_ident("struct")
 
         # struct name
         self.expect(TOK_IDENT)  # skip struct name (same as module name)
 
         # Optional: has key, store, copy, drop abilities
+        names_stateful = False
         if self.check_ident("has"):
             self.advance()
             while self.peek().kind == TOK_IDENT or self.peek().kind == TOK_COMMA:
-                self.advance()
+                if self.advance().value == "StatefulSmartContract":
+                    names_stateful = True
 
         self.expect(TOK_LBRACE)
 
@@ -716,7 +720,7 @@ class _MoveParser:
             self.match(TOK_COMMA)
 
         self.expect(TOK_RBRACE)
-        return props
+        return props, names_stateful
 
     def _parse_move_type_name(self) -> str:
         # Handle & references

@@ -20,7 +20,8 @@
 //!
 //! Key mappings:
 //! - `module` wraps the contract
-//! - `struct Name` defines the contract; abilities after `has` are skipped
+//! - `struct Name` defines the contract; after `has`, `StatefulSmartContract`
+//!   names the base class and abilities are skipped
 //! - `public fun` / `fun` for method visibility
 //! - `assert!(x)` -> assert(x)
 //! - `assert_eq!(a, b)` -> assert(a === b)
@@ -580,6 +581,8 @@ struct MoveParser<'a> {
     struct_name: String,
     /// F-0455: a function takes the contract receiver by `&mut`.
     has_mut_receiver: bool,
+    /// `struct C has StatefulSmartContract` (F-0455).
+    names_stateful: bool,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: super::identifier_collision::DeclaredIdents,
     /// F-213 measure (A): parse nesting.
@@ -601,6 +604,7 @@ impl<'a> MoveParser<'a> {
             errors,
             struct_name: String::new(),
             has_mut_receiver: false,
+            names_stateful: false,
             idents: Default::default(),
             nest: NestingCounter::new(),
         }
@@ -893,7 +897,7 @@ impl<'a> MoveParser<'a> {
         // by a function as `contract: &mut Name`, it's stateful — UNLESS the module is marked `unsafe`, in which case it
         // stays an UnsafeSmartContract regardless of structural shape.
         if !is_unsafe {
-            if is_resource || self.has_mut_receiver {
+            if is_resource || self.has_mut_receiver || self.names_stateful {
                 parent_class = "StatefulSmartContract".to_string();
             } else {
                 let has_mutable = properties.iter().any(|p| !p.readonly);
@@ -935,11 +939,14 @@ impl<'a> MoveParser<'a> {
         self.advance(); // consume 'struct'
         let name = self.expect_ident();
 
-        // `has key, store`: the abilities are skipped. They do not choose the
-        // base class (F-0455).
+        // `has key, store`: the abilities are skipped. `StatefulSmartContract`
+        // among them names the base class (F-0455).
         if *self.peek() == Token::Has {
             self.advance();
             while !matches!(self.peek(), Token::LBrace | Token::Eof) {
+                if matches!(self.peek(), Token::Ident(n) if n == "StatefulSmartContract") {
+                    self.names_stateful = true;
+                }
                 self.advance();
             }
         }

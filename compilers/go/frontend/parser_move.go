@@ -718,7 +718,10 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 			} else {
 				p.errors = append(p.errors, lexDiag(MoveSecondStructMsg, p.fileName, kindLoc.Line, kindLoc.Column))
 			}
-			props := p.parseMoveStruct()
+			props, namesStateful := p.parseMoveStruct()
+			if namesStateful && !isUnsafe {
+				parentClass = "StatefulSmartContract"
+			}
 			properties = append(properties, props...)
 			for _, prop := range props {
 				if !prop.Readonly && !isUnsafe {
@@ -776,17 +779,22 @@ func (p *moveParser) skipUseDecl() {
 // Struct parsing
 // ---------------------------------------------------------------------------
 
-func (p *moveParser) parseMoveStruct() []PropertyNode {
+// parseMoveStruct returns the properties, and whether `has` names
+// StatefulSmartContract as the base class (F-0455).
+func (p *moveParser) parseMoveStruct() ([]PropertyNode, bool) {
 	p.expectIdent("struct")
 
 	// struct name
 	p.expect(moveTokIdent) // skip struct name (same as module name)
 
 	// Optional: has key, store, copy, drop abilities
+	namesStateful := false
 	if p.checkIdent("has") {
 		p.advance()
 		for p.peek().kind == moveTokIdent || p.peek().kind == moveTokComma {
-			p.advance()
+			if p.advance().value == "StatefulSmartContract" {
+				namesStateful = true
+			}
 		}
 	}
 
@@ -840,7 +848,7 @@ func (p *moveParser) parseMoveStruct() []PropertyNode {
 	}
 
 	p.expect(moveTokRBrace)
-	return props
+	return props, namesStateful
 }
 
 func (p *moveParser) parseMoveTypeName() string {

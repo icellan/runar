@@ -45,7 +45,7 @@ module ContractName {
 }
 ```
 
-The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. A contract is stateful (StatefulSmartContract) when its struct is a `resource struct`, has a `&mut` field, or is taken by a function as `contract: &mut Name`. Otherwise it is stateless (SmartContract). The abilities after `has` do not change this.
+The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. A contract is stateful (StatefulSmartContract) when its struct is a `resource struct`, names the base class (`struct Name has StatefulSmartContract`), has a `&mut` field, or is taken by a function as `contract: &mut Name`. Otherwise it is stateless (SmartContract). Abilities after `has`, such as `key` or `store`, have no effect. An `unsafe module` stays an UnsafeSmartContract in every case.
 
 A file holds exactly one module, and a module holds at most one struct. A second struct, a second module, and any other source before or after the module are refused, including a `use` line before `module`. Inside the module, anything that is not a `use` line, the struct or a function (for example a `const`, a `friend` line or a misspelled `public`) is refused. `public` stands alone before `fun`: `public(friend) fun`, `public friend fun` and `public entry fun` are refused.
 

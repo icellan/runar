@@ -46,7 +46,7 @@ ContractNode = {
 |--------|--------------------|--------------------|
 | TypeScript | `class Name extends Base` | `extends SmartContract` / `StatefulSmartContract` / `UnsafeSmartContract` |
 | Solidity | `contract Name is Base` | `is SmartContract` / `is StatefulSmartContract` / `is UnsafeSmartContract` |
-| Move | `module Name { ... }` | Inferred: stateful if it has a `resource struct`, a mutable field or a `&mut` receiver; `unsafe module` selects `UnsafeSmartContract` |
+| Move | `module Name { ... }` | Inferred: stateful if it has a `resource struct`, `has StatefulSmartContract`, a mutable field or a `&mut` receiver; `unsafe module` selects `UnsafeSmartContract` |
 | Go | `type Name struct { runar.SmartContract; ... }` | embedded `runar.SmartContract` / `runar.StatefulSmartContract` / `runar.UnsafeSmartContract` |
 | Rust | `#[runar::contract] struct Name` / `#[runar::stateful_contract] struct Name` | `#[runar::contract]` (auto-detects if any field lacks `#[readonly]`) / `#[runar::stateful_contract]` / `#[runar::unsafe_contract]` |
 | Python | `class Name(Base)` | `SmartContract` / `StatefulSmartContract` / `UnsafeSmartContract` base class |

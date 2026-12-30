@@ -355,8 +355,10 @@ keeps the script it was created with. This list is not complete.
 - A contract is stateful in all seven tiers when its struct is `resource`, has a `&mut` field, or is taken as
   `contract: &mut Name`. The Rust tier ignored the last one, and the Zig tier ignored the last two: such a contract compiled
   without the state checks there. The Go tier refused a `&mut` field without a `&mut` receiver; it now accepts it.
-- The Rust tier accepts a list after `has`, as in `has key, store`. It no longer reads `has StatefulSmartContract` as the base
-  class; the other six tiers never did. Write `resource struct`.
+- **BREAKING: `struct C has StatefulSmartContract` makes the contract stateful in all seven tiers.** Only the Rust tier read
+  it as the base class. The other six ignored it, so a contract without another stateful marker compiled there without the
+  state checks, and now compiles to a different script.
+- The Rust tier accepts a list after `has`, as in `has key, store`. Abilities have no effect.
 
 ### All compilers: the second argument of `assert` must be a literal (F-0484)
 

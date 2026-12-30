@@ -594,11 +594,13 @@ module RunarCompiler
               advance
             end
 
-            # Optional "has key, store" abilities
+            # Optional "has key, store" abilities. `StatefulSmartContract`
+            # among them names the base class (F-0455).
+            names_stateful = false
             if check_ident("has")
               advance
               while !check(TOK_LBRACE) && !check(TOK_EOF)
-                advance
+                names_stateful = true if advance.value == "StatefulSmartContract"
               end
             end
 
@@ -654,7 +656,7 @@ module RunarCompiler
             end
             expect(TOK_RBRACE)
 
-            parent_class = "StatefulSmartContract" if (is_resource || has_mutable) && !is_unsafe
+            parent_class = "StatefulSmartContract" if (is_resource || has_mutable || names_stateful) && !is_unsafe
           elsif check_ident("public") || check_ident("fun")
             method, has_mut_recv = parse_function_with_mut(attrs)
             parent_class = "StatefulSmartContract" if has_mut_recv && !is_unsafe

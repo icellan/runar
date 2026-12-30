@@ -695,6 +695,8 @@ const Parser = struct {
     nest_error: ?[]const u8 = null,
     /// F-0455: a function takes the contract receiver by `&mut`.
     has_mut_receiver: bool = false,
+    /// `struct C has StatefulSmartContract` (F-0455).
+    names_stateful: bool = false,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
 
@@ -992,8 +994,8 @@ const Parser = struct {
         if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         // F-0455: a `&mut` contract receiver makes the contract stateful, as
-        // `resource` and a `&mut` field do.
-        if (self.has_mut_receiver and !is_unsafe) parent_class = .stateful_smart_contract;
+        // `resource`, a `&mut` field and `has StatefulSmartContract` do.
+        if ((self.has_mut_receiver or self.names_stateful) and !is_unsafe) parent_class = .stateful_smart_contract;
 
         // Build constructor from properties (auto-generate)
         const constructor = self.buildMoveConstructor(properties.items, ctor_loc);
@@ -1030,6 +1032,7 @@ const Parser = struct {
         if (self.checkIdent("has")) {
             _ = self.bump();
             while (self.current.kind == .ident or self.current.kind == .comma) {
+                if (self.checkIdent("StatefulSmartContract")) self.names_stateful = true;
                 _ = self.bump();
             }
         }

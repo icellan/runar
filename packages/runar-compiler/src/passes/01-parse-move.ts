@@ -356,10 +356,14 @@ class MoveParser {
         // Struct name (skip, should match module name)
         if (this.current().type === 'ident') this.advance();
 
-        // Optional "has key, store" abilities
+        // Optional "has key, store" abilities. `StatefulSmartContract` among
+        // them names the base class (F-0455); the others have no effect.
+        let namesStateful = false;
         if (this.current().type === 'has') {
           this.advance();
-          while (this.current().type !== '{' && this.current().type !== 'eof') this.advance();
+          while (this.current().type !== '{' && this.current().type !== 'eof') {
+            if (this.advance().value === 'StatefulSmartContract') namesStateful = true;
+          }
         }
 
         this.expect('{');
@@ -413,7 +417,7 @@ class MoveParser {
         // If the struct is not marked resource, check for "stateful" marker.
         // `unsafe module` opts out of structural inference — the user has
         // explicitly chosen UnsafeSmartContract.
-        if (!isUnsafe && (isResource || hasMutableField)) {
+        if (!isUnsafe && (isResource || hasMutableField || namesStateful)) {
           parentClass = 'StatefulSmartContract';
         }
       } else if (this.current().type === 'public' || this.current().type === 'fun') {

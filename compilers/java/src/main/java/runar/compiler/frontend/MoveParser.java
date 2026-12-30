@@ -668,7 +668,7 @@ public final class MoveParser {
                             break;
                         }
                     }
-                    if (!isUnsafe && (isResource || anyMutable)) {
+                    if (!isUnsafe && (isResource || anyMutable || namesStateful)) {
                         parentClass = ParentClass.STATEFUL_SMART_CONTRACT;
                     }
                     properties.addAll(props);
@@ -720,6 +720,9 @@ public final class MoveParser {
 
         // -- struct ----------------------------------------------------------
 
+        /** `struct C has StatefulSmartContract` (F-0455). */
+        private boolean namesStateful = false;
+
         List<PropertyNode> parseStruct() {
             expectIdent("struct");
 
@@ -728,7 +731,7 @@ public final class MoveParser {
             if (checkIdent("has")) {
                 advance();
                 while (peek().kind() == Kind.IDENT || peek().kind() == Kind.COMMA) {
-                    advance();
+                    if (advance().value().equals("StatefulSmartContract")) namesStateful = true;
                 }
             }
 
