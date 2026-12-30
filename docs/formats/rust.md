@@ -185,6 +185,11 @@ if amount > threshold {
 }
 ```
 
+### Operator precedence
+
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Rust. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
+
 ### Conditional values: no if-expression
 
 Rúnar's `.runar.rs` surface has **no if-expression**. This page used to show

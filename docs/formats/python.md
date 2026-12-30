@@ -174,6 +174,9 @@ port of both (N-093).
 | `<<` / `>>` | `OP_LSHIFT` / `OP_RSHIFT` |
 | `x if cond else y` | ternary expression |
 
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Python. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
+
 A chained comparison such as `a < b < c` is a **compile error**. Write
 `a < b and b < c`.
 

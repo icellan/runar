@@ -128,6 +128,9 @@ require(condition);
 
 The parser automatically converts `==` to `===` and `!=` to `!==` in the AST.
 
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Solidity. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
+
 ### Property Access
 
 ```solidity

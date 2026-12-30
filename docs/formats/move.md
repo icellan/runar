@@ -190,6 +190,11 @@ Unlike TypeScript Runar, Move syntax does not have `++` and `--` operators. Use 
 Rúnar-Move accepts unary `-` and unary `~` on integers, although Move itself has neither on its unsigned integer
 types. They compile to `OP_NEGATE` and `OP_INVERT`, as on the other surfaces.
 
+### Operator Precedence
+
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Move. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
+
 ### Bounded Loops
 
 Move has no C-style `for`, so a bounded loop is an induction variable declared
