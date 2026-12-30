@@ -539,6 +539,11 @@ fn pops_slots(method: &ANFMethod, private_methods: &HashMap<String, ANFMethod>) 
 /// Marks an output of an `asm()` span that an inlined helper left on the stack.
 const SPAN_OUTPUT_SUFFIX: &str = "#@asm";
 
+const ARM_OUTPUT_MESSAGE: &str =
+    "an asm() span in an arm of an `if` leaves an output below a later value of that arm. \
+     A conditional leaves at most one value, so the output would be dropped and a later \
+     asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.";
+
 /// Does every binding of `name` in `m` leave a stack slot of that name? One that
 /// leaves none (an assert, an array literal, a call of a helper without a
 /// result) still satisfies the IR scope rule, and an operand naming it then
@@ -1690,6 +1695,8 @@ struct InlineTask<'a> {
     /// X-0004 / X-0005: the names hidden from the helper and the suffix that
     /// hid them (see `hide_caller_slots`).
     hidden: (HashSet<String>, String),
+    /// The names the helper owns; the caller's set while its body is lowered.
+    own_names: HashSet<String>,
     body_lowered: bool,
     /// The protected-ref set the helper body lowers under (None: unchanged),
     /// and the caller's own, restored after the body.
@@ -1729,6 +1736,7 @@ impl<'a> InlineTask<'a> {
             self.prev_arrays = (std::mem::take(&mut ctx.array_elements), std::mem::take(&mut ctx.array_lengths));
             self.prev_local_bindings = ctx.local_bindings.clone();
             self.prev_span_outputs = std::mem::take(&mut ctx.span_outputs);
+            std::mem::swap(&mut self.own_names, &mut ctx.helper_own_names);
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
@@ -1739,6 +1747,7 @@ impl<'a> InlineTask<'a> {
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
         ctx.local_bindings = std::mem::take(&mut self.prev_local_bindings);
+        std::mem::swap(&mut self.own_names, &mut ctx.helper_own_names);
         ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden, &self.caller_slots, std::mem::take(&mut self.prev_span_outputs));
         LowerStep::Done
     }
@@ -1978,6 +1987,12 @@ struct LoweringContext {
     /// being lowered. A call or an `if` whose result is such a slot adds its own
     /// name, so the output is still known after it was renamed.
     span_outputs: HashSet<String>,
+    /// Names of the slots that `asm()` spans popped in this context, without
+    /// the own slots of an inlined helper. `lower_if` keeps those the arm
+    /// inherited.
+    span_pops: Vec<String>,
+    /// The names an inlined helper being lowered in this context owns.
+    helper_own_names: HashSet<String>,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -2181,6 +2196,8 @@ impl LoweringContext {
             in_inlined_helper: false,
             slots_read_by_position: false,
             span_outputs: HashSet::new(),
+            span_pops: Vec::new(),
+            helper_own_names: HashSet::new(),
             live_at_end: HashMap::new(),
             parent_counts: HashMap::new(),
             current_source_loc: None,
@@ -2968,11 +2985,7 @@ impl LoweringContext {
         if self.slots_read_by_position
             && drain_depths.iter().any(|d| self.is_span_output(self.sm.peek_at_depth(*d)))
         {
-            panic!(
-                "an asm() span in an arm of an `if` leaves an output below a later value of that arm. \
-                 A conditional leaves at most one value, so the output would be dropped and a later \
-                 asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
-            );
+            panic!("{}", ARM_OUTPUT_MESSAGE);
         }
         drain_depths.sort_by(|a, b| b.cmp(a));
         for depth in drain_depths {
@@ -4068,7 +4081,7 @@ impl LoweringContext {
 
         // X-0004 / X-0005: the caller's slots that carry one of the helper's
         // own names are out of the helper's sight while its body is lowered.
-        let hidden = self.hide_caller_slots(method, args.len());
+        let (hidden_names, own_names, suffix) = self.hide_caller_slots(method, args.len());
         let caller_slots = if self.slots_read_by_position {
             self.sm.slots[..self.sm.depth() - args.len()].to_vec()
         } else {
@@ -4087,11 +4100,22 @@ impl LoweringContext {
                 protected_refs.insert(n);
             }
         }
-        let protected = if protected_refs.is_empty() { None } else { Some(protected_refs) };
+        // An enclosing `if` protects names of its own scope. A parameter or local
+        // of the helper that shares one gives up its slot at its last read as
+        // always; kept, it would be an operand of the next `asm()` span.
+        if self.slots_read_by_position {
+            protected_refs.retain(|n| !own_names.contains(n));
+        }
+        let protected = if protected_refs.is_empty() && !self.slots_read_by_position {
+            None
+        } else {
+            Some(protected_refs)
+        };
         LowerTask::Inline(InlineTask {
             binding_name,
             method,
-            hidden,
+            hidden: (hidden_names, suffix),
+            own_names,
             body_lowered: false,
             protected,
             prev_protected,
@@ -4154,6 +4178,60 @@ impl LoweringContext {
                 let orig = orig.to_string();
                 self.sm.rename_at_depth(d, &orig);
             }
+        }
+    }
+
+    /// An `asm()` span popped the slot `name`.
+    fn note_span_pop(&mut self, name: String) {
+        if name.is_empty() || !self.helper_own_names.contains(&name) {
+            self.span_pops.push(name);
+        }
+    }
+
+    /// An arm of an `if` in a method whose slots are read by position: the slots
+    /// of the enclosing scope (`parent`) that its `asm()` spans popped, sorted,
+    /// and how many span outputs it leaves. A helper inlined in the arm can have
+    /// hidden an enclosing slot under `<name>#@<level>`.
+    fn arm_span_effect(&self, parent: &StackMap) -> (Vec<&str>, usize) {
+        let mut pops = Vec::new();
+        for popped in &self.span_pops {
+            let mut n = popped.as_str();
+            while !parent.has(n) {
+                match n.rfind("#@") {
+                    Some(i) if n.len() > i + 2 && n[i + 2..].bytes().all(|b| b.is_ascii_digit()) => n = &n[..i],
+                    _ => break,
+                }
+            }
+            if parent.has(n) {
+                pops.push(n);
+            }
+        }
+        pops.sort_unstable();
+        let names: HashSet<&String> = self.sm.slots.iter().filter(|n| self.is_span_output(n)).collect();
+        let outputs = names.iter().map(|n| self.sm.count(n).saturating_sub(parent.count(n))).sum();
+        (pops, outputs)
+    }
+
+    /// OP_ENDIF needs the same slots from both arms. Where only one arm has an
+    /// `asm()` span that pops a slot of the enclosing scope or leaves an output,
+    /// the other would have to drop that slot or push a made-up output, and the
+    /// next span would pop a value the source never put there. Refuse instead.
+    fn refuse_unequal_span_effects(&mut self, then_ctx: &LoweringContext, else_ctx: &LoweringContext) {
+        let (then_pops, then_outputs) = then_ctx.arm_span_effect(&self.sm);
+        let (else_pops, else_outputs) = else_ctx.arm_span_effect(&self.sm);
+        if then_outputs > 1 || else_outputs > 1 {
+            panic!("{}", ARM_OUTPUT_MESSAGE);
+        }
+        if then_outputs != else_outputs || then_pops != else_pops {
+            panic!(
+                "the arms of an `if` have asm() spans with different effects on the stack: only one arm \
+                 leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` \
+                 counts as an arm that does neither). The other path would get an operand the source does \
+                 not have. Give both arms spans with the same effect, or move the span out of the `if`."
+            );
+        }
+        for n in &then_ctx.span_pops {
+            self.note_span_pop(n.clone());
         }
     }
 
@@ -4234,7 +4312,7 @@ impl LoweringContext {
     /// copy) can never confuse its hidden slots with the outer call's. Only
     /// names change: no opcode is emitted. With no shared name nothing is
     /// renamed.
-    fn hide_caller_slots(&mut self, method: &ANFMethod, arg_count: usize) -> (HashSet<String>, String) {
+    fn hide_caller_slots(&mut self, method: &ANFMethod, arg_count: usize) -> (HashSet<String>, HashSet<String>, String) {
         let helper_names: HashSet<String> = inlined_helper_names(method).into_iter().collect();
         let params: HashSet<&str> = method.params.iter().map(|p| p.name.as_str()).collect();
         let reads = self.helper_reads(method);
@@ -4261,7 +4339,13 @@ impl LoweringContext {
             self.sm.rename_at_depth(d, &format!("{}{}", n, suffix));
             names.insert(n);
         }
-        (names, suffix)
+        let own = helper_names
+            .into_iter()
+            .filter(|n| {
+                params.contains(n.as_str()) || !(reads.contains(n) || self.properties.iter().any(|p| p.name == *n))
+            })
+            .collect();
+        (names, own, suffix)
     }
 
 
@@ -4573,6 +4657,10 @@ impl LoweringContext {
         if terminal_assert && else_ctx.sm.depth() >= 1 {
             else_ctx.sm.pop();
             else_ctx.sm.push("");
+        }
+
+        if self.slots_read_by_position && !terminal_assert {
+            self.refuse_unequal_span_effects(&then_ctx, &else_ctx);
         }
 
         // Balance stack between branches so both end at the same depth.
@@ -6085,7 +6173,8 @@ impl LoweringContext {
             out_arity,
         });
         for _ in 0..in_arity {
-            self.sm.pop();
+            let popped = self.sm.pop();
+            self.note_span_pop(popped);
         }
         for i in 0..out_arity {
             let slot_name = if out_arity != 1 {

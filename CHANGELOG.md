@@ -301,6 +301,13 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING:** in such a method, a call or an `if` whose value nothing reads is refused: `this.k(x);` with a returned value,
   or a private method or an arm that ends with an unread local. The span could pop that value as an operand. To pass a
   returned value to the span, assign it: `const v = this.k(x);`.
+- **BREAKING:** in such a method, an `if` whose arms have spans with different effects on the enclosing slots is refused: one
+  arm leaves an output and the other does not, or the arms pop different slots. A missing `else` counts as an arm without a
+  span. In `if (x > 3n) { const a = x + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); }` followed by a span that
+  pops two slots, the path with `x <= 3n` got a made-up 0 as operand. Where one arm popped an enclosing slot, the other
+  path lost it too. Give both arms spans with the same effect, or move the span out of the `if`.
+- In such a method, a parameter or local of a private method called in an arm of an `if` no longer keeps its slot when it has
+  the name of a local that the caller reads after the `if`. The next span popped that slot.
 - Contracts without `asm()` get smaller when a local is copied after a private call, and mean the same. In the examples,
   TicTacToe goes from 8,231 to 8,016 bytes and FunctionPatterns from 2,836 to 2,823, without constant folding. A script
   compiled again no longer matches one deployed before.

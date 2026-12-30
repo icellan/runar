@@ -410,6 +410,11 @@ public final class StackLower {
     /** Marks an output of an {@code asm()} span that an inlined helper left on the stack. */
     private static final String SPAN_OUTPUT_SUFFIX = "#@asm";
 
+    private static final String ARM_OUTPUT_MESSAGE =
+        "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
+        + "A conditional leaves at most one value, so the output would be dropped and a later "
+        + "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.";
+
     /**
      * F-0408: the first use of a PubKey parameter that
      * {@link #paramNeedsWidthGate} does not see.
@@ -2057,6 +2062,14 @@ public final class StackLower {
          */
         Set<String> spanOutputs = new java.util.HashSet<>();
         /**
+         * Names of the slots that {@code asm()} spans popped in this context,
+         * without the own slots of an inlined helper. {@code lowerIf} keeps those
+         * the arm inherited.
+         */
+        final List<String> spanPops = new ArrayList<>();
+        /** The names an inlined helper being lowered in this context owns. */
+        Set<String> helperOwnNames = Set.of();
+        /**
          * F-0032: enclosing-loop locals whose value at the end of the sequence
          * being lowered is read again, by the next lap or after the loop. The
          * last-use map does not say so for a name the sequence does not read
@@ -2465,6 +2478,60 @@ public final class StackLower {
             return sm.depth() > 0 && isSpanOutput(sm.peekAtDepth(0));
         }
 
+        /** An {@code asm()} span popped the slot {@code name}. */
+        void noteSpanPop(String name) {
+            String n = name == null ? "" : name;
+            if (n.isEmpty() || !helperOwnNames.contains(n)) spanPops.add(n);
+        }
+
+        /** What an arm's {@code asm()} spans do to the stack of the enclosing scope. */
+        record SpanEffect(List<String> pops, int outputs) {}
+
+        /**
+         * An arm of an {@code if} in a method whose slots are read by position:
+         * the slots of the enclosing scope ({@code parent}) that its {@code asm()}
+         * spans popped, sorted, and how many span outputs it leaves. A helper
+         * inlined in the arm can have hidden an enclosing slot under
+         * {@code <name>#@<level>}.
+         */
+        SpanEffect armSpanEffect(StackMap parent) {
+            List<String> pops = new ArrayList<>();
+            for (String popped : spanPops) {
+                String n = popped;
+                while (!n.isEmpty() && !parent.has(n) && n.matches(".*#@[0-9]+")) {
+                    n = n.substring(0, n.lastIndexOf("#@"));
+                }
+                if (n.isEmpty() ? parent.slots.stream().anyMatch(s -> s == null || s.isEmpty()) : parent.has(n)) pops.add(n);
+            }
+            java.util.Collections.sort(pops);
+            int outputs = 0;
+            for (String n : new java.util.HashSet<>(sm.slots)) {
+                if (isSpanOutput(n)) outputs += Math.max(0, sm.count(n) - parent.count(n));
+            }
+            return new SpanEffect(pops, outputs);
+        }
+
+        /**
+         * OP_ENDIF needs the same slots from both arms. Where only one arm has an
+         * {@code asm()} span that pops a slot of the enclosing scope or leaves an
+         * output, the other would have to drop that slot or push a made-up
+         * output, and the next span would pop a value the source never put there.
+         * Refuse instead.
+         */
+        void refuseUnequalSpanEffects(LoweringContext thenCtx, LoweringContext elseCtx) {
+            SpanEffect a = thenCtx.armSpanEffect(sm);
+            SpanEffect b = elseCtx.armSpanEffect(sm);
+            if (a.outputs() > 1 || b.outputs() > 1) throw new RuntimeException(ARM_OUTPUT_MESSAGE);
+            if (!a.equals(b)) {
+                throw new RuntimeException(
+                    "the arms of an `if` have asm() spans with different effects on the stack: only one arm "
+                    + "leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` "
+                    + "counts as an arm that does neither). The other path would get an operand the source does "
+                    + "not have. Give both arms spans with the same effect, or move the span out of the `if`.");
+            }
+            for (String n : thenCtx.spanPops) noteSpanPop(n);
+        }
+
         /**
          * Drop what an inlined helper leaves on the stack besides its result:
          * an unread parameter or local. Everywhere else the method epilogue
@@ -2557,10 +2624,7 @@ public final class StackLower {
             }
             if (drainDepths.isEmpty()) return;
             if (slotsReadByPosition && drainDepths.stream().anyMatch(d -> isSpanOutput(sm.peekAtDepth(d)))) {
-                throw new RuntimeException(
-                    "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
-                    + "A conditional leaves at most one value, so the output would be dropped and a later "
-                    + "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.");
+                throw new RuntimeException(ARM_OUTPUT_MESSAGE);
             }
             drainDepths.sort((a, b) -> b - a);
             for (int depth : drainDepths) {
@@ -4199,6 +4263,8 @@ public final class StackLower {
             /** X-0004 / X-0005: the names hidden from the helper (see hideCallerSlots). */
             private final Set<String> hiddenNames = new java.util.HashSet<>();
             private String hiddenSuffix = "";
+            private final Set<String> ownNames = new java.util.HashSet<>();
+            private Set<String> prevOwnNames;
             private boolean bodyLowered;
             private Set<String> prevProtected;
             private DeclaredArm prevDeclaredArm;
@@ -4234,7 +4300,7 @@ public final class StackLower {
                     // X-0004 / X-0005: the caller's slots that carry one of the
                     // helper's own names are out of the helper's sight while
                     // its body is lowered.
-                    hiddenSuffix = hideCallerSlots(m, args.size(), hiddenNames);
+                    hiddenSuffix = hideCallerSlots(m, args.size(), hiddenNames, ownNames);
                     if (slotsReadByPosition) {
                         callerSlots = new ArrayList<>(sm.slots.subList(0, sm.depth() - args.size()));
                     }
@@ -4250,7 +4316,12 @@ public final class StackLower {
                         Integer last = lastUses.get(n);
                         if (last != null && last > idx && sm.has(n)) protectedRefs.add(n);
                     }
-                    if (!protectedRefs.isEmpty()) outerProtectedRefs = protectedRefs;
+                    // An enclosing `if` protects names of its own scope. A
+                    // parameter or local of the helper that shares one gives up
+                    // its slot at its last read as always; kept, it would be an
+                    // operand of the next asm() span.
+                    if (slotsReadByPosition) protectedRefs.removeAll(ownNames);
+                    if (!protectedRefs.isEmpty() || slotsReadByPosition) outerProtectedRefs = protectedRefs;
                     // F-0130: the helper's own bindings are not rebindings of
                     // the caller's names, even where they share one. See
                     // dropRebindPredecessors.
@@ -4263,6 +4334,8 @@ public final class StackLower {
                     prevLocalBindings = localBindings;
                     prevSpanOutputs = spanOutputs;
                     spanOutputs = new java.util.HashSet<>();
+                    prevOwnNames = helperOwnNames;
+                    helperOwnNames = ownNames;
                     prevArrayElements = arrayElements;
                     prevArrayLengths = arrayLengths;
                     arrayElements = new HashMap<>();
@@ -4276,6 +4349,7 @@ public final class StackLower {
                 inInlinedHelper = prevInInlinedHelper;
                 declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
+                helperOwnNames = prevOwnNames;
                 inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix, callerSlots, prevSpanOutputs);
                 return null;
             }
@@ -4410,14 +4484,17 @@ public final class StackLower {
          * whose stack is a copy) can never confuse its hidden slots with the
          * outer call's. Only names change: no opcode is emitted. With no
          * shared name nothing is renamed. Mirrors {@code hideCallerSlots} in
-         * 05-stack-lower.ts.
+         * 05-stack-lower.ts. {@code ownNames} receives the names the helper owns.
          */
-        String hideCallerSlots(AnfMethod m, int argCount, Set<String> names) {
+        String hideCallerSlots(AnfMethod m, int argCount, Set<String> names, Set<String> ownNames) {
             Set<String> helperNames = new java.util.HashSet<>(inlinedHelperNames(m));
             Set<String> params = new java.util.HashSet<>();
             if (m.params() != null) for (var p : m.params()) params.add(p.name());
             Set<String> exempt = new java.util.HashSet<>(helperReads(m));
             if (properties != null) for (AnfProperty p : properties) exempt.add(p.name());
+            for (String n : helperNames) {
+                if (params.contains(n) || !exempt.contains(n)) ownNames.add(n);
+            }
             long level = 0;
             for (int d = 0; d < sm.depth(); d++) {
                 String n = sm.peekAtDepth(d);
@@ -4752,6 +4829,8 @@ public final class StackLower {
                 elseCtx.sm.pop();
                 elseCtx.sm.push("");
             }
+
+            if (slotsReadByPosition && !terminalAssert) refuseUnequalSpanEffects(thenCtx, elseCtx);
 
             // Phase 1: consumed-name analysis.
             //
@@ -7196,7 +7275,7 @@ public final class StackLower {
                 );
             }
             emitOp(new RawBytesOp(bytes, inArity, outArity));
-            for (int i = 0; i < inArity; i++) sm.pop();
+            for (int i = 0; i < inArity; i++) noteSpanPop(sm.pop());
             for (int i = 0; i < outArity; i++) {
                 String slotName = bindingName;
                 if (outArity != 1) slotName = bindingName + "#" + i;

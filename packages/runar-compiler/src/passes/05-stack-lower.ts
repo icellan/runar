@@ -285,6 +285,11 @@ class StackMap {
     return n;
   }
 
+  /** Whether a slot has no name. */
+  hasUnnamed(): boolean {
+    return this.slots.includes(null);
+  }
+
   /** Remove a value at a given position from bottom (used after ROLL). */
   removeAtDepth(depthFromTop: number): string | null {
     const index = this.slots.length - 1 - depthFromTop;
@@ -843,6 +848,11 @@ function inlinedHelperNames(method: ANFMethod): string[] {
 /** Marks an output of an `asm()` span that an inlined helper left on the stack. */
 const SPAN_OUTPUT_SUFFIX = '#@asm';
 
+const ARM_OUTPUT_MESSAGE =
+  'an asm() span in an arm of an `if` leaves an output below a later value of that arm. ' +
+  'A conditional leaves at most one value, so the output would be dropped and a later ' +
+  'asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.';
+
 /**
  * {@link helperOuterReads} memo, shared by every lowering context of one
  * contract: branch-arm contexts share the contract's `privateMethods` map, so
@@ -1001,6 +1011,13 @@ class LoweringContext {
    * so the output is still known after it was renamed.
    */
   private spanOutputs = new Set<string>();
+  /**
+   * Names of the slots that `asm()` spans popped in this context, without the
+   * own slots of an inlined helper. `lowerIf` keeps those the arm inherited.
+   */
+  private spanPops: (string | null)[] = [];
+  /** The names an inlined helper being lowered in this context owns. */
+  private helperOwnNames = new Set<string>();
   /**
    * F-0032: enclosing-loop locals whose value at the end of the sequence being
    * lowered is read again, by the next lap or after the loop. `lastUses` does
@@ -1786,11 +1803,7 @@ class LoweringContext {
     }
     if (drainDepths.length === 0) return;
     if (this.slotsReadByPosition && drainDepths.some((d) => this.isSpanOutput(this.stackMap.peekAtDepth(d)))) {
-      throw new Error(
-        'an asm() span in an arm of an `if` leaves an output below a later value of that arm. ' +
-        'A conditional leaves at most one value, so the output would be dropped and a later ' +
-        'asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.',
-      );
+      throw new Error(ARM_OUTPUT_MESSAGE);
     }
     drainDepths.sort((a, b) => b - a);
     for (const depth of drainDepths) {
@@ -2150,7 +2163,7 @@ class LoweringContext {
     const bytes = decodeHexBytes(bytesHex);
     this.emitOp({ op: 'raw_bytes', bytes, in_arity: inArity, out_arity: outArity });
     for (let i = 0; i < inArity; i++) {
-      this.stackMap.pop();
+      this.noteSpanPop(this.stackMap.pop());
     }
     for (let i = 0; i < outArity; i++) {
       const slotName = outArity === 1 ? bindingName : `${bindingName}#${i}`;
@@ -2158,6 +2171,52 @@ class LoweringContext {
       this.spanOutputs.add(slotName);
     }
     this.trackDepth();
+  }
+
+  /** An `asm()` span popped the slot `name`. */
+  private noteSpanPop(name: string | null): void {
+    if (name === null || !this.helperOwnNames.has(name)) this.spanPops.push(name);
+  }
+
+  /**
+   * An arm of an `if` in a method whose slots are read by position: the slots of
+   * the enclosing scope (`parent`) that its `asm()` spans popped, sorted, and how
+   * many span outputs it leaves. A helper inlined in the arm can have hidden an
+   * enclosing slot under `<name>#@<level>`.
+   */
+  private armSpanEffect(parent: StackMap): { pops: string[]; outputs: number } {
+    const pops: string[] = [];
+    for (const popped of this.spanPops) {
+      let n = popped ?? '';
+      while (popped !== null && !parent.has(n) && /#@\d+$/.test(n)) n = n.replace(/#@\d+$/, '');
+      if (popped === null ? parent.hasUnnamed() : parent.has(n)) pops.push(n);
+    }
+    let outputs = 0;
+    for (const n of new Set(this.slotNames())) {
+      if (this.isSpanOutput(n)) outputs += Math.max(0, this.stackMap.count(n!) - parent.count(n!));
+    }
+    return { pops: pops.sort(), outputs };
+  }
+
+  /**
+   * OP_ENDIF needs the same slots from both arms. Where only one arm has an
+   * `asm()` span that pops a slot of the enclosing scope or leaves an output, the
+   * other would have to drop that slot or push a made-up output, and the next
+   * span would pop a value the source never put there. Refuse instead.
+   */
+  private refuseUnequalSpanEffects(thenCtx: LoweringContext, elseCtx: LoweringContext): void {
+    const a = thenCtx.armSpanEffect(this.stackMap);
+    const b = elseCtx.armSpanEffect(this.stackMap);
+    if (a.outputs > 1 || b.outputs > 1) throw new Error(ARM_OUTPUT_MESSAGE);
+    if (a.outputs !== b.outputs || a.pops.join('\u0000') !== b.pops.join('\u0000')) {
+      throw new Error(
+        'the arms of an `if` have asm() spans with different effects on the stack: only one arm ' +
+        'leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` ' +
+        'counts as an arm that does neither). The other path would get an operand the source does ' +
+        'not have. Give both arms spans with the same effect, or move the span out of the `if`.',
+      );
+    }
+    for (const n of thenCtx.spanPops) this.noteSpanPop(n);
   }
 
   /** Whether `ref` is used after `currentIndex`. */
@@ -3074,7 +3133,11 @@ class LoweringContext {
     for (const n of this.helperReads(method)) {
       if ((lastUses.get(n) ?? -1) > bindingIndex && this.stackMap.has(n)) protectedRefs.add(n);
     }
-    this.outerProtectedRefs = protectedRefs.size > 0 ? protectedRefs : prevProtected;
+    // An enclosing `if` protects names of its own scope. A parameter or local of
+    // the helper that shares one gives up its slot at its last read as always;
+    // kept, it would be an operand of the next `asm()` span.
+    if (this.slotsReadByPosition) for (const n of hidden.own) protectedRefs.delete(n);
+    this.outerProtectedRefs = protectedRefs.size > 0 || this.slotsReadByPosition ? protectedRefs : prevProtected;
     // F-0130: the helper's own bindings are not rebindings of the caller's
     // names, even where they share one. See `dropRebindPredecessors`.
     const prevDeclaredArm = this.declaredArm;
@@ -3093,6 +3156,8 @@ class LoweringContext {
     const prevLocalBindings = this.localBindings;
     const prevSpanOutputs = this.spanOutputs;
     this.spanOutputs = new Set();
+    const prevOwnNames = this.helperOwnNames;
+    this.helperOwnNames = hidden.own;
     yield this.lowerBindingsTask(method.body);
     this.localBindings = prevLocalBindings;
     const topIsSpanOutput = this.leavesSpanOutput();
@@ -3108,6 +3173,7 @@ class LoweringContext {
       this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
     if (this.slotsReadByPosition) this.dropHelperLeftovers(callerSlots, resultOnTop);
     this.spanOutputs = prevSpanOutputs;
+    this.helperOwnNames = prevOwnNames;
     if (resultOnTop && topIsSpanOutput) this.spanOutputs.add(bindingName);
 
     // X-0004 / X-0005: what the helper left below its result under a name it
@@ -3163,7 +3229,7 @@ class LoweringContext {
    * can never confuse its hidden slots with the outer call's. Only names
    * change: no opcode is emitted. With no shared name nothing is renamed.
    */
-  private hideCallerSlots(method: ANFMethod, argCount: number): { names: Set<string>; suffix: string } {
+  private hideCallerSlots(method: ANFMethod, argCount: number): { names: Set<string>; own: Set<string>; suffix: string } {
     const helperNames = new Set(inlinedHelperNames(method));
     const params = new Set(method.params.map((p) => p.name));
     const exempt = new Set([...this.helperReads(method), ...this._properties.map((p) => p.name)]);
@@ -3181,7 +3247,8 @@ class LoweringContext {
       this.stackMap.renameAtDepth(d, n + suffix);
       names.add(n);
     }
-    return { names, suffix };
+    const own = new Set([...helperNames].filter((n) => params.has(n) || !exempt.has(n)));
+    return { names, own, suffix };
   }
 
   /** Whether the slot `name` holds an output of an `asm()` span. */
@@ -3524,6 +3591,8 @@ class LoweringContext {
       elseCtx.stackMap.pop();
       elseCtx.stackMap.push(null);
     }
+
+    if (this.slotsReadByPosition && !terminalAssert) this.refuseUnequalSpanEffects(thenCtx, elseCtx);
 
     // Balance stack between branches so both end at the same depth.
     // When addOutput is inside an if-then with no else, the then-branch

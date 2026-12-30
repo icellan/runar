@@ -30,12 +30,16 @@ import { isCiEnv } from '../env.js';
  * says, on `@bsv/sdk` Spend under consensus rules. The same holds for the output
  * of a span in a called method, also when it comes through a further call, an
  * arm or a loop. Every tier emits the bytes of the TS tier. The expected values
- * are derived by hand from the source. Two shapes are refused: an arm that leaves
- * a span output below a later value, and a call or `if` whose value nothing reads.
+ * are derived by hand from the source. Three shapes are refused: an arm that
+ * leaves a span output below a later value, arms whose spans pop different slots
+ * of the enclosing scope or of which one leaves an output, and a call or `if`
+ * whose value nothing reads.
  *
  * What it does NOT prove: that a span's declared arity is true. Nor that a
  * plain copy holds a slot of its own: `const v = u;` renames `u` when nothing
- * reads `u` again, with and without a call. The last test pins that. Nor
+ * reads `u` again, with and without a call. A test below pins that. A last read
+ * frees the slot of a local; one read twice in one operation keeps it, which the
+ * last test pins: docs/language-reference.md states the rule. Nor
  * anything about a local that a loop body never reads: it holds a slot per lap.
  */
 
@@ -61,6 +65,9 @@ const HELPERS = `
   private incArm(q: bigint): void { const b: bigint = q + 0n; if (q > 3n) { const a: bigint = b + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } else { const a: bigint = b + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } this.chk(q); }
   private incArmCall(q: bigint): void { if (q > 3n) { this.inc(q); } else { if (q > 1n) { this.incNested(q); } else { this.incArm(q); } } this.chk(q); }
   private incLoopCall(q: bigint): void { for (let i: bigint = 0n; i < 1n; i++) { this.inc(q); } this.chk(q); }
+  private less(x: bigint): void { const w: bigint = x * 2n + 1n; asm({ body: '94', in_arity: 2, out_arity: 1 }); }
+  private take(): void { asm({ body: '75', in_arity: 1, out_arity: 0 }); }
+  private own(q: bigint): void { const w: bigint = q + 1n; asm({ body: '69', in_arity: 1, out_arity: 0 }); }
   private span(q: bigint, y: bigint): void { const e: bigint = y + 0n; const u: bigint = this.waste(q, q); this.chk(q); const v: bigint = q + 3n; asm({ body: '949d', in_arity: 3, out_arity: 0 }); }`;
 
 /** e === u - v, as the script result: OP_SUB OP_NUMEQUAL on the top three slots. */
@@ -102,6 +109,12 @@ const SHAPES: Shape[] = [
     body: `const d: bigint = x + 5n; ${E} this.${m}(x); const v: bigint = this.dbl(x); ${SUB}`,
     want: (x: N) => x + 1n - x * 2n,
   })),
+  // Arms whose spans have the same effect on the slots of the enclosing scope.
+  { name: 'an output in each arm', body: `const d: bigint = x + 5n; ${E} if (x > 3n) { const a: bigint = x + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); } else { this.inc(x + 7n); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => (x > 3n ? x + 1n : x + 8n) - x * 2n },
+  { name: 'a slot of the enclosing scope popped in each arm', body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; const g: bigint = x + 9n; if (x > 3n) { asm({ body: '75', in_arity: 1, out_arity: 0 }); } else { this.take(); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => x + 3n - x * 2n },
+  { name: 'a slot of the enclosing scope popped in every nested arm', body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; const g: bigint = x + 9n; if (x > 1n) { if (x > 4n) { this.take(); } else { this.take(); } } else { this.take(); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => x + 3n - x * 2n },
+  { name: 'an arm whose span pops only what the arm computed', body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; if (x > 3n) { const a: bigint = x + 1n; asm({ body: '69', in_arity: 1, out_arity: 0 }); this.own(x); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => x + 3n - x * 2n },
+  { name: 'in each arm, a called method with a parameter named like a local read later', body: `${E} if (x > 3n) { const a: bigint = x * 3n; this.less(x); } else { const b: bigint = x * 5n; this.less(x); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => (x > 3n ? x * 3n : x * 5n) - (x * 2n + 1n) - x * 2n },
 ];
 const SOURCE = `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
 class AfterCall extends UnsafeSmartContract {
@@ -227,6 +240,59 @@ class Lost extends UnsafeSmartContract {
     }
   });
 
+  // On the path without the span the other arm had to drop the slot, or push a 0
+  // for the output, and the span below computed with that value.
+  describe('arms whose spans have different effects on the enclosing slots are refused', () => {
+    const src = (stmt: string): string => `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
+class Arms extends UnsafeSmartContract {
+  constructor() { super(); }
+  private inc(q: bigint): void { const a: bigint = q + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); }
+  private incMid(q: bigint): void { this.inc(q); assert(q < 50n); }
+  private take(): void { asm({ body: '75', in_arity: 1, out_arity: 0 }); }
+  private armIn(q: bigint): void { if (q > 3n) { this.inc(q); } assert(q < 50n); }
+  private takeIn(q: bigint): void { if (q > 3n) { this.take(); } assert(q < 50n); }
+  private dup(q: bigint): void { const a: bigint = q + 0n; asm({ body: '76', in_arity: 1, out_arity: 2 }); assert(q < 50n); }
+  public m(x: bigint, y: bigint) {
+    const c: bigint = x + 9n; const d: bigint = x + 5n;
+    ${stmt}
+    const v: bigint = x * 2n; asm({ body: '94', in_arity: 2, out_arity: 1 });
+    const e: bigint = y + 0n; asm({ body: '9c', in_arity: 2, out_arity: 1 });
+  }
+}
+`;
+    const span = (body: string, out: number): string => `asm({ body: '${body}', in_arity: 1, out_arity: ${out} });`;
+    const OTHER = 'assert(x < 50n);';
+    const STATEMENTS = [
+      // An output in one arm.
+      `if (x > 3n) { const a: bigint = x + 0n; ${span('8b', 1)} }`,
+      `if (x > 3n) { const a: bigint = x + 0n; ${span('8b', 1)} } else { ${OTHER} }`,
+      `if (x > 3n) { ${OTHER} } else { this.inc(x); }`,
+      'if (x > 3n) { this.incMid(x); }',
+      'this.armIn(x);',
+      'this.incMid(x); if (x > 3n) { this.incMid(x); }',
+      // A slot of the enclosing scope changed in one arm.
+      `if (x > 3n) { ${span('8b', 1)} }`,
+      `if (x > 3n) { ${span('8b', 1)} } else { ${OTHER} }`,
+      // A slot of the enclosing scope removed in one arm.
+      `if (x > 3n) { ${span('75', 0)} }`,
+      `if (x > 3n) { ${span('75', 0)} } else { ${OTHER} }`,
+      `if (x > 3n) { ${OTHER} } else { this.take(); }`,
+      'if (x > 3n) { if (x > 5n) { this.take(); } else { this.take(); } }',
+      'this.takeIn(x);',
+    ];
+    for (const tier of TIERS) {
+      it(`${tier.id}: ${STATEMENTS.length} statements, and two outputs per arm after the same call`, () => {
+        for (const stmt of STATEMENTS) {
+          expect(() => compileHex(tier, write('Arms', src(stmt))), stmt).toThrow(
+            /the arms of an `if` have asm\(\) spans with different effects on the stack/,
+          );
+        }
+        const twice = 'this.dup(x); if (x > 3n) { this.dup(x); } else { this.dup(y); }';
+        expect(() => compileHex(tier, write('Arms', src(twice)))).toThrow(/leaves an output below a later value of that arm/);
+      }, 240_000);
+    }
+  });
+
   // In ANF a returned local and an unread last local are the same, so the span
   // could pop a value the source does not mean. `const v = this.f(x);` is the
   // way to pass it (the shapes above).
@@ -283,6 +349,43 @@ class Same extends UnsafeSmartContract {
         expect(hex).toBe(compileHex(foldOff(tier), write('Same', src('x * 2n'))));
         expect(accepts(hex, '5700')).toBe(true); // x = 7: 14 === 14
         expect(accepts(hex, '5600')).toBe(false); // x = 6: 13 !== 12
+      }, 240_000);
+    }
+  });
+
+  // The slot rule of docs/language-reference.md. The span compares z with the
+  // slot below it: `c` where `d` gave its slot up, `d` where it kept it.
+  describe('which locals still hold a slot after their last read', () => {
+    const src = (stmts: string): string => `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
+class Slots extends UnsafeSmartContract {
+  constructor() { super(); }
+  private add(q: bigint, r: bigint): bigint { return q + r; }
+  public m(x: bigint, y: bigint) {
+    const c: bigint = y + 0n; const d: bigint = x + 5n; ${stmts}
+    asm({ body: '9c', in_arity: 2, out_arity: 1 });
+  }
+}
+`;
+    const ROWS: [stmts: string, comparedWithC: boolean][] = [
+      ['const z: bigint = d + 1n;', true],
+      ['if (x > 3n) { assert(d < 50n); } const z: bigint = x + 6n;', true],
+      ['const z: bigint = d + d;', false],
+      ['const z: bigint = this.add(d, d);', false],
+    ];
+    for (const tier of TIERS) {
+      it(`${tier.id}: one read frees the slot, also on a path that skips it; two reads in one operation keep it`, () => {
+        for (const [stmts, comparedWithC] of ROWS) {
+          const hex = compileHex(foldOff(tier), write('Slots', src(stmts)));
+          if (comparedWithC) {
+            for (const x of [1n, 4n]) {
+              expect(accepts(hex, pushNum(x) + pushNum(x + 6n)), stmts).toBe(true);
+              expect(accepts(hex, pushNum(x) + pushNum(x + 5n)), stmts).toBe(false);
+            }
+          } else {
+            expect(accepts(hex, pushNum(-5n) + pushNum(3n)), stmts).toBe(true); // d + d === d
+            expect(accepts(hex, pushNum(1n) + pushNum(12n)), stmts).toBe(false); // d + d === c
+          }
+        }
       }, 240_000);
     }
   });

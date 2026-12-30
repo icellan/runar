@@ -48,6 +48,20 @@ describe('stack slots an asm() span finds after a private call', () => {
     expect(() => hexOf(`private k(q: bigint): void { if (q > 3n) { ${INC} const w: bigint = q + 1n; } else { assert(q > 0n); } }`,
       `const d: bigint = x + 5n; this.k(x); ${END}`)).toThrow(/leaves an output below a later value of that arm/);
   });
+
+  it('refuses arms whose spans have different effects on the enclosing slots', () => {
+    const span = (hex: string, out: number): string => `asm({ body: '${hex}', in_arity: 1, out_arity: ${out} });`;
+    for (const arms of [
+      'if (x > 3n) { this.k(x); }',
+      `if (x > 3n) { ${span('8b', 1)} } else { assert(x < 50n); }`,
+      `if (x > 3n) { ${span('75', 0)} }`,
+    ]) {
+      expect(() => hexOf(`private k(q: bigint): void { ${INC} }`, `const c: bigint = x + 9n; ${arms} ${END}`))
+        .toThrow(/the arms of an `if` have asm\(\) spans with different effects on the stack/);
+    }
+    expect(hexOf('', `const c: bigint = x + 9n; const d: bigint = x + 5n; if (x > 3n) { ${span('75', 0)} } else { ${span('75', 0)} } ${END}`))
+      .toBe('78599352795593537a53a063756775687c00939c');
+  });
 });
 
 describe('an unread last local of a private method called in one arm, without asm()', () => {

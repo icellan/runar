@@ -519,6 +519,9 @@ const InlineTask = struct {
     /// name are owned by `owned_push_data`.
     hidden_names: std.ArrayListUnmanaged([]const u8) = .empty,
     hidden_suffix: []const u8 = "",
+    /// The names the helper owns, and the caller's set, restored after the body.
+    own_names: std.StringHashMapUnmanaged(void) = .empty,
+    prev_own_names: ?*const std.StringHashMapUnmanaged(void) = null,
     saved: ?struct {
         last_uses: std.StringHashMapUnmanaged(usize),
         force_copy_bindings: std.StringHashMapUnmanaged(void),
@@ -590,6 +593,8 @@ const InlineTask = struct {
             t.ctx.local_bindings = .empty;
             t.prev_span_outputs = t.ctx.span_outputs;
             t.ctx.span_outputs = .empty;
+            t.prev_own_names = t.ctx.helper_own_names;
+            t.ctx.helper_own_names = &t.own_names;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
         t.restoreArrays();
@@ -597,6 +602,7 @@ const InlineTask = struct {
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
         t.ctx.outer_protected_refs = t.prev_protected;
+        t.ctx.helper_own_names = t.prev_own_names;
         try t.ctx.inlineMethodCallTail(t);
         return null;
     }
@@ -610,6 +616,10 @@ const InlineTask = struct {
             self.outer_protected_refs = t.prev_protected;
         }
         t.protected.deinit(self.allocator);
+        if (self.helper_own_names == @as(?*const std.StringHashMapUnmanaged(void), &t.own_names)) {
+            self.helper_own_names = t.prev_own_names;
+        }
+        t.own_names.deinit(self.allocator);
         if (t.saved) |saved| {
             self.force_copy_bindings.deinit(self.allocator);
             self.force_copy_bindings = saved.force_copy_bindings;
@@ -1018,6 +1028,13 @@ const LowerCtx = struct {
     /// lowered. A call or an `if` whose result is such a slot adds its own name,
     /// so the output is still known after it was renamed.
     span_outputs: std.StringHashMapUnmanaged(void) = .empty,
+    /// Names of the slots that `asm()` spans popped in this context, without the
+    /// own slots of an inlined helper. `lowerIfTail` keeps those the arm
+    /// inherited.
+    span_pops: std.ArrayListUnmanaged(?[]const u8) = .empty,
+    /// The names an inlined helper being lowered in this context owns. Owned by
+    /// the `InlineTask`.
+    helper_own_names: ?*const std.StringHashMapUnmanaged(void) = null,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -1098,6 +1115,7 @@ const LowerCtx = struct {
         self.local_bindings.deinit(self.allocator);
         self.force_copy_bindings.deinit(self.allocator);
         self.span_outputs.deinit(self.allocator);
+        self.span_pops.deinit(self.allocator);
         self.array_lengths.deinit(self.allocator);
         // Free the element slice arrays (the inner []const u8 strings are
         // owned by the ANF program, not by us).
@@ -1781,9 +1799,7 @@ const LowerCtx = struct {
         if (self.slots_read_by_position) {
             for (drain_depths.items) |at| {
                 if (!self.isSpanOutput(self.stack.peekAtDepth(at) orelse continue)) continue;
-                std.log.warn("stack lowering: an asm() span in an arm of an `if` leaves an output below a later value of that arm. " ++
-                    "A conditional leaves at most one value, so the output would be dropped and a later " ++
-                    "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.", .{});
+                std.log.warn(arm_output_message, .{});
                 return LowerError.UnsupportedOperation;
             }
         }
@@ -2289,7 +2305,7 @@ const LowerCtx = struct {
         try self.emit(.{ .raw_bytes = .{ .bytes = decoded, .in_arity = in_arity, .out_arity = out_arity } });
 
         var i: usize = 0;
-        while (i < in_n) : (i += 1) _ = self.stack.pop();
+        while (i < in_n) : (i += 1) try self.noteSpanPop(self.stack.pop());
 
         if (out_n == 1) {
             try self.stack.push(self.allocator, bind_name);
@@ -2520,7 +2536,14 @@ const LowerCtx = struct {
             const later = if (self.last_uses.get(n)) |last| last > self.current_idx else false;
             if (later and self.stack.findDepth(n) != null) try t.protected.put(self.allocator, n, {});
         }
-        t.has_protected = t.protected.count() > 0;
+        // An enclosing `if` protects names of its own scope. A parameter or local
+        // of the helper that shares one gives up its slot at its last read as
+        // always; kept, it would be an operand of the next `asm()` span.
+        if (self.slots_read_by_position) {
+            var oit = t.own_names.keyIterator();
+            while (oit.next()) |n| _ = t.protected.remove(n.*);
+        }
+        t.has_protected = t.protected.count() > 0 or self.slots_read_by_position;
 
         t.saved = .{
             .last_uses = self.last_uses,
@@ -2532,6 +2555,77 @@ const LowerCtx = struct {
         self.force_copy_bindings = .empty;
         self.copy_ref_aliases = false;
         return .{ .inline_call = t };
+    }
+
+    /// An `asm()` span popped the slot `name`.
+    fn noteSpanPop(self: *LowerCtx, name: ?[]const u8) LowerError!void {
+        if (name) |n| {
+            if (self.helper_own_names) |own| {
+                if (own.contains(n)) return;
+            }
+        }
+        try self.span_pops.append(self.allocator, name);
+    }
+
+    /// An arm of an `if` in a method whose slots are read by position: the slots
+    /// of the enclosing scope (`parent`) that its `asm()` spans popped, sorted
+    /// into `pops`, and how many span outputs it leaves. A helper inlined in the
+    /// arm can have hidden an enclosing slot under `<name>#@<level>`.
+    fn armSpanEffect(
+        self: *const LowerCtx,
+        parent: *const StackMap,
+        pops: *std.ArrayListUnmanaged([]const u8),
+    ) LowerError!usize {
+        for (self.span_pops.items) |popped| {
+            var n = popped orelse {
+                for (parent.slots.items) |slot| {
+                    if (slot != null) continue;
+                    try pops.append(self.allocator, "");
+                    break;
+                }
+                continue;
+            };
+            while (parent.count(n) == 0) n = withoutHiddenSuffix(n) orelse break;
+            if (parent.count(n) > 0) try pops.append(self.allocator, n);
+        }
+        std.mem.sort([]const u8, pops.items, {}, nameLessThan);
+        var counts = try self.stack.nameCounts(self.allocator);
+        defer counts.deinit(self.allocator);
+        var outputs: usize = 0;
+        var it = counts.iterator();
+        while (it.next()) |e| {
+            if (self.isSpanOutput(e.key_ptr.*)) outputs += e.value_ptr.* -| parent.count(e.key_ptr.*);
+        }
+        return outputs;
+    }
+
+    /// OP_ENDIF needs the same slots from both arms. Where only one arm has an
+    /// `asm()` span that pops a slot of the enclosing scope or leaves an output,
+    /// the other would have to drop that slot or push a made-up output, and the
+    /// next span would pop a value the source never put there. Refuse instead.
+    fn refuseUnequalSpanEffects(self: *LowerCtx, then_ctx: *const LowerCtx, else_ctx: *const LowerCtx) LowerError!void {
+        var then_pops: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer then_pops.deinit(self.allocator);
+        var else_pops: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer else_pops.deinit(self.allocator);
+        const then_outputs = try then_ctx.armSpanEffect(&self.stack, &then_pops);
+        const else_outputs = try else_ctx.armSpanEffect(&self.stack, &else_pops);
+        if (then_outputs > 1 or else_outputs > 1) {
+            std.log.warn(arm_output_message, .{});
+            return LowerError.UnsupportedOperation;
+        }
+        var same = then_outputs == else_outputs and then_pops.items.len == else_pops.items.len;
+        if (same) {
+            for (then_pops.items, else_pops.items) |a, b| same = same and std.mem.eql(u8, a, b);
+        }
+        if (!same) {
+            std.log.warn("stack lowering: the arms of an `if` have asm() spans with different effects on the stack: only one arm " ++
+                "leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` " ++
+                "counts as an arm that does neither). The other path would get an operand the source does " ++
+                "not have. Give both arms spans with the same effect, or move the span out of the `if`.", .{});
+            return LowerError.UnsupportedOperation;
+        }
+        for (then_ctx.span_pops.items) |n| try self.noteSpanPop(n);
     }
 
     /// Whether the slot `name` holds an output of an `asm()` span.
@@ -2681,6 +2775,11 @@ const LowerCtx = struct {
         defer helper_names.deinit(self.allocator);
         try inlinedHelperNames(self.allocator, method, &helper_names);
         const reads = try self.helperReads(method);
+        for (helper_names.items) |n| try t.own_names.put(self.allocator, n, {});
+        for (self.program.properties) |prop| _ = t.own_names.remove(prop.name);
+        var reads_it = reads.keyIterator();
+        while (reads_it.next()) |n| _ = t.own_names.remove(n.*);
+        for (method.params) |p| try t.own_names.put(self.allocator, p.name, {});
 
         var level: u64 = 0;
         var d: usize = 0;
@@ -6714,6 +6813,8 @@ const LowerCtx = struct {
             try else_ctx.stack.push(self.allocator, null);
         }
 
+        if (self.slots_read_by_position and !terminal_assert) try self.refuseUnequalSpanEffects(then_ctx, else_ctx);
+
         // Phase 1: collect consumed names from both directions.
         //
         // NEW-018: counted by MULTIPLICITY, not by name-set membership.
@@ -8638,6 +8739,24 @@ fn flattenBindings(
 
 /// Marks an output of an `asm()` span that an inlined helper left on the stack.
 const span_output_suffix = "#@asm";
+
+const arm_output_message = "stack lowering: an asm() span in an arm of an `if` leaves an output below a later value of that arm. " ++
+    "A conditional leaves at most one value, so the output would be dropped and a later " ++
+    "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.";
+
+fn nameLessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+/// `name` without the `#@<level>` that `hideCallerSlots` appended, or null when it has none.
+fn withoutHiddenSuffix(name: []const u8) ?[]const u8 {
+    const at = std.mem.lastIndexOf(u8, name, "#@") orelse return null;
+    if (at + 2 == name.len) return null;
+    for (name[at + 2 ..]) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    return name[0..at];
+}
 
 fn sameSlotName(a: ?[]const u8, b: ?[]const u8) bool {
     if (a == null or b == null) return a == null and b == null;

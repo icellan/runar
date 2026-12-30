@@ -91,15 +91,26 @@ leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 }
   With more, each `const` with a computed value holds one slot, and a private
   method leaves its result and nothing else, except the outputs of a span inside
   it. A plain copy (`const v = u;`) holds no slot of its own when `u` is not read
-  again: it renames the slot of `u`. A `let` that is assigned again without being
-  read keeps the slot of its old value, and a local that a loop body never reads
-  holds one slot per lap;
+  again: it renames the slot of `u`;
+- a slot lasts until the last read of its local. `const z = e + 1n;` as the last
+  read of `e` frees its slot, so a span after it does not find `e`. Three locals
+  keep a slot that nothing reads any more: one read twice in that last operation
+  (`e + e`, `this.k(e, e)`), a `let` that is assigned again without being read
+  (the slot of its old value), and one that a loop body never reads (one slot per
+  lap). A last read in an arm of an `if` frees the slot on every path, also where
+  that arm does not run;
 - in a method with such a span, a call or an `if` whose value nothing reads is
   refused, unless that value is the output of a span. Write
   `const v = this.k(x);` to pass a returned value to the span, and remove an unread
   local at the end of a private method or an arm;
-- in a method with such a span, an arm of an `if` can leave one span output, as its
-  last value. An output below a later value of the arm is refused;
+- in a method with such a span, the arms of an `if` must do the same to the slots
+  below them. When a span in one arm leaves an output, the other arm must leave one
+  too; when a span in one arm pops a slot of the enclosing code, a span in the other
+  must pop the same slot. A missing `else` is an arm that does neither. Anything
+  else is refused, because the other path would reach the next span with other
+  operands. An arm can leave one output, as its last value: an output below a later
+  value of the arm is refused. An `if` whose arms decide the method, with the last
+  `assert` or span of the method in each, is exempt;
 - the method the span is in, and every private method that one calls, is
   compiled as written: no constant folding, no EC rewrites, no dead-code
   elimination. An EC expression the compiler would rewrite away costs its full

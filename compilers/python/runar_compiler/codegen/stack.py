@@ -302,6 +302,12 @@ def _pops_slots(method: ANFMethod, private_methods: dict[str, ANFMethod]) -> boo
 # Marks an output of an ``asm()`` span that an inlined helper left on the stack.
 _SPAN_OUTPUT_SUFFIX = "#@asm"
 
+_ARM_OUTPUT_MESSAGE = (
+    "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
+    "A conditional leaves at most one value, so the output would be dropped and a later "
+    "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
+)
+
 
 def _leaves_slot(
     name: str, m: ANFMethod, private_methods: dict[str, ANFMethod], seen: set[tuple[str, str]]
@@ -1405,6 +1411,12 @@ class _LoweringContext:
         # being lowered. A call or an ``if`` whose result is such a slot adds
         # its own name, so the output is still known after it was renamed.
         self.span_outputs: set[str] = set()
+        # Names of the slots that ``asm()`` spans popped in this context,
+        # without the own slots of an inlined helper. _lower_if_task keeps those
+        # the arm inherited.
+        self.span_pops: list[str] = []
+        # The names an inlined helper being lowered in this context owns.
+        self.helper_own_names: set[str] = set()
         # F-0032: enclosing-loop locals whose value at the end of the sequence
         # being lowered is read again, by the next lap or after the loop. The
         # last-use map does not say so for a name the sequence does not read
@@ -1993,6 +2005,50 @@ class _LoweringContext:
 
         self._track_depth()
 
+    def _note_span_pop(self, name: str) -> None:
+        """An ``asm()`` span popped the slot ``name``."""
+        if not name or name not in self.helper_own_names:
+            self.span_pops.append(name or "")
+
+    def _arm_span_effect(self, parent: StackMap) -> tuple[list[str], int]:
+        """An arm of an ``if`` in a method whose slots are read by position: the
+        slots of the enclosing scope (``parent``) that its ``asm()`` spans
+        popped, sorted, and how many span outputs it leaves. A helper inlined in
+        the arm can have hidden an enclosing slot under ``<name>#@<level>``.
+        """
+        pops = []
+        for n in self.span_pops:
+            while n and not parent.has(n) and re.search(r"#@[0-9]+$", n):
+                n = n[:n.rindex("#@")]
+            if parent.has(n):
+                pops.append(n)
+        outputs = sum(
+            max(0, self.sm.count(n) - parent.count(n))
+            for n in set(self._slot_names()) if self._is_span_output(n)
+        )
+        return sorted(pops), outputs
+
+    def _refuse_unequal_span_effects(self, then_ctx: "_LoweringContext", else_ctx: "_LoweringContext") -> None:
+        """OP_ENDIF needs the same slots from both arms. Where only one arm has
+        an ``asm()`` span that pops a slot of the enclosing scope or leaves an
+        output, the other would have to drop that slot or push a made-up output,
+        and the next span would pop a value the source never put there. Refuse
+        instead.
+        """
+        then_pops, then_outputs = then_ctx._arm_span_effect(self.sm)
+        else_pops, else_outputs = else_ctx._arm_span_effect(self.sm)
+        if then_outputs > 1 or else_outputs > 1:
+            raise ValueError(_ARM_OUTPUT_MESSAGE)
+        if then_outputs != else_outputs or then_pops != else_pops:
+            raise ValueError(
+                "the arms of an `if` have asm() spans with different effects on the stack: only one arm "
+                "leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` "
+                "counts as an arm that does neither). The other path would get an operand the source does "
+                "not have. Give both arms spans with the same effect, or move the span out of the `if`."
+            )
+        for n in then_ctx.span_pops:
+            self._note_span_pop(n)
+
     def _is_span_output(self, name: Optional[str]) -> bool:
         """Whether the slot ``name`` holds an output of an ``asm()`` span."""
         return bool(name) and (name.endswith(_SPAN_OUTPUT_SUFFIX) or name in self.span_outputs)
@@ -2103,11 +2159,7 @@ class _LoweringContext:
         if self.slots_read_by_position and any(
             self._is_span_output(self.sm.peek_at_depth(d)) for d in drain_depths
         ):
-            raise ValueError(
-                "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
-                "A conditional leaves at most one value, so the output would be dropped and a later "
-                "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
-            )
+            raise ValueError(_ARM_OUTPUT_MESSAGE)
         drain_depths.sort(reverse=True)
         for depth in drain_depths:
             if depth == 1:
@@ -3018,7 +3070,7 @@ class _LoweringContext:
 
         # X-0004 / X-0005: the caller's slots that carry one of the helper's
         # own names are out of the helper's sight while its body is lowered.
-        hidden_names, hidden_suffix = self._hide_caller_slots(method, len(args))
+        hidden_names, own_names, hidden_suffix = self._hide_caller_slots(method, len(args))
         caller_slots: list[Optional[str]] = []
         if self.slots_read_by_position:
             caller_slots = self._slot_names()[:self.sm.depth() - len(args)]
@@ -3034,7 +3086,12 @@ class _LoweringContext:
         for n in self._helper_reads(method):
             if last_uses.get(n, -1) > binding_index and self.sm.has(n):
                 protected_refs.add(n)
-        if protected_refs:
+        # An enclosing ``if`` protects names of its own scope. A parameter or
+        # local of the helper that shares one gives up its slot at its last read
+        # as always; kept, it would be an operand of the next ``asm()`` span.
+        if self.slots_read_by_position:
+            protected_refs -= own_names
+        if protected_refs or self.slots_read_by_position:
             self.outer_protected_refs = protected_refs
         # F-0130: the helper's own bindings are not rebindings of the caller's
         # names, even where they share one. See _drop_rebind_predecessors.
@@ -3053,6 +3110,8 @@ class _LoweringContext:
         prev_local_bindings = self.local_bindings
         prev_span_outputs = self.span_outputs
         self.span_outputs = set()
+        prev_own_names = self.helper_own_names
+        self.helper_own_names = own_names
         yield self._lower_bindings_task(method.body, False)
         self.local_bindings = prev_local_bindings
         top_is_span_output = self._leaves_span_output()
@@ -3069,6 +3128,7 @@ class _LoweringContext:
         if self.slots_read_by_position:
             self._drop_helper_leftovers(caller_slots, result_on_top)
         self.span_outputs = prev_span_outputs
+        self.helper_own_names = prev_own_names
         if result_on_top and top_is_span_output:
             self.span_outputs.add(binding_name)
 
@@ -3093,7 +3153,7 @@ class _LoweringContext:
             if n and n.endswith(hidden_suffix):
                 self.sm.rename_at_depth(d, n[: len(n) - len(hidden_suffix)])
 
-    def _hide_caller_slots(self, method: ANFMethod, arg_count: int) -> tuple[set[str], str]:
+    def _hide_caller_slots(self, method: ANFMethod, arg_count: int) -> tuple[set[str], set[str], str]:
         """X-0004 / X-0005: rename, for the duration of an inlined helper's
         body, every CALLER slot whose name is also one of the helper's own
         names (its parameters, its bindings including temporaries and
@@ -3144,7 +3204,8 @@ class _LoweringContext:
                 continue
             self.sm.rename_at_depth(d, n + suffix)
             names.add(n)
-        return names, suffix
+        own = {n for n in helper_names if n in params or n not in exempt}
+        return names, own, suffix
 
     # -----------------------------------------------------------------
     # if
@@ -3390,6 +3451,9 @@ class _LoweringContext:
         if terminal_assert and else_ctx.sm.depth() >= 1:
             else_ctx.sm.pop()
             else_ctx.sm.push("")
+
+        if self.slots_read_by_position and not terminal_assert:
+            self._refuse_unequal_span_effects(then_ctx, else_ctx)
 
         # Balance stack between branches so both end at the same depth.
         # When addOutput is inside an if-then with no else, the then-branch
@@ -5093,7 +5157,7 @@ class _LoweringContext:
             out_arity=out_arity,
         ))
         for _ in range(in_arity):
-            self.sm.pop()
+            self._note_span_pop(self.sm.pop())
         for i in range(out_arity):
             slot_name = binding_name
             if out_arity != 1:

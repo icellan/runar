@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1206,6 +1207,68 @@ func lastReadsReachingEnd(body []ir.ANFBinding) map[string]bool {
 // on the stack.
 const spanOutputSuffix = "#@asm"
 
+const armOutputMessage = "an asm() span in an arm of an `if` leaves an output below a later value of that arm. " +
+	"A conditional leaves at most one value, so the output would be dropped and a later " +
+	"asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
+
+// noteSpanPop: an asm() span popped the slot name.
+func (ctx *loweringContext) noteSpanPop(name string) {
+	if name == "" || !ctx.helperOwnNames[name] {
+		ctx.spanPops = append(ctx.spanPops, name)
+	}
+}
+
+// hiddenSlotSuffix is what hideCallerSlots appends to a name.
+var hiddenSlotSuffix = regexp.MustCompile(`#@[0-9]+$`)
+
+// armSpanEffect describes an arm of an `if` in a method whose slots are read by
+// position: the slots of the enclosing scope (parent) that its asm() spans
+// popped, sorted, and how many span outputs it leaves. A helper inlined in the
+// arm can have hidden an enclosing slot under "<name>#@<level>".
+func (ctx *loweringContext) armSpanEffect(parent *stackMap) ([]string, int) {
+	var pops []string
+	for _, n := range ctx.spanPops {
+		for n != "" && !parent.has(n) && hiddenSlotSuffix.MatchString(n) {
+			n = hiddenSlotSuffix.ReplaceAllString(n, "")
+		}
+		if parent.count(n) > 0 {
+			pops = append(pops, n)
+		}
+	}
+	sort.Strings(pops)
+	outputs := 0
+	seen := map[string]bool{}
+	for _, n := range ctx.slotNames() {
+		if !seen[n] && ctx.isSpanOutput(n) {
+			outputs += max(0, ctx.sm.count(n)-parent.count(n))
+		}
+		seen[n] = true
+	}
+	return pops, outputs
+}
+
+// refuseUnequalSpanEffects: OP_ENDIF needs the same slots from both arms. Where
+// only one arm has an asm() span that pops a slot of the enclosing scope or
+// leaves an output, the other would have to drop that slot or push a made-up
+// output, and the next span would pop a value the source never put there. Refuse
+// instead.
+func (ctx *loweringContext) refuseUnequalSpanEffects(thenCtx, elseCtx *loweringContext) {
+	thenPops, thenOutputs := thenCtx.armSpanEffect(ctx.sm)
+	elsePops, elseOutputs := elseCtx.armSpanEffect(ctx.sm)
+	if thenOutputs > 1 || elseOutputs > 1 {
+		panic(armOutputMessage)
+	}
+	if thenOutputs != elseOutputs || !slices.Equal(thenPops, elsePops) {
+		panic("the arms of an `if` have asm() spans with different effects on the stack: only one arm " +
+			"leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` " +
+			"counts as an arm that does neither). The other path would get an operand the source does " +
+			"not have. Give both arms spans with the same effect, or move the span out of the `if`.")
+	}
+	for _, n := range thenCtx.spanPops {
+		ctx.noteSpanPop(n)
+	}
+}
+
 // addSpanOutput records that the slot name holds an output of an asm() span.
 func (ctx *loweringContext) addSpanOutput(name string) {
 	if ctx.spanOutputs == nil {
@@ -1429,6 +1492,12 @@ type loweringContext struct {
 	// method being lowered. A call or an `if` whose result is such a slot adds
 	// its own name, so the output is still known after it was renamed.
 	spanOutputs map[string]bool
+	// spanPops names the slots that asm() spans popped in this context, without
+	// the own slots of an inlined helper. lowerIf keeps those the arm inherited.
+	spanPops []string
+	// helperOwnNames: the names an inlined helper being lowered in this context
+	// owns.
+	helperOwnNames map[string]bool
 	// F-0032: enclosing-loop locals whose value at the end of the sequence
 	// being lowered is read again, by the next lap or after the loop. The
 	// last-use map does not say so for a name the sequence does not read last,
@@ -2288,9 +2357,7 @@ func (ctx *loweringContext) drainBranchPrivateResidue(preIfNames map[string]bool
 	if ctx.slotsReadByPosition {
 		for _, d := range drainDepths {
 			if ctx.isSpanOutput(ctx.sm.peekAtDepth(d)) {
-				panic("an asm() span in an arm of an `if` leaves an output below a later value of that arm. " +
-					"A conditional leaves at most one value, so the output would be dropped and a later " +
-					"asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.")
+				panic(armOutputMessage)
 			}
 		}
 	}
@@ -3373,7 +3440,7 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 
 	// X-0004 / X-0005: the caller's slots that carry one of the helper's own
 	// names are out of the helper's sight while its body is lowered.
-	hiddenNames, hiddenSuffix := ctx.hideCallerSlots(method, len(args))
+	hiddenNames, ownNames, hiddenSuffix := ctx.hideCallerSlots(method, len(args))
 	var callerSlots []string
 	if ctx.slotsReadByPosition {
 		callerSlots = ctx.slotNames()
@@ -3394,7 +3461,15 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 			protectedRefs[n] = true
 		}
 	}
-	if len(protectedRefs) > 0 {
+	// An enclosing `if` protects names of its own scope. A parameter or local of
+	// the helper that shares one gives up its slot at its last read as always;
+	// kept, it would be an operand of the next asm() span.
+	if ctx.slotsReadByPosition {
+		for n := range ownNames {
+			delete(protectedRefs, n)
+		}
+	}
+	if len(protectedRefs) > 0 || ctx.slotsReadByPosition {
 		ctx.outerProtectedRefs = protectedRefs
 	}
 
@@ -3418,6 +3493,8 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// stayed on the stack.
 	prevLocalBindings, prevSpanOutputs := ctx.localBindings, ctx.spanOutputs
 	ctx.spanOutputs = nil
+	prevOwnNames := ctx.helperOwnNames
+	ctx.helperOwnNames = ownNames
 	ctx.lowerBindings(method.Body, false)
 	ctx.localBindings = prevLocalBindings
 	topIsSpanOutput := ctx.leavesSpanOutput()
@@ -3436,6 +3513,7 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		ctx.dropHelperLeftovers(callerSlots, resultOnTop)
 	}
 	ctx.spanOutputs = prevSpanOutputs
+	ctx.helperOwnNames = prevOwnNames
 	if resultOnTop && topIsSpanOutput {
 		ctx.addSpanOutput(bindingName)
 	}
@@ -3496,7 +3574,7 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 // another helper (or inside one of its arms, whose stack is a copy) can never
 // confuse its hidden slots with the outer call's. Only names change: no
 // opcode is emitted. With no shared name nothing is renamed.
-func (ctx *loweringContext) hideCallerSlots(method *ir.ANFMethod, argCount int) (map[string]bool, string) {
+func (ctx *loweringContext) hideCallerSlots(method *ir.ANFMethod, argCount int) (names, own map[string]bool, suffix string) {
 	helperNames := map[string]bool{}
 	for _, n := range inlinedHelperNames(method) {
 		helperNames[n] = true
@@ -3523,8 +3601,8 @@ func (ctx *loweringContext) hideCallerSlots(method *ir.ANFMethod, argCount int) 
 			}
 		}
 	}
-	suffix := "#@" + strconv.Itoa(level+1)
-	names := map[string]bool{}
+	suffix = "#@" + strconv.Itoa(level+1)
+	names = map[string]bool{}
 	for d := argCount; d < ctx.sm.depth(); d++ {
 		n := ctx.sm.peekAtDepth(d)
 		if n == "" || !helperNames[n] {
@@ -3536,7 +3614,13 @@ func (ctx *loweringContext) hideCallerSlots(method *ir.ANFMethod, argCount int) 
 		ctx.sm.renameAtDepth(d, n+suffix)
 		names[n] = true
 	}
-	return names, suffix
+	own = map[string]bool{}
+	for n := range helperNames {
+		if params[n] || (!exempt[n] && !isProp(n)) {
+			own[n] = true
+		}
+	}
+	return names, own, suffix
 }
 
 // inlinedHelperNames (X-0004 / X-0005) lists every name an inlined private
@@ -3846,6 +3930,10 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	if ta && elseCtx.sm.depth() >= 1 {
 		elseCtx.sm.pop()
 		elseCtx.sm.push("")
+	}
+
+	if ctx.slotsReadByPosition && !ta {
+		ctx.refuseUnequalSpanEffects(thenCtx, elseCtx)
 	}
 
 	// Balance stack between branches so both end at the same depth.
@@ -5742,7 +5830,7 @@ func (ctx *loweringContext) lowerRawScript(bindingName, bytesHex string, inArity
 	}
 	ctx.emitOp(StackOp{Op: "raw_bytes", RawBytes: bytes, InArity: inArity, OutArity: outArity})
 	for i := 0; i < inArity; i++ {
-		ctx.sm.pop()
+		ctx.noteSpanPop(ctx.sm.pop())
 	}
 	for i := 0; i < outArity; i++ {
 		slotName := bindingName
