@@ -2431,11 +2431,14 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // and `compilers/ruby/lib/runar_compiler/codegen/emit.rb`. F-0197 edits both
     // files (the source-map opcode index of a raw span), so the content pins no
     // longer match and the entries suppressed nothing.
+    //
+    // 2026-12-30 — three entries deleted (user-approved), pr:324 (Wave 89):
+    // `runar-ir-schema` artifact.ts and artifact.schema.json and
+    // `runar-rs/src/sdk/contract.rs`. This branch edits all three files after
+    // merging that PR, so the content pins no longer match.
     const entries = loadExceptions(REPO_ROOT);
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
-    const wave89Reviewer =
-      'pr:324 (Wave 89 Lean certificate parametric-ctor & deployed-verify parity)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
         expires: '2027-06-24',
@@ -2443,12 +2446,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
-      'packages/runar-ir-schema/src/artifact.ts': { expires: '2027-06-27', reviewer: wave89Reviewer },
-      'packages/runar-ir-schema/src/schemas/artifact.schema.json': {
-        expires: '2027-06-27',
-        reviewer: wave89Reviewer,
-      },
-      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-27', reviewer: wave89Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
