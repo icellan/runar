@@ -1062,6 +1062,9 @@ and weak-coverage-kind policies.
 - `spec/semantics.md` defines `ecAdd(P, -P)`, the all-zero operand and `ecOnCurve` of the all-zero point (F-1465).
 - The language reference and type system say that Script numbers are little-endian and hex of contract bytes is in Script
   order.
+- The Rust and Go format guides, the integration guide and the README describe the two-signature escrow; the older
+  single-signature form let one party take the funds alone (F-1433).
+- The `runar-lang` README and `verifyWOTS` doc comment warn that a WOTS+ key must never sign twice (F-1348).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
