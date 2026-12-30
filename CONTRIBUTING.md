@@ -74,19 +74,21 @@ seven-tier invariant. A new language feature needs a fixture under
 - **Author the contract in all nine surface formats** —
   `.runar.{ts,sol,move,go,rs,py,zig,rb,java}`. The runner asserts every fixture
   ships all nine source files; the per-fixture `compilers` allowlist scopes
-  Stack-IR/hex parity *only* — the parser layer is universal (all 7 tiers parse
+  ANF-IR/hex parity *only* — the parser layer is universal (all 7 tiers parse
   all 9 formats). A single-format parser carve-out requires a `parserSkip` +
   `parserSkipReason` in `source.json`, and is reserved for genuinely blocked
   ports.
 - **Stamp goldens from the TypeScript reference compiler.** `expected-ir.json`
-  is canonical JSON (RFC 8785); `expected-script.hex` is the compiled script.
+  is the ANF IR as JSON (the runner sorts the keys and drops `sourceLoc` before
+  it compares); `expected-script.hex` is the compiled script.
   Use `runar compile … --ir` / `runar compile …`, or
   `cd conformance && pnpm run update-golden`.
 - **Goldens are stamped fold-OFF.** CI runs the suite **twice**: once with
   `--disable-constant-folding` (matches the checked-in goldens *and* enforces
   cross-tier parity) and once with `RUNAR_DISABLE_CONSTANT_FOLDING=0` (folding
-  ON), which enforces cross-tier hex + ANF parity across all 7 tiers but skips
-  the golden comparison. A fold-ON-only divergence must be fixed, or
+  ON), which enforces cross-tier hex + ANF parity but skips the golden
+  comparison. Both runs use all 7 tiers, or the tiers of the fixture's
+  `compilers` allowlist when it has one. A fold-ON-only divergence must be fixed, or
   allowlisted with a `reason` in `conformance/fold-on-allowlist.json` (currently
   empty — no exemptions).
 - **New `compilers` allowlists are gated.** Opting a fixture out of a tier

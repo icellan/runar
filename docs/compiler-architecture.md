@@ -173,7 +173,7 @@ what the stack machine needs.
 
 ### Canonicalization
 
-The ANF IR is the **conformance boundary** for the multi-compiler strategy. All compilers must produce byte-identical ANF IR (serialized via RFC 8785 / JCS) for the same source. To ensure this:
+The ANF IR is the **conformance boundary** for the multi-compiler strategy. All compilers must produce the same canonical ANF IR (see [Conformance Verification](#conformance-verification)) for the same source. To ensure this:
 
 - Temporaries are numbered sequentially per lowering context (`t0`, `t1`, ...) — see the note above on why that is not per method.
 - Sub-expressions are flattened left-to-right.
@@ -426,15 +426,19 @@ Structural invariants (enforced by `conformance/source-map/run.ts`):
 
 ## Multi-Compiler Strategy
 
-Rúnar defines a canonical IR conformance boundary at the ANF level. Any compiler that produces byte-identical ANF IR (serialized via RFC 8785) for a given source file is conformant.
+Rúnar defines a canonical IR conformance boundary at the ANF level. A compiler is conformant when it produces the same canonical ANF IR and the same script hex as its peers for a given source file.
 
-| Compiler | Frontend | Status |
-|----------|----------|--------|
-| **TypeScript** (reference) | ts-morph (`.runar.ts`), hand-written recursive descent (`.runar.zig`, `.runar.sol`, `.runar.move`, `.runar.py`) | Complete |
-| **Go** | tree-sitter (`.runar.ts`), hand-written recursive descent (`.runar.sol`, `.runar.move`, `.runar.go`, `.runar.py`) | Complete |
-| **Rust** | SWC (`.runar.ts`), hand-written recursive descent (`.runar.sol`, `.runar.move`, `.runar.rs`, `.runar.py`) | Complete |
-| **Python** | hand-written recursive descent (portable + native formats: `.runar.py`, `.runar.ts`, `.runar.sol`, `.runar.move`, `.runar.go`, `.runar.rs`) | Complete |
-| **Zig** | hand-written recursive descent (`.runar.zig`, `.runar.ts`) | Complete |
+Every compiler parses all nine formats. Most parsers are hand-written recursive descent; the exceptions are:
+
+| Compiler | Formats not parsed by hand-written recursive descent |
+|----------|------------------------------------------------------|
+| **TypeScript** (reference) | `.runar.ts`: ts-morph |
+| **Go** | `.runar.ts`: tree-sitter; `.runar.go`: `go/parser` |
+| **Rust** | `.runar.ts`: SWC |
+| **Python** | none |
+| **Zig** | none |
+| **Ruby** | none |
+| **Java** | `.runar.java`: `javax.tools` and `com.sun.source.tree` |
 
 All seven maintained compilers share the same ANF-to-Script pipeline (Passes 4-6) semantically. The non-TypeScript compilers implement their own Passes 1-3 (parsing, validation, type-checking) using language-native tools, but must produce identical ANF IR and script output on the shared corpus. Every compiler accepts every one of the nine source formats (`.runar.{ts,sol,move,go,rs,py,zig,rb,java}`) — frontend parity is a project invariant with no per-tier carve-outs, enforced by the conformance runner's `--parser-only` matrix. The per-fixture `compilers` allowlist scopes ANF-IR / hex parity only.
 
@@ -447,12 +451,16 @@ All seven maintained compilers share the same ANF-to-Script pipeline (Passes 4-6
 
 ### Conformance Verification
 
-The conformance suite in `conformance/` contains golden-file tests: source programs paired with expected ANF IR and expected script output. All compilers must pass the same suite. The SHA-256 of the canonical JSON output must match across all implementations.
+The conformance suite in `conformance/` contains golden-file tests: source programs paired with expected ANF IR and expected script output. A fixture runs on all seven compilers unless its `source.json` has a `compilers` list, in which case only the listed ones run.
+
+The runner parses each compiler's ANF JSON, writes it again with sorted keys, two-space indentation and no `sourceLoc`, and compares the resulting strings with each other and with `expected-ir.json`. It also compares the script hex. Stack IR is not compared.
 
 ```bash
 pnpm run conformance:ts      # Test TypeScript compiler
 pnpm run conformance:go      # Test Go compiler
 pnpm run conformance:rust    # Test Rust compiler
 pnpm run conformance:python  # Test Python compiler
-cd compilers/zig && zig build conformance   # Test Zig compiler
+pnpm run conformance:zig     # Test Zig compiler
+pnpm run conformance:ruby    # Test Ruby compiler
+pnpm run conformance:java    # Test Java compiler
 ```
