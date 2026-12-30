@@ -68,6 +68,45 @@
       }
     },
     {
+      "method": "store",
+      "args": [
+        "0x007f80ff",
+        "4n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "attackerNewState": {
+        "last": "0n"
+      },
+      "note": "index equal to the length, claiming the 0 a missing byte would read as: the second OP_SPLIT fails on the engine"
+    },
+    {
+      "method": "store",
+      "args": [
+        "0x007f80ff",
+        "-1n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "attackerNewState": {
+        "last": "255n"
+      },
+      "note": "index -1, claiming the last byte (255): the first OP_SPLIT fails on the engine"
+    },
+    {
+      "method": "store",
+      "args": [
+        "0x",
+        "0n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "attackerNewState": {
+        "last": "0n"
+      },
+      "note": "empty data, claiming 0: the second OP_SPLIT fails on the engine"
+    },
+    {
       "method": "check",
       "args": [
         "0x007f80ff",
