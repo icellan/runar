@@ -34,7 +34,7 @@ module P2Blake3PKH {
     use runar::types::{ByteString, PubKey, Sig};
     use runar::crypto::{blake3_hash, check_sig};
 
-    resource struct P2Blake3PKH {
+    struct P2Blake3PKH {
         pub_key_hash: ByteString,
     }
 

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
+import { compile } from 'runar-compiler';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'P2Blake3PKH.runar.move'), 'utf8');
@@ -45,5 +46,6 @@ describe('P2Blake3PKH (Move)', () => {
   it('is a stateless contract with no state tracking', () => {
     const contract = TestContract.fromSource(source, { pubKeyHash: PUBKEY_HASH }, FILE_NAME);
     expect(contract.state.pubKeyHash).toBeDefined();
+    expect(compile(source, { fileName: FILE_NAME }).contract!.parentClass).toBe('SmartContract');
   });
 });

@@ -23,7 +23,7 @@ module P2PKH {
     use runar::types::{Addr, PubKey, Sig};
     use runar::crypto::{hash160, check_sig};
 
-    resource struct P2PKH {
+    struct P2PKH {
         pub_key_hash: Addr,
     }
 
@@ -54,7 +54,7 @@ A file holds exactly one module, and a module holds at most one struct. A second
 ```move
 // Stateful contract — mutable state persists across transactions
 resource struct Counter {
-    count: bigint,           // mutable by default in resource struct
+    count: &mut bigint,      // mutable
 }
 
 // Stateless contract — all fields are readonly (baked into locking script)
@@ -65,7 +65,7 @@ struct CovenantVault {
 }
 ```
 
-In stateful contracts (`resource struct`), fields are mutable by default. Use `&mut Type` prefix to explicitly mark mutable fields when you need to distinguish mutable from immutable properties:
+A field is mutable only when its type starts with `&mut`. Every other field is readonly, also in a `resource struct`:
 
 ```move
 resource struct FungibleToken {
@@ -87,7 +87,7 @@ Properties can have default values using `= value` syntax in the resource struct
 resource struct BoundedCounter {
     count: &mut bigint = 0,          // mutable with default
     max_count: bigint,               // no default — required in constructor
-    active: Bool = true,             // default value
+    active: Bool = true,             // readonly with default
 }
 ```
 
@@ -279,7 +279,7 @@ module P2PKH {
     use runar::types::{Addr, PubKey, Sig};
     use runar::crypto::{hash160, check_sig};
 
-    resource struct P2PKH {
+    struct P2PKH {
         pub_key_hash: Addr,
     }
 
@@ -295,7 +295,7 @@ module P2PKH {
 ```move
 module Counter {
     resource struct Counter {
-        count: bigint,
+        count: &mut bigint,
     }
 
     public fun increment(contract: &mut Counter) {
@@ -316,7 +316,7 @@ module Escrow {
     use runar::types::{PubKey, Sig};
     use runar::crypto::{check_sig};
 
-    resource struct Escrow {
+    struct Escrow {
         buyer: PubKey,
         seller: PubKey,
         arbiter: PubKey,
@@ -376,7 +376,7 @@ module OraclePriceFeed {
     use runar::types::{PubKey, Sig, ByteString, RabinSig, RabinPubKey};
     use runar::crypto::{check_sig, verify_rabin_sig, num2bin};
 
-    resource struct OraclePriceFeed {
+    struct OraclePriceFeed {
         oracle_pub_key: RabinPubKey,
         receiver: PubKey,
     }

@@ -376,6 +376,12 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING: the Zig compiler refuses a `.runar.ts`, `.py`, `.rb` or `.java` constructor whose first statement is not
   `super(...)`,** also when the constructor has no parameters. The other six compilers already did.
 
+### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
+
+- **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that
+  can only be spent into itself. It now declares `struct` and gives the script of the `.runar.ts` example. The stateless
+  examples in the README and `docs/formats/move.md` had the same fault, and the Counter there now has a `&mut` field.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly
