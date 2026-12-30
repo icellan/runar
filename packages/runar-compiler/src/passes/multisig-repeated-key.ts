@@ -13,6 +13,8 @@
  * names hold one key.
  */
 import type { ContractNode, Expression, Statement } from '../ir/index.js';
+import type { CompilerDiagnostic } from '../errors.js';
+import { makeDiagnostic } from '../errors.js';
 
 /** F-0935: the shared warning text. */
 export function repeatedMultiSigKeyMessage(method: string, key: string): string {
@@ -41,12 +43,13 @@ function keyOf(e: Expression): { id: string; shown: string } | undefined {
   }
 }
 
-/** The F-0935 warning texts of a contract, in source order. */
-export function repeatedMultiSigKeyWarnings(contract: ContractNode): string[] {
-  const out: string[] = [];
+/** The F-0935 warnings of a contract, in source order. */
+export function repeatedMultiSigKeyWarnings(contract: ContractNode): CompilerDiagnostic[] {
+  const out: CompilerDiagnostic[] = [];
   for (const method of contract.methods) {
     /**
-     * Every array literal a local was given so far. Sets by identity: `k = k` or `c ? k : k` must not grow them.
+     * Every array literal a local was given so far. Sets by identity: `k = k`
+     * or `c ? k : k` must not grow them.
      */
     const lists = new Map<string, Set<Expression[]>>();
     /** The literals already checked in this method. */
@@ -82,8 +85,8 @@ export function repeatedMultiSigKeyWarnings(contract: ContractNode): string[] {
           seen.add(key.id);
           continue;
         }
-        const text = repeatedMultiSigKeyMessage(method.name, key.shown);
-        if (!out.includes(text)) out.push(text);
+        const warning = makeDiagnostic(repeatedMultiSigKeyMessage(method.name, key.shown), 'warning');
+        if (!out.some((d) => d.message === warning.message)) out.push(warning);
       }
     };
     const expr = (e: Expression): void => {

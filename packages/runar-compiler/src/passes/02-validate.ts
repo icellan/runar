@@ -88,7 +88,7 @@ export function validate(contract: ContractNode): ValidationResult {
   if (releaseTrap) warnings.push(releaseTrap);
 
   // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
-  for (const text of repeatedMultiSigKeyWarnings(contract)) warnings.push(makeDiagnostic(text, 'warning'));
+  warnings.push(...repeatedMultiSigKeyWarnings(contract));
 
   return { errors, warnings };
 }
