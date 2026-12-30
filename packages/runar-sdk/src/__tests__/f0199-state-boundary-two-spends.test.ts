@@ -7,10 +7,11 @@
  * writes the property at a fixed width, and the next spend reads the minimal
  * number 0, the empty string.
  *
- * Proves, with two chained transactions through Spend.validate() and the ANF
- * removed (so no interpreter has a say): after `halve` leaves 00 in state,
- * `count | 5` in the next spend fails on operand length, while `count | 0`
- * succeeds; in ONE method `(count >> 1) | 5` succeeds.
+ * Proves, with two chained transactions that MockProvider validates through
+ * @bsv/sdk's Spend on broadcast, and the ANF removed (so no interpreter has a
+ * say): after `halve` leaves 00 in state, `count | 5` in the next spend fails
+ * on operand length, while `count | 0` succeeds; in ONE method
+ * `(count >> 1) | 5` succeeds.
  * The native tiers assert the same verdicts: runar-py
  * tests/test_f0199_native_operators.py, runar-rb
  * spec/runar/f0199_native_operators_spec.rb, runar-java
@@ -19,7 +20,6 @@
  */
 import { describe, expect, it } from 'vitest';
 import { compile } from 'runar-compiler';
-import { LockingScript, Spend, Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { RunarContract } from '../contract.js';
 import { MockProvider } from '../providers/mock.js';
@@ -47,8 +47,7 @@ async function spends(calls: Array<[string, bigint]>): Promise<Array<true | stri
   const r = compile(SOURCE, { fileName: 'Counter.runar.ts' });
   if (!r.artifact) throw new Error(r.diagnostics.map((d) => d.message).join('; '));
   const signer = new LocalSigner('1'.repeat(63) + '7');
-  // Take invalid transactions too: the verdict comes from the Spend below.
-  const provider = new MockProvider('testnet', { validateBroadcasts: false });
+  const provider = new MockProvider('testnet');
   provider.addUtxo(await signer.getAddress(), {
     txid: 'ee'.repeat(32), outputIndex: 0, satoshis: 1_000_000,
     script: buildP2PKHScript(await signer.getPublicKey()),
@@ -56,32 +55,18 @@ async function spends(calls: Array<[string, bigint]>): Promise<Array<true | stri
   const contract = new RunarContract({ ...r.artifact, anf: undefined } as RunarArtifact, [1n]);
   contract.connect(provider, signer);
   await contract.deploy({ satoshis: 50_000 });
-  for (const [method, count] of calls) await contract.call(method, [], { newState: { count } });
-
-  const txs = provider.getBroadcastedTxs().map((h) => Transaction.fromHex(h));
-  return txs.slice(1).map((tx, i) => {
-    const input = tx.inputs[0]!;
-    const parent = txs[i]!;
-    expect(input.sourceTXID).toBe(parent.id('hex'));
-    const spent = parent.outputs[input.sourceOutputIndex]!;
+  const verdicts: Array<true | string> = [];
+  for (const [method, count] of calls) {
+    const before = provider.getBroadcastedTxs().length;
     try {
-      return new Spend({
-        sourceTXID: input.sourceTXID!,
-        sourceOutputIndex: input.sourceOutputIndex,
-        sourceSatoshis: spent.satoshis!,
-        lockingScript: LockingScript.fromHex(spent.lockingScript.toHex()),
-        transactionVersion: tx.version,
-        otherInputs: tx.inputs.slice(1) as never,
-        outputs: tx.outputs.map((o) => ({ lockingScript: o.lockingScript, satoshis: o.satoshis ?? 0 })),
-        unlockingScript: input.unlockingScript!,
-        inputIndex: 0,
-        inputSequence: input.sequence ?? 0xffffffff,
-        lockTime: tx.lockTime,
-      }).validate() as true;
+      await contract.call(method, [], { newState: { count } });
+      expect(provider.getBroadcastedTxs()).toHaveLength(before + 1);
+      verdicts.push(true);
     } catch (e) {
-      return (e as Error).message;
+      verdicts.push((e as Error).message);
     }
-  });
+  }
+  return verdicts;
 }
 
 describe('F-0199: a non-minimal result written to state, over two real spends', () => {
