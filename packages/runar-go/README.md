@@ -538,6 +538,9 @@ Method names are converted to Go PascalCase (`releaseBySeller` → `ReleaseBySel
 A `.runar.go` source file is **also a runnable Go file** because the `runar` package provides Go runtime types (`Int`, `Bigint`, `Bool`, `ByteString`, `PubKey`, ...), the base structs (`SmartContract`, `StatefulSmartContract`), and a set of mock + real crypto helpers that match the on-chain semantics. This means you can unit-test contract business logic with `go test`:
 
 ```go
+// Gives the operators in this package's contracts Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestCounter_Increment(t *testing.T) {
 	c := &Counter{Count: 0}
 	c.Increment()
@@ -576,10 +579,10 @@ What the package does for crypto in test mode (be honest about this):
 
 The off-chain interpreter that the SDK uses to derive new state for stateful contracts (`ComputeNewState`, `ComputeNewStateAndDataOutputs`) lives in [`anf_interpreter.go`](anf_interpreter.go). It evaluates the artifact's ANF IR with mocked crypto and is used by `PrepareCall` to compute the continuation state without round-tripping through the chain.
 
-Native operators are not Script operators. In a contract run as native code, `<< >> & | ^` and bitwise NOT act on the
-64-bit host integer, while the compiled script applies them to the script number's bytes, so a native test can pass where
-the script fails: `5 & 256` is 0 here and aborts on chain. Test such a method with `ExecuteStrict`, which follows
-Script. The math builtins follow Script. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+Go's integer operators are not Script's: `5 & 256` is 0 in Go and aborts on chain. `runar.TestMain` rebuilds the test
+binary from a copy of the package's `.runar.go` files in which `<< >> & | ^`, arithmetic and comparisons follow the
+compiled script. Without it `runar.Assert` panics and `runar.CompileCheck` returns an error. It refuses `go test -cover`,
+because Go's coverage tool ignores the rewritten files. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 11.2. Integration testing against a regtest node
 

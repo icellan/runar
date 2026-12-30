@@ -32,9 +32,9 @@ import (
 //     ExecuteStrict, the route the docs give for these operators, gets the
 //     row's number or refuses it, chained rows included.
 //
-// Does not prove: that the HOST operators `<< >> & | ^` in a .runar.go method
-// body follow Script. They are int64 operators and Go offers no hook to
-// replace them. TestF0199_HostOperatorsThatDiverge pins where they differ.
+// Does not prove: what the operators in a .runar.go method body do. runar.TestMain
+// gives them Script's meaning; internal/scriptoperators replays the table through
+// them. TestF0199_HostOperatorsThatDiverge pins why Go's own cannot be used.
 
 type f0199Row struct {
 	RPN   []string `json:"rpn"`
@@ -392,11 +392,10 @@ func TestF0199_ExecuteStrictMatchesTheTable(t *testing.T) {
 	}
 }
 
-// TestF0199_HostOperatorsThatDiverge records what a .runar.go method body gets
-// from Go's own int64 operators. `/` and `%` follow Script except that
-// MinInt64 / -1 wraps; the shifts and bitwise operators do not follow it. If
-// this test starts failing because the counts dropped, a real fix landed and
-// docs/testing-guide.md "Native operators are not Script operators" is out of date.
+// TestF0199_HostOperatorsThatDiverge records what Go's own int64 operators give,
+// which is why a contract without runar.TestMain is refused. `/` and `%` follow
+// Script except that MinInt64 / -1 wraps; the shifts and bitwise operators do
+// not follow it.
 func TestF0199_HostOperatorsThatDiverge(t *testing.T) {
 	host := map[string]func(a, b int64) int64{
 		"add": func(a, b int64) int64 { return a + b },

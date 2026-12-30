@@ -178,8 +178,8 @@ type StatefulSmartContract struct {
 // The values should match the mutable properties in declaration order.
 func (s *StatefulSmartContract) AddOutput(satoshis int64, values ...any) {
 	s.outputs = append(s.outputs, OutputSnapshot{
-		Satoshis: satoshis,
-		Values:   values,
+		Satoshis: num2BinOperand(satoshis),
+		Values:   outputValues(values),
 		Kind:     OutputKindState,
 	})
 }
@@ -192,7 +192,7 @@ func (s *StatefulSmartContract) AddOutput(satoshis int64, values ...any) {
 // data output.
 func (s *StatefulSmartContract) AddRawOutput(satoshis int64, scriptBytes ByteString) {
 	s.outputs = append(s.outputs, OutputSnapshot{
-		Satoshis: satoshis,
+		Satoshis: num2BinOperand(satoshis),
 		Values:   []any{scriptBytes},
 		Kind:     OutputKindState,
 	})
@@ -205,7 +205,7 @@ func (s *StatefulSmartContract) AddRawOutput(satoshis int64, scriptBytes ByteStr
 // outputs and BEFORE the change output.
 func (s *StatefulSmartContract) AddDataOutput(satoshis int64, scriptBytes ByteString) {
 	s.dataOutputs = append(s.dataOutputs, OutputSnapshot{
-		Satoshis: satoshis,
+		Satoshis: num2BinOperand(satoshis),
 		Values:   []any{scriptBytes},
 		Kind:     OutputKindData,
 	})
@@ -289,7 +289,11 @@ func Asm(body string, inArity int, outArity int) {
 // ---------------------------------------------------------------------------
 
 // Assert panics if the condition is false, mirroring Bitcoin Script OP_VERIFY.
+//
+// Called from a contract's .runar.go file, it also panics when the contract runs
+// with Go's integer operators instead of Script's; see TestMain.
 func Assert(cond bool) {
+	requireScriptOperators(1)
 	if !cond {
 		panic("runar: assertion failed")
 	}
