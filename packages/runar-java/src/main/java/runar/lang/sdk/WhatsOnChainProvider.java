@@ -82,7 +82,7 @@ public final class WhatsOnChainProvider implements Provider {
     @Override
     public List<UTXO> listUtxos(String address) {
         HttpTransport.Response resp = transport.send(
-            "GET", baseUrl + "/address/" + address + "/unspent", null, null);
+            "GET", baseUrl + "/address/" + ScriptUtils.requirePathAddress(address) + "/unspent", null, null);
         if (resp.statusCode() == 404) return List.of();
         requireOk(resp, "WoC getUtxos");
 

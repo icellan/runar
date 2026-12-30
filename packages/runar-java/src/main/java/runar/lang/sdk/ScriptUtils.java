@@ -502,6 +502,17 @@ public final class ScriptUtils {
         return scriptHex.matches("(?i)76a914[0-9a-f]{40}88ac");
     }
 
+    /**
+     * F-1712: {@code address}, when it can be part of a request path as it is.
+     * Only the characters are checked, not the Base58Check sum.
+     */
+    static String requirePathAddress(String address) {
+        if (address == null || !address.matches("[0-9A-Za-z]+")) {
+            throw new IllegalArgumentException("address must be ASCII letters and digits only, got " + address);
+        }
+        return address;
+    }
+
     /** True when {@code hex} is an even-length string of hex digits (N-317). */
     public static boolean isHexBytes(String hex) {
         if (hex.length() % 2 != 0) return false;

@@ -103,7 +103,7 @@ public final class GorillaPoolProvider implements Provider {
     public List<UTXO> listUtxos(String address) {
         String op = "GorillaPool getUtxos";
         HttpTransport.Response resp = transport.send(
-            "GET", baseUrl + "/txos/address/" + address + "/unspent", null, null);
+            "GET", baseUrl + "/txos/address/" + ScriptUtils.requirePathAddress(address) + "/unspent", null, null);
         requireOk(resp, op);
         Object parsed = parseJson(resp.body(), op);
         if (!(parsed instanceof List<?> entries)) {
@@ -248,7 +248,7 @@ public final class GorillaPoolProvider implements Provider {
 
     /** N-025: {@code /bsv20/{address}/tick/{tick}} (BSV20Txo[]). */
     public List<UTXO> getBSV20Utxos(String address, String tick) {
-        return getTokenUtxos(baseUrl + "/bsv20/" + address + "/tick/" + urlEncode(tick), "getBSV20Utxos");
+        return getTokenUtxos(baseUrl + "/bsv20/" + ScriptUtils.requirePathAddress(address) + "/tick/" + urlEncode(tick), "getBSV20Utxos");
     }
 
     /** N-025: as {@link #getBSV20Balance} but matched on {@code id} ({@code <txid>_<vout>}). */
@@ -258,13 +258,13 @@ public final class GorillaPoolProvider implements Provider {
 
     /** N-025: {@code /bsv20/{address}/id/{id}} (BSV20Txo[]); id is {@code <txid>_<vout>}. */
     public List<UTXO> getBSV21Utxos(String address, String id) {
-        return getTokenUtxos(baseUrl + "/bsv20/" + address + "/id/" + urlEncode(id), "getBSV21Utxos");
+        return getTokenUtxos(baseUrl + "/bsv20/" + ScriptUtils.requirePathAddress(address) + "/id/" + urlEncode(id), "getBSV21Utxos");
     }
 
     private String getTokenBalance(String address, String field, String key, String op) {
         String what = "GorillaPool " + op;
         HttpTransport.Response resp = transport.send(
-            "GET", baseUrl + "/bsv20/" + address + "/balance", null, null);
+            "GET", baseUrl + "/bsv20/" + ScriptUtils.requirePathAddress(address) + "/balance", null, null);
         requireOk(resp, what);
         Object parsed = parseJson(resp.body(), what);
         if (!(parsed instanceof List<?> rows)) {
