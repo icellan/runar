@@ -1608,9 +1608,7 @@ jobs:
             compilers/go/go.sum
             conformance/go.sum
       - name: Install elan
-        run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install-elan.sh
       - name: Restore elan toolchain cache
         uses: actions/cache/restore@v4
         with:
