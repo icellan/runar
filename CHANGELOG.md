@@ -90,6 +90,15 @@ keeps the script it was created with. This list is not complete.
 - `runar-zig` is installed as a path dependency on a checkout. The documented release archive URL named a tag that no
   release creates, and the repository root is not a Zig package.
 
+### All compilers: a string literal with an escape is refused (F-0426)
+
+- **BREAKING:** a `\` in a string literal of a `.runar.rs`, `.runar.rb` or `.runar.zig` source is refused, as it
+  already was in the other formats. Several compilers dropped the backslash and kept the next character, so `"a\bcd"`
+  compiled to the bytes `ab cd`.
+- **BREAKING:** the TypeScript, Go, Rust, Zig and Ruby compilers refuse a bare string in a `.runar.java` source, as the
+  Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
+  `ByteString.fromHex("0000")`.
+
 ### `TestContract` runs the compiled script too (F-0214)
 
 - **BREAKING (`runar-testing`):** `TestContract.call` used to run the contract in the interpreter only, so a test could

@@ -368,6 +368,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 if source[pos] == "\\" and (pos + 1 >= length or source[pos + 1] in "\r\n"):
                     break
                 if source[pos] == "\\" and pos + 1 < length:
+                    val_chars.append(source[pos])  # F-0426: an escape keeps its backslash (never read as a hex digit)
                     pos += 1
                     col += 1
                     val_chars.append(source[pos])

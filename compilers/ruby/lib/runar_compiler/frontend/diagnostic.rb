@@ -258,6 +258,11 @@ module RunarCompiler
     JAVA_GENERIC_NEW =
       "type arguments are not supported after 'new' (generic array creation is not legal Java)"
 
+    # F-0426: a .runar.java string literal outside `fromHex("...")` and `asm("...", ...)`.
+    # Java reads it as text; it used to compile as hex bytes.
+    JAVA_BARE_STRING =
+      'bare String literals are not allowed in contracts; use ByteString.fromHex("...")'
+
     # F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
     # byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
     # erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")`

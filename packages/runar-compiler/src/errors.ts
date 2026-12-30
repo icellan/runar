@@ -191,6 +191,13 @@ export function staticMethodMessage(name: string): string {
 export const JAVA_GENERIC_NEW =
   "type arguments are not supported after 'new' (generic array creation is not legal Java)";
 
+/**
+ * F-0426: a .runar.java string literal outside `fromHex("...")` and `asm("...", ...)`.
+ * Java reads it as text; it used to compile as hex bytes.
+ */
+export const JAVA_BARE_STRING =
+  'bare String literals are not allowed in contracts; use ByteString.fromHex("...")';
+
 export const JAVA_FROM_HEX_RECEIVER =
   'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")';
 

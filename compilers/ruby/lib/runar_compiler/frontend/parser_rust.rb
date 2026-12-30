@@ -454,6 +454,7 @@ module RunarCompiler
           val = +""
           while pos < n && source[pos] != '"'
             if source[pos] == "\\"
+              val << source[pos] # F-0426: an escape keeps its backslash (never read as a hex digit)
               pos += 1
               col += 1
               val << source[pos] if pos < n

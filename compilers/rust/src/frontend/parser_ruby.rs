@@ -781,7 +781,8 @@ fn tokenize(
                 let mut val = String::new();
                 while pos < chars.len() && chars[pos] != '\'' {
                     if chars[pos] == '\\' && pos + 1 < chars.len() {
-                        pos += 1; // skip backslash
+                        val.push(chars[pos]); // F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1;
                         val.push(chars[pos]);
                         pos += 1;
                     } else {
@@ -807,7 +808,8 @@ fn tokenize(
                 let mut val = String::new();
                 while pos < chars.len() && chars[pos] != '"' {
                     if chars[pos] == '\\' && pos + 1 < chars.len() {
-                        pos += 1; // skip backslash
+                        val.push(chars[pos]); // F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1;
                         val.push(chars[pos]);
                         pos += 1;
                     } else {

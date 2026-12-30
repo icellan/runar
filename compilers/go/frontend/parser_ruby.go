@@ -400,7 +400,8 @@ func (p *rbParser) tokenize(source string) []rbToken {
 				var val strings.Builder
 				for pos < len(line) && line[pos] != '\'' {
 					if line[pos] == '\\' && pos+1 < len(line) {
-						pos++ // skip backslash
+						val.WriteByte(line[pos]) // F-0426: an escape keeps its backslash (never read as a hex digit)
+						pos++
 						val.WriteByte(line[pos])
 						pos++
 					} else {
@@ -425,7 +426,8 @@ func (p *rbParser) tokenize(source string) []rbToken {
 				var val strings.Builder
 				for pos < len(line) && line[pos] != '"' {
 					if line[pos] == '\\' && pos+1 < len(line) {
-						pos++ // skip backslash
+						val.WriteByte(line[pos]) // F-0426: an escape keeps its backslash (never read as a hex digit)
+						pos++
 						val.WriteByte(line[pos])
 						pos++
 					} else {

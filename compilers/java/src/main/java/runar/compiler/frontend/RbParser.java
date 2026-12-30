@@ -566,6 +566,8 @@ public final class RbParser {
                     StringBuilder val = new StringBuilder();
                     while (pos < line.length() && line.charAt(pos) != '\'') {
                         if (line.charAt(pos) == '\\' && pos + 1 < line.length()) {
+                            // F-0426: an escape keeps its backslash (never read as a hex digit)
+                            val.append(line.charAt(pos));
                             pos++;
                             val.append(line.charAt(pos));
                             pos++;
@@ -588,6 +590,8 @@ public final class RbParser {
                     StringBuilder val = new StringBuilder();
                     while (pos < line.length() && line.charAt(pos) != '"') {
                         if (line.charAt(pos) == '\\' && pos + 1 < line.length()) {
+                            // F-0426: an escape keeps its backslash (never read as a hex digit)
+                            val.append(line.charAt(pos));
                             pos++;
                             val.append(line.charAt(pos));
                             pos++;

@@ -2510,6 +2510,11 @@ func (p *javaParser) parsePrimary() Expression {
 		return BigIntLiteral{Value: bi}
 
 	case javaTokString:
+		// F-0426: a string literal is only the argument of fromHex or the body
+		// of asm; Java reads any other as text, never as hex bytes.
+		if name := p.tokens[max(p.pos-2, 0)].value; p.tokens[max(p.pos-1, 0)].kind != javaTokLParen || (name != "fromHex" && name != "asm") {
+			p.addErrorAt(javaBareStringMsg, t)
+		}
 		p.advance()
 		return ByteStringLiteral{Value: t.value, SourceLocation: SourceLocation{File: p.fileName, Line: t.line, Column: t.col}}
 

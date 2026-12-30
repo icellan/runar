@@ -389,6 +389,7 @@ public final class ZigParser {
                         break;
                     }
                     if (source.charAt(pos) == '\\' && pos + 1 < n) {
+                        sb.append(source.charAt(pos)); // F-0426: an escape keeps its backslash (never read as a hex digit)
                         pos++;
                         col++;
                         sb.append(source.charAt(pos));

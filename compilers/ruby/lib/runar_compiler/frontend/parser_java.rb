@@ -1924,15 +1924,13 @@ module RunarCompiler
           return parse_number(tok.value)
         end
 
-        # String literal -- bare strings are rejected, parity with Java.
+        # String literal -- the argument of X.fromHex("hex"), which the postfix
+        # layer unwraps, or the body of asm("hex", ...). F-0426: Java reads any
+        # other as text, never as hex bytes, so it is refused.
         if tok.kind == TOK_STRING
-          # Accept string literals as ByteStringLiteral with the raw hex string
-          # when the caller is fromHex(...). Outside that context, reject.
-          # The postfix layer rewrites X.fromHex("hex") by consuming this
-          # ByteStringLiteral as the sole arg. If seen standalone, callers
-          # downstream will reject it at typecheck. We emit a ByteStringLiteral
-          # so that the common fromHex use-case works byte-for-byte with
-          # the authoritative Java parser.
+          unless @pos >= 2 && @tokens[@pos - 1].kind == TOK_LPAREN && %w[fromHex asm].include?(@tokens[@pos - 2].value)
+            @errors << Frontend.lex_error(JAVA_BARE_STRING, @file_name, tok.line, tok.col)
+          end
           advance
           return ByteStringLiteral.new(value: tok.value, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end

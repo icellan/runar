@@ -314,7 +314,8 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
         let val = '';
         while (pos < line.length && line[pos] !== '\'') {
           if (line[pos] === '\\' && pos + 1 < line.length) {
-            pos++; // skip backslash
+            val += line[pos]; // F-0426: an escape keeps its backslash (never read as a hex digit)
+            pos++;
             val += line[pos];
             pos++;
           } else {
@@ -336,7 +337,8 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
         let val = '';
         while (pos < line.length && line[pos] !== '"') {
           if (line[pos] === '\\' && pos + 1 < line.length) {
-            pos++; // skip backslash
+            val += line[pos]; // F-0426: an escape keeps its backslash (never read as a hex digit)
+            pos++;
             val += line[pos];
             pos++;
           } else {

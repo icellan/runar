@@ -412,7 +412,8 @@ fn tokenize(
             // a line break (escaped or not) or end of file is unterminated.
             while pos < chars.len() && chars[pos] != '"' && chars[pos] != '\n' && chars[pos] != '\r' {
                 if chars[pos] == '\\' && pos + 1 < chars.len() && chars[pos + 1] != '\n' && chars[pos + 1] != '\r' {
-                    pos += 1; // skip backslash
+                    val.push(chars[pos]); // F-0426: an escape keeps its backslash (never read as a hex digit)
+                    pos += 1;
                     val.push(chars[pos]);
                     pos += 1;
                 } else if chars[pos] == '\\' {

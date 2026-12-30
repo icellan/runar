@@ -518,6 +518,9 @@ const Parser = struct {
     /// F-026: the text of the one number token a unary minus has just
     /// licensed to be its negation-only minimum (`2147483648`, `128i8`).
     neg_allowed: ?[]const u8 = null,
+    /// F-0426: the text of the one string token that may be read as hex, the
+    /// first argument of `X.fromHex(` or `asm(`.
+    hex_allowed: ?[]const u8 = null,
 
     fn init(allocator: Allocator, source: []const u8, file_name: []const u8) Parser {
         var tokenizer = Tokenizer.init(source);
@@ -2265,6 +2268,7 @@ const Parser = struct {
                     const callee_is_name_chain = name_chain;
                     name_chain = false;
                     _ = self.bump();
+                    if (std.mem.eql(u8, member, "fromHex")) self.hex_allowed = self.current.text;
                     const args = self.parseArgList();
                     const arg_locs = self.last_arg_locs;
 
@@ -2483,6 +2487,7 @@ const Parser = struct {
                 switch (expr) {
                     .identifier => |id| {
                         _ = self.bump();
+                        if (std.mem.eql(u8, id, "asm")) self.hex_allowed = self.current.text;
                         const args = self.parseArgList();
                         const arg_locs = self.last_arg_locs;
                         // Java static-imported `assertThat(expr)` maps to assert.
@@ -2527,9 +2532,12 @@ const Parser = struct {
             },
             .string_literal => blk: {
                 const tok = self.bump();
-                // Bare string literals are only meaningful in ByteString.fromHex("hex"),
-                // which is rewritten in parsePostfix. Keep the raw payload here so
-                // the postfix can reinterpret it as hex.
+                // A string literal is the argument of ByteString.fromHex("hex"),
+                // which parsePostfix rewrites, or the body of asm("hex", ...).
+                // F-0426: Java reads any other as text, never as hex bytes, so
+                // it is refused.
+                const ok = if (self.hex_allowed) |p| p.ptr == tok.text.ptr else false;
+                if (!ok) self.addErrorFmtAt(tok, "{s}", .{lex_diag.JAVA_BARE_STRING});
                 break :blk Expression{ .literal_bytes = .{ .value = tok.text, .location = self.tokenSourceLoc(tok) } };
             },
             .lparen => blk: {

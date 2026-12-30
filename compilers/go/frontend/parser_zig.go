@@ -378,7 +378,7 @@ func (p *zigParser) tokenize(source string) []zigToken {
 			// a line break (escaped or not) or end of file is unterminated.
 			for pos < len(source) && peek() != '"' && peek() != '\n' && peek() != '\r' {
 				if peek() == '\\' {
-					advance() // skip backslash
+					val.WriteByte(advance()) // F-0426: an escape keeps its backslash (never read as a hex digit)
 					if pos >= len(source) || peek() == '\n' || peek() == '\r' {
 						break
 					}

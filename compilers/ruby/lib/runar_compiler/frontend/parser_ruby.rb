@@ -561,7 +561,8 @@ module RunarCompiler
             val_chars = +""
             while pos < line.length && line[pos] != "'"
               if line[pos] == "\\" && pos + 1 < line.length
-                pos += 1 # skip backslash
+                val_chars << line[pos] # F-0426: an escape keeps its backslash (never read as a hex digit)
+                pos += 1
                 val_chars << line[pos]
                 pos += 1
               else
@@ -586,7 +587,8 @@ module RunarCompiler
             val_chars = +""
             while pos < line.length && line[pos] != '"'
               if line[pos] == "\\" && pos + 1 < line.length
-                pos += 1 # skip backslash
+                val_chars << line[pos] # F-0426: an escape keeps its backslash (never read as a hex digit)
+                pos += 1
                 val_chars << line[pos]
                 pos += 1
               else

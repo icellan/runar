@@ -595,7 +595,8 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 val_chars: list[str] = []
                 while pos < len(line) and line[pos] != "'":
                     if line[pos] == "\\" and pos + 1 < len(line):
-                        pos += 1  # skip backslash
+                        val_chars.append(line[pos])  # F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1
                         val_chars.append(line[pos])
                         pos += 1
                     else:
@@ -616,7 +617,8 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 val_chars = []
                 while pos < len(line) and line[pos] != '"':
                     if line[pos] == "\\" and pos + 1 < len(line):
-                        pos += 1  # skip backslash
+                        val_chars.append(line[pos])  # F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1
                         val_chars.append(line[pos])
                         pos += 1
                     else:

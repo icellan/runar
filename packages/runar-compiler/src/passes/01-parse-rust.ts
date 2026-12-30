@@ -214,7 +214,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
       advance(); // consume opening quote
       while (pos < source.length && peek() !== '"') {
         if (peek() === '\\') {
-          advance(); // skip backslash
+          val += advance(); // F-0426: an escape keeps its backslash (never read as a hex digit)
           if (pos >= source.length) break;
           val += advance(); // take escaped char
         } else {

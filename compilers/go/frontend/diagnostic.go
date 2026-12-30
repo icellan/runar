@@ -208,6 +208,9 @@ func StaticMethodMsg(name string) string {
 // creation"), and the arguments used to be skipped.
 const JavaGenericNewMsg = "type arguments are not supported after 'new' (generic array creation is not legal Java)"
 
+// javaBareStringMsg is F-0426: a .runar.java string literal outside fromHex("...") and asm("...", ...).
+const javaBareStringMsg = `bare String literals are not allowed in contracts; use ByteString.fromHex("...")`
+
 // JavaFromHexReceiverMsg is F-0363: a .runar.java `x.fromHex("...")` whose
 // receiver is not a Rúnar byte-string type (`T` or `runar.lang.types.T`). The
 // literal fold used to erase any receiver, so `pk.fromHex("..")` or

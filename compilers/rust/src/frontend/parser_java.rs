@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_BARE_STRING, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -2307,12 +2307,16 @@ impl<'a> JavaParser<'a> {
                 Some(Expression::BoolLiteral { value: false })
             }
             TokenType::StringLit(s) => {
-                // String literals are only legal as the argument to
-                // `<X>.fromHex("hex")` in the Rúnar subset. We accept them
-                // here as `ByteStringLiteral` and let the validator / type
-                // checker reject any free-standing string usage — matches
-                // the Go/Python/Ruby parser behaviour. `promote_literal_calls`
-                // unwraps the `fromHex(...)` wrapper after the postfix parse.
+                // A string literal is the argument of `<X>.fromHex("hex")`
+                // (`promote_literal_calls` unwraps it after the postfix parse)
+                // or the body of `asm("hex", ...)`. F-0426: Java reads any
+                // other as text, never as hex bytes, so it is refused.
+                let is_hex = self.pos >= 2
+                    && self.tokens[self.pos - 1].typ == TokenType::LParen
+                    && matches!(&self.tokens[self.pos - 2].typ, TokenType::Ident(n) if n == "fromHex" || n == "asm");
+                if !is_hex {
+                    self.error(JAVA_BARE_STRING);
+                }
                 let lit_loc = self.loc();
                 self.advance();
                 Some(Expression::ByteStringLiteral { value: s, source_location: Some(lit_loc) })

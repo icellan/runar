@@ -52,6 +52,7 @@ import {
   JAVA_EXTRA_TOP_LEVEL_DECLARATION,
   JAVA_ASSERT_STATEMENT,
   javaMethodWithoutBody,
+  JAVA_BARE_STRING,
   JAVA_FROM_HEX_RECEIVER,
   JAVA_GENERIC_NEW,
   staticMethodMessage,
@@ -1526,12 +1527,13 @@ class JavaParser {
         this.advance();
         return { kind: 'bigint_literal', value: 0n };
       case 'string':
-        // Bare string literals only appear as the argument to X.fromHex("...")
-        // in the Rúnar subset. We represent them as ByteStringLiteral; the
-        // buildCallExpr helper above unwraps them when the callee is fromHex.
-        // If a bare string appears anywhere else, the validator will catch
-        // it (bytestring in a non-ByteString context fails typecheck) and
-        // we emit an error below for immediate diagnostic clarity.
+        // A string literal is the argument of X.fromHex("...") or the body of
+        // asm("...", ...); the buildCallExpr helper above unwraps fromHex.
+        // F-0426: anywhere else it is refused. Java reads it as text, and
+        // `b.equals("0000")` used to compile as a comparison with two bytes.
+        if (!(this.lookahead(-1).type === '(' && /^(fromHex|asm)$/.test(this.lookahead(-2).value))) {
+          this.errorAt(t, JAVA_BARE_STRING);
+        }
         this.advance();
         return { kind: 'bytestring_literal', value: t.value, sourceLocation: { file: this.file, line: t.line, column: t.column } };
       case 'this':

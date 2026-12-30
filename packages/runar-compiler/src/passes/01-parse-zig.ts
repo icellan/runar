@@ -164,7 +164,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Z
       // line break (escaped or not) or end of file is unterminated.
       while (pos < source.length && peek() !== '"' && peek() !== '\n') {
         if (peek() === '\\') {
-          advance();
+          value += advance(); // F-0426: an escape keeps its backslash (never read as a hex digit)
           if (peek() === '\n' || peek() === '') break;
           value += advance();
         } else {
