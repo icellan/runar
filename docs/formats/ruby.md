@@ -378,7 +378,7 @@ The `runar-lang` gem (`packages/runar-rb/`) provides:
 - **Signature checks**: `check_sig`, `verify_wots`, `verify_slh_dsa_*` (real verification over the arguments; `check_sig` uses a fixed test message); `check_preimage` (stubbed, always returns true)
 - **Real hashes**: `hash160`, `hash256`, `sha256`, `ripemd160` (via `digest`/`openssl`)
 - **Real EC**: `ec_add`, `ec_mul`, `ec_mul_gen`, `ec_negate`, `ec_on_curve`, etc. (pure Ruby secp256k1)
-- **Math**: `safediv`, `sqrt_`, `gcd_`, `clamp`, `sign_`, `pow_`, `mul_div`, `percent_of`, `log2_`
+- **Math**: `safediv`, `sqrt`, `gcd`, `clamp`, `sign`, `pow`, `mul_div`, `percent_of`, `log2`
 
 Zero external dependencies. EC operations use pure Ruby integer arithmetic with secp256k1 curve parameters.
 

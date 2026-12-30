@@ -1033,6 +1033,11 @@ and weak-coverage-kind policies.
 
 - **TypeScript SDK: an OP_PUSHDATA4 length of 0x80000000 or more was read as negative** in the inscription envelope walker and the state decoder. `findInscriptionEnvelope` (and so `parseInscriptionEnvelope`, `stripInscriptionEnvelope`, `RunarContract.fromUtxo` and `fromTxId`) could loop forever or report a phantom envelope, and `deserializeState` could return field values for a state section the contract's own script rejects. Such a length now reads as a push past the end of the script: no envelope is found and `deserializeState` throws. The same class was fixed in `findCodesepOffsets`, `findLastOpReturn` and `readScriptElement` earlier. The other six SDKs hold the length in a 64-bit or arbitrary-precision integer (on 64-bit platforms) and are unaffected. Tests in `pushdata4-unsigned-length.test.ts`.
 
+### Documentation and spec corrections
+
+- The Ruby format guide, the README Zig P2PKH snippet and `examples/java/README.md` match the tree again; the whitepaper
+  carries a status note saying it describes an earlier state (F-0871).
+
 ## [1.0.0-rc.1] — 2026-06-22
 
 First release candidate for 1.0.0. All seven compiler and SDK tiers are unified

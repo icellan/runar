@@ -1,5 +1,8 @@
 # Gate 0 Re-evaluation: STARK vs Groth16 On-chain Verification
 
+> **Status (December 2026).** A historical design evaluation. Its statements about gaps, script limits and module
+> status describe the project when it was written. For current behaviour read `spec/` and the code.
+
 ## Overview
 
 This document evaluates and compares two verification paths for on-chain BSVM proof

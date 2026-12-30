@@ -164,15 +164,15 @@ const runar = @import("runar");
 pub const P2PKH = struct {
     pub const Contract = runar.SmartContract;
 
-    pub_key_hash: runar.Addr,
+    pubKeyHash: runar.Addr,
 
-    pub fn init(pub_key_hash: runar.Addr) P2PKH {
-        return .{ .pub_key_hash = pub_key_hash };
+    pub fn init(pubKeyHash: runar.Addr) P2PKH {
+        return .{ .pubKeyHash = pubKeyHash };
     }
 
-    pub fn unlock(self: *const P2PKH, sig: runar.Sig, pub_key: runar.PubKey) void {
-        runar.assert(runar.hash160(pub_key) == self.pub_key_hash);
-        runar.assert(runar.checkSig(sig, pub_key));
+    pub fn unlock(self: *const P2PKH, sig: runar.Sig, pubKey: runar.PubKey) void {
+        runar.assert(runar.bytesEq(runar.hash160(pubKey), self.pubKeyHash));
+        runar.assert(runar.checkSig(sig, pubKey));
     }
 };
 ```

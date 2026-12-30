@@ -5,10 +5,9 @@ subdirectory with a `.runar.java` extension and a JUnit 5 test class.
 
 ## Status
 
-**Phase 1 — one example.** Only `p2pkh/P2PKH.runar.java` is committed,
-as a surface-level sanity check that the runar-java SDK exposes enough
-shape to compile a real contract. The full port of the existing
-example set (30+ contracts) lands in milestone 12.
+The contracts live under `src/main/java/runar/examples/`, one directory per
+example, and the JUnit tests under `src/test/java/runar/examples/`. The set of
+examples is whatever those directories hold.
 
 ## Build & Test
 
@@ -18,6 +17,5 @@ cd examples/java
 ./gradlew test      # runs JUnit 5
 ```
 
-The `.runar.java` files compile with `javac` directly — Rúnar treats
-them as plain Java source until the compiler frontend (milestone 3)
-reads them for AST extraction.
+The `.runar.java` files compile with `javac` directly. The Rúnar compilers read
+the same files for AST extraction.
