@@ -1737,8 +1737,12 @@ public X(byte[] bytes);
 public static X fromHex(String hex);
 ```
 
-`RabinPubKey` and `RabinSig` wrap a `BigInteger` and have no `byte[]`
-constructor. Their hex is little-endian, as a Script number.
+`RabinPubKey` and `RabinSig` have neither of these. They wrap a
+`BigInteger` (`new RabinPubKey(n)`, `value()`), and a contract argument of
+either type is that `BigInteger`: the SDK writes its script bytes, which are
+little-endian. The hex form of a number is big-endian, so read it with
+`new BigInteger(hex, 16)`. Raw Rabin bytes from another SDK are
+little-endian: reverse them before you make a `BigInteger` from them.
 
 `SigHashPreimage` additionally exposes `byte[] bytes()` as a synonym
 for `toByteArray()`.

@@ -209,9 +209,9 @@ keeps the script it was created with. This list is not complete.
   counts. `signers()` returns a copy, not a live view (F-1758).
 - `RunarContract.fromUtxo` and `fromTxId` read back the inscription of the deployed script, as the other six SDKs do.
   `inscription()` was null after a restore, and `lockingScript()` left the inscription out (F-1710).
-- **BREAKING:** `RabinPubKey.fromHex`, `RabinSig.fromHex` and both `toHex` methods are little-endian, as Rabin bytes are
-  in the other SDKs and in Script. They were big-endian, and `toHex` could give an odd number of digits that `fromHex`
-  refused. If you pass big-endian hex to `fromHex`, reverse its bytes (F-0564).
+- **BREAKING:** `RabinPubKey.fromHex`, `RabinSig.fromHex` and both `toHex` methods are removed. No other SDK has them,
+  and `toHex` could give an odd number of digits that `fromHex` refused. For the same big-endian hex, use
+  `new RabinPubKey(new BigInteger(hex, 16))` and `value().toString(16)` (F-0564).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
