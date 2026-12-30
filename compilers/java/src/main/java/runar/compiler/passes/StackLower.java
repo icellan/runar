@@ -3366,6 +3366,10 @@ public final class StackLower {
                 lowerRight(bindingName, args, idx, lastUses);
                 return;
             }
+            if ("__array_access".equals(funcName)) {
+                lowerArrayAccess(bindingName, args, idx, lastUses);
+                return;
+            }
             if ("reverseBytes".equals(funcName)) {
                 lowerReverseBytes(bindingName, args, idx, lastUses);
                 return;
@@ -3773,6 +3777,62 @@ public final class StackLower {
             // unless the remainder is empty (OP_0 OP_EQUALVERIFY consumes it).
             emitOp(new PushOp(PushValue.of(0)));
             emitOp(new OpcodeOp("OP_EQUALVERIFY"));
+
+            sm.push(bindingName);
+            trackDepth();
+        }
+
+        /**
+         * {@code __array_access(data, index)}: the unsigned value of the byte
+         * of data at index (F-1420). OP_SPLIT fails when index is negative or
+         * past the end, and the second one when index is the length.
+         *
+         * <pre>
+         *   OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP &lt;00&gt; OP_CAT OP_BIN2NUM
+         * </pre>
+         */
+        void lowerArrayAccess(String bindingName, List<String> args, int idx,
+                              Map<String, Integer> lastUses) {
+            if (args.size() < 2) {
+                throw new RuntimeException("__array_access requires 2 arguments (object, index)");
+            }
+            String data = args.get(0);
+            String index = args.get(1);
+
+            bringToTop(data, operandConsume(data, args, idx, lastUses));
+            bringToTop(index, operandConsume(index, args, idx, lastUses));
+
+            // [data, index] -> [left, right]
+            sm.pop();
+            sm.pop();
+            emitOp(new OpcodeOp("OP_SPLIT"));
+            sm.push("");
+            sm.push("");
+
+            // [left, right] -> [right]
+            emitOp(new NipOp());
+            sm.pop();
+            String rightPart = sm.pop();
+            sm.push(rightPart);
+
+            emitOp(new PushOp(PushValue.of(1)));
+            sm.push("");
+
+            // [right, 1] -> [byte, rest]
+            sm.pop();
+            sm.pop();
+            emitOp(new OpcodeOp("OP_SPLIT"));
+            sm.push("");
+            sm.push("");
+
+            // [byte, rest] -> [byte]
+            emitOp(new DropOp());
+            sm.pop();
+            sm.pop();
+            sm.push("");
+
+            emitUnsignedBin2Num();
+            sm.pop();
 
             sm.push(bindingName);
             trackDepth();

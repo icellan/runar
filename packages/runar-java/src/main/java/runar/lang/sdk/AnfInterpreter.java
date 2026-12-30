@@ -1711,6 +1711,18 @@ public final class AnfInterpreter {
                 }
                 return h.substring(s * 2, s * 2 + len * 2);
             }
+            // F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+            // script fails when there is no byte at `i`; it does not wrap or clamp.
+            case "__array_access": {
+                String h = asString(args.get(0));
+                BigInteger index = toBigInt(args.get(1));
+                int size = h.length() / 2;
+                if (index.signum() < 0 || index.compareTo(BigInteger.valueOf(size)) >= 0) {
+                    throw new ArithmeticException("index " + index + " is outside a ByteString of " + size + " bytes");
+                }
+                int at = index.intValue() * 2;
+                return new BigInteger(h.substring(at, at + 2), 16);
+            }
             case "reverseBytes": {
                 String h = asString(args.get(0));
                 // D12: the compiled script reverses only the first 520 bytes,

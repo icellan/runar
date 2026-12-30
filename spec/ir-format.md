@@ -276,7 +276,7 @@ Call a built-in function.
 Three `func` names are compiler-internal rather than built-ins:
 
 - `super` appears in the `constructor` method. The constructor is emitted as a non-public method named `constructor`: one load per `super` argument (`load_prop` when the parameter has a property's name, otherwise `load_param`), the `super` call, then a load of the same form and an `update_prop` per `this.x = x` assignment (section 8).
-- `__array_access` reads an element by index, with `args` `[object, index]`.
+- `__array_access` reads one byte of a `ByteString` as an unsigned number, with `args` `[object, index]` (see `semantics.md`, section 3.10). `FixedArray` elements never reach the ANF; pass 3b expands them.
 - `computeStateOutput`, `args` `[preimage, stateScript, newAmount]`, builds the serialized continuation output of a single-output stateful method.
 
 ### 4.7 `method_call`

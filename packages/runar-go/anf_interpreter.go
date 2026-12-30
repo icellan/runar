@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/ripemd160"
@@ -1498,6 +1499,22 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 				"start %d, length %d is outside a %d-byte value", start, length, len(h)/2)})
 		}
 		return h[start*2 : start*2+length*2]
+
+	// F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+	// script fails when there is no byte at `i`; it does not wrap or clamp.
+	case "__array_access":
+		h := anfToString(args[0])
+		index, size := anfToBigInt(args[1]), int64(len(h)/2)
+		if index.Sign() < 0 || index.Cmp(big.NewInt(size)) >= 0 {
+			panic(&ScriptOpcodeError{Opcode: "OP_SPLIT", Message: fmt.Sprintf(
+				"index %s is outside a ByteString of %d bytes", index, size)})
+		}
+		at := index.Int64() * 2
+		b, err := strconv.ParseUint(h[at:at+2], 16, 8)
+		if err != nil {
+			panic(&ScriptOpcodeError{Opcode: "OP_SPLIT", Message: "a ByteString must be hex"})
+		}
+		return big.NewInt(int64(b))
 
 	case "reverseBytes":
 		h := anfToString(args[0])

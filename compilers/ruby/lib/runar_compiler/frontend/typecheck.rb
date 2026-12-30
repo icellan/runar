@@ -1515,8 +1515,10 @@ module RunarCompiler
       # An index chain is an element only while it stays inside the root
       # property's declared FixedArray nesting: +this.arr[i][0n] = v+ on a 1-D
       # +arr+ indexes a bigint, which is not an lvalue, and was lowered as a
-      # read the same way. Refused here when the root is a FixedArray
-      # property; any other index root keeps the validator's N-002 diagnostic.
+      # read the same way. A byte +b[i]+ of a ByteString is not an lvalue
+      # either (F-1420). For +=+ and +op=+ the validator refuses every root
+      # that is not a FixedArray property first (N-002); an increment or a
+      # decrement is refused here.
       def refuse_non_lvalue_write(target)
         if target.is_a?(IndexAccessExpr)
           depth = 0
@@ -1525,15 +1527,13 @@ module RunarCompiler
             depth += 1
             root = root.object
           end
-          return unless root.is_a?(PropertyAccessExpr)
-
-          type = @prop_types[root.property].to_s
+          type = root.is_a?(PropertyAccessExpr) ? @prop_types[root.property].to_s : ""
           nesting = 0
           while type.end_with?("[]")
             nesting += 1
             type = type[0..-3]
           end
-          add_error(INVALID_ASSIGNMENT_TARGET) if nesting.positive? && depth > nesting
+          add_error(INVALID_ASSIGNMENT_TARGET) if nesting.zero? || depth > nesting
           return
         end
         return if target.is_a?(Identifier) || target.is_a?(PropertyAccessExpr)
@@ -1911,13 +1911,16 @@ module RunarCompiler
         when IndexAccessExpr
           obj_type = infer_expr_type(expr.object, env)
           index_type = infer_expr_type(expr.index, env)
-          # `this[0]` split the empty `this` placeholder: the script could
-          # never succeed.
-          add_error("Cannot index a value of type '<this>'") if obj_type == "<this>"
           unless Frontend.bigint_family?(index_type)
             add_error("array index must be bigint, got '#{index_type}'")
           end
           return obj_type[0..-3] if obj_type.end_with?("[]")
+          # F-1420: `b[i]` is the unsigned value of the byte at `i`.
+          return "bigint" if Frontend.byte_family?(obj_type)
+
+          # Only a ByteString and a FixedArray have elements: `n[0n]` split the
+          # bytes of a number, and `this[0]` those of an empty placeholder.
+          add_error("Cannot index a value of type '#{obj_type}'") unless obj_type == "<unknown>"
           "<unknown>"
 
         when IncrementExpr

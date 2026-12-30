@@ -79,6 +79,7 @@ RabinSig RabinPubKey
 - No character encoding semantics -- purely binary data.
 - Constructed via `toByteString('hex...')`.
 - Supports concatenation (`+` operator maps to `OP_CAT`), slicing (via built-in functions `split(data, index)`, `left(data, len)`, `right(data, len)`, `substr(data, start, len)`), and length (`len()`).
+- `data[i]` reads the byte at index `i` as an unsigned `bigint`; the script fails when there is none. A byte cannot be assigned.
 
 ### 2.2 Domain Types
 
@@ -345,6 +346,15 @@ let result = checkSig(sig, pk);   // inferred: boolean
     e1 : ByteString    e2 : ByteString
     ─────────────────────────────────────
     e1 + e2 : ByteString
+
+                    Index
+    e : FixedArray<T, N>    i : bigint
+    ──────────────────────────────────
+    e[i] : T
+
+    e : ByteString    i : bigint
+    ────────────────────────────
+    e[i] : bigint
 ```
 
 ### 3.3 Overloaded `+` Operator

@@ -156,6 +156,21 @@ function unary(op: string, a: unknown): unknown {
   throw new Error(`operator ${op} has no Script counterpart for ${typeof a}`);
 }
 
+/**
+ * `data[i]`: the unsigned value of one byte of a ByteString, which is a hex
+ * string here. The script fails when there is no byte at `i` (F-1420). Anything
+ * else, a FixedArray included, keeps JavaScript's element.
+ */
+function index(object: any, key: unknown): unknown {
+  if (typeof object !== 'string' || !(isItem(key) || typeof key === 'number')) return object[key as never];
+  const i = typeof key === 'number' ? BigInt(key) : numberOf(key);
+  const bytes = hexBytes(object);
+  if (i < 0n || i >= BigInt(bytes.length)) {
+    throw new Error(`index ${i} is outside a ByteString of ${bytes.length} bytes`);
+  }
+  return BigInt(bytes[Number(i)]!);
+}
+
 // ---------------------------------------------------------------------------
 // Contract classes
 // ---------------------------------------------------------------------------
@@ -207,6 +222,7 @@ export function requireScriptOperators(cls: { name: string }): void {
 export const scriptOperators = {
   binary,
   unary,
+  index,
   contract,
   /** An argument a builtin reads as a number. */
   number: (a: unknown): unknown => (a instanceof RawNumber ? numberOf(a) : a),

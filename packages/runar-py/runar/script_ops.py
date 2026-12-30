@@ -8,7 +8,7 @@ Python and -122 on chain, ``-7 // 2`` is -4 in Python and -3 on chain.
 
 ``apply_script_operators`` runs when a contract class is defined. It re-reads
 the class's source and recompiles its methods with those operators (and ``**``,
-which is the ``pow`` builtin) calling the functions below. Contract source,
+which is the ``pow`` builtin) and ``data[i]`` calling the functions below. Contract source,
 argument types and results do not change: values stay plain ``int`` / ``bytes``.
 Only the contract's own methods are affected; test code keeps Python's
 operators.
@@ -163,6 +163,18 @@ def power(a: Any, b: Any) -> Any:
     return pow_(_numeric(a), _numeric(b))
 
 
+def index(obj: Any, key: Any) -> Any:
+    """``data[i]`` on a ByteString is one unsigned byte. The script fails when
+    there is no byte at ``i``; ``data[-1]`` is not the last one (F-1420). Any
+    other object, a FixedArray included, keeps Python's element."""
+    if isinstance(obj, bytes) and _is_number(key):
+        i = _numeric(key)
+        if not 0 <= i < len(obj):
+            raise ValueError(f'index {i} is outside a ByteString of {len(obj)} bytes')
+        return obj[i]
+    return obj[key]
+
+
 class Operand:
     """The right-hand side of an augmented assignment in a rewritten method.
 
@@ -211,6 +223,12 @@ class _Rewriter(ast.NodeTransformer):
     def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.expr:
         self.generic_visit(node)
         return self._call(node, 'invert', node.operand) if isinstance(node.op, ast.Invert) else node
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        self.generic_visit(node)
+        if not isinstance(node.ctx, ast.Load) or isinstance(node.slice, (ast.Slice, ast.Tuple)):
+            return node
+        return self._call(node, 'index', node.value, node.slice)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.stmt:
         self.generic_visit(node)

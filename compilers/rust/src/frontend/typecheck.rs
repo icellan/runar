@@ -893,8 +893,10 @@ impl<'a> TypeChecker<'a> {
     /// An index chain is an element only while it stays inside the root
     /// property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
     /// `arr` indexes a bigint, which is not an lvalue, and was lowered as a
-    /// read the same way. Refused here when the root is a FixedArray
-    /// property; any other index root keeps the validator's N-002 diagnostic.
+    /// read the same way. A byte `b[i]` of a ByteString is not an lvalue
+    /// either (F-1420). For `=` and `op=` the validator refuses every root
+    /// that is not a FixedArray property first (N-002); `++` and `--` are
+    /// refused here.
     fn refuse_non_lvalue_write(&mut self, target: &Expression) {
         match target {
             Expression::IndexAccess { .. } => {
@@ -904,16 +906,19 @@ impl<'a> TypeChecker<'a> {
                     depth += 1;
                     root = object.as_ref();
                 }
-                if let Expression::PropertyAccess { property, .. } = root {
-                    let mut typ = self.prop_types.get(property).map(|t| t.as_str()).unwrap_or("");
-                    let mut nesting = 0usize;
-                    while let Some(inner) = typ.strip_suffix("[]") {
-                        nesting += 1;
-                        typ = inner;
+                let mut typ = match root {
+                    Expression::PropertyAccess { property, .. } => {
+                        self.prop_types.get(property).map(|t| t.as_str()).unwrap_or("")
                     }
-                    if nesting > 0 && depth > nesting {
-                        self.add_error(INVALID_ASSIGNMENT_TARGET);
-                    }
+                    _ => "",
+                };
+                let mut nesting = 0usize;
+                while let Some(inner) = typ.strip_suffix("[]") {
+                    nesting += 1;
+                    typ = inner;
+                }
+                if nesting == 0 || depth > nesting {
+                    self.add_error(INVALID_ASSIGNMENT_TARGET);
                 }
                 return;
             }
@@ -1591,12 +1596,6 @@ terminal (no state mutation)",
                 let obj_type = self.infer_expr_type(object, env);
                 let index_type = self.infer_expr_type(index, env);
 
-                // `this[0]` split the empty `this` placeholder: the script
-                // could never succeed.
-                if obj_type == "<this>" {
-                    self.add_error("Cannot index a value of type '<this>'");
-                }
-
                 if !is_bigint_family(&index_type) {
                     self.add_error(format!(
                         "Array index must be bigint, got '{}'",
@@ -1608,6 +1607,17 @@ terminal (no state mutation)",
                     return obj_type[..obj_type.len() - 2].to_string();
                 }
 
+                // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+                if is_bytestring_subtype(&obj_type) {
+                    return "bigint".to_string();
+                }
+
+                // Only a ByteString and a FixedArray have elements: `n[0n]`
+                // split the bytes of a number, and `this[0]` those of an empty
+                // placeholder.
+                if obj_type != "<unknown>" {
+                    self.add_error(format!("Cannot index a value of type '{}'", obj_type));
+                }
                 "<unknown>".to_string()
             }
 

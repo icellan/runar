@@ -1124,6 +1124,16 @@ module Runar
 
           hex_str[start * 2, length * 2]
 
+        # F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+        # script fails when there is no byte at `i`; it does not wrap or clamp.
+        when '__array_access'
+          hex_str = (args[0] || '').to_s
+          index = to_int(args[1])
+          size = hex_str.length / 2
+          raise "index #{index} is outside a ByteString of #{size} bytes" if index.negative? || index >= size
+
+          hex_str[index * 2, 2].to_i(16)
+
         when 'reverseBytes'
           hex_str = (args[0] || '').to_s
           # D12: the compiled script reverses only the first 520 bytes, so a

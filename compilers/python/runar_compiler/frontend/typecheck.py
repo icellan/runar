@@ -1073,23 +1073,22 @@ class _TypeChecker:
         An index chain is an element only while it stays inside the root
         property's declared FixedArray nesting: ``this.arr[i][0n] = v`` on a
         1-D ``arr`` indexes a bigint, which is not an lvalue, and was lowered
-        as a read the same way. Refused here when the root is a FixedArray
-        property; any other index root keeps the validator's N-002
-        diagnostic."""
+        as a read the same way. A byte ``b[i]`` of a ByteString is not an
+        lvalue either (F-1420). For ``=`` and ``op=`` the validator refuses
+        every root that is not a FixedArray property first (N-002); ``++`` and
+        ``--`` are refused here."""
         if isinstance(target, IndexAccessExpr):
             depth = 0
             root = target
             while isinstance(root, IndexAccessExpr):
                 depth += 1
                 root = root.object
-            if not isinstance(root, PropertyAccessExpr):
-                return
-            typ = self.prop_types.get(root.property, "")
+            typ = self.prop_types.get(root.property, "") if isinstance(root, PropertyAccessExpr) else ""
             nesting = 0
             while typ.endswith("[]"):
                 nesting += 1
                 typ = typ[:-2]
-            if nesting > 0 and depth > nesting:
+            if nesting == 0 or depth > nesting:
                 self._add_error(INVALID_ASSIGNMENT_TARGET)
             return
         if isinstance(target, (Identifier, PropertyAccessExpr)):
@@ -1657,14 +1656,17 @@ class _TypeChecker:
         if isinstance(expr, IndexAccessExpr):
             obj_type = self._infer_expr_type(expr.object, env)
             index_type = self._infer_expr_type(expr.index, env)
-            # `this[0]` split the empty `this` placeholder: the script could
-            # never succeed.
-            if obj_type == "<this>":
-                self._add_error("Cannot index a value of type '<this>'")
             if not is_bigint_family(index_type):
                 self._add_error(f"array index must be bigint, got '{index_type}'")
             if obj_type.endswith("[]"):
                 return obj_type[:-2]
+            # F-1420: `b[i]` is the unsigned value of the byte at `i`.
+            if is_byte_family(obj_type):
+                return "bigint"
+            # Only a ByteString and a FixedArray have elements: `n[0n]` split
+            # the bytes of a number, and `this[0]` those of an empty placeholder.
+            if obj_type != "<unknown>":
+                self._add_error(f"Cannot index a value of type '{obj_type}'")
             return "<unknown>"
 
         if isinstance(expr, IncrementExpr):

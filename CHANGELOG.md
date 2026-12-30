@@ -100,6 +100,21 @@ keeps the script it was created with. This list is not complete.
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.
 
+### All compilers: `data[i]` on a ByteString is defined (F-1420)
+
+- `data[i]` on a `ByteString` (or `PubKey`, `Sha256`, ...) is the unsigned value, 0 to 255, of the byte at index `i`,
+  typed `bigint`. The script fails when there is no byte at `i`. All seven compilers emit the same script. Before, the
+  Ruby, Java and Zig compilers refused it, and the other four gave it no type, so `data[0n] === 1n` did not compile.
+  A script that compiled before does not change.
+- **BREAKING (source):** these compiled in the TypeScript, Go, Rust and Python compilers and are now refused, because a
+  byte is a number: `const b: ByteString = data[i]`, `assert(data[i])`, `!data[i]`. Write `substr(data, i, 1n)` for the
+  first and `data[i] !== 0n` for the others. Indexing a value that is neither a `ByteString` nor a `FixedArray` is
+  refused too, for example `cells[0n][1n]` on a `FixedArray<bigint, 2>`.
+- Fixed: the SDKs' ANF interpreters evaluate `data[i]`. The Go, Python and Java ones left the state field empty; the
+  TypeScript, Rust, Ruby and Zig ones refused the call.
+- Fixed (native tests): `data[i]` in a contract run as native code is the byte the script reads. In TypeScript and Ruby
+  it was one hex digit, and in Python `data[-1]` was the last byte, where the script fails.
+
 ### All compilers: source map covers a statement after a helper call (F-0622)
 
 - After a call to a private helper that adds an output, the rest of the statement had no line in the source map of the

@@ -107,6 +107,18 @@ module Runar
         hex(interpreter.scriptnum_invert_bytes([a].pack('H*').bytes))
       end
 
+      # `data[i]` on a ByteString, which is a hex String: the unsigned value of
+      # one byte. The script fails when there is no byte at `i` (F-1420).
+      def byte_at(data, index)
+        index.refuse if index.is_a?(RawNumber)
+        bytes = [data].pack('H*').bytes
+        unless index.between?(0, bytes.length - 1)
+          raise "index #{index} is outside a ByteString of #{bytes.length} bytes"
+        end
+
+        bytes[index]
+      end
+
       # The numeric value OP_NUM2BIN and OP_BIN2NUM (`pack`) take from a stack
       # item. They are the numeric opcodes that accept a non-minimal encoding.
       def num2bin_operand(value)
@@ -209,6 +221,8 @@ module Runar
       end
 
       def script_operators?(source)
+        return true if Ripper.sexp(source).flatten.include?(:aref)
+
         Ripper.lex(source).any? do |_, type, token, _|
           type == :on_op && OPERATORS.include?(token.delete_suffix('='))
         end
@@ -216,7 +230,7 @@ module Runar
 
       def host_operators?(method)
         iseq = RubyVM::InstructionSequence.of(method)
-        !iseq.nil? && iseq.disasm.match?(%r{mid:(<<|>>|&|\||\^|~|/|%|\*\*)[,>]})
+        !iseq.nil? && iseq.disasm.match?(%r{mid:(<<|>>|&|\||\^|~|/|%|\*\*|\[\])[,>]})
       end
 
       # Refining Integer slows its operators a little process-wide, so do it only
@@ -237,6 +251,9 @@ module Runar
           refine String do
             %w[& | ^].each { |op| define_method(op) { |other| ScriptOps.bitwise_hex(op, self, other) } }
             define_method(:~) { ScriptOps.invert_hex(self) }
+            define_method(:[]) do |*args|
+              args.length == 1 && ScriptOps.number?(args[0]) ? ScriptOps.byte_at(self, args[0]) : super(*args)
+            end
           end
         end)
       end

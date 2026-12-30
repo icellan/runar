@@ -3,8 +3,8 @@
  * expression, or for indexing a ByteString.
  *
  * Proves: the two spec statements exist.
- * Does not prove: the behaviour (f0170-postfix-old-value-parity covers ++/--),
- * and does not define ByteString indexing, which is still undecided.
+ * Does not prove: the behaviour (f0170-postfix-old-value-parity covers ++/--,
+ * f1420-bytestring-index-parity covers ByteString indexing).
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ describe('F-1421: spec rules', () => {
     expect(read('spec/semantics.md')).toContain('an operand that is a bare local (not a parameter)');
   });
 
-  it('grammar does not leave ByteString indexing unstated', () => {
-    expect(read('spec/grammar.md')).toContain('Indexing a `ByteString` has no defined meaning');
+  it('grammar defines ByteString indexing', () => {
+    expect(read('spec/grammar.md')).toContain('`data[i]` on a `ByteString` is the unsigned value, 0 to 255, of the byte at index `i`');
   });
 });

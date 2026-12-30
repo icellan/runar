@@ -1337,6 +1337,18 @@ function evalCall(
       }
       return hex.slice(s, s + l);
     }
+    // F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+    // script fails when there is no byte at `i`; it does not wrap or clamp.
+    case '__array_access': {
+      const hex = String(args[0] ?? '');
+      const index = toBigInt(args[1]);
+      const size = hex.length / 2;
+      if (index < 0n || index >= BigInt(size)) {
+        throw new Error(`index ${index} is outside a ByteString of ${size} bytes`);
+      }
+      const at = Number(index) * 2;
+      return BigInt(parseInt(hex.slice(at, at + 2), 16));
+    }
     case 'reverseBytes': {
       const hex = String(args[0] ?? '');
       // D12: the compiled script reverses at most 520 bytes (REVERSE_MAX_BYTES
@@ -1581,11 +1593,6 @@ function evalCall(
     // `undefined` is the correct off-chain answer and must stay
     // non-throwing. `computeStateOutput` runs on every stateful call in the
     // measured corpus; a blanket throw would have broken all of them.
-    //
-    // `__array_access` (ByteString `data[i]`) is deliberately NOT here: it is
-    // a value-producing operation this interpreter genuinely does not model,
-    // which is the same defect as an unmodelled builtin, so it falls through
-    // to the refusal below.
     //
     // Cross-tier check: every `"func"` appearing in `conformance/
     // anf-interpreter/programs` is either modelled above or one of these four

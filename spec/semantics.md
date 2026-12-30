@@ -242,7 +242,17 @@ Scripts using these operators get larger — a branch costs more than a single
     <e_arr[e_idx], env, sigma>  -->  vs[i]
 ```
 
-**Indexing is defined for `FixedArray` only.** A `ByteString` is not an array in this rule; see `grammar.md`, "Indexing semantics".
+For a `ByteString` the element is the unsigned value of one byte:
+
+```
+    <e_bs, env, sigma> -->* VBytes(bs)
+    <e_idx, env, sigma> -->* VInt(i)
+    0 <= i < len(bs)
+    ──────────────────────────────────────
+    <e_bs[e_idx], env, sigma>  -->  VInt(n)     n = bs[i], 0 <= n <= 255
+```
+
+Without a byte at `i` the script fails, whether or not the value is used. It compiles to `<bs> <i> OP_SPLIT OP_NIP OP_1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM`: the first split fails outside `0..len`, the second when `i` equals `len`, and the zero byte keeps `OP_BIN2NUM` from reading `0x80..0xff` as negative. A runtime index of a `FixedArray` is not checked this way; see `grammar.md`, "Indexing semantics".
 
 ### 3.11 Function Calls
 

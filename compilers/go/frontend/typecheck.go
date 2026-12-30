@@ -295,8 +295,9 @@ const InvalidAssignmentTarget = "Invalid assignment target: only a local variabl
 // An index chain is an element only while it stays inside the root property's
 // declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D `arr` indexes a
 // bigint, which is not an lvalue, and was lowered as a read the same way.
-// Refused here when the root is a FixedArray property; any other index root
-// keeps the validator's N-002 diagnostic.
+// A byte `b[i]` of a ByteString is not an lvalue either (F-1420). For `=` and
+// `op=` the validator refuses every root that is not a FixedArray property
+// first (N-002); `++` and `--` are refused here.
 func (tc *typeChecker) refuseNonLvalueWrite(target Expression) {
 	switch t := target.(type) {
 	case IndexAccessExpr:
@@ -310,17 +311,16 @@ func (tc *typeChecker) refuseNonLvalueWrite(target Expression) {
 			depth++
 			root = ia.Object
 		}
-		pa, ok := root.(PropertyAccessExpr)
-		if !ok {
-			return
+		typ := ""
+		if pa, ok := root.(PropertyAccessExpr); ok {
+			typ = tc.propTypes[pa.Property]
 		}
-		typ := tc.propTypes[pa.Property]
 		nesting := 0
 		for strings.HasSuffix(typ, "[]") {
 			nesting++
 			typ = strings.TrimSuffix(typ, "[]")
 		}
-		if nesting > 0 && depth > nesting {
+		if nesting == 0 || depth > nesting {
 			tc.addError(InvalidAssignmentTarget)
 		}
 		return
@@ -1614,16 +1614,20 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 	case IndexAccessExpr:
 		objType := tc.inferExprType(e.Object, env)
 		indexType := tc.inferExprType(e.Index, env)
-		// `this[0]` split the empty `this` placeholder: the script could never
-		// succeed.
-		if objType == "<this>" {
-			tc.addError("Cannot index a value of type '<this>'")
-		}
 		if !isBigintFamily(indexType) {
 			tc.addError(fmt.Sprintf("array index must be bigint, got '%s'", indexType))
 		}
 		if strings.HasSuffix(objType, "[]") {
 			return objType[:len(objType)-2]
+		}
+		// F-1420: `b[i]` is the unsigned value of the byte at `i`.
+		if isByteFamily(objType) {
+			return "bigint"
+		}
+		// Only a ByteString and a FixedArray have elements: `n[0n]` split the
+		// bytes of a number, and `this[0]` those of an empty placeholder.
+		if objType != "<unknown>" {
+			tc.addError(fmt.Sprintf("Cannot index a value of type '%s'", objType))
 		}
 		return "<unknown>"
 

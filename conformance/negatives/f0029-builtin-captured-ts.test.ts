@@ -55,7 +55,7 @@ ${helpers}
   public unlock(sig: Sig) { ${body} }
 }
 `;
-const hashLock = (helpers: string, params: string, body: string) => `import { SmartContract, assert, sha256, toByteString } from 'runar-lang';
+const hashLock = (helpers: string, params: string, body: string) => `import { SmartContract, assert, num2bin, sha256, toByteString } from 'runar-lang';
 import type { ByteString, Sha256 } from 'runar-lang';
 
 class HL extends SmartContract {
@@ -112,7 +112,7 @@ ${helpers}
 `;
 const helper = (name: string, count: number) =>
   `  private ${name}(${Array.from({ length: count }, (_, k) => `a${k}: bigint`).join(', ')}): bigint { return 1n; }\n`;
-const indexing = (helpers: string) => hashLock(helpers, 'preimage: ByteString, i: bigint', 'const b: ByteString = preimage[i]; assert(sha256(b) === this.h);');
+const indexing = (helpers: string) => hashLock(helpers, 'preimage: ByteString, i: bigint', 'const b: bigint = preimage[i]; assert(sha256(num2bin(b, 2n)) === this.h);');
 
 /**
  * name -> argument counts of one table in the TS tier's copy of the shared
@@ -195,12 +195,10 @@ describe('F-0029: a private method cannot replace a built-in call on .runar.ts',
     expect(intrinsics.map(([name]) => name).sort()).toEqual(['__array_access', 'computeStateOutput', 'computeStateOutputHash']);
     const helpers = intrinsics.map(([name, count]) => helper(name, count)).join('');
     // A stateful method (computeStateOutput*) and a byte index (__array_access).
-    // Each tier must answer the same with and without the methods. Ruby, Java
-    // and Zig do not lower a byte index (F-0166 ported it to four tiers), so
-    // there a refusal both ways is allowed; wherever it compiles, one script.
+    // Each tier must compile both to one script, with and without the methods.
     const cases = [
-      { plain: counter('', 'this.count++; assert(x > 0n);'), helped: counter(helpers, 'this.count++; assert(x > 0n);'), mustCompile: TIERS.map((t) => t.id) },
-      { plain: indexing(''), helped: indexing(helpers), mustCompile: ['ts', 'go', 'rust', 'python'] },
+      { plain: counter('', 'this.count++; assert(x > 0n);'), helped: counter(helpers, 'this.count++; assert(x > 0n);') },
+      { plain: indexing(''), helped: indexing(helpers) },
     ];
     for (const row of cases) {
       const a = write(row.plain);
@@ -209,7 +207,7 @@ describe('F-0029: a private method cannot replace a built-in call on .runar.ts',
         const outcome = (path: string) => each((t) => (judge(mode(t), path).verdict === 'rejected' ? 'rejected' : compileHex(mode(t), path)));
         const plain = outcome(a);
         const want = compileHex(mode(TIERS.find((t) => t.id === 'ts')!), a);
-        expect(plain).toEqual(each((t) => (!row.mustCompile.includes(t.id) && plain[t.id] === 'rejected' ? 'rejected' : want)));
+        expect(plain).toEqual(each(() => want));
         expect(outcome(b)).toEqual(plain);
       }
     }

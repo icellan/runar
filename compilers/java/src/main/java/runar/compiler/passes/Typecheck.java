@@ -537,9 +537,11 @@ public final class Typecheck {
          * <p>An index chain is an element only while it stays inside the root
          * property's declared FixedArray nesting: {@code this.arr[i][0n] = v}
          * on a 1-D {@code arr} indexes a bigint, which is not an lvalue, and
-         * was lowered as a read the same way. Refused here when the root is a
-         * FixedArray property; any other index root keeps the validator's
-         * N-002 diagnostic.
+         * was lowered as a read the same way. A byte {@code b[i]} of a
+         * ByteString is not an lvalue either (F-1420). For {@code =} and
+         * {@code op=} the validator refuses every root that is not a
+         * FixedArray property first (N-002); {@code ++} and {@code --} are
+         * refused here.
          */
         void refuseNonLvalueWrite(Expression target) {
             if (target instanceof IndexAccessExpr) {
@@ -549,14 +551,13 @@ public final class Typecheck {
                     depth++;
                     root = ia.object();
                 }
-                if (!(root instanceof PropertyAccessExpr pa)) return;
-                String type = propTypes.getOrDefault(pa.property(), "");
+                String type = root instanceof PropertyAccessExpr pa ? propTypes.getOrDefault(pa.property(), "") : "";
                 int nesting = 0;
                 while (type.endsWith("[]")) {
                     nesting++;
                     type = type.substring(0, type.length() - 2);
                 }
-                if (nesting > 0 && depth > nesting) error(INVALID_ASSIGNMENT_TARGET);
+                if (nesting == 0 || depth > nesting) error(INVALID_ASSIGNMENT_TARGET);
                 return;
             }
             if (target instanceof Identifier || target instanceof PropertyAccessExpr) {
@@ -1206,16 +1207,19 @@ public final class Typecheck {
             if (e instanceof IndexAccessExpr ia) {
                 String objType = inferExpr(ia.object(), env);
                 String indexType = inferExpr(ia.index(), env);
-                // `this[0]` split the empty `this` placeholder: the script
-                // could never succeed.
-                if ("<this>".equals(objType)) {
-                    error("Cannot index a value of type '<this>'");
-                }
                 if (!isBigintFamily(indexType)) {
                     error("array index must be bigint, got '" + indexType + "'");
                 }
                 if (objType.endsWith("[]")) {
                     return objType.substring(0, objType.length() - 2);
+                }
+                // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+                if (isByteFamily(objType)) return "bigint";
+                // Only a ByteString and a FixedArray have elements: `n[0n]`
+                // split the bytes of a number, and `this[0]` those of an empty
+                // placeholder.
+                if (!"<unknown>".equals(objType)) {
+                    error("Cannot index a value of type '" + objType + "'");
                 }
                 return "<unknown>";
             }

@@ -3106,6 +3106,12 @@ module RunarCompiler::Codegen
         return
       end
 
+      # b[i] on a ByteString
+      if func_name == "__array_access"
+        _lower_array_access(binding_name, args, binding_index, last_uses)
+        return
+      end
+
       # WOTS+
       if func_name == "verifyWOTSPlus"
         _lower_verify_wots_plus(binding_name, args, binding_index, last_uses)
@@ -4978,6 +4984,48 @@ module RunarCompiler::Codegen
       # OP_EQUALVERIFY consumes it).
       emit_push_int(0)
       emit_opcode("OP_EQUALVERIFY")
+
+      @sm.push(binding_name)
+      _track_depth
+    end
+
+    # __array_access(data, index): the unsigned value of the byte of data at
+    # index (F-1420). OP_SPLIT fails when index is negative or past the end,
+    # and the second one when index is the length.
+    #
+    #   OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
+    def _lower_array_access(binding_name, args, binding_index, last_uses)
+      raise "__array_access requires 2 arguments (object, index)" if args.length < 2
+
+      data, index = args[0], args[1]
+      bring_to_top(data, _operand_consume(data, args, binding_index, last_uses))
+      bring_to_top(index, _operand_consume(index, args, binding_index, last_uses))
+
+      # [data, index] -> [left, right]
+      @sm.pop; @sm.pop
+      emit_opcode("OP_SPLIT")
+      @sm.push(""); @sm.push("")
+
+      # [left, right] -> [right]
+      emit_op({ op: "nip" })
+      @sm.pop
+      right_part = @sm.pop
+      @sm.push(right_part)
+
+      emit_push_int(1); @sm.push("")
+
+      # [right, 1] -> [byte, rest]
+      @sm.pop; @sm.pop
+      emit_opcode("OP_SPLIT")
+      @sm.push(""); @sm.push("")
+
+      # [byte, rest] -> [byte]
+      emit_op({ op: "drop" })
+      @sm.pop; @sm.pop
+      @sm.push("")
+
+      _emit_unsigned_bin2num
+      @sm.pop
 
       @sm.push(binding_name)
       _track_depth

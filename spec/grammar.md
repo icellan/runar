@@ -330,7 +330,9 @@ bad: FixedArray<bigint, 3> = [0n, hash(x), 0n];
 
 **Indexing semantics:**
 
-Indexing a `ByteString` has no defined meaning. The compilers do not yet refuse it consistently (the TypeScript compiler rejects `data[0n]` as an operand of `===`, `>` or `+`, but accepts `const b: ByteString = data[0n]`), so do not use it; use `substr`, `left`, `right` or `split`.
+`data[i]` on a `ByteString` is the unsigned value, 0 to 255, of the byte at index `i`, and its type is `bigint`. The same holds for every type of the `ByteString` family (`PubKey`, `Sha256`, `Point`, ...). The script fails when there is no byte at `i`: when `i` is negative, or equal to or greater than the length. A byte is read-only: `data[i] = v`, `data[i] += v` and `data[i]++` are compile errors. For the byte as a `ByteString`, use `substr(data, i, 1n)`. A value of any other type cannot be indexed.
+
+The rest of this section is about `FixedArray`.
 
 - `this.arr[K]` where `K` is a bigint literal in `[0, N)` lowers to a
   direct field access. The emitted Bitcoin Script is identical to a

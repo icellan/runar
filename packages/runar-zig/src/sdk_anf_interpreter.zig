@@ -1931,6 +1931,12 @@ fn splitBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *con
         const length = toInt(getArg(arg_names, 2, env));
         return start < 0 or length < 0 or start > size or length > size - start;
     }
+    // F-1420: `data[i]` needs a byte AT `i`, so the length itself is out.
+    if (eql(u8, func, "__array_access")) {
+        const size: i64 = @intCast(asHex(getArg(arg_names, 0, env)).len / 2);
+        const index = toInt(getArg(arg_names, 1, env));
+        return index < 0 or index >= size;
+    }
     return false;
 }
 
@@ -2137,6 +2143,13 @@ fn evalCall(
         const length: usize = @intCast(toInt(getArg(arg_names, 2, env)));
         const result = allocator.dupe(u8, hex[start * 2 .. start * 2 + length * 2]) catch return .{ .bytes = "" };
         return .{ .bytes = result };
+    }
+    // F-1420: `data[i]`, the unsigned value of one byte. Bounds already
+    // verified by `splitBuiltinAborts` above.
+    if (std.mem.eql(u8, func, "__array_access")) {
+        const hex = asHex(getArg(arg_names, 0, env));
+        const at: usize = @as(usize, @intCast(toInt(getArg(arg_names, 1, env)))) * 2;
+        return .{ .int = std.fmt.parseInt(u8, hex[at .. at + 2], 16) catch return error.NotModelled };
     }
     if (std.mem.eql(u8, func, "split")) {
         // `split(data, index)` binds the RIGHT half -- the bytes from `index`

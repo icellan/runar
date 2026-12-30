@@ -1438,19 +1438,19 @@ class TypeChecker {
    * An index chain is an element only while it stays inside the root
    * property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
    * `arr` indexes a bigint, which is not an lvalue, and was lowered as a read
-   * the same way. Refused here when the root is a FixedArray property; any
-   * other index root keeps the validator's N-002 diagnostic.
+   * the same way. A byte `b[i]` of a ByteString is not an lvalue either
+   * (F-1420). For `=` and `op=` the validator refuses every root that is not a
+   * FixedArray property first (N-002); `++` and `--` are refused here.
    */
   private refuseNonLvalueWrite(target: Expression, loc: SourceLocation | undefined): void {
     if (target.kind === 'index_access') {
       let depth = 0;
       let root: Expression = target;
       while (root.kind === 'index_access') { depth++; root = root.object; }
-      if (root.kind !== 'property_access') return;
-      let type = this.propTypes.get(root.property) ?? '';
+      let type = root.kind === 'property_access' ? this.propTypes.get(root.property) ?? '' : '';
       let nesting = 0;
       while (type.endsWith('[]')) { nesting++; type = type.slice(0, -2); }
-      if (nesting === 0 || depth <= nesting) return;
+      if (nesting > 0 && depth <= nesting) return;
       this.errors.push(makeDiagnostic(INVALID_ASSIGNMENT_TARGET, 'error', loc));
       return;
     }
@@ -1772,16 +1772,6 @@ class TypeChecker {
         const objType = this.inferExprType(expr.object, env);
         const indexType = this.inferExprType(expr.index, env);
 
-        // `this[0]` split the empty `this` placeholder: the script could never
-        // succeed.
-        if (objType === '<this>') {
-          this.errors.push(makeDiagnostic(
-            "Cannot index a value of type '<this>'",
-            'error',
-            expr.sourceLocation ?? this.currentStmtLoc,
-          ));
-        }
-
         if (!isBigintFamily(indexType)) {
           this.errors.push(makeDiagnostic(
             `Array index must be bigint, got '${indexType}'`,
@@ -1795,6 +1785,18 @@ class TypeChecker {
           return objType.slice(0, -2);
         }
 
+        // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+        if (isByteFamily(objType)) return BIGINT;
+
+        // Only a ByteString and a FixedArray have elements: `n[0n]` split the
+        // bytes of a number, and `this[0]` those of an empty placeholder.
+        if (objType !== '<unknown>') {
+          this.errors.push(makeDiagnostic(
+            `Cannot index a value of type '${objType}'`,
+            'error',
+            expr.sourceLocation ?? this.currentStmtLoc,
+          ));
+        }
         return '<unknown>';
       }
 

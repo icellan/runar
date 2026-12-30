@@ -1360,19 +1360,23 @@ const TypeChecker = struct {
     /// inside the root property's declared nesting. `this.arr[i][0] = v` on a
     /// 1-D `arr` indexes a bigint, which is not an lvalue; it used to compile
     /// with the write and the state continuation dropped. Refused here when
-    /// the root is a FixedArray property (`prop_array_depths`); any other
-    /// index root keeps the validator's N-002 diagnostic.
-    fn refuseOverIndexedTarget(self: *TypeChecker, target: types.IndexAccess, loc: ?types.SourceLocation) void {
+    /// the root is a FixedArray property (`prop_array_depths`). A byte `b[i]`
+    /// of a ByteString is not an lvalue either (F-1420): the validator refuses
+    /// `=` and `op=` on every other root first (N-002), and `++` / `--`, for
+    /// which `any_root` is set, are refused here.
+    fn refuseOverIndexedTarget(self: *TypeChecker, target: types.IndexAccess, loc: ?types.SourceLocation, any_root: bool) void {
         var depth: u32 = 1;
         var root = target.object;
         while (root == .index_access) {
             depth += 1;
             root = root.index_access.object;
         }
-        if (root != .property_access) return;
-        const name = root.property_access.property;
-        const nesting = self.prop_array_depths.get(name) orelse return;
-        if (depth > nesting) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+        const nesting = switch (root) {
+            .property_access => |pa| self.prop_array_depths.get(pa.property),
+            else => null,
+        };
+        if (nesting == null and !any_root) return;
+        if (depth > nesting orelse 0) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
     }
 
     /// F-0467: the leaf type of an index-chain write target
@@ -1899,7 +1903,7 @@ const TypeChecker = struct {
                 // keep doing so (see the N-019 tripwire at the bottom of this
                 // file) — so it is read off the declared property instead.
                 if (assign.index_target != null) {
-                    self.refuseOverIndexedTarget(assign.index_target.?.*, assign.source_loc);
+                    self.refuseOverIndexedTarget(assign.index_target.?.*, assign.source_loc, false);
                     _ = self.inferExprType(assign.index_target.?.index, env);
                     const elem_value_type = self.inferExprType(assign.value, env);
                     // Only a direct `this.<prop>[i] = v` is checkable here.
@@ -2227,9 +2231,6 @@ const TypeChecker = struct {
             },
             .index_access => |ia| {
                 const obj_type = self.inferExprType(ia.object, env);
-                // `this[0]` split the empty `this` placeholder: the script
-                // could never succeed.
-                if (obj_type == .this_ref) self.addError("Cannot index a value of type '<this>'", .{});
                 const idx_type = self.inferExprType(ia.index, env);
                 if (!isBigintFamily(idx_type)) {
                     self.addError("array index must be bigint, got '{s}'", .{types.runarTypeToString(idx_type)});
@@ -2238,7 +2239,15 @@ const TypeChecker = struct {
                 // array's element type, as the TS reference types `T[]`
                 // indexing, so a local bound to one (`const v = this.ks[i]`)
                 // keeps its type and `v === w` lowers from it.
-                return self.operandElementType(expr, env) orelse .unknown;
+                if (self.operandElementType(expr, env)) |elem| return elem;
+                // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+                if (isByteFamily(obj_type)) return .bigint;
+                // Only a ByteString and a FixedArray have elements: `n[0]`
+                // split the bytes of a number, and `this[0]` those of an empty
+                // placeholder.
+                if (obj_type != .unknown and obj_type != .fixed_array and obj_type.elementOf() == null)
+                    self.addError("Cannot index a value of type '{s}'", .{tsTypeName(obj_type)});
+                return .unknown;
             },
             .increment => |inc| {
                 if (isContinuationAmountCall(inc.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
@@ -2246,7 +2255,7 @@ const TypeChecker = struct {
                 // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
                 // incremented and never written back.
                 if (!types.isWritableTarget(inc.operand) and !isContinuationAmountCall(inc.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
-                if (inc.operand == .index_access) self.refuseOverIndexedTarget(inc.operand.index_access.*, null);
+                if (inc.operand == .index_access) self.refuseOverIndexedTarget(inc.operand.index_access.*, null, true);
                 // N-019: `inferOperandType`, not `inferExprType` — a FixedArray
                 // element read resolves to the array's declared element type
                 // here, the same way `checkBinaryExpr` resolves its operands.
@@ -2268,7 +2277,7 @@ const TypeChecker = struct {
                 // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
                 // incremented and never written back.
                 if (!types.isWritableTarget(dec.operand) and !isContinuationAmountCall(dec.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
-                if (dec.operand == .index_access) self.refuseOverIndexedTarget(dec.operand.index_access.*, null);
+                if (dec.operand == .index_access) self.refuseOverIndexedTarget(dec.operand.index_access.*, null, true);
                 const operand_type = self.inferOperandType(dec.operand, env);
                 if (!isBigintFamily(operand_type)) {
                     self.addError("-- operator requires bigint, got '{s}'", .{types.runarTypeToString(operand_type)});

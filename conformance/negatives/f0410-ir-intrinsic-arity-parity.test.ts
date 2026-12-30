@@ -31,8 +31,7 @@ import { isCiEnv } from '../env.js';
  * `deserializeState`, which only Zig used to lower as calls, are refused at any
  * count; and the right counts still compile to one hex.
  * What it does NOT prove: anything about in-process entry points that skip the
- * loader, or that every tier supports `__array_access` (Ruby, Java and Zig
- * refuse it at any count, so it has no cross-tier positive control here).
+ * loader.
  */
 
 const DIR = mkdtempSync(join(tmpdir(), 'f0410-'));
@@ -170,6 +169,7 @@ describe('F-0410: a wrong argument count to a compiler intrinsic is refused on -
   for (const [func, args] of [
     ['computeStateOutput', [zPre, zState, zAmt]],
     ['computeStateOutputHash', [zPre, zState]],
+    ['__array_access', [zState, zAmt]],
   ] as const) {
     it(`control: ${func} with ${args.length} arguments compiles to one hex`, () => {
       const path = write(withCall(call(func, [...args])));

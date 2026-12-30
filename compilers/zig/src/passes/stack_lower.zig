@@ -3124,6 +3124,7 @@ const LowerCtx = struct {
         unpack,
         assert,
         substr,
+        array_access,
         reverseBytes,
         safediv,
         safemod,
@@ -3272,6 +3273,7 @@ const LowerCtx = struct {
         .{ "unpack", .unpack },
         .{ "assert", .assert },
         .{ "substr", .substr },
+        .{ "__array_access", .array_access },
         .{ "reverseBytes", .reverseBytes },
         .{ "safediv", .safediv },
         .{ "safemod", .safemod },
@@ -3409,6 +3411,7 @@ const LowerCtx = struct {
             .unpack => try self.lowerSimpleUnaryBuiltin(bind_name, args, .op_bin2num),
             .assert => try self.lowerAssertBuiltin(bind_name, args),
             .substr => try self.lowerSubstr(bind_name, args),
+            .array_access => try self.lowerArrayAccess(bind_name, args),
             .reverseBytes => try self.lowerReverseBytes(bind_name, args),
             .safediv => try self.lowerSafeDiv(bind_name, args),
             .safemod => try self.lowerSafeMod(bind_name, args),
@@ -4313,6 +4316,43 @@ const LowerCtx = struct {
         try self.emitOp(.op_drop); // drop right, keep left
         _ = self.stack.pop();
         _ = self.stack.pop();
+        try self.stack.push(self.allocator, bind_name);
+        self.trackDepth();
+    }
+
+    /// `__array_access(data, index)`: the unsigned value of the byte of data at
+    /// index (F-1420). OP_SPLIT fails when index is negative or past the end,
+    /// and the second one when index is the length.
+    ///
+    ///     OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
+    fn lowerArrayAccess(self: *LowerCtx, bind_name: []const u8, args: []const []const u8) !void {
+        if (args.len < 2) return LowerError.InvalidBuiltin;
+        try self.bringToTopOperand(args[0], args); // data
+        try self.bringToTopOperand(args[1], args); // index
+
+        // [data, index] -> [left, right]
+        try self.emitOp(.op_split);
+        _ = self.stack.pop();
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, null);
+        try self.stack.push(self.allocator, null);
+
+        // [left, right] -> [right]
+        try self.emitOp(.op_nip);
+        _ = self.stack.pop();
+
+        try self.emitPushInt(1);
+        try self.stack.push(self.allocator, null);
+        self.trackDepth();
+
+        // [right, 1] -> [byte, rest] -> [byte]
+        try self.emitOp(.op_split);
+        try self.emitOp(.op_drop);
+        _ = self.stack.pop();
+
+        try self.emitUnsignedBin2Num();
+        _ = self.stack.pop();
+
         try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }

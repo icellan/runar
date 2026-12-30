@@ -23,8 +23,8 @@ const HOST = new Set(['in', 'instanceof']);
 const S = '__runarScript.scriptOperators';
 
 /**
- * A Vite / Vitest plugin that gives the operators in contract classes the
- * meaning they have in the compiled script:
+ * A Vite / Vitest plugin that gives the operators in contract classes, and
+ * `data[i]` on a ByteString, the meaning they have in the compiled script:
  *
  * ```ts
  * import { scriptOperators } from 'runar-lang/vitest';
@@ -108,20 +108,26 @@ export function rewriteContracts(code: string, program: Node, runtime = 'runar-l
       case 'BinaryExpression':
         if (HOST.has(op)) break;
         return `${S}.binary("${op}", ${operands(node, at('left'), at('right'), inside(at('left')))})`;
+      case 'MemberExpression':
+        if (!node['computed'] || node['optional'] || at('object').type === 'Super') break;
+        return `${S}.index(${operands(node, at('object'), at('property'), inside(at('object')))})`;
       case 'CallExpression': {
         // A builtin reads its integers as numbers; num2bin, pack and a contract's own
         // methods take a stack item as it is.
         const callee = at('callee');
         const fn = ((callee['property'] as Node | undefined) ?? callee)['name'] as string;
         const own = ['ThisExpression', 'Super'].includes(((callee['object'] as Node | undefined) ?? callee).type);
-        if (own || TAKES_ANY_ITEM.has(fn)) break;
-        return splice(node, (c) => (c === callee || c.type === 'SpreadElement' ? inside(c) : `${S}.number(${inside(c)})`));
+        const plain = own || TAKES_ANY_ITEM.has(fn);
+        return splice(node, (c) => {
+          if (c === callee) return place(c);
+          return plain || c.type === 'SpreadElement' ? inside(c) : `${S}.number(${inside(c)})`;
+        });
       }
       case 'UnaryExpression':
         if ((op !== '-' && op !== '~') || (op === '-' && at('argument').type === 'Literal')) break;
         return `${S}.unary("${op}", ${breaks(node.start, at('argument').start)}${inside(at('argument'))}${breaks(at('argument').end, node.end)})`;
       case 'AssignmentExpression': {
-        if (['=', '&&=', '||=', '??='].includes(op)) break;
+        if (['=', '&&=', '||=', '??='].includes(op)) return splice(node, (c) => (c === at('left') ? place(c) : inside(c)));
         const target = assignable(at('left'));
         // The first spelling keeps the line breaks of the target.
         return `(${target} = ${S}.binary("${op.slice(0, -1)}", ${operands(node, at('left'), at('right'), target.replaceAll('\n', ' '))}))`;
@@ -135,6 +141,12 @@ export function rewriteContracts(code: string, program: Node, runtime = 'runar-l
     return splice(node, inside);
   };
 
+  // `a[i]` where it names a place to write or a method to call, not a value.
+  const place = (node: Node): string => {
+    if (node.type === 'MemberExpression') return splice(node, inside);
+    return /Pattern$|^Property$|^RestElement$/.test(node.type) ? splice(node, place) : inside(node);
+  };
+
   // `x op= y` reads and writes x, so x is spelled twice.
   const assignable = (target: Node): string => {
     const check = (n: Node): void => {
@@ -145,7 +157,7 @@ export function rewriteContracts(code: string, program: Node, runtime = 'runar-l
       children(n).forEach(check);
     };
     check(target);
-    return inside(target);
+    return place(target);
   };
 
   const body = outside(program);

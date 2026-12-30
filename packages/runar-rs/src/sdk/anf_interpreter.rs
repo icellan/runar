@@ -1892,6 +1892,7 @@ fn builtin_is_modelled(func: &str) -> bool {
             | "sha256" | "hash256" | "hash160" | "ripemd160"
             | "assert"
             | "num2bin" | "int2str" | "bin2num" | "pack" | "unpack" | "cat" | "substr" | "reverseBytes" | "len"
+            | "__array_access"
             | "left" | "right" | "split"
             | "abs" | "min" | "max" | "within" | "safediv" | "safemod" | "clamp" | "sign"
             | "pow" | "sqrt" | "gcd" | "divmod" | "log2" | "bool" | "mulDiv" | "percentOf"
@@ -2541,6 +2542,12 @@ fn split_builtin_aborts(func: &str, args: &[Val]) -> bool {
             let length = args.get(2).map(|v| v.to_i64()).unwrap_or(0);
             start < 0 || length < 0 || (start + length) * 2 > hex.len() as i64
         }
+        // F-1420: `data[i]` needs a byte AT `i`, so the length itself is out.
+        "__array_access" => {
+            let hex = args.first().map(|v| v.as_hex()).unwrap_or_default();
+            let index = args.get(1).map(|v| v.to_i64()).unwrap_or(-1);
+            index < 0 || index >= (hex.len() / 2) as i64
+        }
         _ => false,
     }
 }
@@ -2622,6 +2629,13 @@ fn eval_call(
             let start = args.get(1).map(|v| v.to_i64()).unwrap_or(0) as usize;
             let len = args.get(2).map(|v| v.to_i64()).unwrap_or(0) as usize;
             Val::Bytes(hex[start * 2..start * 2 + len * 2].to_string())
+        }
+        // F-1420: `data[i]`, the unsigned value of one byte. Bounds already
+        // verified by `split_builtin_aborts` above.
+        "__array_access" => {
+            let hex = args.first().map(|v| v.as_hex()).unwrap_or_default();
+            let at = args.get(1).map(|v| v.to_i64()).unwrap_or(0) as usize * 2;
+            i64::from_str_radix(&hex[at..at + 2], 16).map_or(Val::Undefined, Val::Int)
         }
         "reverseBytes" => {
             let hex = args.first().map(|v| v.as_hex()).unwrap_or_default();

@@ -300,6 +300,28 @@ A value computed inside the script (a `split()` half, a `cat` result, a preimage
 
 Both are subtypes of `bigint`.
 
+### ByteString index
+
+```typescript
+const version: bigint = header[0n];                  // 0 to 255
+assert(header[1n] + header[2n] * 256n === expected);
+```
+
+- `data[i]` is the unsigned value of the byte at index `i`, a `bigint`. It works on every `ByteString` type (`PubKey`, `Sha256`, `Point`, ...).
+- The script fails when there is no byte at `i`: a negative index, or one equal to or greater than the length. This holds for a literal index too; it is not a compile error.
+- A byte is read-only. `data[i] = v`, `data[i] += v` and `data[i]++` do not compile.
+- For the byte as a `ByteString`, use `substr(data, i, 1n)`.
+- `tsc` and editors do not know this rule. They refuse a `bigint` index and give a byte the type `string`. The Rúnar compiler is the one that decides.
+
+In a contract that runs as native code:
+
+| Tier | `data[i]` |
+|---|---|
+| Python, Ruby, TypeScript | The byte, or an exception where the script fails. |
+| Go | A `uint8`; write `runar.Bigint(data[i])`. It panics where the script fails. |
+| Zig | A `u8`; write `data[@intCast(i)]`. It panics where the script fails, in Debug and ReleaseSafe builds. |
+| Rust, Java | Does not compile natively. Test it with `TestContract`, or with the SDK's ANF interpreter. |
+
 ### FixedArray
 
 ```typescript

@@ -1644,6 +1644,15 @@ def _eval_call(
                 f'substr: start {start}, length {length} is outside a {len(hex_str) // 2}-byte value'
             )
         return hex_str[start * 2:(start + length) * 2]
+    # F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+    # script fails when there is no byte at `i`; it does not wrap or clamp.
+    if func == '__array_access':
+        hex_str = str(args[0] or '')
+        index = _to_int(args[1])
+        size = len(hex_str) // 2
+        if not 0 <= index < size:
+            raise ValueError(f'index {index} is outside a ByteString of {size} bytes')
+        return int(hex_str[index * 2:index * 2 + 2], 16)
     if func == 'reverseBytes':
         hex_str = str(args[0] or '')
         # D12: the compiled script reverses only the first 520 bytes, so a

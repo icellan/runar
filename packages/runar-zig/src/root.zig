@@ -316,6 +316,7 @@ test {
     _ = @import("sdk_anf_interpreter_n030_math_test.zig");
     _ = @import("sdk_anf_interpreter_f274_test.zig");
     _ = @import("sdk_anf_interpreter_n171_test.zig");
+    _ = @import("sdk_anf_interpreter_f1420_test.zig");
     _ = @import("sdk_anf_parse_failclosed_test.zig");
     _ = @import("sdk_f0470_intent_witness_call_test.zig");
     _ = @import("sdk_f0473_boolean_initial_value_test.zig");
