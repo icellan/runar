@@ -1,6 +1,8 @@
 import RunarVerification.Pipeline
 import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.Stack.CompSim.VerifierSoundness
+import RunarVerification.Stack.CompSim.ParametricCtor
+import RunarVerification.Stack.CompSim.ParametricCtorStateful
 import RunarVerification.ANF.Json
 open RunarVerification ANF Pipeline Stack Script
 
@@ -112,6 +114,12 @@ substituting canonical dummy constructor arguments. -/
 def Outcome.verifiedDirect : Outcome :=
   ⟨"VERIFIED-direct"⟩
 
+/-- Universal Parametric Constructor-Template VERIFIED tier (Wave 88) — certified universally
+over ALL well-typed constructor arguments spliced into `.placeholder` slots via
+`ParametricCtor` / `ParametricCtorStateful` zero-axiom theorems. -/
+def Outcome.verifiedParametricCtor : Outcome :=
+  ⟨"VERIFIED-parametric-ctor"⟩
+
 /-- Canonical-constructor VERIFIED tier — template fixture with unbound readonly constructor
 properties certified under `CompSim.bindCanonicalCtorProps` (deployment-level verification
 re-checks concrete bound constructor args via `runarVerify --require-direct` / `--verify-deployed`). -/
@@ -199,6 +207,20 @@ Returns:
 * `Outcome.deferredCompileSafeError` — `compileSafe` rejected `p`.
 * `Outcome.deferredNoPublicMethod` — no public method exists.
 -/
+private def isParametricCtor (q : ANFProgram) : Bool :=
+  match q.methods.filter (·.isPublic) with
+  | [_] =>
+      CompSim.ParametricCtor.parametricCtorCFVerifiedB q ||
+      CompSim.ParametricCtor.parametricCtorCFFuelVerifiedB q ||
+      CompSim.ParametricCtorStateful.parametricCtorStatefulLowSVerifiedB q ||
+      CompSim.ParametricCtorStateful.parametricCtorStatefulLowSFuelVerifiedB q
+  | _ :: _ :: _ =>
+      CompSim.ParametricCtor.parametricCtorDispatchVerifiedB q ||
+      CompSim.ParametricCtor.parametricCtorDispatchFuelVerifiedB q ||
+      CompSim.ParametricCtorStateful.parametricCtorStatefulDispatchLowSVerifiedB q ||
+      CompSim.ParametricCtorStateful.parametricCtorStatefulDispatchLowSFuelVerifiedB q
+  | [] => false
+
 def checkFixture (irJson : String) : Outcome :=
   match ANFProgram.fromString irJson with
   | .error _ => Outcome.deferredParseFail
@@ -211,13 +233,15 @@ def checkFixture (irJson : String) : Outcome :=
           match anfPublic with
           | []      => Outcome.deferredNoPublicMethod
           | [anfM]  =>
-              -- Wave 66 & Wave 85: gate strictly on `VerifierSoundness.checkStrictVerifyKind`
-              -- and distinguish `VERIFIED-direct` vs `VERIFIED-canonical-ctor` explicitly.
+              -- Wave 66, Wave 85 & Wave 88: distinguish `VERIFIED-direct`, universal
+              -- `VERIFIED-parametric-ctor`, and fallback `VERIFIED-canonical-ctor`.
               let isStrict (q : ANFProgram) : Bool :=
                 (CompSim.VerifierSoundness.checkStrictVerifyKind q).isSome
               let pDeployed := CompSim.bindCanonicalCtorProps p
               if isStrict p then
                 Outcome.verifiedDirect
+              else if isParametricCtor p then
+                Outcome.verifiedParametricCtor
               else if isStrict pDeployed && (compileSafe pDeployed).isOk then
                 Outcome.verifiedCanonicalCtor
               else
@@ -228,6 +252,8 @@ def checkFixture (irJson : String) : Outcome :=
               let pDeployed := CompSim.bindCanonicalCtorProps p
               if isStrict p then
                 Outcome.verifiedDirect
+              else if isParametricCtor p then
+                Outcome.verifiedParametricCtor
               else if isStrict pDeployed && (compileSafe pDeployed).isOk then
                 Outcome.verifiedCanonicalCtor
               else
@@ -241,6 +267,7 @@ def groupByOutcome (results : List (String × Outcome)) :
     List (String × List String) :=
   let knownLabels : List String := [
     Outcome.verifiedDirect.label,
+    Outcome.verifiedParametricCtor.label,
     Outcome.verifiedCanonicalCtor.label,
     Outcome.verifiedModuloArithCodegen.label,
     Outcome.verifiedModuloMathByteCallCodegen.label,
@@ -283,8 +310,9 @@ def main : IO Unit := do
     results.filter (fun r => r.2 == o) |>.length
 
   let verifiedDirectCount       := countOf Outcome.verifiedDirect
+  let verifiedParametricCount   := countOf Outcome.verifiedParametricCtor
   let verifiedCanonicalCount    := countOf Outcome.verifiedCanonicalCtor
-  let verifiedCount             := verifiedDirectCount + verifiedCanonicalCount
+  let verifiedCount             := verifiedDirectCount + verifiedParametricCount + verifiedCanonicalCount
   let arithCount                := countOf Outcome.verifiedModuloArithCodegen
   let mathByteCount             := countOf Outcome.verifiedModuloMathByteCallCodegen
   let cryptoCount               := countOf Outcome.verifiedModuloCryptoCallCodegen
@@ -303,6 +331,7 @@ def main : IO Unit := do
   IO.println ""
   IO.println s!"  VERIFIED                                       : {verifiedCount}"
   IO.println s!"    VERIFIED-direct                              : {verifiedDirectCount}"
+  IO.println s!"    VERIFIED-parametric-ctor                     : {verifiedParametricCount}"
   IO.println s!"    VERIFIED-canonical-ctor                      : {verifiedCanonicalCount}"
   IO.println s!"  VERIFIED-modulo-arith-codegen-axioms           : {arithCount}"
   IO.println s!"  VERIFIED-modulo-math-byte-call-codegen-axioms  : {mathByteCount}"
@@ -362,8 +391,8 @@ def main : IO Unit := do
 
   if verifiedCount > 0 then
     IO.println ""
-    IO.println s!"VERIFIED fixtures ({verifiedDirectCount} direct, {verifiedCanonicalCount} canonical-ctor):"
+    IO.println s!"VERIFIED fixtures ({verifiedDirectCount} direct, {verifiedParametricCount} parametric-ctor, {verifiedCanonicalCount} canonical-ctor):"
     let verifiedNames := results.filterMap (fun (n, o) =>
-      if o == Outcome.verifiedDirect || o == Outcome.verifiedCanonicalCtor then some n else none)
+      if o == Outcome.verifiedDirect || o == Outcome.verifiedParametricCtor || o == Outcome.verifiedCanonicalCtor then some n else none)
     for n in verifiedNames.mergeSort (· ≤ ·) do
       IO.println s!"  {n}"
