@@ -1033,6 +1033,7 @@ func (p *solParser) parseFunction() MethodNode {
 	// native spelling of the `@sighash` directive; FLAGS must be identifiers
 	// separated by `|`, any other token makes the spelling malformed.
 	visibility := "private"
+	sawVisibility := false
 	var sighashSpecs []*string
 	var pendingRet TypeNode
 	for p.checkIdent("public") || p.checkIdent("private") || p.checkIdent("external") ||
@@ -1044,8 +1045,15 @@ func (p *solParser) parseFunction() MethodNode {
 			sighashSpecs = append(sighashSpecs, p.parseSighashFlagTokens())
 			continue
 		}
-		if tok.value == "public" || tok.value == "external" {
-			visibility = "public"
+		switch tok.value {
+		case "public", "external", "private", "internal":
+			if sawVisibility {
+				p.errors = append(p.errors, lexDiag(SolSecondVisibilityMsg, p.fileName, tok.line, tok.col))
+			}
+			sawVisibility = true
+			if tok.value == "public" || tok.value == "external" {
+				visibility = "public"
+			}
 		}
 		// Skip 'returns (Type)' clause
 		if tok.value == "returns" {

@@ -283,6 +283,11 @@ const OutsideContractMsg = "unexpected source outside the contract: a contract f
 // its fields to the constructor.
 const MoveSecondStructMsg = "more than one struct in the module: a contract module holds exactly one struct"
 
+// SolSecondVisibilityMsg:
+// F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+// function also marked private became a spending entry point.
+const SolSecondVisibilityMsg = "more than one visibility on a function: write exactly one of public, private, external or internal"
+
 // MoveUnknownItemMsg:
 // F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 // was skipped, so a method written there was lost.

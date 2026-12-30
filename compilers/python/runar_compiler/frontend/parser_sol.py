@@ -24,6 +24,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, assert_ast_nest
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     OUTSIDE_CONTRACT,
+    SOL_SECOND_VISIBILITY,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
@@ -656,6 +657,7 @@ class _SolParser:
         # must be identifiers separated by ``|``; any other token makes the
         # spelling malformed.
         visibility = "private"
+        saw_visibility = False
         sighash_specs: list[str | None] = []
         pending_ret = None
         while (
@@ -669,12 +671,17 @@ class _SolParser:
             or self.check_ident("returns")
             or self.check_ident("payable")
         ):
+            loc = self.loc()
             tok = self.advance()
             if tok.value == "sighash":
                 sighash_specs.append(self._parse_sighash_flag_tokens())
                 continue
-            if tok.value in ("public", "external"):
-                visibility = "public"
+            if tok.value in ("public", "external", "private", "internal"):
+                if saw_visibility:
+                    self.errors.append(Diagnostic(message=SOL_SECOND_VISIBILITY, severity=Severity.ERROR, loc=loc))
+                saw_visibility = True
+                if tok.value in ("public", "external"):
+                    visibility = "public"
             # Skip 'returns (Type)' clause
             if tok.value == "returns":
                 if self.check(TOK_LPAREN):

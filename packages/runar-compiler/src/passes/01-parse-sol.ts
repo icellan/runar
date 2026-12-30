@@ -18,7 +18,7 @@ import type {
   BinaryOp,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -526,10 +526,17 @@ class SolParser {
     // native spelling of the `@sighash` directive). FLAGS must be identifiers
     // separated by `|`; any other token makes the spelling malformed.
     let visibility: 'public' | 'private' = 'private';
+    let sawVisibility = false;
     const sighashSpecs: Array<string | null> = [];
     for (;;) {
-      if (this.current().type === 'public') { this.advance(); visibility = 'public'; continue; }
-      if (this.current().type === 'private') { this.advance(); continue; }
+      const word = this.current().type;
+      if (word === 'public' || word === 'private') {
+        if (sawVisibility) this.errors.push(makeDiagnostic(SOL_SECOND_VISIBILITY, 'error', this.loc()));
+        sawVisibility = true;
+        this.advance();
+        if (word === 'public') visibility = 'public';
+        continue;
+      }
       if (this.current().type === 'ident' && this.current().value === 'sighash' &&
           this.peekAt(1).type === '(') {
         this.advance();

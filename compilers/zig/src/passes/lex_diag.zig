@@ -178,6 +178,10 @@ pub const OUTSIDE_CONTRACT = "unexpected source outside the contract: a contract
 /// F-0424: a second struct in a .runar.move module added its fields to the constructor.
 pub const MOVE_SECOND_STRUCT = "more than one struct in the module: a contract module holds exactly one struct";
 
+/// F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+/// function also marked private became a spending entry point.
+pub const SOL_SECOND_VISIBILITY = "more than one visibility on a function: write exactly one of public, private, external or internal";
+
 /// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 /// was skipped, so a method written there was lost.
 pub const MOVE_UNKNOWN_ITEM = "unexpected source in the module: a contract module holds only use lines, one struct and functions";

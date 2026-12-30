@@ -1190,6 +1190,34 @@
       "file": "A.runar.go",
       "want": null,
       "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype A struct {\n\trunar.SmartContract\n\t42\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0483",
+      "name": "sol function that is public and private",
+      "file": "C.runar.sol",
+      "want": "more than one visibility on a function: write exactly one of public, private, external or internal",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y);\n    }\n\n    function backdoor(bigint z) public private {\n        require(z == z);\n    }\n}\n"
+    },
+    {
+      "item": "F-0483",
+      "name": "sol function that is private and public",
+      "file": "C.runar.sol",
+      "want": "more than one visibility on a function: write exactly one of public, private, external or internal",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y);\n    }\n\n    function backdoor(bigint z) private public {\n        require(z == z);\n    }\n}\n"
+    },
+    {
+      "item": "F-0483",
+      "name": "sol function that is public twice",
+      "file": "C.runar.sol",
+      "want": "more than one visibility on a function: write exactly one of public, private, external or internal",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y);\n    }\n\n    function backdoor(bigint z) public public {\n        require(z == z);\n    }\n}\n"
+    },
+    {
+      "item": "F-0483",
+      "name": "sol visibility on both sides of sighash",
+      "file": "C.runar.sol",
+      "want": "more than one visibility on a function: write exactly one of public, private, external or internal",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y);\n    }\n\n    function backdoor(bigint z) private sighash(ALL|FORKID) public {\n        require(z == z);\n    }\n}\n"
     }
   ],
   "accept": [
@@ -1464,6 +1492,13 @@
       "name": "go struct with commented fields and a helper struct",
       "file": "A.runar.go",
       "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype Helper struct {\n\tN int\n}\n\ntype A struct {\n\trunar.SmartContract // base\n\t/* note */\n\tJ /* one */ runar.Bigint `runar:\"readonly\"`\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\nfunc (c *A) Unlock(x runar.Bigint) {\n\trunar.Assert(x == c.K)\n}\n",
+      "hex": "009c"
+    },
+    {
+      "item": "F-0483",
+      "name": "sol function with one visibility after sighash",
+      "file": "C.runar.sol",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) sighash(ALL|FORKID) public {\n        require(x == y);\n    }\n}\n",
       "hex": "009c"
     }
   ]

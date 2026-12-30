@@ -412,6 +412,13 @@ final class LexDiag {
         "more than one struct in the module: a contract module holds exactly one struct";
 
     /**
+     * F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+     * function also marked private became a spending entry point.
+     */
+    static final String SOL_SECOND_VISIBILITY =
+        "more than one visibility on a function: write exactly one of public, private, external or internal";
+
+    /**
      * F-0424: anything else in a .runar.move module, such as a misspelled public,
      * was skipped, so a method written there was lost.
      */

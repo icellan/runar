@@ -1309,6 +1309,7 @@ const Parser = struct {
         // spelling of the `@sighash` directive; FLAGS must be identifiers
         // separated by `|`) and skip 'returns (Type)' clauses
         var is_public = false;
+        var saw_visibility = false;
         var pending_ret: ?[]const u8 = null;
         var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
         while (self.current.kind == .ident) {
@@ -1316,10 +1317,12 @@ const Parser = struct {
             if (std.mem.eql(u8, mod, "sighash") and self.peekNextKind() == .lparen) {
                 _ = self.bump();
                 sighash_specs.append(self.allocator, self.parseSighashFlagTokens()) catch {};
-            } else if (std.mem.eql(u8, mod, "public") or std.mem.eql(u8, mod, "external")) {
-                is_public = true;
-                _ = self.bump();
-            } else if (std.mem.eql(u8, mod, "private") or std.mem.eql(u8, mod, "internal")) {
+            } else if (std.mem.eql(u8, mod, "public") or std.mem.eql(u8, mod, "external") or
+                std.mem.eql(u8, mod, "private") or std.mem.eql(u8, mod, "internal"))
+            {
+                if (saw_visibility) self.addError(lex_diag.SOL_SECOND_VISIBILITY);
+                saw_visibility = true;
+                if (std.mem.eql(u8, mod, "public") or std.mem.eql(u8, mod, "external")) is_public = true;
                 _ = self.bump();
             } else if (std.mem.eql(u8, mod, "view") or std.mem.eql(u8, mod, "pure") or std.mem.eql(u8, mod, "payable")) {
                 _ = self.bump();

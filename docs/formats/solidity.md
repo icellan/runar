@@ -105,6 +105,7 @@ function helper(Type param) private returns (Type) {
 
 - `public` methods are spending entry points (maps to `visibility: 'public'`).
 - `private` methods are inlined helpers (maps to `visibility: 'private'`).
+- A function has at most one visibility keyword. A second one, as in `public private`, is an error.
 - `returns (Type)` is used for private methods that return a value. Public methods implicitly return void.
 
 ### require() and assert()

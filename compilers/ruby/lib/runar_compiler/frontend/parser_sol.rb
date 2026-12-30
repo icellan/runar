@@ -711,6 +711,7 @@ module RunarCompiler
         # in any order. FLAGS must be identifiers separated by +|+; any other
         # token makes the spelling malformed.
         visibility = "private"
+        saw_visibility = false
         sighash_specs = []
         pending_ret = nil
         while (check_ident("sighash") && peek_at(1).kind == TOK_LPAREN) ||
@@ -723,7 +724,11 @@ module RunarCompiler
             sighash_specs << parse_sighash_flag_tokens
             next
           end
-          visibility = "public" if tok.value == "public" || tok.value == "external"
+          if %w[public external private internal].include?(tok.value)
+            @errors << Frontend.lex_error(SOL_SECOND_VISIBILITY, @file_name, tok.line, tok.col) if saw_visibility
+            saw_visibility = true
+            visibility = "public" if tok.value == "public" || tok.value == "external"
+          end
           # Skip 'returns (Type)' clause
           if tok.value == "returns" && check(TOK_LPAREN)
             advance # (

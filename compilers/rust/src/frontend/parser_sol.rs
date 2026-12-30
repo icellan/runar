@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -963,17 +963,30 @@ impl<'a> SolParser<'a> {
         // directive). FLAGS must be identifiers separated by `|`; any other
         // token makes the spelling malformed.
         let mut visibility = Visibility::Private;
+        let mut saw_visibility = false;
         let mut sighash_specs: Vec<Option<String>> = Vec::new();
         let mut pending_ret: Option<TypeNode> = None;
         loop {
-            match self.peek().clone() {
+            let token = self.peek().clone();
+            let is_visibility = match &token {
+                Token::Public | Token::Private => true,
+                Token::Ident(word) => word == "external" || word == "internal",
+                _ => false,
+            };
+            if is_visibility {
+                if saw_visibility {
+                    let loc = self.loc();
+                    self.errors.push(Diagnostic::error(SOL_SECOND_VISIBILITY, Some(loc)));
+                }
+                saw_visibility = true;
+            }
+            match token {
                 Token::Public => {
                     self.advance();
                     visibility = Visibility::Public;
                 }
                 Token::Private => {
                     self.advance();
-                    visibility = Visibility::Private;
                 }
                 Token::Ident(word) => {
                     match word.as_str() {

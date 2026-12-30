@@ -824,6 +824,7 @@ public final class SolParser {
             // spelling of the `@sighash` directive; FLAGS must be identifiers
             // separated by `|`, any other token makes the spelling malformed.
             Visibility visibility = Visibility.PRIVATE;
+            boolean sawVisibility = false;
             List<String> sighashSpecs = new ArrayList<>();
             TypeNode pendingRet = null;
             while (checkIdent("public") || checkIdent("private")
@@ -831,13 +832,21 @@ public final class SolParser {
                 || checkIdent("view") || checkIdent("pure")
                 || checkIdent("returns") || checkIdent("payable")
                 || (checkIdent("sighash") && peekAt(1).kind == TOK_LPAREN)) {
+                SourceLocation l = loc();
                 Token tok = advance();
                 if (tok.value.equals("sighash")) {
                     sighashSpecs.add(parseSighashFlagTokens());
                     continue;
                 }
-                if (tok.value.equals("public") || tok.value.equals("external")) {
-                    visibility = Visibility.PUBLIC;
+                if (tok.value.equals("public") || tok.value.equals("external")
+                    || tok.value.equals("private") || tok.value.equals("internal")) {
+                    if (sawVisibility) {
+                        addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.SOL_SECOND_VISIBILITY));
+                    }
+                    sawVisibility = true;
+                    if (tok.value.equals("public") || tok.value.equals("external")) {
+                        visibility = Visibility.PUBLIC;
+                    }
                 }
                 if (tok.value.equals("returns")) {
                     if (check(TOK_LPAREN)) {

@@ -335,6 +335,12 @@ keeps the script it was created with. This list is not complete.
   compilers refused most of these with "conditional needs 1 placeholder push(es)" or "branch result depth mismatch"; slots
   left by an earlier private call could hide it, so some contracts compiled before this release only by that luck.
 
+### Compilers (`.runar.sol`): a function with two visibility keywords is refused (F-0483)
+
+- **BREAKING: `function f(bigint x) public private { ... }` no longer compiles.** The order and the pair do not matter, and
+  a repeated `public` is refused too. Six tiers used to make such a function public, so a function the author also marked
+  `private` became a spending path; the Rust tier used the last keyword, so it could emit another script for the same source.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly
