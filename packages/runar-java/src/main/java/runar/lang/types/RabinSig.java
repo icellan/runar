@@ -4,6 +4,8 @@ import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.Objects;
 
+import runar.lang.runtime.MockCrypto;
+
 /**
  * Rabin signature — a large unsigned integer modulo the signer's Rabin
  * public key. Verification (see {@code verifyRabinSig} in
@@ -23,13 +25,16 @@ public final class RabinSig {
         return value;
     }
 
+    /** Reads little-endian bytes as an unsigned number, with or without a Script number's sign byte (F-0564). */
     public static RabinSig fromHex(String hex) {
-        if (hex.isEmpty()) return new RabinSig(BigInteger.ZERO);
-        return new RabinSig(new BigInteger(1, HexFormat.of().parseHex(hex)));
+        // A 00 sign byte makes any bytes a non-negative Script number.
+        return new RabinSig(MockCrypto.decodeScriptNumber(HexFormat.of().parseHex(hex + "00")));
     }
 
+    /** The value as a minimal little-endian Script number; {@code ""} for 0 (F-0564). */
     public String toHex() {
-        return value.toString(16);
+        if (value.signum() < 0) throw new IllegalStateException("RabinSig is negative");
+        return HexFormat.of().formatHex(MockCrypto.encodeScriptNumber(value));
     }
 
     @Override
@@ -44,6 +49,6 @@ public final class RabinSig {
 
     @Override
     public String toString() {
-        return "RabinSig(0x" + toHex() + ")";
+        return "RabinSig(0x" + value.toString(16) + ")";
     }
 }

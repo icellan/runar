@@ -1738,6 +1738,9 @@ public X(byte[] bytes);
 public static X fromHex(String hex);
 ```
 
+`RabinPubKey` and `RabinSig` wrap a `BigInteger` and have no `byte[]`
+constructor. Their hex is little-endian, as a Script number.
+
 `SigHashPreimage` additionally exposes `byte[] bytes()` as a synonym
 for `toByteArray()`.
 
