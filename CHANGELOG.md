@@ -201,6 +201,8 @@ keeps the script it was created with. This list is not complete.
   to the miner with no error (F-0598).
 - The JSON reader refuses input nested deeper than 512 levels. A hostile provider response raised a
   `StackOverflowError` that no `RuntimeException` handler catches; it is a `ProviderException` now (F-0659).
+- HTTP providers refuse a response body above 64 MiB while they read it, and the 10-minute limit now covers the body.
+  Before, there was no size limit, and a server that sent its headers and then stalled held the call for ever (F-1711).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

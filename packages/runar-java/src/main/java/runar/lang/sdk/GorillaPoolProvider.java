@@ -206,24 +206,13 @@ public final class GorillaPoolProvider implements Provider {
     private static RawResponse jdkGetBytes(String url) {
         java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
             .uri(java.net.URI.create(url))
-            .timeout(java.time.Duration.ofMinutes(10))
             .GET()
             .build();
-        try {
-            java.net.http.HttpResponse<byte[]> resp = RAW_CLIENT.send(
-                req, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
-            return new RawResponse(resp.statusCode(), resp.body() == null ? new byte[0] : resp.body());
-        } catch (java.io.IOException ioe) {
-            throw new ProviderException("HTTP GET " + url + " failed: " + ioe.getMessage(), ioe);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new ProviderException("HTTP GET " + url + " interrupted", ie);
-        }
+        java.net.http.HttpResponse<byte[]> resp = HttpTransport.JdkHttpTransport.exchange(
+            req, java.net.http.HttpResponse.BodyHandlers.ofByteArray(),
+            HttpTransport.JdkHttpTransport.MAX_RESPONSE_BYTES, HttpTransport.JdkHttpTransport.DEADLINE);
+        return new RawResponse(resp.statusCode(), resp.body() == null ? new byte[0] : resp.body());
     }
-
-    private static final java.net.http.HttpClient RAW_CLIENT = java.net.http.HttpClient.newBuilder()
-        .connectTimeout(java.time.Duration.ofSeconds(30))
-        .build();
 
     /**
      * N-025: fetches {@code /tx/{txid}/raw} (binary), refuses a body that does
