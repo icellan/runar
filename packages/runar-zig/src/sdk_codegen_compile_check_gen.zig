@@ -104,6 +104,8 @@ const TEST_BLOCK =
     \\        .allocator = testing.allocator,
     \\        .contract_name = "Simple",
     \\        .abi = .{ .constructor = .{ .params = &.{} }, .methods = &.{} },
+    \\        // The output below holds this script: fromTxId refuses another one (F-0308).
+    \\        .script = "76a914",
     \\        .state_fields = &.{},
     \\    };
     \\}
