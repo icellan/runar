@@ -196,9 +196,9 @@ keeps the script it was created with. This list is not complete.
 
 ### Java SDK (F-0598 and others)
 
-- `TransactionBuilder.buildCallTransaction` refuses a new contract output that is above the input value, or that would
-  leave a miner fee above the limit of a terminal call. It has no change output on that path, so the surplus was paid
-  to the miner with no error (F-0598).
+- **BREAKING:** `TransactionBuilder.buildCallTransaction` and its `CallResult` record are removed. With a new contract
+  output it added no change, so the surplus was paid to the miner with no error; without one it added the change after the
+  unlocking script was signed. Use `RunarContract.call` or `prepareCall` (F-0598).
 - The JSON reader refuses input nested deeper than 512 levels. A hostile provider response raised a
   `StackOverflowError` that no `RuntimeException` handler catches; it is a `ProviderException` now (F-0659).
 - HTTP providers refuse a response body above 128 MiB while they read it, and the 10-minute limit now covers the body.

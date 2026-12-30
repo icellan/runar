@@ -2,7 +2,6 @@ package runar.lang.sdk;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import runar.lang.sdk.RunarArtifact.StateField;
 
@@ -11,15 +10,14 @@ import runar.lang.sdk.RunarArtifact.StateField;
  * {@code packages/runar-go/sdk_deployment.go} and
  * {@code packages/runar-go/sdk_calling.go}.
  *
- * <p>M8 scope:
+ * <p>Entry points:
  * <ul>
  *   <li>{@link #buildDeployTransaction} — signs P2PKH funding inputs,
  *       emits the contract output and a P2PKH change output, returns
  *       the fully-serialised hex transaction.</li>
- *   <li>{@link #buildCallTransaction} — builds a minimal call tx
- *       spending a stateless contract UTXO. Stateful multi-output
- *       continuations, OP_PUSHTX preimage injection, and multi-signer
- *       prepare/finalize flows land in M9.</li>
+ *   <li>{@link #buildCallTransactionFull} — lays out a call transaction
+ *       with its funding inputs and change output;
+ *       {@link RunarContract#call} signs it.</li>
  * </ul>
  */
 public final class TransactionBuilder {
@@ -148,108 +146,6 @@ public final class TransactionBuilder {
     }
 
     public record DeployResult(String txHex, String lockingScriptHex, List<UTXO> spentInputs) {}
-
-    // ------------------------------------------------------------------
-    // Call
-    // ------------------------------------------------------------------
-
-    /**
-     * Builds a minimal call transaction that spends {@code contractUtxo}
-     * and optionally produces a new contract output with updated state.
-     *
-     * <p>The unlocking script is produced by the caller (or future
-     * {@link ContractScript} helpers) and passed via
-     * {@code unlockingScriptHex}. Sig placeholders inside the unlocking
-     * script are the caller's responsibility: this builder only frames the
-     * transaction. It adds no funding input.
-     *
-     * <p>F-0598, what this builder cannot do; use {@link RunarContract#call} instead:
-     * <ul>
-     *   <li>With a new contract output there is no change output, because the
-     *       finished unlocking script cannot commit to one. The input value
-     *       above {@code newContractSatoshis} is miner fee, and 0 (carry the
-     *       whole value forward) pays no fee. A fee above
-     *       {@link FeeEstimator#terminalFeeBound} is refused, and so is an
-     *       output above the input.</li>
-     *   <li>Without one, the P2PKH change output is added here. A
-     *       {@code SIGHASH_ALL} signature inside {@code unlockingScriptHex}
-     *       must already commit to that output, or the network rejects the
-     *       spend.</li>
-     * </ul>
-     *
-     * @throws IllegalArgumentException when the surplus that would become miner fee is too high
-     * @throws IllegalStateException when the input value does not cover the output or the fee
-     */
-    public static CallResult buildCallTransaction(
-        RunarArtifact artifact,
-        UTXO contractUtxo,
-        String unlockingScriptHex,
-        Map<String, Object> stateUpdates,
-        long newContractSatoshis,
-        Provider provider,
-        Signer signer,
-        String changeAddress
-    ) {
-        RawTx tx = new RawTx();
-        tx.addInput(contractUtxo.txid(), contractUtxo.outputIndex(), unlockingScriptHex);
-
-        String newLockingScript = null;
-        if (artifact.isStateful() && stateUpdates != null) {
-            String codePart = ContractScript.extractCodePart(contractUtxo.scriptHex());
-            String stateHex = StateSerializer.serialize(artifact.stateFields(), stateUpdates);
-            newLockingScript = codePart + "6a" + stateHex;
-            long sats = newContractSatoshis > 0 ? newContractSatoshis : contractUtxo.satoshis();
-            tx.addOutput(sats, newLockingScript);
-            long fee = contractUtxo.satoshis() - sats;
-            if (fee < 0) {
-                throw new IllegalStateException(
-                    "TransactionBuilder.buildCallTransaction: insufficient contract balance: the new "
-                        + "output is " + sats + ", have " + contractUtxo.satoshis());
-            }
-            long bound = FeeEstimator.terminalFeeBound(tx.toHex().length() / 2, provider.getFeeRate());
-            if (fee > bound) {
-                throw new IllegalArgumentException(
-                    "TransactionBuilder.buildCallTransaction: refusing to pay " + fee + " sats as miner fee; "
-                        + "the limit is " + bound + " sats. This builder adds no change output to a call with "
-                        + "a new contract output. Raise newContractSatoshis, or use RunarContract.call");
-            }
-        }
-
-        long feeRate = provider.getFeeRate();
-        int contractInputScriptLen = unlockingScriptHex.length() / 2;
-        int[] outScriptLens = newLockingScript == null
-            ? new int[0]
-            : new int[] { newLockingScript.length() / 2 };
-
-        // No P2PKH funding input for M8 scope (stateless-call). Change
-        // is whatever contract UTXO leaves over — fee is charged from
-        // the contract balance when its output is replaced.
-        long fee = FeeEstimator.estimateCallFee(
-            contractInputScriptLen, 0, 0, outScriptLens, false, feeRate
-        );
-
-        // Optional P2PKH change when the contract output is not rewritten.
-        // (Stateless-contract call: contract is fully spent.)
-        if (newLockingScript == null) {
-            long change = contractUtxo.satoshis() - fee;
-            if (change < 0) {
-                throw new IllegalStateException(
-                    "TransactionBuilder.buildCallTransaction: insufficient contract balance: "
-                        + "need fee " + fee + ", have " + contractUtxo.satoshis()
-                );
-            }
-            if (change > 0) {
-                String addr = (changeAddress == null || changeAddress.isEmpty())
-                    ? signer.address()
-                    : changeAddress;
-                tx.addOutput(change, ScriptUtils.buildP2PKHScript(addr));
-            }
-        }
-
-        return new CallResult(tx.toHex(), newLockingScript);
-    }
-
-    public record CallResult(String txHex, String newLockingScriptHex) {}
 
     // ------------------------------------------------------------------
     // Full call-tx layout (OP_PUSH_TX flow)

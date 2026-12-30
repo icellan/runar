@@ -147,7 +147,7 @@ packages/runar-java/
       Provider.java  MockProvider.java  WhatsOnChainProvider.java  RpcProvider.java
       WalletProvider.java                     # BRC-100
       Signer.java  LocalSigner.java  MockSigner.java  ExternalSigner.java
-      TransactionBuilder.java                 # buildDeployTransaction, buildCallTransaction
+      TransactionBuilder.java                 # buildDeployTransaction, buildCallTransactionFull
       StateSerializer.java  UtxoSelector.java  FeeEstimator.java
       PreparedCall.java                       # multi-signer prepareCall/finalizeCall
       codegen/TypedContractGenerator.java     # typed Java wrappers from compiled artifact
