@@ -301,7 +301,7 @@ function withRepoRelativePaths(value: unknown): unknown {
   return out;
 }
 
-function jsonWithBigInt(value: unknown): string {
+export function jsonWithBigInt(value: unknown): string {
   return JSON.stringify(
     value,
     (_key, v) => {

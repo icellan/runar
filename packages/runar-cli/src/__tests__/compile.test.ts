@@ -3,25 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-
-// We need to test the jsonWithBigInt helper. Since it's not exported, we
-// re-implement the same logic and also test the compileCommand behavior
-// for argument validation by importing and calling it with empty files.
-
-// --- jsonWithBigInt is not exported, so we replicate it for unit testing ---
-// If the module ever exports it, switch to a direct import.
-function jsonWithBigInt(value: unknown): string {
-  return JSON.stringify(
-    value,
-    (_key, v) => {
-      if (typeof v === 'bigint') {
-        return `${v}n`;
-      }
-      return v;
-    },
-    2,
-  );
-}
+import { jsonWithBigInt } from '../commands/compile.js';
 
 describe('jsonWithBigInt', () => {
   it('serializes a plain object without bigints unchanged', () => {

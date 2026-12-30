@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { WhatsOnChainProvider } from 'runar-sdk';
 
 describe('verifyCommand', () => {
   let verifyCommand: typeof import('../commands/verify.js').verifyCommand;
@@ -70,43 +71,39 @@ describe('verifyCommand', () => {
     process.exitCode = prevExitCode;
   });
 
-  it('happy path: loads a valid artifact and prints the verification header', async () => {
-    const mod = await import('../commands/verify.js');
-    verifyCommand = mod.verifyCommand;
-
-    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const prevExitCode = process.exitCode;
-    process.exitCode = 0;
-
-    const artifact = {
-      contractName: 'TestContract',
-      script: '76a90088ac',
-      asm: 'OP_DUP OP_HASH160 OP_0 OP_EQUALVERIFY OP_CHECKSIG',
-      abi: { constructor: { params: [] }, methods: [] },
-    };
-    const tmp = path.join(os.tmpdir(), `runar-verify-art-${Date.now()}.json`);
-    fs.writeFileSync(tmp, JSON.stringify(artifact));
-
-    try {
-      // Verify will try to fetch the tx and probably fail (no network) —
-      // that's fine; we just assert the command reached the header stage
-      // and gracefully set exitCode on fetch failure.
-      await verifyCommand('0'.repeat(64), {
-        artifact: tmp,
-        network: 'testnet',
+  // The provider is stubbed, so the verdict is the command's own and no test
+  // contacts WhatsOnChain (F-1538). f0157-verify-parameterized.test.ts covers the
+  // verdicts in detail.
+  for (const [name, script, want] of [
+    ['exits 0 when the output holds the artifact script', '76a90088ac', 0],
+    ['exits 1 when the output holds another script', '51', 1],
+  ] as const) {
+    it(`happy path: ${name}`, async () => {
+      const log: string[] = [];
+      vi.spyOn(console, 'log').mockImplementation((m) => { log.push(String(m)); });
+      vi.spyOn(console, 'error').mockImplementation((m) => { log.push(String(m)); });
+      const txid = '0'.repeat(64);
+      const fetchTx = vi.spyOn(WhatsOnChainProvider.prototype, 'getTransaction').mockResolvedValue({
+        txid, version: 1, inputs: [], outputs: [{ satoshis: 1, script }], locktime: 0,
       });
-    } finally {
-      fs.unlinkSync(tmp);
-    }
-
-    const logCalls = consoleLogSpy.mock.calls.map(c => c[0]);
-    expect(logCalls.some(
-      (msg: unknown) => typeof msg === 'string' && msg.includes('Verifying contract'),
-    )).toBe(true);
-
-    consoleLogSpy.mockRestore();
-    consoleErrSpy.mockRestore();
-    process.exitCode = prevExitCode;
-  }, 60_000);
+      const prevExitCode = process.exitCode;
+      process.exitCode = 0;
+      const tmp = path.join(os.tmpdir(), `runar-verify-art-${process.pid}-${want}.json`);
+      fs.writeFileSync(tmp, JSON.stringify({
+        contractName: 'TestContract',
+        script: '76a90088ac',
+        asm: 'OP_DUP OP_HASH160 OP_0 OP_EQUALVERIFY OP_CHECKSIG',
+        abi: { constructor: { params: [] }, methods: [] },
+      }));
+      try {
+        await verifyCommand(txid, { artifact: tmp, network: 'testnet' });
+        expect(process.exitCode, log.join('\n')).toBe(want);
+      } finally {
+        process.exitCode = prevExitCode;
+        fs.unlinkSync(tmp);
+      }
+      expect(fetchTx).toHaveBeenCalledWith(txid);
+      expect(log.join('\n')).toContain('Verifying contract');
+    });
+  }
 });
