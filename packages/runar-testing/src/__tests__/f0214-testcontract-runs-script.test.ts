@@ -73,6 +73,16 @@ describe('F-0214: a disagreement fails the call', () => {
     expect(thrown(() => c.call('f'))).toBeInstanceOf(ScriptDisagreementError);
   });
 
+  it.each([['PubKey', 33], ['Sha256', 32], ['Point', 64]])(
+    'interpreter accepts, script rejects: a public %s param of the wrong width',
+    (type, width) => {
+      const src = stateless(`public f(p: ${type}) { assert(len(p) > 0n); }`).replace('PubKey, Sig', 'Point, PubKey, Sha256, Sig');
+      const c = TestContract.fromSource(src, { k: 0n });
+      expect(c.call('f', { p: '02'.repeat(width) }).script!.accepted).toBe(true);
+      expect(thrown(() => c.call('f', { p: '02'.repeat(width - 1) }))).toBeInstanceOf(ScriptDisagreementError);
+    },
+  );
+
   it('leaves the state as it was before the call', () => {
     const c = TestContract.fromSource(
       stateful('public f() { this.count = this.count + 1n; assert(len(this.txPreimage) === 181n); }'), { count: 7n });

@@ -76,10 +76,7 @@ const PROBES: Array<[string, string, string]> = [
   ['ecPointY', 'p: Point, e: bigint', 'ecPointY(p)'],
   ['ecEncodeCompressed', 'p: Point, e: ByteString', 'ecEncodeCompressed(p)'],
   // N-184: ecOnCurve is boolean, so the eq/ne probe compares a boolean.
-  // F-0214: ByteString, as in the on-chain twin. The script checks the width of
-  // a public `Point` param at method entry, so a 63- or 65-byte operand would
-  // abort before the predicate runs; the interpreter does not model that check.
-  ['ecOnCurve', 'p: ByteString, e: boolean', 'ecOnCurve(p)'],
+  ['ecOnCurve', 'p: Point, e: boolean', 'ecOnCurve(p)'],
 ];
 
 const source = [
@@ -105,10 +102,17 @@ describe('N-111: TestContract interpreter applies the on-chain EC operand gates'
         expect(c.call(`ne_${r.fn}`, args(r, w)).success, `${label}: ne must fail`).toBe(false);
         return;
       }
-      const ok = c.call(`eq_${r.fn}`, args(r, witness(r)));
+      // A real disagreement (F-0214), kept visible here: the script checks the
+      // width of a public `Point` param at method entry and aborts; the
+      // interpreter does not model that check and answers `false`. The on-chain
+      // twin takes the operand as a ByteString, which has no such check.
+      const opts = r.fn === 'ecOnCurve' && r.p!.length !== 128
+        ? { interpreterOnly: 'the script refuses a public Point param that is not 64 bytes before ecOnCurve runs' }
+        : undefined;
+      const ok = c.call(`eq_${r.fn}`, args(r, witness(r)), opts);
       expect(ok.success, ok.error).toBe(true);
-      expect(c.call(`eq_${r.fn}`, args(r, wrongWitness(r))).success, label).toBe(false);
-      expect(c.call(`ne_${r.fn}`, args(r, witness(r))).success, label).toBe(false);
+      expect(c.call(`eq_${r.fn}`, args(r, wrongWitness(r)), opts).success, label).toBe(false);
+      expect(c.call(`ne_${r.fn}`, args(r, witness(r)), opts).success, label).toBe(false);
     });
   }
 });
