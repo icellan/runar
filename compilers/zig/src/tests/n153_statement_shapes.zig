@@ -8,8 +8,10 @@
 //!   - compiled .runar.move `abort 0;` as assert(false) (TS refuses `abort`:
 //!     "Undefined variable 'abort'");
 //!   - dropped .runar.go `_ = y` when `y` was a bare name, so
-//!     `y := c.check(x); _ = y` compiled to 76009d5177 where TS binds `_`
-//!     and emits 76009d76517777.
+//!     `y := c.check(x); _ = y` compiled to 76009d5177 where TS bound `_`
+//!     and emitted 76009d76517777. Both are 76009d5177 now, since a private
+//!     call leaves no extra slots; the `y := x + 1` case still tells them
+//!     apart.
 //!
 //! Proves: in the Zig tier, each refused shape is refused with the TS
 //! diagnostic and each accepted shape compiles to the TS bytes in both
@@ -155,7 +157,7 @@ test "N-153: .runar.move `abort` is refused with the TS diagnostic" {
 }
 
 test "N-153: .runar.go `_ = <local>` binds `_` like the TS reference" {
-    try expectHex("\ty := c.check(x)\n\t_ = y", "76009d76517777");
+    try expectHex("\ty := c.check(x)\n\t_ = y", "76009d5177");
     try expectHex("\ty := x + 1\n\t_ = y\n\t_ = y", "8b767c517777");
 }
 

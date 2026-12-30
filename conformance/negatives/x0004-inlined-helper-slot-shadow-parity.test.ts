@@ -48,8 +48,9 @@ import { buildSourceTiers, compileHex, type Tier } from './tier-harness.js';
  *     helper's name changed to a fresh identifier (`zq`).
  *   - CONTROLS: contracts with NO source-name collision whose helper
  *     temporaries are live across a second call (review B1) compile to the
- *     bytes every tier emitted before the fix (pinned at 6768b0319), and those
- *     execute as the source.
+ *     pinned bytes, and those execute as the source. The bytes were the ones
+ *     every tier emitted before the fix (6768b0319). Three of the four are two
+ *     bytes shorter since a private call leaves no extra slots.
  *   - The pinned pre-fix scripts of P1a, P1b, X5, X5L and ArmLocal contradict
  *     the source on a named tuple.
  *
@@ -306,7 +307,7 @@ interface Control {
   src: string;
   ok: (args: bigint[]) => boolean;
   arity: number;
-  /** Bytes every tier emitted at 6768b0319, before this fix. */
+  /** Pinned bytes; see the header for where they come from. */
   head: { on: string; off: string };
 }
 
@@ -332,7 +333,7 @@ const CONTROLS: Control[] = [
     ok: ([, ex]) => ex === 2n,
     arity: 2,
     head: {
-      on: '000051630067516852005163006751685276587a9c7777777777777777',
+      on: '0000516300675168520051630067516852577a9c77777777777777',
       off: '00000091630067008b6852000091630067008b6852577a9c77777777777777',
     },
   },
@@ -351,8 +352,8 @@ const CONTROLS: Control[] = [
     ok: ([, , ex]) => ex === 0n,
     arity: 3,
     head: {
-      on: '000051004f4f7600587a9c777777777777777777',
-      off: '000051004f4f7600587a9c777777777777777777',
+      on: '000051004f4f00577a9c7777777777777777',
+      off: '000051004f4f00577a9c7777777777777777',
     },
   },
 ];
@@ -441,7 +442,7 @@ describe('X-0004/X-0005: an inlined helper name shared with a caller slot — se
     }
   });
 
-  it('the pinned pre-fix control scripts execute as the source (validates the harness)', () => {
+  it('the pinned control scripts execute as the source (validates the harness)', () => {
     for (const c of CONTROLS) {
       expect(disagreements(c.head.on, c), c.name).toEqual([]);
       expect(disagreements(c.head.off, c), c.name).toEqual([]);
@@ -458,7 +459,7 @@ describe('X-0004/X-0005: an inlined helper name shared with a caller slot — se
       }, tier.timeoutMs * 2);
     }
     for (const c of CONTROLS) {
-      it(`${label}: control ${c.name} keeps its pre-fix bytes`, () => {
+      it(`${label}: control ${c.name} keeps its pinned bytes`, () => {
         const hex = compileHex(tier, put(c.src));
         expect(hex).toBe(c.head[fold]);
         expect(disagreements(hex, c)).toEqual([]);

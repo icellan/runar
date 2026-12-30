@@ -155,7 +155,9 @@ interface Pair {
   name: string;
   shadowed: string;
   renamed: string;
-  /** Hex of the renamed form, measured at 9778e4e05 (all seven tiers agreed). */
+  /** Hex of the renamed form, measured at 9778e4e05 (all seven tiers agreed).
+   *  IterLoop, S18 and S31 are the shorter scripts since a private call leaves
+   *  no extra slots. */
   hex: string;
   /** Source semantics over the public method's arguments, in push order. */
   ok: (args: bigint[]) => boolean;
@@ -175,7 +177,7 @@ const PAIRS: Pair[] = [
     name: 'IterLoop',
     shadowed: contract('IterLoop', LOOP_HELPER('i'), LOOP_METHOD),
     renamed: contract('IterLoop', LOOP_HELPER('k'), LOOP_METHOD),
-    hex: '00005379008b7c9d937651547a008b7c9d9376537a9c7777',
+    hex: '00005379008b7c9d9351537a008b7c9d937c9c',
     ok: ([x, ex]) => x === 1n && ex === 1n,
     arity: 2,
   },
@@ -191,7 +193,7 @@ const PAIRS: Pair[] = [
     name: 'S18',
     shadowed: contract('S18', S18_HELPERS('i'), S18_METHOD),
     renamed: contract('S18', S18_HELPERS('k'), S18_METHOD),
-    hex: '7b51787c93537a8b00767b7c937b93537a9c7777',
+    hex: '7b51787c93537a8b00937c937b9c77',
     ok: ([a, b, ex]) => b! + 1n + (a! + 1n) === ex,
     arity: 3,
   },
@@ -215,7 +217,7 @@ const PAIRS: Pair[] = [
     name: 'S31',
     shadowed: contract('S31', S31_HELPER('i'), S31_METHOD),
     renamed: contract('S31', S31_HELPER('k'), S31_METHOD),
-    hex: '0000537900a0638b787c93767676537a75777767787c937677687c7551537900a0638b787c93767676537a75777767787c937677687c757c7b939c',
+    hex: '0000537900a0638b787c93767767787c937677687c7551537900a0638b787c93767767787c937677687c757c7b939c',
     ok: ([x, ex]) => (x! > 0n ? 3n : 1n) === ex! + x!,
     arity: 2,
   },
