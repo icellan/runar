@@ -61,21 +61,22 @@ the Java tree keeps its contracts under `src/main/java/runar/examples/`):
 | **SHA-256 Compress** | `*/sha256-compress/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 compression builtin directly. |
 | **SHA-256 Finalize** | `*/sha256-finalize/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 finalize builtin directly. |
 
-### Examples that exist only under `ts/` (R-195)
+### Examples that are not in every tree (R-195)
 
-Two contract directories have no counterpart in any other tree. Measured, not
-remembered — `examples/ts/*/` compared against the eight peer trees:
+`nested-if-multi-reassign/` exists only under `ts/`. `companion-verifier/` exists
+under `ts/` and `zig/`. Measured, not remembered — `examples/ts/*/` compared
+against the eight peer trees:
 
-| Directory | Contracts | Why it is TS-only |
+| Directory | Contracts | Why it is not in the other trees |
 |---|---|---|
 | `companion-verifier/` | `CompanionVerifier`, `AttributedToken` | A two-input CROSS-CONTRACT covenant: two contracts in one directory, spent together in a single transaction. It does not fit the one-contract-per-directory shape the other trees use, and neither `runStatefulSpend` nor the sdk-output driver protocol can compose a two-input spend; `tests/f0917-companion-verifier-spend.test.ts` executes it instead. The pattern itself is documented in [cross-covenant-pattern.md](../docs/cross-covenant-pattern.md). |
 | `nested-if-multi-reassign/` | `StackTrackerRepro` | A REGRESSION REPRO for issue #34 (the ANF parameter-type lookup that searched every method's parameters, lowering `1n + x` to OP_CAT instead of OP_ADD). It pins a defect that lived in one pass of one tier; a translation into eight more surfaces would exercise eight more parsers on a contract whose point is what happens AFTER parsing. Its test (added by R-106) asserts the ANF node, a concrete spend, and interpreter/ScriptVM agreement on that spend. |
 
-Neither is TS-only because of anything the other tiers cannot do.
+Neither is missing because of anything the other tiers cannot do.
 Both compile in all seven tiers today from their `.runar.ts` source — verified
 by compiling `CompanionVerifier`, `AttributedToken` and `StackTrackerRepro` with
 the go, rust and java compilers and getting byte-identical hex. What is missing
-there is the eight SURFACE translations, not seven tiers of support.
+there is the SURFACE translations, not tiers of support.
 
 `compiler-directives/` used to be listed here: until N-093 the `@embedAlways` and
 `@sighash` directives could only be spelled as `.runar.ts` comments. Every
