@@ -24,6 +24,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { TestContract, ALICE, signTestMessage } from '../packages/runar-testing/src/index.js';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const MOCK_SCRIPT_CODE =
+  'these rows mock a scriptCode that is not the compiled contract; the merge script is spent in tests/f0229-token-merge-post-genesis.test.ts';
+
 const JAVA_DIR = 'examples/java/src/main/java/runar/examples/token-ft';
 const MIRRORS = [
   { ext: 'go', dir: 'examples/go/token-ft', guard: 'runar.Assert(otherPrimary+otherMerge == otherBalance)' },
@@ -78,7 +82,7 @@ function merge(source: string, ext: string, me: Side, other: Side, meFirst: bool
     allPrevouts,
     otherParentTx: parent(other),
     outputSatoshis: 1000n,
-  });
+  }, { interpreterOnly: MOCK_SCRIPT_CODE });
 }
 
 describe.each(MIRRORS)('F-0848: FungibleToken.merge in .runar.$ext', ({ ext, dir, guard }) => {

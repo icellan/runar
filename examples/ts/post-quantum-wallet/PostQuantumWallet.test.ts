@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { TestContract, wotsKeygen, wotsSign, ALICE, signTestMessage } from 'runar-testing';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const SIGNED_SIGNATURE =
+  "the second signature signs the ECDSA signature's own bytes, so it cannot be moved to a real transaction; the script is spent in integration/go/wots_test.go";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'PostQuantumWallet.runar.ts'), 'utf8');
 
@@ -53,7 +57,7 @@ describe('PostQuantumWallet (Hybrid ECDSA + WOTS+)', () => {
       wotsPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(true);
   });
 
@@ -74,7 +78,7 @@ describe('PostQuantumWallet (Hybrid ECDSA + WOTS+)', () => {
       wotsPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -96,7 +100,7 @@ describe('PostQuantumWallet (Hybrid ECDSA + WOTS+)', () => {
       wotsPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: toHex(wrongEcdsaPubKey),
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -119,7 +123,7 @@ describe('PostQuantumWallet (Hybrid ECDSA + WOTS+)', () => {
       wotsPubKey: toHex(wrongKP.pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -140,7 +144,7 @@ describe('PostQuantumWallet (Hybrid ECDSA + WOTS+)', () => {
       wotsPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 });

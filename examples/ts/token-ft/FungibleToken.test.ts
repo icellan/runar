@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const MOCK_SCRIPT_CODE =
+  'these rows mock a scriptCode that is not the compiled contract; the merge script is spent in tests/f0229-token-merge-post-genesis.test.ts';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'FungibleTokenExample.runar.ts'), 'utf8');
 
@@ -225,7 +229,7 @@ describe('FungibleToken', () => {
         allPrevouts,
         otherParentTx: parentHex,
         outputSatoshis: SATS,
-      });
+      }, { interpreterOnly: MOCK_SCRIPT_CODE });
       expect(result.success, result.error).toBe(true);
       expect(result.outputs).toHaveLength(1);
       expect(result.outputs[0]!.balance).toBe(30n);
@@ -332,7 +336,7 @@ describe('FungibleToken', () => {
         allPrevouts,
         otherParentTx: parentHex,
         outputSatoshis: SATS,
-      });
+      }, { interpreterOnly: MOCK_SCRIPT_CODE });
     }
 
     function u32le(n: number): string {
@@ -435,7 +439,7 @@ describe('FungibleToken', () => {
           allPrevouts,
           otherParentTx: parentHex,
           outputSatoshis: SATS,
-        });
+        }, { interpreterOnly: MOCK_SCRIPT_CODE });
       };
 
       const guarded = call(source);
@@ -623,7 +627,7 @@ function runPairMerge(me: PairSide, other: PairSide, meFirst: boolean, over: Pai
     allPrevouts,
     otherParentTx: otherParent,
     outputSatoshis: over.outputSatoshis ?? SATS,
-  });
+  }, { interpreterOnly: MOCK_SCRIPT_CODE });
 }
 
 describe('merge from both input perspectives (F-1152)', () => {

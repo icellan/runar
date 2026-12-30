@@ -93,8 +93,10 @@ export {
 } from './helpers.js';
 
 // TestContract API
-export { TestContract } from './test-contract.js';
-export type { TestCallResult, OutputSnapshot, MockPreimage } from './test-contract.js';
+export { TestContract, ScriptDisagreementError } from './test-contract.js';
+export type { TestCallResult, TestCallOptions, OutputSnapshot, MockPreimage } from './test-contract.js';
+export { ScriptNotExecutedError } from './oracle/contract-call-execution.js';
+export type { ScriptVerdict } from './oracle/contract-call-execution.js';
 
 // Script execution (BSV SDK)
 export { ScriptExecutionContract } from './script-execution.js';

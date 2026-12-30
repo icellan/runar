@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { TestContract, wotsPlusKeygen, wotsPlusSign, ALICE, signTestMessage } from 'runar-testing';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const SIGNED_SIGNATURE =
+  "the second signature signs the ECDSA signature's own bytes, so it cannot be moved to a real transaction; the script is spent in integration/go/wots_plus_test.go";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FILE_NAME = 'PostQuantumWOTSPlusWallet.runar.move';
 const source = readFileSync(join(__dirname, FILE_NAME), 'utf8');
@@ -33,7 +37,7 @@ const contract = () => TestContract.fromSource(source, {
 }, FILE_NAME);
 
 const spend = (wotsSig: Uint8Array, wotsPubKey = kp.pubkey, pubKey = ecdsaPubKeyHex) =>
-  contract().call('spend', { wotsSig: toHex(wotsSig), wotsPubKey: toHex(wotsPubKey), sig: ecdsaSigHex, pubKey }).success;
+  contract().call('spend', { wotsSig: toHex(wotsSig), wotsPubKey: toHex(wotsPubKey), sig: ecdsaSigHex, pubKey }, { interpreterOnly: SIGNED_SIGNATURE }).success;
 
 describe('PostQuantumWOTSPlusWallet (Move)', () => {
   it('accepts a valid hybrid spend (WOTS+ over sha256 of the ECDSA signature)', () => {

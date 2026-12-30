@@ -14,6 +14,10 @@ import {
   TestContract,
 } from 'runar-testing';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const SIGNED_PREIMAGE =
+  'the P-256 signature signs this mock preimage, which is no real transaction; the script is spent in conformance/witnesses/real-crypto/r1-k1-wallet.json';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'R1K1Wallet.runar.ts'), 'utf8');
 
@@ -84,7 +88,7 @@ describe('R1K1Wallet', () => {
       r1PubKey: R1_PUBKEY,
       r1Salt: R1_SALT,
       txPreimage: PREIMAGE,
-    });
+    }, { interpreterOnly: SIGNED_PREIMAGE });
     expect(result.success).toBe(true);
   });
 
@@ -95,7 +99,7 @@ describe('R1K1Wallet', () => {
       r1PubKey: compressP256PublicKey(publicKey),
       r1Salt: R1_SALT,
       txPreimage: PREIMAGE,
-    });
+    }, { interpreterOnly: SIGNED_PREIMAGE });
     expect(result.success).toBe(false);
   });
 
@@ -106,7 +110,7 @@ describe('R1K1Wallet', () => {
       r1PubKey: R1_PUBKEY,
       r1Salt: mismatchedSalt,
       txPreimage: PREIMAGE,
-    });
+    }, { interpreterOnly: SIGNED_PREIMAGE });
     expect(result.success).toBe(false);
   });
 
@@ -121,7 +125,7 @@ describe('R1K1Wallet', () => {
       r1PubKey: R1_PUBKEY,
       r1Salt: R1_SALT,
       txPreimage: '01' + PREIMAGE.slice(2),
-    });
+    }, { interpreterOnly: SIGNED_PREIMAGE });
     expect(result.success).toBe(false);
   });
 
@@ -132,7 +136,7 @@ describe('R1K1Wallet', () => {
       r1PubKey: R1_PUBKEY,
       r1Salt: R1_SALT,
       txPreimage: wrongSighashPreimage,
-    });
+    }, { interpreterOnly: SIGNED_PREIMAGE });
     expect(result.success).toBe(false);
   });
 

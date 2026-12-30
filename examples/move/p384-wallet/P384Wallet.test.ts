@@ -6,6 +6,10 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { TestContract, ALICE, signTestMessage } from 'runar-testing';
 import { compile } from 'runar-compiler';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const SIGNED_SIGNATURE =
+  "the second signature signs the ECDSA signature's own bytes, so it cannot be moved to a real transaction; the script is spent in integration/go/hybrid_wallet_test.go";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'P384Wallet.runar.move'), 'utf8');
 const FILE_NAME = 'P384Wallet.runar.move';
@@ -86,7 +90,7 @@ describe('P384Wallet (Move)', () => {
       p384PubKey: toHex(p384PubKey),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(true);
   });
 
@@ -107,7 +111,7 @@ describe('P384Wallet (Move)', () => {
       p384PubKey: toHex(p384PubKey),
       sig: ecdsaSigHex,
       pubKey: toHex(wrongEcdsaPubKey),
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -125,7 +129,7 @@ describe('P384Wallet (Move)', () => {
       p384PubKey: toHex(wrongPubKey),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -145,7 +149,7 @@ describe('P384Wallet (Move)', () => {
       p384PubKey: toHex(p384PubKey),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 });

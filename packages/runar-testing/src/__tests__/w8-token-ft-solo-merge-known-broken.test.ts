@@ -42,6 +42,10 @@ import { testKey, validateContractInput } from '../oracle/index.js';
 import { TestContract } from '../test-contract.js';
 import { signTestMessage } from '../crypto/ecdsa.js';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const MOCK_SCRIPT_CODE =
+  'these rows mock a scriptCode that is not the compiled contract; the merge script is spent in tests/f0229-token-merge-post-genesis.test.ts';
+
 const REPO_ROOT = join(__dirname, '..', '..', '..', '..');
 const TOKEN_FT_TS = join(
   REPO_ROOT,
@@ -596,7 +600,7 @@ function runCompanionCountCase(sourcePath: string, outputCount: Uint8Array) {
     allPrevouts: hex(allPrevouts),
     otherParentTx: hex(parent),
     outputSatoshis: 1n,
-  });
+  }, { interpreterOnly: MOCK_SCRIPT_CODE });
 }
 
 describe('W8 / SoloMerge: companion output-count CompactSize', () => {

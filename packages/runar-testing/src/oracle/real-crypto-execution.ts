@@ -462,7 +462,7 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
           named[p.name] = a;
         }
       });
-      const res = tc.call(opts.method, named);
+      const res = tc.call(opts.method, named, { interpreterOnly: 'this is the interpreter leg; the spend above is the script leg' });
       interpreterAccepted = res.success;
       if (!res.success) interpreterError = res.error;
     } catch (e) {

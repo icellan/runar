@@ -341,6 +341,9 @@ export class RunarInterpreter {
   // the AST interpreter consults this map when evaluating the desugar of
   // extractPrevOutputScript / requireOutputP2PKH (see evalCallExpr).
   private _witnessBytes: Record<string, Uint8Array> = {};
+  // F-0214: set only while `outcomeIgnoringAsserts` runs.
+  private _ignoreAsserts = false;
+  private _attempted: { props: Map<string, RunarValue>; outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] } | undefined;
 
   /**
    * @param properties - Contract constructor properties (name -> value).
@@ -373,6 +376,55 @@ export class RunarInterpreter {
     const state: Record<string, RunarValue> = {};
     for (const [k, v] of this.props) state[k] = v;
     return state;
+  }
+  setState(state: Record<string, RunarValue>): void { this.props = new Map(Object.entries(state)); }
+
+  /** The transaction fields the `extract*` / `continuationAmount` builtins read (F-0214). */
+  spendContext(): {
+    preimage: { locktime: bigint; amount: bigint; version: bigint; sequence: bigint };
+    preimageBytes: Record<string, Uint8Array>;
+    continuationAmount: bigint;
+    witness: Record<string, Uint8Array>;
+  } {
+    const m = this._mockPreimage;
+    const amount = m['amount'] ?? 10000n;
+    return {
+      preimage: { locktime: m['locktime'] ?? 0n, amount, version: m['version'] ?? 1n, sequence: m['sequence'] ?? 0xfffffffen },
+      preimageBytes: { ...this._mockPreimageBytes },
+      continuationAmount: this._continuationAmount ?? amount,
+      witness: { ...this._witnessBytes },
+    };
+  }
+
+  /**
+   * F-0214: the state and outputs `methodName` would leave if no `assert` or
+   * failed signature stopped it, i.e. the transaction an attacker builds for a
+   * call this interpreter rejects. A runtime error (a zero divisor, an
+   * out-of-range split) still ends the run, with what was built so far. The
+   * contract's own state and outputs are not changed.
+   */
+  outcomeIgnoringAsserts(
+    contract: ContractNode,
+    methodName: string,
+    args: Record<string, RunarValue>,
+  ): { state: Record<string, RunarValue>; outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] } {
+    const props = this.props;
+    const outputs = this._outputs;
+    this.props = new Map(props);
+    this._outputs = [];
+    this._attempted = undefined;
+    this._ignoreAsserts = true;
+    try {
+      this.executeMethod(contract, methodName, args);
+      // A call refused before its body ran attempted nothing.
+      const attempted = (this._attempted ?? { props, outputs: [] }) as { props: Map<string, RunarValue>; outputs: typeof outputs };
+      return { state: Object.fromEntries(attempted.props), outputs: attempted.outputs };
+    } finally {
+      this._ignoreAsserts = false;
+      this._attempted = undefined;
+      this.props = props;
+      this._outputs = outputs;
+    }
   }
 
   /**
@@ -437,8 +489,10 @@ export class RunarInterpreter {
     try {
       const returnValue = this.executeStatements(method.body, env, contract.methods);
       for (const [name, value] of this.props) this.props.set(name, committed(value));
+      this._attempted = { props: this.props, outputs: this._outputs };
       return { success: true, returnValue: returnValue ?? { kind: 'void' } };
     } catch (e) {
+      this._attempted = { props: this.props, outputs: this._outputs };
       this.props = propsBefore;
       this._outputs = outputsBefore;
       if (e instanceof AssertionError) {
@@ -948,7 +1002,7 @@ export class RunarInterpreter {
     // read the message as the text it is.
     if (funcName === 'assert') {
       if (argExprs.length < 1) throw new Error('assert requires at least one argument');
-      if (!this.toBool(this.evalExpr(argExprs[0]!, env, methods))) {
+      if (!this.toBool(this.evalExpr(argExprs[0]!, env, methods)) && !this._ignoreAsserts) {
         throw new AssertionError(this.assertMessage(argExprs[1], env, methods));
       }
       return { kind: 'void' };
@@ -960,7 +1014,7 @@ export class RunarInterpreter {
     switch (funcName) {
       case 'exit': {
         if (args.length < 1) throw new Error('exit requires at least one argument');
-        if (!this.toBool(args[0]!)) {
+        if (!this.toBool(args[0]!) && !this._ignoreAsserts) {
           throw new AssertionError('exit(false)');
         }
         return { kind: 'void' };
@@ -1070,6 +1124,7 @@ export class RunarInterpreter {
 
       case 'checkSig': {
         // Real ECDSA verification over the fixed TEST_MESSAGE.
+        if (this._ignoreAsserts) return { kind: 'boolean', value: true };
         const sig = this.toBytes(args[0]!);
         const pubKey = this.toBytes(args[1]!);
         // F-227: OP_CHECKSIG ABORTS on a malformed signature or public-key

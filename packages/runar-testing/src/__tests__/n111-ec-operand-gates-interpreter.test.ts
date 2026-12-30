@@ -76,7 +76,10 @@ const PROBES: Array<[string, string, string]> = [
   ['ecPointY', 'p: Point, e: bigint', 'ecPointY(p)'],
   ['ecEncodeCompressed', 'p: Point, e: ByteString', 'ecEncodeCompressed(p)'],
   // N-184: ecOnCurve is boolean, so the eq/ne probe compares a boolean.
-  ['ecOnCurve', 'p: Point, e: boolean', 'ecOnCurve(p)'],
+  // F-0214: ByteString, as in the on-chain twin. The script checks the width of
+  // a public `Point` param at method entry, so a 63- or 65-byte operand would
+  // abort before the predicate runs; the interpreter does not model that check.
+  ['ecOnCurve', 'p: ByteString, e: boolean', 'ecOnCurve(p)'],
 ];
 
 const source = [

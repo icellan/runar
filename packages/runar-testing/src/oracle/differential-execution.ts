@@ -203,7 +203,7 @@ export function runDifferentialExecution(opts: DiffExecOptions): DiffExecResult 
         ? hexToBytes(signTestMessage(testKey(a.signWith).privKey))
         : a;
     });
-    const res = tc.call(opts.method, named);
+    const res = tc.call(opts.method, named, { interpreterOnly: 'this is the interpreter leg; the script leg runs below' });
     interpreterAccepted = res.success;
     if (!res.success) interpreterError = res.error;
   } catch (e) {
