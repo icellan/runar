@@ -317,7 +317,7 @@ test "R-073: the Solidity surface is refused too" {
         \\contract CellProbe is StatefulSmartContract {
         \\    bigint[3] cells = [0, 0, 0];
         \\
-        \\    constructor() {}
+        \\    constructor() { super(); }
         \\
         \\    function setBad(bytes v) public {
         \\        this.cells[0] = v;

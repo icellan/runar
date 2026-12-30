@@ -371,6 +371,11 @@ keeps the script it was created with. This list is not complete.
   `PrecomputeAlphaNegBeta` refuses a non-canonical, identity or off-subgroup point. Only `LoadSP1VKFromFile` ran these
   checks, so a key built with the gnark converters was not checked.
 
+### Zig compiler: a constructor starts with `super(...)` (F-0776)
+
+- **BREAKING: the Zig compiler refuses a `.runar.ts`, `.py`, `.rb` or `.java` constructor whose first statement is not
+  `super(...)`,** also when the constructor has no parameters. The other six compilers already did.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

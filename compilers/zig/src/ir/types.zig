@@ -242,6 +242,9 @@ pub const ConstructorNode = struct {
     /// keyword the TS parsers use (N-490; the column is 1-based here, like
     /// every Zig-tier location).
     super_loc: ?SourceLocation = null,
+    /// F-0776: the author wrote this constructor (`.runar.{ts,py,rb,java}`) and
+    /// `super(...)` is missing or is not its first statement.
+    super_not_first: bool = false,
     /// R-040: the constructor's FULL statement body, in source order, minus
     /// the `super(...)` call (ANF lowering emits that from `super_args`,
     /// because several surfaces have no `super` for the author to write).

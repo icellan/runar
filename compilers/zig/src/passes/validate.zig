@@ -897,7 +897,12 @@ fn validateConstructor(
     // requirement that the six other tiers enforce.
     const is_zig_constructor = mode == .zig or (format.len == 0 and isZigConstructor(ctor));
 
-    if (!is_zig_constructor and ctor.params.len > 0 and ctor.super_args.len == 0) {
+    if (ctor.super_not_first) {
+        try errors.append(allocator, .{
+            .message = "constructor must call super() as its first statement",
+            .severity = .@"error",
+        });
+    } else if (!is_zig_constructor and ctor.params.len > 0 and ctor.super_args.len == 0) {
         try errors.append(allocator, .{
             .message = "constructor must call super() with all parameters",
             .severity = .@"error",

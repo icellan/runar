@@ -2741,6 +2741,7 @@ const Parser = struct {
         // `super(...)` call, so nothing is silently discarded.
         var body: std.ArrayListUnmanaged(Statement) = .empty;
         var super_loc: ?types.SourceLocation = null;
+        var super_first = false; // F-0776
 
         for (m.body) |stmt| {
             switch (stmt) {
@@ -2749,6 +2750,7 @@ const Parser = struct {
                         .call => |call| {
                             if (std.mem.eql(u8, call.callee, "super")) {
                                 super_loc = expr.source_loc;
+                                if (body.items.len == 0) super_first = true;
                                 for (call.args) |arg| super_args.append(self.allocator, arg) catch {};
                                 continue;
                             }
@@ -2770,6 +2772,7 @@ const Parser = struct {
             .super_args = super_args.items,
             .assignments = assignments.items,
             .super_loc = super_loc,
+            .super_not_first = !super_first,
             .body = body.items,
         };
     }
