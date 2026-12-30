@@ -296,6 +296,10 @@ assertValidANF(jsonData); // throws if invalid
 
 Schemas are defined using JSON Schema 2020-12 and validated with Ajv.
 
+No compiler and no SDK calls these validators when it loads IR or an artifact. The `--ir` loaders use their own required
+field lists instead. The validators are for your own tools and for this repository's
+tests, so call one yourself if you accept an artifact from someone else.
+
 ---
 
 ## Design Decision: Discriminated Unions for IR Nodes
