@@ -146,9 +146,8 @@ describe('F-247 — finalizeCall must refuse a missing sigIndices slot instead o
     await expect(contract.finalizeCall(prepared, {})).rejects.toThrow(/sigIndices|signature|slot 0|index 0/i);
 
     // Must not have reached provider.broadcast() with the all-zero placeholder.
-    // (`contract.state` is updated eagerly during `prepareCall` to reflect the
-    // locally-computed next state — unrelated to whether finalizeCall actually
-    // broadcasts — so it is not a useful signal here; the broadcast count is.)
+    // (`prepareCall` leaves `contract.state` alone, so an unchanged state would
+    // not show whether finalizeCall broadcast; the broadcast count does.)
     expect(provider.broadcastedTxs.length).toBe(broadcastCountBefore);
   });
 });

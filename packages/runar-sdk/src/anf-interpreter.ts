@@ -1387,15 +1387,6 @@ function evalCall(
     // RIGHT half. It ABORTS whenever `index` is outside [0, size(data)].
     // Unmodelled before this (fell through to the `default` refusal below),
     // the same bug shape F-274 fixed for `left`/`right`.
-    //
-    // `substr` above is deliberately NOT given this abort check: its
-    // default `extractScriptCode` mock is `''`, and `FungibleToken.merge`
-    // computes `substr(sc, 0, 1)` on that placeholder during off-chain
-    // state derivation — a POSITIVE overflow this check would have to
-    // reject, breaking `RunarContract.call('merge')` for every
-    // token-ft-shaped contract (confirmed empirically:
-    // w8-token-ft-solo-merge-known-broken.test.ts fails 2/49 with the
-    // NEW-006 fail-closed error). Escalated as a follow-up, not fixed here.
     case 'split': {
       const data = String(args[0] ?? '');
       const index = toBigInt(args[1]);

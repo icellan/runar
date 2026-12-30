@@ -194,7 +194,7 @@ describe('assembleMultiContractCall — two different artifacts in one tx', () =
     const assembled = await assembleMultiContractCall(inputsFor(f), f.outputs);
 
     // input 1 (BumpToken.bump, method index 0 of 2 public methods):
-    // [_codePart] [_opPushTxSig] [sig] [outputSatoshis] [_changePKH] [_changeAmount] [preimage] [selector=OP_0]
+    // [_codePart] [sig] [outputSatoshis] [_changePKH] [_changeAmount] [preimage] [selector=OP_0]
     const codePartPush = encodePushData(f.token.getCodePartHex());
     expect(assembled.unlocks[1]!.startsWith(codePartPush)).toBe(true);
     expect(assembled.unlocks[1]!.endsWith(encodePushData(assembled.preimages[1]!) + '00')).toBe(true);

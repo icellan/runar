@@ -128,12 +128,10 @@ async function deployRestorable(source = SRC, args = [TAG, COUNT]) {
     satoshis: out.satoshis!,
     script: out.lockingScript.toHex(),
   };
-  // M-1: `utxo.txid` is the deploy tx's REAL txid, whereas `broadcast()`
-  // registered the deploy tx's outputs under MockProvider's deterministic
-  // FAKE txid — so the outpoint the restored contract spends was unknown to
-  // the provider, and the call broadcast below skipped both value
-  // conservation and the fee floor. Register it explicitly so the broadcast
-  // is actually validated, not merely acked.
+  // M-1: the provider validates the call broadcast below (script, value
+  // conservation, fee floor) only when it knows this outpoint. `broadcast()`
+  // registers the deploy tx's outputs under their real txid; this line does not
+  // depend on that.
   provider.addUtxo('restored-contract', utxo);
   return { artifact, provider, signer, deployTx, utxo };
 }

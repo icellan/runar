@@ -53,6 +53,7 @@ vi.mock('../../../runar-compiler/src/passes/continuation-rules.js', async (impor
 const DEPLOYER_KEY = '0000000000000000000000000000000000000000000000000000000000000003';
 const CALLER_KEY = '0000000000000000000000000000000000000000000000000000000000000004';
 const DEPLOY_SATS = 50_000;
+const CALLER_SATS = 500_000;
 const POINT = '22'.repeat(64);
 const RAW_SCRIPT = '40' + POINT + '87';
 
@@ -93,12 +94,13 @@ function artifactOf(src: string): RunarArtifact {
   return r.artifact as unknown as RunarArtifact;
 }
 
+/** A signer with one UTXO of CALLER_SATS. */
 async function funded(provider: MockProvider, key: string): Promise<LocalSigner> {
   const s = new LocalSigner(key);
   provider.addUtxo(await s.getAddress(), {
     txid: key.slice(0, 64),
     outputIndex: 0,
-    satoshis: 500_000,
+    satoshis: CALLER_SATS,
     script: buildP2PKHScript(await s.getPublicKey()),
   });
   return s;
@@ -166,6 +168,13 @@ describe('D18 — a state write with only raw outputs drops the continuation', (
     // contract's 50,000 sats is not in any contract output.
     expect(callTx.outputs[0]!.lockingScript.toHex()).toBe(RAW_SCRIPT);
     expect(callTx.outputs[0]!.satoshis).toBe(1000);
+    // The rest goes to the caller: its change is the only other output, and it
+    // is more than the caller put in.
+    expect(callTx.outputs).toHaveLength(2);
+    expect(callTx.outputs[1]!.lockingScript.toHex()).toBe(
+      buildP2PKHScript(await new LocalSigner(CALLER_KEY).getPublicKey()),
+    );
+    expect(callTx.outputs[1]!.satoshis).toBeGreaterThan(CALLER_SATS);
   }, 120_000);
 
   it('GREEN: the compiler refuses Lock with the shared diagnostic', () => {

@@ -32,9 +32,7 @@
  * an oversight.
  *
  * Scope: this test covers `WalletProvider.ensureFunding` only.
- * `contract.ts#deployWithWallet` has the identical shape (`deploy-tx
- * broadcast` / `deploy-tx BEEF parse`) but is out of scope for this item —
- * N-038 owns contract.ts.
+ * `contract.ts#deployWithWallet` had the same shape and throws since N-168.
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
