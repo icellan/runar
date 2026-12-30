@@ -115,6 +115,12 @@ keeps the script it was created with. This list is not complete.
 - In `StateCovenant` the proof is still not tied to the new state root: the owner vouches for the root.
 - An output already deployed keeps its old script and stays spendable by anyone. Move its funds.
 
+### TypeScript SDK, `runar-cli` and `runar-lang` (F-1736 and others)
+
+- **`assembleMultiContractCall` refuses outputs that add up to more than the inputs hold** (F-1736), before it signs
+  anything and also with `dryRun: false`. It used to return the signed transaction. A fee that is too large is still
+  not reported.
+
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
 - **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all

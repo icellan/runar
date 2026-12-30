@@ -236,7 +236,8 @@ describe('F-0163: the shapes the error text offers', () => {
     const outs: Outs = (a, u) => [
       { satoshis: 5_000, script: p2pkh(OWNER) }, { satoshis: 5_000, script: next(a, 0n, u[0]!) }, { satoshis: 4_000, script: p2pkh(ATTACKER) },
     ];
-    expect(await spend(art!, [pay], outs)).toEqual(['ACCEPT']);
+    // Alone there is no second input to pay the 4,000 sat of change.
+    expect(await spend(art!, [{ ...pay, change: 0n }], (a, u) => outs(a, u).slice(0, 2))).toEqual(['ACCEPT']);
     expect(await spend(art!, [pay, pay], outs)).toEqual(['ACCEPT', 'reject']);
   });
 

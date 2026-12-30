@@ -124,7 +124,8 @@ export interface AssembledMultiContractCall {
  * input 1") are the caller's responsibility to honor here.
  *
  * @throws if a method is unknown/non-public, an arg count mismatches, a UTXO
- *         or required signer/changePKH is missing, a method declares
+ *         or required signer/changePKH is missing, the outputs add up to more
+ *         satoshis than the inputs hold, a method declares
  *         intent-intrinsic witness params (unsupported in v1), or — with
  *         `dryRun` (default) — an assembled input fails offline validation.
  */
@@ -173,6 +174,17 @@ export async function assembleMultiContractCall(
   };
 
   const skeleton = build(inputs.map(() => ''));
+
+  // F-1736: the inputs are the whole input set, so the outputs cannot exceed
+  // them. `build` has refused an output amount that is not a whole number; the
+  // negated comparison also refuses an input whose satoshis are NaN.
+  const totalIn = utxos.reduce((sum, u) => sum + u.satoshis, 0);
+  const totalOut = outputs.reduce((sum, o) => sum + o.satoshis, 0);
+  if (!(totalOut <= totalIn)) {
+    throw new Error(
+      `assembleMultiContractCall: the outputs total ${totalOut} satoshis but the inputs hold ${totalIn}`,
+    );
+  }
 
   const unlocks: string[] = [];
   const preimages: string[] = [];
