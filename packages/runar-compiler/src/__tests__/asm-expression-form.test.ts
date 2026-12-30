@@ -24,6 +24,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
+// @ts-expect-error vitest resolves this via alias
+import { ScriptExecutionContract } from 'runar-testing';
 import { compile } from '../index.js';
 
 function compileSource(source: string) {
@@ -32,9 +34,9 @@ function compileSource(source: string) {
 
 describe('asm<T>({...}) expression-form surface syntax', () => {
   it('binds an asm<bigint>() result into a const and uses it in a subsequent assert', () => {
-    // `5152` = OP_1 OP_2. After running, top of stack = 2n. We bind that
-    // to `x` and assert it equals 2n. The terminal assert provides the
-    // method's truthy stack value.
+    // `52` = OP_2: one item pushed, as out_arity declares. We bind it to `x`
+    // and assert it equals 2n. The terminal assert provides the method's
+    // truthy stack value.
     const source = `
       import { UnsafeSmartContract, asm, assert } from 'runar-lang';
 
@@ -42,7 +44,7 @@ describe('asm<T>({...}) expression-form surface syntax', () => {
         constructor() { super(); }
 
         public unlock() {
-          const x: bigint = asm<bigint>({ body: '5152', in_arity: 0, out_arity: 1 });
+          const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 });
           assert(x === 2n);
         }
       }
@@ -54,11 +56,34 @@ describe('asm<T>({...}) expression-form surface syntax', () => {
     }
     expect(result.success).toBe(true);
     // The artifact must carry exactly one rawScriptSpan covering the
-    // asm body bytes 0x51 0x52 (2 bytes total).
+    // asm body byte 0x52.
     const spans = result.artifact?.rawScriptSpans ?? [];
     expect(spans.length).toBe(1);
-    expect(spans[0]!.length).toBe(2);
+    expect(spans[0]!.length).toBe(1);
     expect(spans[0]!.outArity).toBe(1);
+    // F-1524: the example can be spent. The body used to be `5152`, which
+    // leaves OP_1 under the result and fails the clean-stack rule.
+    expect(ScriptExecutionContract.fromSource(source, {}, 'Anyone.runar.ts').execute('unlock', [])).toEqual({ success: true });
+  });
+
+  it('F-1524: a body that pushes more than out_arity compiles, and cannot be spent', () => {
+    // The compiler does not interpret an asm body, so it cannot check the
+    // declared arity (docs/language-reference.md). This pins what follows.
+    const source = `
+      import { UnsafeSmartContract, asm, assert } from 'runar-lang';
+
+      class WrongArity extends UnsafeSmartContract {
+        constructor() { super(); }
+
+        public unlock() {
+          const x: bigint = asm<bigint>({ body: '5152', in_arity: 0, out_arity: 1 });
+          assert(x === 2n);
+        }
+      }
+    `;
+    const r = ScriptExecutionContract.fromSource(source, {}, 'Anyone.runar.ts').execute('unlock', []);
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/clean stack/i);
   });
 
   it('rejects out_arity != 1 in expression form (out_arity 2 is invalid)', () => {
