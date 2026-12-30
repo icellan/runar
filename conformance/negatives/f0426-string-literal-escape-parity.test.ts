@@ -143,6 +143,13 @@ describe('F-0426: a bare .runar.java string literal is refused', () => {
     ['private boolean asm(ByteString x) { return x.equals(x); }', 'assertThat(asm("0000"));', 'UnsafeSmartContract'],
     ['private ByteString fromHex(ByteString x) { return x; }', 'assertThat(b.equals(this.fromHex("0000")));', 'SmartContract'],
     ['private ByteString fromHex(ByteString x) { return x; }', 'assertThat(b.equals(fromHex("0000")));', 'SmartContract'],
+    ['private ByteString fromHex(ByteString x) { return x; }', 'assertThat(b.equals((this).fromHex("0000")));', 'SmartContract'],
+    ['private ByteString asm(ByteString x) { return x; }', 'assertThat(b.equals((this).asm("0000")));', 'SmartContract'],
+    ['private ByteString fromHex(ByteString x, ByteString y) { return x; }', 'assertThat(b.equals(this.fromHex("0000", b)));', 'SmartContract'],
+    ['private ByteString fromHex(ByteString x, ByteString y) { return x; }', 'assertThat(b.equals((this).fromHex("0000", b)));', 'SmartContract'],
+    ['private ByteString fromHex(ByteString x, ByteString y) { return x; }', 'assertThat(b.equals(b.fromHex("0000", b)));', 'SmartContract'],
+    ['private ByteString fromHex(ByteString x) { return x; }', 'assertThat(b.equals(b.fromHex("0000" + b)));', 'SmartContract'],
+    ['', 'assertThat(b.equals(ByteString.fromHex("00", "11")));', 'SmartContract'],
   ] as const) {
     it(`own method: ${stmt}`, () => {
       const path = write('java', java(stmt, base, helper));

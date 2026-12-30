@@ -2249,6 +2249,15 @@ const Parser = struct {
         return self.parsePostfix();
     }
 
+    /// F-0426: `tok`, the first token of an argument list, was allowed as a hex
+    /// string. Refuse it when the call does not consume it: it is only a part of
+    /// the first argument (`"00" + b`), or there are more than `max` arguments.
+    fn refuseUnconsumedString(self: *Parser, tok: Token, args: []const Expression, max: usize) void {
+        if (tok.kind != .string_literal) return;
+        if (args.len >= 1 and args.len <= max and args[0] == .literal_bytes) return;
+        self.addErrorFmtAt(tok, "{s}", .{lex_diag.JAVA_BARE_STRING});
+    }
+
     fn parsePostfix(self: *Parser) ?Expression {
         // F-0363 (round 3): true while the expression so far is written with
         // identifiers and dots alone (no parentheses, call or index anywhere).
@@ -2268,8 +2277,11 @@ const Parser = struct {
                     const callee_is_name_chain = name_chain;
                     name_chain = false;
                     _ = self.bump();
-                    if (std.mem.eql(u8, member, "fromHex")) self.hex_allowed = self.current.text;
+                    const hex_tok = self.current;
+                    const is_from_hex = std.mem.eql(u8, member, "fromHex");
+                    self.hex_allowed = if (is_from_hex) hex_tok.text else null;
                     const args = self.parseArgList();
+                    if (is_from_hex) self.refuseUnconsumedString(hex_tok, args, 1);
                     const arg_locs = self.last_arg_locs;
 
                     // xxx.fromHex("hex") → ByteStringLiteral
@@ -2487,8 +2499,11 @@ const Parser = struct {
                 switch (expr) {
                     .identifier => |id| {
                         _ = self.bump();
-                        if (std.mem.eql(u8, id, "asm")) self.hex_allowed = self.current.text;
+                        const hex_tok = self.current;
+                        const is_asm = name_chain and std.mem.eql(u8, id, "asm");
+                        self.hex_allowed = if (is_asm) hex_tok.text else null;
                         const args = self.parseArgList();
+                        if (is_asm) self.refuseUnconsumedString(hex_tok, args, std.math.maxInt(usize));
                         const arg_locs = self.last_arg_locs;
                         // Java static-imported `assertThat(expr)` maps to assert.
                         if (std.mem.eql(u8, id, "assertThat") and args.len == 1) {
@@ -3210,6 +3225,9 @@ test "F-0426: a string literal is hex only for the asm and fromHex intrinsics (J
         .{ .stmt = "assertThat(b.equals(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
         .{ .stmt = "assertThat(this.asm(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
         .{ .stmt = "assertThat(b.equals(this.fromHex(\"0000\")));", .want = lex_diag.JAVA_FROM_HEX_RECEIVER },
+        .{ .stmt = "assertThat(b.equals((this).fromHex(\"0000\")));", .want = lex_diag.JAVA_FROM_HEX_RECEIVER },
+        .{ .stmt = "assertThat(b.equals(b.fromHex(\"0000\", b)));", .want = lex_diag.JAVA_BARE_STRING },
+        .{ .stmt = "assertThat(b.equals(b.fromHex(\"0000\" + b)));", .want = lex_diag.JAVA_BARE_STRING },
     };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

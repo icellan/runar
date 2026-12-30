@@ -406,6 +406,8 @@ class JavaParser {
    * `parsePostfix` immediately before each call it builds.
    */
   private calleeIsNameChain = false;
+  /** F-0426: position of the string token the current call reads as hex, or -1. */
+  private hexStringPos = -1;
 
   /**
    * F-0360 (round 2): one header type, `Name(.Name)*` with an optional
@@ -1339,6 +1341,7 @@ class JavaParser {
       if (t === '(') {
         // function/method call
         this.advance();
+        this.markIntrinsicString(expr, nameChain);
         const args: Expression[] = [];
         while (this.current().type !== ')' && this.current().type !== 'eof') {
           args.push(this.parseExpression());
@@ -1392,15 +1395,17 @@ class JavaParser {
   }
 
   /**
-   * F-0426: the current token is the first argument of `X.fromHex(` or of a
-   * bare `asm(`. `this.asm(` and `this.fromHex(` are the contract's own methods.
+   * F-0426: note the string at the current token as hex when the call of
+   * `callee` consumes it: the first argument of a bare `asm(`, or the only
+   * argument of `X.fromHex(`, which `buildCallExpr` folds or refuses. Decided on
+   * the parsed callee: `this.asm` and `(this).fromHex` are the contract's own
+   * methods.
    */
-  private isIntrinsicStringArg(): boolean {
-    if (this.lookahead(-1).type !== '(') return false;
-    const name = this.lookahead(-2).value;
-    const isMember = this.lookahead(-3).type === '.';
-    if (name === 'asm') return !isMember;
-    return name === 'fromHex' && isMember && this.lookahead(-4).type !== 'this';
+  private markIntrinsicString(callee: Expression, nameChain: boolean): void {
+    const isAsm = callee.kind === 'identifier' && callee.name === 'asm' && nameChain;
+    const isFromHex = callee.kind === 'member_expr' && callee.property === 'fromHex';
+    const next = this.lookahead(1).type;
+    this.hexStringPos = (next === ')' && (isAsm || isFromHex)) || (next === ',' && isAsm) ? this.pos : -1;
   }
 
   /**
@@ -1543,7 +1548,7 @@ class JavaParser {
         // asm("...", ...); the buildCallExpr helper above unwraps fromHex.
         // F-0426: anywhere else it is refused. Java reads it as text, and
         // `b.equals("0000")` used to compile as a comparison with two bytes.
-        if (!this.isIntrinsicStringArg()) {
+        if (this.pos !== this.hexStringPos) {
           this.errorAt(t, JAVA_BARE_STRING);
         }
         this.advance();

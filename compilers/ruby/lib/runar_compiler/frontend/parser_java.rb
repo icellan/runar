@@ -1661,6 +1661,7 @@ module RunarCompiler
             prop_tok = expect(TOK_IDENT, "member name")
             prop = prop_tok.value
             if check(TOK_LPAREN)
+              mark_intrinsic_string(false, prop == "fromHex")
               args = parse_call_args
               # Special-case BigInteger.valueOf(<int>) -> BigIntLiteral,
               # and xxx.fromHex("hex") -> ByteStringLiteral.
@@ -1703,6 +1704,7 @@ module RunarCompiler
               expr = MemberExpr.new(object: expr, property: prop)
             end
           elsif check(TOK_LPAREN) && callable?(expr)
+            mark_intrinsic_string(name_chain && expr.is_a?(Identifier) && expr.name == "asm", false)
             name_chain = false
             args = parse_call_args
             # Static-imported `assertThat(cond)` is a builtin alias for
@@ -1928,7 +1930,7 @@ module RunarCompiler
         # layer unwraps, or the body of asm("hex", ...). F-0426: Java reads any
         # other as text, never as hex bytes, so it is refused.
         if tok.kind == TOK_STRING
-          unless intrinsic_string_arg?
+          unless @pos == @hex_string_pos
             @errors << Frontend.lex_error(JAVA_BARE_STRING, @file_name, tok.line, tok.col)
           end
           advance
@@ -2096,18 +2098,16 @@ module RunarCompiler
         fatal("line #{tok.line}, column #{tok.col}: unexpected token #{tok.value.inspect} in #{@file_name}")
       end
 
-      # F-0426: the current token is the first argument of +X.fromHex(+ or of a
-      # bare +asm(+. +this.asm(+ and +this.fromHex(+ are the contract's own methods.
-      def intrinsic_string_arg?
-        back = ->(n) { @pos >= n ? @tokens[@pos - n] : nil }
-        return false unless back.(1)&.kind == TOK_LPAREN
-
-        member = back.(3)&.kind == TOK_DOT
-        case back.(2)&.value
-        when "asm" then !member
-        when "fromHex" then member && back.(4).kind != TOK_THIS
-        else false
-        end
+      # F-0426: note the string after the current "(" as hex when the call
+      # consumes it: the first argument of a bare +asm(+, or the only argument of
+      # +X.fromHex(+, which try_lower_special_call folds or refuses. Decided on the
+      # parsed callee: +this.asm+ and +(this).fromHex+ are the contract's own methods.
+      def mark_intrinsic_string(is_asm, is_from_hex)
+        ok = case @tokens[@pos + 2]&.kind
+             when TOK_RPAREN then is_asm || is_from_hex
+             when TOK_COMMA then is_asm
+             end
+        @hex_string_pos = ok ? @pos + 1 : nil
       end
 
       def parse_number(s)

@@ -556,6 +556,8 @@ type javaParser struct {
 	// recogniseLiteralCall is folding was written with identifiers and dots
 	// alone. Set by parsePostfix immediately before each call.
 	calleeIsNameChain bool
+	// hexStringPos is F-0426: position of the string token the current call reads as hex, or -1.
+	hexStringPos int
 	fileName string
 	errors   []Diagnostic
 
@@ -2208,6 +2210,7 @@ func (p *javaParser) parsePostfix() Expression {
 		case javaTokLParen:
 			// Method call
 			p.advance()
+			p.markIntrinsicString(expr, nameChain)
 			var args []Expression
 			for p.current().kind != javaTokRParen && p.current().kind != javaTokEOF {
 				args = append(args, p.parseExpression())
@@ -2243,19 +2246,24 @@ func (p *javaParser) parsePostfix() Expression {
 	}
 }
 
-// isIntrinsicStringArg is F-0426: the current token is the first argument of
-// `X.fromHex(` or of a bare `asm(`. `this.asm(` and `this.fromHex(` are the
+// markIntrinsicString is F-0426: it notes the string at the current token as hex
+// when the call of callee consumes it: the first argument of a bare `asm(`, or
+// the only argument of `X.fromHex(`, which recogniseLiteralCall folds or refuses.
+// Decided on the parsed callee: `this.asm` and `(this).fromHex` are the
 // contract's own methods.
-func (p *javaParser) isIntrinsicStringArg() bool {
-	back := func(n int) javaToken { return p.tokens[max(p.pos-n, 0)] }
-	if back(1).kind != javaTokLParen {
-		return false
+func (p *javaParser) markIntrinsicString(callee Expression, nameChain bool) {
+	p.hexStringPos = -1
+	if p.pos+1 >= len(p.tokens) {
+		return
 	}
-	isMember := back(3).kind == javaTokDot
-	if back(2).value == "asm" {
-		return !isMember
+	id, isID := callee.(Identifier)
+	isAsm := isID && id.Name == "asm" && nameChain
+	me, isMember := callee.(MemberExpr)
+	isFromHex := isMember && me.Property == "fromHex"
+	next := p.tokens[p.pos+1].kind
+	if (next == javaTokRParen && (isAsm || isFromHex)) || (next == javaTokComma && isAsm) {
+		p.hexStringPos = p.pos
 	}
-	return back(2).value == "fromHex" && isMember && back(4).value != "this"
 }
 
 // recogniseLiteralCall folds:
@@ -2527,7 +2535,7 @@ func (p *javaParser) parsePrimary() Expression {
 	case javaTokString:
 		// F-0426: a string literal is only the argument of fromHex or the body
 		// of asm; Java reads any other as text, never as hex bytes.
-		if !p.isIntrinsicStringArg() {
+		if p.pos != p.hexStringPos {
 			p.addErrorAt(javaBareStringMsg, t)
 		}
 		p.advance()
