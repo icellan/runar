@@ -112,6 +112,9 @@ class Bad extends SmartContract {
 `;
     const result = compile(src);
     expect(result.success).toBe(false);
+    expect(result.diagnostics.filter(d => d.severity === 'error').map(d => d.message)).toEqual([
+      "Argument 1 of bbFieldAdd(): expected 'bigint', got 'ByteString'",
+    ]);
   });
 
   it('rejects bbFieldInv with wrong argument type', () => {
@@ -126,5 +129,8 @@ class Bad extends SmartContract {
 `;
     const result = compile(src);
     expect(result.success).toBe(false);
+    expect(result.diagnostics.filter(d => d.severity === 'error').map(d => d.message)).toEqual([
+      "Argument 1 of bbFieldInv(): expected 'bigint', got 'ByteString'",
+    ]);
   });
 });

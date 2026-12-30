@@ -366,7 +366,7 @@ describe('Pass 3: Type-Check', () => {
         }
       `;
       const result = typecheckSource(source);
-      expect(result.errors.length).toBeGreaterThan(0);
+      expect(hasError(result, "operand of '&' must be bigint or ByteString")).toBe(true);
     });
   });
 

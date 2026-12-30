@@ -1217,7 +1217,7 @@ end
       const result = parseRubySource('', 'Test.runar.rb');
       // Parser expects a class declaration; empty input has none.
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain('Expected class declaration');
       expect(result.contract).toBeNull();
     });
 
@@ -1251,7 +1251,7 @@ end
 `;
       const result = parseRubySource(rb, 'Test.runar.rb');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("unknown parent class: 'UnknownBase', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract");
       expect(result.contract).toBeNull();
     });
 
@@ -1268,7 +1268,7 @@ end
 `;
       const result = parseRubySource(rb, 'Test.runar.rb');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("Expected ',', got 'NEWLINE'");
     });
 
     it('reports a diagnostic naming the unsupported char for block syntax (each { |x| ... })', () => {
@@ -1413,41 +1413,6 @@ end
       expect(bar).toBeDefined();
       expect(bar!.params).toHaveLength(0);
     });
-    it('rejects an unknown parent class', () => {
-      const source = `
-class Foo < Runar::UnknownBase
-  prop :x, Bigint
-  def initialize(x)
-    super(x)
-  end
-  runar_public
-  def bar
-    assert @x > 0
-  end
-end
-`;
-      const result = parseRubySource(source, 'Test.runar.rb');
-      const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length > 0 || result.contract === null).toBe(true);
-    });
-
-    it('rejects a prop declaration missing its type argument', () => {
-      const source = `
-class Foo < Runar::SmartContract
-  prop :x
-  def initialize(x)
-    super(x)
-  end
-  runar_public
-  def bar
-    assert @x > 0
-  end
-end
-`;
-      const result = parseRubySource(source, 'Test.runar.rb');
-      const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
-    });
 
     it('rejects a method body that is never closed with end', () => {
       const source = `
@@ -1462,14 +1427,8 @@ class Foo < Runar::SmartContract
 `;
       const result = parseRubySource(source, 'Test.runar.rb');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length > 0 || result.contract === null).toBe(true);
+      expect(errors.map(e => e.message)).toContain("unterminated class: missing closing 'end'");
     });
-
-    it('handles empty source gracefully', () => {
-      const result = parseRubySource('', 'Test.runar.rb');
-      expect(result.contract === null || result.errors.filter(e => e.severity === 'error').length > 0).toBe(true);
-    });
-
   });
 
   describe('integration', () => {

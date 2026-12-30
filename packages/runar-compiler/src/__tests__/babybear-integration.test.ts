@@ -90,7 +90,10 @@ class BadTypes extends SmartContract {
     assert(bbFieldAdd(x, 1n) === 0n);
   }
 }`;
-    expect(compile(src).success).toBe(false);
+    const result = compile(src);
+    expect(result.diagnostics.filter(d => d.severity === 'error').map(d => d.message)).toEqual([
+      "Argument 1 of bbFieldAdd(): expected 'bigint', got 'ByteString'",
+    ]);
   });
 
   it('rejects too few arguments', () => {
@@ -101,7 +104,10 @@ class BadArgs extends SmartContract {
     assert(bbFieldAdd(x) === 0n);
   }
 }`;
-    expect(compile(src).success).toBe(false);
+    const result = compile(src);
+    expect(result.diagnostics.filter(d => d.severity === 'error').map(d => d.message)).toEqual([
+      "bbFieldAdd() expects 2 argument(s), got 1",
+    ]);
   });
 });
 

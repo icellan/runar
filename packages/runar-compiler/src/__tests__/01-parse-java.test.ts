@@ -719,7 +719,7 @@ class C extends SmartContract {
 `;
       const result = parseJavaSource(src, 'C.runar.java');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("'while' loops are unsupported; use a bounded for-loop");
     });
   });
 });
