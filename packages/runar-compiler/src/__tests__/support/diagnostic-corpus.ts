@@ -879,12 +879,13 @@ export class Neg extends SmartContract {
     ),
   },
   {
-    // D12 FE-F1
+    // D12 FE-F1. The blank identifier has no type; `b[0n]` stood here until
+    // F-1420 gave a byte the type bigint.
     target: 'Cannot resolve the operand types of',
     name: 'equality-operand-type-unresolved',
     source: stateless(
       `    const b: ByteString = toByteString('aa');
-    assert(b[0n] === b);`,
+    assert(_ === b);`,
       { imports: 'SmartContract, assert, ByteString, toByteString' },
     ),
   },
