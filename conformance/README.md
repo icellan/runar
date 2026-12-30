@@ -875,7 +875,7 @@ pnpm run conformance:construct-ledger
 
 ## Current Test Cases
 
-The suite currently contains **104 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
+The suite currently contains **105 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
 
 | Test | Exercises | Has Script Golden |
 |---|---|---|
@@ -913,6 +913,7 @@ The suite currently contains **104 fixtures** under `tests/` — that directory 
 | `p384-encode-negate` | `p384Negate` and `p384EncodeCompressed` — the P-384 half of the same gap, run through the identical battery so the 48-byte widths are checked too | Yes |
 | `p384-primitives` | NIST P-384 EC primitives | Yes |
 | `p384-wallet` | P-384 wallet contract | Yes |
+| `pack-unpack` | `pack` (minimal script-number encoding) and `unpack` (#320) | Yes |
 | `post-quantum-slhdsa` | SLH-DSA (SPHINCS+) signature verification | Yes |
 | `post-quantum-wallet` | WOTS+ wallet contract | Yes |
 | `post-quantum-wots` | WOTS+ hash chain signature verification | Yes |

@@ -3595,6 +3595,128 @@ theorem checkCanonOpsAllTags_sound (props : List ANFProperty) (foldedOps : List 
       subst hgFn
       exact ⟨target, hTargetEq, hAll target hgMem⟩
 
+/-- Wave 90: True iff every valid `normalizeReadonlyCtorArgs` value for slot `idx` has
+`CanonTag.exact` (so `canonOpExtFixed (.push pv) = true`, e.g., `pubKey`, `addr`, `sha256`). -/
+def slotIsCanonFixed (props : List ANFProperty) (idx : Nat) : Bool :=
+  match (unboundCtorProps props)[idx]? with
+  | some pr => slotAllowedTags pr == [.exact]
+  | none    => true
+
+private theorem canonOpExtFixed_push_of_tag_exact {pv : PushVal}
+    (hTag : pushValCanonTag? pv = some .exact) :
+    canonOpExtFixed (.push pv) = true := by
+  cases pv with
+  | bool b =>
+      unfold pushValCanonTag? checkCanonOp at hTag
+      cases hTag
+  | bigint i =>
+      unfold pushValCanonTag? checkCanonOp at hTag
+      by_cases hR : i = -1 ∨ 0 ≤ i ∧ i ≤ 16
+      · simp only [canonOpExtFixed, decide_eq_true_eq]; exact hR
+      · rw [if_neg hR] at hTag
+        split at hTag
+        · rename_i _ heq; split at heq <;> cases heq; cases hTag
+        · cases hTag
+  | bytes bs =>
+      unfold pushValCanonTag? checkCanonOp at hTag
+      by_cases h0 : bs.size = 0
+      · rw [if_pos h0] at hTag; cases hTag
+      · rw [if_neg h0] at hTag
+        by_cases h1 : bs.size = 1
+        · rw [if_pos h1] at hTag
+          by_cases hSm : (1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∨ bs.get! 0 = 0x81
+          · rw [if_pos hSm] at hTag; cases hTag
+          · simp only [canonOpExtFixed, decide_eq_true_eq]
+            exact ⟨h0, Or.inr (not_or.mp hSm)⟩
+        · simp only [canonOpExtFixed, decide_eq_true_eq]
+          exact ⟨h0, Or.inl h1⟩
+
+mutual
+
+def canonOpExtFixedParam (props : List ANFProperty) : StackOp → Bool
+  | .placeholder idx _ => slotIsCanonFixed props idx
+  | .ifOp thn none => canonOpsExtFixedParam props thn
+  | .ifOp _ (some []) => false
+  | .ifOp thn (some (e :: es)) => canonOpsExtFixedParam props thn && canonOpsExtFixedParam props (e :: es)
+  | op => canonOpExtFixed op
+termination_by op => sizeOf op
+
+def canonOpsExtFixedParam (props : List ANFProperty) : List StackOp → Bool
+  | [] => true
+  | op :: rest => canonOpExtFixedParam props op && canonOpsExtFixedParam props rest
+termination_by ops => sizeOf ops
+
+end
+
+mutual
+
+theorem canonOpExtFixed_subst_of_param (props : List ANFProperty) (ctorArgs : Nat → PushVal)
+    (hValid : ReadonlyCtorArgsValid props ctorArgs) :
+    ∀ (op : StackOp), canonOpExtFixedParam props op = true →
+      canonOpExtFixed (substitutePlaceholdersTreeOp (normalizeReadonlyCtorArgs props ctorArgs) op) = true
+  | .placeholder idx _, h => by
+      simp only [substitutePlaceholdersTreeOp, canonOpExtFixedParam, slotIsCanonFixed] at h ⊢
+      obtain ⟨t, hTag, hIn⟩ := normalizeReadonlyCtorArgs_tag_in_slotAllowed props ctorArgs hValid idx
+      cases hGet : (unboundCtorProps props)[idx]? with
+      | none =>
+          rw [hGet] at hIn; dsimp only at hIn; subst hIn
+          exact canonOpExtFixed_push_of_tag_exact hTag
+      | some pr =>
+          rw [hGet] at h hIn; dsimp only at h hIn
+          have hEqList : slotAllowedTags pr = [.exact] := beq_iff_eq.mp h
+          rw [hEqList, List.mem_singleton] at hIn; subst hIn
+          exact canonOpExtFixed_push_of_tag_exact hTag
+  | .ifOp thn none, h => by
+      rw [substTree_ifOp_none]
+      simp only [canonOpExtFixed, canonOpExtFixedParam] at h ⊢
+      exact canonOpsExtFixed_subst_of_param props ctorArgs hValid thn h
+  | .ifOp _ (some []), h => by simp [canonOpExtFixedParam] at h
+  | .ifOp thn (some (e :: es)), h => by
+      rw [substTree_ifOp_some]
+      simp only [substitutePlaceholdersTree, canonOpExtFixed, canonOpExtFixedParam,
+        Bool.and_eq_true] at h ⊢
+      have hRec := canonOpsExtFixed_subst_of_param props ctorArgs hValid (e :: es) h.2
+      simp only [substitutePlaceholdersTree] at hRec
+      exact ⟨canonOpsExtFixed_subst_of_param props ctorArgs hValid thn h.1, hRec⟩
+  | .push _, h | .dup, h | .swap, h | .roll _, h | .pick _, h | .pickStruct _, h
+    | .drop, h | .nip, h | .over, h | .rot, h | .tuck, h | .opcode _, h
+    | .pushCodesepIndex, h | .rawBytes _, h => by
+      simpa [substitutePlaceholdersTreeOp, canonOpExtFixedParam] using h
+
+theorem canonOpsExtFixed_subst_of_param (props : List ANFProperty) (ctorArgs : Nat → PushVal)
+    (hValid : ReadonlyCtorArgsValid props ctorArgs) :
+    ∀ (ops : List StackOp), canonOpsExtFixedParam props ops = true →
+      canonOpsExtFixed (substitutePlaceholdersTree (normalizeReadonlyCtorArgs props ctorArgs) ops) = true
+  | [], _ => rfl
+  | op :: rest, h => by
+      simp only [substitutePlaceholdersTree, canonOpsExtFixed, canonOpsExtFixedParam, Bool.and_eq_true] at h ⊢
+      exact ⟨canonOpExtFixed_subst_of_param props ctorArgs hValid op h.1,
+             canonOpsExtFixed_subst_of_param props ctorArgs hValid rest h.2⟩
+
+end
+
+/-- Wave 90 combined parametric canonicalization gate (mirrors `checkCanonMethod`):
+either `checkCanonOpsAllTags` passes across all reachable tag combinations, OR
+`canonOpsExtFixedParam` guarantees `canonOpsExt` is the syntactic identity for every
+valid constructor argument assignment (closing `multisig` & `multisig-verify-fused`). -/
+def checkCanonMethodParam (props : List ANFProperty) (foldedOps : List StackOp) (nParams : Nat)
+    (maxCombos : Nat := 64) : Bool :=
+  checkCanonOpsAllTags props foldedOps nParams maxCombos || canonOpsExtFixedParam props foldedOps
+
+theorem checkCanonMethod_subst_of_param (props : List ANFProperty) (foldedOps : List StackOp)
+    (nParams : Nat) (maxCombos : Nat) (ctorArgs : Nat → PushVal)
+    (hValid : ReadonlyCtorArgsValid props ctorArgs)
+    (hParam : checkCanonMethodParam props foldedOps nParams maxCombos = true) :
+    checkCanonMethod (substitutePlaceholdersTree (normalizeReadonlyCtorArgs props ctorArgs) foldedOps) nParams = true := by
+  unfold checkCanonMethodParam at hParam
+  unfold checkCanonMethod
+  rcases Bool.or_eq_true_iff.mp hParam with hTags | hFix
+  · obtain ⟨ctorTag, hTagEq, hCanonParam⟩ :=
+      checkCanonOpsAllTags_sound props foldedOps nParams maxCombos ctorArgs hValid hTags
+    rw [checkCanonOps_subst_eq_param ctorTag (normalizeReadonlyCtorArgs props ctorArgs) hTagEq]
+    exact Bool.or_eq_true_iff.mpr (Or.inl hCanonParam)
+  · exact Bool.or_eq_true_iff.mpr (Or.inr (canonOpsExtFixed_subst_of_param props ctorArgs hValid foldedOps hFix))
+
 /-! ## 6. Universal Parametric Constructor-Template Gates & Capstones (Stateless Single & Dispatch) -/
 
 /-- Decidable duplicate-free check on a list of names. -/
@@ -3647,7 +3769,7 @@ def checkParametricPublicMethodFuel (p : ANFProgram) (m : ANFMethod) : Bool :=
         noPlaceholderBeforeRollPick finalOps &&
         compEmittableOpsExt foldedOps &&
         opsMinimalSafe finalOps &&
-        checkCanonOpsAllTags p.properties foldedOps m.params.length
+        checkCanonMethodParam p.properties foldedOps m.params.length
 
 /-- Per-public-method parametric verification gate (depth-1 `evalBindingsP`). -/
 def checkParametricPublicMethod (p : ANFProgram) (m : ANFMethod) : Bool :=
@@ -3834,13 +3956,9 @@ theorem checkParametricPublicMethodFuel_sound
                       have hEmitSub : compEmittableOpsExt (foldPushRollPick (substitutePlaceholdersTree normArgs finalOps)) = true := by
                         rw [hFoldSub]
                         exact compEmittableOpsExt_subst normArgs (normalizeReadonlyCtorArgs_emittable p.properties ctorArgs hValid) foldedOps hEmitOK
-                      obtain ⟨ctorTag, hTagEq, hCanonParam⟩ :=
-                        checkCanonOpsAllTags_sound p.properties foldedOps m.params.length 64 ctorArgs hValid hCanonAll
                       have hCanonSub : checkCanonMethod (foldPushRollPick (substitutePlaceholdersTree normArgs finalOps)) m.params.length = true := by
                         rw [hFoldSub]
-                        unfold checkCanonMethod
-                        rw [checkCanonOps_subst_eq_param ctorTag normArgs hTagEq]
-                        exact Bool.or_eq_true_iff.mpr (Or.inl hCanonParam)
+                        exact checkCanonMethod_subst_of_param p.properties foldedOps m.params.length 64 ctorArgs hValid hCanonAll
                       have hLen0 : initialStack.stack.length = m.params.length := by
                         rw [hInv.lenEq]; simp
                       have hEqAcc : ∀ r : EvalResult StackState,

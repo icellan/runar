@@ -181,6 +181,8 @@ Supported lengths: 0-16 have direct tuple definitions. Lengths >16 use a recursi
 | `reverseBytes` | `(data: ByteString) => ByteString` | Reverse byte order |
 | `num2bin` | `(n: bigint, size: bigint) => ByteString` | Encode integer with fixed byte width |
 | `bin2num` | `(data: ByteString) => bigint` | Decode byte string to script number |
+| `pack` | `(n: bigint) => ByteString` | Encode integer as its minimal script-number bytes |
+| `unpack` | `(data: ByteString) => bigint` | Decode byte string to script number (same as `bin2num`) |
 | `int2str` | `(n: bigint, size: bigint) => ByteString` | Encode integer as byte string (alias for num2bin) |
 
 ### Arithmetic

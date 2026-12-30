@@ -1364,7 +1364,8 @@ fn eval_value(
             // builtins decode with fRequireMinimal on chain — a ByteString
             // argument can never carry an entry here, so gating every argument
             // costs nothing and cannot miss a builtin.
-            for (name, arg) in arg_names.iter().zip(args.iter()) {
+            // `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
+            for (name, arg) in arg_names.iter().zip(args.iter()).filter(|_| func != "pack") {
                 if assert_minimal_numeric_operand(script_bytes, name, arg).is_err() {
                     return Err(AssertionFailureError {
                         method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
@@ -1890,7 +1891,7 @@ fn builtin_is_modelled(func: &str) -> bool {
         "checkSig" | "checkMultiSig" | "checkPreimage"
             | "sha256" | "hash256" | "hash160" | "ripemd160"
             | "assert"
-            | "num2bin" | "int2str" | "bin2num" | "cat" | "substr" | "reverseBytes" | "len"
+            | "num2bin" | "int2str" | "bin2num" | "pack" | "unpack" | "cat" | "substr" | "reverseBytes" | "len"
             | "left" | "right" | "split"
             | "abs" | "min" | "max" | "within" | "safediv" | "safemod" | "clamp" | "sign"
             | "pow" | "sqrt" | "gcd" | "divmod" | "log2" | "bool" | "mulDiv" | "percentOf"
@@ -2435,7 +2436,7 @@ fn math_builtin_overflows_i64(func: &str, args: &[Val]) -> bool {
         "gcd" => gcd_u64(arg(0), arg(1)) > i64::MAX as u64,
         // D12 BM-F2: bin2num of a value outside i64 (any ByteString may carry
         // one, e.g. a 32-byte hash) cannot be represented; it used to wrap.
-        "bin2num" => bin2num_checked(&args.first().map(|v| v.as_hex()).unwrap_or_default()).is_none(),
+        "bin2num" | "unpack" => bin2num_checked(&args.first().map(|v| v.as_hex()).unwrap_or_default()).is_none(),
         _ => false,
     }
 }
@@ -2601,7 +2602,11 @@ fn eval_call(
             let len = args.get(1).map(|a| a.to_i64()).unwrap_or(0) as usize;
             Val::Bytes(num2bin_hex(n, len))
         }
-        "bin2num" => {
+        // #320: OP_BIN2NUM OP_SIZE OP_NUM2BIN, the minimal encoding of the value.
+        "pack" => Val::Bytes(bytes_to_hex(&encode_script_num(
+            args.first().map(|a| a.to_i64()).unwrap_or(0),
+        ))),
+        "bin2num" | "unpack" => {
             let hex = args.first().map(|a| a.as_hex()).unwrap_or_default();
             // In range: `math_builtin_overflows_i64` refused the rest (BM-F2).
             Val::Int(bin2num_checked(&hex).unwrap_or(0))

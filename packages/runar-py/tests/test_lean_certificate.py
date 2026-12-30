@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 from runar.sdk.contract import RunarContract
@@ -117,3 +120,57 @@ def test_build_lean_deployed_verify_spec_fixed_array() -> None:
     assert spec['stateHex'] == '0100000000000000020000000000000003000000000000000400000000000000'
     assert spec['stateFields'][0]['fixedArray']['syntheticNames'] == ['grid__0', 'grid__1', 'grid__2', 'grid__3']
     assert spec['stateValues']['grid'] == [['1', '2'], ['3', '4']]
+
+    # Wave 91: Live end-to-end check against Lean `runarVerify --verify-deployed` when RUNAR_VERIFY_BIN is set.
+    verify_bin = os.environ.get('RUNAR_VERIFY_BIN', '')
+    if verify_bin:
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_path = Path(tmp) / 'sample-grid.json'
+            spec_path.write_text(json.dumps(spec), encoding='utf-8')
+            proc = subprocess.run(
+                [verify_bin, '--allow-assembly-only', '--json', '--verify-deployed', str(spec_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            res = json.loads(proc.stdout)
+            assert res['ok'] is True and res['deployedByteMatch'] is True and res['assemblyMatch'] is True
+
+            tampered = dict(spec, deployedHex=spec['deployedHex'] + '51')
+            t_path = Path(tmp) / 'sample-grid-tampered.json'
+            t_path.write_text(json.dumps(tampered), encoding='utf-8')
+            t_proc = subprocess.run(
+                [verify_bin, '--allow-assembly-only', '--json', '--verify-deployed', str(t_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert t_proc.returncode != 0
+
+            p2pkh_dir = Path(__file__).resolve().parents[3] / 'conformance' / 'tests' / 'basic-p2pkh'
+            if (p2pkh_dir / 'expected-ir.json').exists():
+                tpl = (p2pkh_dir / 'expected-script.hex').read_text(encoding='utf-8').strip()
+                pkh_arg = '11' * 20
+                p_art = RunarArtifact(
+                    version='runar-v0.4.4',
+                    contract_name='P2PKH',
+                    script=tpl,
+                    abi=Abi(constructor_params=[AbiParam(name='pubKeyHash', type='Addr')]),
+                    constructor_slots=[ConstructorSlot(param_index=0, byte_offset=2)],
+                )
+                p_contract = RunarContract(p_art, [pkh_arg])
+                p_spec = build_lean_deployed_verify_spec(p_contract, [pkh_arg])
+                p_spec['ir'] = json.loads((p2pkh_dir / 'expected-ir.json').read_text(encoding='utf-8'))
+                p_path = Path(tmp) / 'p2pkh.json'
+                p_path.write_text(json.dumps(p_spec), encoding='utf-8')
+                p_proc = subprocess.run(
+                    [verify_bin, '--json', '--verify-deployed', str(p_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert p_proc.returncode == 0, p_proc.stdout + p_proc.stderr
+                p_res = json.loads(p_proc.stdout)
+                assert p_res['ok'] is True and p_res['templateVerified'] is True
+                assert 'parametricCtor_cf_splice_acceptAgrees' in (p_res.get('theorem') or '')

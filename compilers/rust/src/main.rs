@@ -528,6 +528,25 @@ fn main() {
                     process::exit(1);
                 }
             }
+        } else if let Some(ref source_path) = args.source {
+            // Wave 92: Always extract the pre-fold ANF IR directly from source so
+            // `--verify-lean` works for both stateless contracts (where `artifact.anf`
+            // is omitted) and Fold-ON builds (`runarVerify --fold` folds pre-fold IR).
+            let mut ir_opts = opts.clone();
+            ir_opts.disable_constant_folding = true;
+            match runar_compiler_rust::compile_source_to_ir_collecting_warnings(source_path, &ir_opts) {
+                Ok((program, _)) => match serde_json::to_string(&program) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("Lean verification error serializing ANF: {}", e);
+                        process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("Lean verification error extracting ANF IR: {}", e);
+                    process::exit(1);
+                }
+            }
         } else if let Some(ref anf) = artifact.anf {
             match serde_json::to_string(anf) {
                 Ok(s) => s,

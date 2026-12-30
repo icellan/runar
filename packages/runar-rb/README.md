@@ -246,7 +246,7 @@ The full set is defined in [`lib/runar/builtins.rb`](lib/runar/builtins.rb):
 - **Crypto verification:** `check_sig` (real ECDSA over a fixed test digest), `check_multi_sig`, `check_preimage` (always true off-chain), `verify_rabin_sig`, `verify_wots`, `verify_slh_dsa_sha2_{128,192,256}{s,f}` (real verification)
 - **Math:** `assert`, `abs`, `min`, `max`, `within`, `safediv`, `safemod`, `clamp`, `sign`, `pow`, `mul_div`, `percent_of`, `sqrt`, `gcd`, `divmod`, `log2`, `bool`
 - **EC (secp256k1, real):** `ec_add`, `ec_mul`, `ec_mul_gen`, `ec_negate`, `ec_on_curve`, `ec_mod_reduce`, `ec_encode_compressed`, `ec_make_point`, `ec_point_x`, `ec_point_y`
-- **Binary utilities:** `num2bin`, `bin2num`, `cat`, `substr`, `left`, `right`, `reverse_bytes`, `len`
+- **Binary utilities:** `num2bin`, `bin2num`, `pack`, `unpack`, `cat`, `substr`, `left`, `right`, `reverse_bytes`, `len`
 - **Preimage extraction (mocked off-chain):** `extract_locktime`, `extract_output_hash`, `extract_amount`, `extract_version`, `extract_sequence`, `extract_hash_prevouts`, `extract_outpoint`
 - **Test helpers:** `mock_sig`, `mock_pub_key`, `mock_preimage`
 

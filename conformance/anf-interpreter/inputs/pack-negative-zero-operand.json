@@ -1,0 +1,29 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/pack-probe.anf.json",
+  "methodName": "probe",
+  "currentState": {
+    "packed": "aa",
+    "n": "1n"
+  },
+  "args": {
+    "a": "64n",
+    "shift": "1n",
+    "b": "ff80"
+  },
+  "constructorArgs": [
+    "aa",
+    "1n"
+  ],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/PackProbe.runar.ts",
+    "constructorArgs": [
+      "aa",
+      "1n"
+    ],
+    "methodArgs": [
+      "64n",
+      "1n",
+      "ff80"
+    ]
+  }
+}

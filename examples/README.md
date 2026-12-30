@@ -14,15 +14,15 @@ whole set:
 
 | tree | contract directories | sources |
 | --- | --- | --- |
-| `ts/` | 91 | 95 `.runar.ts` |
-| `sol/` | 88 | 91 `.runar.sol` |
-| `move/` | 88 | 91 `.runar.move` |
-| `go/` | 88 | 91 `.runar.go` |
-| `rust/` | 88 | 91 `.runar.rs` |
-| `python/` | 88 | 91 `.runar.py` |
-| `ruby/` | 88 | 91 `.runar.rb` |
-| `zig/` | 90 | 94 `.runar.zig` |
-| `java/` | 85 (Gradle layout: `src/main/java/runar/examples/<name>/`) | 86 `.runar.java` |
+| `ts/` | 92 | 96 `.runar.ts` |
+| `sol/` | 89 | 92 `.runar.sol` |
+| `move/` | 89 | 92 `.runar.move` |
+| `go/` | 89 | 92 `.runar.go` |
+| `rust/` | 89 | 92 `.runar.rs` |
+| `python/` | 89 | 92 `.runar.py` |
+| `ruby/` | 89 | 92 `.runar.rb` |
+| `zig/` | 91 | 95 `.runar.zig` |
+| `java/` | 86 (Gradle layout: `src/main/java/runar/examples/<name>/`) | 87 `.runar.java` |
 | `end2end-example/` | one app in nine surfaces + two webapps ([test networks only](#the-webapps-are-for-test-networks-only)) | 11 |
 
 A contract directory here is a directory holding at least one tracked
@@ -87,7 +87,7 @@ Java, which cannot spell `FixedArray`).
 `tests/r195-ts-only-examples.test.ts` keeps this list honest: a new
 TypeScript-only example that is not listed here fails the suite.
 
-The Solidity-like and Move-style trees are NOT a 16-contract subset — each carries 88 contract directories, essentially the whole catalogue (R-199). The frontend-parity claim in CLAUDE.md is what that breadth is for: every fixture in `conformance/tests` is parsed from all nine surfaces by the `--parser-only` matrix.
+The Solidity-like and Move-style trees are NOT a 16-contract subset — each carries 89 contract directories, essentially the whole catalogue (R-199). The frontend-parity claim in CLAUDE.md is what that breadth is for: every fixture in `conformance/tests` is parsed from all nine surfaces by the `--parser-only` matrix.
 
 ---
 

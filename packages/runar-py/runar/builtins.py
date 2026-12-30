@@ -858,6 +858,21 @@ def bin2num(data: bytes) -> int:
         result = (result << 8) | data[i]
     return -result if negative else result
 
+def pack(v: int) -> bytes:
+    """The MINIMAL script-number encoding of ``v`` (empty for 0).
+
+    Lowers to ``OP_BIN2NUM OP_SIZE OP_NUM2BIN``, so the result is minimal even
+    for an unlocking argument the spender padded. Use :func:`num2bin` for a
+    fixed width.
+    """
+    # Magnitude bits plus the sign bit, rounded up to whole bytes.
+    return b'' if v == 0 else num2bin(v, abs(v).bit_length() // 8 + 1)
+
+
+def unpack(data: bytes) -> int:
+    """Decode a script number of any width. Same operation as :func:`bin2num`."""
+    return bin2num(data)
+
 def cat(a, b) -> bytes:
     return _as_bytes(a) + _as_bytes(b)
 

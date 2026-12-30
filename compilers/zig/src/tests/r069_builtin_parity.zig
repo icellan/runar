@@ -85,7 +85,8 @@ test "R-069: exit() lowers to OP_VERIFY, byte-identical to the peer tiers" {
 }
 
 // ---------------------------------------------------------------------------
-// pack(v) / toByteString(v) — type-level casts, no opcodes of their own.
+// pack(v) — OP_BIN2NUM OP_SIZE OP_NUM2BIN (#320); toByteString(v) — a cast
+// with no opcodes of its own.
 // ---------------------------------------------------------------------------
 
 const SRC_PACK =
@@ -105,9 +106,9 @@ const SRC_PACK =
     \\  }
     \\}
 ;
-const EXPECTED_PACK = "00009d87";
+const EXPECTED_PACK = "00009d7c8182807c87";
 
-test "R-069: pack() is a no-op cast, byte-identical to the peer tiers" {
+test "R-069: pack() is the minimal encoding, byte-identical to the peer tiers" {
     try expectProbeHex(SRC_PACK, EXPECTED_PACK);
 }
 

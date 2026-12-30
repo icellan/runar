@@ -1007,6 +1007,26 @@ pub fn bin2num_big(data: &[u8]) -> BigintBig {
     }
 }
 
+/// The MINIMAL script-number encoding of `v`: little-endian, sign in the top
+/// bit, no padding, and empty for 0. Compiles to
+/// `OP_BIN2NUM OP_SIZE OP_NUM2BIN`, so the result is minimal even for an
+/// unlocking argument the spender padded. Use [`num2bin`] for a fixed width.
+pub fn pack(v: impl std::borrow::Borrow<Bigint>) -> ByteString {
+    let v = *v.borrow();
+    if v == 0 {
+        return Vec::new();
+    }
+    // Magnitude bits plus the sign bit, rounded up to whole bytes.
+    let bits = 64 - v.unsigned_abs().leading_zeros() as usize;
+    num2bin(v, bits / 8 + 1)
+}
+
+/// Decodes a script number of any width: the inverse of [`pack`] and the same
+/// operation as [`bin2num`], including its panic on a value outside `i64`.
+pub fn unpack(data: impl AsRef<[u8]>) -> Bigint {
+    bin2num(data)
+}
+
 /// Concatenates two byte strings.
 ///
 /// Either side may be owned or borrowed, so `cat(substr(x, 0, 1), pad)` compiles

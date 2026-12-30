@@ -196,6 +196,8 @@ pub const len = builtins.byteStringLen;
 pub const substr = builtins.substr;
 pub const num2bin = builtins.num2bin;
 pub const bin2num = builtins.bin2num;
+pub const pack = builtins.pack;
+pub const unpack = builtins.unpack;
 // N-375: native byte / NIST-curve builtins and the intent-intrinsic mocks.
 pub const split = builtins.split;
 pub const int2str = builtins.int2str;

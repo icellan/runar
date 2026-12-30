@@ -817,6 +817,16 @@ public final class MockCrypto {
         return decodeScriptNumber(bs.toByteArray());
     }
 
+    /** The MINIMAL script-number encoding of {@code value} (empty for 0). */
+    public static ByteString pack(BigInteger value) {
+        return new ByteString(encodeScriptNumber(value));
+    }
+
+    /** Decode a script number of any width; same operation as {@link #bin2num}. */
+    public static BigInteger unpack(ByteString bs) {
+        return bin2num(bs);
+    }
+
     public static ByteString int2str(BigInteger value, BigInteger byteLen) {
         return num2bin(value, byteLen);
     }

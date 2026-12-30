@@ -1064,13 +1064,9 @@ export class RunarInterpreter {
       }
 
       case 'pack': {
-        // Convert bigint to its byte representation
+        // #320: the MINIMAL script-number encoding, which is what the compiled
+        // OP_BIN2NUM OP_SIZE OP_NUM2BIN leaves for any encoding of the value.
         return { kind: 'bytes', value: this.toBytes(args[0]!) };
-      }
-
-      case 'unpack': {
-        // Convert byte representation to bigint
-        return { kind: 'bigint', value: this.toBigInt(args[0]!) };
       }
 
       case 'toByteString': {
@@ -1322,6 +1318,7 @@ export class RunarInterpreter {
         return { kind: 'bytes', value: result };
       }
 
+      case 'unpack': // same opcode, OP_BIN2NUM
       case 'bin2num': {
         const data = this.toBytes(args[0]!);
         const { decodeScriptNumber: decode } = await_import_utils();

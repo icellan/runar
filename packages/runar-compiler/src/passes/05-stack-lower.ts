@@ -2590,8 +2590,28 @@ class LoweringContext {
       return;
     }
 
-    // pack() and toByteString() are type-level casts — no-ops at the script level
-    if (func === 'pack' || func === 'toByteString') {
+    // pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+    // cast: an unlocking argument is spender-chosen and may be padded, so
+    // OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+    if (func === 'pack') {
+      if (args.length < 1) {
+        throw new Error(`${func} requires 1 argument, got ${args.length}`);
+      }
+      const arg = args[0]!;
+      this.bringToTop(arg, this.isLastUse(arg, bindingIndex, lastUses));
+      this.emitOp({ op: 'opcode', code: 'OP_BIN2NUM' });
+      this.emitOp({ op: 'opcode', code: 'OP_SIZE' });
+      this.stackMap.push(null);
+      this.trackDepth();
+      this.emitOp({ op: 'opcode', code: 'OP_NUM2BIN' });
+      this.stackMap.pop();
+      this.stackMap.pop();
+      this.stackMap.push(bindingName);
+      return;
+    }
+
+    // toByteString() is a type-level cast — a no-op at the script level
+    if (func === 'toByteString') {
       // With no argument there is nothing to rename: the binding never reaches
       // the stack map, so any later reference to it resolves against the wrong
       // slot. Reject instead of emitting a placeholder push.

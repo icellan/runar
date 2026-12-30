@@ -63,8 +63,11 @@ const CASES: Case[] = [
   { name: 'TbsParamsNe', body: 'assert(toByteString(a) !== toByteString(b));', hex: '537a537a87917777' },
   { name: 'TbsLocal', body: 'const c = toByteString(a); const d = toByteString(b); assert(c === d);', hex: '537a537a877777' },
   { name: 'TbsPlus', body: 'assert(len(toByteString(a) + toByteString(b)) === x);', hex: '537a537a7e82777b9c77' },
-  { name: 'PackEq', body: 'assert(pack(x) === pack(y));', hex: '877777' },
-  { name: 'PackPlus', body: 'assert(len(pack(x) + pack(y)) === x);', hex: '787c7e82777c9c7777' },
+  // #320 re-stamp: pack(x) emits OP_BIN2NUM OP_SIZE OP_NUM2BIN (was a no-op:
+  // 877777 / 787c7e82777c9c7777). The comparison and concat opcodes this test
+  // is about are unchanged.
+  { name: 'PackEq', body: 'assert(pack(x) === pack(y));', hex: '7c8182807c818280877777' },
+  { name: 'PackPlus', body: 'assert(len(pack(x) + pack(y)) === x);', hex: '788182807c8182807e82777c9c7777' },
   { name: 'SplitEq', body: 'assert(split(a, x) === split(b, x));', hex: '537a52797f77537a537a7f778777' },
   { name: 'ChangeEq', body: 'assert(buildChangeOutput(a, x) === buildChangeOutput(b, x));', hex: `${CHANGE}8777` },
   { name: 'ChangeNe', body: 'assert(buildChangeOutput(a, x) !== buildChangeOutput(b, x));', hex: `${CHANGE}879177` },

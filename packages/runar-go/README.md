@@ -756,6 +756,15 @@ func Bin2NumBig(data ByteString) *big.Int
 
 Decode a Bitcoin Script little-endian sign-magnitude byte string into an integer. Inverse of `Num2Bin`. The non-`Big` variant **panics** on a value outside `int64` rather than returning its low 64 bits; the boundary is the decoded VALUE, not the push width, so a 16-byte push of `1000` decodes fine. [runar.go](runar.go).
 
+#### `Pack` / `Unpack`
+
+```go
+func Pack(n int64) ByteString
+func Unpack(data ByteString) int64
+```
+
+`Pack` returns the minimal script-number encoding of `n` (`0` is the empty string); `Unpack` is `Bin2Num`. [runar.go](runar.go).
+
 #### `Blake3Compress` / `Blake3Hash`
 
 ```go

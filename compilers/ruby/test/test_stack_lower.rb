@@ -372,6 +372,19 @@ class TestStackLower < Minitest::Test
   # 13. checkMultiSig produces OP_CHECKMULTISIG with OP_0 prefix
   # ---------------------------------------------------------------------------
 
+  # #320: pack used to emit nothing, so a padded unlocking argument passed through.
+  def test_pack_produces_the_minimal_encoding
+    artifact = compile_source(<<~TS)
+      import { SmartContract, assert, pack } from 'runar-lang';
+      class Probe extends SmartContract {
+        constructor() { super(); }
+        public run(n: bigint, expected: ByteString) { assert(pack(n) === expected); }
+      }
+    TS
+    # OP_SWAP OP_BIN2NUM OP_SIZE OP_NUM2BIN OP_SWAP OP_EQUAL
+    assert_equal "7c8182807c87", artifact.script
+  end
+
   def test_cat_builtin_produces_op_cat
     source = <<~TS
       import { SmartContract, assert, cat } from 'runar-lang';

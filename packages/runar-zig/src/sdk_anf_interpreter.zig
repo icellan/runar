@@ -1079,9 +1079,10 @@ fn evalNode(
             // builtins decode with fRequireMinimal on chain — a ByteString
             // argument can never carry an entry here, so gating every argument
             // costs nothing and cannot miss a builtin.
-            for (c.args) |arg_ref| {
+            // `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
+            if (!std.mem.eql(u8, c.func, "pack")) for (c.args) |arg_ref| {
                 try assertMinimalNumericOperand(eval_ctx, arg_ref, env.get(arg_ref) orelse anf_none);
-            }
+            };
             // D11: the compiled script's partial-SHA-256 finalize. It used to
             // fall through to the `none` default, so a state field derived
             // from it was silently wrong. What the script refuses (F-114 state
@@ -1946,7 +1947,7 @@ fn bytesBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *con
         return @as(i64, @intCast(enc.len)) > width;
     }
     if (eql(u8, func, "reverseBytes")) return asHex(getArg(arg_names, 0, env)).len / 2 > 520;
-    if (eql(u8, func, "bin2num")) return bin2numInt(asHex(getArg(arg_names, 0, env))) == null;
+    if (eql(u8, func, "bin2num") or eql(u8, func, "unpack")) return bin2numInt(asHex(getArg(arg_names, 0, env))) == null;
     return false;
 }
 
@@ -2188,7 +2189,13 @@ fn evalCall(
         const byte_len: usize = @intCast(@max(0, toInt(getArg(arg_names, 1, env))));
         return num2binHex(allocator, n, byte_len);
     }
-    if (std.mem.eql(u8, func, "bin2num")) {
+    // #320: OP_BIN2NUM OP_SIZE OP_NUM2BIN, the minimal encoding of the value.
+    if (std.mem.eql(u8, func, "pack")) {
+        const n = toInt(getArg(arg_names, 0, env));
+        var buf: [9]u8 = undefined;
+        return num2binHex(allocator, n, scriptNumEncode(n, &buf).len);
+    }
+    if (std.mem.eql(u8, func, "bin2num") or std.mem.eql(u8, func, "unpack")) {
         const hex = asHex(getArg(arg_names, 0, env));
         return .{ .int = bin2numInt(hex) orelse 0 }; // out of range refused by bytesBuiltinAborts
     }

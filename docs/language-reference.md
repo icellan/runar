@@ -652,8 +652,8 @@ that the spender knows a midstate and a tail that lead to it, not the whole mess
 
 | Function | Signature | Opcode(s) |
 |----------|-----------|-----------|
-| `pack` | `(n: bigint) => ByteString` | No-op (type-level cast). *Compiler-internal — not importable by contract authors.* |
-| `unpack` | `(data: ByteString) => bigint` | `OP_BIN2NUM`. *Compiler-internal — not importable by contract authors.* |
+| `pack` | `(n: bigint) => ByteString` | `OP_BIN2NUM OP_SIZE OP_NUM2BIN`: the minimal script-number encoding of `n`, empty for `0`. The result is minimal even when `n` is an unlocking argument pushed with padding |
+| `unpack` | `(data: ByteString) => bigint` | `OP_BIN2NUM`: decodes a script number of any width, like `bin2num` |
 | `num2bin` | `(n: bigint, size: bigint) => ByteString` | `OP_NUM2BIN` |
 
 ### Math

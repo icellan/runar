@@ -576,9 +576,8 @@ func TestUnpack_EmitsBin2Num(t *testing.T) {
 	}
 }
 
-func TestPack_IsNoOp(t *testing.T) {
-	// pack() is a type-level cast and should be a no-op at the script level.
-	// The value should just pass through (no extra PUSH(0) placeholder).
+func TestPack_EmitsMinimalEncoding(t *testing.T) {
+	// #320: pack() is the minimal script-number encoding, not a cast.
 	assertRef, _ := marshalString("t2")
 	program := &ir.ANFProgram{
 		ContractName: "PackTest",
@@ -618,15 +617,15 @@ func TestPack_IsNoOp(t *testing.T) {
 	asm := opsToString(check.Ops)
 	t.Logf("pack ops: %s", asm)
 
-	// pack should NOT generate any conversion opcodes — the value passes through.
-	// It should not generate OP_BIN2NUM, OP_NUM2BIN, or a dummy PUSH(0) placeholder.
-	if strings.Contains(asm, "OP_BIN2NUM") || strings.Contains(asm, "OP_NUM2BIN") {
-		t.Errorf("pack should be a no-op, but found conversion opcodes: %s", asm)
+	bin2num := strings.Index(asm, "OP_BIN2NUM")
+	size := strings.Index(asm, "OP_SIZE")
+	num2bin := strings.Index(asm, "OP_NUM2BIN")
+	if bin2num < 0 || size < bin2num || num2bin < size {
+		t.Errorf("pack should emit OP_BIN2NUM OP_SIZE OP_NUM2BIN, got: %s", asm)
 	}
-	// The input parameter is already on the stack ("val"); pack just renames it.
 	// Should NOT emit a dummy PUSH(0) from the unknown-function fallback.
 	if strings.Contains(asm, "PUSH(0)") {
-		t.Errorf("pack should alias the input, not push a placeholder 0: %s", asm)
+		t.Errorf("pack should consume the input, not push a placeholder 0: %s", asm)
 	}
 }
 

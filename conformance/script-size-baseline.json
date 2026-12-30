@@ -66,6 +66,7 @@
     "p384-encode-negate": 4900,
     "p384-primitives": 1882652,
     "p384-wallet": 1958727,
+    "pack-unpack": 21,
     "param-shadow-branch-arm": 701,
     "post-quantum-slhdsa": 188579,
     "post-quantum-slhdsa-128f": 533848,

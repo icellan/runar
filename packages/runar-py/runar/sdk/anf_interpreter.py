@@ -1120,8 +1120,10 @@ def _eval_value(
         # fRequireMinimal on chain -- a ByteString argument can never carry an
         # entry here, so gating every argument costs nothing and cannot miss a
         # builtin.
-        for arg_ref in value.get('args', []):
-            _assert_minimal_numeric_operand('numeric operand', arg_ref, script_bytes)
+        # `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
+        if value.get('func') != 'pack':
+            for arg_ref in value.get('args', []):
+                _assert_minimal_numeric_operand('numeric operand', arg_ref, script_bytes)
         call_args = [env.get(a) for a in value.get('args', [])]
         # Strict mode: a `call(assert, x)` lowering path must enforce the
         # predicate the same way the dedicated `assert` ANF node does.
@@ -1617,7 +1619,10 @@ def _eval_call(
         n = _to_int(args[0])
         length = int(_to_int(args[1]))
         return _num2bin_hex(n, length)
-    if func == 'bin2num':
+    # #320: OP_BIN2NUM OP_SIZE OP_NUM2BIN, the minimal encoding of the value.
+    if func == 'pack':
+        return _snum_encode(_to_int(args[0])).hex()
+    if func in ('bin2num', 'unpack'):
         return _bin2num_int(str(args[0] or ''))
     if func == 'cat':
         return str(args[0] or '') + str(args[1] or '')

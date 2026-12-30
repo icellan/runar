@@ -5,8 +5,7 @@ import * as lang from '../index.js';
 // but runar-lang did not declare it, so a .runar.ts contract that imports it
 // failed tsc.
 //
-// Proves: `exit` is exported, takes one boolean and is a compile-time stub; and
-// `pack` / `unpack` stay unexported, as spec/grammar.md says of them.
+// Proves: `exit` is exported, takes one boolean and is a compile-time stub.
 // Does not prove: what `exit` compiles to (runar-testing's
 // f072-exit-phantom-slot-spend.test.ts).
 describe('F-1638: exit is exported by runar-lang', () => {
@@ -15,10 +14,5 @@ describe('F-1638: exit is exported by runar-lang', () => {
     const exit: (condition: boolean) => void = lang.exit;
     expect(exit).toHaveLength(1);
     expect(() => exit(true)).toThrow(/exit\(\) cannot be called at runtime/);
-  });
-
-  it('pack and unpack are compiler-internal', () => {
-    expect(lang).not.toHaveProperty('pack');
-    expect(lang).not.toHaveProperty('unpack');
   });
 });

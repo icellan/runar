@@ -2219,7 +2219,7 @@ detailed signatures live in [src/builtins.zig](src/builtins.zig).
 `sha256Compress`, `sha256Finalize`, `blake3Compress`, `blake3Hash`.
 
 **Bytes.** `bytesEq`, `bytesConcat`, `cat`, `substr`, `num2bin`,
-`bin2num`, `hexToBytes`.
+`bin2num`, `pack`, `unpack`, `hexToBytes`.
 
 **Math.** `clamp`, `safediv`, `safemod`, `sign`, `pow`, `mulDiv`,
 `percentOf`, `sqrt`, `gcd`, `log2`.

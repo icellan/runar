@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'open3'
+require 'tmpdir'
 require 'runar/sdk'
 
 RSpec.describe Runar::SDK::LeanCertificateVerifier do
@@ -101,5 +103,52 @@ RSpec.describe Runar::SDK::LeanCertificateVerifier do
     expect(spec['stateHex']).to eq('0100000000000000020000000000000003000000000000000400000000000000')
     expect(spec['stateFields'][0]['fixedArray']['syntheticNames']).to eq(%w[grid__0 grid__1 grid__2 grid__3])
     expect(spec['stateValues']['grid']).to eq([%w[1 2], %w[3 4]])
+
+    # Wave 91: Live end-to-end check against Lean `runarVerify --verify-deployed` when RUNAR_VERIFY_BIN is set.
+    verify_bin = ENV['RUNAR_VERIFY_BIN']
+    if verify_bin && !verify_bin.empty?
+      Dir.mktmpdir do |tmp|
+        spec_path = File.join(tmp, 'sample-grid.json')
+        File.write(spec_path, JSON.generate(spec))
+        out, err, st = Open3.capture3(verify_bin, '--allow-assembly-only', '--json', '--verify-deployed', spec_path)
+        expect(st.success?).to be(true), "#{out}\n#{err}"
+        res = JSON.parse(out)
+        expect(res['ok']).to be(true)
+        expect(res['deployedByteMatch']).to be(true)
+        expect(res['assemblyMatch']).to be(true)
+
+        tampered = spec.merge('deployedHex' => "#{spec['deployedHex']}51")
+        t_path = File.join(tmp, 'sample-grid-tampered.json')
+        File.write(t_path, JSON.generate(tampered))
+        _tout, _terr, tst = Open3.capture3(verify_bin, '--allow-assembly-only', '--json', '--verify-deployed', t_path)
+        expect(tst.success?).to be(false)
+
+        p2pkh_dir = File.expand_path('../../../conformance/tests/basic-p2pkh', __dir__)
+        ir_path = File.join(p2pkh_dir, 'expected-ir.json')
+        hex_path = File.join(p2pkh_dir, 'expected-script.hex')
+        if File.exist?(ir_path) && File.exist?(hex_path)
+          tpl = File.read(hex_path).strip
+          pkh_arg = '11' * 20
+          p_art = Runar::SDK::RunarArtifact.new(
+            version: 'runar-v0.4.4',
+            contract_name: 'P2PKH',
+            script: tpl,
+            abi: Runar::SDK::ABI.new(constructor_params: [Runar::SDK::ABIParam.new(name: 'pubKeyHash', type: 'Addr')]),
+            constructor_slots: [Runar::SDK::ConstructorSlot.new(param_index: 0, byte_offset: 2)]
+          )
+          p_contract = Runar::SDK::RunarContract.new(p_art, [pkh_arg])
+          p_spec = described_class.build_lean_deployed_verify_spec(p_contract, [pkh_arg])
+          p_spec['ir'] = JSON.parse(File.read(ir_path))
+          p_path = File.join(tmp, 'p2pkh.json')
+          File.write(p_path, JSON.generate(p_spec))
+          pout, perr, pst = Open3.capture3(verify_bin, '--json', '--verify-deployed', p_path)
+          expect(pst.success?).to be(true), "#{pout}\n#{perr}"
+          pres = JSON.parse(pout)
+          expect(pres['ok']).to be(true)
+          expect(pres['templateVerified']).to be(true)
+          expect(pres['theorem']).to include('parametricCtor_cf_splice_acceptAgrees')
+        end
+      end
+    end
   end
 end

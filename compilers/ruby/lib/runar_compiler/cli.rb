@@ -378,6 +378,15 @@ module RunarCompiler
         anf_json_str =
           if options[:ir]
             File.read(options[:ir])
+          elsif options[:source]
+            # Wave 92: Always extract the pre-fold ANF IR directly from source so
+            # `--verify-lean` works for both stateless contracts (where `artifact.anf`
+            # is nil) and Fold-ON builds (`runarVerify --fold` folds pre-fold IR).
+            program, _ = RunarCompiler.compile_source_to_ir_collecting_warnings(
+              options[:source],
+              disable_constant_folding: true
+            )
+            JSON.generate(_anf_to_camel_dict(program), max_nesting: false)
           elsif !artifact.anf.nil?
             JSON.generate(RunarCompiler._serialize_anf_program(artifact.anf))
           else

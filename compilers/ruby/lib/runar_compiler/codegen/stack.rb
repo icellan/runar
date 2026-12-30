@@ -3243,8 +3243,27 @@ module RunarCompiler::Codegen
         return
       end
 
-      # pack() and toByteString() are type-level casts -- no-ops at the script level
-      if %w[pack toByteString].include?(func_name)
+      # pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+      # cast: an unlocking argument is spender-chosen and may be padded, so
+      # OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+      if func_name == "pack"
+        if args && !args.empty?
+          arg = args[0]
+          bring_to_top(arg, _is_last_use(arg, binding_index, last_uses))
+          emit_opcode("OP_BIN2NUM")
+          emit_opcode("OP_SIZE")
+          @sm.push("")
+          _track_depth
+          emit_opcode("OP_NUM2BIN")
+          @sm.pop
+          @sm.pop
+          @sm.push(binding_name)
+        end
+        return
+      end
+
+      # toByteString() is a type-level cast -- a no-op at the script level
+      if func_name == "toByteString"
         if args && !args.empty?
           arg = args[0]
           is_last = _is_last_use(arg, binding_index, last_uses)

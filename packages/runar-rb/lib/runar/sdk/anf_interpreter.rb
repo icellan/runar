@@ -616,7 +616,8 @@ module Runar
           # argument can never carry an entry here, so gating every argument
           # costs nothing and cannot miss a builtin.
           sbytes = Thread.current[:runar_script_bytes]
-          if sbytes
+          # +pack+ is exempt (#320): it opens with OP_BIN2NUM, which normalises.
+          if sbytes && value['func'] != 'pack'
             Array(value['args']).each do |a|
               assert_minimal_numeric_operand('numeric operand', a, sbytes)
             end
@@ -1095,7 +1096,11 @@ module Runar
           length = to_int(args[1]).to_i
           num2bin_hex(n, length)
 
-        when 'bin2num'
+        # #320: OP_BIN2NUM OP_SIZE OP_NUM2BIN, the minimal encoding of the value.
+        when 'pack'
+          encode_scriptnum_bytes(to_int(args[0])).map { |b| format('%02x', b) }.join
+
+        when 'bin2num', 'unpack'
           bin2num_int((args[0] || '').to_s)
 
         when 'cat'

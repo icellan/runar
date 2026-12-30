@@ -3857,9 +3857,28 @@ impl LoweringContext {
             return;
         }
 
-        // pack and toByteString are no-ops: the value is already on the stack in
-        // the correct representation. We just consume the arg and rename.
-        if func_name == "pack" || func_name == "toByteString" {
+        // pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+        // cast: an unlocking argument is spender-chosen and may be padded, so
+        // OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+        if func_name == "pack" {
+            if !args.is_empty() {
+                let is_last = self.is_last_use(&args[0], binding_index, last_uses);
+                self.bring_to_top(&args[0], is_last);
+                self.emit_op(StackOp::Opcode("OP_BIN2NUM".into()));
+                self.emit_op(StackOp::Opcode("OP_SIZE".into()));
+                self.sm.push("");
+                self.track_depth();
+                self.emit_op(StackOp::Opcode("OP_NUM2BIN".into()));
+                self.sm.pop();
+                self.sm.pop();
+            }
+            self.sm.push(binding_name);
+            return;
+        }
+
+        // toByteString is a no-op: the value is already on the stack in the
+        // correct representation. We just consume the arg and rename.
+        if func_name == "toByteString" {
             if !args.is_empty() {
                 let is_last = self.is_last_use(&args[0], binding_index, last_uses);
                 self.bring_to_top(&args[0], is_last);
@@ -10009,7 +10028,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pack_is_noop() {
+    fn test_pack_emits_minimal_encoding() {
         let program = ANFProgram {
             contract_name: "TestPack".to_string(),
             parent_class: String::new(),
@@ -10053,15 +10072,10 @@ mod tests {
 
         let methods = lower_to_stack(&program).expect("stack lowering should succeed");
         let opcodes = collect_all_opcodes(&methods[0].ops);
-        // pack should NOT emit any conversion opcode — just pass through
+        // #320: pack is the minimal script-number encoding, not a cast.
         assert!(
-            !opcodes.contains(&"OP_BIN2NUM".to_string()),
-            "pack should not emit OP_BIN2NUM, got: {:?}",
-            opcodes
-        );
-        assert!(
-            !opcodes.contains(&"OP_NUM2BIN".to_string()),
-            "pack should not emit OP_NUM2BIN, got: {:?}",
+            opcodes.windows(3).any(|w| w == ["OP_BIN2NUM", "OP_SIZE", "OP_NUM2BIN"]),
+            "pack should emit OP_BIN2NUM OP_SIZE OP_NUM2BIN, got: {:?}",
             opcodes
         );
     }

@@ -824,6 +824,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         let args = vec![SdkValue::Bytes("aabbcc".to_string())];
@@ -842,5 +844,109 @@ mod tests {
         );
         let j = serde_json::to_value(&spec).expect("serialize spec");
         assert_eq!(j["stateValues"]["grid"], serde_json::json!([["1", "2"], ["3", "4"]]));
+
+        // Wave 91: Live end-to-end check against Lean `runarVerify --verify-deployed` when RUNAR_VERIFY_BIN is set.
+        if let Ok(bin) = std::env::var("RUNAR_VERIFY_BIN") {
+            if !bin.is_empty() {
+                let tmp = std::env::temp_dir().join(format!("runar-rs-w91-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&tmp);
+                let spec_path = tmp.join("sample-grid.json");
+                std::fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+                let out = std::process::Command::new(&bin)
+                    .args(["--allow-assembly-only", "--json", "--verify-deployed"])
+                    .arg(&spec_path)
+                    .output()
+                    .expect("run runarVerify");
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success(), "runarVerify failed: {stdout}");
+                assert!(stdout.contains("\"ok\":true") && stdout.contains("\"deployedByteMatch\":true"), "{stdout}");
+
+                let mut tampered = spec.clone();
+                tampered.deployed_hex.push_str("51");
+                let t_path = tmp.join("sample-grid-tampered.json");
+                std::fs::write(&t_path, serde_json::to_string(&tampered).unwrap()).unwrap();
+                let t_out = std::process::Command::new(&bin)
+                    .args(["--allow-assembly-only", "--json", "--verify-deployed"])
+                    .arg(&t_path)
+                    .output()
+                    .expect("run runarVerify tampered");
+                assert!(!t_out.status.success(), "tampered deployedHex should fail");
+
+                let p2pkh_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("..")
+                    .join("conformance")
+                    .join("tests")
+                    .join("basic-p2pkh");
+                if let (Ok(ir_str), Ok(hex_str)) = (
+                    std::fs::read_to_string(p2pkh_dir.join("expected-ir.json")),
+                    std::fs::read_to_string(p2pkh_dir.join("expected-script.hex")),
+                ) {
+                    let tpl = hex_str.trim().to_string();
+                    let pkh_arg = "11".repeat(20);
+                    let p2pkh_art = RunarArtifact {
+                        version: "runar-v0.4.4".to_string(),
+                        contract_name: "P2PKH".to_string(),
+                        parent_class: Some("SmartContract".to_string()),
+                        abi: Abi {
+                            constructor: AbiConstructor {
+                                params: vec![AbiParam {
+                                    name: "pubKeyHash".to_string(),
+                                    param_type: "Addr".to_string(),
+                                    fixed_array: None,
+                                }],
+                            },
+                            methods: vec![],
+                        },
+                        script: tpl,
+                        asm: None,
+                        state_fields: None,
+                        constructor_slots: Some(vec![ConstructorSlot {
+                            param_index: 0,
+                            byte_offset: 2,
+                            fixed_value_byte_length: None,
+                        }]),
+                        code_sep_index_slots: None,
+                        code_part_len_slots: None,
+                        code_separator_index: None,
+                        code_separator_indices: None,
+                        anf: None,
+                        unsound_primitives: None,
+                        pq_pub_key_params: None,
+                        script_code_params: None,
+                        script_code_paths: None,
+                        lean_certificate: None,
+                    };
+                    let p_args = vec![SdkValue::Bytes(pkh_arg)];
+                    let p_contract = RunarContract::new(p2pkh_art, p_args.clone());
+                    let p_spec = build_lean_deployed_verify_spec(
+                        &p_contract,
+                        &p_args,
+                        &BuildLeanDeployedVerifySpecOptions::default(),
+                    );
+                    let mut p_json = serde_json::to_value(&p_spec).unwrap();
+                    p_json.as_object_mut().unwrap().insert(
+                        "ir".to_string(),
+                        serde_json::from_str(&ir_str).unwrap(),
+                    );
+                    let p_path = tmp.join("p2pkh.json");
+                    std::fs::write(&p_path, serde_json::to_string(&p_json).unwrap()).unwrap();
+                    let p_out = std::process::Command::new(&bin)
+                        .args(["--json", "--verify-deployed"])
+                        .arg(&p_path)
+                        .output()
+                        .expect("run runarVerify p2pkh");
+                    let p_stdout = String::from_utf8_lossy(&p_out.stdout);
+                    assert!(p_out.status.success(), "runarVerify P2PKH failed: {p_stdout}");
+                    assert!(
+                        p_stdout.contains("\"ok\":true")
+                            && p_stdout.contains("\"templateVerified\":true")
+                            && p_stdout.contains("parametricCtor_cf_splice_acceptAgrees"),
+                        "expected parametric-ctor cert: {p_stdout}"
+                    );
+                }
+                let _ = std::fs::remove_dir_all(&tmp);
+            }
+        }
     }
 }
