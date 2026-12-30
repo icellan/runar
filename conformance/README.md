@@ -875,7 +875,7 @@ pnpm run conformance:construct-ledger
 
 ## Current Test Cases
 
-The suite currently contains **105 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
+The suite currently contains **106 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
 
 | Test | Exercises | Has Script Golden |
 |---|---|---|
@@ -892,6 +892,7 @@ The suite currently contains **105 fixtures** under `tests/` — that directory 
 | `boolean-logic` | Logical operators (&&, \|\|, !), short-circuit lowering | Yes |
 | `bounded-loop` | Loop unrolling in ANF IR | Yes |
 | `byte-builtins` | `split`, `int2str`, `reverseBytes`, `ripemd160` and the `Sha256Hash` alias — five builtins that appeared in no fixture's ANF. Four of them the fuzzer still cannot generate; `split` it now can (`SPLIT_ARM_ENABLED` in `packages/runar-testing/src/fuzzer/generator.ts`), and the arm's first seeded run found the lowering defect that left the split's unnameable left half orphaned on the stack model. Spent at each builtin's boundaries by `conformance/byte_builtins_execution_test.go`, including the two hash methods' "the digest itself must not unlock it" rows. `ripemd160` arrived last: its only `.runar.go` spelling, `runar.Ripemd160`, is both a Rúnar type name and a Rúnar builtin name, and two tiers resolved the call as a type cast until that was fixed | Yes |
+| `bytestring-index` | `data[i]` on a ByteString: constant and run-time index, private helper, loop, stateful write (F-1420) | Yes |
 | `convergence-proof` | Convergence proof patterns | Yes |
 | `covenant-vault` | Covenant spending constraints | Yes |
 | `cross-covenant` | Cross-contract covenant validation | Yes |
@@ -943,9 +944,9 @@ Gated in CI by the `Script Execution Oracle` job. It is a curated family list
 (not a completeness gate over every fixture); the TS `witnesses/differential.test.ts`
 ScriptVM also executes fold-ON bytes against a script engine.
 
-### SDK-output conformance (93 fixtures, 7 SDKs)
+### SDK-output conformance (94 fixtures, 7 SDKs)
 
-`sdk-output/tests/` contains 93 fixtures (one `input.json` + one
+`sdk-output/tests/` contains 94 fixtures (one `input.json` + one
 `expected-locking.hex` per directory). The runner in `sdk-output/runner/sdk-runner.ts`
 compiles each fixture through all seven SDK tools in `sdk-output/tools/` (TypeScript,
 Go, Python, Ruby, Rust, Zig, Java) and asserts byte-identical locking-script hex

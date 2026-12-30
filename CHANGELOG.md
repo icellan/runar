@@ -114,6 +114,8 @@ keeps the script it was created with. This list is not complete.
   TypeScript, Rust, Ruby and Zig ones refused the call.
 - Fixed (native tests): `data[i]` in a contract run as native code is the byte the script reads. In TypeScript and Ruby
   it was one hex digit, and in Python `data[-1]` was the last byte, where the script fails.
+- The conformance fixture `bytestring-index` pins the script, and `pnpm run conformance:anf-parity` runs the read in all
+  seven SDK interpreters.
 
 ### All compilers: source map covers a statement after a helper call (F-0622)
 

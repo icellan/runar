@@ -1,0 +1,227 @@
+{
+  "fixture": "bytestring-index",
+  "kind": "stateful",
+  "signerKey": "alice",
+  "note": "F-1420: data[i] on a ByteString is the unsigned value of the byte at index i, and the script fails when there is no such byte. Every expected value is derived from the source by hand.",
+  "constructorArgs": [
+    "7n"
+  ],
+  "spends": [
+    {
+      "method": "store",
+      "args": [
+        "0x007f80ff",
+        "0n"
+      ],
+      "expect": "accept",
+      "note": "byte 0 is 0",
+      "expectedState": {
+        "last": "0n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
+      }
+    },
+    {
+      "method": "store",
+      "args": [
+        "0x007f80ff",
+        "1n"
+      ],
+      "expect": "accept",
+      "note": "byte 1 is 127",
+      "expectedState": {
+        "last": "127n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
+      }
+    },
+    {
+      "method": "store",
+      "args": [
+        "0x007f80ff",
+        "2n"
+      ],
+      "expect": "accept",
+      "note": "byte 2 is 128",
+      "expectedState": {
+        "last": "128n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
+      }
+    },
+    {
+      "method": "store",
+      "args": [
+        "0x007f80ff",
+        "3n"
+      ],
+      "expect": "accept",
+      "note": "byte 3 is 255",
+      "expectedState": {
+        "last": "255n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
+      }
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "0n",
+        "0n",
+        "0n"
+      ],
+      "expect": "accept",
+      "note": "byte 00 is 0, by constant index and through the helper",
+      "noContinuation": true
+    },
+    {
+      "method": "check",
+      "args": [
+        "0xff80",
+        "1n",
+        "255n",
+        "128n"
+      ],
+      "expect": "accept",
+      "note": "ff is 255 and 80 is 128, unsigned",
+      "noContinuation": true
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "1n",
+        "0n",
+        "127n"
+      ],
+      "expect": "accept",
+      "note": "byte 7f is 127",
+      "noContinuation": true
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "3n",
+        "0n",
+        "255n"
+      ],
+      "expect": "accept",
+      "note": "byte ff at the last index is 255",
+      "noContinuation": true
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "3n",
+        "0n",
+        "-127n"
+      ],
+      "expect": "reject",
+      "note": "ff read as a script number would be -127"
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "2n",
+        "0n",
+        "0n"
+      ],
+      "expect": "reject",
+      "note": "80 read as a script number would be 0 (negative zero)"
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "4n",
+        "0n",
+        "0n"
+      ],
+      "expect": "reject",
+      "note": "index equal to the length: there is no such byte, and it is not 0"
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "5n",
+        "0n",
+        "0n"
+      ],
+      "expect": "reject",
+      "note": "index past the length"
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x007f80ff",
+        "-1n",
+        "0n",
+        "255n"
+      ],
+      "expect": "reject",
+      "note": "index -1 is not the last byte"
+    },
+    {
+      "method": "check",
+      "args": [
+        "0x",
+        "0n",
+        "0n",
+        "0n"
+      ],
+      "expect": "reject",
+      "note": "empty data has no byte 0"
+    },
+    {
+      "method": "sumFirst",
+      "args": [
+        "0x007f80ff",
+        "255n"
+      ],
+      "expect": "accept",
+      "note": "0 + 127 + 128",
+      "noContinuation": true
+    },
+    {
+      "method": "sumFirst",
+      "args": [
+        "0xffffff",
+        "765n"
+      ],
+      "expect": "accept",
+      "note": "3 * 255: every lap reads an unsigned byte",
+      "noContinuation": true
+    },
+    {
+      "method": "sumFirst",
+      "args": [
+        "0x007f80ff",
+        "127n"
+      ],
+      "expect": "reject",
+      "note": "the sum with 80 read as 0"
+    },
+    {
+      "method": "sumFirst",
+      "args": [
+        "0x0102",
+        "3n"
+      ],
+      "expect": "reject",
+      "note": "the third lap reads past the end"
+    }
+  ],
+  "goldenHashes": {
+    "expected-script.hex": "64ed6e5e25d39d77a063f3bcefa12378ab1488079dde825112fe159d6e2dccdc",
+    "expected-ir.json": "540a190be79126c1ed21602156e5661808a98c484d8e7677a4ecc5d2a2e02c9d"
+  }
+}

@@ -22,6 +22,7 @@
     "branch-merged-locals": 713,
     "branched-readonly-len": 885,
     "byte-builtins": 5774,
+    "bytestring-index": 1717,
     "compiler-directives": 23,
     "cond-write-multi-field": 707,
     "conditional-data-output-stateful": 821,

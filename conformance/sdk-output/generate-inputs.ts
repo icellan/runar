@@ -324,6 +324,13 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'bigint', value: '0' },
     ],
   },
+  // F-1420: `data[i]` on a ByteString, in a stateful contract.
+  {
+    name: 'bytestring-index',
+    constructorArgs: [
+      { type: 'bigint', value: '7' },
+    ],
+  },
   // N-179 (N-038): a stateful method declared `@sighash SINGLE|FORKID`, whose
   // ABI carries no change params. The deploy locking script is pinned here;
   // the call-time behaviour all seven SDKs must share is pinned by
