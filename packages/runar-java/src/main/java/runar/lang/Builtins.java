@@ -313,10 +313,12 @@ public final class Builtins {
      * Convenience overload accepting {@link Bigint} for both arguments.
      * Mirrors the BigInteger form so Rúnar Java sources can pass the
      * wrapper type directly without unwrapping via {@code .value()}.
+     * OP_NUM2BIN also takes a number that is not minimally encoded (a shift
+     * result such as {@code 1 >> 1}), which {@code .value()} refuses (F-0199).
      */
     public static ByteString num2bin(Bigint v, Bigint len) {
         if (!SimulatorContext.isActive()) throw notInSimulator("num2bin");
-        return MockCrypto.num2bin(v.value(), len.value());
+        return MockCrypto.num2bin(MockCrypto.decodeScriptNumber(v.scriptBytes()), len.value());
     }
     /**
      * Mixed-arity convenience overload — receiver as {@link Bigint},
@@ -325,7 +327,7 @@ public final class Builtins {
      */
     public static ByteString num2bin(Bigint v, BigInteger len) {
         if (!SimulatorContext.isActive()) throw notInSimulator("num2bin");
-        return MockCrypto.num2bin(v.value(), len);
+        return MockCrypto.num2bin(MockCrypto.decodeScriptNumber(v.scriptBytes()), len);
     }
     public static BigInteger bin2num(ByteString bs) {
         if (!SimulatorContext.isActive()) throw notInSimulator("bin2num");

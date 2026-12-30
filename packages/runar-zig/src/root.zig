@@ -386,6 +386,7 @@ test {
     _ = @import("sdk_wots_plus_wallet_test.zig");
     _ = @import("sdk_f1345_terminal_call_no_continuation_test.zig");
     _ = @import("builtins_math_onchain_test.zig");
+    _ = @import("builtins_f0199_native_operators_test.zig");
     _ = @import("builtins_n171_substr_onchain_test.zig");
     _ = @import("builtins_n173_panic_text_test.zig");
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");

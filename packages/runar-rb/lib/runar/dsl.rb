@@ -6,6 +6,8 @@
 # `runar_sighash`.
 # See DESIGN.md for the rationale behind this approach.
 
+require_relative 'script_ops'
+
 module Runar
   module DSL
     def self.included(base)
@@ -71,9 +73,19 @@ module Runar
         nil
       end
 
-      # Hook: when a method is defined, attach pending visibility/param metadata.
+      # Hook: when a method is defined, give its body Script's operators
+      # (F-0199) and attach pending visibility/param metadata.
       def method_added(method_name)
         return if method_name == :initialize
+
+        unless @_runar_rewriting
+          @_runar_rewriting = true
+          begin
+            Runar::ScriptOps.rewrite(self, method_name)
+          ensure
+            @_runar_rewriting = false
+          end
+        end
         return unless @_runar_next_visibility || @_runar_next_param_types
 
         @_runar_methods ||= {}

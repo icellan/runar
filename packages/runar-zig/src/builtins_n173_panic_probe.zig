@@ -21,6 +21,7 @@
 //                             ecEncodeCompressed, p256EncodeCompressed and
 //                             p384EncodeCompressed
 //   ecModReduce-zero          (D12 SECP-F1: modulus 0 aborts)
+//   num2bin-size              (F-0199: OP_NUM2BIN fails on size -1)
 //   ok                        (control: valid-length call, exits 0)
 //
 // Mirrors the CLI shim pattern of analyzer_cli.zig / canonicalise_cli.zig.
@@ -77,6 +78,8 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, case, "ecModReduce-zero")) {
         // D12 SECP-F1: OP_MOD by zero aborts the script; the mock returned 0.
         _ = builtins.ecModReduce(5, 0);
+    } else if (std.mem.eql(u8, case, "num2bin-size")) {
+        _ = builtins.num2bin(@as(i64, 5), -1);
     } else if (std.mem.eql(u8, case, "ok")) {
         // Control: valid-length operands must not panic.
         _ = builtins.sha256Compress(&state32, &block64);

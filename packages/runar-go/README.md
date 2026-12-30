@@ -576,6 +576,11 @@ What the package does for crypto in test mode (be honest about this):
 
 The off-chain interpreter that the SDK uses to derive new state for stateful contracts (`ComputeNewState`, `ComputeNewStateAndDataOutputs`) lives in [`anf_interpreter.go`](anf_interpreter.go). It evaluates the artifact's ANF IR with mocked crypto and is used by `PrepareCall` to compute the continuation state without round-tripping through the chain.
 
+Native operators are not Script operators. In a contract run as native code, `<< >> & | ^` and bitwise NOT act on the
+64-bit host integer, while the compiled script applies them to the script number's bytes, so a native test can pass where
+the script fails: `5 & 256` is 0 here and aborts on chain. Test such a method with `ExecuteStrict` or on `ScriptVM`, which follow
+Script. The math builtins follow Script. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
 ### 11.2. Integration testing against a regtest node
 
 The reference end-to-end test for `Counter` is [`integration/go/counter_test.go`](../../integration/go/counter_test.go). It exercises five paths against a real BSV regtest node:

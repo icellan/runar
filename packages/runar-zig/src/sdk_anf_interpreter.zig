@@ -5301,3 +5301,51 @@ test "F-0626: ByteString equality ignores hex case" {
         try std.testing.expectEqual(!v.eq, (try evalBytesBinOp(a, "!==", l, r)).boolean);
     }
 }
+
+// F-0199: the raw byte-op helpers against the shared table of native integer
+// operators (derived on @bsv/sdk Spend, cross-checked on go-sdk). Proves every
+// single byte-op row whose operands fit i64.
+test "F-0199: byte-op helpers match the shared script table" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Row = struct { rpn: []const []const u8, bytes: []const u8, num: ?[]const u8 = null };
+    const Table = struct { _doc: []const u8, rows: []const Row };
+    const table = try std.json.parseFromSliceLeaky(Table, a, @embedFile("fixtures/f0199-native-operators-onchain.json"), .{});
+
+    var checked: usize = 0;
+    for (table.rows) |row| {
+        const op = row.rpn[row.rpn.len - 1];
+        const unary = std.mem.eql(u8, op, "not");
+        if (row.rpn.len != @as(usize, if (unary) 2 else 3)) continue;
+        const x = std.fmt.parseInt(i64, row.rpn[0], 10) catch continue;
+        const y: i64 = if (unary) 0 else std.fmt.parseInt(i64, row.rpn[1], 10) catch continue;
+        var xbuf: [9]u8 = undefined;
+        var ybuf: [9]u8 = undefined;
+        const xb = scriptNumEncode(x, &xbuf);
+        const yb = scriptNumEncode(y, &ybuf);
+        const got: error{ ScriptNumberError, OutOfMemory }![]u8 = if (unary)
+            invertBytes(a, xb)
+        else if (std.mem.eql(u8, op, "shl"))
+            shiftBytes(a, '<', xb, y)
+        else if (std.mem.eql(u8, op, "shr"))
+            shiftBytes(a, '>', xb, y)
+        else if (std.mem.eql(u8, op, "and"))
+            bitwiseBytes(a, '&', xb, yb)
+        else if (std.mem.eql(u8, op, "or"))
+            bitwiseBytes(a, '|', xb, yb)
+        else if (std.mem.eql(u8, op, "xor"))
+            bitwiseBytes(a, '^', xb, yb)
+        else
+            continue;
+        if (std.mem.eql(u8, row.bytes, "abort")) {
+            try std.testing.expectError(error.ScriptNumberError, got);
+        } else {
+            const want = try a.alloc(u8, row.bytes.len / 2);
+            _ = try std.fmt.hexToBytes(want, row.bytes);
+            try std.testing.expectEqualSlices(u8, want, try got);
+        }
+        checked += 1;
+    }
+    try std.testing.expect(checked > 80);
+}

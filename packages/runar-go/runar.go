@@ -1294,12 +1294,14 @@ func Within(value, min, max int64) bool {
 	return value >= min && value < max
 }
 
-// Safediv divides a by b, panicking if b is zero.
+// Safediv divides a by b, truncating toward zero like OP_DIV. It panics if b is
+// zero, and for MinInt64 / -1: the script computes 2^63 there, which int64
+// cannot hold (F-0199).
 func Safediv(a, b int64) int64 {
 	if b == 0 {
 		panic("safediv: division by zero")
 	}
-	return a / b
+	return checkedDiv(a, b)
 }
 
 // Safemod computes a % b, panicking if b is zero.
@@ -1459,7 +1461,7 @@ func Divmod(a, b int64) int64 {
 	if b == 0 {
 		panic("divmod: division by zero")
 	}
-	return a / b
+	return checkedDiv(a, b)
 }
 
 // Log2 returns the exact floor(log2(n)). It panics for n <= 0, where the

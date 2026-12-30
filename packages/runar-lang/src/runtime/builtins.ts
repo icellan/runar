@@ -269,8 +269,16 @@ function decodeScriptNumber(bytes: number[] | Uint8Array): bigint {
 
 export function num2bin(value: bigint, byteLen: bigint): ByteString {
   const encoded = encodeScriptNumber(value);
+  // F-0199: OP_NUM2BIN fails on a negative size or one too small for the
+  // number; it does not truncate.
+  if (byteLen < 0n || BigInt(encoded.length) > byteLen) {
+    throw new Error(
+      `num2bin: ${value} needs ${encoded.length} bytes, not ${byteLen}: ` +
+        'OP_NUM2BIN fails on a size too small for the number',
+    );
+  }
   const result = new Array<number>(Number(byteLen)).fill(0);
-  for (let i = 0; i < Math.min(encoded.length, result.length); i++) {
+  for (let i = 0; i < encoded.length; i++) {
     result[i] = encoded[i]!;
   }
   if (encoded.length > 0 && encoded.length < result.length) {

@@ -8,6 +8,7 @@
 
 require 'digest'
 require_relative 'ecdsa'
+require_relative 'script_ops'
 require_relative 'rabin_sig'
 require_relative 'wots'
 require_relative 'slh_dsa'
@@ -754,7 +755,11 @@ module Runar
     # Convert an integer to a little-endian sign-magnitude hex string
     # of the specified byte length. This is Bitcoin Script's number encoding.
     # The sign bit is always in the MSB of the last byte.
+    # A negative size, or one too small for the number, raises: OP_NUM2BIN fails
+    # there, it does not truncate (F-0199).
     def num2bin(v, length)
+      v = Runar::ScriptOps.num2bin_operand(v)
+      raise ArgumentError, "num2bin: size #{length} is negative" if length < 0
       return '00' * length if v == 0
 
       negative = v < 0
@@ -768,10 +773,12 @@ module Runar
       if (result[-1] & 0x80) != 0
         result << 0x00
       end
+      if result.length > length
+        raise ArgumentError, "num2bin: #{v} needs #{result.length} bytes, not #{length}: " \
+                             'OP_NUM2BIN fails on a size too small for the number'
+      end
       # Pad to requested length
       result << 0 while result.length < length
-      # Truncate to requested length
-      result = result[0, length]
       # Place sign bit in the MSB of the last byte
       result[-1] |= 0x80 if negative
       result.map { |b| format('%02x', b) }.join

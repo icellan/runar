@@ -579,6 +579,33 @@ The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lan
 
 The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documented in [Testing Go Contracts](#testing-go-contracts) and [Testing Rust Contracts](#testing-rust-contracts) below, plus the comparison table under [Cross-Language Testing Comparison](#cross-language-testing-comparison).
 
+### Native operators are not Script operators
+
+The compiled opcodes for `<< >> & | ^ ~` work on the bytes of a script number, not on its integer value, and `/` and `%` truncate toward zero. The host language's own operators often answer differently:
+
+| Expression | Script | Go, Rust, Zig, JavaScript | Python, Ruby |
+|---|---|---|---|
+| `5 & 256` | fails: the operands are 1 and 2 bytes long | `0` | `0` |
+| `~5` | `-122` | `-6` | `-6` |
+| `255 << 1` | `254` | `510` | `510` |
+| `-7 / 2`, `-7 % 2` | `-3`, `-1` | `-3`, `-1` | `-4`, `1` |
+| `(1 >> 1) == 0` | fails: `1 >> 1` leaves the byte `00`, which is not a minimal number | `true` | `true` |
+
+What a native test does with them depends on the tier:
+
+| Tier | Operators in a contract method |
+|---|---|
+| Python, Ruby | Follow Script. The base class re-reads the contract's source and recompiles its methods. If the source cannot be read, defining the class raises. Test code outside the contract keeps the host operators. |
+| Java | Follow Script on `Bigint` (`a.shl(b)`, `a.and(b)`, `a.mod(b)`, ...). A contract that spells them on `BigInteger` runs the JDK's integer methods. |
+| Go, Rust, Zig | **Host operators on a 64-bit integer.** These languages give the runtime no way to redefine them. A native test can pass where the script fails. |
+| TypeScript | `TestContract` follows Script. A contract class run as plain JavaScript through `runar-lang/runtime` uses JavaScript's operators. |
+
+In Go, Rust and Zig, test a method that uses `<< >> & | ^ ~` through the SDK's ANF interpreter, which follows Script: `ExecuteStrict` (Go), `execute_strict` (Rust), `executeStrict` (Zig). In Go and Rust you can also run the compiled script on `ScriptVM`; the byte operators need no transaction context.
+
+The math builtins (`safediv`, `safemod`, `divmod`, `abs`, `num2bin`, ...) follow Script in every tier. In Go, Rust and Zig a result that does not fit 64 bits panics.
+
+The shared vectors are in `packages/runar-zig/src/fixtures/f0199-native-operators-onchain.json`. They were derived by executing each expression on `@bsv/sdk` and checked again on `go-sdk`, and every tier's runtime is tested against them.
+
 ---
 
 ## Using TestContract (Interpreter-Based Testing)

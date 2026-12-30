@@ -300,7 +300,7 @@ The infix operators work only where javac allows them, that is on primitives suc
 
 `&&`, `||` and `!` are the logical operators on `boolean`, and `cond ? a : b` is a ternary expression. `BigInteger.shiftLeft` / `shiftRight` take an `int`, so give them an integer literal.
 
-Native `mod` differs from the script on a negative dividend. The script's remainder takes the sign of the dividend (`-7 mod 3` is `-1`), but `Bigint.mod` and `BigInteger.mod` return `2`.
+When the contract runs as native Java, the `Bigint` methods follow the script: `div` and `mod` truncate toward zero, and `shl`, `shr`, `and`, `or` and `xor` work on the script number's bytes and throw where the script fails. The `BigInteger` methods are the JDK's and do not: the script's `-7 mod 3` is `-1`, `BigInteger.mod` returns `2`. Prefer `Bigint` in contracts that use these operators. See [Native operators are not Script operators](../testing-guide.md#native-operators-are-not-script-operators).
 
 ---
 

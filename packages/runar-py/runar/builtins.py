@@ -14,6 +14,7 @@ from runar.rabin_sig import rabin_verify as _rabin_verify_real
 from runar.wots import wots_verify as _wots_verify_real
 from runar.wots_plus import wots_plus_verify as _wots_plus_verify_real
 from runar.slh_dsa import slh_verify as _slh_verify_repo
+from runar.script_ops import RawNumber
 
 
 # -- Assertion ---------------------------------------------------------------
@@ -798,7 +799,16 @@ def bool_cast(n: int) -> bool:
 # -- Binary Utilities --------------------------------------------------------
 
 def num2bin(v: int, length: int) -> bytes:
-    """Convert integer to little-endian sign-magnitude byte string."""
+    """Convert integer to little-endian sign-magnitude byte string.
+
+    A negative size, or one too small for the number, raises: OP_NUM2BIN fails
+    there, it does not truncate (F-0199). OP_NUM2BIN also takes a number that
+    is not minimally encoded, such as the byte ``1 >> 1`` leaves.
+    """
+    if isinstance(v, RawNumber):
+        v = bin2num(v.script_bytes)
+    if length < 0:
+        raise ValueError(f'num2bin: size {length} is negative')
     if v == 0:
         return b'\x00' * length
     negative = v < 0
@@ -812,6 +822,11 @@ def num2bin(v: int, length: int) -> bytes:
         result.append(0x80 if negative else 0x00)
     elif negative:
         result[-1] |= 0x80
+    if len(result) > length:
+        raise ValueError(
+            f'num2bin: {v} needs {len(result)} bytes, not {length}: '
+            'OP_NUM2BIN fails on a size too small for the number'
+        )
     # Pad to requested length, keeping sign bit on the last byte
     if len(result) < length:
         sign_byte = result[-1] & 0x80
@@ -819,7 +834,7 @@ def num2bin(v: int, length: int) -> bytes:
         while len(result) < length:
             result.append(0)
         result[-1] |= sign_byte  # set sign on actual last byte
-    return bytes(result[:length])
+    return bytes(result)
 
 def int_to_str(v: int, length: int) -> bytes:
     """Convert an integer to its fixed-width byte-string representation.

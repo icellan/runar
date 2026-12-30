@@ -1,6 +1,9 @@
 package runar
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // checkedMul returns a * b, panicking if the result overflows int64.
 // Bitcoin Script supports arbitrary-precision integers, but Go's int64
@@ -25,4 +28,13 @@ func checkedAdd(a, b int64) int64 {
 		panic(fmt.Sprintf("runar: int64 overflow in %d + %d — Bitcoin Script supports arbitrary precision but Go uses int64; see compilers/go/README.md", a, b))
 	}
 	return result
+}
+
+// checkedDiv returns a / b, panicking for MinInt64 / -1, the one int64 quotient
+// that does not fit: Go wraps it back to MinInt64. b must not be zero.
+func checkedDiv(a, b int64) int64 {
+	if a == math.MinInt64 && b == -1 {
+		panic(fmt.Sprintf("runar: int64 overflow in %d / %d — Bitcoin Script supports arbitrary precision but Go uses int64; see compilers/go/README.md", a, b))
+	}
+	return a / b
 }

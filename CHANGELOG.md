@@ -53,6 +53,24 @@ keeps the script it was created with. This list is not complete.
   compilers now count each opcode in the span. Script bytes do not change.
 - Recompile a stateful contract to get a correct source map. An artifact from an earlier compiler keeps its old map.
 
+### Native contract tests: Script semantics for operators (F-0199)
+
+- **BREAKING (tests):** in Python, Ruby and Java (`Bigint`), the operators `<< >> & | ^ ~ / %` in a contract that runs
+  as native code follow the compiled script. They used the host language's integer rules, so a native test could pass
+  where the script fails. A test that expected the host result, or a pass where the script aborts, now fails. Contract
+  source and compiled scripts do not change.
+- Python and Ruby read the contract's source to do this. A contract class that uses these operators and has no readable
+  source raises when it is defined.
+- Java: `Bigint.value()`, `equals` and the comparisons throw `ArithmeticException` when a byte operator left bytes that
+  are not a minimal script number. `Bigint.mod` of a negative dividend is negative, as `OP_MOD` gives.
+- Not changed: Go, Rust and Zig contracts still use the host's 64-bit operators, and so does a TypeScript class run
+  through `runar-lang/runtime`. Test those operators with the SDK's strict ANF interpreter, `ScriptVM` or
+  `TestContract`. See "Native operators are not Script operators" in `docs/testing-guide.md`.
+- `num2bin` in Python, Ruby, TypeScript (`runar-lang/runtime`) and Zig fails on a negative size, and in the first three
+  on a size too small for the number, as `OP_NUM2BIN` does. It truncated or returned an empty string.
+- Go `Safediv` and `Divmod` panic on the smallest int64 divided by -1 instead of wrapping. Rust and Zig `safemod` return
+  0 there instead of overflowing.
+
 ### Release and packaging (F-0213, F-0285, F-0287, F-0295)
 
 - `runar init` (TypeScript) depends on the `runar-*` release line of the CLI that wrote the project, not `^0.5.0`, and

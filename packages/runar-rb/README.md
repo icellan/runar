@@ -955,6 +955,12 @@ end
 
 The full set of off-chain testing patterns is shown across the `examples/ruby/` directory: stateful (`stateful-counter`, `auction`, `tic-tac-toe`), stateless (`p2pkh`, `escrow`), and post-quantum (`post-quantum-wallet`; the `post-quantum-wots-naive-INSECURE` directory is an INSECURE pedagogical fixture only).
 
+The operators `<< >> & | ^ ~ / % **` in a contract's methods follow Script, not Ruby: `5 & 256` raises, `~5` is `-122` and
+`-7 / 2` is `-3`. The base class re-reads the source of each method that uses one, so a contract class defined from
+text with no source available raises. A contract that reads the result of `1 >> 1` as a number raises too, because the
+script's result is not a minimal number. Test code outside the contract keeps Ruby's operators. See
+[Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
 ### 11b. Integration testing against a regtest node
 
 For end-to-end validation against a real node, [`integration/ruby/`](../../integration/ruby/) ships an RSpec suite that compiles each contract, deploys it through the Ruby SDK, calls each method, and verifies the on-chain state.

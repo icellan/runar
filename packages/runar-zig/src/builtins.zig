@@ -596,8 +596,9 @@ pub fn substr(bytes: base.ByteString, start: base.Bigint, len: base.Bigint) base
 }
 
 pub fn num2bin(value: anytype, size: base.Bigint) base.ByteString {
-    if (size < 0) return &.{};
-    const size_usize = std.math.cast(usize, size) orelse return &.{};
+    // CONTRACT-ABORT: OP_NUM2BIN fails on a negative size; it does not yield
+    // the empty string (F-0199).
+    const size_usize = std.math.cast(usize, size) orelse @panic("num2bin: size is negative");
     // CONTRACT-ABORT: in-contract builtin; OOM = script-abort.
     var script_num = scriptNumFromValue(std.heap.page_allocator, value) catch @panic("OOM");
     defer script_num.deinit();
@@ -741,6 +742,9 @@ pub fn safediv(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
 /// Script: `OP_DUP OP_0NOTEQUAL OP_VERIFY OP_MOD` — a zero divisor fails.
 pub fn safemod(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
     assert(rhs != 0);
+    // minInt(i64) % -1 overflows the machine division; the remainder is 0
+    // (F-0199).
+    if (rhs == -1) return 0;
     return @rem(lhs, rhs);
 }
 

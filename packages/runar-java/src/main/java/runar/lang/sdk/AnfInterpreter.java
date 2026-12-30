@@ -1419,7 +1419,7 @@ public final class AnfInterpreter {
 
     /** OP_AND/OP_OR/OP_XOR on raw stack bytes. Aborts (throws) on a length
      *  mismatch, exactly like the on-chain opcodes. */
-    static byte[] scriptNumberBitwiseBytes(String op, byte[] av, byte[] bv) {
+    public static byte[] scriptNumberBitwiseBytes(String op, byte[] av, byte[] bv) {
         if (av.length != bv.length) {
             String name = "&".equals(op) ? "OP_AND" : "|".equals(op) ? "OP_OR" : "OP_XOR";
             throw new InterpreterException(name + ": operands must be same length");
@@ -1435,7 +1435,7 @@ public final class AnfInterpreter {
     }
 
     /** OP_INVERT: flip every bit of the operand's raw stack bytes (length-preserving). */
-    static byte[] scriptNumberInvertBytes(byte[] av) {
+    public static byte[] scriptNumberInvertBytes(byte[] av) {
         byte[] result = new byte[av.length];
         for (int i = 0; i < av.length; i++) {
             result[i] = (byte) (~av[i] & 0xff);
@@ -1447,7 +1447,7 @@ public final class AnfInterpreter {
      *  preserving byte length (LSHIFT masks off overflow MSBs). {@code shift} is
      *  the numeric shift count (read as a number on-chain, so only {@code val}'s
      *  bytes are length-significant). Negative shifts abort like the opcodes. */
-    static byte[] scriptNumberShiftBytes(String op, byte[] val, BigInteger shift) {
+    public static byte[] scriptNumberShiftBytes(String op, byte[] val, BigInteger shift) {
         if (shift.signum() < 0) {
             throw new InterpreterException(
                 ("<<".equals(op) ? "OP_LSHIFT" : "OP_RSHIFT") + ": negative shift");

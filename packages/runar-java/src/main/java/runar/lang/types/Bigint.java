@@ -1,7 +1,12 @@
 package runar.lang.types;
 
 import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Objects;
+
+import runar.lang.runtime.MockCrypto;
+import runar.lang.sdk.AnfInterpreter;
 
 /**
  * Convenience wrapper around {@link BigInteger} exposing Rúnar-named
@@ -16,6 +21,17 @@ import java.util.Objects;
  *
  * <p>Instances are immutable; every method returns a new {@code Bigint}.
  * Equality matches the wrapped {@link BigInteger}.
+ *
+ * <p>The operators compute what the compiled script computes (F-0199), which is
+ * not what {@link BigInteger} computes. {@code shl}, {@code shr}, {@code and},
+ * {@code or}, {@code xor} and {@code not} work on the operand's script-number
+ * BYTES: they keep the byte length, and {@code and}/{@code or}/{@code xor}
+ * throw when the lengths differ. {@code div} and {@code mod} truncate toward
+ * zero. A byte operator can leave bytes that are not a minimally encoded
+ * number ({@code 1 >> 1} is the byte {@code 00}). Such a value may go into
+ * another byte operator or {@code num2bin}; reading it as a number, including
+ * {@link #value()} and {@link #equals(Object)}, throws
+ * {@link ArithmeticException}, because the script fails there too.
  *
  * <h2>Method catalogue</h2>
  * <table>
@@ -48,10 +64,24 @@ public final class Bigint {
     public static final Bigint TWO = new Bigint(BigInteger.TWO);
     public static final Bigint TEN = new Bigint(BigInteger.TEN);
 
+    /** Null when {@link #raw} holds a stack item that is not a minimal number. */
     private final BigInteger value;
+    private final byte[] raw;
 
     public Bigint(BigInteger value) {
         this.value = Objects.requireNonNull(value, "value");
+        this.raw = null;
+    }
+
+    private Bigint(byte[] raw) {
+        this.value = null;
+        this.raw = raw;
+    }
+
+    /** The value a byte opcode leaves on the stack. */
+    private static Bigint fromScriptBytes(byte[] bytes) {
+        BigInteger n = MockCrypto.decodeScriptNumber(bytes);
+        return Arrays.equals(MockCrypto.encodeScriptNumber(n), bytes) ? new Bigint(n) : new Bigint(bytes);
     }
 
     public Bigint(long value) {
@@ -66,8 +96,24 @@ public final class Bigint {
         return new Bigint(v);
     }
 
+    /**
+     * The numeric value.
+     *
+     * @throws ArithmeticException when a shift or bitwise operator left bytes
+     *     that are not a minimally encoded script number: every numeric opcode
+     *     fails on them.
+     */
     public BigInteger value() {
+        if (value == null) {
+            throw new ArithmeticException("non-minimally encoded script number " + this
+                + ": the script fails when it reads this value as a number");
+        }
         return value;
+    }
+
+    /** The bytes this value occupies on the script stack. */
+    public byte[] scriptBytes() {
+        return value == null ? raw.clone() : MockCrypto.encodeScriptNumber(value);
     }
 
     // -----------------------------------------------------------------
@@ -75,33 +121,44 @@ public final class Bigint {
     // BinaryExpr / UnaryExpr during AST conversion.
     // -----------------------------------------------------------------
 
-    public Bigint plus(Bigint other)  { return new Bigint(value.add(other.value)); }
-    public Bigint minus(Bigint other) { return new Bigint(value.subtract(other.value)); }
-    public Bigint times(Bigint other) { return new Bigint(value.multiply(other.value)); }
-    public Bigint div(Bigint other)   { return new Bigint(value.divide(other.value)); }
-    public Bigint mod(Bigint other)   { return new Bigint(value.mod(other.value.abs())); }
+    public Bigint plus(Bigint other)  { return new Bigint(value().add(other.value())); }
+    public Bigint minus(Bigint other) { return new Bigint(value().subtract(other.value())); }
+    public Bigint times(Bigint other) { return new Bigint(value().multiply(other.value())); }
+    public Bigint div(Bigint other)   { return new Bigint(value().divide(other.value())); }
+    /** OP_MOD: the remainder takes the dividend's sign. */
+    public Bigint mod(Bigint other)   { return new Bigint(value().remainder(other.value())); }
 
-    public Bigint shl(Bigint other) { return new Bigint(value.shiftLeft(other.value.intValueExact())); }
-    public Bigint shr(Bigint other) { return new Bigint(value.shiftRight(other.value.intValueExact())); }
+    public Bigint shl(Bigint other) { return shift("<<", other); }
+    public Bigint shr(Bigint other) { return shift(">>", other); }
 
-    public Bigint and(Bigint other) { return new Bigint(value.and(other.value)); }
-    public Bigint or(Bigint other)  { return new Bigint(value.or(other.value)); }
-    public Bigint xor(Bigint other) { return new Bigint(value.xor(other.value)); }
+    public Bigint and(Bigint other) { return bitwise("&", other); }
+    public Bigint or(Bigint other)  { return bitwise("|", other); }
+    public Bigint xor(Bigint other) { return bitwise("^", other); }
 
-    public boolean gt(Bigint other)  { return value.compareTo(other.value) >  0; }
-    public boolean lt(Bigint other)  { return value.compareTo(other.value) <  0; }
-    public boolean ge(Bigint other)  { return value.compareTo(other.value) >= 0; }
-    public boolean le(Bigint other)  { return value.compareTo(other.value) <= 0; }
-    public boolean eq(Bigint other)  { return value.equals(other.value); }
-    public boolean neq(Bigint other) { return !value.equals(other.value); }
+    private Bigint shift(String op, Bigint count) {
+        return fromScriptBytes(AnfInterpreter.scriptNumberShiftBytes(op, scriptBytes(), count.value()));
+    }
 
-    public Bigint neg() { return new Bigint(value.negate()); }
-    public Bigint abs() { return new Bigint(value.abs()); }
+    private Bigint bitwise(String op, Bigint other) {
+        return fromScriptBytes(AnfInterpreter.scriptNumberBitwiseBytes(op, scriptBytes(), other.scriptBytes()));
+    }
+
+    public boolean gt(Bigint other)  { return value().compareTo(other.value()) >  0; }
+    public boolean lt(Bigint other)  { return value().compareTo(other.value()) <  0; }
+    public boolean ge(Bigint other)  { return value().compareTo(other.value()) >= 0; }
+    public boolean le(Bigint other)  { return value().compareTo(other.value()) <= 0; }
+    public boolean eq(Bigint other)  { return value().equals(other.value()); }
+    public boolean neq(Bigint other) { return !value().equals(other.value()); }
+
+    public Bigint neg() { return new Bigint(value().negate()); }
+    public Bigint abs() { return new Bigint(value().abs()); }
     /**
-     * Bitwise NOT (one's complement). Mirrors {@code java.math.BigInteger#not()}
-     * and lowers to the Rúnar {@code ~} unary operator in every frontend parser.
+     * Bitwise NOT. OP_INVERT flips every bit of the operand's script-number
+     * bytes, so {@code not(5)} is {@code -122}, not {@code BigInteger#not()}'s
+     * {@code -6}. Lowers to the Rúnar {@code ~} unary operator in every
+     * frontend parser.
      */
-    public Bigint not() { return new Bigint(value.not()); }
+    public Bigint not() { return fromScriptBytes(AnfInterpreter.scriptNumberInvertBytes(scriptBytes())); }
 
     // -----------------------------------------------------------------
     // Value semantics
@@ -109,7 +166,7 @@ public final class Bigint {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof Bigint that && this.value.equals(that.value);
+        return o instanceof Bigint that && value().equals(that.value());
     }
 
     /**
@@ -123,16 +180,16 @@ public final class Bigint {
      * {@link #equals(Object)}.
      */
     public boolean equals(BigInteger other) {
-        return other != null && this.value.equals(other);
+        return other != null && value().equals(other);
     }
 
     @Override
     public int hashCode() {
-        return value.hashCode();
+        return value == null ? Arrays.hashCode(raw) : value.hashCode();
     }
 
     @Override
     public String toString() {
-        return value.toString();
+        return value == null ? "0x" + HexFormat.of().formatHex(raw) : value.toString();
     }
 }

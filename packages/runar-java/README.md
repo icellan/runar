@@ -1188,6 +1188,11 @@ void contractCompiles() throws Exception {
 }
 ```
 
+`Bigint` arithmetic, shifts and bitwise methods follow Script: `and` of 5 and 256 throws, `shl` and `shr` keep the
+operand's byte length, and `div` and `mod` truncate toward zero. Reading a result that is not a minimal script number
+throws `ArithmeticException`. A contract that uses `BigInteger`'s own methods gets the JDK's integer results instead. See
+[Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
 ### 13b. Integration testing against a regtest node
 
 The reference setup lives in

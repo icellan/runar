@@ -33,6 +33,8 @@
 //! EncodeCompressed builtins abort when x or y is the field prime, as the
 //! compiled script does.
 //!
+//! F-0199 added `num2bin-size`: a negative size aborts, as OP_NUM2BIN does.
+//!
 //! Does NOT prove: that these are the only call sites needing the suffix;
 //! the on-chain script's behavior (the conformance suite's job, see
 //! conformance/negatives/gk-bug-013-sha256-finalize-bitlen-domain.test.ts);
@@ -67,6 +69,7 @@ const cases = [_]Case{
     .{ .arg = "p256EncodeCompressed-y", .expected = "p256EncodeCompressed: point must be 64 bytes with canonical coordinates" },
     .{ .arg = "p384EncodeCompressed-x", .expected = "p384EncodeCompressed: point must be 96 bytes with canonical coordinates" },
     .{ .arg = "p384EncodeCompressed-y", .expected = "p384EncodeCompressed: point must be 96 bytes with canonical coordinates" },
+    .{ .arg = "num2bin-size", .expected = "num2bin: size is negative" },
 };
 
 test "N-173: Zig runtime builtin panics carry the shared 'prefix, got N' diagnostic text" {

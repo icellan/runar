@@ -1030,7 +1030,8 @@ pub fn safediv(a: Int, b: Int) -> Int {
 /// Safe modulo — panics if b is zero.
 pub fn safemod(a: Int, b: Int) -> Int {
     assert!(b != 0, "safemod: modulo by zero");
-    a % b
+    // `i64::MIN % -1` panics in Rust; the script's remainder is 0 (F-0199).
+    a.wrapping_rem(b)
 }
 
 /// Clamp value to [lo, hi]. The compiled script is `<value> <lo> OP_MAX <hi>

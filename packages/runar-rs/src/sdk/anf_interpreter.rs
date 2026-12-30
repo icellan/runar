@@ -3329,6 +3329,41 @@ mod tests {
     // ops act on the operands' minimal script-number bytes, NOT their numeric
     // value. AND/OR/XOR abort on length mismatch; shifts abort on a negative
     // count. Mirrors packages/runar-testing vm/utils scriptNumber* helpers.
+    /// F-0199: the byte-op helpers against the shared table of native integer
+    /// operators, which was derived on @bsv/sdk Spend and cross-checked on
+    /// go-sdk. Proves every single byte-op row whose operands fit i64.
+    #[test]
+    fn f0199_byte_ops_match_the_shared_script_table() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../runar-zig/src/fixtures/f0199-native-operators-onchain.json"
+        ))
+        .unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut checked = 0;
+        for row in doc["rows"].as_array().unwrap() {
+            let rpn: Vec<&str> = row["rpn"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+            let (op, args) = rpn.split_last().unwrap();
+            let Ok(args) = args.iter().map(|t| t.parse::<i64>()).collect::<Result<Vec<_>, _>>() else {
+                continue;
+            };
+            let a = encode_script_num(args[0]);
+            let got = match *op {
+                "not" => Ok(script_num_invert_bytes(&a)),
+                "shl" => script_num_shift_bytes("<<", &a, args[1]),
+                "shr" => script_num_shift_bytes(">>", &a, args[1]),
+                "and" => script_num_bitwise_bytes("&", &a, &encode_script_num(args[1])),
+                "or" => script_num_bitwise_bytes("|", &a, &encode_script_num(args[1])),
+                "xor" => script_num_bitwise_bytes("^", &a, &encode_script_num(args[1])),
+                _ => continue,
+            }
+            .map_or("abort".to_string(), |b| b.iter().map(|x| format!("{x:02x}")).collect());
+            assert_eq!(got, row["bytes"].as_str().unwrap(), "{rpn:?}");
+            checked += 1;
+        }
+        assert!(checked > 80, "only {checked} rows");
+    }
+
     #[test]
     fn test_bitwise_shift_byte_array_semantics() {
         fn bin(op: &str, a: i64, b: i64) -> Result<i64, ()> {
