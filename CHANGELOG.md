@@ -207,6 +207,8 @@ keeps the script it was created with. This list is not complete.
   the request path as it was, so `/`, `?` or `..` in it changed the request (F-1712).
 - `MockBRC100Wallet` is safe to use from several threads, as `BRC100Wallet` requires: concurrent `sign` calls lost
   counts. `signers()` returns a copy, not a live view (F-1758).
+- `RunarContract.fromUtxo` and `fromTxId` read back the inscription of the deployed script, as the other six SDKs do.
+  `inscription()` was null after a restore, and `lockingScript()` left the inscription out (F-1710).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

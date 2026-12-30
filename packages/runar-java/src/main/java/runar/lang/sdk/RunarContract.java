@@ -436,6 +436,10 @@ public final class RunarContract {
             throw new IllegalArgumentException(
                 "RunarContract.fromUtxo: the script was not produced from the artifact " + artifact.contractName());
         }
+        // F-1710: the code part only; state bytes are data, not script.
+        String codePart = artifact.isStateful()
+            ? ContractScript.extractCodePart(utxo.scriptHex()) : utxo.scriptHex();
+        contract.inscription = Inscription.parseEnvelope(codePart.toLowerCase(java.util.Locale.ROOT));
         return contract;
     }
 
