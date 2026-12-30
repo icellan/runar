@@ -8,22 +8,6 @@
       "expires": "2027-06-24",
       "sha256": "da2205d84d7c5f69c03acad60f526fe828b31fb7f6606d4d666238fe4d775c90",
       "reviewer": "fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)"
-    },
-    {
-      "path": "packages/runar-rb/lib/runar/sdk/bip143.rb",
-      "reason": "refuse-only (F-0321): bip143_preimage now raises before serializing unless input_index is an Integer in [0, inputs.length) and satoshis an Integer in [0, 2^63-1] (a negative index used to alias the last input; pack('Q<') wrapped out-of-range satoshis); no serialization line changed, so in-range inputs build the same preimage. Evidenced by conformance/sdk-bip143/fixtures.json, replayed through BIP143 and LocalSigner by packages/runar-rb/spec/runar/sdk/bip143_interop_spec.rb; the fixture did not move because no preimage byte did",
-      "date": "2026-12-20",
-      "expires": "2027-06-18",
-      "sha256": "b0a141bd2405313f786429e459865bda14c6a8f531aeb44d52c758277ba43a03",
-      "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
-    },
-    {
-      "path": "packages/runar-rs/src/sdk/signer.rs",
-      "reason": "address-only (F-0074): LocalSigner gains an address_version field used solely by get_address (0x00 from new, unchanged; 0x6f from the new with_network for testnet/regtest; other networks refused); no BIP-143 preimage or signing line changed, so no preimage or signature byte can move. The sign path stays evidenced by conformance/sdk-bip143/fixtures.json via packages/runar-rs/tests/bip143_interop.rs (LocalSigner::new)",
-      "date": "2026-12-20",
-      "expires": "2027-06-18",
-      "sha256": "ea041cd136d8f0adda86f4daf7d20830980bf802609b6f69a2d72494126a1f28",
-      "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
     }
   ]
 }

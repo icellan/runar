@@ -2436,16 +2436,15 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // `runar-ir-schema` artifact.ts and artifact.schema.json and
     // `runar-rs/src/sdk/contract.rs`. This branch edits all three files after
     // merging that PR, so the content pins no longer match.
+    // 2026-12-31 — two entries deleted (user-approved), the bip143.rb (F-0321)
+    // and signer.rs (F-0074) entries of 2026-12-20. Main has both files as this
+    // branch has them, so the entries suppressed nothing.
     const entries = loadExceptions(REPO_ROOT);
-    const wiregateReviewer =
-      'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
         expires: '2027-06-24',
         reviewer: 'fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)',
       },
-      'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
-      'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
