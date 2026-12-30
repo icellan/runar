@@ -49,4 +49,15 @@ class L extends SmartContract {
     const sec = s.slice(s.indexOf('### 8.4'), s.indexOf('### 8.5'));
     for (const rule of ['<ecAdd(a, -a)', '<ecAdd(O, b)', '<ecAdd(a, O)', '<ecOnCurve(O)']) expect(sec).toContain(rule);
   });
+
+  it('the chord, doubling and negation rules do not contradict the infinity rules', () => {
+    const s = read('spec/semantics.md');
+    expect(s).toContain('x1 != x2    a != O    b != O');
+    expect(s).toContain('x1 == x2 && y1 == y2    a != O');
+    expect(s).toContain('encode_point(x, (p - y) mod p)');
+  });
+
+  it('the script satisfies ecNegate(Z) === Z', () => {
+    expect(run('ecNegate(Z) === Z')).toBe(true);
+  }, 120_000);
 });

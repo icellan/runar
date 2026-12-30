@@ -652,14 +652,14 @@ All intermediate arithmetic in EC operations uses modular arithmetic over `F_p`:
 
 ```
     Point(x1, y1) = decode_point(a)    Point(x2, y2) = decode_point(b)
-    x1 != x2
+    x1 != x2    a != O    b != O
     slope = field_div(field_sub(y2, y1), field_sub(x2, x1))
     rx = field_sub(field_sub(field_mul(slope, slope), x1), x2)
     ry = field_sub(field_mul(slope, field_sub(x1, rx)), y1)
     ──────────────────────────────────────────────────────────────
     <ecAdd(a, b), env, sigma>  -->  VBytes(encode_point(rx, ry))
 
-    Point(x1, y1) = decode_point(a)    x1 == x2 && y1 == y2
+    Point(x1, y1) = decode_point(a)    x1 == x2 && y1 == y2    a != O
     slope = field_div(field_mul(3, field_mul(x1, x1)), field_mul(2, y1))
     rx = field_sub(field_mul(slope, slope), field_mul(2, x1))
     ry = field_sub(field_mul(slope, field_sub(x1, rx)), y1)
@@ -687,7 +687,7 @@ All intermediate arithmetic in EC operations uses modular arithmetic over `F_p`:
 
     Point(x, y) = decode_point(p)
     ──────────────────────────────────────────────────
-    <ecNegate(p), env, sigma>  -->  VBytes(encode_point(x, p - y))
+    <ecNegate(p), env, sigma>  -->  VBytes(encode_point(x, (p - y) mod p))    /* so ecNegate(O) = O */
 
     Point(x, y) = decode_point(p)
     canonical = (x < p_field) AND (y < p_field)
