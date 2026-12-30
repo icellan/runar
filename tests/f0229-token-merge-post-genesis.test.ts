@@ -41,7 +41,8 @@ const SATS = 1000;
 const tokenScript = (balance: bigint, mergeBalance = 0n, artifact = TOKEN, owner = ALICE.pubKey): string =>
   lockingScript(artifact, [owner, balance, mergeBalance, TOKEN_ID]);
 
-const deploy = (balance: bigint, artifact = TOKEN): Coin => coin(fundingTx([tokenScript(balance, 0n, artifact)]));
+const deploy = (balance: bigint, artifact = TOKEN, satoshis = SATS): Coin =>
+  coin(fundingTx([tokenScript(balance, 0n, artifact)], undefined, satoshis));
 
 function call(c: Coin, method: string, args: unknown[], artifact = TOKEN) {
   return {
@@ -97,7 +98,7 @@ describe('F-0229: tokens made by an earlier token spend can be merged', () => {
   });
 
   it('a `transfer` change output (output 1) with a deployed token, in either input order', async () => {
-    const [, change] = await honest(deploy(1000n), 'transfer', [900n], [900n, 100n]);
+    const [, change] = await honest(deploy(1000n, TOKEN, 2 * SATS), 'transfer', [900n], [900n, 100n]);
     const fresh = deploy(50n);
     const change1 = { c: change!, claimed: 100n };
     const other = { c: fresh, claimed: 50n };
@@ -106,7 +107,7 @@ describe('F-0229: tokens made by an earlier token spend can be merged', () => {
   });
 
   it('both outputs of one `transfer`, which share a parent', async () => {
-    const [to, change] = await honest(deploy(1000n), 'transfer', [900n], [900n, 100n]);
+    const [to, change] = await honest(deploy(1000n, TOKEN, 2 * SATS), 'transfer', [900n], [900n, 100n]);
     const r = await merge({ c: to!, claimed: 900n }, { c: change!, claimed: 100n });
     expect(r.verdicts).toEqual([{ ok: true }, { ok: true }]);
   });

@@ -51,7 +51,7 @@ const tokenCall = (c: Coin, method: string, args: unknown[]) => ({
 
 /** Splits a deployed token of 100 into 30 and 70. */
 async function split(): Promise<[Coin, Coin]> {
-  const c = coin(fundingTx([tokenScript(100n)]));
+  const c = coin(fundingTx([tokenScript(100n)], undefined, 2 * SATS)); // funds both outputs
   const r = await spend([c], [tokenCall(c, 'split', [null, BOB.pubKey, 30n, BigInt(SATS)])],
     [30n, 70n].map((a) => ({ satoshis: SATS, script: tokenScript(a) })));
   expect(r.verdicts).toEqual([{ ok: true }]);

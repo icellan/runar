@@ -56,14 +56,14 @@ export const utxoOf = ({ tx, vout }: Coin) => ({
 /** 36-byte outpoint as it is serialized in a transaction. */
 export const outpoint = (c: Coin): string => hash256(c.txHex) + le(c.vout, 4);
 
-/** A funding transaction with these unlocking scripts and output scripts. */
-export function fundingTx(outputScripts: string[], scriptSigs: string[] = ['ab'.repeat(107)]): Transaction {
+/** A funding transaction with these unlocking scripts and output scripts, each holding `satoshis`. */
+export function fundingTx(outputScripts: string[], scriptSigs: string[] = ['ab'.repeat(107)], satoshis = 1000): Transaction {
   let hex = le(1, 4) + compactSize(scriptSigs.length);
   scriptSigs.forEach((s, i) => {
     hex += le(i + 17, 1).repeat(32) + le(0, 4) + compactSize(s.length / 2) + s + 'ffffffff';
   });
   hex += compactSize(outputScripts.length);
-  for (const s of outputScripts) hex += le(1000, 8) + compactSize(s.length / 2) + s;
+  for (const s of outputScripts) hex += le(satoshis, 8) + compactSize(s.length / 2) + s;
   return Transaction.fromHex(hex + le(0, 4));
 }
 
