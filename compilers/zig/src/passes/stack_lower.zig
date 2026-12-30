@@ -519,9 +519,11 @@ const InlineTask = struct {
     /// name are owned by `owned_push_data`.
     hidden_names: std.ArrayListUnmanaged([]const u8) = .empty,
     hidden_suffix: []const u8 = "",
-    /// The names the helper owns, and the caller's set, restored after the body.
+    /// The names the helper owns.
     own_names: std.StringHashMapUnmanaged(void) = .empty,
-    prev_own_names: ?*const std.StringHashMapUnmanaged(void) = null,
+    /// The slot origins its body lowers under, and the caller's, restored after it.
+    slot_origins: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+    prev_origins: ?*const std.StringHashMapUnmanaged(?[]const u8) = null,
     saved: ?struct {
         last_uses: std.StringHashMapUnmanaged(usize),
         force_copy_bindings: std.StringHashMapUnmanaged(void),
@@ -593,8 +595,8 @@ const InlineTask = struct {
             t.ctx.local_bindings = .empty;
             t.prev_span_outputs = t.ctx.span_outputs;
             t.ctx.span_outputs = .empty;
-            t.prev_own_names = t.ctx.helper_own_names;
-            t.ctx.helper_own_names = &t.own_names;
+            t.prev_origins = t.ctx.slot_origins;
+            t.ctx.slot_origins = &t.slot_origins;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
         t.restoreArrays();
@@ -602,7 +604,7 @@ const InlineTask = struct {
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
         t.ctx.outer_protected_refs = t.prev_protected;
-        t.ctx.helper_own_names = t.prev_own_names;
+        t.ctx.slot_origins = t.prev_origins;
         try t.ctx.inlineMethodCallTail(t);
         return null;
     }
@@ -616,9 +618,10 @@ const InlineTask = struct {
             self.outer_protected_refs = t.prev_protected;
         }
         t.protected.deinit(self.allocator);
-        if (self.helper_own_names == @as(?*const std.StringHashMapUnmanaged(void), &t.own_names)) {
-            self.helper_own_names = t.prev_own_names;
+        if (self.slot_origins == @as(?*const std.StringHashMapUnmanaged(?[]const u8), &t.slot_origins)) {
+            self.slot_origins = t.prev_origins;
         }
+        t.slot_origins.deinit(self.allocator);
         t.own_names.deinit(self.allocator);
         if (t.saved) |saved| {
             self.force_copy_bindings.deinit(self.allocator);
@@ -1029,12 +1032,15 @@ const LowerCtx = struct {
     /// so the output is still known after it was renamed.
     span_outputs: std.StringHashMapUnmanaged(void) = .empty,
     /// Names of the slots that `asm()` spans popped in this context, without the
-    /// own slots of an inlined helper. `lowerIfTail` keeps those the arm
+    /// own slots of inlined helpers. `lowerIfTail` keeps those the arm
     /// inherited.
     span_pops: std.ArrayListUnmanaged(?[]const u8) = .empty,
-    /// The names an inlined helper being lowered in this context owns. Owned by
-    /// the `InlineTask`.
-    helper_own_names: ?*const std.StringHashMapUnmanaged(void) = null,
+    /// While helpers are inlined in this context: the name a slot had in the body
+    /// the context lowers, or null for a slot that one of the helpers owns. A name
+    /// that is not in the map stands for itself. Owned by the `InlineTask`.
+    slot_origins: ?*const std.StringHashMapUnmanaged(?[]const u8) = null,
+    /// How many outputs of `asm()` spans helpers left; numbers the next one.
+    helper_outputs: usize = 0,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -2559,25 +2565,25 @@ const LowerCtx = struct {
 
     /// An `asm()` span popped the slot `name`.
     fn noteSpanPop(self: *LowerCtx, name: ?[]const u8) LowerError!void {
+        var origin = name;
         if (name) |n| {
-            if (self.helper_own_names) |own| {
-                if (own.contains(n)) return;
+            if (self.slot_origins) |origins| {
+                if (origins.get(n)) |o| origin = o orelse return;
             }
         }
-        try self.span_pops.append(self.allocator, name);
+        try self.span_pops.append(self.allocator, origin);
     }
 
     /// An arm of an `if` in a method whose slots are read by position: the slots
     /// of the enclosing scope (`parent`) that its `asm()` spans popped, sorted
-    /// into `pops`, and how many span outputs it leaves. A helper inlined in the
-    /// arm can have hidden an enclosing slot under `<name>#@<level>`.
+    /// into `pops`, and how many span outputs it leaves.
     fn armSpanEffect(
         self: *const LowerCtx,
         parent: *const StackMap,
         pops: *std.ArrayListUnmanaged([]const u8),
     ) LowerError!usize {
         for (self.span_pops.items) |popped| {
-            var n = popped orelse {
+            const n = popped orelse {
                 for (parent.slots.items) |slot| {
                     if (slot != null) continue;
                     try pops.append(self.allocator, "");
@@ -2585,7 +2591,6 @@ const LowerCtx = struct {
                 }
                 continue;
             };
-            while (parent.count(n) == 0) n = withoutHiddenSuffix(n) orelse break;
             if (parent.count(n) > 0) try pops.append(self.allocator, n);
         }
         std.mem.sort([]const u8, pops.items, {}, nameLessThan);
@@ -2626,6 +2631,7 @@ const LowerCtx = struct {
             return LowerError.UnsupportedOperation;
         }
         for (then_ctx.span_pops.items) |n| try self.noteSpanPop(n);
+        self.helper_outputs = @max(then_ctx.helper_outputs, else_ctx.helper_outputs);
     }
 
     /// Whether the slot `name` holds an output of an `asm()` span.
@@ -2669,7 +2675,8 @@ const LowerCtx = struct {
             const n = slots[i] orelse "";
             if (std.mem.endsWith(u8, n, span_output_suffix)) continue;
             if (self.isSpanOutput(n)) {
-                const kept = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, span_output_suffix });
+                self.helper_outputs += 1;
+                const kept = try std.fmt.allocPrint(self.allocator, "{s}#{d}{s}", .{ n, self.helper_outputs, span_output_suffix });
                 try self.owned_push_data.append(self.allocator, kept);
                 try self.stack.renameAtDepth(self.allocator, d, kept);
             } else {
@@ -2780,6 +2787,9 @@ const LowerCtx = struct {
         var reads_it = reads.keyIterator();
         while (reads_it.next()) |n| _ = t.own_names.remove(n.*);
         for (method.params) |p| try t.own_names.put(self.allocator, p.name, {});
+        if (self.slot_origins) |origins| t.slot_origins = try origins.clone(self.allocator);
+        var own_it = t.own_names.keyIterator();
+        while (own_it.next()) |n| try t.slot_origins.put(self.allocator, n.*, null);
 
         var level: u64 = 0;
         var d: usize = 0;
@@ -2812,6 +2822,8 @@ const LowerCtx = struct {
             if (!is_param and exempt) continue;
             const hidden = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, suffix });
             try self.owned_push_data.append(self.allocator, hidden);
+            const origin = if (self.slot_origins) |origins| origins.get(n) orelse n else n;
+            try t.slot_origins.put(self.allocator, hidden, origin);
             var known = false;
             for (t.hidden_names.items) |h| {
                 if (std.mem.eql(u8, h, n)) known = true;
@@ -6713,6 +6725,7 @@ const LowerCtx = struct {
         // existing paths. The else-arm takes the same value in `lowerIfMid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
         then_ctx.slots_read_by_position = self.slots_read_by_position;
+        then_ctx.helper_outputs = self.helper_outputs;
         then_ctx.live_at_end = &t.then_live_at_end;
         then_ctx.parent_counts = &t.parent_counts;
         // An `if` WITHOUT results nested in such an arm gets the rule too,
@@ -6779,6 +6792,7 @@ const LowerCtx = struct {
         else_ctx.declared_arm = then_ctx.declared_arm; // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
         else_ctx.slots_read_by_position = self.slots_read_by_position;
+        else_ctx.helper_outputs = self.helper_outputs;
         else_ctx.live_at_end = &t.else_live_at_end;
         else_ctx.parent_counts = &t.parent_counts;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
@@ -8746,16 +8760,6 @@ const arm_output_message = "stack lowering: an asm() span in an arm of an `if` l
 
 fn nameLessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
-}
-
-/// `name` without the `#@<level>` that `hideCallerSlots` appended, or null when it has none.
-fn withoutHiddenSuffix(name: []const u8) ?[]const u8 {
-    const at = std.mem.lastIndexOf(u8, name, "#@") orelse return null;
-    if (at + 2 == name.len) return null;
-    for (name[at + 2 ..]) |c| {
-        if (!std.ascii.isDigit(c)) return null;
-    }
-    return name[0..at];
 }
 
 fn sameSlotName(a: ?[]const u8, b: ?[]const u8) bool {

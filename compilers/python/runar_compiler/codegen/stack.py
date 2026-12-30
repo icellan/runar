@@ -1412,11 +1412,15 @@ class _LoweringContext:
         # its own name, so the output is still known after it was renamed.
         self.span_outputs: set[str] = set()
         # Names of the slots that ``asm()`` spans popped in this context,
-        # without the own slots of an inlined helper. _lower_if_task keeps those
+        # without the own slots of inlined helpers. _lower_if_task keeps those
         # the arm inherited.
         self.span_pops: list[str] = []
-        # The names an inlined helper being lowered in this context owns.
-        self.helper_own_names: set[str] = set()
+        # While helpers are inlined in this context: the name a slot had in the
+        # body the context lowers, or None for a slot that one of the helpers
+        # owns. A name that is not in the map stands for itself.
+        self.slot_origins: dict[str, Optional[str]] = {}
+        # How many outputs of ``asm()`` spans helpers left; numbers the next one.
+        self.helper_outputs: int = 0
         # F-0032: enclosing-loop locals whose value at the end of the sequence
         # being lowered is read again, by the next lap or after the loop. The
         # last-use map does not say so for a name the sequence does not read
@@ -2007,21 +2011,16 @@ class _LoweringContext:
 
     def _note_span_pop(self, name: str) -> None:
         """An ``asm()`` span popped the slot ``name``."""
-        if not name or name not in self.helper_own_names:
-            self.span_pops.append(name or "")
+        origin = self.slot_origins.get(name, name) if name else ""
+        if origin is not None:
+            self.span_pops.append(origin)
 
     def _arm_span_effect(self, parent: StackMap) -> tuple[list[str], int]:
         """An arm of an ``if`` in a method whose slots are read by position: the
         slots of the enclosing scope (``parent``) that its ``asm()`` spans
-        popped, sorted, and how many span outputs it leaves. A helper inlined in
-        the arm can have hidden an enclosing slot under ``<name>#@<level>``.
+        popped, sorted, and how many span outputs it leaves.
         """
-        pops = []
-        for n in self.span_pops:
-            while n and not parent.has(n) and re.search(r"#@[0-9]+$", n):
-                n = n[:n.rindex("#@")]
-            if parent.has(n):
-                pops.append(n)
+        pops = [n for n in self.span_pops if parent.has(n)]
         outputs = sum(
             max(0, self.sm.count(n) - parent.count(n))
             for n in set(self._slot_names()) if self._is_span_output(n)
@@ -2048,6 +2047,7 @@ class _LoweringContext:
             )
         for n in then_ctx.span_pops:
             self._note_span_pop(n)
+        self.helper_outputs = max(then_ctx.helper_outputs, else_ctx.helper_outputs)
 
     def _is_span_output(self, name: Optional[str]) -> bool:
         """Whether the slot ``name`` holds an output of an ``asm()`` span."""
@@ -2091,7 +2091,8 @@ class _LoweringContext:
             if n.endswith(_SPAN_OUTPUT_SUFFIX):
                 continue
             if self._is_span_output(n):
-                self.sm.rename_at_depth(depth, n + _SPAN_OUTPUT_SUFFIX)
+                self.helper_outputs += 1
+                self.sm.rename_at_depth(depth, f"{n}#{self.helper_outputs}{_SPAN_OUTPUT_SUFFIX}")
             else:
                 self.drop_slot_at_depth(depth)
 
@@ -3110,8 +3111,12 @@ class _LoweringContext:
         prev_local_bindings = self.local_bindings
         prev_span_outputs = self.span_outputs
         self.span_outputs = set()
-        prev_own_names = self.helper_own_names
-        self.helper_own_names = own_names
+        prev_origins = self.slot_origins
+        self.slot_origins = dict(prev_origins)
+        for n in hidden_names:
+            self.slot_origins[n + hidden_suffix] = prev_origins.get(n, n)
+        for n in own_names:
+            self.slot_origins[n] = None
         yield self._lower_bindings_task(method.body, False)
         self.local_bindings = prev_local_bindings
         top_is_span_output = self._leaves_span_output()
@@ -3128,7 +3133,7 @@ class _LoweringContext:
         if self.slots_read_by_position:
             self._drop_helper_leftovers(caller_slots, result_on_top)
         self.span_outputs = prev_span_outputs
-        self.helper_own_names = prev_own_names
+        self.slot_origins = prev_origins
         if result_on_top and top_is_span_output:
             self.span_outputs.add(binding_name)
 
@@ -3399,6 +3404,7 @@ class _LoweringContext:
         then_ctx.declared_arm = declared_arm
         then_ctx.in_inlined_helper = self.in_inlined_helper
         then_ctx.slots_read_by_position = self.slots_read_by_position
+        then_ctx.helper_outputs = self.helper_outputs
         then_ctx.live_at_end = _last_rebinds(live_after, then_bindings)
         then_ctx.parent_counts = arm_parent_counts
         yield then_ctx._lower_bindings_task(then_bindings, terminal_assert, self.array_elements)
@@ -3436,6 +3442,7 @@ class _LoweringContext:
         else_ctx.declared_arm = declared_arm  # F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper
         else_ctx.slots_read_by_position = self.slots_read_by_position
+        else_ctx.helper_outputs = self.helper_outputs
         else_ctx.live_at_end = _last_rebinds(live_after, else_bindings)
         else_ctx.parent_counts = arm_parent_counts
         yield else_ctx._lower_bindings_task(else_bindings, terminal_assert, self.array_elements)

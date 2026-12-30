@@ -98,7 +98,9 @@ leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 }
   (`e + e`, `this.k(e, e)`), a `let` that is assigned again without being read
   (the slot of its old value), and one that a loop body never reads (one slot per
   lap). A last read in an arm of an `if` frees the slot on every path, also where
-  that arm does not run;
+  that arm does not run. The variable of a loop has a slot too, above those of the
+  enclosing code, until its last read in the lap or else the end of the lap: a span
+  in the body that pops more than the body computed pops it;
 - in a method with such a span, a call or an `if` whose value nothing reads is
   refused, unless that value is the output of a span. Write
   `const v = this.k(x);` to pass a returned value to the span, and remove an unread

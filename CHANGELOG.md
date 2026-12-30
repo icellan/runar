@@ -306,6 +306,7 @@ keeps the script it was created with. This list is not complete.
   span. In `if (x > 3n) { const a = x + 0n; asm({ body: '8b', in_arity: 1, out_arity: 1 }); }` followed by a span that
   pops two slots, the path with `x <= 3n` got a made-up 0 as operand. Where one arm popped an enclosing slot, the other
   path lost it too. Give both arms spans with the same effect, or move the span out of the `if`.
+  A slot of a called method does not count as an enclosing slot, whatever its name and however deep the span is called.
 - In such a method, a parameter or local of a private method called in an arm of an `if` no longer keeps its slot when it has
   the name of a local that the caller reads after the `if`. The next span popped that slot.
 - Contracts without `asm()` get smaller when a local is copied after a private call, and mean the same. In the examples,

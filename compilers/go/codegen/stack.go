@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1213,24 +1212,21 @@ const armOutputMessage = "an asm() span in an arm of an `if` leaves an output be
 
 // noteSpanPop: an asm() span popped the slot name.
 func (ctx *loweringContext) noteSpanPop(name string) {
-	if name == "" || !ctx.helperOwnNames[name] {
-		ctx.spanPops = append(ctx.spanPops, name)
+	if origin, inlined := ctx.slotOrigins[name]; inlined && name != "" {
+		if origin == "" {
+			return
+		}
+		name = origin
 	}
+	ctx.spanPops = append(ctx.spanPops, name)
 }
-
-// hiddenSlotSuffix is what hideCallerSlots appends to a name.
-var hiddenSlotSuffix = regexp.MustCompile(`#@[0-9]+$`)
 
 // armSpanEffect describes an arm of an `if` in a method whose slots are read by
 // position: the slots of the enclosing scope (parent) that its asm() spans
-// popped, sorted, and how many span outputs it leaves. A helper inlined in the
-// arm can have hidden an enclosing slot under "<name>#@<level>".
+// popped, sorted, and how many span outputs it leaves.
 func (ctx *loweringContext) armSpanEffect(parent *stackMap) ([]string, int) {
 	var pops []string
 	for _, n := range ctx.spanPops {
-		for n != "" && !parent.has(n) && hiddenSlotSuffix.MatchString(n) {
-			n = hiddenSlotSuffix.ReplaceAllString(n, "")
-		}
 		if parent.count(n) > 0 {
 			pops = append(pops, n)
 		}
@@ -1267,6 +1263,7 @@ func (ctx *loweringContext) refuseUnequalSpanEffects(thenCtx, elseCtx *loweringC
 	for _, n := range thenCtx.spanPops {
 		ctx.noteSpanPop(n)
 	}
+	ctx.helperOutputs = max(thenCtx.helperOutputs, elseCtx.helperOutputs)
 }
 
 // addSpanOutput records that the slot name holds an output of an asm() span.
@@ -1328,7 +1325,8 @@ func (ctx *loweringContext) dropHelperLeftovers(callerSlots []string, resultOnTo
 			continue
 		}
 		if ctx.isSpanOutput(n) {
-			ctx.sm.renameAtDepth(depth, n+spanOutputSuffix)
+			ctx.helperOutputs++
+			ctx.sm.renameAtDepth(depth, fmt.Sprintf("%s#%d%s", n, ctx.helperOutputs, spanOutputSuffix))
 		} else {
 			ctx.dropSlotAtDepth(depth)
 		}
@@ -1493,11 +1491,15 @@ type loweringContext struct {
 	// its own name, so the output is still known after it was renamed.
 	spanOutputs map[string]bool
 	// spanPops names the slots that asm() spans popped in this context, without
-	// the own slots of an inlined helper. lowerIf keeps those the arm inherited.
+	// the own slots of inlined helpers. lowerIf keeps those the arm inherited.
 	spanPops []string
-	// helperOwnNames: the names an inlined helper being lowered in this context
-	// owns.
-	helperOwnNames map[string]bool
+	// slotOrigins, while helpers are inlined in this context: the name a slot
+	// had in the body the context lowers, or "" for a slot that one of the
+	// helpers owns. A name that is not in the map stands for itself.
+	slotOrigins map[string]string
+	// helperOutputs counts the outputs of asm() spans that helpers left; it
+	// numbers the next one.
+	helperOutputs int
 	// F-0032: enclosing-loop locals whose value at the end of the sequence
 	// being lowered is read again, by the next lap or after the loop. The
 	// last-use map does not say so for a name the sequence does not read last,
@@ -3493,8 +3495,19 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// stayed on the stack.
 	prevLocalBindings, prevSpanOutputs := ctx.localBindings, ctx.spanOutputs
 	ctx.spanOutputs = nil
-	prevOwnNames := ctx.helperOwnNames
-	ctx.helperOwnNames = ownNames
+	prevOrigins := ctx.slotOrigins
+	ctx.slotOrigins = make(map[string]string, len(prevOrigins)+len(ownNames))
+	maps.Copy(ctx.slotOrigins, prevOrigins)
+	for n := range hiddenNames {
+		origin, inlined := prevOrigins[n]
+		if !inlined {
+			origin = n
+		}
+		ctx.slotOrigins[n+hiddenSuffix] = origin
+	}
+	for n := range ownNames {
+		ctx.slotOrigins[n] = ""
+	}
 	ctx.lowerBindings(method.Body, false)
 	ctx.localBindings = prevLocalBindings
 	topIsSpanOutput := ctx.leavesSpanOutput()
@@ -3513,7 +3526,7 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		ctx.dropHelperLeftovers(callerSlots, resultOnTop)
 	}
 	ctx.spanOutputs = prevSpanOutputs
-	ctx.helperOwnNames = prevOwnNames
+	ctx.slotOrigins = prevOrigins
 	if resultOnTop && topIsSpanOutput {
 		ctx.addSpanOutput(bindingName)
 	}
@@ -3872,6 +3885,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	thenCtx.declaredArm = declaredArm
 	thenCtx.inInlinedHelper = ctx.inInlinedHelper
 	thenCtx.slotsReadByPosition = ctx.slotsReadByPosition
+	thenCtx.helperOutputs = ctx.helperOutputs
 	thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings) // F-0032
 	thenCtx.parentCounts = parentCounts
 	thenCtx.lowerBindingsWithArrays(thenBindings, ta, ctx.arrayElements)
@@ -3913,6 +3927,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx.declaredArm = declaredArm // F-0130, see thenCtx
 	elseCtx.inInlinedHelper = ctx.inInlinedHelper
 	elseCtx.slotsReadByPosition = ctx.slotsReadByPosition
+	elseCtx.helperOutputs = ctx.helperOutputs
 	elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings) // F-0032
 	elseCtx.parentCounts = parentCounts
 	elseCtx.lowerBindingsWithArrays(elseBindings, ta, ctx.arrayElements)

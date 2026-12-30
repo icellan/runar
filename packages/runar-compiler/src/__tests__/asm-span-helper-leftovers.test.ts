@@ -59,6 +59,22 @@ describe('stack slots an asm() span finds after a private call', () => {
       expect(() => hexOf(`private k(q: bigint): void { ${INC} }`, `const c: bigint = x + 9n; ${arms} ${END}`))
         .toThrow(/the arms of an `if` have asm\(\) spans with different effects on the stack/);
     }
+    // Two calls down, the span pops a slot of the method in between, whose name is that of a local of the caller.
+    const nested = (hold: string): string => `private take(): void { ${span('75', 0)} } private own(r: bigint): void { const d: bigint = r + 3n; assert(d < 50n); this.take(); } ${hold}`;
+    for (const hold of [
+      'private hold(q: bigint): void { const d: bigint = q + 1n; this.take(); assert(q < 50n); }',
+      'private hold(d: bigint): void { this.take(); }',
+      'private hold(q: bigint): void { const d: bigint = q + 1n; this.own(5n); assert(q < 50n); }',
+    ]) {
+      const locals = 'const c: bigint = x + 9n; const d: bigint = x + 5n;';
+      expect(() => hexOf(nested(hold), `${locals} if (x > 3n) { this.hold(x); } else { this.take(); } ${END}`))
+        .toThrow(/the arms of an `if` have asm\(\) spans with different effects on the stack/);
+      expect(hexOf(nested(hold), `${locals} if (x > 3n) { this.hold(x); } ${END}`)).toMatch(/^[0-9a-f]+$/);
+    }
+    // One arm pops the output of the call before the `if`, the other that of its own call.
+    expect(() => hexOf(`private k(q: bigint): void { ${INC} }`,
+      `this.k(x); if (x > 3n) { ${span('75', 0)} } else { this.k(x); ${span('75', 0)} } ${END}`))
+      .toThrow(/the arms of an `if` have asm\(\) spans with different effects on the stack/);
     expect(hexOf('', `const c: bigint = x + 9n; const d: bigint = x + 5n; if (x > 3n) { ${span('75', 0)} } else { ${span('75', 0)} } ${END}`))
       .toBe('78599352795593537a53a063756775687c00939c');
   });

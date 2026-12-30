@@ -67,6 +67,7 @@ const HELPERS = `
   private incLoopCall(q: bigint): void { for (let i: bigint = 0n; i < 1n; i++) { this.inc(q); } this.chk(q); }
   private less(x: bigint): void { const w: bigint = x * 2n + 1n; asm({ body: '94', in_arity: 2, out_arity: 1 }); }
   private take(): void { asm({ body: '75', in_arity: 1, out_arity: 0 }); }
+  private hold(d: bigint): void { this.take(); }
   private own(q: bigint): void { const w: bigint = q + 1n; asm({ body: '69', in_arity: 1, out_arity: 0 }); }
   private span(q: bigint, y: bigint): void { const e: bigint = y + 0n; const u: bigint = this.waste(q, q); this.chk(q); const v: bigint = q + 3n; asm({ body: '949d', in_arity: 3, out_arity: 0 }); }`;
 
@@ -115,6 +116,7 @@ const SHAPES: Shape[] = [
   { name: 'a slot of the enclosing scope popped in every nested arm', body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; const g: bigint = x + 9n; if (x > 1n) { if (x > 4n) { this.take(); } else { this.take(); } } else { this.take(); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => x + 3n - x * 2n },
   { name: 'an arm whose span pops only what the arm computed', body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; if (x > 3n) { const a: bigint = x + 1n; asm({ body: '69', in_arity: 1, out_arity: 0 }); this.own(x); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => x + 3n - x * 2n },
   { name: 'in each arm, a called method with a parameter named like a local read later', body: `${E} if (x > 3n) { const a: bigint = x * 3n; this.less(x); } else { const b: bigint = x * 5n; this.less(x); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => (x > 3n ? x * 3n : x * 5n) - (x * 2n + 1n) - x * 2n },
+  { name: 'in one arm, a span two calls down that pops a parameter named like a local of the caller', body: `const d: bigint = x + 5n; ${E} const u: bigint = x + 3n; if (x > 3n) { this.hold(x); } const v: bigint = this.dbl(x); ${SUB}`, want: (x) => x + 3n - x * 2n },
 ];
 const SOURCE = `import { UnsafeSmartContract, assert, asm } from 'runar-lang';
 class AfterCall extends UnsafeSmartContract {
@@ -251,6 +253,12 @@ class Arms extends UnsafeSmartContract {
   private take(): void { asm({ body: '75', in_arity: 1, out_arity: 0 }); }
   private armIn(q: bigint): void { if (q > 3n) { this.inc(q); } assert(q < 50n); }
   private takeIn(q: bigint): void { if (q > 3n) { this.take(); } assert(q < 50n); }
+  private addOne(): void { asm({ body: '8b', in_arity: 1, out_arity: 1 }); }
+  private takeOwn(r: bigint): void { const d: bigint = r + 3n; assert(d < 50n); this.take(); }
+  private holdLocal(q: bigint): void { const d: bigint = q + 1n; this.take(); assert(q < 50n); }
+  private holdParam(d: bigint): void { this.take(); }
+  private holdOut(d: bigint): void { this.addOne(); }
+  private holdHidden(q: bigint): void { const d: bigint = q + 1n; this.takeOwn(5n); assert(q < 50n); }
   private dup(q: bigint): void { const a: bigint = q + 0n; asm({ body: '76', in_arity: 1, out_arity: 2 }); assert(q < 50n); }
   public m(x: bigint, y: bigint) {
     const c: bigint = x + 9n; const d: bigint = x + 5n;
@@ -279,6 +287,14 @@ class Arms extends UnsafeSmartContract {
       `if (x > 3n) { ${OTHER} } else { this.take(); }`,
       'if (x > 3n) { if (x > 5n) { this.take(); } else { this.take(); } }',
       'this.takeIn(x);',
+      // The span is two calls down in one arm and pops a slot of the method in
+      // between, which has the name of the slot that the other arm pops.
+      'if (x > 3n) { this.holdLocal(x); } else { this.take(); }',
+      'if (x > 3n) { this.holdParam(x + 1n); } else { this.take(); }',
+      'if (x > 3n) { this.holdOut(x); } else { this.addOne(); }',
+      'if (x > 3n) { this.holdHidden(x); } else { this.take(); }',
+      // One arm pops the output of the call before the `if`, the other that of its own call.
+      'this.incMid(x); if (x > 3n) { this.take(); } else { this.incMid(x); this.take(); }',
     ];
     for (const tier of TIERS) {
       it(`${tier.id}: ${STATEMENTS.length} statements, and two outputs per arm after the same call`, () => {
@@ -373,7 +389,7 @@ class Slots extends UnsafeSmartContract {
       ['const z: bigint = this.add(d, d);', false],
     ];
     for (const tier of TIERS) {
-      it(`${tier.id}: one read frees the slot, also on a path that skips it; two reads in one operation keep it`, () => {
+      it(`${tier.id}: one read frees the slot, also on a path that skips it; two reads in one operation keep it; a loop variable has one`, () => {
         for (const [stmts, comparedWithC] of ROWS) {
           const hex = compileHex(foldOff(tier), write('Slots', src(stmts)));
           if (comparedWithC) {
@@ -386,6 +402,14 @@ class Slots extends UnsafeSmartContract {
             expect(accepts(hex, pushNum(1n) + pushNum(12n)), stmts).toBe(false); // d + d === c
           }
         }
+        // A loop variable has a slot in its lap: the span pops it, and not `d`,
+        // unless the lap has read it for the last time.
+        const TAKE = "asm({ body: '75', in_arity: 1, out_arity: 0 });";
+        const unread = compileHex(foldOff(tier), write('Slots', src(`for (let i: bigint = 0n; i < 1n; i++) { ${TAKE} } const z: bigint = x + 5n;`)));
+        expect(accepts(unread, pushNum(1n) + pushNum(40n)), 'z === d').toBe(true);
+        const read = compileHex(foldOff(tier), write('Slots', src(`for (let i: bigint = 0n; i < 1n; i++) { assert(i < 5n); ${TAKE} } const z: bigint = x + 5n;`)));
+        expect(accepts(read, pushNum(1n) + pushNum(6n)), 'z === c').toBe(true);
+        expect(accepts(read, pushNum(1n) + pushNum(40n)), 'z === c').toBe(false);
       }, 240_000);
     }
   });

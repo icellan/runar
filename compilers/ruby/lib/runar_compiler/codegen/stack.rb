@@ -1502,7 +1502,7 @@ module RunarCompiler::Codegen
                   # from t0 again, so a name its loop body binds can also name
                   # a slot of the CALLER that is live across the call.
                   :in_inlined_helper,
-                  :slots_read_by_position, :span_pops,
+                  :slots_read_by_position, :span_pops, :helper_outputs,
                   # F-0032: enclosing-loop locals whose value at the end of the
                   # sequence being lowered is read again, by the next lap or
                   # after the loop. The last-use map does not say so for a name
@@ -1641,11 +1641,15 @@ module RunarCompiler::Codegen
       # so the output is still known after it was renamed.
       @span_outputs = Set.new
       # Names of the slots that `asm()` spans popped in this context, without the
-      # own slots of an inlined helper. _lower_if_task keeps those the arm
+      # own slots of inlined helpers. _lower_if_task keeps those the arm
       # inherited.
       @span_pops = []
-      # The names an inlined helper being lowered in this context owns.
-      @helper_own_names = Set.new
+      # While helpers are inlined in this context: the name a slot had in the body
+      # the context lowers, or nil for a slot that one of the helpers owns. A name
+      # that is not in the map stands for itself.
+      @slot_origins = {}
+      # How many outputs of `asm()` spans helpers left; numbers the next one.
+      @helper_outputs = 0
       @live_at_end = {}
       @parent_counts = Hash.new(0)
       @current_source_loc = nil
@@ -3441,7 +3445,10 @@ module RunarCompiler::Codegen
       # the helper that shares one gives up its slot at its last read as always;
       # kept, it would be an operand of the next `asm()` span.
       protected_refs -= own_names if @slots_read_by_position
-      prev_own_names = @helper_own_names
+      prev_origins = @slot_origins
+      origins = prev_origins.dup
+      hidden_names.each { |n| origins[n + suffix] = prev_origins.fetch(n, n) }
+      own_names.each { |n| origins[n] = nil }
 
       RunarCompiler::Codegen.seq_task(
         lambda do
@@ -3455,7 +3462,7 @@ module RunarCompiler::Codegen
           @array_elements = {}
           @array_lengths = {}
           @span_outputs = Set.new
-          @helper_own_names = own_names
+          @slot_origins = origins
           _lower_bindings_task(method.body, false)
         end,
         lambda do
@@ -3465,7 +3472,7 @@ module RunarCompiler::Codegen
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
-          @helper_own_names = prev_own_names
+          @slot_origins = prev_origins
           _inline_method_call_tail(binding_name, method, hidden, caller_slots, prev_span_outputs)
           nil
         end
@@ -3509,20 +3516,15 @@ module RunarCompiler::Codegen
     # An `asm()` span popped the slot +name+.
     def _note_span_pop(name)
       name = name.to_s
-      @span_pops << name if name.empty? || !@helper_own_names.include?(name)
+      origin = @slot_origins.fetch(name, name)
+      @span_pops << origin unless origin.nil?
     end
 
     # An arm of an +if+ in a method whose slots are read by position: the slots
     # of the enclosing scope (+parent+) that its `asm()` spans popped, sorted, and
-    # how many span outputs it leaves. A helper inlined in the arm can have hidden
-    # an enclosing slot under "<name>#@<level>".
+    # how many span outputs it leaves.
     def _arm_span_effect(parent)
-      hidden = /#@\d+\z/
-      pops = @span_pops.map do |n|
-        n = n.sub(hidden, "") while !parent.has?(n) && n.match?(hidden)
-        n
-      end
-      pops = pops.select { |n| parent.has?(n) }.sort
+      pops = @span_pops.select { |n| parent.has?(n) }.sort
       outputs = _slot_names.uniq.select { |n| _span_output?(n) }
                            .sum { |n| [0, @sm.count(n) - parent.count(n)].max }
       [pops, outputs]
@@ -3545,6 +3547,7 @@ module RunarCompiler::Codegen
               "not have. Give both arms spans with the same effect, or move the span out of the `if`."
       end
       then_ctx.span_pops.each { |n| _note_span_pop(n) }
+      @helper_outputs = [then_ctx.helper_outputs, else_ctx.helper_outputs].max
     end
 
     # Whether the slot +name+ holds an output of an `asm()` span.
@@ -3590,7 +3593,8 @@ module RunarCompiler::Codegen
         next if n.end_with?(SPAN_OUTPUT_SUFFIX)
 
         if _span_output?(n)
-          @sm.rename_at_depth(depth, n + SPAN_OUTPUT_SUFFIX)
+          @helper_outputs += 1
+          @sm.rename_at_depth(depth, "#{n}##{@helper_outputs}" + SPAN_OUTPUT_SUFFIX)
         else
           drop_slot_at_depth(depth)
         end
@@ -3810,6 +3814,7 @@ module RunarCompiler::Codegen
       then_ctx.declared_arm = declared_arm
       then_ctx.in_inlined_helper = @in_inlined_helper
       then_ctx.slots_read_by_position = @slots_read_by_position
+      then_ctx.helper_outputs = @helper_outputs
       then_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, then_bindings)
       then_ctx.parent_counts = arm_parent_counts
       then_ctx.private_methods = @private_methods
@@ -3867,6 +3872,7 @@ module RunarCompiler::Codegen
         else_ctx.declared_arm = declared_arm # F-0130, see then_ctx
         else_ctx.in_inlined_helper = @in_inlined_helper
         else_ctx.slots_read_by_position = @slots_read_by_position
+        else_ctx.helper_outputs = @helper_outputs
         else_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, else_bindings)
         else_ctx.parent_counts = arm_parent_counts
         else_ctx.private_methods = @private_methods

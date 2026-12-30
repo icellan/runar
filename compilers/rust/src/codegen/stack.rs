@@ -1695,8 +1695,9 @@ struct InlineTask<'a> {
     /// X-0004 / X-0005: the names hidden from the helper and the suffix that
     /// hid them (see `hide_caller_slots`).
     hidden: (HashSet<String>, String),
-    /// The names the helper owns; the caller's set while its body is lowered.
-    own_names: HashSet<String>,
+    /// The slot origins the helper body lowers under; the caller's while it is
+    /// lowered.
+    slot_origins: HashMap<String, Option<String>>,
     body_lowered: bool,
     /// The protected-ref set the helper body lowers under (None: unchanged),
     /// and the caller's own, restored after the body.
@@ -1736,7 +1737,7 @@ impl<'a> InlineTask<'a> {
             self.prev_arrays = (std::mem::take(&mut ctx.array_elements), std::mem::take(&mut ctx.array_lengths));
             self.prev_local_bindings = ctx.local_bindings.clone();
             self.prev_span_outputs = std::mem::take(&mut ctx.span_outputs);
-            std::mem::swap(&mut self.own_names, &mut ctx.helper_own_names);
+            std::mem::swap(&mut self.slot_origins, &mut ctx.slot_origins);
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
@@ -1747,7 +1748,7 @@ impl<'a> InlineTask<'a> {
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
         ctx.local_bindings = std::mem::take(&mut self.prev_local_bindings);
-        std::mem::swap(&mut self.own_names, &mut ctx.helper_own_names);
+        std::mem::swap(&mut self.slot_origins, &mut ctx.slot_origins);
         ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden, &self.caller_slots, std::mem::take(&mut self.prev_span_outputs));
         LowerStep::Done
     }
@@ -1988,11 +1989,15 @@ struct LoweringContext {
     /// name, so the output is still known after it was renamed.
     span_outputs: HashSet<String>,
     /// Names of the slots that `asm()` spans popped in this context, without
-    /// the own slots of an inlined helper. `lower_if` keeps those the arm
+    /// the own slots of inlined helpers. `lower_if` keeps those the arm
     /// inherited.
     span_pops: Vec<String>,
-    /// The names an inlined helper being lowered in this context owns.
-    helper_own_names: HashSet<String>,
+    /// While helpers are inlined in this context: the name a slot had in the
+    /// body the context lowers, or `None` for a slot that one of the helpers
+    /// owns. A name that is not in the map stands for itself.
+    slot_origins: HashMap<String, Option<String>>,
+    /// How many outputs of `asm()` spans helpers left; numbers the next one.
+    helper_outputs: usize,
     /// F-0032: enclosing-loop locals whose value at the end of the sequence
     /// being lowered is read again, by the next lap or after the loop. The
     /// last-use map does not say so for a name the sequence does not read last,
@@ -2197,7 +2202,8 @@ impl LoweringContext {
             slots_read_by_position: false,
             span_outputs: HashSet::new(),
             span_pops: Vec::new(),
-            helper_own_names: HashSet::new(),
+            slot_origins: HashMap::new(),
+            helper_outputs: 0,
             live_at_end: HashMap::new(),
             parent_counts: HashMap::new(),
             current_source_loc: None,
@@ -4111,11 +4117,17 @@ impl LoweringContext {
         } else {
             Some(protected_refs)
         };
+        let mut slot_origins = self.slot_origins.clone();
+        for n in &hidden_names {
+            let origin = self.slot_origins.get(n).cloned().unwrap_or_else(|| Some(n.clone()));
+            slot_origins.insert(format!("{}{}", n, suffix), origin);
+        }
+        slot_origins.extend(own_names.into_iter().map(|n| (n, None)));
         LowerTask::Inline(InlineTask {
             binding_name,
             method,
             hidden: (hidden_names, suffix),
-            own_names,
+            slot_origins,
             body_lowered: false,
             protected,
             prev_protected,
@@ -4183,29 +4195,18 @@ impl LoweringContext {
 
     /// An `asm()` span popped the slot `name`.
     fn note_span_pop(&mut self, name: String) {
-        if name.is_empty() || !self.helper_own_names.contains(&name) {
-            self.span_pops.push(name);
+        match self.slot_origins.get(&name) {
+            Some(None) => {}
+            Some(Some(origin)) => self.span_pops.push(origin.clone()),
+            None => self.span_pops.push(name),
         }
     }
 
     /// An arm of an `if` in a method whose slots are read by position: the slots
     /// of the enclosing scope (`parent`) that its `asm()` spans popped, sorted,
-    /// and how many span outputs it leaves. A helper inlined in the arm can have
-    /// hidden an enclosing slot under `<name>#@<level>`.
+    /// and how many span outputs it leaves.
     fn arm_span_effect(&self, parent: &StackMap) -> (Vec<&str>, usize) {
-        let mut pops = Vec::new();
-        for popped in &self.span_pops {
-            let mut n = popped.as_str();
-            while !parent.has(n) {
-                match n.rfind("#@") {
-                    Some(i) if n.len() > i + 2 && n[i + 2..].bytes().all(|b| b.is_ascii_digit()) => n = &n[..i],
-                    _ => break,
-                }
-            }
-            if parent.has(n) {
-                pops.push(n);
-            }
-        }
+        let mut pops: Vec<&str> = self.span_pops.iter().map(String::as_str).filter(|n| parent.has(n)).collect();
         pops.sort_unstable();
         let names: HashSet<&String> = self.sm.slots.iter().filter(|n| self.is_span_output(n)).collect();
         let outputs = names.iter().map(|n| self.sm.count(n).saturating_sub(parent.count(n))).sum();
@@ -4233,6 +4234,7 @@ impl LoweringContext {
         for n in &then_ctx.span_pops {
             self.note_span_pop(n.clone());
         }
+        self.helper_outputs = then_ctx.helper_outputs.max(else_ctx.helper_outputs);
     }
 
     /// Whether the slot `name` holds an output of an `asm()` span.
@@ -4277,7 +4279,8 @@ impl LoweringContext {
                 continue;
             }
             if self.is_span_output(n) {
-                self.sm.rename_at_depth(depth, &format!("{}{}", n, SPAN_OUTPUT_SUFFIX));
+                self.helper_outputs += 1;
+                self.sm.rename_at_depth(depth, &format!("{}#{}{}", n, self.helper_outputs, SPAN_OUTPUT_SUFFIX));
             } else {
                 self.drop_slot_at_depth(depth);
             }
@@ -4541,6 +4544,7 @@ impl LoweringContext {
         // existing paths. The else-arm takes the same value in `lower_if_mid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
         then_ctx.slots_read_by_position = self.slots_read_by_position;
+        then_ctx.helper_outputs = self.helper_outputs;
         // F-0032: names an enclosing loop reads again although nothing after
         // this `if` in its body does, unless the rest of the body rebinds them.
         let live_after: HashSet<String> = self
@@ -4624,6 +4628,7 @@ impl LoweringContext {
         else_ctx.declared_arm = then_ctx.declared_arm.clone(); // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
         else_ctx.slots_read_by_position = self.slots_read_by_position;
+        else_ctx.helper_outputs = self.helper_outputs;
         else_ctx.live_at_end = last_rebinds(live_after, else_bindings); // F-0032, see then_ctx
         else_ctx.parent_counts = then_ctx.parent_counts.clone();
         else_ctx

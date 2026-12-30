@@ -1013,11 +1013,17 @@ class LoweringContext {
   private spanOutputs = new Set<string>();
   /**
    * Names of the slots that `asm()` spans popped in this context, without the
-   * own slots of an inlined helper. `lowerIf` keeps those the arm inherited.
+   * own slots of inlined helpers. `lowerIf` keeps those the arm inherited.
    */
   private spanPops: (string | null)[] = [];
-  /** The names an inlined helper being lowered in this context owns. */
-  private helperOwnNames = new Set<string>();
+  /**
+   * While helpers are inlined in this context: the name a slot had in the body
+   * the context lowers, or null for a slot that one of the helpers owns. A name
+   * that is not in the map stands for itself.
+   */
+  private slotOrigins: ReadonlyMap<string, string | null> = new Map();
+  /** How many outputs of `asm()` spans helpers left; numbers the next one. */
+  private helperOutputs = 0;
   /**
    * F-0032: enclosing-loop locals whose value at the end of the sequence being
    * lowered is read again, by the next lap or after the loop. `lastUses` does
@@ -2175,22 +2181,19 @@ class LoweringContext {
 
   /** An `asm()` span popped the slot `name`. */
   private noteSpanPop(name: string | null): void {
-    if (name === null || !this.helperOwnNames.has(name)) this.spanPops.push(name);
+    const origin = name === null ? null : this.slotOrigins.get(name);
+    if (name === null || origin !== null) this.spanPops.push(origin ?? name);
   }
 
   /**
    * An arm of an `if` in a method whose slots are read by position: the slots of
    * the enclosing scope (`parent`) that its `asm()` spans popped, sorted, and how
-   * many span outputs it leaves. A helper inlined in the arm can have hidden an
-   * enclosing slot under `<name>#@<level>`.
+   * many span outputs it leaves.
    */
   private armSpanEffect(parent: StackMap): { pops: string[]; outputs: number } {
-    const pops: string[] = [];
-    for (const popped of this.spanPops) {
-      let n = popped ?? '';
-      while (popped !== null && !parent.has(n) && /#@\d+$/.test(n)) n = n.replace(/#@\d+$/, '');
-      if (popped === null ? parent.hasUnnamed() : parent.has(n)) pops.push(n);
-    }
+    const pops = this.spanPops
+      .filter((n) => (n === null ? parent.hasUnnamed() : parent.has(n)))
+      .map((n) => n ?? '');
     let outputs = 0;
     for (const n of new Set(this.slotNames())) {
       if (this.isSpanOutput(n)) outputs += Math.max(0, this.stackMap.count(n!) - parent.count(n!));
@@ -2217,6 +2220,7 @@ class LoweringContext {
       );
     }
     for (const n of thenCtx.spanPops) this.noteSpanPop(n);
+    this.helperOutputs = Math.max(thenCtx.helperOutputs, elseCtx.helperOutputs);
   }
 
   /** Whether `ref` is used after `currentIndex`. */
@@ -3156,8 +3160,11 @@ class LoweringContext {
     const prevLocalBindings = this.localBindings;
     const prevSpanOutputs = this.spanOutputs;
     this.spanOutputs = new Set();
-    const prevOwnNames = this.helperOwnNames;
-    this.helperOwnNames = hidden.own;
+    const prevOrigins = this.slotOrigins;
+    const origins = new Map(prevOrigins);
+    for (const n of hidden.names) origins.set(n + hidden.suffix, prevOrigins.has(n) ? prevOrigins.get(n)! : n);
+    for (const n of hidden.own) origins.set(n, null);
+    this.slotOrigins = origins;
     yield this.lowerBindingsTask(method.body);
     this.localBindings = prevLocalBindings;
     const topIsSpanOutput = this.leavesSpanOutput();
@@ -3173,7 +3180,7 @@ class LoweringContext {
       this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
     if (this.slotsReadByPosition) this.dropHelperLeftovers(callerSlots, resultOnTop);
     this.spanOutputs = prevSpanOutputs;
-    this.helperOwnNames = prevOwnNames;
+    this.slotOrigins = prevOrigins;
     if (resultOnTop && topIsSpanOutput) this.spanOutputs.add(bindingName);
 
     // X-0004 / X-0005: what the helper left below its result under a name it
@@ -3271,7 +3278,8 @@ class LoweringContext {
    * unread parameter or local. Everywhere else the method epilogue removes it,
    * but an `asm()` span in the caller would pop it as if it were a value the
    * caller computed. The outputs of a span in the helper stay: leaving them
-   * there is what the span declares.
+   * there is what the span declares. Each gets a name no other slot has: the same
+   * helper called again must not look like the output of the first call.
    *
    * `callerSlots` are the slots below the helper's arguments when its body
    * started. The body can consume some of them; what is left of them is still
@@ -3289,7 +3297,7 @@ class LoweringContext {
       const depth = slots.length - 1 - i;
       const n = slots[i] ?? '';
       if (n.endsWith(SPAN_OUTPUT_SUFFIX)) continue;
-      if (this.isSpanOutput(n)) this.stackMap.renameAtDepth(depth, n + SPAN_OUTPUT_SUFFIX);
+      if (this.isSpanOutput(n)) this.stackMap.renameAtDepth(depth, `${n}#${++this.helperOutputs}${SPAN_OUTPUT_SUFFIX}`);
       else this.dropSlotAtDepth(depth);
     }
   }
@@ -3521,6 +3529,7 @@ class LoweringContext {
     thenCtx.declaredArm = declaredArm;
     thenCtx.inInlinedHelper = this.inInlinedHelper;
     thenCtx.slotsReadByPosition = this.slotsReadByPosition;
+    thenCtx.helperOutputs = this.helperOutputs;
     thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings); // F-0032
     thenCtx.parentCounts = parentCounts;
     yield thenCtx.lowerBindingsTask(thenBindings, terminalAssert, this.arrayElements);
@@ -3574,6 +3583,7 @@ class LoweringContext {
     elseCtx.declaredArm = declaredArm; // F-0130, see thenCtx
     elseCtx.inInlinedHelper = this.inInlinedHelper;
     elseCtx.slotsReadByPosition = this.slotsReadByPosition;
+    elseCtx.helperOutputs = this.helperOutputs;
     elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings); // F-0032
     elseCtx.parentCounts = parentCounts;
     yield elseCtx.lowerBindingsTask(elseBindings, terminalAssert, this.arrayElements);
