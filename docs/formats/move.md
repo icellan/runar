@@ -185,6 +185,11 @@ contract.highest_bidder = bidder;
 
 Unlike TypeScript Runar, Move syntax does not have `++` and `--` operators. Use explicit assignment. The function must take `contract: &mut ContractName` to mutate state.
 
+### Unary Operators
+
+Rúnar-Move accepts unary `-` and unary `~` on integers, although Move itself has neither on its unsigned integer
+types. They compile to `OP_NEGATE` and `OP_INVERT`, as on the other surfaces.
+
 ### Bounded Loops
 
 Move has no C-style `for`, so a bounded loop is an induction variable declared

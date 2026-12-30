@@ -1046,6 +1046,7 @@ and weak-coverage-kind policies.
 - The formats README no longer says parser parity has no exceptions in one place and names the Java `FixedArray` one in
   another, and no longer claims Stack IR parity (F-1452).
 - The Java format guide lists `@EmbedAlways` and `@Sighash` (F-1467).
+- The Move format guide states that unary `-` and `~` are accepted as a Rúnar extension (F-1484).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
