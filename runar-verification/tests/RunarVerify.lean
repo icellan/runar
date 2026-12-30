@@ -17,6 +17,8 @@ import RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone
 import RunarVerification.Stack.CompSim.ConcreteSpendWitnesses
 import RunarVerification.Stack.CompSim.ParametricCtor
 import RunarVerification.Stack.CompSim.ParametricCtorStateful
+import RunarVerification.Stack.CompSim.ParametricCtorComplete
+import RunarVerification.Stack.CompSim.BindingVariantAllProof
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -58,12 +60,38 @@ structure CertInfo where
   foldMode : String         -- "fold-off" | "fold-on"
   deriving Repr
 
-/-- Match a template program with unbound readonly constructor properties against the Wave 88
-universal parametric constructor-template soundness theorems (`ParametricCtor` and
-`ParametricCtorStateful`), proving observational equivalence across ALL well-typed deployed
-constructor arguments spliced into `.placeholder` slots. -/
+/-- Match a template program with unbound readonly constructor properties against the Wave 88/90
+universal parametric constructor-template soundness theorems (`ParametricCtor`,
+`ParametricCtorStateful`, and `ParametricCtorComplete`), proving observational equivalence across
+ALL well-typed deployed constructor arguments spliced into `.placeholder` slots in BOTH Fold-OFF
+and Fold-ON modes! -/
 def matchParametricCtorTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false) : Option String :=
-  if fold || ecChanged then none
+  if ecChanged then none
+  else if fold then
+    match q.methods.filter (·.isPublic) with
+    | [_] =>
+        if CompSim.ParametricCtor.parametricCtorCFVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_cf_splice_acceptAgrees"
+        else if CompSim.ParametricCtor.parametricCtorCFFuelVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_cf_nestedCall_splice_acceptAgrees"
+        else if CompSim.ParametricCtorComplete.parametricCtorWotsTailVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_wotsTail_splice_acceptAgrees"
+        else if CompSim.ParametricCtorStateful.parametricCtorStatefulLowSVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_stateful_splice_acceptAgrees_lowS"
+        else if CompSim.ParametricCtorStateful.parametricCtorStatefulLowSFuelVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_stateful_nestedCall_splice_acceptAgrees_lowS"
+        else none
+    | _ :: _ :: _ =>
+        if CompSim.ParametricCtor.parametricCtorDispatchVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_dispatch_splice_acceptAgrees"
+        else if CompSim.ParametricCtor.parametricCtorDispatchFuelVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_dispatch_nestedCall_splice_acceptAgrees"
+        else if CompSim.ParametricCtorStateful.parametricCtorStatefulDispatchLowSVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_statefulDispatch_splice_acceptAgrees_lowS"
+        else if CompSim.ParametricCtorStateful.parametricCtorStatefulDispatchLowSFuelVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_statefulDispatch_nestedCall_splice_acceptAgrees_lowS"
+        else none
+    | [] => none
   else
     match q.methods.filter (·.isPublic) with
     | [_] =>
@@ -71,6 +99,8 @@ def matchParametricCtorTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool 
           some "RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_splice_acceptAgrees"
         else if CompSim.ParametricCtor.parametricCtorCFFuelVerifiedB q then
           some "RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_nestedCall_splice_acceptAgrees"
+        else if CompSim.ParametricCtorComplete.parametricCtorWotsTailVerifiedB q then
+          some "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_wotsTail_splice_acceptAgrees"
         else if CompSim.ParametricCtorStateful.parametricCtorStatefulLowSVerifiedB q then
           some "RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_stateful_splice_acceptAgrees_lowS"
         else if CompSim.ParametricCtorStateful.parametricCtorStatefulLowSFuelVerifiedB q then
@@ -243,6 +273,21 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_splice_statelessArm_acceptAgrees
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_splice_invalid_selector_rejects
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_wotsTail_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_cf_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_cf_nestedCall_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_wotsTail_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_dispatch_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_dispatch_nestedCall_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_stateful_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_stateful_nestedCall_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_statefulDispatch_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_statefulDispatch_nestedCall_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_cf_splice_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_stateful_postGenesis_opReturn_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.anySAll_nVersion1_always_rejected
+  let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.pushTxBindingSoundFor_all_chronicleV2
+  let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.ecdsaVerifySecp256k1_anySAll_sound
   trivial
 
 /-- Certify `pEff` directly (`"direct"`), or (unless `requireDirect = true`) universally over
@@ -1256,9 +1301,13 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
           | _, _, _ =>
               fail nm "sdkGetLockingScript failed (invalid codePartLenSlots or slot bounds)"
 
-/-- Wave 72A: Run concrete end-to-end strict-BSV ECDSA-signed spend witnesses. -/
+/-- Wave 72A + Wave 93: Run concrete end-to-end strict-BSV ECDSA-signed spend witnesses
+(10 flagship `nVersion=1` contracts + 1 Chronicle `nVersion=2` `@bindingVariant all` witness). -/
 def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
-  let (allOk, reports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
+  let (baseOk, baseReports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
+  let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
+  let reports := baseReports ++ [bvAllReport]
+  let allOk := baseOk && bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend
   if jsonOut then
     let items := reports.map fun r =>
       s!"\{\"contract\":\"{jsonEscape r.contractName}\",\"acceptedValid\":{r.acceptedValid},\"rejectedBadSig\":{r.rejectedBadSig},\"rejectedBadSpend\":{r.rejectedBadSpend},\"compiledBytes\":{r.compiledBytes},\"deployedBytes\":{r.deployedBytes},\"detail\":\"{jsonEscape r.detail}\"}"
@@ -1269,6 +1318,171 @@ def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
     for r in reports do
       IO.println s!"  {r.contractName} ({r.compiledBytes}B code / {r.deployedBytes}B deployed): {r.detail}"
   return if allOk then 0 else 1
+
+/-- Tier 1 / Wave 91: Dump all 33 real compiled concrete spend transactions as `bsvs corpus` JSONL
+(30 flagship `nVersion=1` spends + 3 Chronicle `@bindingVariant all` spends). -/
+def runDumpConcreteWitnessesCmd : IO UInt32 := do
+  let exports :=
+    CompSim.ConcreteSpendWitnesses.exportAllConcreteSpendWitnesses ++
+    CompSim.BindingVariantAllProof.exportBindingVariantAllSpends
+  for e in exports do
+    IO.println e.toBsvsJsonl
+  return 0
+
+/-- Wave 91: General-purpose BSV spend transaction verification verdict (`--verify-spend`). -/
+structure SpendVerifyResult where
+  name : String
+  ok : Bool
+  acceptedClean : Bool
+  txVersion : Nat
+  chronicle : Bool
+  enforceNonMalleability : Bool
+  scriptSigMinimalData : Bool
+  inputIndex : Nat
+  lockingBytes : Nat
+  unlockingBytes : Nat
+  error : Option String
+  deriving Repr
+
+def SpendVerifyResult.toJson (r : SpendVerifyResult) : String :=
+  let errJson := match r.error with
+    | some e => s!"\"{jsonEscape e}\""
+    | none => "null"
+  s!"\{\"schemaVersion\":2,\"mode\":\"verify-spend\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
+
+deriving instance Repr for RunarVerification.ANF.Eval.EvalError
+
+/-- Wave 91: Verify an arbitrary user-supplied BSV spend transaction JSON specification
+under Lean's verified consensus VM (`runBsvConsensusBytes` + `ecdsaVerifyDerSecp256k1ForVersion`
++ Chronicle `nVersion` gate + `CLEANSTACK`). -/
+def verifySpendJson (specStr : String) : SpendVerifyResult :=
+  let fail (nm msg : String) : SpendVerifyResult :=
+    { name := nm, ok := false, acceptedClean := false, txVersion := 0, chronicle := true,
+      enforceNonMalleability := true, scriptSigMinimalData := false, inputIndex := 0,
+      lockingBytes := 0, unlockingBytes := 0, error := some msg }
+  match Lean.Json.parse specStr with
+  | .error e => fail "<spend>" s!"JSON parse error: {e}"
+  | .ok j =>
+      let nm := match getOptJsonField j "name" with
+        | some v => (v.getStr?).toOption.getD "<spend>"
+        | none => "<spend>"
+      let parseRes : Except String SpendVerifyResult := do
+        let txVer ← match getOptJsonField j "version" with
+          | some _ => parseNatField j "version"
+          | none => pure 1
+        let locktime ← match getOptJsonField j "locktime" with
+          | some _ => parseNatField j "locktime"
+          | none => pure 0
+        let inputIdx ← match getOptJsonField j "inputIndex" with
+          | some _ => parseNatField j "inputIndex"
+          | none => pure 0
+        let chronicle ← match getOptJsonField j "chronicle" with
+          | some v => v.getBool?
+          | none => pure true
+        let lockHex ← (← j.getObjVal? "lockingScriptHex").getStr?
+        let unlockHex ← (← j.getObjVal? "unlockingScriptHex").getStr?
+        let lockBytes ← match ANF.parseHex? (normalizeHex lockHex) with
+          | some bs => pure bs
+          | none => throw "invalid lockingScriptHex"
+        let unlockBytes ← do
+          let nh := normalizeHex unlockHex
+          if nh.isEmpty then pure ByteArray.empty
+          else match ANF.parseHex? nh with
+            | some bs => pure bs
+            | none => throw "invalid unlockingScriptHex"
+        let inputsArr ← (← j.getObjVal? "inputs").getArr?
+        let mut inputs : List CompSim.Bip143TxDerivation.TxInput := []
+        for item in inputsArr do
+          let txidHex ← (← item.getObjVal? "prevTxid").getStr?
+          let txidBytes ← match ANF.parseHex? (normalizeHex txidHex) with
+            | some bs =>
+                if bs.size == 32 then pure bs
+                else throw s!"prevTxid must be 32 bytes, got {bs.size}"
+            | none => throw s!"invalid prevTxid hex: {txidHex}"
+          let vout ← parseNatField item "prevVout"
+          let sats ← parseNatField item "prevSatoshis"
+          let seq ← match getOptJsonField item "sequence" with
+            | some _ => parseNatField item "sequence"
+            | none => pure 0xffffffff
+          inputs := inputs ++ [{
+            prevTxid := txidBytes, prevVout := UInt32.ofNat vout,
+            prevSatoshis := UInt64.ofNat sats, sequence := UInt32.ofNat seq
+          }]
+        let outputsArr ← (← j.getObjVal? "outputs").getArr?
+        let mut outputs : List CompSim.Bip143TxDerivation.TxOutput := []
+        for item in outputsArr do
+          let sats ← parseNatField item "satoshis"
+          let spkHex ← (← item.getObjVal? "lockingScriptHex").getStr?
+          let spkBytes ← do
+            let nh := normalizeHex spkHex
+            if nh.isEmpty then pure ByteArray.empty
+            else match ANF.parseHex? nh with
+              | some bs => pure bs
+              | none => throw s!"invalid output lockingScriptHex: {spkHex}"
+          outputs := outputs ++ [{ satoshis := UInt64.ofNat sats, lockingScript := spkBytes }]
+        let tx : CompSim.Bip143TxDerivation.SpendingTx :=
+          { version := UInt32.ofNat txVer, inputs := inputs, outputs := outputs, locktime := UInt32.ofNat locktime }
+        let nonMall := CompSim.BindingVariantAllProof.enforceNonMalleability chronicle (Int.ofNat txVer)
+        let flags := CompSim.BindingVariantAllProof.bsvExecFlagsForTxVersion chronicle (Int.ofNat txVer)
+        let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion chronicle (Int.ofNat txVer)
+        let sigMin := checkMinimalDataBytesFast unlockBytes
+        if nonMall && !sigMin then
+          return ({
+            name := nm, ok := false, acceptedClean := false, txVersion := txVer,
+            chronicle := chronicle, enforceNonMalleability := nonMall, scriptSigMinimalData := false,
+            inputIndex := inputIdx, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+            error := some "unlockingScriptHex failed BIP-62 MINIMALDATA under nVersion <= 1"
+          } : SpendVerifyResult)
+        let env := CompSim.BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes verifier flags
+        let emptyState : Stack.Eval.StackState :=
+          { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
+        match CompSim.BsvConsensusLifting.runBsvConsensusBytes env unlockBytes emptyState with
+        | .error e =>
+            return ({
+              name := nm, ok := false, acceptedClean := false, txVersion := txVer,
+              chronicle := chronicle, enforceNonMalleability := nonMall, scriptSigMinimalData := sigMin,
+              inputIndex := inputIdx, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+              error := some s!"unlocking script execution failed: {reprStr e}"
+            } : SpendVerifyResult)
+        | .ok afterUnlock =>
+            let lockRes := CompSim.BsvConsensusLifting.runBsvConsensusBytes env lockBytes { afterUnlock with altstack := [] }
+            let cleanOk := CompSim.ConsensusHardening.scriptAcceptsClean lockRes
+            let err? := if cleanOk then none else match lockRes with
+              | .error e => some s!"locking script execution failed: {reprStr e}"
+              | .ok st => some s!"CLEANSTACK / truthy check failed (stackHeight={st.stack.length}, altHeight={st.altstack.length})"
+            return ({
+              name := nm, ok := cleanOk, acceptedClean := cleanOk, txVersion := txVer,
+              chronicle := chronicle, enforceNonMalleability := nonMall, scriptSigMinimalData := sigMin,
+              inputIndex := inputIdx, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+              error := err?
+            } : SpendVerifyResult)
+      match parseRes with
+      | .ok res => res
+      | .error msg => fail nm msg
+
+/-- Built-in self-test for `--verify-spend` (Wave 91 + Wave 93):
+Checks BOTH `nVersion = 1` strict enforcement (accepts valid minimal spend, rejects non-minimal
+push in scriptSig) AND Chronicle `nVersion = 2` relaxation. -/
+private def runVerifySpendSelfChecks : Array String := Id.run do
+  let mut errs : Array String := #[]
+  let txid := "1111111111111111111111111111111111111111111111111111111111111111"
+  let v1Valid :=
+    "{\"name\":\"spend-v1-valid\",\"version\":1,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"53\"}"
+  let r1 := verifySpendJson v1Valid
+  if !r1.ok || !r1.acceptedClean || !r1.enforceNonMalleability then
+    errs := errs.push s!"[verify-spend] valid v1 spend rejected: {r1.error.getD "unknown"}"
+  -- Non-minimal push `01 03` (instead of OP_3 `53`) MUST be rejected at nVersion=1, accepted at Chronicle nVersion=2
+  let v1NonMin :=
+    "{\"name\":\"spend-v1-nonmin\",\"version\":1,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"0103\"}"
+  let r1Bad := verifySpendJson v1NonMin
+  if r1Bad.ok then
+    errs := errs.push "[verify-spend] non-minimal scriptSig was unexpectedly accepted at nVersion=1"
+  let v2Chronicle :=
+    "{\"name\":\"spend-v2-chronicle\",\"version\":2,\"chronicle\":true,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"0103\"}"
+  let r2Ok := verifySpendJson v2Chronicle
+  if !r2Ok.ok || r2Ok.enforceNonMalleability then
+    errs := errs.push s!"[verify-spend] Chronicle nVersion=2 spend rejected: {r2Ok.error.getD "unknown"}"
+  return errs
 
 /-- Built-in self-test for `--verify-deployed` (Waves 72B & 77B):
 1. Synthetic splicing fixture WITHOUT `ir` MUST be rejected in strict mode (`ok = false`,
@@ -1439,16 +1653,23 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
           else
             match rOff.cert, rOff.hardening with
             | some cOff, some hOff =>
-                let isTemplate := cOff.deploymentMode == "canonical-ctor" || cOff.deploymentMode == "parametric-ctor"
-                let pTarget := if isTemplate then CompSim.bindCanonicalCtorProps p else p
-                let onDepMode := if isTemplate then "canonical-ctor" else cOff.deploymentMode
-                match matchDirectTheorem true pTarget false with
-                | some thmOn =>
-                    let cOn : CertInfo := { theoremName := thmOn, deploymentMode := onDepMode, foldMode := "fold-on" }
-                    { name, ok := true, byteMatch := none, certified := true,
-                      cert := some cOn, hardening := some hOff, profile := rOff.profile,
-                      compiledBytes := rOff.compiledBytes, error := none }
-                | none => verifyParsed name true false p none
+                if cOff.deploymentMode == "parametric-ctor" then
+                  match matchParametricCtorTheorem true p false with
+                  | some thmOn =>
+                      let cOn : CertInfo := { theoremName := thmOn, deploymentMode := "parametric-ctor", foldMode := "fold-on" }
+                      { name, ok := true, byteMatch := none, certified := true,
+                        cert := some cOn, hardening := some hOff, profile := rOff.profile,
+                        compiledBytes := rOff.compiledBytes, error := none }
+                  | none => verifyParsed name true false p none
+                else
+                  let pTarget := if cOff.deploymentMode == "canonical-ctor" then CompSim.bindCanonicalCtorProps p else p
+                  match matchDirectTheorem true pTarget false with
+                  | some thmOn =>
+                      let cOn : CertInfo := { theoremName := thmOn, deploymentMode := cOff.deploymentMode, foldMode := "fold-on" }
+                      { name, ok := true, byteMatch := none, certified := true,
+                        cert := some cOn, hardening := some hOff, profile := rOff.profile,
+                        compiledBytes := rOff.compiledBytes, error := none }
+                  | none => verifyParsed name true false p none
             | _, _ => verifyParsed name true false p none
         else
           verifyParsed name true false p none
@@ -1540,14 +1761,19 @@ def runSelfTest : IO UInt32 := do
     for f in o.failures do
       failures := failures.push f
 
-  let (witnessOk, witnessReports) := witnessTask.get
+  let (witnessBaseOk, witnessBaseReports) := witnessTask.get
+  let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
+  let witnessReports := witnessBaseReports ++ [bvAllReport]
+  let witnessOk := witnessBaseOk && bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend
   if !witnessOk then
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
         failures := failures.push s!"[concrete-witness] {wr.contractName}: {wr.detail}"
-  -- Wave 72B & Wave 85: `--verify-deployed` valid + tampered + state-derivation checks
+  -- Wave 72B, 85, 89, 91 & 93: `--verify-deployed` + `--verify-spend` self-checks
   for dErr in runVerifyDeployedSelfChecks do
     failures := failures.push dErr
+  for sErr in runVerifySpendSelfChecks do
+    failures := failures.push sErr
 
   let offCanonical := offCertified - offDirect - offParametric
   let onCanonical := onCertified - onDirect - onParametric
@@ -1603,7 +1829,9 @@ def printUsage : IO Unit := do
   IO.println "  runarVerify [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] [--hex <hex>] <ir.json> [script.hex]"
   IO.println "  runarVerify --batch [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] <manifest.tsv>"
   IO.println "  runarVerify --verify-deployed [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] [--allow-assembly-only] <deployed-spec.json>"
+  IO.println "  runarVerify --verify-spend [--json] <spend-spec.json>"
   IO.println "  runarVerify --verify-concrete-witnesses [--json]"
+  IO.println "  runarVerify --dump-concrete-witnesses"
   IO.println "  runarVerify --self-test"
 
 end RunarVerify
@@ -1616,6 +1844,8 @@ def main (args : List String) : IO UInt32 := do
     return ← RunarVerify.runSelfTest
   if args.contains "--verify-concrete-witnesses" then
     return ← RunarVerify.runConcreteWitnessesCmd (args.contains "--json")
+  if args.contains "--dump-concrete-witnesses" then
+    return ← RunarVerify.runDumpConcreteWitnessesCmd
 
   let mut fold := false
   let mut ecOpt := false
@@ -1625,6 +1855,7 @@ def main (args : List String) : IO UInt32 := do
   let mut requireDirect := false
   let mut batchPath? : Option String := none
   let mut deployedPath? : Option String := none
+  let mut spendPath? : Option String := none
   let mut inlineHex? : Option String := none
   let mut positional : List String := []
   let mut i := 0
@@ -1642,6 +1873,9 @@ def main (args : List String) : IO UInt32 := do
     | some "--verify-deployed" =>
         deployedPath? := args[i + 1]?
         i := i + 2
+    | some "--verify-spend" =>
+        spendPath? := args[i + 1]?
+        i := i + 2
     | some "--hex" =>
         inlineHex? := args[i + 1]?
         i := i + 2
@@ -1649,6 +1883,18 @@ def main (args : List String) : IO UInt32 := do
         positional := positional ++ [a]
         i := i + 1
     | none => i := i + 1
+
+  if let some sp := spendPath? then
+    let specJson ← IO.FS.readFile sp
+    let sr := RunarVerify.verifySpendJson specJson
+    if jsonOut then
+      IO.println sr.toJson
+    else
+      if sr.ok then
+        IO.println s!"SPEND VERIFIED: {sr.name} (nVersion={sr.txVersion}, chronicle={sr.chronicle}, nonMall={sr.enforceNonMalleability}, {sr.unlockingBytes}B unlock / {sr.lockingBytes}B lock, cleanStack=true)"
+      else
+        IO.println s!"SPEND FAILED: {sr.name} (nVersion={sr.txVersion}, chronicle={sr.chronicle}) — {sr.error.getD "unknown error"}"
+    return if sr.ok then 0 else 1
 
   if let some dp := deployedPath? then
     let specJson ← IO.FS.readFile dp

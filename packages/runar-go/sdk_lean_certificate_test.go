@@ -3,7 +3,9 @@ package runar
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -161,5 +163,62 @@ func TestBuildLeanDeployedVerifySpecWave89(t *testing.T) {
 	}
 	if decoded["deployedHex"] != c.GetLockingScript() {
 		t.Fatalf("deployedHex mismatch")
+	}
+
+	// Wave 91: Live end-to-end check against Lean `runarVerify --verify-deployed` when RUNAR_VERIFY_BIN is set.
+	if bin := os.Getenv("RUNAR_VERIFY_BIN"); bin != "" {
+		tmpDir := t.TempDir()
+		specPath := filepath.Join(tmpDir, "sample-grid.json")
+		if err := os.WriteFile(specPath, raw, 0o600); err != nil {
+			t.Fatalf("write spec: %v", err)
+		}
+		out, err := exec.Command(bin, "--allow-assembly-only", "--json", "--verify-deployed", specPath).CombinedOutput()
+		if err != nil {
+			t.Fatalf("runarVerify --verify-deployed SampleGrid failed: %v\n%s", err, string(out))
+		}
+		var res map[string]interface{}
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("parse runarVerify json: %v\n%s", err, string(out))
+		}
+		if res["ok"] != true || res["deployedByteMatch"] != true || res["assemblyMatch"] != true {
+			t.Fatalf("expected ok=true & deployedByteMatch=true, got %s", string(out))
+		}
+		// Tampered deployedHex must fail
+		tampered := spec
+		tampered.DeployedHex = spec.DeployedHex + "51"
+		tRaw, _ := json.Marshal(tampered)
+		tPath := filepath.Join(tmpDir, "sample-grid-tampered.json")
+		_ = os.WriteFile(tPath, tRaw, 0o600)
+		if err := exec.Command(bin, "--allow-assembly-only", "--json", "--verify-deployed", tPath).Run(); err == nil {
+			t.Fatalf("expected tampered SampleGrid deployedHex to be rejected by runarVerify")
+		}
+		// Full IR + universal parametric-ctor certification on real basic-p2pkh fixture
+		p2pkhDir := filepath.Join("..", "..", "conformance", "tests", "basic-p2pkh")
+		irRaw, err1 := os.ReadFile(filepath.Join(p2pkhDir, "expected-ir.json"))
+		hexRaw, err2 := os.ReadFile(filepath.Join(p2pkhDir, "expected-script.hex"))
+		if err1 == nil && err2 == nil {
+			tpl := strings.TrimSpace(string(hexRaw))
+			pkhArg := strings.Repeat("11", 20)
+			p2pkhArt := &RunarArtifact{
+				Version:          "runar-v0.4.4",
+				ContractName:     "P2PKH",
+				Script:           tpl,
+				ABI:              ABI{Constructor: ABIConstructor{Params: []ABIParam{{Name: "pubKeyHash", Type: "Addr"}}}},
+				ConstructorSlots: []ConstructorSlot{{ParamIndex: 0, ByteOffset: 2}},
+			}
+			p2pkhC := NewRunarContract(p2pkhArt, []interface{}{pkhArg})
+			p2pkhSpec := BuildLeanDeployedVerifySpec(p2pkhC, []interface{}{pkhArg}, BuildLeanDeployedVerifySpecOptions{})
+			p2pkhSpec.IR = json.RawMessage(irRaw)
+			pRaw, _ := json.Marshal(p2pkhSpec)
+			pPath := filepath.Join(tmpDir, "p2pkh.json")
+			_ = os.WriteFile(pPath, pRaw, 0o600)
+			pOut, pErr := exec.Command(bin, "--json", "--verify-deployed", pPath).CombinedOutput()
+			if pErr != nil {
+				t.Fatalf("runarVerify --verify-deployed P2PKH failed: %v\n%s", pErr, string(pOut))
+			}
+			if !strings.Contains(string(pOut), `"ok":true`) || !strings.Contains(string(pOut), `"templateVerified":true`) || !strings.Contains(string(pOut), `parametricCtor_cf_splice_acceptAgrees`) {
+				t.Fatalf("expected certified parametric-ctor on P2PKH, got %s", string(pOut))
+			}
+		}
 	}
 }
