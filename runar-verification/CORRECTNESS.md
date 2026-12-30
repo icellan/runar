@@ -207,7 +207,7 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
-  methods (`104/105` certified in `tests/FoldParity.lean` and
+  methods (`104/106` certified in `tests/FoldParity.lean` and
   `runarVerify --self-test`).
 * **Complex control flow & arbitrary-depth private helper chains
   (`Stack/CompSim/{ControlFlow,Dispatch,StatefulBody,StatefulDispatch,ControlFlowSuite}.lean`):**
@@ -494,7 +494,7 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation
    validation (`runarVerify` / `scripts/verify-with-lean.sh` /
    `scripts/fuzz-verify-lean.sh`).
-5. **Go-only `bn254-pairing` (1/105 fixtures) and `@bindingVariant all` runtime
+5. **Go-only `bn254-pairing` (1/106 fixtures) and `@bindingVariant all` runtime
    acceptance:** Explicitly out of Lean scope (lowering & parse round-trip of
    `.all` are proved; runtime requires `nVersion > 1`).
 6. **Template (`artifact.script`) vs deployed locking script (`getLockingScript()`):**
