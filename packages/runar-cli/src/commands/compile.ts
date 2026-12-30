@@ -8,7 +8,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
+import { InputLimits } from 'runar-ir-schema';
+import { InputTooLargeError, readBoundedFile } from '../input-bounds.js';
 
 interface CompileOptions {
   output: string;
@@ -489,25 +490,14 @@ export async function compileCommand(
     const irPath = path.resolve(process.cwd(), options.fromIr);
     let irJson: string;
     try {
-      irJson = fs.readFileSync(irPath, 'utf-8');
+      // DoS-bound: refuse an oversized IR file before it is read, so the user
+      // gets a tier-agnostic, byte-precise error before the compiler is even
+      // invoked. Matches the inner loadANFFromJSON guard but surfaces a
+      // CLI-level message.
+      irJson = readBoundedFile(irPath, InputLimits.MAX_IR_BYTES);
     } catch (err) {
-      console.error(`  Error reading IR file: ${(err as Error).message}`);
-      process.exitCode = 1;
-      return;
-    }
-
-    // DoS-bound: reject oversized IR files at the CLI boundary so the
-    // user gets a tier-agnostic, byte-precise error before the compiler
-    // is even invoked. Matches the inner loadANFFromJSON guard but
-    // surfaces a CLI-level message.
-    const irByteLen = Buffer.byteLength(irJson, 'utf8');
-    if (irByteLen > InputLimits.MAX_IR_BYTES) {
-      const err = new CanonicalJsonError(
-        'bytes',
-        `IR file ${irPath} is ${irByteLen} bytes; limit is ${InputLimits.MAX_IR_BYTES}`,
-        { limit: InputLimits.MAX_IR_BYTES, actual: irByteLen },
-      );
-      console.error(`  IR size error: ${err.message}`);
+      const what = err instanceof InputTooLargeError ? 'IR size error' : 'Error reading IR file';
+      console.error(`  ${what}: ${(err as Error).message}`);
       process.exitCode = 1;
       return;
     }
@@ -632,7 +622,7 @@ export async function compileCommand(
     // Read source
     let source: string;
     try {
-      source = fs.readFileSync(resolvedPath, 'utf-8');
+      source = readBoundedFile(resolvedPath, InputLimits.MAX_SOURCE_BYTES);
     } catch (err) {
       console.error(`  Error reading file: ${(err as Error).message}`);
       errorCount++;

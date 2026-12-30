@@ -4,6 +4,8 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { InputLimits } from 'runar-ir-schema';
+import { readBoundedFile } from '../input-bounds.js';
 
 interface CodegenOptions {
   output?: string;
@@ -97,7 +99,7 @@ export async function codegenCommand(patterns: string[], options: CodegenOptions
 
     let artifact: any;
     try {
-      const json = fs.readFileSync(resolvedPath, 'utf8');
+      const json = readBoundedFile(resolvedPath, InputLimits.MAX_IR_BYTES);
       artifact = JSON.parse(json);
     } catch (err) {
       console.error(`Error: failed to parse ${resolvedPath}: ${(err as Error).message}`);

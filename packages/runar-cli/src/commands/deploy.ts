@@ -2,7 +2,6 @@
 // runar-cli/commands/deploy.ts — Deploy a compiled contract
 // ---------------------------------------------------------------------------
 
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -12,7 +11,8 @@ import {
   verifyContractInstance,
 } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-sdk';
-import { abiValueEncoding } from 'runar-ir-schema';
+import { InputLimits, abiValueEncoding } from 'runar-ir-schema';
+import { readBoundedFile } from '../input-bounds.js';
 
 interface DeployCommandOptions {
   network: string;
@@ -199,7 +199,7 @@ export async function deployCommand(
   const resolvedPath = path.resolve(process.cwd(), artifactPath);
   let artifact: RunarArtifact;
   try {
-    const raw = fs.readFileSync(resolvedPath, 'utf-8');
+    const raw = readBoundedFile(resolvedPath, InputLimits.MAX_IR_BYTES);
     artifact = JSON.parse(raw) as RunarArtifact;
   } catch (err) {
     console.error(`Failed to load artifact: ${(err as Error).message}`);

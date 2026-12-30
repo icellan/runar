@@ -97,7 +97,12 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
     for (const file of resolver.sourceFiles) {
       const filePath = findSourceFile(file, [path.dirname(resolvedPath), process.cwd()]);
       if (filePath !== null) {
-        sourceLines.set(file, fs.readFileSync(filePath, 'utf8').split('\n'));
+        try {
+          sourceLines.set(file, readBoundedFile(filePath, InputLimits.MAX_SOURCE_BYTES).split('\n'));
+        } catch (err) {
+          // The source is only for display: step through the script without it.
+          console.error(`Warning: source not shown: ${(err as Error).message}`);
+        }
       }
     }
   }

@@ -132,6 +132,8 @@ keeps the script it was created with. This list is not complete.
 - **`executeStrict` and `computeNewState` answer the declared sighash type for `extractSigHashType`** (F-0625). It was
   undefined, which a comparison read as 0, so strict mode refused a correct `=== 65n` assert and accepted `=== 0n`.
   Strict mode refuses the call in a stateless method, whose sighash type it cannot know.
+- **`runar deploy`, `codegen`, `decompile` and `compile` check the size of a file before they read it** (F-1747), as
+  `verify`, `analyze` and `debug` do. `debug` also skips a source file above 4 MiB, with a warning.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

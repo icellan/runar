@@ -14,6 +14,8 @@
  * of memory after ninety seconds" is a worse answer than "that file is 2 GB, the
  * limit is 16 MiB".
  *
+ * F-1747: `compile`, `deploy`, `codegen` and `decompile` read through here too.
+ *
  * The check is on the file's SIZE, before the read: reading two gigabytes in
  * order to discover it is too long defeats the purpose.
  */
