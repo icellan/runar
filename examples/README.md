@@ -21,7 +21,7 @@ whole set:
 | `rust/` | 88 | 91 `.runar.rs` |
 | `python/` | 88 | 91 `.runar.py` |
 | `ruby/` | 88 | 91 `.runar.rb` |
-| `zig/` | 89 | 92 `.runar.zig` |
+| `zig/` | 90 | 94 `.runar.zig` |
 | `java/` | 85 (Gradle layout: `src/main/java/runar/examples/<name>/`) | 86 `.runar.java` |
 | `end2end-example/` | one app in nine surfaces + two webapps ([test networks only](#the-webapps-are-for-test-networks-only)) | 11 |
 
