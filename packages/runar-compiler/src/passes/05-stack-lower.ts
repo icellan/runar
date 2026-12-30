@@ -3804,6 +3804,34 @@ class LoweringContext {
       }
     }
 
+    // Besides its value, an arm can leave unread locals of a private method
+    // called there: the last one is on top when the method returns nothing, and
+    // one named like a leftover of an earlier call is not drained. When the arms
+    // leave different ones, phase 3 or the depth check after OP_ENDIF refuses, so
+    // drop them. The value is the slot named like the arm's last binding. When
+    // only one arm has one, the conditional has no value: drop that slot too. A
+    // slot of a property is state, which no use list names: leave it to the checks.
+    if (nDeclared === 0 && !terminalAssert && !this.slotsReadByPosition &&
+        thenBindings.length > 0 && elseBindings.length > 0) {
+      const armCounts = countNames(thenCtx.stackMap);
+      let base = this.stackMap.depth;
+      for (const [name, held] of preIfCounts) base -= Math.max(0, held - (armCounts.get(name) ?? 0));
+      const extras = ({ stackMap: m }: LoweringContext): (string | null)[] =>
+        Array.from({ length: Math.max(0, m.depth - base) }, (_u, d) => m.peekAtDepth(d));
+      const a = extras(thenCtx);
+      const b = extras(elseCtx);
+      const differ = a.length !== b.length || (a.length >= 2 && a.some((n, d) => n === null || n !== b[d]));
+      const keep = a[0] === thenBindings[thenBindings.length - 1]!.name
+        && b[0] === elseBindings[elseBindings.length - 1]!.name ? 1 : 0;
+      if (differ && (keep === 1 || !lastUses.has(bindingName))
+        && ![...a.slice(keep), ...b.slice(keep)]
+          .some((n) => n !== null && (readLater(n) || this._properties.some((p) => p.name === n)))) {
+        for (const ctx of [thenCtx, elseCtx]) {
+          while (ctx.stackMap.depth > base + keep) ctx.dropSlotAtDepth(keep);
+        }
+      }
+    }
+
     // Phase 3: depth-balance reconciliation after ALL drops.
     //
     // Compensate the FULL depth difference between the branches — NOT just a

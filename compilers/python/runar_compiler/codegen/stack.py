@@ -3623,6 +3623,39 @@ class _LoweringContext:
                             f"binding={binding_name!r}"
                         )
 
+        # Besides its value, an arm can leave unread locals of a private method
+        # called there: the last one is on top when the method returns nothing,
+        # and one named like a leftover of an earlier call is not drained. When
+        # the arms leave different ones, phase 3 or the depth check after
+        # OP_ENDIF refuses, so drop them. The value is the slot named like the
+        # arm's last binding. When only one arm has one, the conditional has no
+        # value: drop that slot too. A slot of a property is state, which no use
+        # list names: leave it to the checks.
+        if (
+            n_declared == 0 and not terminal_assert and not self.slots_read_by_position
+            and then_bindings and else_bindings
+        ):
+            arm_counts = then_ctx.sm.name_counts()
+            base = self.sm.depth() - sum(
+                max(0, held - arm_counts.get(name, 0)) for name, held in pre_if_counts.items()
+            )
+            a, b = (
+                [c.sm.peek_at_depth(d) or "" for d in range(c.sm.depth() - base)]
+                for c in (then_ctx, else_ctx)
+            )
+            differ = len(a) != len(b) or (len(a) >= 2 and ("" in a or a != b))
+            keep = 1 if a[:1] == [then_bindings[-1].name] and b[:1] == [else_bindings[-1].name] else 0
+            if (
+                differ and (keep == 1 or binding_name not in last_uses)
+                and not any(
+                    n and (n in read_later or any(p.name == n for p in self.properties))
+                    for n in a[keep:] + b[keep:]
+                )
+            ):
+                for arm_ctx in (then_ctx, else_ctx):
+                    while arm_ctx.sm.depth() > base + keep:
+                        arm_ctx.drop_slot_at_depth(keep)
+
         # Phase 3: depth-balance reconciliation after ALL drops.
         #
         # Compensate the FULL depth difference between the branches — NOT just a

@@ -304,6 +304,9 @@ keeps the script it was created with. This list is not complete.
 - Contracts without `asm()` get smaller when a local is copied after a private call, and mean the same. In the examples,
   TicTacToe goes from 8,231 to 8,016 bytes and FunctionPatterns from 2,836 to 2,823, without constant folding. A script
   compiled again no longer matches one deployed before.
+- An `if` with a private call in one arm compiles when the called method ends with a local that nothing reads. All seven
+  compilers refused most of these with "conditional needs 1 placeholder push(es)" or "branch result depth mismatch"; slots
+  left by an earlier private call could hide it, so some contracts compiled before this release only by that luck.
 
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 

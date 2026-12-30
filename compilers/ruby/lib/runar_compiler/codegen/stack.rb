@@ -4051,6 +4051,32 @@ module RunarCompiler::Codegen
           end
         end
 
+        # Besides its value, an arm can leave unread locals of a private method
+        # called there: the last one is on top when the method returns nothing, and
+        # one named like a leftover of an earlier call is not drained. When the arms
+        # leave different ones, phase 3 or the depth check after OP_ENDIF refuses, so
+        # drop them. The value is the slot named like the arm's last binding. When
+        # only one arm has one, the conditional has no value: drop that slot too. A
+        # slot of a property is state, which no use list names: leave it to the checks.
+        if n_declared.zero? && !terminal_assert && !@slots_read_by_position &&
+           !then_bindings.empty? && !else_bindings.empty?
+          arm_counts = then_ctx.sm.name_counts
+          base = @sm.depth - pre_if_counts.sum { |name, held| [0, held - arm_counts[name]].max }
+          a, b = [then_ctx, else_ctx].map do |c|
+            (0...[0, c.sm.depth - base].max).map { |d| c.sm.peek_at_depth(d).to_s }
+          end
+          differ = a.length != b.length || (a.length >= 2 && (a.include?("") || a != b))
+          keep = a.first == then_bindings.last.name && b.first == else_bindings.last.name ? 1 : 0
+          if differ && (keep == 1 || !last_uses.key?(binding_name)) &&
+             (a.drop(keep) + b.drop(keep)).none? do |n|
+               !n.empty? && (read_later.include?(n) || (@properties || []).any? { |p| p.name == n })
+             end
+            [then_ctx, else_ctx].each do |arm_ctx|
+              arm_ctx.drop_slot_at_depth(keep) while arm_ctx.sm.depth > base + keep
+            end
+          end
+        end
+
         # Phase 3: depth-balance reconciliation after ALL drops.
         #
         # Compensate the FULL depth difference between the branches -- NOT just a

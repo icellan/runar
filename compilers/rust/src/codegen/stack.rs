@@ -1620,6 +1620,8 @@ struct IfTask<'a> {
     pre_if_names: HashSet<String>,
     /// F-0032: names an enclosing loop reads again after this `if`.
     live_after: HashSet<String>,
+    /// Whether a later binding reads the value of this `if`.
+    value_read: bool,
     then_ctx: Option<LoweringContext>,
     else_ctx: Option<LoweringContext>,
     phase: u8,
@@ -1656,6 +1658,7 @@ impl<'a> IfTask<'a> {
                     self.results,
                     &self.pre_if_names,
                     self.terminal_assert,
+                    self.value_read,
                     self.then_ctx.take().unwrap(),
                     self.else_ctx.take().unwrap(),
                 );
@@ -4480,6 +4483,7 @@ impl LoweringContext {
             protected_refs: Some(protected_refs),
             pre_if_names,
             live_after,
+            value_read: last_uses.contains_key(binding_name),
             then_ctx: Some(then_ctx),
             else_ctx: None,
             phase: 0,
@@ -4551,6 +4555,7 @@ impl LoweringContext {
         results: &[String],
         pre_if_names: &HashSet<String>,
         terminal_assert: bool,
+        value_read: bool,
         mut then_ctx: LoweringContext,
         mut else_ctx: LoweringContext,
     ) {
@@ -4811,6 +4816,44 @@ impl LoweringContext {
                             "internal codegen error: branch result layout mismatch — the {}-arm of the conditional holds {:?} where the node declares {:?} (slot {} of [{}]); every later operand would resolve to the wrong slot; binding={:?}",
                             label, got, want, n_declared - 1 - i, results.join(", "), binding_name
                         );
+                    }
+                }
+            }
+        }
+
+        // Besides its value, an arm can leave unread locals of a private method
+        // called there: the last one is on top when the method returns nothing,
+        // and one named like a leftover of an earlier call is not drained. When
+        // the arms leave different ones, phase 3 or the depth check after
+        // OP_ENDIF refuses, so drop them. The value is the slot named like the
+        // arm's last binding. When only one arm has one, the conditional has no
+        // value: drop that slot too. A slot of a property is state, which no use
+        // list names: leave it to the checks.
+        if n_declared == 0 && !terminal_assert && !self.slots_read_by_position {
+            if let (Some(then_last), Some(else_last)) = (then_bindings.last(), else_bindings.last()) {
+                let arm_counts = then_ctx.sm.name_counts();
+                let given_up: usize = pre_if_counts
+                    .iter()
+                    .map(|(name, held)| held.saturating_sub(*arm_counts.get(name).unwrap_or(&0)))
+                    .sum();
+                let base = self.sm.depth() - given_up;
+                let extras = |c: &LoweringContext| -> Vec<String> {
+                    (0..c.sm.depth().saturating_sub(base)).map(|d| c.sm.peek_at_depth(d).to_string()).collect()
+                };
+                let (a, b) = (extras(&then_ctx), extras(&else_ctx));
+                let differ = a.len() != b.len() || (a.len() >= 2 && (a.iter().any(|n| n.is_empty()) || a != b));
+                let keep = usize::from(a.first() == Some(&then_last.name) && b.first() == Some(&else_last.name));
+                if differ
+                    && (keep == 1 || !value_read)
+                    && !a[keep..].iter().chain(&b[keep..]).any(|n| {
+                        !n.is_empty()
+                            && (then_ctx.read_after_arm(n) || self.properties.iter().any(|p| p.name == *n))
+                    })
+                {
+                    for arm_ctx in [&mut then_ctx, &mut else_ctx] {
+                        while arm_ctx.sm.depth() > base + keep {
+                            arm_ctx.drop_slot_at_depth(keep);
+                        }
                     }
                 }
             }

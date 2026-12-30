@@ -49,3 +49,17 @@ describe('stack slots an asm() span finds after a private call', () => {
       `const d: bigint = x + 5n; this.k(x); ${END}`)).toThrow(/leaves an output below a later value of that arm/);
   });
 });
+
+describe('an unread last local of a private method called in one arm, without asm()', () => {
+  it('is dropped in the arm', () => {
+    const src = `import { SmartContract, assert } from 'runar-lang';
+class C extends SmartContract {
+  constructor() { super(); }
+  private tail(q: bigint): void { assert(q < 100n); const w: bigint = q + 9n; }
+  public m(x: bigint, y: bigint) { if (x > 1n) { this.tail(x); } else { assert(x > -2n); } assert(x + 3n === y); }
+}`;
+    const r = compile(src, { fileName: 'C.runar.ts', disableConstantFolding: true });
+    expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(r.scriptHex).toBe('7851a063787601649f695993756778528fa069687c53937c9c');
+  });
+});

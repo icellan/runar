@@ -6936,6 +6936,51 @@ const LowerCtx = struct {
             }
         }
 
+        // Besides its value, an arm can leave unread locals of a private method
+        // called there: the last one is on top when the method returns nothing,
+        // and one named like a leftover of an earlier call is not drained. When
+        // the arms leave different ones, phase 3 or the depth check after
+        // OP_ENDIF refuses, so drop them. The value is the slot named like the
+        // arm's last binding. When only one arm has one, the conditional has no
+        // value: drop that slot too. A slot of a property is state, which no use
+        // list names: leave it to the checks.
+        if (n_declared == 0 and !terminal_assert and !self.slots_read_by_position and
+            ie.then_bindings.len > 0 and else_bindings.len > 0)
+        {
+            var arm_counts = try then_ctx.stack.nameCounts(self.allocator);
+            defer arm_counts.deinit(self.allocator);
+            var base = self.stack.depth();
+            var held_it = pre_if_counts.iterator();
+            while (held_it.next()) |entry| base -= entry.value_ptr.* -| (arm_counts.get(entry.key_ptr.*) orelse 0);
+            const a = then_ctx.stack.depth() -| base;
+            const b = else_ctx.stack.depth() -| base;
+            var differ = a != b;
+            if (a == b and a >= 2) {
+                for (0..a) |d| {
+                    const then_name = then_ctx.stack.peekAtDepth(d) orelse "";
+                    if (then_name.len == 0 or !sameSlotName(then_name, else_ctx.stack.peekAtDepth(d))) differ = true;
+                }
+            }
+            const keep: usize = if (a > 0 and b > 0 and
+                sameSlotName(then_ctx.stack.peekAtDepth(0), ie.then_bindings[ie.then_bindings.len - 1].name) and
+                sameSlotName(else_ctx.stack.peekAtDepth(0), else_bindings[else_bindings.len - 1].name)) 1 else 0;
+            var drop = differ and (keep == 1 or !self.last_uses.contains(bind_name));
+            for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
+                for (keep..@max(keep, arm_ctx.stack.depth() -| base)) |d| {
+                    const name = arm_ctx.stack.peekAtDepth(d) orelse continue;
+                    if (t.readLater(name)) drop = false;
+                    for (self.program.properties) |prop| {
+                        if (std.mem.eql(u8, prop.name, name)) drop = false;
+                    }
+                }
+            }
+            if (drop) {
+                for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
+                    while (arm_ctx.stack.depth() > base + keep) try removeBranchValueAtDepth(arm_ctx, keep);
+                }
+            }
+        }
+
         // Phase 3: depth-balance reconciliation after ALL drops (issue #99 Bug 1).
         // Compensate the FULL depth difference between the branches — NOT just a
         // single item. A conditional write of N state fields leaves N result

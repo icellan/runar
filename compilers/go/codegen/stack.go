@@ -4083,6 +4083,49 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		}
 	}
 
+	// Besides its value, an arm can leave unread locals of a private method
+	// called there: the last one is on top when the method returns nothing, and
+	// one named like a leftover of an earlier call is not drained. When the arms
+	// leave different ones, phase 3 or the depth check after OP_ENDIF refuses, so
+	// drop them. The value is the slot named like the arm's last binding. When
+	// only one arm has one, the conditional has no value: drop that slot too. A
+	// slot of a property is state, which no use list names: leave it to the checks.
+	if nDeclared == 0 && !ta && !ctx.slotsReadByPosition && len(thenBindings) > 0 && len(elseBindings) > 0 {
+		armCounts := countNamedSlots(thenCtx.sm)
+		base := ctx.sm.depth()
+		for name, held := range preIfCounts {
+			base -= max(0, held-armCounts[name])
+		}
+		extras := func(c *loweringContext) []string {
+			var names []string
+			for d := 0; d < c.sm.depth()-base; d++ {
+				names = append(names, c.sm.peekAtDepth(d))
+			}
+			return names
+		}
+		a, b := extras(thenCtx), extras(elseCtx)
+		differ := len(a) != len(b) || (len(a) >= 2 && (slices.Contains(a, "") || !slices.Equal(a, b)))
+		keep := 0
+		if len(a) > 0 && len(b) > 0 && a[0] == thenBindings[len(thenBindings)-1].Name && b[0] == elseBindings[len(elseBindings)-1].Name {
+			keep = 1
+		}
+		_, valueRead := lastUses[bindingName]
+		if differ && (keep == 1 || !valueRead) {
+			dead := true
+			for _, names := range [][]string{a[keep:], b[keep:]} {
+				for _, n := range names {
+					isProp := slices.ContainsFunc(ctx.properties, func(p ir.ANFProperty) bool { return p.Name == n })
+					dead = dead && (n == "" || !readLater(n) && !isProp)
+				}
+			}
+			for _, c := range []*loweringContext{thenCtx, elseCtx} {
+				for dead && c.sm.depth() > base+keep {
+					c.dropSlotAtDepth(keep)
+				}
+			}
+		}
+	}
+
 	// Phase 3: depth-balance reconciliation after ALL drops.
 	//
 	// Compensate the FULL depth difference between the branches — NOT just a

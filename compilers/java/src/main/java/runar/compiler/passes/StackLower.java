@@ -2513,6 +2513,16 @@ public final class StackLower {
                 + "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with.");
         }
 
+        /** The names of the slots of {@code c} above depth {@code base}, top first. */
+        static List<String> slotsAbove(LoweringContext c, int base) {
+            List<String> names = new ArrayList<>();
+            for (int d = 0; d < c.sm.depth() - base; d++) {
+                String n = c.sm.peekAtDepth(d);
+                names.add(n == null ? "" : n);
+            }
+            return names;
+        }
+
         /** Physically remove the stack slot {@code depth} places below the top. */
         void dropSlotAtDepth(int depth) {
             if (depth == 0) {
@@ -4941,6 +4951,36 @@ public final class StackLower {
                                 + "]). Every later operand would resolve to the wrong slot. "
                                 + "binding='" + bindingName + "'.");
                         }
+                    }
+                }
+            }
+
+            // Besides its value, an arm can leave unread locals of a private
+            // method called there: the last one is on top when the method returns
+            // nothing, and one named like a leftover of an earlier call is not
+            // drained. When the arms leave different ones, phase 3 or the depth
+            // check after OP_ENDIF refuses, so drop them. The value is the slot
+            // named like the arm's last binding. When only one arm has one, the
+            // conditional has no value: drop that slot too. A slot of a property is
+            // state, which no use list names: leave it to the checks.
+            if (nDeclared == 0 && !terminalAssert && !slotsReadByPosition && !thenB.isEmpty() && !elseB.isEmpty()) {
+                Map<String, Integer> armCounts = thenCtx.sm.nameCounts();
+                int base = sm.depth();
+                for (Map.Entry<String, Integer> e : preIfCounts.entrySet()) {
+                    base -= Math.max(0, e.getValue() - armCounts.getOrDefault(e.getKey(), 0));
+                }
+                List<String> a = slotsAbove(thenCtx, base);
+                List<String> b = slotsAbove(elseCtx, base);
+                boolean differ = a.size() != b.size() || (a.size() >= 2 && (a.contains("") || !a.equals(b)));
+                int keep = !a.isEmpty() && !b.isEmpty()
+                    && a.get(0).equals(thenB.get(thenB.size() - 1).name())
+                    && b.get(0).equals(elseB.get(elseB.size() - 1).name()) ? 1 : 0;
+                if (differ && (keep == 1 || !lastUses.containsKey(bindingName))
+                        && java.util.stream.Stream.concat(a.stream().skip(keep), b.stream().skip(keep))
+                            .noneMatch(n -> !n.isEmpty() && (f.readLater.contains(n)
+                                || properties != null && properties.stream().anyMatch(p -> p.name().equals(n))))) {
+                    for (LoweringContext armCtx : List.of(thenCtx, elseCtx)) {
+                        while (armCtx.sm.depth() > base + keep) armCtx.dropSlotAtDepth(keep);
                     }
                 }
             }
