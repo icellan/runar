@@ -8,7 +8,7 @@
 
 ## Overview
 
-The Java format lets you write Rúnar contracts as plain Java classes extending `SmartContract` or `StatefulSmartContract`. Contracts use standard Java syntax with camelCase naming, annotations for Rúnar-specific metadata (`@Public`, `@Readonly`), and `java.math.BigInteger` in place of a bespoke bigint literal.
+The Java format lets you write Rúnar contracts as plain Java classes extending `SmartContract` or `StatefulSmartContract`. Contracts use standard Java syntax with camelCase naming, annotations for Rúnar-specific metadata (`@Public`, `@Readonly`, `@Stateful`, `@EmbedAlways`, `@Sighash`), and `java.math.BigInteger` in place of a bespoke bigint literal.
 
 The parser is built on the standard-JDK `javax.tools.JavaCompiler` + `com.sun.source.tree` API, so no third-party parser dependency is required. Non-contract Java constructs (inner classes, lambdas, switch expressions, generic types, try/catch, annotations the parser does not know) are rejected at parse time — the parser prefers loud failures over silent divergence from the other compilers.
 
@@ -463,7 +463,7 @@ runar.lang.sdk.CompileCheck.run(java.nio.file.Path.of("P2PKH.runar.java"));
 The `runar-java` package (`packages/runar-java/`) provides:
 
 - **Base classes:** `SmartContract`, `StatefulSmartContract`
-- **Annotations:** `@Public`, `@Readonly`, `@Stateful` (all in `runar.lang.annotations`)
+- **Annotations:** `@Public`, `@Readonly`, `@Stateful`, `@EmbedAlways`, `@Sighash` (all in `runar.lang.annotations`). `@EmbedAlways` goes on a field and `@Sighash` on a method.
 - **Types:** `Addr`, `Sig`, `PubKey`, `ByteString`, `Point`, `P256Point`, `P384Point`, `Sha256Digest`, `SigHashPreimage`, `RabinSig`, `RabinPubKey`, `Ripemd160`, `OpCodeType` — all in `runar.lang.types`. `FixedArray` is **not** among them: it is unsupported on this surface — see [`FixedArray` is not supported on the Java surface](#fixedarray-is-not-supported-on-the-java-surface).
 - **Builtins:** `Builtins.assertThat`, `Builtins.hash160`, `Builtins.checkSig`, and peers (static methods)
 - **Off-chain simulator:** `runar.lang.runtime`
