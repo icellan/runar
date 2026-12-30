@@ -271,6 +271,16 @@ export function assert(condition: boolean, message?: string): asserts condition 
   }
 }
 
+/**
+ * Fail the script unless `condition` is true. Despite the name it does not end
+ * the method: the statements after it still run.
+ * Compiles to: `OP_VERIFY`, the same as `assert`. A public method cannot end
+ * with it.
+ */
+export function exit(_condition: boolean): void {
+  return compilerStub('exit');
+}
+
 // ---------------------------------------------------------------------------
 // Math
 // ---------------------------------------------------------------------------

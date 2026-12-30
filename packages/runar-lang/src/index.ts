@@ -71,6 +71,7 @@ export {
   int2str,
   // Assertion
   assert,
+  exit,
   // Math
   abs,
   min,

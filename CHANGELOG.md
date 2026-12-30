@@ -136,6 +136,8 @@ keeps the script it was created with. This list is not complete.
   `verify`, `analyze` and `debug` do. `debug` also skips a source file above 4 MiB, with a warning.
 - **`runar-lang` declares `asm<T>()`** (F-1637) for `bigint`, `boolean` and `ByteString`. The compiler already accepted
   it, but the contract source failed `tsc`.
+- **`runar-lang` declares `exit`** (F-1638), a documented builtin that a contract could not import. `pack` and `unpack`
+  stay internal to the compiler.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

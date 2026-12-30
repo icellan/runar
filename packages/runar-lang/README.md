@@ -207,6 +207,7 @@ Supported lengths: 0-16 have direct tuple definitions. Lengths >16 use a recursi
 | Function | Signature | Description |
 |---|---|---|
 | `assert` | `(cond: boolean, msg?: string) => asserts cond` | Verify condition or fail script |
+| `exit` | `(cond: boolean) => void` | Fail the script unless `cond` is true. It does not end the method, and a public method cannot end with it. |
 
 ### Compiler Intrinsics (Class Methods)
 
