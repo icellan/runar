@@ -10,14 +10,15 @@
  * - Numbers use ES `JSON.stringify` serialization (IEEE 754, no trailing
  *   zeros, no positive sign on exponent, etc.).
  * - No whitespace.
- * - `undefined` values and `undefined` array slots are not allowed (will
- *   throw).
+ * - An object key whose value is `undefined` is left out, and an `undefined`
+ *   array slot becomes `null`, as in `JSON.stringify`. A top-level `undefined`
+ *   throws.
  * - `bigint` values are serialised as bare integers (no quotes), matching the
  *   JSON Schema `integer` type used in the ANF IR schema. The signed-envelope
  *   wire uses {@link canonicalWireJson}, which refuses integers past 2^53-1.
  *
  * DoS-bound input guards:
- * - Recursion depth is capped at {@link InputLimits.MAX_NESTING}.
+ * - Recursion depth is capped at {@link InputLimits.MAX_WIRE_NESTING} (R-260).
  * - Individual string values are capped at {@link InputLimits.MAX_STRING_BYTES}.
  * - Total serialised output is capped at {@link InputLimits.MAX_IR_BYTES}.
  * - Bound violations throw {@link CanonicalJsonError} with `code` / `limit` /
