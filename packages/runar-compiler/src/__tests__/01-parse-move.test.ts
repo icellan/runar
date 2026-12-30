@@ -647,3 +647,31 @@ module Aliases {
     expect(prop.type).toEqual({ kind: 'primitive_type', name: expected });
   });
 });
+
+// F-1522: what the Move parser refuses, with the diagnostic it gives.
+describe('Move Parser refusals', () => {
+  const messages = (src: string) =>
+    parseMoveSource(src).errors.filter((e) => e.severity === 'error').map((e) => e.message);
+
+  it('accepts the contract the refused ones are made from', () => {
+    expect(messages(P2PKH_MOVE)).toEqual([]);
+  });
+
+  it.each([
+    ['an empty file', '', "Expected 'module', got 'eof'"],
+    ['a module without its closing brace', P2PKH_MOVE.trimEnd().slice(0, -1), "Expected '}', got 'eof'"],
+    [
+      'a second struct',
+      P2PKH_MOVE.replace('    public fun', '    struct Other { a: bigint }\n\n    public fun'),
+      'more than one struct in the module: a contract module holds exactly one struct',
+    ],
+    [
+      'source after the module',
+      P2PKH_MOVE + 'module Second { }',
+      'unexpected source outside the contract: a contract file holds exactly one contract',
+    ],
+    ['an unterminated block comment', P2PKH_MOVE + '/* open', 'unterminated block comment'],
+  ])('refuses %s', (_name, src, message) => {
+    expect(messages(src)).toContain(message);
+  });
+});
