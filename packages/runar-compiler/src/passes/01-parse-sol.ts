@@ -18,7 +18,7 @@ import type {
   BinaryOp,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -614,6 +614,11 @@ class SolParser {
       this.advance();
       this.expect('(');
       const expr = this.parseExpression();
+      if (this.current().type === ',') this.errors.push(makeDiagnostic(SOL_REQUIRE_ARGS, 'error', this.loc()));
+      while (this.current().type === ',') {
+        this.advance();
+        this.parseExpression();
+      }
       this.expect(')');
       this.expect(';');
       return {

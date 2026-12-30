@@ -906,10 +906,8 @@ module RunarCompiler
         expect_ident("require")
         expect(TOK_LPAREN)
         expr = parse_expression
-        # Skip optional error message parameter
-        if match(TOK_COMMA)
-          parse_expression
-        end
+        @errors << Frontend.lex_error(SOL_REQUIRE_ARGS, @file_name, peek.line, peek.col) if check(TOK_COMMA)
+        parse_expression while match(TOK_COMMA)
         expect(TOK_RPAREN)
         expect(TOK_SEMICOLON)
         ExpressionStmt.new(

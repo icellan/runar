@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -1351,6 +1351,14 @@ impl<'a> SolParser<'a> {
         self.advance(); // consume 'require'
         self.expect(&Token::LParen);
         let expr = self.parse_expression();
+        if *self.peek() == Token::Comma {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(SOL_REQUIRE_ARGS, Some(loc)));
+        }
+        while *self.peek() == Token::Comma {
+            self.advance();
+            self.parse_expression();
+        }
         self.expect(&Token::RParen);
         self.expect(&Token::Semicolon);
 

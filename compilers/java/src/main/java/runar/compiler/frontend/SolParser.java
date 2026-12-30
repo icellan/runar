@@ -1027,7 +1027,11 @@ public final class SolParser {
             expectIdent("require");
             expect(TOK_LPAREN);
             Expression expr = parseExpression();
-            if (match(TOK_COMMA)) {
+            if (check(TOK_COMMA)) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.SOL_REQUIRE_ARGS));
+            }
+            while (match(TOK_COMMA)) {
                 parseExpression();
             }
             expect(TOK_RPAREN);

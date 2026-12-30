@@ -114,7 +114,7 @@ function helper(Type param) private returns (Type) {
 require(condition);
 ```
 
-`require(expr)` maps directly to `assert(expr)`. Both are accepted; `require` is idiomatic Solidity, `assert` is idiomatic Rúnar. They compile to the same `OP_VERIFY`.
+`require(expr)` maps directly to `assert(expr)`. Both are accepted; `require` is idiomatic Solidity, `assert` is idiomatic Rúnar. They compile to the same `OP_VERIFY`. `require` takes one argument: Solidity's error message, or any other second argument, is an error.
 
 ### Operators
 

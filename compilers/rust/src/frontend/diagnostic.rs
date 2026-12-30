@@ -99,6 +99,10 @@ pub const MOVE_SECOND_STRUCT: &str = "more than one struct in the module: a cont
 /// function also marked private became a spending entry point.
 pub const SOL_SECOND_VISIBILITY: &str = "more than one visibility on a function: write exactly one of public, private, external or internal";
 
+/// F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+/// a checkSig written there was not in the script.
+pub const SOL_REQUIRE_ARGS: &str = "require takes one argument: a second one, such as an error message, is not supported";
+
 /// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 /// was skipped, so a method written there was lost.
 pub const MOVE_UNKNOWN_ITEM: &str = "unexpected source in the module: a contract module holds only use lines, one struct and functions";

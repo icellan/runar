@@ -1273,9 +1273,10 @@ func (p *solParser) parseSolRequire(loc SourceLocation) Statement {
 	p.expectIdent("require")
 	p.expect(solTokLParen)
 	expr := p.parseSolExpression()
-	// Skip optional error message parameter
-	if p.match(solTokComma) {
-		// Consume and discard error message
+	if p.check(solTokComma) {
+		p.errors = append(p.errors, lexDiag(SolRequireArgsMsg, p.fileName, p.peek().line, p.peek().col))
+	}
+	for p.match(solTokComma) {
 		p.parseSolExpression()
 	}
 	p.expect(solTokRParen)

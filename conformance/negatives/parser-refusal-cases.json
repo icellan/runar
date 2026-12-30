@@ -1218,6 +1218,27 @@
       "file": "C.runar.sol",
       "want": "more than one visibility on a function: write exactly one of public, private, external or internal",
       "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y);\n    }\n\n    function backdoor(bigint z) private sighash(ALL|FORKID) public {\n        require(z == z);\n    }\n}\n"
+    },
+    {
+      "item": "F-0484",
+      "name": "sol require with a checkSig as its second argument",
+      "file": "C.runar.sol",
+      "want": "require takes one argument: a second one, such as an error message, is not supported",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x, Sig s, PubKey p) public {\n        require(x == y, checkSig(s, p));\n    }\n}\n"
+    },
+    {
+      "item": "F-0484",
+      "name": "sol require with a string as its second argument",
+      "file": "C.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y, \"wrong x\");\n    }\n}\n"
+    },
+    {
+      "item": "F-0484",
+      "name": "sol require with three arguments",
+      "file": "C.runar.sol",
+      "want": "require takes one argument: a second one, such as an error message, is not supported",
+      "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n\n    constructor(bigint _y) {\n        y = _y;\n    }\n\n    function unlock(bigint x) public {\n        require(x == y, x > 0, x < 9);\n    }\n}\n"
     }
   ],
   "accept": [

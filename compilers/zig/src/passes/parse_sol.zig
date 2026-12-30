@@ -1518,10 +1518,10 @@ const Parser = struct {
         _ = self.bump(); // consume 'require'
         if (self.expect(.lparen) == null) return null;
         const cond = self.parseExpression() orelse return null;
-        // Skip optional error message parameter
-        if (self.current.kind == .comma) {
+        if (self.current.kind == .comma) self.addError(lex_diag.SOL_REQUIRE_ARGS);
+        while (self.current.kind == .comma) {
             _ = self.bump();
-            _ = self.parseExpression(); // discard error message
+            _ = self.parseExpression();
         }
         _ = self.expect(.rparen);
         _ = self.match(.semicolon);

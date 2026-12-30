@@ -341,6 +341,12 @@ keeps the script it was created with. This list is not complete.
   a repeated `public` is refused too. Six tiers used to make such a function public, so a function the author also marked
   `private` became a spending path; the Rust tier used the last keyword, so it could emit another script for the same source.
 
+### Compilers (`.runar.sol`): `require` with a second argument is refused (F-0484)
+
+- **BREAKING: `require(cond, x)` no longer compiles.** The Go, Python, Ruby, Zig and Java tiers parsed the second argument and
+  dropped it, so `require(a == 7, checkSig(sig, pk))` compiled to a script without the signature check. The TypeScript and
+  Rust tiers already refused it; all seven tiers now report the same error. Write one `require` for each condition.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

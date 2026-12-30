@@ -288,6 +288,11 @@ const MoveSecondStructMsg = "more than one struct in the module: a contract modu
 // function also marked private became a spending entry point.
 const SolSecondVisibilityMsg = "more than one visibility on a function: write exactly one of public, private, external or internal"
 
+// SolRequireArgsMsg:
+// F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+// a checkSig written there was not in the script.
+const SolRequireArgsMsg = "require takes one argument: a second one, such as an error message, is not supported"
+
 // MoveUnknownItemMsg:
 // F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 // was skipped, so a method written there was lost.

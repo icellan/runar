@@ -221,6 +221,10 @@ MOVE_SECOND_STRUCT = "more than one struct in the module: a contract module hold
 # function also marked private became a spending entry point.
 SOL_SECOND_VISIBILITY = "more than one visibility on a function: write exactly one of public, private, external or internal"
 
+# F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+# a checkSig written there was not in the script.
+SOL_REQUIRE_ARGS = "require takes one argument: a second one, such as an error message, is not supported"
+
 # F-0424: anything else in a .runar.move module, such as a misspelled `public`,
 # was skipped, so a method written there was lost.
 MOVE_UNKNOWN_ITEM = "unexpected source in the module: a contract module holds only use lines, one struct and functions"

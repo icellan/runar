@@ -24,6 +24,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, assert_ast_nest
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     OUTSIDE_CONTRACT,
+    SOL_REQUIRE_ARGS,
     SOL_SECOND_VISIBILITY,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
@@ -854,8 +855,9 @@ class _SolParser:
         self.expect_ident("require")
         self.expect(TOK_LPAREN)
         expr = self.parse_expression()
-        # Skip optional error message parameter
-        if self.match(TOK_COMMA):
+        if self.check(TOK_COMMA):
+            self.errors.append(Diagnostic(message=SOL_REQUIRE_ARGS, severity=Severity.ERROR, loc=self.loc()))
+        while self.match(TOK_COMMA):
             self.parse_expression()
         self.expect(TOK_RPAREN)
         self.expect(TOK_SEMICOLON)
