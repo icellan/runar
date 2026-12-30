@@ -293,7 +293,7 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
     // now builds every plain deploy through buildDeployTransaction, so this
     // file has a strong pin of its own.
     family: 'java-deploy-builder',
-    what: 'Java static deploy builder: the deployed locking script incl. the initial state section, + the continuation output (codePart ‖ "6a" ‖ state) of the static call builder',
+    what: 'Java static deploy builder: the deployed locking script incl. the initial state section, + the transaction layout of the static call builders (the continuation script itself is assembled in RunarContract.java, a constructor-slot-splicing glob)',
     globs: [
       'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
     ],
@@ -349,11 +349,6 @@ export const WIRE_FORMAT_ANCHORS: readonly WireFormatAnchor[] = [
     path: 'packages/runar-ir-schema/src/state-layout.ts',
     tokens: ['STATE_FIELD_WIDTHS'],
     why: 'the single state field-width/encoding table read by both the compiler and the SDK',
-  },
-  {
-    path: 'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
-    tokens: ['"6a"'],
-    why: 'the Java continuation output is assembled as codePart + "6a" + stateHex',
   },
   {
     path: 'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
@@ -750,10 +745,9 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // TransactionBuilder.buildDeployTransaction and exits non-zero when the
   // returned lockingScriptHex or output 0 of the signed tx differs from the
   // locking script it prints, so every sdk-output hex executes the deploy
-  // builder. Limit (file-level granularity): the same file's static call
-  // builders (buildCallTransaction*, the `codePart + "6a" + stateHex`
-  // continuation) are executed by no pin, yet an sdk-output hex satisfies the
-  // family for an edit there too.
+  // builder. Limit (file-level granularity): an sdk-output hex executes only the
+  // deploy builder, yet it satisfies the family for an edit to the same file's
+  // static call builders (buildCallTransactionFull*) too.
   'java-deploy-builder': [...SDK_OUTPUT_PINS],
   // The Zig SDK replays both cases of the vector through
   // RunarContract.call and prepareCall, so buildCallTransaction in sdk_call.zig

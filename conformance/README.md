@@ -751,7 +751,7 @@ The rule is applied **per wire family**: every family that moved needs a strong 
 | `state-framing-stack-lower` | `OP_RETURN` / P2PKH output framing + `addOutput` ordering — emitted by **anf-lower** as well as stack-lower |
 | `sdk-anf-interpreter` | Off-chain ANF interpreters: post-state values + the output order `hash256(outputs)` binds |
 | `sdk-transaction-assembly` | Continuation-output list assembly done outside the per-tier contract module (Zig `sdk_call.zig`); pinned by `sdk-call/change-pkh.json` |
-| `java-deploy-builder` | Java `TransactionBuilder`: the deployed locking script incl. its initial state section (pinned by sdk-output: the Java driver deploys every plain fixture through `buildDeployTransaction`), + the static call builder's `codePart ‖ 6a ‖ state` continuation (no pin executes that part) |
+| `java-deploy-builder` | Java `TransactionBuilder`: the deployed locking script incl. its initial state section (pinned by sdk-output: the Java driver deploys every plain fixture through `buildDeployTransaction`), + the transaction layout of the static call builders (sdk-output does not execute that part). The continuation script is assembled in `RunarContract.java`, under `constructor-slot-splicing` |
 | `sdk-multi-contract-assembly` | TS multi-contract per-input unlocking-script layout (`multi-contract.ts`), pinned by `sdk-multi-contract/vectors.json` (reassembled and replayed on `Spend`) |
 
 The pin list lives beside it: `BYTE_ARTIFACT_PIN_GLOBS` (content **is** the bytes), `WEAK_PIN_GLOBS` + the two-part `TIER_LOCAL_PIN_*` match (evidence *about* bytes), and `CONTENT_SENSITIVE_PIN_GLOBS`. Three properties are load-bearing:
