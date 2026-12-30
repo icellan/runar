@@ -3650,21 +3650,35 @@ private def sampleLenOnlyArtifact : SdkArtifact :=
 #guard sdkBuildCodeScript sampleLenOnlyArtifact (fun _ => ByteArray.empty) none ==
   some (ByteArray.mk #[0x04, 0x09, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69, 0x51])
 
-/-! ## Part 5 (Wave 85): SDK Initial State Serialization Model (`packages/runar-sdk/src/state.ts`) -/
+/-! ## Part 5 (Waves 85 & 89): SDK Initial State Serialization Model (`packages/runar-sdk/src/state.ts`) -/
 
-/-- Scalar state field metadata mirroring `StateField` in `runar-ir-schema`. -/
+/-- State field metadata mirroring `StateField` in `runar-ir-schema` (scalar and `FixedArray`). -/
 structure SdkStateField where
   name : String
   type : String
   index : Nat
+  fixedArraySyntheticNames : List String := []
+  fixedArrayLeafType : Option String := none
   deriving DecidableEq, Repr
 
-/-- Typed initial state value supplied at deployment time. -/
+/-- Typed initial state value supplied at deployment time (scalar or nested `FixedArray`). -/
 inductive SdkStateVal where
   | int (n : Int)
   | bool (b : Bool)
   | bytes (bs : ByteArray)
-  deriving DecidableEq
+  | array (elems : List SdkStateVal)
+
+-- Flatten a (possibly nested) `SdkStateVal.array` into a flat list of leaf scalars,
+-- mirroring `flattenNested` in `packages/runar-sdk/src/state.ts`.
+mutual
+def flattenStateVal : SdkStateVal → List SdkStateVal
+  | .array elems => flattenStateVals elems
+  | v => [v]
+
+def flattenStateVals : List SdkStateVal → List SdkStateVal
+  | [] => []
+  | x :: xs => flattenStateVal x ++ flattenStateVals xs
+end
 
 /-- Fixed raw byte width for fixed-size byte state types, mirroring `STATE_FIELD_WIDTHS`
 in `packages/runar-ir-schema`. -/
@@ -3740,8 +3754,8 @@ theorem sdkEncodePushDataState_size_pos (bs : ByteArray) :
           have : (ByteArray.mk #[0x4e, UInt8.ofNat (bs.size % 256), UInt8.ofNat (bs.size / 256 % 256),
             UInt8.ofNat (bs.size / 65536 % 256), UInt8.ofNat (bs.size / 16777216 % 256)]).size = 5 := rfl; omega
 
-/-- Encode a single typed state field mirroring `encodeStateValue` in
-`packages/runar-sdk/src/state.ts`. -/
+/-- Encode a single typed scalar state value mirroring `encodeStateValue` in
+`packages/runar-sdk/src/state.ts`. Rejects unflattened `.array` values. -/
 def sdkEncodeStateVal (ty : String) (v : SdkStateVal) : Option ByteArray :=
   match v with
   | .int n => if ty == "bigint" then sdkEncodeNum2Bin8 n else none
@@ -3752,6 +3766,7 @@ def sdkEncodeStateVal (ty : String) (v : SdkStateVal) : Option ByteArray :=
       | none =>
           if ty == "bigint" || ty == "boolean" then none
           else some (sdkEncodePushDataState bs)
+  | .array _ => none
 
 theorem sdkEncodeStateVal_size_pos (ty : String) (v : SdkStateVal) (bs : ByteArray)
     (h : sdkEncodeStateVal ty v = some bs) : bs.size > 0 := by
@@ -3788,6 +3803,84 @@ theorem sdkEncodeStateVal_size_pos (ty : String) (v : SdkStateVal) (bs : ByteArr
           · cases h
           · injection h with hEq; rw [← hEq]
             exact sdkEncodePushDataState_size_pos raw
+  | array _ => simp [sdkEncodeStateVal] at h
+
+/-- Encode the flattened elements of a `FixedArray` state field in synthetic-name order
+(matching `packages/runar-sdk/src/state.ts:serializeState`: per-element synthetic scalar
+wins over grouped array when both are supplied). -/
+def sdkEncodeFixedArrayElems (lookupVal : String → Option SdkStateVal)
+    (leafTy : String) (flatFromArr? : Option (List SdkStateVal)) :
+    Nat → List String → Option ByteArray
+  | _, [] => some ByteArray.empty
+  | idx, synthName :: rest => do
+      let elem ← match lookupVal synthName with
+        | some sv => some sv
+        | none => flatFromArr?.bind (fun xs => xs[idx]?)
+      let enc ← sdkEncodeStateVal leafTy elem
+      let tail ← sdkEncodeFixedArrayElems lookupVal leafTy flatFromArr? (idx + 1) rest
+      return enc ++ tail
+
+theorem sdkEncodeFixedArrayElems_size_pos (lookupVal : String → Option SdkStateVal)
+    (leafTy : String) (flatFromArr? : Option (List SdkStateVal))
+    (idx : Nat) (s0 : String) (rest : List String) (bs : ByteArray)
+    (h : sdkEncodeFixedArrayElems lookupVal leafTy flatFromArr? idx (s0 :: rest) = some bs) :
+    bs.size > 0 := by
+  have hStep : ∀ el,
+      (do let enc ← sdkEncodeStateVal leafTy el
+          let tail ← sdkEncodeFixedArrayElems lookupVal leafTy flatFromArr? (idx + 1) rest
+          return enc ++ tail) = some bs → bs.size > 0 := by
+    intro el hB
+    simp only [Bind.bind, Option.bind, Pure.pure] at hB
+    cases hE : sdkEncodeStateVal leafTy el with
+    | none => simp [hE] at hB
+    | some enc =>
+        cases hT : sdkEncodeFixedArrayElems lookupVal leafTy flatFromArr? (idx + 1) rest with
+        | none => simp [hE, hT] at hB
+        | some tail =>
+            simp only [hE, hT, Option.some.injEq] at hB; subst hB
+            have hPos := sdkEncodeStateVal_size_pos leafTy el enc hE
+            rw [ByteArray.size_append]; omega
+  unfold sdkEncodeFixedArrayElems at h
+  cases hL : lookupVal s0 with
+  | some el =>
+      rw [hL] at h
+      exact hStep el h
+  | none =>
+      rw [hL] at h
+      cases hF : flatFromArr?.bind (fun xs => xs[idx]?) with
+      | none => rw [hF] at h; cases h
+      | some el =>
+          rw [hF] at h
+          exact hStep el h
+
+/-- Encode one declared `SdkStateField` (scalar or expanded `FixedArray`). -/
+def sdkEncodeStateField (lookupVal : String → Option SdkStateVal) (f : SdkStateField) :
+    Option ByteArray :=
+  match f.fixedArraySyntheticNames with
+  | [] => do
+      let v ← lookupVal f.name
+      sdkEncodeStateVal f.type v
+  | names@(_ :: _) =>
+      let leafTy := f.fixedArrayLeafType.getD f.type
+      let flatFromArr? := match lookupVal f.name with
+        | some (.array elems) => some (flattenStateVals elems)
+        | _ => none
+      sdkEncodeFixedArrayElems lookupVal leafTy flatFromArr? 0 names
+
+theorem sdkEncodeStateField_size_pos (lookupVal : String → Option SdkStateVal)
+    (f : SdkStateField) (bs : ByteArray)
+    (h : sdkEncodeStateField lookupVal f = some bs) : bs.size > 0 := by
+  unfold sdkEncodeStateField at h
+  cases hN : f.fixedArraySyntheticNames with
+  | nil =>
+      rw [hN] at h
+      simp only [Bind.bind, Option.bind] at h
+      cases hV : lookupVal f.name with
+      | none => simp [hV] at h
+      | some v => simp only [hV] at h; exact sdkEncodeStateVal_size_pos f.type v bs h
+  | cons s0 rest =>
+      rw [hN] at h
+      exact sdkEncodeFixedArrayElems_size_pos lookupVal (f.fixedArrayLeafType.getD f.type) _ 0 s0 rest bs h
 
 /-- Insertion-sort state fields by `index` ascending (matching `state.ts:serializeState`). -/
 def sortStateFieldsByIndex : List SdkStateField → List SdkStateField
@@ -3811,14 +3904,13 @@ theorem sortStateFieldsByIndex_length :
   | f :: rest => by
       simp [sortStateFieldsByIndex, sortStateFieldsByIndex_ins_length, sortStateFieldsByIndex_length rest]
 
-/-- Serialize an ordered list of state fields using `lookupVal`, failing closed if any
-declared field is missing or fails type/width/range validation. -/
+/-- Serialize an ordered list of state fields (scalar and `FixedArray`) using `lookupVal`,
+failing closed if any declared field or array element is missing or fails validation. -/
 def sdkSerializeStateSorted (lookupVal : String → Option SdkStateVal) :
     List SdkStateField → Option ByteArray
   | [] => some ByteArray.empty
   | f :: rest => do
-      let v ← lookupVal f.name
-      let enc ← sdkEncodeStateVal f.type v
+      let enc ← sdkEncodeStateField lookupVal f
       let tail ← sdkSerializeStateSorted lookupVal rest
       return enc ++ tail
 
@@ -3832,11 +3924,10 @@ theorem sdkSerializeStateSorted_size_pos (lookupVal : String → Option SdkState
     bs.size > 0 := by
   unfold sdkSerializeStateSorted at h
   simp only [Bind.bind, Option.bind, Pure.pure] at h
-  cases hV : lookupVal f.name with | none => simp [hV] at h | some v =>
-  cases hE : sdkEncodeStateVal f.type v with | none => simp [hV, hE] at h | some enc =>
-  cases hT : sdkSerializeStateSorted lookupVal rest with | none => simp [hV, hE, hT] at h | some tail =>
-  simp only [hV, hE, hT, Option.some.injEq] at h; subst h
-  have hPos := sdkEncodeStateVal_size_pos f.type v enc hE
+  cases hE : sdkEncodeStateField lookupVal f with | none => simp [hE] at h | some enc =>
+  cases hT : sdkSerializeStateSorted lookupVal rest with | none => simp [hE, hT] at h | some tail =>
+  simp only [hE, hT, Option.some.injEq] at h; subst h
+  have hPos := sdkEncodeStateField_size_pos lookupVal f enc hE
   rw [ByteArray.size_append]; omega
 
 theorem sdkSerializeState_size_pos (fields : List SdkStateField)
@@ -3855,10 +3946,11 @@ theorem sdkSerializeState_size_pos (fields : List SdkStateField)
       rw [hS] at h
       exact sdkSerializeStateSorted_size_pos lookupVal f rest bs h
 
-/-- **Wave 85 Theorem (`sdkGetLockingScript_withDerivedState_splits_codePart_and_state`):**
-Deriving the initial state tail directly from declared `SdkStateField`s via `sdkSerializeState`
-(matching `packages/runar-sdk/src/state.ts`) and feeding it into `sdkGetLockingScript`
-unconditionally yields a non-empty state tail that splits cleanly at the top-level `OP_RETURN`! -/
+/-- **Wave 85 / Wave 89 Theorem (`sdkGetLockingScript_withDerivedState_splits_codePart_and_state`):**
+Deriving the initial state tail directly from declared scalar and `FixedArray` `SdkStateField`s
+via `sdkSerializeState` (matching `packages/runar-sdk/src/state.ts`) and feeding it into
+`sdkGetLockingScript` unconditionally yields a non-empty state tail that splits cleanly at the
+top-level `OP_RETURN`! -/
 theorem sdkGetLockingScript_withDerivedState_splits_codePart_and_state
     (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
     (inscription? : Option SdkInscription)
@@ -3880,7 +3972,7 @@ theorem sdkGetLockingScript_withDerivedState_splits_codePart_and_state
       injection hEq with hT; subst hT
       exact sdkSerializeState_size_pos fields lookupVal stateTail hFieldsNe hState)
 
--- Wave 85 concrete `#guard` parity checks against `packages/runar-sdk/src/state.ts`:
+-- Wave 85 & Wave 89 concrete `#guard` parity checks against `packages/runar-sdk/src/state.ts`:
 #guard sdkEncodeNum2Bin8 42 == some (ByteArray.mk #[0x2a, 0, 0, 0, 0, 0, 0, 0])
 #guard sdkEncodeNum2Bin8 (-1) == some (ByteArray.mk #[0x01, 0, 0, 0, 0, 0, 0, 0x80])
 #guard sdkEncodeNum2Bin8 9223372036854775808 == none
@@ -3889,10 +3981,30 @@ theorem sdkGetLockingScript_withDerivedState_splits_codePart_and_state
 #guard sdkEncodeStateVal "boolean" (.bool false) == some (ByteArray.mk #[0x00])
 #guard sdkEncodeStateVal "ByteString" (.bytes (ByteArray.mk #[0x05])) == some (ByteArray.mk #[0x01, 0x05])
 #guard sdkEncodeStateVal "ByteString" (.bytes ByteArray.empty) == some (ByteArray.mk #[0x00])
+#guard sdkSerializeState
+    [{ name := "grid", type := "FixedArray<FixedArray<bigint, 2>, 2>", index := 0,
+       fixedArraySyntheticNames := ["grid__0", "grid__1", "grid__2", "grid__3"],
+       fixedArrayLeafType := some "bigint" }]
+    (fun nm => if nm == "grid" then some (.array [.array [.int 1, .int 2], .array [.int 3, .int 4]]) else none) ==
+  some (ByteArray.mk #[
+    1, 0, 0, 0, 0, 0, 0, 0,
+    2, 0, 0, 0, 0, 0, 0, 0,
+    3, 0, 0, 0, 0, 0, 0, 0,
+    4, 0, 0, 0, 0, 0, 0, 0])
+#guard sdkSerializeState
+    [{ name := "flags", type := "FixedArray<boolean, 2>", index := 0,
+       fixedArraySyntheticNames := ["flags__0", "flags__1"],
+       fixedArrayLeafType := some "boolean" }]
+    (fun nm =>
+      if nm == "flags" then some (.array [.bool false, .bool true])
+      else if nm == "flags__0" then some (.bool true)
+      else none) ==
+  some (ByteArray.mk #[0x01, 0x01])
 
 #audit_axioms sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
 #audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
 #audit_axioms sdkEncodeNum2Bin8_size
+#audit_axioms sdkEncodeStateField_size_pos
 #audit_axioms sdkSerializeState_size_pos
 #audit_axioms sdkGetLockingScript_withDerivedState_splits_codePart_and_state
 

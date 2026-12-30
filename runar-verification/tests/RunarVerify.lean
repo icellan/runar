@@ -1012,8 +1012,68 @@ private def parseInscriptionOpt (j : Lean.Json) :
       | some dBytes => return some { contentType := ct.toUTF8, data := dBytes }
       | none => throw s!"invalid hex in inscription.dataHex: {dHex}"
 
-/-- Wave 85: Optional `stateFields` + `stateValues` derivation in `--verify-deployed`
-matching `packages/runar-sdk/src/state.ts` `serializeState`. -/
+/-- Unwrap nested `FixedArray<..., N>` layers to recover the innermost scalar type
+(mirroring `unwrapFixedArrayLeaf` in `packages/runar-sdk/src/state.ts`). -/
+private def unwrapFixedArrayLeaf (ty : String) : String := Id.run do
+  let mut cur := ty.trimAscii.toString
+  for _ in List.range 16 do
+    if !cur.startsWith "FixedArray<" || !cur.endsWith ">" then
+      break
+    let chars := (cur.drop 11).dropEnd 1 |>.toString.toList
+    let mut depth : Nat := 0
+    let mut splitIdx : Option Nat := none
+    let n := chars.length
+    for revI in List.range n do
+      let idx := n - 1 - revI
+      match chars[idx]? with
+      | some '>' => depth := depth + 1
+      | some '<' => depth := depth - 1
+      | some ',' =>
+          if depth == 0 then
+            splitIdx := some idx
+            break
+      | _ => pure ()
+    match splitIdx with
+    | none => break
+    | some k =>
+        cur := (String.ofList (chars.take k)).trimAscii.toString
+  return cur
+
+/-- Recursively parse a scalar or nested `FixedArray` state value JSON node. -/
+private def parseStateValJson (fuel : Nat) (leafTy fieldLabel : String) (vj : Lean.Json) :
+    Except String CompSim.DeployedLockingScriptCapstone.SdkStateVal :=
+  match fuel with
+  | 0 => throw s!"stateValues.{fieldLabel}: FixedArray nesting depth exceeded"
+  | fuel' + 1 =>
+      match vj.getArr? with
+      | .ok arr => do
+          let mut elems : List CompSim.DeployedLockingScriptCapstone.SdkStateVal := []
+          for item in arr do
+            let ev ← parseStateValJson fuel' leafTy fieldLabel item
+            elems := elems ++ [ev]
+          return .array elems
+      | .error _ =>
+          if leafTy == "bigint" then
+            match vj.getInt? with
+            | .ok i => pure (.int i)
+            | .error _ => do
+                let s ← vj.getStr?
+                match s.toInt? with
+                | some i => pure (.int i)
+                | none => throw s!"invalid bigint stateValues.{fieldLabel}: {s}"
+          else if leafTy == "boolean" then do
+            let b ← vj.getBool?
+            pure (.bool b)
+          else do
+            let s ← vj.getStr?
+            let norm := normalizeHex s
+            if norm.isEmpty then pure (.bytes ByteArray.empty)
+            else match ANF.parseHex? norm with
+              | some bs => pure (.bytes bs)
+              | none => throw s!"invalid hex in stateValues.{fieldLabel}: {s}"
+
+/-- Wave 85 & Wave 89: Optional `stateFields` + `stateValues` derivation in `--verify-deployed`
+matching `packages/runar-sdk/src/state.ts` `serializeState` (both scalar and nested `FixedArray`). -/
 private def parseDerivedStateOpt (j : Lean.Json) : Except String (Option ByteArray) := do
   match getOptJsonField j "stateFields", getOptJsonField j "stateValues" with
   | some sfJ, some svJ =>
@@ -1024,35 +1084,39 @@ private def parseDerivedStateOpt (j : Lean.Json) : Except String (Option ByteArr
         let nm ← (← item.getObjVal? "name").getStr?
         let ty ← (← item.getObjVal? "type").getStr?
         let idx ← parseNatField item "index"
-        fields := fields ++ [{ name := nm, type := ty, index := idx }]
+        let (synthNames, leafTy?) ← match getOptJsonField item "fixedArray" with
+          | none => pure ([], none)
+          | some faJ => do
+              let snArr ← (← faJ.getObjVal? "syntheticNames").getArr?
+              let mut sns : List String := []
+              for snItem in snArr do
+                sns := sns ++ [← snItem.getStr?]
+              let unwrapped := unwrapFixedArrayLeaf ty
+              let elemTy ← match getOptJsonField faJ "elementType" with
+                | some etJ => etJ.getStr?
+                | none => pure unwrapped
+              let leaf := if ty.trimAscii.toString.startsWith "FixedArray<" then unwrapped else elemTy
+              pure (sns, some leaf)
+        fields := fields ++ [{
+          name := nm, type := ty, index := idx,
+          fixedArraySyntheticNames := synthNames,
+          fixedArrayLeafType := leafTy?
+        }]
       let mut vals : List (String × CompSim.DeployedLockingScriptCapstone.SdkStateVal) := []
       for f in fields do
-        let vj ← svJ.getObjVal? f.name
-        let parsed ←
-          if f.type == "bigint" then
-            match vj.getInt? with
-            | .ok i => pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.int i)
-            | .error _ =>
-                let s ← vj.getStr?
-                match s.toInt? with
-                | some i => pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.int i)
-                | none => throw s!"invalid bigint stateValues.{f.name}: {s}"
-          else if f.type == "boolean" then
-            let b ← vj.getBool?
-            pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.bool b)
-          else
-            let s ← vj.getStr?
-            let norm := normalizeHex s
-            if norm.isEmpty then pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.bytes ByteArray.empty)
-            else match ANF.parseHex? norm with
-              | some bs => pure (CompSim.DeployedLockingScriptCapstone.SdkStateVal.bytes bs)
-              | none => throw s!"invalid hex in stateValues.{f.name}: {s}"
-        vals := vals ++ [(f.name, parsed)]
+        let leafTy := f.fixedArrayLeafType.getD f.type
+        if let some vj := getOptJsonField svJ f.name then
+          let parsed ← parseStateValJson 16 leafTy f.name vj
+          vals := vals ++ [(f.name, parsed)]
+        for sn in f.fixedArraySyntheticNames do
+          if let some svj := getOptJsonField svJ sn then
+            let parsed ← parseStateValJson 16 leafTy sn svj
+            vals := vals ++ [(sn, parsed)]
       let lookup (nm : String) : Option CompSim.DeployedLockingScriptCapstone.SdkStateVal :=
         (vals.find? (fun kv => kv.1 == nm)).map Prod.snd
       match CompSim.DeployedLockingScriptCapstone.sdkSerializeState fields lookup with
       | some bs => return some bs
-      | none => throw "sdkSerializeState failed (out-of-range bigint or invalid fixed-width state field)"
+      | none => throw "sdkSerializeState failed (out-of-range bigint, missing FixedArray element, or invalid fixed-width state field)"
   | _, _ => return none
 
 /-- Translation-validate a concrete deployed locking script specification JSON against Lean's
@@ -1245,6 +1309,18 @@ private def runVerifyDeployedSelfChecks : Array String := Id.run do
   let rStateBad := verifyDeployedJson stateDerivedTampered false false false false true
   if rStateBad.ok then
     errs := errs.push "[verify-deployed] mismatched stateHex vs stateFields+stateValues was unexpectedly accepted"
+  -- Wave 89: nested `FixedArray` state derivation & cross-check
+  let fixedArrStateHex := "0100000000000000020000000000000003000000000000000400000000000000"
+  let fixedArrValid :=
+    "{\"name\":\"sample-fixedarray-state\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686a" ++ fixedArrStateHex ++ "\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateFields\":[{\"name\":\"grid\",\"type\":\"FixedArray<FixedArray<bigint, 2>, 2>\",\"index\":0,\"fixedArray\":{\"elementType\":\"FixedArray<bigint, 2>\",\"length\":2,\"syntheticNames\":[\"grid__0\",\"grid__1\",\"grid__2\",\"grid__3\"]}}],\"stateValues\":{\"grid\":[[\"1\",\"2\"],[\"3\",\"4\"]]},\"stateHex\":\"" ++ fixedArrStateHex ++ "\"}"
+  let rFaOk := verifyDeployedJson fixedArrValid false false false false true
+  if !rFaOk.ok || !rFaOk.assemblyMatch then
+    errs := errs.push s!"[verify-deployed] valid FixedArray stateFields derivation rejected: {rFaOk.error.getD "unknown"}"
+  let fixedArrTampered :=
+    "{\"name\":\"sample-fixedarray-tampered\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686a" ++ fixedArrStateHex ++ "\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateFields\":[{\"name\":\"grid\",\"type\":\"FixedArray<FixedArray<bigint, 2>, 2>\",\"index\":0,\"fixedArray\":{\"elementType\":\"FixedArray<bigint, 2>\",\"length\":2,\"syntheticNames\":[\"grid__0\",\"grid__1\",\"grid__2\",\"grid__3\"]}}],\"stateValues\":{\"grid\":[[\"1\",\"2\"],[\"3\",\"5\"]]},\"stateHex\":\"" ++ fixedArrStateHex ++ "\"}"
+  let rFaBad := verifyDeployedJson fixedArrTampered false false false false true
+  if rFaBad.ok then
+    errs := errs.push "[verify-deployed] tampered FixedArray stateValues was unexpectedly accepted"
   return errs
 
 private def constValueEq : ConstValue → ConstValue → Bool

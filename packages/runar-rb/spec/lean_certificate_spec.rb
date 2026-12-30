@@ -68,4 +68,38 @@ RSpec.describe Runar::SDK::LeanCertificateVerifier do
     expect(allowed.valid).to be(true)
     expect(allowed.coverage_level).to eq('direct-stateful-prefix')
   end
+
+  it 'builds Lean --verify-deployed specs including FixedArray state derivation (Wave 89)' do
+    tpl_hex = '00ab000400000000819c6951'
+    art = Runar::SDK::RunarArtifact.new(
+      version: 'runar-v0.4.4',
+      contract_name: 'SampleGrid',
+      script: tpl_hex,
+      abi: Runar::SDK::ABI.new(constructor_params: [Runar::SDK::ABIParam.new(name: 'tag', type: 'ByteString')]),
+      constructor_slots: [Runar::SDK::ConstructorSlot.new(param_index: 0, byte_offset: 0)],
+      code_sep_index_slots: [Runar::SDK::CodeSepIndexSlot.new(byte_offset: 2, code_sep_index: 1)],
+      code_part_len_slots: [Runar::SDK::CodePartLenSlot.new(byte_offset: 4)],
+      state_fields: [
+        Runar::SDK::StateField.new(
+          name: 'grid',
+          type: 'FixedArray<FixedArray<bigint, 2>, 2>',
+          index: 1,
+          initial_value: [[1, 2], [3, 4]],
+          fixed_array: {
+            element_type: 'FixedArray<bigint, 2>',
+            length: 2,
+            synthetic_names: %w[grid__0 grid__1 grid__2 grid__3]
+          }
+        )
+      ]
+    )
+    contract = Runar::SDK::RunarContract.new(art, ['aabbcc'])
+    spec = described_class.build_lean_deployed_verify_spec(contract, ['aabbcc'])
+    expect(spec['templateHex']).to eq(tpl_hex)
+    expect(spec['deployedHex']).to eq(contract.get_locking_script.downcase)
+    expect(spec['encodedConstructorArgs']).to eq(['03aabbcc'])
+    expect(spec['stateHex']).to eq('0100000000000000020000000000000003000000000000000400000000000000')
+    expect(spec['stateFields'][0]['fixedArray']['syntheticNames']).to eq(%w[grid__0 grid__1 grid__2 grid__3])
+    expect(spec['stateValues']['grid']).to eq([%w[1 2], %w[3 4]])
+  end
 end
