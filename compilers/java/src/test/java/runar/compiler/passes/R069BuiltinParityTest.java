@@ -73,6 +73,21 @@ class R069BuiltinParityTest {
         assertEquals(EXPECTED_RIGHT, PipelineTestSupport.hex(SRC_RIGHT, FILE));
     }
 
+    /** #320: pack used to emit nothing, so a padded unlocking argument passed through. */
+    @Test
+    void packLowersToTheMinimalEncoding() throws Exception {
+        String src = """
+            import { SmartContract, assert, pack } from 'runar-lang';
+
+            class Probe extends SmartContract {
+              constructor() { super(); }
+              public run(n: bigint, expected: ByteString) { assert(pack(n) === expected); }
+            }
+            """;
+        // OP_SWAP OP_BIN2NUM OP_SIZE OP_NUM2BIN OP_SWAP OP_EQUAL
+        assertEquals("7c8182807c87", PipelineTestSupport.hex(src, FILE));
+    }
+
     // ------------------------------------------------------------------
     // reverseBytes(data)
     // ------------------------------------------------------------------

@@ -251,6 +251,26 @@ export function int2str(_value: bigint, _byteLen: bigint): ByteString {
   return compilerStub('int2str');
 }
 
+/**
+ * The minimal script-number encoding of `value`, as Bitcoin Script pushes it:
+ * little-endian, sign in the top bit, no padding, and empty for 0. The result
+ * is minimal for ANY argument, including an unlocking argument the spender
+ * pushed with padding. Use `num2bin` for a fixed width.
+ * Compiles to: `OP_BIN2NUM OP_SIZE OP_NUM2BIN`
+ */
+export function pack(_value: bigint): ByteString {
+  return compilerStub('pack');
+}
+
+/**
+ * Decode a script number of any width. The inverse of `pack`; the same
+ * operation as `bin2num`.
+ * Compiles to: `OP_BIN2NUM`
+ */
+export function unpack(_data: ByteString): bigint {
+  return compilerStub('unpack');
+}
+
 // ---------------------------------------------------------------------------
 // Assertion
 // ---------------------------------------------------------------------------

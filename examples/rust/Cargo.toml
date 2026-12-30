@@ -241,6 +241,10 @@ name = "byte_builtins"
 path = "byte-builtins/ByteBuiltins_test.rs"
 
 [[test]]
+name = "pack_unpack"
+path = "pack-unpack/PackUnpack_test.rs"
+
+[[test]]
 name = "intent_prev_output_script"
 path = "intent-prev-output-script/IntentPrevOutputScript_test.rs"
 

@@ -417,12 +417,12 @@ class TestUnpack:
 
 
 # ---------------------------------------------------------------------------
-# Test: pack is a no-op
+# Test: pack is the minimal script-number encoding
 # ---------------------------------------------------------------------------
 
 class TestPack:
-    def test_is_no_op(self):
-        """pack() is a type-level cast and should be a no-op at the script level."""
+    def test_emits_minimal_encoding(self):
+        """#320: pack() is the minimal script-number encoding, not a cast."""
         program = ANFProgram(
             contract_name="PackTest",
             properties=[],
@@ -446,11 +446,9 @@ class TestPack:
         assert check is not None
 
         asm = _ops_to_string(check.ops)
-        # pack should NOT generate any conversion opcodes
-        assert "OP_BIN2NUM" not in asm, f"pack should be a no-op, but found OP_BIN2NUM: {asm}"
-        assert "OP_NUM2BIN" not in asm, f"pack should be a no-op, but found OP_NUM2BIN: {asm}"
+        assert 0 <= asm.find("OP_BIN2NUM") < asm.find("OP_SIZE") < asm.find("OP_NUM2BIN"), asm
         # Should not push a dummy PUSH(0) from unknown-function fallback
-        assert "PUSH(0)" not in asm, f"pack should alias the input, not push placeholder 0: {asm}"
+        assert "PUSH(0)" not in asm, f"pack should consume the input, not push placeholder 0: {asm}"
 
 
 # ---------------------------------------------------------------------------

@@ -2748,11 +2748,12 @@ const LowerCtx = struct {
         clamp,
         checkPreimage,
         deserializeState,
-        // R-069: `exit` and the `pack` / `toByteString` casts were absent from
+        // R-069: `exit`, `pack` and the `toByteString` cast were absent from
         // `builtin_map`, so contracts the other six tiers compile were
         // rejected here with InvalidBuiltin.
         exit_builtin,
         byte_string_cast,
+        pack,
         right,
         extractHashPrevouts,
         extractLocktime,
@@ -2895,7 +2896,7 @@ const LowerCtx = struct {
         .{ "checkPreimage", .checkPreimage },
         .{ "deserializeState", .deserializeState },
         .{ "exit", .exit_builtin },
-        .{ "pack", .byte_string_cast },
+        .{ "pack", .pack },
         .{ "toByteString", .byte_string_cast },
         .{ "right", .right },
         .{ "extractHashPrevouts", .extractHashPrevouts },
@@ -3040,6 +3041,7 @@ const LowerCtx = struct {
             .deserializeState => try self.lowerDeserializeState(bind_name, args),
             .exit_builtin => try self.lowerExitBuiltin(bind_name, args),
             .byte_string_cast => try self.lowerByteStringCast(bind_name, args),
+            .pack => try self.lowerPack(bind_name, args),
             .right => try self.lowerRight(bind_name, args),
             .extractHashPrevouts,
             .extractLocktime,
@@ -3857,12 +3859,29 @@ const LowerCtx = struct {
         self.trackDepth();
     }
 
-    /// `pack(v)` / `toByteString(v)` — type-level casts that emit no opcodes.
+    /// `toByteString(v)` — a type-level cast that emits no opcodes.
     /// The argument is brought to the top of the stack and its slot is renamed
-    /// to the binding, exactly as `05-stack-lower.ts` does for both names.
+    /// to the binding, exactly as `05-stack-lower.ts` does.
     fn lowerByteStringCast(self: *LowerCtx, bind_name: []const u8, args: []const []const u8) !void {
         if (args.len < 1) return LowerError.InvalidBuiltin;
         try self.bringToTopAuto(args[0]);
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, bind_name);
+        self.trackDepth();
+    }
+
+    /// pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+    /// cast: an unlocking argument is spender-chosen and may be padded, so
+    /// OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+    fn lowerPack(self: *LowerCtx, bind_name: []const u8, args: []const []const u8) !void {
+        if (args.len < 1) return LowerError.InvalidBuiltin;
+        try self.bringToTopAuto(args[0]);
+        try self.emitOp(.op_bin2num);
+        try self.emitOp(.op_size);
+        try self.stack.push(self.allocator, null);
+        self.trackDepth();
+        try self.emitOp(.op_num2bin);
+        _ = self.stack.pop();
         _ = self.stack.pop();
         try self.stack.push(self.allocator, bind_name);
         self.trackDepth();

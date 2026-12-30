@@ -550,6 +550,7 @@ fn byte_string_builtins_agree_with_the_emitter() {
                 "ByteString",
                 num2bin(&1000, 8),
             ),
+            bytes_case("pack", "pack", vec!["bigint"], vec![num_i(-1000)], "ByteString", pack(-1000)),
             {
                 let data = vec![0xe8, 0x03];
                 let want = bin2num(&data);

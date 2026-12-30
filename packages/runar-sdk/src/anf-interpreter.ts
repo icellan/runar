@@ -646,11 +646,11 @@ function evalValue(
       }
       // D12 BM-F6: a builtin's numeric operands are consumed by numeric
       // opcodes on chain, which abort on a non-minimal encoding (`1n >> 1n`
-      // leaves [0x00]) exactly as bin_op/unary_op operands do. The one
-      // exception is the VALUE operand of num2bin/int2str: OP_NUM2BIN
-      // re-encodes it and does not require it minimal.
+      // leaves [0x00]) exactly as bin_op/unary_op operands do. The exceptions
+      // are the VALUE operand of num2bin/int2str (OP_NUM2BIN re-encodes it)
+      // and of pack (#320: OP_BIN2NUM normalises it); neither needs it minimal.
       value.args.forEach((a, i) => {
-        if (i === 0 && (value.func === 'num2bin' || value.func === 'int2str')) return;
+        if (i === 0 && (value.func === 'num2bin' || value.func === 'int2str' || value.func === 'pack')) return;
         assertMinimalNumericOperand(scriptBytes[a], env[a], value.func);
       });
       return evalCall(
@@ -1264,6 +1264,8 @@ function evalCall(
       const len = Number(toBigInt(args[1]));
       return num2binHex(n, len);
     }
+    case 'pack': return packHex(toBigInt(args[0]));
+    case 'unpack': // same opcode, OP_BIN2NUM
     case 'bin2num': {
       return bin2numBigInt(String(args[0] ?? ''));
     }
@@ -1965,6 +1967,31 @@ function isTruthy(v: unknown): boolean {
 // Byte encoding helpers
 // ---------------------------------------------------------------------------
 
+/** The minimal script-number encoding of `n`, as little-endian bytes. */
+function minimalNumBytes(n: bigint): number[] {
+  const negative = n < 0n;
+  let abs = negative ? -n : n;
+
+  const bytes: number[] = [];
+  while (abs > 0n) {
+    bytes.push(Number(abs & 0xffn));
+    abs >>= 8n;
+  }
+  if (bytes.length > 0) {
+    if ((bytes[bytes.length - 1]! & 0x80) !== 0) {
+      bytes.push(negative ? 0x80 : 0x00);
+    } else if (negative) {
+      bytes[bytes.length - 1]! |= 0x80;
+    }
+  }
+  return bytes;
+}
+
+/** `pack(n)` -- OP_BIN2NUM OP_SIZE OP_NUM2BIN: the minimal encoding (#320). */
+function packHex(n: bigint): string {
+  return minimalNumBytes(n).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /**
  * `num2bin(n, byteLen)` — exactly what OP_NUM2BIN computes (NEW-013).
  *
@@ -1982,21 +2009,7 @@ function num2binHex(n: bigint, byteLen: number): string {
   // 1. Minimal BSV script-number encoding: little-endian magnitude with the
   //    sign in bit 7 of the top byte, growing one byte when magnitude data
   //    already occupies that bit.
-  const negative = n < 0n;
-  let abs = negative ? -n : n;
-
-  const bytes: number[] = [];
-  while (abs > 0n) {
-    bytes.push(Number(abs & 0xffn));
-    abs >>= 8n;
-  }
-  if (bytes.length > 0) {
-    if ((bytes[bytes.length - 1]! & 0x80) !== 0) {
-      bytes.push(negative ? 0x80 : 0x00);
-    } else if (negative) {
-      bytes[bytes.length - 1]! |= 0x80;
-    }
-  }
+  const bytes = minimalNumBytes(n);
 
   // 2a. Field too narrow for the value (or a negative size): OP_NUM2BIN
   //     aborts the script. D12 BM-F5: refuse the same way instead of the

@@ -179,6 +179,7 @@ test {
     _ = @import("./ec-unit/ECUnit_test.zig");
     _ = @import("./fixed-array-nested/Grid2x2_test.zig");
     _ = @import("./p256-wallet/P256Wallet_test.zig");
+    _ = @import("./pack-unpack/PackUnpack_test.zig");
     _ = @import("./p384-wallet/P384Wallet_test.zig");
     _ = @import("./add-data-output/DataOutputTest_test.zig");
     _ = @import("./private-helper-outputs/PrivateHelperOutputs_test.zig");

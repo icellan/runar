@@ -781,13 +781,13 @@ BuiltinFunction_Conv
     = 'num2bin'            /* num2bin(value: bigint, byteLen: bigint): ByteString */
     | 'bin2num'            /* bin2num(data: ByteString): bigint */
     | 'int2str'            /* int2str(value: bigint, byteLen: bigint): ByteString */
-    | 'pack'               /* pack(n: bigint): ByteString -- type-level cast from bigint to ByteString (no-op at script level) */
+    | 'pack'               /* pack(n: bigint): ByteString -- minimal script-number encoding of n */
     | 'unpack'             /* unpack(data: ByteString): bigint -- decode Script number */
     | 'bool'               /* bool(n: bigint): boolean -- convert integer to boolean */
     ;
 ```
 
-> **Note:** `pack` and `unpack` are compiler-internal builtins. They are NOT exported from `runar-lang` and cannot be imported by contract authors. The compiler uses them internally for type-level casts between `bigint` and `ByteString`.
+> **Note:** `pack(n)` is the minimal script-number encoding of `n`: little-endian, sign in the top bit, no padding, empty for `0`. It normalises its operand, so an unlocking argument pushed as `0500` packs to `05`. `unpack` accepts any width, so `unpack(pack(n)) == n` for every `n`, while `pack(unpack(b)) == b` only when `b` is already minimal.
 
 ### Math
 

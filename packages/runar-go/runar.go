@@ -970,6 +970,21 @@ func Bin2NumBig(data ByteString) *big.Int {
 	return mag
 }
 
+// Pack is the MINIMAL script-number encoding of v: little-endian, sign in the
+// top bit, no padding, and empty for 0. Compiles to
+// OP_BIN2NUM OP_SIZE OP_NUM2BIN, so the result is minimal even for an
+// unlocking argument the spender padded. Use Num2Bin for a fixed width.
+func Pack(v int64) ByteString {
+	n := big.NewInt(v)
+	return Num2BinBig(n, int64(anfMinimalNumLen(n)))
+}
+
+// Unpack decodes a script number of any width: the inverse of Pack and the
+// same operation as Bin2Num. Like Bin2Num it PANICS on a value outside int64.
+func Unpack(data ByteString) int64 {
+	return Bin2Num(data)
+}
+
 // BigintBig operator helpers. Go does not allow arithmetic/comparison
 // operators on *big.Int values, so contracts that type fields as
 // BigintBig cannot spell `a < b`, `a == b`, or `a % b` directly. These

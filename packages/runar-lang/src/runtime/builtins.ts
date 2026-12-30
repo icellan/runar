@@ -290,6 +290,16 @@ export function int2str(value: bigint, byteLen: bigint): ByteString {
   return num2bin(value, byteLen);
 }
 
+/** The minimal script-number encoding of `value` (empty for 0). */
+export function pack(value: bigint): ByteString {
+  return bytesToHex(encodeScriptNumber(value)) as ByteString;
+}
+
+/** Decode a script number of any width; the same operation as `bin2num`. */
+export function unpack(data: ByteString): bigint {
+  return bin2num(data);
+}
+
 // ---------------------------------------------------------------------------
 // Assertion (same as the stub — works at runtime)
 // ---------------------------------------------------------------------------

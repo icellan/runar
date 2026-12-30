@@ -784,6 +784,19 @@ module Runar
       negative ? -result : result
     end
 
+    # The MINIMAL script-number encoding of v, as hex (empty for 0). Lowers to
+    # OP_BIN2NUM OP_SIZE OP_NUM2BIN, so the result is minimal even for an
+    # unlocking argument the spender padded. Use num2bin for a fixed width.
+    def pack(v)
+      # Magnitude bits plus the sign bit, rounded up to whole bytes.
+      v.zero? ? '' : num2bin(v, (v.abs.bit_length / 8) + 1)
+    end
+
+    # Decode a script number of any width. Same operation as bin2num.
+    def unpack(data)
+      bin2num(data)
+    end
+
     # -- Test Helpers ----------------------------------------------------------
 
     # Return ALICE's real ECDSA test signature (DER-encoded hex).

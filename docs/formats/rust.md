@@ -381,6 +381,8 @@ Built-in functions use snake_case and take references for byte-type arguments:
 | `reverse_bytes(&data)` | `reverseBytes(data)` |
 | `num2bin(&n, size)` / `num2bin_big(&n, size)` | `num2bin(n, size)` |
 | `bin2num(&data)` / `bin_2_num(&data)` / `bin2num_big(&data)` | `bin2num(data)` |
+| `pack(n)` | `pack(n)` |
+| `unpack(data)` | `unpack(data)` |
 | `int2str(n, byte_len)` / `int_2_str(n, byte_len)` | `int2str(n, byteLen)` |
 | `to_byte_string("hex")` | `toByteString('hex')` |
 

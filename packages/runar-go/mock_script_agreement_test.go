@@ -283,6 +283,12 @@ func byteStringCases() []agreementCase {
 		{builtin: "bin2num", mock: "Bin2Num", argTys: []string{"ByteString"},
 			args: [][]byte{bs("\xe8\x03")}, retTy: "bigint",
 			want: numI(Bin2Num("\xe8\x03")), tamper: numI(Bin2Num("\xe8\x03") + 1)},
+		{builtin: "pack", mock: "Pack", argTys: []string{"bigint"},
+			args: [][]byte{numI(-1000)}, retTy: "ByteString",
+			want: bs(Pack(-1000)), tamper: tamperBS(Pack(-1000))},
+		{builtin: "unpack", mock: "Unpack", argTys: []string{"ByteString"},
+			args: [][]byte{bs("\xe8\x83")}, retTy: "bigint",
+			want: numI(Unpack("\xe8\x83")), tamper: numI(Unpack("\xe8\x83") + 1)},
 		// Num2BinBig / Bin2NumBig map to the SAME builtins as Num2Bin /
 		// Bin2Num (see parser_gocontract.go mapGoBuiltin), so they are
 		// separate mocks of the same emitter and get their own row — with a

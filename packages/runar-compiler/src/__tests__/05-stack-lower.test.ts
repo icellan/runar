@@ -387,7 +387,7 @@ describe('Pass 5: Stack Lower', () => {
       expect(opcodes).toContain('OP_BIN2NUM');
     });
 
-    it('pack() compiles without error (no-op type cast)', () => {
+    it('pack() compiles to OP_BIN2NUM OP_SIZE OP_NUM2BIN (#320)', () => {
       const source = `
         class C extends SmartContract {
           readonly x: bigint;
@@ -398,8 +398,9 @@ describe('Pass 5: Stack Lower', () => {
           }
         }
       `;
-      // Should not throw "Unknown builtin function"
-      expect(() => compileToStack(source)).not.toThrow();
+      const method = findStackMethod(compileToStack(source), 'm');
+      const opcodes = flattenOps(method.ops).filter(o => o.op === 'opcode').map(o => (o as { code: string }).code);
+      expect(opcodes.slice(0, 3)).toEqual(['OP_BIN2NUM', 'OP_SIZE', 'OP_NUM2BIN']);
     });
 
     it('toByteString() compiles without error (no-op identity)', () => {

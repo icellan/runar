@@ -15,6 +15,8 @@ import {
   reverseBytes,
   num2bin,
   bin2num,
+  pack,
+  unpack,
   int2str,
   assert,
   abs,
@@ -127,6 +129,11 @@ describe('compiler stubs throw at runtime', () => {
       expectCompilerError(() => num2bin(dummyBigint, dummyBigint), 'num2bin');
     });
 
+    it('pack and unpack throw', () => {
+      expectCompilerError(() => pack(dummyBigint), 'pack');
+      expectCompilerError(() => unpack(dummyBS), 'unpack');
+    });
+
     it('bin2num throws', () => {
       expectCompilerError(() => bin2num(dummyBS), 'bin2num');
     });
@@ -186,6 +193,8 @@ describe('builtins module exports', () => {
       reverseBytes,
       num2bin,
       bin2num,
+      pack,
+      unpack,
       int2str,
       assert,
       abs,

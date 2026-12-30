@@ -2600,7 +2600,26 @@ public final class StackLower {
                 lowerCheckMultiSig(bindingName, args, idx, lastUses);
                 return;
             }
-            if ("pack".equals(funcName) || "toByteString".equals(funcName)) {
+            // pack(n) is the MINIMAL script-number encoding of n (#320). It is not a
+            // cast: an unlocking argument is spender-chosen and may be padded, so
+            // OP_BIN2NUM normalises it first; OP_SIZE OP_NUM2BIN then yields those bytes.
+            if ("pack".equals(funcName)) {
+                if (!args.isEmpty()) {
+                    String arg = args.get(0);
+                    bringToTop(arg, isLastUse(arg, idx, lastUses));
+                    emitOp(new OpcodeOp("OP_BIN2NUM"));
+                    emitOp(new OpcodeOp("OP_SIZE"));
+                    sm.push("");
+                    trackDepth();
+                    emitOp(new OpcodeOp("OP_NUM2BIN"));
+                    sm.pop();
+                    sm.pop();
+                    sm.push(bindingName);
+                }
+                return;
+            }
+            // toByteString is a type-level cast: a no-op at the script level.
+            if ("toByteString".equals(funcName)) {
                 if (!args.isEmpty()) {
                     String arg = args.get(0);
                     bringToTop(arg, isLastUse(arg, idx, lastUses));

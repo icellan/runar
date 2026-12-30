@@ -67,8 +67,8 @@ function withLeadingCall(func: string, args: string[]): ANFProgram {
   ]);
 }
 
-/** Baseline captured before the guard landed; must not move. */
-const SOURCE_CONTROL_HEX = '7c00880087';
+/** Moved once, by #320: pack(x) emits OP_BIN2NUM OP_SIZE OP_NUM2BIN (818280). */
+const SOURCE_CONTROL_HEX = '7c81828000880087';
 
 const ZERO_ARG_BUILTINS = ['assert', 'exit', 'pack', 'toByteString'] as const;
 
@@ -160,7 +160,7 @@ export class Probe extends SmartContract {
       expect(scriptHex).toBe('559d51');
     });
 
-    it('pack(x) is byte-unchanged', () => {
+    it('pack(x) normalises x and nothing else (#320)', () => {
       const { scriptHex } = compileFromANF(
         prog([P('target', 'ByteString')], [P('x', 'bigint')], [
           { name: 't0', value: { kind: 'call', func: 'pack', args: ['x'] } } as unknown as ANFBinding,
@@ -172,7 +172,7 @@ export class Probe extends SmartContract {
         ]),
         { constructorArgs: { target: '0102' }, disableConstantFolding: true },
       );
-      expect(scriptHex).toBe('0201029d51');
+      expect(scriptHex).toBe('8182800201029d51');
     });
 
     it('toByteString(x) is byte-unchanged', () => {
@@ -190,7 +190,7 @@ export class Probe extends SmartContract {
       expect(scriptHex).toBe('0201029d51');
     });
 
-    it('a real source contract using assert / pack / toByteString is byte-unchanged', () => {
+    it('a real source contract using assert / pack / toByteString compiles to the pinned bytes', () => {
       const src = `
 import { SmartContract, ByteString, assert, pack, toByteString } from 'runar-lang';
 export class Probe extends SmartContract {

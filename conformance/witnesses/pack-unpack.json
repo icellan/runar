@@ -1,0 +1,73 @@
+{
+  "fixture": "pack-unpack",
+  "_note": "#320. Expected bytes are written by hand from the script-number format, not taken from compiler output. Unlock arguments here are minimal; the padded-argument case (n pushed as 0500), which is the bug, needs raw pushes and is executed by conformance/negatives/i320-pack-minimal-encoding-parity.test.ts.",
+  "goldenHashes": {
+    "expected-script.hex": "7ae0c8569bcb83865de1b3c0ed4b6e3bc83d080bba65649dbc6edccc6cf61042",
+    "expected-ir.json": "aa6f539d93805afeb3c79bd5475a93703d5755c21f26e6af457c9b3013db3102"
+  },
+  "constructorArgs": {
+    "suffix": "0xaa"
+  },
+  "spends": [
+    {
+      "method": "checkPack",
+      "args": ["5n", "0x05aa"],
+      "expect": "accept",
+      "note": "5 is 05"
+    },
+    {
+      "method": "checkPack",
+      "args": ["5n", "0x0500aa"],
+      "expect": "reject",
+      "note": "0500 also decodes to 5, but it is not the minimal encoding"
+    },
+    {
+      "method": "checkPack",
+      "args": ["0n", "0xaa"],
+      "expect": "accept",
+      "note": "0 is the empty string"
+    },
+    {
+      "method": "checkPack",
+      "args": ["0n", "0x00aa"],
+      "expect": "reject",
+      "note": "0 is not a zero byte"
+    },
+    {
+      "method": "checkPack",
+      "args": ["128n", "0x8000aa"],
+      "expect": "accept",
+      "note": "128 needs a second byte for the sign"
+    },
+    {
+      "method": "checkPack",
+      "args": ["-128n", "0x8080aa"],
+      "expect": "accept",
+      "note": "-128 carries the sign in that byte"
+    },
+    {
+      "method": "checkPack",
+      "args": ["128n", "0x80aa"],
+      "expect": "reject",
+      "note": "a lone 80 is negative zero"
+    },
+    {
+      "method": "checkUnpack",
+      "args": ["0x0500", "5n"],
+      "expect": "accept",
+      "note": "unpack takes any width"
+    },
+    {
+      "method": "checkUnpack",
+      "args": ["0x0080", "0n"],
+      "expect": "accept",
+      "note": "padded negative zero is 0"
+    },
+    {
+      "method": "checkUnpack",
+      "args": ["0x85", "5n"],
+      "expect": "reject",
+      "note": "85 is -5: the sign bit is read"
+    }
+  ]
+}
