@@ -183,6 +183,30 @@ class EmitResult:
     raw_script_spans: list[RawScriptSpan] = field(default_factory=list)
 
 
+def _count_opcodes(raw: bytes) -> int:
+    """Number of script opcodes in a raw byte span, a push with its data
+    counting as one.
+
+    This is the parse every script interpreter does, so it is what the source
+    map's opcode index has to agree with (F-0197). The span may be any bytes: a
+    push whose length or data runs past the end of the span counts as one
+    opcode and takes the rest of it.
+    """
+    count = 0
+    i = 0
+    while i < len(raw):
+        op = raw[i]
+        i += 1
+        count += 1
+        if 0x01 <= op <= 0x4B:
+            i += op
+        elif op in (0x4C, 0x4D, 0x4E):
+            # OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+            len_bytes = 1 << (op - 0x4C)
+            i += len_bytes + int.from_bytes(raw[i:i + len_bytes], "little")
+    return count
+
+
 # ---------------------------------------------------------------------------
 # Emit context
 # ---------------------------------------------------------------------------
@@ -268,6 +292,9 @@ class _EmitContext:
         honest about the opacity. A RawScriptSpan capturing the span's
         offset, length, and declared stack-effect arities is recorded so the
         static analyzer can treat the span as one opaque stack-effect step.
+
+        The source map gets one entry for the span, at its first opcode; the
+        opcode index then moves past every opcode in the span (F-0197).
         """
         if len(raw) == 0:
             return
@@ -275,7 +302,7 @@ class _EmitContext:
         self._record_source_mapping()
         self.append_hex(raw.hex())
         self.append_asm(f"<raw {len(raw)} bytes>")
-        self._advance_opcode_index()
+        self.opcode_index += _count_opcodes(raw)
         self.raw_script_spans.append(RawScriptSpan(
             offset=offset,
             length=len(raw),

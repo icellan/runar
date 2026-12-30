@@ -1,73 +1,73 @@
 {
   "mappings": [
     {
-      "opcodeIndex": 111,
+      "opcodeIndex": 428,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 13,
       "column": 4
     },
     {
-      "opcodeIndex": 112,
+      "opcodeIndex": 429,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 13,
       "column": 4
     },
     {
-      "opcodeIndex": 113,
+      "opcodeIndex": 430,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 13,
       "column": 4
     },
     {
-      "opcodeIndex": 114,
+      "opcodeIndex": 431,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 13,
       "column": 4
     },
     {
-      "opcodeIndex": 336,
+      "opcodeIndex": 970,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 18,
       "column": 4
     },
     {
-      "opcodeIndex": 337,
+      "opcodeIndex": 971,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 18,
       "column": 4
     },
     {
-      "opcodeIndex": 338,
+      "opcodeIndex": 972,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 18,
       "column": 4
     },
     {
-      "opcodeIndex": 339,
+      "opcodeIndex": 973,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 18,
       "column": 4
     },
     {
-      "opcodeIndex": 340,
+      "opcodeIndex": 974,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 19,
       "column": 4
     },
     {
-      "opcodeIndex": 341,
+      "opcodeIndex": 975,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 19,
       "column": 4
     },
     {
-      "opcodeIndex": 342,
+      "opcodeIndex": 976,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 19,
       "column": 4
     },
     {
-      "opcodeIndex": 343,
+      "opcodeIndex": 977,
       "sourceFile": "examples/ruby/stateful-counter/Counter.runar.rb",
       "line": 19,
       "column": 4

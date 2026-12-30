@@ -408,3 +408,84 @@ describe('debug opcode count reads OP_PUSHDATA4 length unsigned (F-0078)', () =>
     expect(status).not.toBe(0);
   }, WALL_CAP_MS + 10_000);
 });
+
+// ---------------------------------------------------------------------------
+// F-0197: the compiler counted a whole raw byte span (the checkPreimage binding
+// block, an asm() body) as one opcode in the source map, so every mapping after
+// it pointed too early: a breakpoint on a statement fired inside the preimage
+// check that runs before it.
+//
+// Proves: on artifacts written by the real compiler, a file:line breakpoint
+// after a multi-opcode asm() body stops on the opcodes of that line, and one on
+// the statement after a checkPreimage binding block does not stop inside it.
+// Does not prove: the maps of the other six compilers (each has an F-0197 test).
+// ---------------------------------------------------------------------------
+describe('debug maps source lines after a raw span (F-0197)', () => {
+  const HERE = path.dirname(fileURLToPath(import.meta.url));
+  const ROOT = path.resolve(HERE, '../../../..');
+  const CLI = path.join(ROOT, 'packages/runar-cli/src/bin.ts');
+
+  function loader(): string {
+    for (const p of [
+      path.join(ROOT, 'conformance/node_modules/tsx/dist/loader.mjs'),
+      path.join(ROOT, 'node_modules/tsx/dist/loader.mjs'),
+    ]) {
+      if (fs.existsSync(p)) return pathToFileURL(p).href;
+    }
+    throw new Error('no tsx loader');
+  }
+
+  /** Compile `file` with the real CLI, then debug it with one breakpoint and one `continue`. */
+  function breakAt(file: string, source: string, line: number, unlock: string) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-debug-raw-'));
+    try {
+      fs.writeFileSync(path.join(dir, file), source);
+      const cli = (args: string[], input = '') => spawnSync(process.execPath, ['--import', loader(), CLI, ...args], {
+        cwd: ROOT, input, encoding: 'utf-8', timeout: 120_000,
+      });
+      const compiled = cli(['compile', path.join(dir, file), '-o', dir]);
+      const artifactPath = path.join(dir, file.replace(/\.runar\.ts$/, '.runar.json'));
+      expect(fs.existsSync(artifactPath), `${compiled.stdout}${compiled.stderr}`).toBe(true);
+      const artifact = JSON.parse(fs.readFileSync(artifactPath, 'utf-8'));
+      const mapped = artifact.sourceMap.mappings.find((m: { line: number }) => m.line === line);
+      const res = cli(['debug', artifactPath, '--unlock', unlock, '--break', `${mapped.sourceFile}:${line}`], 'c\nq\n');
+      const lines = `${res.stdout ?? ''}${res.stderr ?? ''}`.split('\n');
+      const hit = lines.findIndex((l) => l.includes('Hit breakpoint 1'));
+      return { out: lines.join('\n'), artifact, stop: hit < 0 ? null : lines[hit + 1]! };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('a breakpoint after an asm() body stops on the opcodes of its line', () => {
+    const source = [
+      "import { UnsafeSmartContract, asm, assert } from 'runar-lang';",
+      'class AfterAsm extends UnsafeSmartContract {',
+      '  constructor() { super(); }',
+      '  public unlock(x: bigint) {',
+      "    asm({ body: '0351525375515275', in_arity: 0, out_arity: 1 });",
+      '    assert(x > 5n);',
+      "    asm({ body: '51', in_arity: 0, out_arity: 1 });",
+      '  }',
+      '}',
+    ].join('\n');
+    const { out, artifact, stop } = breakAt('AfterAsm.runar.ts', source, 6, '57');
+    // The asm() body is bytes 0 to 7; the first opcode of line 6 is byte 8.
+    expect(artifact.rawScriptSpans[0]).toMatchObject({ offset: 0, length: 8 });
+    expect(stop, out).toMatch(/\[0008\]/);
+  }, 150_000);
+
+  it('a breakpoint after the preimage check does not stop inside it', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'examples/ts/stateful-counter/Counter.runar.ts'), 'utf-8');
+    const line = source.split('\n').findIndex((l) => l.includes('this.count++;')) + 1;
+    // Selector 0 (increment) over dummy arguments: the binding block runs and
+    // then fails on its last opcode, before any opcode of `this.count++`.
+    const { out, artifact, stop } = breakAt('Counter.runar.ts', source, line, '51'.repeat(6) + '00');
+    const span = artifact.rawScriptSpans[0];
+    expect(out).toContain('Breakpoint 1');
+    expect(stop, out).toBeNull();
+    const failedAt = /ERR \[([0-9a-f]+)\] OP_CHECKSIGVERIFY/.exec(out);
+    expect(failedAt, out).not.toBeNull();
+    expect(parseInt(failedAt![1]!, 16)).toBe(span.offset + span.length - 1);
+  }, 150_000);
+});

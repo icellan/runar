@@ -294,6 +294,36 @@ func (ctx *emitContext) emitPlaceholder(paramIndex int) {
 	})
 }
 
+// countOpcodes returns the number of script opcodes in a raw byte span, a push
+// with its data counting as one. This is the parse every script interpreter
+// does, so it is what the source map's opcodeIndex has to agree with (F-0197).
+// The span may be any bytes: a push whose length or data runs past the end of
+// the span counts as one opcode and takes the rest of it.
+func countOpcodes(b []byte) int {
+	count := 0
+	for i := uint64(0); i < uint64(len(b)); count++ {
+		op := b[i]
+		i++
+		lenBytes := uint64(0) // OP_PUSHDATA1/2/4: little-endian length bytes
+		switch {
+		case op >= 0x01 && op <= 0x4b:
+			i += uint64(op)
+		case op == 0x4c:
+			lenBytes = 1
+		case op == 0x4d:
+			lenBytes = 2
+		case op == 0x4e:
+			lenBytes = 4
+		}
+		dataLen := uint64(0)
+		for k := uint64(0); k < lenBytes && i+k < uint64(len(b)); k++ {
+			dataLen |= uint64(b[i+k]) << (8 * k)
+		}
+		i += lenBytes + dataLen
+	}
+	return count
+}
+
 // emitRawBytes writes a verbatim byte span emitted by a raw_bytes StackOp.
 //
 // No re-encoding takes place — the bytes go out as supplied. The ASM column
@@ -301,6 +331,9 @@ func (ctx *emitContext) emitPlaceholder(paramIndex int) {
 // opacity. A RawScriptSpan capturing the span's offset, length, and declared
 // stack-effect arities is recorded so the static analyzer can treat the span
 // as one opaque stack-effect step.
+//
+// The source map gets one entry for the span, at its first opcode; the opcode
+// index then moves past every opcode in the span (F-0197).
 func (ctx *emitContext) emitRawBytes(bytes []byte, inArity, outArity int) {
 	if len(bytes) == 0 {
 		return
@@ -309,7 +342,7 @@ func (ctx *emitContext) emitRawBytes(bytes []byte, inArity, outArity int) {
 	ctx.recordSourceMapping()
 	ctx.appendHex(hex.EncodeToString(bytes))
 	ctx.appendAsm(fmt.Sprintf("<raw %d bytes>", len(bytes)))
-	ctx.nextOpcodeIndex()
+	ctx.opcodeIndex += countOpcodes(bytes)
 	ctx.rawScriptSpans = append(ctx.rawScriptSpans, RawScriptSpan{
 		Offset:   offset,
 		Length:   len(bytes),

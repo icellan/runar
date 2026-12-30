@@ -45,6 +45,14 @@ keeps the script it was created with. This list is not complete.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
 
+### All compilers: source map positions after a raw byte span (F-0197)
+
+- Fixed: `opcodeIndex` in the source map counted a raw byte span as one opcode. The span can be the `checkPreimage`
+  binding block, which holds 318 opcodes, or the body of an `asm()` call. Every mapping after such a span pointed too
+  early, so `runar debug` showed the wrong source line and stopped at breakpoints in the wrong method. All seven
+  compilers now count each opcode in the span. Script bytes do not change.
+- Recompile a stateful contract to get a correct source map. An artifact from an earlier compiler keeps its old map.
+
 ### Release and packaging (F-0213, F-0285, F-0287, F-0295)
 
 - `runar init` (TypeScript) depends on the `runar-*` release line of the CLI that wrote the project, not `^0.5.0`, and

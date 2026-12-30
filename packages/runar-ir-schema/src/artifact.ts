@@ -57,6 +57,7 @@ export interface ABI {
 // ---------------------------------------------------------------------------
 
 export interface SourceMapping {
+  /** 0-based index of the opcode in the script; opcodes inside a raw span count too (F-0197). */
   opcodeIndex: number;
   sourceFile: string;
   line: number;

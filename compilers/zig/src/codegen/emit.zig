@@ -30,6 +30,37 @@ pub const CodePartLenFixup = struct {
     delta: i64,
 };
 
+/// Number of script opcodes in a raw byte span, a push with its data counting
+/// as one. This is the parse every script interpreter does, so it is what the
+/// source map's opcode index has to agree with (F-0197). The span may be any
+/// bytes: a push whose length or data runs past the end of the span counts as
+/// one opcode and takes the rest of it.
+fn countOpcodes(bytes: []const u8) u32 {
+    var count: u32 = 0;
+    var i: u64 = 0;
+    while (i < bytes.len) {
+        const op = bytes[@intCast(i)];
+        i += 1;
+        count += 1;
+        // OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+        const len_bytes: u64 = switch (op) {
+            0x4c => 1,
+            0x4d => 2,
+            0x4e => 4,
+            else => 0,
+        };
+        var data_len: u64 = if (op >= 0x01 and op <= 0x4b) op else 0;
+        var k: u64 = len_bytes;
+        while (k > 0) {
+            k -= 1;
+            const b: u64 = if (i + k < bytes.len) bytes[@intCast(i + k)] else 0;
+            data_len = (data_len << 8) | b;
+        }
+        i += len_bytes + data_len;
+    }
+    return count;
+}
+
 pub const EmitContext = struct {
     /// Raw script bytes accumulated during emission.
     script_bytes: std.ArrayListUnmanaged(u8) = .empty,
@@ -57,7 +88,8 @@ pub const EmitContext = struct {
     source_map: std.ArrayListUnmanaged(types.SourceMapping) = .empty,
     /// Pending source location to record on the next emitted opcode.
     pending_source_loc: ?types.SourceLocation = null,
-    /// Current opcode index (incremented per emitted instruction).
+    /// Current opcode index: script opcodes emitted so far, a push counting as
+    /// one and a raw_bytes span as many as it holds.
     opcode_index: u32 = 0,
     /// R-095 — verify_code_part_len length fields awaiting back-patch.
     code_part_len_fixups: std.ArrayListUnmanaged(CodePartLenFixup) = .empty,
@@ -256,13 +288,16 @@ pub const EmitContext = struct {
     /// honest about the opacity. A RawScriptSpan capturing (offset, length,
     /// in_arity, out_arity) is recorded so the static analyzer can treat the
     /// span as one opaque stack-effect step.
+    ///
+    /// The source map gets one entry for the span, at its first opcode; the
+    /// opcode index then moves past every opcode in the span (F-0197).
     pub fn emitRawBytes(self: *EmitContext, bytes: []const u8, in_arity: i32, out_arity: i32) !void {
         if (bytes.len == 0) return;
         const offset = self.byte_offset;
         try self.recordSourceMapping();
         try self.script_bytes.appendSlice(self.allocator, bytes);
         self.byte_offset += @intCast(bytes.len);
-        self.opcode_index += 1;
+        self.opcode_index += countOpcodes(bytes);
         const asm_str = try std.fmt.allocPrint(self.allocator, "<raw {d} bytes>", .{bytes.len});
         try self.owned_asm_parts.append(self.allocator, asm_str);
         try self.asm_parts.append(self.allocator, asm_str);
@@ -2548,6 +2583,51 @@ test "emit raw_script round-trip writes bytes verbatim and records a span" {
     try std.testing.expectEqual(@as(u32, raw_hex.len / 2), span.length);
     try std.testing.expectEqual(@as(i32, 0), span.in_arity);
     try std.testing.expectEqual(@as(i32, 1), span.out_arity);
+}
+
+// F-0197: the source map's opcode index counted a whole raw byte span (the
+// checkPreimage binding block, an asm() body) as one opcode, while every
+// consumer counts script opcodes, so every later mapping pointed too early.
+//
+// What this proves: the op after a raw span gets the index of the opcode it is
+// in the script, for pushes of every encoding and for truncated bodies. The
+// same table is in all seven tiers.
+// What it does not prove: the other tiers, or the line/column of a mapping.
+test "F-0197: a raw span advances the opcode index by the opcodes it holds" {
+    const allocator = std.testing.allocator;
+    const Span = struct { hex: []const u8, count: u32 };
+    const spans = [_]Span{
+        .{ .hex = "51", .count = 1 },
+        .{ .hex = "515293", .count = 3 },
+        .{ .hex = "004f75", .count = 3 },
+        .{ .hex = "0351525375", .count = 2 }, // direct push whose data looks like opcodes
+        .{ .hex = "4c02515175", .count = 2 },
+        .{ .hex = "4d0200515175", .count = 2 },
+        .{ .hex = "4e02000000515175", .count = 2 },
+        .{ .hex = "055151", .count = 1 }, // truncated pushes run to the end of the span
+        .{ .hex = "514c", .count = 2 },
+        .{ .hex = "4d01", .count = 1 },
+        .{ .hex = "4dffff51", .count = 1 },
+        .{ .hex = "4e0000", .count = 1 },
+        .{ .hex = "4effffffff51", .count = 1 },
+    };
+    for (spans) |span| {
+        const bytes = try opcodes.hexToBytes(allocator, span.hex);
+        defer allocator.free(bytes);
+        var ctx = EmitContext.init(allocator);
+        defer ctx.deinit();
+
+        ctx.pending_source_loc = .{ .file = "C.runar.ts", .line = 1, .column = 1 };
+        try emitStackInstruction(&ctx, .{ .raw_bytes = .{ .bytes = bytes, .in_arity = 0, .out_arity = 0 } });
+        ctx.pending_source_loc = .{ .file = "C.runar.ts", .line = 2, .column = 1 };
+        try emitStackInstruction(&ctx, .{ .op = .op_add });
+
+        // One mapping for the whole span, at its first opcode.
+        const map = ctx.source_map.items;
+        try std.testing.expectEqual(@as(usize, 2), map.len);
+        try std.testing.expectEqual(@as(u32, 0), map[0].opcode_index);
+        try std.testing.expectEqual(span.count, map[1].opcode_index);
+    }
 }
 
 test "formatBuildTimestamp - matches Go time.RFC3339 in UTC" {

@@ -168,7 +168,7 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, t
 
 | Field | Type | Description |
 |---|---|---|
-| `opcodeIndex` | `number` | Index of the opcode in the compiled script |
+| `opcodeIndex` | `number` | 0-based index of the opcode in the compiled script, a push with its data counting as one. Every opcode of `script` counts, also those in a `rawScriptSpans` range (section 3.17) and those in a branch that is not taken. A raw span has at most one mapping, at its first opcode |
 | `sourceFile` | `string` | Source file name |
 | `line` | `number` | 1-based line number in source |
 | `column` | `number` | 0-based column in source |
@@ -291,7 +291,7 @@ Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset`
 ### 3.17 `rawScriptSpans`
 
 - **Type**: `RawScriptSpan[]`
-- **Required**: No (present only when the contract uses `asm(...)`)
+- **Required**: No (present only when the script has a raw span: a `checkPreimage` binding block or an `asm(...)` body)
 - **Description**: Byte ranges produced by `raw_script` ANF nodes. These bytes are opaque: the stack analyzer cannot model their effect and relies on the declared arity, so a consumer must treat these ranges as unanalysable rather than as ordinary script.
 
 ### 3.18 `unsoundPrimitives`

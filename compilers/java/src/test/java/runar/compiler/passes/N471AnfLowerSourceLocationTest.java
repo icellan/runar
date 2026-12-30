@@ -99,9 +99,11 @@ class N471AnfLowerSourceLocationTest {
      * TS reference map runs: {firstOpcode, lastOpcode, line, column}.
      * #180 / #213 (PR B): re-pinned from the TS tier; every opcode moved by +6
      * for the `_changePKH` entry width gate.
+     * F-0197: re-pinned again, +317: the checkPreimage binding block counts
+     * as the 318 opcodes it holds, not as one.
      */
     private static final int[][] TS_RUNS = {
-        {108, 111, 17, 4}, {112, 174, 12, 4}, {175, 175, 13, 4}, {178, 180, 18, 4},
+        {425, 428, 17, 4}, {429, 491, 12, 4}, {492, 492, 13, 4}, {495, 497, 18, 4},
     };
 
     private static final Pattern MAPPING = Pattern.compile(

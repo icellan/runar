@@ -63,475 +63,475 @@
       "sourceMap": {
         "mappings": [
           {
-            "opcodeIndex": 108,
+            "opcodeIndex": 425,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 32,
             "column": 4
           },
           {
-            "opcodeIndex": 109,
+            "opcodeIndex": 426,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 32,
             "column": 4
           },
           {
-            "opcodeIndex": 110,
+            "opcodeIndex": 427,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 32,
             "column": 4
           },
           {
-            "opcodeIndex": 111,
+            "opcodeIndex": 428,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 32,
             "column": 4
           },
           {
-            "opcodeIndex": 112,
+            "opcodeIndex": 429,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 113,
+            "opcodeIndex": 430,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 114,
+            "opcodeIndex": 431,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 115,
+            "opcodeIndex": 432,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 116,
+            "opcodeIndex": 433,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 117,
+            "opcodeIndex": 434,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 118,
+            "opcodeIndex": 435,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 119,
+            "opcodeIndex": 436,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 120,
+            "opcodeIndex": 437,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 121,
+            "opcodeIndex": 438,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 122,
+            "opcodeIndex": 439,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 123,
+            "opcodeIndex": 440,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 124,
+            "opcodeIndex": 441,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 125,
+            "opcodeIndex": 442,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 126,
+            "opcodeIndex": 443,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 127,
+            "opcodeIndex": 444,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 128,
+            "opcodeIndex": 445,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 129,
+            "opcodeIndex": 446,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 130,
+            "opcodeIndex": 447,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 131,
+            "opcodeIndex": 448,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 132,
+            "opcodeIndex": 449,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 133,
+            "opcodeIndex": 450,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 134,
+            "opcodeIndex": 451,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 135,
+            "opcodeIndex": 452,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 136,
+            "opcodeIndex": 453,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 137,
+            "opcodeIndex": 454,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 138,
+            "opcodeIndex": 455,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 139,
+            "opcodeIndex": 456,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 140,
+            "opcodeIndex": 457,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 141,
+            "opcodeIndex": 458,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 142,
+            "opcodeIndex": 459,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 143,
+            "opcodeIndex": 460,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 144,
+            "opcodeIndex": 461,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 145,
+            "opcodeIndex": 462,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 146,
+            "opcodeIndex": 463,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 147,
+            "opcodeIndex": 464,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 148,
+            "opcodeIndex": 465,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 149,
+            "opcodeIndex": 466,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 150,
+            "opcodeIndex": 467,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 151,
+            "opcodeIndex": 468,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 152,
+            "opcodeIndex": 469,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 153,
+            "opcodeIndex": 470,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 154,
+            "opcodeIndex": 471,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 155,
+            "opcodeIndex": 472,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 156,
+            "opcodeIndex": 473,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 157,
+            "opcodeIndex": 474,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 158,
+            "opcodeIndex": 475,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 159,
+            "opcodeIndex": 476,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 160,
+            "opcodeIndex": 477,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 161,
+            "opcodeIndex": 478,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 162,
+            "opcodeIndex": 479,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 163,
+            "opcodeIndex": 480,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 164,
+            "opcodeIndex": 481,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 165,
+            "opcodeIndex": 482,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 166,
+            "opcodeIndex": 483,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 167,
+            "opcodeIndex": 484,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 168,
+            "opcodeIndex": 485,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 169,
+            "opcodeIndex": 486,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 170,
+            "opcodeIndex": 487,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 171,
+            "opcodeIndex": 488,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 172,
+            "opcodeIndex": 489,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 173,
+            "opcodeIndex": 490,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 174,
+            "opcodeIndex": 491,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 175,
+            "opcodeIndex": 492,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 176,
+            "opcodeIndex": 493,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 177,
+            "opcodeIndex": 494,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 178,
+            "opcodeIndex": 495,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 179,
+            "opcodeIndex": 496,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 180,
+            "opcodeIndex": 497,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 181,
+            "opcodeIndex": 498,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 182,
+            "opcodeIndex": 499,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 183,
+            "opcodeIndex": 500,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 184,
+            "opcodeIndex": 501,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 185,
+            "opcodeIndex": 502,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4
           },
           {
-            "opcodeIndex": 186,
+            "opcodeIndex": 503,
             "sourceFile": "MergeCounter.runar.ts",
             "line": 33,
             "column": 4

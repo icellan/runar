@@ -526,6 +526,33 @@ public final class Emit {
     // EmitContext
     // ------------------------------------------------------------------
 
+    /**
+     * Number of script opcodes in a raw byte span, a push with its data counting
+     * as one. This is the parse every script interpreter does, so it is what the
+     * source map's opcode index has to agree with (F-0197). The span may be any
+     * bytes: a push whose length or data runs past the end of the span counts as
+     * one opcode and takes the rest of it.
+     */
+    private static int countOpcodes(byte[] bytes) {
+        int count = 0;
+        // long: an OP_PUSHDATA4 length is unsigned 32-bit.
+        for (long i = 0; i < bytes.length; count++) {
+            int op = bytes[(int) i++] & 0xff;
+            if (op >= 0x01 && op <= 0x4b) {
+                i += op;
+                continue;
+            }
+            // OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+            int lenBytes = op == 0x4c ? 1 : op == 0x4d ? 2 : op == 0x4e ? 4 : 0;
+            long len = 0;
+            for (int k = 0; k < lenBytes && i + k < bytes.length; k++) {
+                len |= (bytes[(int) i + k] & 0xffL) << (8 * k);
+            }
+            i += lenBytes + len;
+        }
+        return count;
+    }
+
     private static final class Ctx {
         final StringBuilder hex = new StringBuilder();
         /** N-152: one entry per emitted opcode/push, the artifact's {@code asm} column. */
@@ -639,6 +666,9 @@ public final class Emit {
          * the span's offset, length, and declared stack-effect arities
          * is recorded so the static analyzer can treat the span as one
          * opaque stack-effect step.
+         *
+         * <p>The source map gets one entry for the span, at its first opcode;
+         * the opcode index then moves past every opcode in the span (F-0197).
          */
         void emitRawBytes(byte[] bytes, int inArity, int outArity) {
             if (bytes == null || bytes.length == 0) return;
@@ -647,7 +677,7 @@ public final class Emit {
             appendHex(bytesToHex(bytes));
             asmParts.add("<raw " + bytes.length + " bytes>");
             rawScriptSpans.add(new RawScriptSpan(offset, bytes.length, inArity, outArity));
-            opcodeIndex++;
+            opcodeIndex += countOpcodes(bytes);
         }
 
         /**

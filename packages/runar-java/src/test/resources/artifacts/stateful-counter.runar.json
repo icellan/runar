@@ -84,73 +84,73 @@
   "sourceMap": {
     "mappings": [
       {
-        "opcodeIndex": 111,
+        "opcodeIndex": 428,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 112,
+        "opcodeIndex": 429,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 113,
+        "opcodeIndex": 430,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 114,
+        "opcodeIndex": 431,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 336,
+        "opcodeIndex": 970,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 337,
+        "opcodeIndex": 971,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 338,
+        "opcodeIndex": 972,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 339,
+        "opcodeIndex": 973,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 340,
+        "opcodeIndex": 974,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8
       },
       {
-        "opcodeIndex": 341,
+        "opcodeIndex": 975,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8
       },
       {
-        "opcodeIndex": 342,
+        "opcodeIndex": 976,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8
       },
       {
-        "opcodeIndex": 343,
+        "opcodeIndex": 977,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8

@@ -416,6 +416,32 @@ module RunarCompiler
       OPCODES[name]
     end
 
+    # Number of script opcodes in a raw byte span, a push with its data counting
+    # as one. This is the parse every script interpreter does, so it is what the
+    # source map's opcode index has to agree with (F-0197). The span may be any
+    # bytes: a push whose length or data runs past the end of the span counts as
+    # one opcode and takes the rest of it.
+    #
+    # @param bytes [String] binary string of opcode bytes
+    # @return [Integer]
+    def self.count_opcodes(bytes)
+      count = 0
+      i = 0
+      while i < bytes.bytesize
+        op = bytes.getbyte(i)
+        i += 1
+        count += 1
+        if op.between?(0x01, 0x4b)
+          i += op
+        elsif op.between?(0x4c, 0x4e)
+          # OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+          len_bytes = 1 << (op - 0x4c)
+          i += len_bytes + (0...len_bytes).sum { |k| (bytes.getbyte(i + k) || 0) << (8 * k) }
+        end
+      end
+      count
+    end
+
     # ------------------------------------------------------------------
     # Emit context (internal)
     # ------------------------------------------------------------------
@@ -552,6 +578,9 @@ module RunarCompiler
       # offset, length, and declared stack-effect arities is recorded so the
       # static analyzer can treat the span as one opaque stack-effect step.
       #
+      # The source map gets one entry for the span, at its first opcode; the
+      # opcode index then moves past every opcode in the span (F-0197).
+      #
       # @param bytes [String] binary string of opcode bytes
       # @param in_arity [Integer]
       # @param out_arity [Integer]
@@ -560,7 +589,7 @@ module RunarCompiler
 
         offset = @byte_length
         record_source_mapping
-        advance_opcode_index
+        @opcode_index += Codegen.count_opcodes(bytes)
         append_hex(Codegen.bytes_to_hex(bytes))
         append_asm("<raw #{bytes.bytesize} bytes>")
         @raw_script_spans << RawScriptSpan.new(

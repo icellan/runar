@@ -40,409 +40,409 @@
   "sourceMap": {
     "mappings": [
       {
-        "opcodeIndex": 108,
+        "opcodeIndex": 425,
         "sourceFile": "SatCounter.runar.ts",
         "line": 6,
         "column": 4
       },
       {
-        "opcodeIndex": 109,
+        "opcodeIndex": 426,
         "sourceFile": "SatCounter.runar.ts",
         "line": 6,
         "column": 4
       },
       {
-        "opcodeIndex": 110,
+        "opcodeIndex": 427,
         "sourceFile": "SatCounter.runar.ts",
         "line": 6,
         "column": 4
       },
       {
-        "opcodeIndex": 111,
+        "opcodeIndex": 428,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 112,
+        "opcodeIndex": 429,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 113,
+        "opcodeIndex": 430,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 114,
+        "opcodeIndex": 431,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 115,
+        "opcodeIndex": 432,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 116,
+        "opcodeIndex": 433,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 117,
+        "opcodeIndex": 434,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 118,
+        "opcodeIndex": 435,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 119,
+        "opcodeIndex": 436,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 120,
+        "opcodeIndex": 437,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 121,
+        "opcodeIndex": 438,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 122,
+        "opcodeIndex": 439,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 123,
+        "opcodeIndex": 440,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 124,
+        "opcodeIndex": 441,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 125,
+        "opcodeIndex": 442,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 126,
+        "opcodeIndex": 443,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 127,
+        "opcodeIndex": 444,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 128,
+        "opcodeIndex": 445,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 129,
+        "opcodeIndex": 446,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 130,
+        "opcodeIndex": 447,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 131,
+        "opcodeIndex": 448,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 132,
+        "opcodeIndex": 449,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 133,
+        "opcodeIndex": 450,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 134,
+        "opcodeIndex": 451,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 135,
+        "opcodeIndex": 452,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 136,
+        "opcodeIndex": 453,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 137,
+        "opcodeIndex": 454,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 138,
+        "opcodeIndex": 455,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 139,
+        "opcodeIndex": 456,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 140,
+        "opcodeIndex": 457,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 141,
+        "opcodeIndex": 458,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 142,
+        "opcodeIndex": 459,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 143,
+        "opcodeIndex": 460,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 144,
+        "opcodeIndex": 461,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 145,
+        "opcodeIndex": 462,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 146,
+        "opcodeIndex": 463,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 147,
+        "opcodeIndex": 464,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 148,
+        "opcodeIndex": 465,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 149,
+        "opcodeIndex": 466,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 150,
+        "opcodeIndex": 467,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 151,
+        "opcodeIndex": 468,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 152,
+        "opcodeIndex": 469,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 153,
+        "opcodeIndex": 470,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 154,
+        "opcodeIndex": 471,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 155,
+        "opcodeIndex": 472,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 156,
+        "opcodeIndex": 473,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 157,
+        "opcodeIndex": 474,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 158,
+        "opcodeIndex": 475,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 159,
+        "opcodeIndex": 476,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 160,
+        "opcodeIndex": 477,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 161,
+        "opcodeIndex": 478,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 162,
+        "opcodeIndex": 479,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 163,
+        "opcodeIndex": 480,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 164,
+        "opcodeIndex": 481,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 165,
+        "opcodeIndex": 482,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 166,
+        "opcodeIndex": 483,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 167,
+        "opcodeIndex": 484,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 168,
+        "opcodeIndex": 485,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 169,
+        "opcodeIndex": 486,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 170,
+        "opcodeIndex": 487,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 171,
+        "opcodeIndex": 488,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 172,
+        "opcodeIndex": 489,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 173,
+        "opcodeIndex": 490,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 174,
+        "opcodeIndex": 491,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
       },
       {
-        "opcodeIndex": 175,
+        "opcodeIndex": 492,
         "sourceFile": "SatCounter.runar.ts",
         "line": 7,
         "column": 4
