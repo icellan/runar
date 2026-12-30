@@ -84,7 +84,7 @@ Means: `b` is on top, `a` is below it. The operation consumes both and pushes `a
 | `0x67` | `OP_ELSE` | `( -- )` | Execute if the preceding OP_IF/OP_NOTIF was not taken |
 | `0x68` | `OP_ENDIF` | `( -- )` | End conditional block |
 | `0x69` | `OP_VERIFY` | `(cond -- )` | Fail script if top is falsy; otherwise remove top |
-| `0x6a` | `OP_RETURN` | `( -- )` | Ends script execution. It does not fail the script by itself: success is decided by the top stack item at that point. Stateful locking scripts place their state after it |
+| `0x6a` | `OP_RETURN` | `( -- )` | Ends script execution. It does not fail the script by itself: success is decided by the top stack item at that point. Inside an `OP_IF` branch the conditional must still be closed by `OP_ENDIF`, or the script fails. Stateful locking scripts place their state after it |
 
 ### 3.1 Rúnar Mapping
 
