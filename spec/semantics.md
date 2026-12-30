@@ -666,6 +666,15 @@ All intermediate arithmetic in EC operations uses modular arithmetic over `F_p`:
     ──────────────────────────────────────────────────────────────
     <ecAdd(a, a), env, sigma>  -->  VBytes(encode_point(rx, ry))    /* point doubling */
 
+    O = 64 zero bytes    /* the encoding of the point at infinity (section 8.6) */
+    a != O    -a = ecNegate(a)    b, any point
+    ──────────────────────────────────────────────
+    <ecAdd(a, -a), env, sigma>  -->  VBytes(O)
+    <ecAdd(O, b), env, sigma>   -->  VBytes(b)
+    <ecAdd(a, O), env, sigma>   -->  VBytes(a)
+
+    <ecOnCurve(O), env, sigma>  -->  VBool(false)    /* O does not satisfy y^2 = x^3 + 7 */
+
     Point(x, y) = decode_point(p)    k = ((VInt(scalar) % n) + n) % n
     result = double_and_add(x, y, k + 3n, 257 iterations)
     ──────────────────────────────────────────────────────────────

@@ -1058,6 +1058,7 @@ and weak-coverage-kind policies.
 - `spec/opcodes.md` and `spec/semantics.md` describe `OP_RETURN` as ending execution, not failing the script; the
   Chronicle section is no longer headed "Future" and the unsound alternative OP_PUSH_TX description is gone (F-1440).
 - `spec/semantics.md` gives the loop trip count for `<`, `<=`, `>` and `>=`, including empty ranges (F-1436).
+- `spec/semantics.md` defines `ecAdd(P, -P)`, the all-zero operand and `ecOnCurve` of the all-zero point (F-1465).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
