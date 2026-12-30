@@ -55,10 +55,11 @@ interface HttpTransport {
 
         /**
          * F-1711: the largest response body read, in bytes. A script may have
-         * {@link InputLimits#MAX_SCRIPT_BYTES}, and a node's JSON for its
-         * transaction carries that script several times over as hex.
+         * {@link InputLimits#MAX_SCRIPT_BYTES}. A node's verbose JSON for a
+         * spend that creates it again holds about 18 times that: the raw hex,
+         * then the hex and the asm of each script.
          */
-        static final long MAX_RESPONSE_BYTES = 16L * InputLimits.MAX_SCRIPT_BYTES;
+        static final long MAX_RESPONSE_BYTES = 32L * InputLimits.MAX_SCRIPT_BYTES;
         /** For the whole exchange, body included; the RPC timeout of the other SDKs. */
         static final Duration DEADLINE = Duration.ofMinutes(10);
 
