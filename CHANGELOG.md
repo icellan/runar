@@ -1041,6 +1041,8 @@ and weak-coverage-kind policies.
 - The README pipeline table lists pass 3b, fixed-array expansion (F-1957).
 - The Escrow pattern in `contract-patterns.md` compiles, and the TypeScript guide's `ByteString` literal example has no
   `0x` prefix (F-1433).
+- The Zig guide and the grammar say that the counted `while` loop is accepted, and the Python guide describes `range`
+  correctly (F-1453).
 
 ## [1.0.0-rc.1] — 2026-06-22
 

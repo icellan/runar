@@ -147,14 +147,14 @@ The parser strips the namespace and lowers these to the standard builtin names u
 Supported:
 
 - `if { ... } else { ... }`
-- bounded `for` loops in the supported compiler subset
+- counted loops written as `var i = 0; while (i < N) : (i += 1) { ... }` (or `-=` with `>` / `>=`), with a literal bound and a unit step
 - local `const` and `var` (a `const` local cannot be reassigned: the compiler refuses `Cannot assign to 'x' because it is a constant.`; use `var`)
 - assignments and compound assignments
 
 Unsupported or intentionally narrow:
 
 - arbitrary Zig metaprogramming
-- `while` loops for contracts
+- `for` loops, and any `while` other than the counted shape above
 - general-purpose library imports
 - unrestricted pointer manipulation
 

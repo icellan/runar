@@ -207,8 +207,8 @@ for i in range(b, a, -1):    # i = b, b-1, ..., a+1  (counting DOWN)
     ...
 ```
 
-The third argument is the step, and it must be `1` or `-1`. `range` is
-half-open at both ends in either direction, so `range(5, 1, -1)` yields
+The third argument is the step, and it must be `1` or `-1`. `range`
+includes the start and excludes the stop, in either direction, so `range(5, 1, -1)` yields
 5, 4, 3, 2 — exactly what it yields in Python.
 
 A non-unit step such as `range(0, 10, 2)` is a **compile error**, not a
