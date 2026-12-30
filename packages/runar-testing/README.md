@@ -234,6 +234,8 @@ script with the same arguments on `@bsv/sdk`'s `Spend` under strict consensus
 rules (F-0214). There are three outcomes:
 
 - Both agree: the result comes back. `result.script` holds the script's verdict.
+  For two rejections, only the verdicts are compared, not the reasons. Compare
+  `result.error` with `result.script.error` if the reason matters.
 - They disagree: `call()` throws `ScriptDisagreementError`. This includes the
   case where the interpreter rejects and the script accepts, so a test that
   expects `success: false` does not pass on it.

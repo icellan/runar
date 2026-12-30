@@ -233,9 +233,9 @@ other inputs of the transaction, or a node's relay policy. A call that passes
 
 | Use `TestContract` for | Use real `Spend` for |
 |---|---|
-| State transitions, arithmetic, assertion logic | "Is this locking script spendable?" |
+| State transitions, arithmetic, assertion logic | "Can my code build a transaction that spends this?" |
 | Which branch a condition takes | Post-spend **state values** on a covenant continuation |
-| Output count / values registered via `addOutput` | Anything about signatures, preimages, or sighash |
+| Output count / values registered via `addOutput` | A signature or preimage your own code made |
 | Fast iteration while writing a contract | Any claim used as coverage evidence for a fund-critical construct |
 
 Real-`Spend` paths, in rising order of cost:
@@ -671,7 +671,7 @@ expect(result.success).toBe(true);
 |-------|------|-------------|
 | `locktime` | `bigint` | Mock nLocktime value |
 | `amount` | `bigint` | Mock input amount (satoshis) |
-| `version` | `bigint` | Mock transaction version |
+| `version` | `bigint` | Mock transaction version. The script leg runs version 1 only; any other value throws `ScriptNotExecutedError` |
 | `sequence` | `bigint` | Mock input nSequence |
 
 ---
@@ -712,7 +712,7 @@ The pattern: **stubbed = `checkPreimage` only**, because real preimage verificat
 
 ### Escape hatches for real-crypto rejection
 
-If you genuinely need to assert that *the on-chain signature check would reject this input*, `TestContract` is not the right tool. Pick one of:
+`TestContract` runs a real `OP_CHECKSIG` over a synthetic transaction. It replaces a test signature by the same key's signature over that transaction, so it cannot show that a signature your code made is valid or refused. For that, pick one of:
 
 1. **`ScriptVM` (TypeScript, Go, Rust, Python).** Each of these tiers wraps an upstream BSV SDK's Bitcoin Script interpreter (see CLAUDE.md ⇒ "Off-chain Script VM (`ScriptVM`)" for the exact wrapper and per-tier capabilities). `ScriptVM` executes the *compiled* locking + unlocking scripts and runs real `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` against the supplied signature, pubkey, and sighash. This is the only off-chain path that exercises real `OP_CHECKSIG` against a transaction sighash. **Zig, Ruby, and Java have no `ScriptVM`** — by documented project policy, no canonical upstream BSV SDK script interpreter is usable for those tiers (Ruby/Java have no `bsv-blockchain` SDK; the Zig `bsvz` engine does not compile on the repo's Zig 0.16 toolchain).
 2. **Regtest integration tests (all 7 tiers).** `integration/{ts,go,rust,python,ruby,zig,java}` ship end-to-end harnesses that deploy the compiled contract to a local BSV regtest node and spend it for real. Real keys, real ECDSA, real preimage. This is the canonical real-crypto rejection path for Zig, Ruby, and Java.
@@ -726,15 +726,15 @@ import { TestContract } from 'runar-testing';
 const contract = TestContract.fromSource(p2pkhSource, { pubKeyHash });
 
 it('rejects a bad signature', () => {
-  // This passes, but it proves less than its name says. `checkSig` verifies
-  // against the fixed test message, not this transaction: a garbage `sig` fails
-  // here, but so would a perfectly valid signature over the real BIP-143
-  // sighash, and a `signTestMessage(privKey)` signature passes for ANY transaction.
+  // This passes, but it proves less than its name says. The interpreter checks
+  // the signature against the fixed test message: a garbage `sig` fails here, but
+  // so would a perfectly valid signature over the real BIP-143 sighash, and a
+  // `signTestMessage(privKey)` signature passes for ANY transaction.
   const result = contract.call('unlock', {
     sig: '00'.repeat(70),       // intentionally garbage
     pubKey: validCompressedPk,  // hash160 still matches pubKeyHash
   });
-  expect(result.success).toBe(false); // passes — and says nothing about the on-chain OP_CHECKSIG.
+  expect(result.success).toBe(false); // passes: the compiled script refused these bytes too.
 });
 ```
 
@@ -765,7 +765,7 @@ For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equiva
 
 ## Script VM Testing (Compiled Script Execution)
 
-The `ScriptVM` class can be used directly for lower-level testing without the `TestSmartContract` wrapper. Unlike `TestContract` (which interprets the parsed Rúnar AST, with `checkSig` bound to a fixed test message and `checkPreimage` stubbed), `ScriptVM` executes actual compiled Bitcoin Script opcodes.
+The `ScriptVM` class can be used directly for lower-level testing without the `TestSmartContract` wrapper. Unlike `TestContract` (which takes a method name and arguments and builds the spend itself), `ScriptVM` runs the unlocking and locking bytes you give it.
 
 ```typescript
 import { ScriptVM, hexToBytes, bytesToHex, disassemble } from 'runar-testing';
@@ -1428,7 +1428,7 @@ describe('SchnorrZKP contract', () => {
 
 - **Point format**: Points are 64 bytes (128 hex chars), big-endian unsigned, no prefix. Use `makePointHex()` or equivalent to construct valid test points.
 - **Modular arithmetic**: All scalar computations in tests must use `mod(value, EC_N)` to stay within the group order, matching what the on-chain contract does.
-- **Interpreter-based**: `TestContract` uses the interpreter, which performs real EC arithmetic (not mocked). This means test results accurately reflect the contract's mathematical behavior.
+- **Two engines**: the interpreter performs real EC arithmetic (not mocked), and `TestContract` checks its verdict against the compiled script.
 - **Script size**: EC contracts generate very large scripts — **~429 KB** per `ecMul`/`ecMulGen` call, ~460 KB per `p256Mul`, ~927 KB per `p384Mul`, ~974 KB for one `verifyECDSA_P256` and ~1.99 MB for one `verifyECDSA_P384`. Full Script VM execution is feasible but slow (seconds per call). These sizes also matter beyond test runtime: most of them exceed the BSV default `maxscriptsizepolicy` of 500,000 B **per script**, so a contract that passes every test here may still be rejected as non-standard by a node on stock policy — see the script-size and relay-policy table in [`docs/language-reference.md`](language-reference.md#script-size-and-relay-policy). `integration/regtest.sh` runs with `maxscriptsizepolicy=0`, so the regtest suite cannot catch it.
 
 ---
