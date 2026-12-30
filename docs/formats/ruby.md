@@ -206,6 +206,11 @@ other surfaces: `a | b ^ c` and `~a ** b`. Every compiler refuses them without.
 
 ---
 
+A contract method named `send` (as in the FungibleToken example) replaces Ruby's `Object#send` on contract
+instances. Host code that reflects on a contract must call `__send__`.
+
+---
+
 ## Assertions
 
 Ruby contracts use the `assert` keyword (no parentheses required):

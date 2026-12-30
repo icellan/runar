@@ -1048,6 +1048,7 @@ and weak-coverage-kind policies.
 - The Java format guide lists `@EmbedAlways` and `@Sighash` (F-1467).
 - The Move format guide states that unary `-` and `~` are accepted as a Rúnar extension (F-1484).
 - The Solidity, Move, Python and Rust format guides say that bitwise operators bind looser than comparisons (F-1599).
+- The Ruby format guide warns that a contract method named `send` shadows `Object#send` (F-0573).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
