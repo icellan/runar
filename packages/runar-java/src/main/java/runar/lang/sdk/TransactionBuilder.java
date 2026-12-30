@@ -160,8 +160,25 @@ public final class TransactionBuilder {
      * <p>The unlocking script is produced by the caller (or future
      * {@link ContractScript} helpers) and passed via
      * {@code unlockingScriptHex}. Sig placeholders inside the unlocking
-     * script are the caller's responsibility — this builder only frames
-     * the transaction and attaches a signed funding input if required.
+     * script are the caller's responsibility: this builder only frames the
+     * transaction. It adds no funding input.
+     *
+     * <p>F-0598, what this builder cannot do; use {@link RunarContract#call} instead:
+     * <ul>
+     *   <li>With a new contract output there is no change output, because the
+     *       finished unlocking script cannot commit to one. The input value
+     *       above {@code newContractSatoshis} is miner fee, and 0 (carry the
+     *       whole value forward) pays no fee. A fee above
+     *       {@link FeeEstimator#terminalFeeBound} is refused, and so is an
+     *       output above the input.</li>
+     *   <li>Without one, the P2PKH change output is added here. A
+     *       {@code SIGHASH_ALL} signature inside {@code unlockingScriptHex}
+     *       must already commit to that output, or the network rejects the
+     *       spend.</li>
+     * </ul>
+     *
+     * @throws IllegalArgumentException when the surplus that would become miner fee is too high
+     * @throws IllegalStateException when the input value does not cover the output or the fee
      */
     public static CallResult buildCallTransaction(
         RunarArtifact artifact,
@@ -183,6 +200,19 @@ public final class TransactionBuilder {
             newLockingScript = codePart + "6a" + stateHex;
             long sats = newContractSatoshis > 0 ? newContractSatoshis : contractUtxo.satoshis();
             tx.addOutput(sats, newLockingScript);
+            long fee = contractUtxo.satoshis() - sats;
+            if (fee < 0) {
+                throw new IllegalStateException(
+                    "TransactionBuilder.buildCallTransaction: insufficient contract balance: the new "
+                        + "output is " + sats + ", have " + contractUtxo.satoshis());
+            }
+            long bound = FeeEstimator.terminalFeeBound(tx.toHex().length() / 2, provider.getFeeRate());
+            if (fee > bound) {
+                throw new IllegalArgumentException(
+                    "TransactionBuilder.buildCallTransaction: refusing to pay " + fee + " sats as miner fee; "
+                        + "the limit is " + bound + " sats. This builder adds no change output to a call with "
+                        + "a new contract output. Raise newContractSatoshis, or use RunarContract.call");
+            }
         }
 
         long feeRate = provider.getFeeRate();

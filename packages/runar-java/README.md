@@ -2130,6 +2130,14 @@ public record DeployResult(String txHex, String lockingScriptHex, List<UTXO> spe
 public record CallResult(String txHex, String newLockingScriptHex) {}
 ```
 
+`buildCallTransaction` is a low-level builder with no funding input. With a new
+contract output it adds no change output either, so the input value above
+`newContractSatoshis` is miner fee: it throws when that fee is above 50,000 sats
+and above 10 times the estimate, or when the output is above the input. Without
+one it adds a P2PKH change output after your unlocking script is finished, so a
+`SIGHASH_ALL` signature in that script must already commit to it. Use
+`RunarContract.call` for funding, change and signing.
+
 ### `runar.lang.sdk.UTXO`
 
 ```java

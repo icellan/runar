@@ -194,6 +194,12 @@ keeps the script it was created with. This list is not complete.
 - **`runar-lang` declares `exit`** (F-1638), a documented builtin that a contract could not import. `pack` and `unpack`
   stay internal to the compiler.
 
+### Java SDK (F-0598 and others)
+
+- `TransactionBuilder.buildCallTransaction` refuses a new contract output that is above the input value, or that would
+  leave a miner fee above the limit of a terminal call. It has no change output on that path, so the surplus was paid
+  to the miner with no error (F-0598).
+
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
 - **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all
