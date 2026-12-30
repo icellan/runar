@@ -365,6 +365,12 @@ keeps the script it was created with. This list is not complete.
   (`.ts`, `.sol`, `.go`, `.zig`, `.java`, and `.py` in three tiers). It must now be a string literal.
 - **BREAKING: the error code of a `.runar.move` `assert!` or `assert_eq!` must be an integer literal**, for the same reason.
 
+### Go SDK (`bn254witness`): the witness generator checks the verifying key (F-1669)
+
+- `GenerateWitness` and `BuildFromProofWithInputs` refuse a key that fails `VerifyingKey.Validate`, and
+  `PrecomputeAlphaNegBeta` refuses a non-canonical, identity or off-subgroup point. Only `LoadSP1VKFromFile` ran these
+  checks, so a key built with the gnark converters was not checked.
+
 ### Compilers (`.runar.go`): a contract struct embeds nothing but its base (F-0273)
 
 - **BREAKING:** all seven compilers refuse every embedded field of a contract struct that is not exactly

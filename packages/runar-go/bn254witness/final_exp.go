@@ -246,22 +246,25 @@ func ResidueLambda() *big.Int {
 //
 // alphaG1 is in Rúnar (x, y) order. betaNegG2 is in Rúnar (x0, x1, y0, y1)
 // order (real, imag for each coordinate), holding -β.
+//
+// Both points must pass the checks of VerifyingKey.Validate (F-1669).
 func PrecomputeAlphaNegBeta(alphaG1 [2]*big.Int, betaNegG2 [4]*big.Int) ([12]*big.Int, error) {
+	if err := validateVKG1(alphaG1, "alphaG1", false); err != nil {
+		return [12]*big.Int{}, fmt.Errorf("PrecomputeAlphaNegBeta: %w", err)
+	}
+	if err := validateVKG2(betaNegG2, "betaNegG2"); err != nil {
+		return [12]*big.Int{}, fmt.Errorf("PrecomputeAlphaNegBeta: %w", err)
+	}
+
 	var alpha bn254.G1Affine
 	alpha.X.SetBigInt(alphaG1[0])
 	alpha.Y.SetBigInt(alphaG1[1])
-	if !alpha.IsOnCurve() {
-		return [12]*big.Int{}, fmt.Errorf("PrecomputeAlphaNegBeta: alpha is not on G1")
-	}
 
 	var negBeta bn254.G2Affine
 	negBeta.X.A0.SetBigInt(betaNegG2[0])
 	negBeta.X.A1.SetBigInt(betaNegG2[1])
 	negBeta.Y.A0.SetBigInt(betaNegG2[2])
 	negBeta.Y.A1.SetBigInt(betaNegG2[3])
-	if !negBeta.IsOnCurve() {
-		return [12]*big.Int{}, fmt.Errorf("PrecomputeAlphaNegBeta: -beta is not on G2")
-	}
 
 	// Use MillerLoop (pre-final-exp) so the result lives in the same space
 	// as the triple Miller loop accumulator in the verifier script.

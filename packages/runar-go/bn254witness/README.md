@@ -55,7 +55,10 @@ This package is the off-chain half of that protocol.
   `NewVerifyingKeyFromPositive` with the raw α/β/γ/δ affine points from
   gnark's Groth16 verifying key — it negates β/γ/δ internally — and
   `GnarkProofToWitnessInputs` with the `Ar`, `Bs`, `Krs` fields of the
-  gnark proof.
+  gnark proof. The converters do not check the key. `GenerateWitness` and
+  `BuildFromProofWithInputs` run `VerifyingKey.Validate` on it, but a
+  `codegen.Groth16Config` that you fill in yourself is not checked: call
+  `Validate` on the key first.
 - **Synthetic/test Groth16 instances.** The same gnark path is used by
   the trivial-proof script tests in this package, which build VKs from
   small generator multiples and use them as a fast regression gate for
