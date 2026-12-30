@@ -20,6 +20,7 @@ const continuation_binding = @import("continuation_binding.zig");
 const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
+const multisig_repeated_key = @import("multisig_repeated_key.zig");
 const loop_var_write = @import("loop_var_write.zig");
 const constructor_writes = @import("constructor_writes.zig");
 const builtin_arity = @import("../ir/builtin_arity.zig");
@@ -138,6 +139,9 @@ fn validateWithMode(
     if (try continuation_rules.releaseTrapWarning(allocator, contract)) |w| {
         try warnings.append(allocator, w);
     }
+
+    // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+    try multisig_repeated_key.warn(allocator, contract, &warnings);
 
     return .{
         .errors = try errors.toOwnedSlice(allocator),

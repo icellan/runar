@@ -106,6 +106,11 @@ func Validate(contract *ContractNode) *ValidationResult {
 		ctx.addWarning(msg)
 	}
 
+	// F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+	for _, msg := range repeatedMultiSigKeyWarnings(contract) {
+		ctx.addWarning(msg)
+	}
+
 	return &ValidationResult{
 		Errors:   ctx.errors,
 		Warnings: ctx.warnings,

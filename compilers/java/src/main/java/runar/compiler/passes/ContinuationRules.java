@@ -471,7 +471,7 @@ public final class ContinuationRules {
         return out;
     }
 
-    private static List<Expression> childExpressions(Expression expr) {
+    static List<Expression> childExpressions(Expression expr) {
         List<Expression> out = new ArrayList<>();
         if (expr instanceof CallExpr c) {
             out.addAll(c.args());

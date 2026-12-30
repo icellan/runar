@@ -12,6 +12,7 @@ require_relative "sighash_validate"
 require_relative "reserved_names"
 require_relative "input_limits"
 require_relative "continuation_rules"
+require_relative "multisig_repeated_key"
 require_relative "continuation_binding"
 require_relative "loop_var_write"
 require_relative "constructor_writes"
@@ -144,6 +145,11 @@ module RunarCompiler
       # see continuation_rules.rb).
       release_trap = ContinuationRules.release_trap_warning(contract)
       ctx.warnings << release_trap if release_trap
+
+      # F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+      MultiSigRepeatedKey.warnings(contract).each do |text|
+        ctx.warnings << Diagnostic.new(message: text, severity: Severity::WARNING)
+      end
 
       ValidationResult.new(errors: ctx.errors, warnings: ctx.warnings)
     end

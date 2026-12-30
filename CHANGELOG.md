@@ -104,6 +104,12 @@ keeps the script it was created with. This list is not complete.
 - After a call to a private helper that adds an output, the rest of the statement had no line in the source map of the
   TypeScript, Go, Rust, Python, Ruby and Java compilers. It has the line of the statement now. No script changes.
 
+### All compilers: warning for a repeated key in `checkMultiSig` (F-0935)
+
+- A key listed twice in one `checkMultiSig` list counts as two keys, so its holder can supply two of the required
+  signatures. The seven compilers print a warning for it now. It is not an error, because a repeated key is a valid way
+  to give a signer more weight. No script changes. The language reference says so too.
+
 ### `runar-ir-schema`: README and types match the wire format (F-1573, F-1574, F-1634)
 
 - The README lists every ANF kind, Stack IR operation and artifact field, and says that no compiler and no SDK calls the

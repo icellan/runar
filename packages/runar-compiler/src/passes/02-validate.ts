@@ -21,6 +21,7 @@ import { isReservedSourceName, isInjectedParamName } from './reserved-names.js';
 import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
+import { repeatedMultiSigKeyWarnings } from './multisig-repeated-key.js';
 import { findLoopVariableWrites } from './loop-var-write.js';
 import { findIgnoredConstructorWrites } from './constructor-writes.js';
 import { isSurfaceBuiltinLookalikeName, surfaceBuiltinLookalikeKey } from '../ir/builtin-arity.js';
@@ -85,6 +86,9 @@ export function validate(contract: ContractNode): ValidationResult {
   // sizes its own outputs can never release its satoshis (advisory only).
   const releaseTrap = releaseTrapWarning(contract, computeSideEffectSummary(contract));
   if (releaseTrap) warnings.push(releaseTrap);
+
+  // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+  for (const text of repeatedMultiSigKeyWarnings(contract)) warnings.push(makeDiagnostic(text, 'warning'));
 
   return { errors, warnings };
 }

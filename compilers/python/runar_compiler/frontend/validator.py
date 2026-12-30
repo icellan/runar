@@ -187,6 +187,11 @@ def validate(contract: ContractNode) -> ValidationResult:
     if release_trap is not None:
         ctx.warnings.append(Diagnostic(message=release_trap, severity=Severity.WARNING))
 
+    # F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+    from runar_compiler.frontend.multisig_repeated_key import repeated_multi_sig_key_warnings
+    for text in repeated_multi_sig_key_warnings(contract):
+        ctx.warnings.append(Diagnostic(message=text, severity=Severity.WARNING))
+
     return ValidationResult(errors=ctx.errors, warnings=ctx.warnings)
 
 

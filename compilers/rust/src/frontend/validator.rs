@@ -88,6 +88,11 @@ pub fn validate(contract: &ContractNode) -> ValidationResult {
         warnings.push(Diagnostic::warning(msg, None));
     }
 
+    // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+    for msg in super::multisig_repeated_key::repeated_multi_sig_key_warnings(contract) {
+        warnings.push(Diagnostic::warning(msg, None));
+    }
+
     ValidationResult { errors, warnings }
 }
 

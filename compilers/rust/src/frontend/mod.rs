@@ -20,6 +20,7 @@ pub mod int_literal;
 pub mod const_reassign;
 pub mod continuation_binding;
 pub mod continuation_rules;
+pub mod multisig_repeated_key;
 pub mod locktime_domain;
 pub mod loop_condition;
 pub mod constructor_writes;

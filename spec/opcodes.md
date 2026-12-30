@@ -301,7 +301,7 @@ Rúnar selects the appropriate opcode based on the operand types determined duri
 | `hash256(data)` | `OP_HASH256` |
 | `checkSig(sig, pubKey)` | `OP_CHECKSIG` |
 | `assert(checkSig(...))` | `OP_CHECKSIGVERIFY` (fused) |
-| `checkMultiSig(sigs, pubKeys)` | `OP_CHECKMULTISIG` |
+| `checkMultiSig(sigs, pubKeys)` | `OP_CHECKMULTISIG` (each entry of `pubKeys` counts as a separate key, also when two entries are the same) |
 
 ### 7.2 OP_CHECKSIG Details
 

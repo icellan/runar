@@ -151,6 +151,9 @@ public final class Validate {
         String releaseTrap = ContinuationRules.releaseTrapWarning(contract);
         if (releaseTrap != null) ctx.warn(releaseTrap, null);
 
+        // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+        for (String text : MultiSigRepeatedKey.warnings(contract)) ctx.warn(text, null);
+
         return new Result(ctx.errors, ctx.warnings);
     }
 
