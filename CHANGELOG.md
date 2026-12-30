@@ -1053,6 +1053,7 @@ and weak-coverage-kind policies.
 - The post-quantum analysis and the language reference warn that a WOTS+ key must never sign twice; they no longer call
   one-time use a natural fit for UTXOs (F-1348).
 - The language reference explains what partial SHA-256 verification does and does not prove (F-1462).
+- `spec/type-system.md` no longer shows a `FixedArray` local or an `arr.length` operation (F-1438).
 
 ## [1.0.0-rc.1] — 2026-06-22
 

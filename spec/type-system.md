@@ -228,13 +228,20 @@ FixedArray<T, N>    where T : Type, N : positive integer literal
 |---|---|---|
 | Index read | `arr[i]` | `T` |
 | Index write | `arr[i] = val` | `void` |
-| Length | `arr.length` | `bigint` (compile-time constant) |
+
+There is no length operation. A `FixedArray` local or parameter is rejected, and the elements of an array returned by a
+private method cannot be read, so keep arrays in contract properties.
+
 
 #### Example
 
 ```typescript
-const keys: FixedArray<PubKey, 3> = [pk1, pk2, pk3];
-const first: PubKey = keys[0n];
+// inside a contract
+limits: FixedArray<bigint, 3> = [10n, 20n, 30n];   // property
+
+public check(x: bigint) {
+  assert(x < this.limits[0n]);
+}
 ```
 
 ---
@@ -795,12 +802,20 @@ const h = helper(pk);  // OK: PubKey widens to ByteString
 ### 9.3 FixedArray
 
 ```typescript
-const arr: FixedArray<bigint, 3> = [1n, 2n, 3n];
-const sum: bigint = arr[0n] + arr[1n] + arr[2n];
+import { StatefulSmartContract, assert } from 'runar-lang';
+import type { FixedArray } from 'runar-lang';
 
-// Nested arrays:
-const matrix: FixedArray<FixedArray<bigint, 2>, 2> = [[1n, 2n], [3n, 4n]];
-const val: bigint = matrix[0n][1n];  // 2n
+export class Table extends StatefulSmartContract {
+  values: FixedArray<bigint, 3> = [1n, 2n, 3n];
+  grid: FixedArray<FixedArray<bigint, 2>, 2> = [[1n, 2n], [3n, 4n]];
+
+  constructor() { super(); }
+
+  public check(sum: bigint) {
+    assert(this.values[0n] + this.values[1n] + this.values[2n] === sum);
+    assert(this.grid[0n][1n] === 2n);
+  }
+}
 ```
 
 ### 9.4 Stateful Contract Types
