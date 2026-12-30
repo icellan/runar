@@ -9,238 +9,29 @@
  * chain*, so OP_CHECKSIG passes only when hash256(preimage) equals the real tx
  * sighash — restoring the binding.
  *
- * Two constructions live in this module:
- *
- * CURRENT — the Any-S construction (k=1, r=Gx, d=Gx⁻¹ mod n ⇒ s=z+1 mod n,
- * low-S by (r,n−s) malleation), 422 bytes; see the block comment above
+ * The Any-S construction (k=1, r=Gx, d=Gx⁻¹ mod n ⇒ s=z+1 mod n, low-S by
+ * (r,n−s) malleation) is 422 bytes; see the block comment above
  * `anySBindingBytes` for the derivation and each optimization. A method may opt
  * into the 376-byte `@bindingVariant all` form (no mod-n, no low-S), which is
- * only spendable when the spending tx has nVersion > 1.
- *
- * LEGACY — fixed nonce k=2, privkey d=1 ⇒ pubkey = G, ~760 bytes:
- *   z    = hash256(preimage)                     (the ECDSA message)
- *   r    = (k·G).x mod n                          (compile-time constant)
- *   kinv = k^-1 mod n                             (compile-time constant)
- *   s    = (z + r)·kinv mod n                     (d=1 ⇒ no r·d term beyond r)
- *   low-S: s ← s - (s>n/2)·(2s - n)               (branchless)
- * Then DER-assemble sig = 0x30‖len‖0x02‖rlen‖r‖0x02‖slen‖s ‖ 0x41 and run
- * OP_CHECKSIGVERIFY against compressed G.
- *
- * The math is validated off-chain (manual ECDSA verify of the derived (r,s)
- * against pubkey=G passes for all sampled z), and the emitted Script is
- * validated end-to-end through the BSV interpreter (oppushtx-binding.test.ts).
- * Because s ≤ n/2 < 2^255, its big-endian magnitude MSB is ≤ 0x7F, so s never
- * needs a DER sign byte and its DER content is exactly OP_SIZE(s) bytes — the
- * minimal encoding is obtained without any leading-zero-stripping branch.
+ * only spendable when the spending tx has nVersion > 1. The emitted Script is
+ * run through the BSV interpreter in oppushtx-binding.test.ts.
  */
 
 import type { StackOp } from '../ir/index.js';
 import type { BindingVariant } from '../ir/anf-ir.js';
-import { ECTracker } from './ec-codegen.js';
 import { emitMethod } from './06-emit.js';
-
-// secp256k1 curve order n
-const CURVE_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-// n/2 (low-S threshold)
-const N_HALF = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
-// r = (2·G).x mod n
-const R_CONST = 0xc6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5n;
-// kinv = 2^-1 mod n
-const KINV = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1n;
-
-// DER-encoded r (constant): 0x02 0x21 0x00 || r(32 bytes). The 0x00 is the DER
-// positive-sign byte because r's MSB (0xC6) has its top bit set. Length 35.
-const R_DER = new Uint8Array([
-  0x02, 0x21, 0x00,
-  0xc6, 0x04, 0x7f, 0x94, 0x41, 0xed, 0x7d, 0x6d,
-  0x30, 0x45, 0x40, 0x6e, 0x95, 0xc0, 0x7c, 0xd8,
-  0x5c, 0x77, 0x8e, 0x4b, 0x8c, 0xef, 0x3c, 0xa7,
-  0xab, 0xac, 0x09, 0xb9, 0x5c, 0x70, 0x9e, 0xe5,
-]);
-const R_DER_LEN = R_DER.length; // 35
-
-// compressed secp256k1 generator G (pubkey for privkey d=1)
-const G_COMPRESSED = new Uint8Array([
-  0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb,
-  0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b,
-  0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28,
-  0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,
-]);
 
 // SIGHASH_ALL | SIGHASH_FORKID — default when a method declares no @sighash.
 const SIGHASH_FLAG_DEFAULT = 0x41;
 
-/** Reverse a fixed-length byte string on TOS (N bytes → N bytes, order flipped). */
-function emitReverseN(e: (op: StackOp) => void, N: number): void {
-  e({ op: 'opcode', code: 'OP_0' }); // accumulator
-  e({ op: 'swap' });
-  for (let i = 0; i < N; i++) {
-    // [accum, remaining]
-    e({ op: 'push', value: 1n });
-    e({ op: 'opcode', code: 'OP_SPLIT' }); // [accum, byte0, rest]
-    e({ op: 'rot' });                       // [byte0, rest, accum]
-    e({ op: 'rot' });                       // [rest, accum, byte0]
-    e({ op: 'swap' });                      // [rest, byte0, accum]
-    e({ op: 'opcode', code: 'OP_CAT' });    // [rest, byte0||accum]
-    e({ op: 'swap' });                      // [byte0||accum, rest]
-  }
-  e({ op: 'drop' }); // drop empty remaining
-}
-
-/** (a mod n) forced non-negative, mirroring ec-codegen fieldMod. Consumes aName. */
-function modN(t: ECTracker, aName: string, resultName: string): void {
-  t.toTop(aName);
-  t.pushInt('_ppt_modn', CURVE_N);
-  t.rawBlock([aName, '_ppt_modn'], resultName, (e) => {
-    e({ op: 'opcode', code: 'OP_2DUP' }); // a n a n
-    e({ op: 'opcode', code: 'OP_MOD' });  // a n (a%n)
-    e({ op: 'rot' });                      // n (a%n) a
-    e({ op: 'drop' });                     // n (a%n)
-    e({ op: 'over' });                     // n (a%n) n
-    e({ op: 'opcode', code: 'OP_ADD' });   // n (a%n+n)
-    e({ op: 'swap' });                     // (a%n+n) n
-    e({ op: 'opcode', code: 'OP_MOD' });   // ((a%n+n)%n)
-  });
-}
-
-/**
- * LEGACY construction (k=2, d=1; ~760 bytes). Superseded by the Any-S
- * construction below (~433 bytes) but kept intact for reference, A/B tests,
- * and as a fallback. Same contract: preimage in → preimage out, aborts unless
- * hash256(preimage) == the real tx sighash.
- */
-export function emitCheckPreimageBindingLegacy(
-  emit: (op: StackOp) => void,
-  sighashFlag: number = SIGHASH_FLAG_DEFAULT,
-): void {
-  const t = new ECTracker(['preimage'], emit);
-
-  // --- z = hash256(preimage) as a positive script number --------------------
-  t.copyToTop('preimage', '_ppt_pi');
-  t.rawBlock(['_ppt_pi'], '_ppt_z', (e) => {
-    e({ op: 'opcode', code: 'OP_HASH256' }); // 32-byte big-endian digest
-    emitReverseN(e, 32);                      // → little-endian
-    e({ op: 'push', value: new Uint8Array([0x00]) });
-    e({ op: 'opcode', code: 'OP_CAT' });      // append sign byte → positive
-    e({ op: 'opcode', code: 'OP_BIN2NUM' });  // → z (script number)
-  });
-
-  // --- s0 = (z + r) * kinv --------------------------------------------------
-  t.pushInt('_ppt_r', R_CONST);
-  t.rawBlock(['_ppt_z', '_ppt_r'], '_ppt_zr', (e) => e({ op: 'opcode', code: 'OP_ADD' }));
-  t.pushInt('_ppt_kinv', KINV);
-  t.rawBlock(['_ppt_zr', '_ppt_kinv'], '_ppt_s0', (e) => e({ op: 'opcode', code: 'OP_MUL' }));
-
-  // --- s = s0 mod n ---------------------------------------------------------
-  modN(t, '_ppt_s0', '_ppt_s');
-
-  // --- low-S (branchless): s ← s - (s > n/2) * (2s - n) ---------------------
-  t.copyToTop('_ppt_s', '_ppt_s_hi');
-  t.pushInt('_ppt_nh', N_HALF);
-  t.rawBlock(['_ppt_s_hi', '_ppt_nh'], '_ppt_hi', (e) => e({ op: 'opcode', code: 'OP_GREATERTHAN' }));
-  t.copyToTop('_ppt_s', '_ppt_s_d');
-  t.pushInt('_ppt_n1', CURVE_N);
-  t.rawBlock(['_ppt_s_d', '_ppt_n1'], '_ppt_delta', (e) => {
-    // delta = 2s - n
-    e({ op: 'swap' });                       // n s
-    e({ op: 'opcode', code: 'OP_2MUL' });    // n 2s
-    e({ op: 'swap' });                       // 2s n
-    e({ op: 'opcode', code: 'OP_SUB' });     // 2s - n
-  });
-  t.rawBlock(['_ppt_hi', '_ppt_delta'], '_ppt_corr', (e) => e({ op: 'opcode', code: 'OP_MUL' }));
-  t.rawBlock(['_ppt_s', '_ppt_corr'], '_ppt_slow', (e) => e({ op: 'opcode', code: 'OP_SUB' }));
-
-  // --- DER content of s = last SIZE(s) bytes of reverse32(NUM2BIN(s,32)) ----
-  t.toTop('_ppt_slow');
-  t._e({ op: 'opcode', code: 'OP_SIZE' }); // [slow, L]
-  t.nm.push('_ppt_L');
-  t._e({ op: 'opcode', code: 'OP_TOALTSTACK' }); // alt=[L]; [slow]
-  t.nm.pop();
-  t.rawBlock(['_ppt_slow'], '_ppt_sbe', (e) => {
-    e({ op: 'push', value: 32n });
-    e({ op: 'opcode', code: 'OP_NUM2BIN' }); // 32-byte LE
-    emitReverseN(e, 32);                      // 32-byte BE (32−L leading zeros)
-  });
-  t.fromAlt('_ppt_L2'); // [sbe, L]
-  t.rawBlock(['_ppt_sbe', '_ppt_L2'], '_ppt_sc', (e) => {
-    e({ op: 'push', value: 32n }); // [sbe, L, 32]
-    e({ op: 'swap' });             // [sbe, 32, L]
-    e({ op: 'opcode', code: 'OP_SUB' });   // [sbe, 32-L]
-    e({ op: 'opcode', code: 'OP_SPLIT' }); // [left(zeros), content]
-    e({ op: 'nip' });                       // drop left → content (L bytes BE)
-  });
-
-  // --- sDER = 0x02 || Lbyte || content --------------------------------------
-  t.copyToTop('_ppt_sc', '_ppt_sc_sz');
-  t.rawBlock(['_ppt_sc_sz'], '_ppt_slen', (e) => {
-    e({ op: 'opcode', code: 'OP_SIZE' });
-    e({ op: 'nip' });                        // L
-    e({ op: 'push', value: 1n });
-    e({ op: 'opcode', code: 'OP_NUM2BIN' }); // L as 1 byte
-  });
-  t.rawBlock(['_ppt_sc', '_ppt_slen'], '_ppt_sder', (e) => {
-    // stack: [content, slenByte]
-    e({ op: 'push', value: new Uint8Array([0x02]) }); // [content, slen, 02]
-    e({ op: 'swap' });                    // [content, 02, slen]
-    e({ op: 'opcode', code: 'OP_CAT' });  // [content, 02||slen]
-    e({ op: 'swap' });                    // [02||slen, content]
-    e({ op: 'opcode', code: 'OP_CAT' });  // [02||slen||content] = sDER
-  });
-
-  // --- sig = 0x30 || totLen || rDER || sDER || 0x41 -------------------------
-  // totLen = len(rDER) + len(sDER) = 35 + SIZE(sDER)
-  t.copyToTop('_ppt_sder', '_ppt_sder_sz');
-  t.rawBlock(['_ppt_sder_sz'], '_ppt_totlen', (e) => {
-    e({ op: 'opcode', code: 'OP_SIZE' });
-    e({ op: 'nip' });
-    e({ op: 'push', value: BigInt(R_DER_LEN) });
-    e({ op: 'opcode', code: 'OP_ADD' });
-    e({ op: 'push', value: 1n });
-    e({ op: 'opcode', code: 'OP_NUM2BIN' }); // 1 byte
-  });
-  // stack: [sder, totLen]. Build header = 0x30 || totLen || rDER.
-  t.pushBytes('_ppt_rder', R_DER); // [sder, totLen, rDER]
-  t.rawBlock(['_ppt_sder', '_ppt_totlen', '_ppt_rder'], '_ppt_sig', (e) => {
-    // [sder, totLen, rDER]
-    e({ op: 'push', value: new Uint8Array([0x30]) }); // [sder, totLen, rDER, 30]
-    e({ op: 'push', value: 2n });
-    e({ op: 'opcode', code: 'OP_ROLL' }); // bring totLen (depth 2) to top: [sder, rDER, 30, totLen]
-    e({ op: 'opcode', code: 'OP_CAT' });  // [sder, rDER, 30||totLen]
-    e({ op: 'swap' });                    // [sder, 30||totLen, rDER]
-    e({ op: 'opcode', code: 'OP_CAT' });  // [sder, 30||totLen||rDER]
-    e({ op: 'swap' });                    // [30||totLen||rDER, sder]
-    e({ op: 'opcode', code: 'OP_CAT' });  // [30||totLen||rDER||sder]
-    e({ op: 'push', value: new Uint8Array([sighashFlag & 0xff]) }); // append sighash byte
-    e({ op: 'opcode', code: 'OP_CAT' });  // full sig
-  });
-
-  // --- OP_CHECKSIGVERIFY against G ------------------------------------------
-  t.pushBytes('_ppt_G', G_COMPRESSED);
-  t.rawBlock(['_ppt_sig', '_ppt_G'], null, (e) => {
-    e({ op: 'opcode', code: 'OP_CHECKSIGVERIFY' });
-  });
-
-  // preimage remains on top (unchanged).
-}
-
-/** Hex of the legacy construction, kept for A/B comparison in tests. */
-export function checkPreimageBindingBytesLegacy(sighashFlag: number = SIGHASH_FLAG_DEFAULT): Uint8Array {
-  const ops: StackOp[] = [];
-  emitCheckPreimageBindingLegacy((op) => ops.push(op), sighashFlag);
-  const { scriptHex } = emitMethod({ name: 'checkPreimageBinding', ops, maxStackDepth: 200 });
-  const out = new Uint8Array(scriptHex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(scriptHex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
 // ————————————————————————————————————————————————————————————————————————————
-// Any-S PushTx construction (optimized; ~433 bytes vs ~760 legacy).
+// Any-S PushTx construction (422 bytes).
 //
 // Technique credit: Brendan Lee — the "Any-S" OP_PUSH_TX signing context from
 // the BitcoinSX `std.sxLib` `#signCtx` primitive, adapted to this compiler's
 // interface (preimage in → preimage out, sighash flag baked at compile time).
 //
-// Differences from the legacy construction, and why each saves bytes/ops:
+// Differences from the first construction (k=2, d=1, ~760 bytes; removed), and why each saves bytes/ops:
 //   1. k=1 instead of k=2  ⇒ k⁻¹ = 1, so s = z + r·d mod n needs NO OP_MUL and
 //      no 33-byte k⁻¹ push. r = Gx also has MSB 0x79 < 0x80, so its DER field
 //      needs no 0x00 sign pad (34 bytes vs 35).
@@ -252,7 +43,7 @@ export function checkPreimageBindingBytesLegacy(sighashFlag: number = SIGHASH_FL
 //      below; d is public — binding never relied on the key being secret,
 //      only on the sig being derived from the preimage on-chain).
 //   3. Byte reversal as 31×(OP_1 OP_SPLIT) then 31×(OP_SWAP OP_CAT) — 4 bytes
-//      per element vs 7 in the legacy accumulator loop.
+//      per element vs 7 in an accumulator loop.
 //   4. mod n + low-S as a two-level branch (19 bytes, ≤1 OP_MOD, 0 OP_MUL)
 //      instead of branchless arithmetic on two more 33-byte constants. Uses
 //      the standard ECDSA malleation (r, n−s) ≡ (r, s) for the high-S fixup.
@@ -260,7 +51,7 @@ export function checkPreimageBindingBytesLegacy(sighashFlag: number = SIGHASH_FL
 //      31×(OP_SIZE OP_0NOTEQUAL OP_SPLIT) — minimal LE encoding of a positive
 //      number IS the DER integer byte-reversed (a shorter magnitude with its
 //      top bit set keeps its 0x00 sign byte, which is the DER sign pad;
-//      minimality ⇒ no other leading zeros), so the legacy NUM2BIN(32) /
+//      minimality ⇒ no other leading zeros), so the first construction's NUM2BIN(32) /
 //      strip-zeros dance disappears. Splitting an exhausted (empty) remainder
 //      degrades to zero-length splits, so short s values need no branch.
 //
@@ -336,7 +127,7 @@ function anySBindingBytes(sighashFlag: number, variant: BindingVariant = 'lowS')
     // refuses that non-minimal number at nVersion = 1.
     pushHex('00'); op(OP.OP_CAT, OP.OP_BIN2NUM, OP.OP_1ADD); // s0 = z + 1
     // s = s0 mod n, then low-S: s' = s + (s > n/2)·(n − 2s)  — BRANCHLESS, like
-    // the legacy construction: no OP_IF, so static analyzers (which enumerate
+    // the first construction: no OP_IF, so static analyzers (which enumerate
     // execution paths, and must agree on them across tiers) see the same path
     // structure as before. (s>n/2 ⇒ s' = n−s, the standard ECDSA malleation.)
     pushHex(N_LE_HEX);
