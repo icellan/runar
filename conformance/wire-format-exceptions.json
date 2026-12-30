@@ -24,22 +24,6 @@
       "expires": "2027-06-18",
       "sha256": "ea041cd136d8f0adda86f4daf7d20830980bf802609b6f69a2d72494126a1f28",
       "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
-    },
-    {
-      "path": "compilers/python/runar_compiler/codegen/emit.py",
-      "reason": "refuse-only (F-0529): a push of unknown kind, or one carrying no value, is refused where it became OP_0; every push the compiler builds carries both, so no pinned byte can move",
-      "date": "2026-12-24",
-      "expires": "2027-06-22",
-      "sha256": "65acee4f9cc6fcbda9bdb0afc94332ecf1a1410562eda31f2bac1b30c94ccacf",
-      "reviewer": "fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)"
-    },
-    {
-      "path": "compilers/ruby/lib/runar_compiler/codegen/emit.rb",
-      "reason": "refuse-only (F-0529): a push of unknown kind, or one carrying no value, is refused where it became OP_0; every push the compiler builds carries both, so no pinned byte can move",
-      "date": "2026-12-24",
-      "expires": "2027-06-22",
-      "sha256": "d7334be39fb4aa8223bf733d62207c12f8dee12bceab58b3259d32a18d749edd",
-      "reviewer": "fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)"
     }
   ]
 }

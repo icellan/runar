@@ -2426,10 +2426,14 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // F-0250 edit both files and the script-code-params vector covers the
     // first, so the content pins no longer match and the entries suppressed
     // nothing.
+    // 2026-12-30 — SPENT and deleted (user decision): the last two F-0529
+    // entries, the push encoders `compilers/python/runar_compiler/codegen/emit.py`
+    // and `compilers/ruby/lib/runar_compiler/codegen/emit.rb`. F-0197 edits both
+    // files (the source-map opcode index of a raw span), so the content pins no
+    // longer match and the entries suppressed nothing.
     const entries = loadExceptions(REPO_ROOT);
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
-    const fund29Reviewer = 'fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
         expires: '2027-06-24',
@@ -2437,8 +2441,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
-      'compilers/python/runar_compiler/codegen/emit.py': { expires: '2027-06-22', reviewer: fund29Reviewer },
-      'compilers/ruby/lib/runar_compiler/codegen/emit.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
