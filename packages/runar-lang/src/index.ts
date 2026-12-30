@@ -551,19 +551,27 @@ export interface AsmArgs {
  * `SmartContract` or `StatefulSmartContract` that calls `asm` will
  * fail validation.
  *
- * v0 only supports the string-literal `body` form:
+ * As a statement it has no value:
  *
  * ```ts
  * asm({ body: '76a90088ac', in_arity: 1, out_arity: 0 });
  * ```
  *
- * Phase 3 follow-ups (NOT shipped today):
- *  - Array-form body: `asm({ body: [OP_DUP, push(...)] })`
- *  - Typed expression form: `const x: bigint = asm<bigint>({...})`
- *  - Multi-output asm with arity > 1 returning a tuple.
+ * With a type argument, `bigint`, `boolean` or `ByteString`, the one element it
+ * leaves is its value. The compiler takes the type on trust:
+ *
+ * ```ts
+ * const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 });
+ * ```
+ *
+ * The compiler also accepts an array `body` of opcode names and `push(...)`
+ * calls. This package declares neither, so write the bytes as a hex string.
+ * There is no form that returns more than one element.
  */
+export function asm(args: AsmArgs): void;
+export function asm<T extends bigint | boolean | ByteString>(args: AsmArgs): T;
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-export function asm(_args: AsmArgs): void {
+export function asm(_args: AsmArgs): never {
   throw new Error(
     'asm() cannot be called at runtime — compile this contract with the Rúnar compiler.',
   );

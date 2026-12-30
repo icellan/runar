@@ -75,6 +75,9 @@ class Anyone extends UnsafeSmartContract {
 | `in_arity` | How many stack elements the span consumes |
 | `out_arity` | How many it produces |
 
+With a type argument (`bigint`, `boolean` or `ByteString`), `asm()` is an expression whose value is the one element it
+leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 });`
+
 **The compiler does not interpret `body`.** It lowers to a `raw_script` IR node
 (`spec/ir-format.md` §4.19) that is opaque to every analysis:
 

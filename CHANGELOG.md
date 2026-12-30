@@ -134,6 +134,8 @@ keeps the script it was created with. This list is not complete.
   Strict mode refuses the call in a stateless method, whose sighash type it cannot know.
 - **`runar deploy`, `codegen`, `decompile` and `compile` check the size of a file before they read it** (F-1747), as
   `verify`, `analyze` and `debug` do. `debug` also skips a source file above 4 MiB, with a warning.
+- **`runar-lang` declares `asm<T>()`** (F-1637) for `bigint`, `boolean` and `ByteString`. The compiler already accepted
+  it, but the contract source failed `tsc`.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
