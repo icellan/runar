@@ -71,7 +71,10 @@ keeps the script it was created with. This list is not complete.
   `Spend` and throws `ScriptDisagreementError` when the verdicts differ, in either direction.
 - It throws `ScriptNotExecutedError` when the script cannot be run for a call: a contract that hashes or verifies the
   bytes of its own `Sig` or `SigHashPreimage` argument, a mock `scriptCode` that is not the contract's, a mock version
-  other than 1, a value no transaction can hold, a missing argument or an unknown method.
+  other than 1, a value no transaction can hold, a missing argument or an unknown method. It also throws it when the
+  interpreter rejects a call and the script refused only the outputs, because that rejection proves nothing.
+- The interpreter now refuses a public PubKey, Addr, Ripemd160, Sha256, Point, P256Point or P384Point argument of the
+  wrong width, as the compiled script does.
 - `result.script` holds the script's verdict. `call(name, args, { interpreterOnly: '<reason>' })` skips the script for one
   call.
 

@@ -239,7 +239,8 @@ rules (F-0214). There are three outcomes:
 - They disagree: `call()` throws `ScriptDisagreementError`. This includes the
   case where the interpreter rejects and the script accepts, so a test that
   expects `success: false` does not pass on it.
-- The script cannot be run: `call()` throws `ScriptNotExecutedError` and says why.
+- The script cannot be run, or its rejection proves nothing: `call()` throws
+  `ScriptNotExecutedError` and says why.
 
 The spending transaction is the one the test describes. `setMockPreimage` and
 `setMockPreimageBytes` set its fields, and the interpreter's outputs are its
@@ -255,6 +256,7 @@ These calls cannot be run, and throw `ScriptNotExecutedError`:
 |---|---|
 | The contract also hashes or verifies the bytes of a `Sig` or `SigHashPreimage` argument that has to be replaced (hybrid ECDSA + P-256 / WOTS+ / SLH-DSA wallets) | The interpreter and the script would see different bytes |
 | `setMockPreimageBytes({ scriptCode })` with bytes that are not this contract's script | No spend of the contract has that preimage |
+| The interpreter rejects, and the script ran to its end and refused only the outputs. Usual cause: the interpreter stopped at something it does not support (such as `&` on ByteStrings or `checkMultiSig`) before the method wrote its state | The script enforced no rule of its own, so it might accept the call with the right outputs |
 | `setMockPreimage({ version })` other than 1 | Version 1 is the version the strict rules cover |
 | A state value or output amount no transaction can hold, a constructor value the SDK cannot encode, a missing argument or constructor value, an unknown method | There is no spend to run |
 
