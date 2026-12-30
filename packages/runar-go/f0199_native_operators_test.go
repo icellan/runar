@@ -28,7 +28,9 @@ import (
 //     same numeric reading, or fails on the same rows;
 //   - the Go builtins (Safediv, Safemod, Divmod, Abs, Num2Bin) return the row's
 //     value, or panic when the script fails or the value does not fit int64;
-//   - the ANF interpreter's byte-op helpers return the row's bytes.
+//   - the ANF interpreter's byte-op helpers return the row's bytes, and
+//     ExecuteStrict, the route the docs give for these operators, gets the
+//     row's number or refuses it, chained rows included.
 //
 // Does not prove: that the HOST operators `<< >> & | ^` in a .runar.go method
 // body follow Script. They are int64 operators and Go offers no hook to
@@ -312,6 +314,81 @@ func TestF0199_AnfInterpreterByteOpsMatchTheScript(t *testing.T) {
 	}
 	if checked < 80 {
 		t.Fatalf("only %d byte-op rows", checked)
+	}
+}
+
+// TestF0199_ExecuteStrictMatchesTheTable runs `v = <row> + 0` through the public
+// entry point. The addition reads the row's result as a number, so a row whose
+// bytes are not a minimal number must fail.
+func TestF0199_ExecuteStrictMatchesTheTable(t *testing.T) {
+	binary := map[string]string{
+		"add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%", "shl": "<<", "shr": ">>", "and": "&", "or": "|",
+		"xor": "^", "eq": "===", "ne": "!==", "lt": "<", "le": "<=", "gt": ">", "ge": ">=",
+	}
+	unary := map[string]string{"neg": "-", "not": "~"}
+	checked := 0
+	for _, r := range f0199Rows(t) {
+		if r.RPN[len(r.RPN)-1] == "num2bin" {
+			continue
+		}
+		var body []ANFBinding
+		var stack []string
+		push := func(value map[string]interface{}) {
+			name := fmt.Sprintf("t%d", len(body))
+			body = append(body, ANFBinding{Name: name, Value: value})
+			stack = append(stack, name)
+		}
+		pop := func() string {
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			return top
+		}
+		isBool := false
+		for _, tok := range r.RPN {
+			_, isBool = map[string]bool{"eq": true, "ne": true, "lt": true, "le": true, "gt": true, "ge": true}[tok]
+			if _, ok := new(big.Int).SetString(tok, 10); ok {
+				push(map[string]interface{}{"kind": "load_const", "value": tok + "n"})
+			} else if op, ok := binary[tok]; ok {
+				right, left := pop(), pop()
+				push(map[string]interface{}{"kind": "bin_op", "op": op, "left": left, "right": right})
+			} else if op, ok := unary[tok]; ok {
+				push(map[string]interface{}{"kind": "unary_op", "op": op, "operand": pop()})
+			} else if tok == "abs" {
+				push(map[string]interface{}{"kind": "call", "func": tok, "args": []interface{}{pop()}})
+			} else {
+				right, left := pop(), pop()
+				push(map[string]interface{}{"kind": "call", "func": tok, "args": []interface{}{left, right}})
+			}
+		}
+		if !isBool {
+			push(map[string]interface{}{"kind": "load_const", "value": "0n"})
+			right, left := pop(), pop()
+			push(map[string]interface{}{"kind": "bin_op", "op": "+", "left": left, "right": right})
+		}
+		push(map[string]interface{}{"kind": "update_prop", "name": "v", "value": pop()})
+		anf := &ANFProgram{
+			ContractName: "Row",
+			Properties:   []ANFProperty{{Name: "v", Type: "bigint"}},
+			Methods:      []ANFMethod{{Name: "run", IsPublic: true, Body: body}},
+		}
+		got := "abort"
+		if state, _, _, err := ExecuteStrict(anf, "run", map[string]interface{}{"v": big.NewInt(0)}, nil, nil); err == nil {
+			got = fmt.Sprint(state["v"])
+			if b, ok := state["v"].(bool); ok {
+				got = map[bool]string{true: "1", false: "0"}[b]
+			}
+		}
+		want := r.Bytes
+		if r.Num != nil {
+			want = *r.Num
+		}
+		if got != want {
+			t.Errorf("%s: ExecuteStrict %s, script %s", r.name(), got, want)
+		}
+		checked++
+	}
+	if checked < 200 {
+		t.Fatalf("only %d rows", checked)
 	}
 }
 

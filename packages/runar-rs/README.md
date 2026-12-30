@@ -1165,7 +1165,7 @@ Note the `Signer` import — `LocalSigner::get_address()` is on the trait.
 
 Native operators are not Script operators. In a contract run as native code, `<< >> & | ^` and bitwise NOT act on the
 64-bit host integer, while the compiled script applies them to the script number's bytes, so a native test can pass where
-the script fails: `5 & 256` is 0 here and aborts on chain. Test such a method with `execute_strict` or on `ScriptVM`, which follow
+the script fails: `5 & 256` is 0 here and aborts on chain. Test such a method with `execute_strict`, which follows
 Script. The math builtins follow Script. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 11b. Integration testing against a regtest node

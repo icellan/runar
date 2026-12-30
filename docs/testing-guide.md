@@ -600,7 +600,7 @@ What a native test does with them depends on the tier:
 | Go, Rust, Zig | **Host operators on a 64-bit integer.** These languages give the runtime no way to redefine them. A native test can pass where the script fails. |
 | TypeScript | `TestContract` follows Script. A contract class run as plain JavaScript through `runar-lang/runtime` uses JavaScript's operators. |
 
-In Go, Rust and Zig, test a method that uses `<< >> & | ^ ~` through the SDK's ANF interpreter, which follows Script: `ExecuteStrict` (Go), `execute_strict` (Rust), `executeStrict` (Zig). In Go and Rust you can also run the compiled script on `ScriptVM`; the byte operators need no transaction context.
+In Go, Rust and Zig, test a method that uses `<< >> & | ^ ~` through the SDK's ANF interpreter, which follows Script: `ExecuteStrict` (Go), `execute_strict` (Rust), `executeStrict` (Zig). `ScriptVM` in Go and Rust is weaker here: it runs the real byte operators and their length checks, but with its default options it does not reject a number that is not minimally encoded, so it accepts `(1 >> 1) == 0`. `@bsv/sdk` rejects it, and so does `go-sdk` with its `VerifyMinimalData` flag.
 
 The math builtins (`safediv`, `safemod`, `divmod`, `abs`, `num2bin`, ...) follow Script in every tier. In Go, Rust and Zig a result that does not fit 64 bits panics.
 

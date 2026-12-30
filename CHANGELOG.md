@@ -64,8 +64,8 @@ keeps the script it was created with. This list is not complete.
 - Java: `Bigint.value()`, `equals` and the comparisons throw `ArithmeticException` when a byte operator left bytes that
   are not a minimal script number. `Bigint.mod` of a negative dividend is negative, as `OP_MOD` gives.
 - Not changed: Go, Rust and Zig contracts still use the host's 64-bit operators, and so does a TypeScript class run
-  through `runar-lang/runtime`. Test those operators with the SDK's strict ANF interpreter, `ScriptVM` or
-  `TestContract`. See "Native operators are not Script operators" in `docs/testing-guide.md`.
+  through `runar-lang/runtime`. Test those operators with the SDK's strict ANF interpreter, or with
+  `TestContract` in TypeScript. See "Native operators are not Script operators" in `docs/testing-guide.md`.
 - `num2bin` in Python, Ruby, TypeScript (`runar-lang/runtime`) and Zig fails on a negative size, and in the first three
   on a size too small for the number, as `OP_NUM2BIN` does. It truncated or returned an empty string.
 - Go `Safediv` and `Divmod` panic on the smallest int64 divided by -1 instead of wrapping. Rust and Zig `safemod` return
