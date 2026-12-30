@@ -360,6 +360,15 @@ def main() -> None:
         if args.ir:
             with open(args.ir, "r", encoding="utf-8") as f:
                 anf_json_str = f.read()
+        elif args.source:
+            # Wave 92: Always extract the pre-fold ANF IR directly from source so
+            # `--verify-lean` works for both stateless contracts (where `artifact.anf`
+            # is None) and Fold-ON builds (`runarVerify --fold` folds pre-fold IR).
+            program, _ = compile_source_to_ir_collecting_warnings(
+                args.source,
+                disable_constant_folding=True,
+            )
+            anf_json_str = json.dumps(_anf_to_camel_dict(program), default=str)
         elif artifact.anf is not None:
             anf_json_str = json.dumps(_serialize_anf_program(artifact.anf))
         else:
