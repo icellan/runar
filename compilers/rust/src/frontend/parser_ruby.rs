@@ -215,7 +215,6 @@ fn map_builtin_name(name: &str) -> String {
         "sha256_compress" => return "sha256Compress".to_string(),
         "sha256_finalize" => return "sha256Finalize".to_string(),
         // Transaction intrinsics
-        "extract_nsequence" => return "extractNSequence".to_string(),
         "extract_hash_prevouts" => return "extractHashPrevouts".to_string(),
         "extract_hash_sequence" => return "extractHashSequence".to_string(),
         "extract_outpoint" => return "extractOutpoint".to_string(),

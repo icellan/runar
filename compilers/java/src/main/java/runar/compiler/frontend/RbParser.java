@@ -234,7 +234,6 @@ public final class RbParser {
         m.put("extract_amount", "extractAmount");
         m.put("extract_version", "extractVersion");
         m.put("extract_sequence", "extractSequence");
-        m.put("extract_nsequence", "extractNSequence");
         m.put("extract_hash_prevouts", "extractHashPrevouts");
         m.put("extract_hash_sequence", "extractHashSequence");
         m.put("extract_outpoint", "extractOutpoint");

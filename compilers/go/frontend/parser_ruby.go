@@ -644,7 +644,6 @@ var rbSpecialNames = map[string]string{
 	"extract_sequence":    "extractSequence",
 	"extract_version":     "extractVersion",
 	"extract_amount":      "extractAmount",
-	"extract_nsequence":   "extractNSequence",
 	"extract_hash_prevouts": "extractHashPrevouts",
 	"extract_hash_sequence": "extractHashSequence",
 	"extract_outpoint":    "extractOutpoint",

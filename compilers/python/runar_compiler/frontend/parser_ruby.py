@@ -226,7 +226,6 @@ _SPECIAL_NAMES: dict[str, str] = {
     "extract_amount": "extractAmount",
     "extract_version": "extractVersion",
     "extract_sequence": "extractSequence",
-    "extract_nsequence": "extractNSequence",
     "extract_hash_prevouts": "extractHashPrevouts",
     "extract_hash_sequence": "extractHashSequence",
     "extract_outpoint": "extractOutpoint",

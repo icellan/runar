@@ -490,7 +490,6 @@ function mapBuiltinName(name: string): string {
     'sha256_compress': 'sha256Compress',
     'sha256_finalize': 'sha256Finalize',
     // Transaction intrinsics
-    'extract_nsequence': 'extractNSequence',
     'extract_hash_prevouts': 'extractHashPrevouts',
     'extract_hash_sequence': 'extractHashSequence',
     'extract_outpoint': 'extractOutpoint',
