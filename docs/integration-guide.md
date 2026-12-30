@@ -17,7 +17,7 @@ This guide walks through the full lifecycle of Rúnar smart contracts: writing, 
 
 ## Local Development (No Blockchain Needed)
 
-Most development happens locally with `TestContract`, which compiles a contract and runs methods through the reference interpreter. No blockchain connection, no real keys, no fees.
+Most development happens locally with `TestContract`, which compiles a contract and runs each call through the reference interpreter and the compiled script, and throws when they disagree. No blockchain connection, no real keys, no fees.
 
 ### Stateless Contract
 

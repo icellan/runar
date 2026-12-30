@@ -214,7 +214,7 @@ runar test
 pnpm test
 ```
 
-The `TestContract` class compiles your contract source, then uses the reference interpreter to execute methods and verify business logic. Its `checkSig` is real ECDSA over a fixed test message (sign with `signTestMessage` from `runar-testing`), not a transaction sighash, and `checkPreimage` is stubbed to `true`.
+The `TestContract` class compiles your contract source, then executes each call in the reference interpreter and as a spend of the compiled script, and throws when the two disagree. The interpreter's `checkSig` is real ECDSA over a fixed test message (sign with `signTestMessage` from `runar-testing`), not a transaction sighash, and `checkPreimage` is stubbed to `true`.
 
 ---
 

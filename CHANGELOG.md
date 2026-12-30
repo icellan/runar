@@ -64,6 +64,17 @@ keeps the script it was created with. This list is not complete.
 - `runar-zig` is installed as a path dependency on a checkout. The documented release archive URL named a tag that no
   release creates, and the repository root is not a Zig package.
 
+### `TestContract` runs the compiled script too (F-0214)
+
+- **BREAKING (`runar-testing`):** `TestContract.call` used to run the contract in the interpreter only, so a test could
+  pass while the deployed script did the opposite. It now also spends the compiled locking script on `@bsv/sdk`'s
+  `Spend` and throws `ScriptDisagreementError` when the verdicts differ, in either direction.
+- It throws `ScriptNotExecutedError` when the script cannot be run for a call: a contract that hashes or verifies the
+  bytes of its own `Sig` or `SigHashPreimage` argument, a mock `scriptCode` that is not the contract's, a mock version
+  other than 1, a value no transaction can hold, a missing argument or an unknown method.
+- `result.script` holds the script's verdict. `call(name, args, { interpreterOnly: '<reason>' })` skips the script for one
+  call.
+
 ### Blackjack demo webapp: the contract script accepts the settle spends (F-0211)
 
 - The contract script rejected every settle and cancel spend the demo built, so no round could settle. The preimage and

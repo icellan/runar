@@ -332,8 +332,8 @@ One install at the root covers contract, tests, codegen, and integration tests.
 npm run contract:test
 \`\`\`
 
-Runs the contract through the \`TestContract\` interpreter with mocked crypto.
-No blockchain needed — fast feedback during development.
+\`TestContract\` runs each call in an interpreter and in the compiled script, and
+fails if they disagree. No blockchain needed — fast feedback during development.
 
 ### 3. Compile the contract
 

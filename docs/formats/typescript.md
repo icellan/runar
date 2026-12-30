@@ -443,7 +443,7 @@ describe('Counter', () => {
 });
 ```
 
-`TestContract` runs the contract through the reference AST interpreter (not the BSV Script VM). `checkPreimage` is stubbed to `true`; `checkSig` is real ECDSA over a fixed test message (`signTestMessage`), not a transaction sighash; `checkMultiSig` refuses rather than answer. It tests business logic, not signature flows. For real-crypto coverage use `ScriptVM`, the cross-tier ANF parity suite (`--mode=on-chain`, `conformance/anf-interpreter/cross-interpreter-real-crypto.test.ts`) or `RunarContract` end-to-end.
+`TestContract` runs each call through the reference AST interpreter and as a spend of the compiled script, and throws when they disagree. In the interpreter, `checkPreimage` is stubbed to `true`; `checkSig` is real ECDSA over a fixed test message (`signTestMessage`), not a transaction sighash; `checkMultiSig` refuses rather than answer. The spend is synthetic (one input, no fee). For a whole transaction use `ScriptVM`, the cross-tier ANF parity suite (`--mode=on-chain`, `conformance/anf-interpreter/cross-interpreter-real-crypto.test.ts`) or `RunarContract` end-to-end.
 
 ---
 

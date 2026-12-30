@@ -215,20 +215,21 @@ If you write a rejection assertion, make it name the input and the mechanism.
 
 ## When `TestContract` is enough, and when a real `Spend` is mandatory
 
-`TestContract` is an **AST interpreter whose crypto is a mixture, not a
-blanket mock** (R-112). It walks the parsed contract
-(`RunarInterpreter.executeMethod` over the `ContractNode`), not the compiled
-Bitcoin Script. `checkSig` and `verifyRabinSig` run the real algorithm;
+`TestContract` runs each call twice: in an **AST interpreter whose crypto is a
+mixture, not a blanket mock** (R-112), and as a spend of the compiled locking
+script on `@bsv/sdk`'s `Spend` (F-0214). It throws when the two disagree or when
+the script cannot be run. The interpreter walks the parsed contract
+(`RunarInterpreter.executeMethod` over the `ContractNode`). In it, `checkSig` and `verifyRabinSig` run the real algorithm;
 `checkPreimage` is stubbed to `true`; `checkMultiSig` refuses outright — it
 throws rather than answer, because it cannot verify a signature set without
 array values.
 
-> **`TestContract` proves business logic. It never proves spendability.**
+> **`TestContract` does not prove that a transaction exists.**
 
-That is not a criticism of the tool — it is what makes it usable for
-state-transition tests without managing keys and sighashes. It just means a
-green `TestContract` suite is silent about whether the contract can be spent
-on-chain at all.
+Its spend is synthetic: one input, no fee, and the digests the test chose with
+`setMockPreimageBytes`. It does not cover the SDK's transaction building, the
+other inputs of the transaction, or a node's relay policy. A call that passes
+`interpreterOnly` does not run the script at all.
 
 | Use `TestContract` for | Use real `Spend` for |
 |---|---|
@@ -582,7 +583,7 @@ The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documente
 
 ## Using TestContract (Interpreter-Based Testing)
 
-`TestContract` is the primary test helper. It compiles a contract from source, uses the **interpreter** (not the Script VM) to execute methods, and tracks state changes. A call that fails (`success: false`) leaves `state` as it was before the call, because a refused spend changes nothing on chain. Native contract tests in Go, Rust, Python, Zig, Ruby and Java run the contract object directly and have no such rollback: after a failed assert, the fields keep what the method wrote. The Java `ContractSimulator` does roll back.
+`TestContract` is the primary test helper. It compiles a contract from source, executes each call in the **interpreter** and as a spend of the compiled script, and tracks state changes. If the two disagree, or the script cannot be run, `call()` throws; see [Every call also runs the compiled script](../packages/runar-testing/README.md#every-call-also-runs-the-compiled-script). A call that fails (`success: false`) leaves `state` as it was before the call, because a refused spend changes nothing on chain. Native contract tests in Go, Rust, Python, Zig, Ruby and Java run the contract object directly and have no such rollback: after a failed assert, the fields keep what the method wrote. The Java `ContractSimulator` does roll back.
 
 > **Important:** `TestContract`'s crypto is a mixture, not a blanket mock
 > (R-112). `checkSig` and `verifyRabinSig` execute the real algorithm;
@@ -594,8 +595,8 @@ The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documente
 > (`verifyWOTS`, `verifySLHDSA_SHA2_*`) and Schnorr / EC-arithmetic builtins
 > are also real. See [Cryptographic verification in tests](#cryptographic-verification-in-tests) below for the full mocked-vs-real list and the escape hatches for exercising real ECDSA / preimage rejection.
 
-> **`TestContract` proves business logic, never spendability.** It is an AST
-> interpreter — it never runs the compiled Bitcoin Script. See
+> **`TestContract` does not prove that a transaction exists.** The script runs
+> against a synthetic one-input spend. See
 > [When `TestContract` is enough, and when a real `Spend` is mandatory](#when-testcontract-is-enough-and-when-a-real-spend-is-mandatory).
 
 ### Creating an Instance
@@ -636,6 +637,7 @@ interface TestCallResult {
   success: boolean;          // true if all assertions passed
   error?: string;            // error message if a method assertion failed
   outputs: OutputSnapshot[]; // outputs registered via addOutput (stateful contracts)
+  script?: ScriptVerdict;    // what the compiled script said; absent for an interpreterOnly call
 }
 ```
 
@@ -676,7 +678,7 @@ expect(result.success).toBe(true);
 
 ## Cryptographic verification in tests
 
-`TestContract` runs contracts through the reference **AST** interpreter (`RunarInterpreter`, which walks the parsed `ContractNode`), not a Bitcoin Script VM. Its crypto is a mixture, not a blanket mock (R-112): `checkSig` and `verifyRabinSig` run the real algorithm, `checkPreimage` is stubbed to `true` (real preimage verification needs a full transaction context, which an off-chain unit test does not have), and `checkMultiSig` refuses — it throws rather than answer, because it cannot verify a signature set without array values. The remaining trade-off: a `TestContract` test that "rejects a bad signature" by passing a malformed `sig` value **does** exercise real ECDSA verification — `checkSig` fails it. What such a test cannot exercise is preimage/sighash validity: a malformed `preimage` field is caught, if at all, by some *other* assertion in the method (a hash mismatch, a state check, etc.), not by `checkPreimage`, which always returns `true`.
+`TestContract` runs contracts through the reference **AST** interpreter (`RunarInterpreter`, which walks the parsed `ContractNode`) and checks the verdict against the compiled script. This section is about the interpreter. Its crypto is a mixture, not a blanket mock (R-112): `checkSig` and `verifyRabinSig` run the real algorithm, `checkPreimage` is stubbed to `true` (real preimage verification needs a full transaction context, which an off-chain unit test does not have), and `checkMultiSig` refuses — it throws rather than answer, because it cannot verify a signature set without array values. The remaining trade-off: a `TestContract` test that "rejects a bad signature" by passing a malformed `sig` value **does** exercise real ECDSA verification — `checkSig` fails it. What such a test cannot exercise is preimage/sighash validity: a malformed `preimage` field is caught, if at all, by some *other* assertion in the method (a hash mismatch, a state check, etc.), not by `checkPreimage`, which always returns `true`.
 
 This applies to every native-tier package — `runar` (Go), `runar::prelude` (Rust), `runar` (Python), `runar` (Zig), `runar` (Ruby), `runar.lang` (Java) — but the crypto is **not** a blanket mock, and the helper names are not uniform. What is actually true today:
 

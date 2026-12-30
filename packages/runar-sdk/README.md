@@ -624,7 +624,7 @@ Two layers, depending on what you're verifying.
 
 ### 13a. Off-chain runtime simulation
 
-`runar-testing` ships a `TestContract` API that runs the contract through Rúnar's reference interpreter (not the script VM). Its crypto is a mixture, not a blanket mock: `checkSig` and `verifyRabinSig` verify for real — ECDSA over a fixed test message (sign it with `signTestMessage(privKey)` from `runar-testing`), real Rabin — `checkPreimage` is stubbed to `true`, and `checkMultiSig` refuses rather than answer (use `ScriptVM` for the real `OP_CHECKMULTISIG`). This is the right tool for unit-testing business logic without dealing with transactions; it proves nothing about spendability.
+`runar-testing` ships a `TestContract` API that runs each call through Rúnar's reference interpreter and as a spend of the compiled script, and throws when they disagree. The interpreter's crypto is a mixture, not a blanket mock: `checkSig` and `verifyRabinSig` verify for real — ECDSA over a fixed test message (sign it with `signTestMessage(privKey)` from `runar-testing`), real Rabin — `checkPreimage` is stubbed to `true`, and `checkMultiSig` refuses rather than answer (use `ScriptVM` for the real `OP_CHECKMULTISIG`). This is the right tool for unit-testing business logic without building transactions; its spend is synthetic (one input, no fee), so it does not cover the SDK's transaction building.
 
 ```typescript
 import { describe, it, expect } from 'vitest';
@@ -649,7 +649,7 @@ describe('Counter', () => {
 });
 ```
 
-`TestContract` is the right choice for "does my contract logic produce the expected state given these inputs?". It will not catch BIP-143-related bugs or OP_CODESEPARATOR mistakes — those need an integration test (next section) or the conformance suite.
+`TestContract` is the right choice for "does my contract logic produce the expected state given these inputs?". It will not catch mistakes in the transaction your code builds — those need an integration test (next section) or the conformance suite.
 
 ### 13b. Integration testing against a regtest node
 
