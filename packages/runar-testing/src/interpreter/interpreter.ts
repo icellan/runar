@@ -18,6 +18,7 @@ import {
   SLH_SHA2_192s, SLH_SHA2_192f,
   SLH_SHA2_256s, SLH_SHA2_256f,
 } from '../crypto/slh-dsa.js';
+import { STATE_FIELD_WIDTHS } from 'runar-ir-schema';
 import { onlyReaches } from './param-use.js';
 import { verifyTestMessageSig, checkSigEncodingError } from '../crypto/ecdsa.js';
 import { rabinVerify as rabinVerifyImpl } from '../crypto/rabin.js';
@@ -114,10 +115,11 @@ class AssertionError extends Error {
   }
 }
 
-/** Byte widths the script checks on public-method parameters (05-stack-lower.ts fixedWidthStateBytes). */
-const PARAM_WIDTHS: Readonly<Record<string, number>> = {
-  PubKey: 33, Addr: 20, Ripemd160: 20, Sha256: 32, Point: 64, P256Point: 64, P384Point: 96,
-};
+/** Byte width of a fixed-width byte type, the one the script checks on public-method parameters. */
+function paramWidth(type: string): number | undefined {
+  const field = STATE_FIELD_WIDTHS[type];
+  return field?.encoding === 'raw' ? field.size : undefined;
+}
 /** A PubKey that reaches only these has no width check (05-stack-lower.ts PUBKEY_VERIFY_FUNCS). */
 const PUBKEY_VERIFY_FUNCS: ReadonlySet<string> = new Set(['checkSig', 'checkMultiSig', 'hash160']);
 
@@ -498,7 +500,7 @@ export class RunarInterpreter {
       // fixed-width parameter before the body runs (05-stack-lower.ts
       // paramNeedsWidthGate), except a PubKey that only reaches a signature
       // check or hash160.
-      const width = param.type.kind === 'primitive_type' ? PARAM_WIDTHS[param.type.name] : undefined;
+      const width = param.type.kind === 'primitive_type' ? paramWidth(param.type.name) : undefined;
       if (
         width !== undefined &&
         !this._ignoreAsserts &&
