@@ -233,11 +233,10 @@ FixedArray<T, N>    where T : Type, N : positive integer literal
 There is no length operation. A `FixedArray` local or parameter is rejected, and the elements of an array returned by a
 private method cannot be read, so keep arrays in contract properties.
 
-
 #### Example
 
 ```typescript
-// inside a contract
+// inside a stateful contract (in a stateless one, declare `readonly limits`)
 limits: FixedArray<bigint, 3> = [10n, 20n, 30n];   // property
 
 public check(x: bigint) {

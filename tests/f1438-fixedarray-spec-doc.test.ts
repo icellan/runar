@@ -39,4 +39,20 @@ class L extends SmartContract {
     const r = compile(src, { fileName: 'Table.runar.ts' });
     expect(r.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message)).toEqual([]);
   });
+
+  it('a declared FixedArray return type is accepted when unused, as grammar.md says', () => {
+    const r = compile(
+      `import { SmartContract, assert } from 'runar-lang';
+class L extends SmartContract {
+  constructor() { super(); }
+  private f(x: bigint): FixedArray<bigint, 2> { return [x, x]; }
+  public go(x: bigint) { assert(x === 1n); }
+}
+`,
+      { fileName: 'L.runar.ts' },
+    );
+    expect(r.success).toBe(true);
+    expect(read('spec/grammar.md')).not.toContain('rejects all four uses');
+    expect(read('spec/type-system.md')).toContain('readonly limits');
+  });
 });

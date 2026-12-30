@@ -299,9 +299,10 @@ property of a contract class. They are **not** permitted as:
 - method parameters
 - constructor parameters
 - local variables (`let` / `const`)
-- method return types
 
-The validator rejects all four uses with a source-located error. If a
+The validator rejects these three uses with a source-located error. A private method's declared
+return type is not rejected, but the elements of an array it returns cannot be read, so do not use
+`FixedArray` as a return type either. If a
 caller needs to pass N elements to a method, the caller must pass them
 as N individual scalar parameters.
 
