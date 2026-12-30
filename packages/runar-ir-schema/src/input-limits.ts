@@ -10,8 +10,8 @@
  *   1 MiB cap incorrectly rejected p384-wallet — calibration bug caught
  *   by the script-size baseline (Major-2).
  * - MAX_IR_BYTES = 16 MiB — the largest compiled-IR JSON in the corpus is
- *   `conformance/tests/token-ft/expected-ir.json` at 91,060 B (0.087 MiB),
- *   so 16 MiB is ~184× headroom (re-measured for D25, which dropped the
+ *   `conformance/tests/token-ft/expected-ir.json` at 117,411 B (0.112 MiB),
+ *   so 16 MiB is ~143× headroom (re-measured for D25, which dropped the
  *   change segment from math-demo's 14 SIGHASH_SINGLE continuation methods
  *   and put token-ft back on top; F-024 had grown math-demo past it). An earlier note put the largest at "~2 MiB
  *   (Mode 3 STARK contracts)" and the headroom at 8×; no checked-in
