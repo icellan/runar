@@ -214,7 +214,7 @@ impl Rewrite {
         if path.path.segments[0].ident == "Self" {
             return;
         }
-        let raw_first = ["num2bin", "int2str", "int_2_str"].contains(&name.as_str());
+        let raw_first = ["num2bin", "int2str", "int_2_str", "pack"].contains(&name.as_str());
         for (i, arg) in call.args.iter_mut().enumerate() {
             if i == 0 && raw_first {
                 let rt = &self.rt;

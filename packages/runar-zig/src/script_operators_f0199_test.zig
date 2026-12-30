@@ -94,14 +94,15 @@ test "F-0199: every row gives the script's result through rewritten operators" {
         };
         try expectOutput(name, row.bytes, bytes);
         checked += 1;
-        if (std.mem.eql(u8, row.rpn[row.rpn.len - 1], "num2bin")) continue;
+        const op = row.rpn[row.rpn.len - 1];
+        if (std.mem.eql(u8, op, "num2bin") or std.mem.eql(u8, op, "pack")) continue;
         const number = try probe("number", index);
         defer gpa.free(number);
         var hex: [130]u8 = undefined;
         const num = row.num orelse "abort";
         try expectOutput(name, if (std.mem.eql(u8, num, "abort")) num else try hexOfNumber(num, &hex), number);
     }
-    try std.testing.expectEqual([3]usize{ 239, 5, 3 }, .{ checked, wide, refused });
+    try std.testing.expectEqual([3]usize{ 247, 5, 3 }, .{ checked, wide, refused });
 }
 
 test "F-0199: a contract panics where the script fails" {

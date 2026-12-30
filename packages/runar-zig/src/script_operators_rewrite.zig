@@ -153,7 +153,7 @@ const Rewriter = struct {
         if (builtin and is(u8, name, "assert")) return self.replace(name_token, "script_operators.assert");
         const outputs = !builtin and (is(u8, name, "addOutput") or is(u8, name, "addRawOutput") or is(u8, name, "addDataOutput"));
         if (!builtin and !outputs) return;
-        const raw_first = is(u8, name, "num2bin") or is(u8, name, "int2str");
+        const raw_first = is(u8, name, "num2bin") or is(u8, name, "int2str") or is(u8, name, "pack");
         for (full.ast.params, 0..) |param, i| {
             // These take their type from the parameter, and hold no raw number.
             if (self.typedByUse(param)) continue;

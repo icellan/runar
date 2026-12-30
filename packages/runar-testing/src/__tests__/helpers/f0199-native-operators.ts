@@ -50,6 +50,7 @@ export const OPS: Record<string, [number, (...a: string[]) => string, Kind]> = {
   safemod: [2, (a, b) => `safemod(${a}, ${b})`, 'bigint'],
   divmod: [2, (a, b) => `divmod(${a}, ${b})`, 'bigint'],
   num2bin: [2, (a, b) => `num2bin(${a}, ${b})`, 'ByteString'],
+  pack: [1, (a) => `pack(${a})`, 'ByteString'],
 };
 
 const isInt = (t: string) => /^-?[0-9]+$/.test(t);
@@ -77,7 +78,7 @@ function probeFor(rpn: string[]): { contract: ScriptExecutionContract; kind: Kin
   if (stack.length !== 1) throw new Error(`${rpn.join(' ')} leaves ${stack.length} values`);
   const ps = Array.from({ length: params }, (_, i) => `p${i}: bigint`).join(', ');
   const contract = ScriptExecutionContract.fromSource(
-    `import { SmartContract, assert, abs, safediv, safemod, divmod, num2bin } from 'runar-lang';
+    `import { SmartContract, assert, abs, safediv, safemod, divmod, num2bin, pack } from 'runar-lang';
 class F0199Probe extends SmartContract {
   constructor() { super(); }
   public probe(${ps}, e: ${kind}) { assert(${stack[0]} === e); }

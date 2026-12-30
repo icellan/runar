@@ -865,6 +865,8 @@ def pack(v: int) -> bytes:
     for an unlocking argument the spender padded. Use :func:`num2bin` for a
     fixed width.
     """
+    if isinstance(v, RawNumber):
+        v = bin2num(v.script_bytes)
     # Magnitude bits plus the sign bit, rounded up to whole bytes.
     return b'' if v == 0 else num2bin(v, abs(v).bit_length() // 8 + 1)
 

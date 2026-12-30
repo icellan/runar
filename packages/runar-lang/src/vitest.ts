@@ -17,7 +17,7 @@ export interface ScriptOperatorsPlugin {
 }
 
 const BASES = new Set(['SmartContract', 'StatefulSmartContract', 'UnsafeSmartContract']);
-const TAKES_ANY_ITEM = new Set(['num2bin', 'int2str', 'assert']);
+const TAKES_ANY_ITEM = new Set(['num2bin', 'int2str', 'pack', 'assert']);
 const PURE = new Set(['Number', 'BigInt']);
 const HOST = new Set(['in', 'instanceof']);
 const S = '__runarScript.scriptOperators';
@@ -109,7 +109,7 @@ export function rewriteContracts(code: string, program: Node, runtime = 'runar-l
         if (HOST.has(op)) break;
         return `${S}.binary("${op}", ${operands(node, at('left'), at('right'), inside(at('left')))})`;
       case 'CallExpression': {
-        // A builtin reads its integers as numbers; num2bin and a contract's own
+        // A builtin reads its integers as numbers; num2bin, pack and a contract's own
         // methods take a stack item as it is.
         const callee = at('callee');
         const fn = ((callee['property'] as Node | undefined) ?? callee)['name'] as string;

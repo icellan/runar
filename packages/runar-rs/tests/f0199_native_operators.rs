@@ -2,7 +2,7 @@
 //! operators `packages/runar-zig/src/fixtures/f0199-native-operators-onchain.json`
 //! (derived on @bsv/sdk Spend, cross-checked on go-sdk).
 //!
-//! Proves: `safediv`, `safemod`, `divmod`, `abs` and `num2bin` return the
+//! Proves: `safediv`, `safemod`, `divmod`, `abs`, `num2bin` and `pack` return the
 //! script's result for every row, or panic where the script fails or the value
 //! does not fit `i64`; Rust's own `/` and `%` do the same, except that
 //! `i64::MIN % -1` panics where the script answers 0. `execute_strict`, the
@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::panic;
 
-use runar_lang::prelude::{abs, divmod, num2bin, safediv, safemod};
+use runar_lang::prelude::{abs, divmod, num2bin, pack, safediv, safemod};
 use runar_lang::sdk::anf_interpreter::{execute_strict, ANFProgram};
 use runar_lang::sdk::SdkValue;
 
@@ -25,7 +25,7 @@ mod quiet_panics;
 struct Row {
     args: Vec<i64>,
     op: String,
-    /// The number, or the bytes of a `num2bin` row, or `abort`.
+    /// The number, or the bytes of a `num2bin` or `pack` row, or `abort`.
     want: String,
 }
 
@@ -79,11 +79,12 @@ fn diverging(ops: &[&str], f: fn(&str, i64, i64) -> String) -> Vec<String> {
 
 #[test]
 fn builtins_match_the_script() {
-    let bad = diverging(&["safediv", "safemod", "divmod", "abs", "num2bin"], |op, a, b| match op {
+    let bad = diverging(&["safediv", "safemod", "divmod", "abs", "num2bin", "pack"], |op, a, b| match op {
         "safediv" => safediv(a, b).to_string(),
         "safemod" => safemod(a, b).to_string(),
         "divmod" => divmod(a, b).to_string(),
         "abs" => abs(a).to_string(),
+        "pack" => pack(a).iter().map(|x| format!("{x:02x}")).collect(),
         _ => num2bin(a, b as usize).iter().map(|x| format!("{x:02x}")).collect(),
     });
     assert_eq!(bad, Vec::<String>::new());
@@ -122,7 +123,7 @@ fn execute_strict_matches_the_script() {
     let mut bad = Vec::new();
     for r in table() {
         let rpn: Vec<&str> = r["rpn"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
-        if rpn.last() == Some(&"num2bin") {
+        if ["num2bin", "pack"].contains(rpn.last().unwrap()) {
             continue;
         }
         let mut body: Vec<serde_json::Value> = Vec::new();

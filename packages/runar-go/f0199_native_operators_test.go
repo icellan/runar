@@ -26,7 +26,7 @@ import (
 //   - a second engine agrees: the row's expression, compiled by the GO
 //     compiler and run on go-sdk's interpreter, leaves the same bytes and the
 //     same numeric reading, or fails on the same rows;
-//   - the Go builtins (Safediv, Safemod, Divmod, Abs, Num2Bin) return the row's
+//   - the Go builtins (Safediv, Safemod, Divmod, Abs, Num2Bin, Pack) return the row's
 //     value, or panic when the script fails or the value does not fit int64;
 //   - the ANF interpreter's byte-op helpers return the row's bytes, and
 //     ExecuteStrict, the route the docs give for these operators, gets the
@@ -81,7 +81,7 @@ var f0199Source = map[string]string{
 	"not": "(~%s)", "neg": "(-%s)", "abs": "abs(%s)",
 	"eq": "(%s === %s)", "ne": "(%s !== %s)", "lt": "(%s < %s)", "le": "(%s <= %s)", "gt": "(%s > %s)", "ge": "(%s >= %s)",
 	"safediv": "safediv(%s, %s)", "safemod": "safemod(%s, %s)", "divmod": "divmod(%s, %s)",
-	"num2bin": "num2bin(%s, %s)",
+	"num2bin": "num2bin(%s, %s)", "pack": "pack(%s)",
 }
 
 // f0199Compile compiles the row's expression with the Go compiler. Operands are
@@ -111,10 +111,10 @@ func f0199Compile(t *testing.T, cache map[string][]byte, r f0199Row) []byte {
 	switch last {
 	case "eq", "ne", "lt", "le", "gt", "ge":
 		eType = "boolean"
-	case "num2bin":
+	case "num2bin", "pack":
 		eType = "ByteString"
 	}
-	src := fmt.Sprintf(`import { SmartContract, assert, abs, safediv, safemod, divmod, num2bin } from 'runar-lang';
+	src := fmt.Sprintf(`import { SmartContract, assert, abs, safediv, safemod, divmod, num2bin, pack } from 'runar-lang';
 class F0199Probe extends SmartContract {
   constructor() { super(); }
   public probe(%s, e: %s) { assert(%s === e); }
@@ -246,6 +246,7 @@ func TestF0199_BuiltinsMatchTheScript(t *testing.T) {
 		"safemod": func(a, b int64) string { return fmt.Sprint(Safemod(a, b)) },
 		"divmod":  func(a, b int64) string { return fmt.Sprint(Divmod(a, b)) },
 		"num2bin": func(a, b int64) string { return hex.EncodeToString([]byte(Num2Bin(a, b))) },
+		"pack":    func(a, _ int64) string { return hex.EncodeToString([]byte(Pack(a))) },
 		"abs":     func(a, _ int64) string { return fmt.Sprint(Abs(a)) },
 	}
 	checked := 0
@@ -328,7 +329,7 @@ func TestF0199_ExecuteStrictMatchesTheTable(t *testing.T) {
 	unary := map[string]string{"neg": "-", "not": "~"}
 	checked := 0
 	for _, r := range f0199Rows(t) {
-		if r.RPN[len(r.RPN)-1] == "num2bin" {
+		if op := r.RPN[len(r.RPN)-1]; op == "num2bin" || op == "pack" {
 			continue
 		}
 		var body []ANFBinding

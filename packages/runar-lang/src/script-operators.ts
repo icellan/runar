@@ -45,8 +45,8 @@ const toHex = (bytes: number[]) => bytes.map((b) => b.toString(16).padStart(2, '
 
 /**
  * What an operator left on the stack when its bytes are not a minimal script
- * number, e.g. `1n >> 1n`, the byte 00. Another byte operator and `num2bin` take
- * it. Reading it as a number throws, as the script fails there.
+ * number, e.g. `1n >> 1n`, the byte 00. Another byte operator, `num2bin` and
+ * `pack` take it. Reading it as a number throws, as the script fails there.
  */
 export class RawNumber {
   constructor(readonly bytes: readonly number[]) {}
@@ -59,7 +59,7 @@ export class RawNumber {
   }
 }
 
-/** The number OP_NUM2BIN takes: the one numeric opcode that accepts a raw item. */
+/** The number OP_NUM2BIN and OP_BIN2NUM (`pack`) take: they accept a raw item. */
 export function num2binOperand(value: unknown): bigint {
   return value instanceof RawNumber ? decodeScriptNumber([...value.bytes]) : (value as bigint);
 }

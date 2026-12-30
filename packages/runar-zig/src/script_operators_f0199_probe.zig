@@ -78,6 +78,10 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{x}\n", .{bytes});
         return;
     }
+    if (std.mem.eql(u8, rpn[rpn.len - 1], "pack")) {
+        std.debug.print("{x}\n", .{ScriptOps.packOf(evaluate(rpn[0 .. rpn.len - 1])[0])});
+        return;
+    }
     const v = evaluate(rpn)[0];
     if (std.mem.eql(u8, mode, "bytes")) {
         std.debug.print("{s}\n", .{runar.script_operators.stackHex(v, &buf)});

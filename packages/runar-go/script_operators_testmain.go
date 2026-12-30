@@ -416,7 +416,7 @@ func (r *rewriter) arguments(call *ast.CallExpr) {
 		wrap := ""
 		switch name {
 		case "", "Assert", "Bigint", "Int", "Bool", "ByteString":
-		case "Num2Bin", "Int2Str", "Int2str":
+		case "Num2Bin", "Int2Str", "Int2str", "Pack":
 			wrap = "$.ScriptArg("
 			if i == 0 {
 				wrap = "$.ScriptNum2BinArg("

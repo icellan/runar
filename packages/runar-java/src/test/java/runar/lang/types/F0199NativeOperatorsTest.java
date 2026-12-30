@@ -69,6 +69,7 @@ class F0199NativeOperatorsTest {
                 continue;
             }
             Bigint b = stack.pop();
+            if (t.equals("pack")) return Builtins.pack(b);
             Bigint r = switch (t) {
                 case "not" -> b.not();
                 case "neg" -> b.neg();

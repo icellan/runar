@@ -92,6 +92,9 @@ func truth(b bool) runar.Bigint {
 // which may be passed raw items.
 func (c Ops) Num2Bin(value, size runar.Bigint) runar.ByteString { return runar.Num2Bin(value, size) }
 
+// Pack takes its operand from the stack, like Num2Bin.
+func (c Ops) Pack(value runar.Bigint) runar.ByteString { return runar.Pack(value) }
+
 // OrHelper has a value receiver and takes a raw item from its caller.
 func (c Ops) OrHelper(a runar.Bigint) runar.Bigint { return a | 256 }
 

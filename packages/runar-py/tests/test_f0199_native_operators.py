@@ -20,7 +20,7 @@ import pytest
 import runar
 from runar import (
     SmartContract, StatefulSmartContract, Bigint, ByteString, FixedArray, public,
-    num2bin, safediv, safemod, divmod_,
+    num2bin, pack, safediv, safemod, divmod_,
 )
 
 ROWS = json.loads(
@@ -56,6 +56,7 @@ class Ops(SmartContract):
     def safemod(self, a: Bigint, b: Bigint): return safemod(a, b)
     def divmod(self, a: Bigint, b: Bigint): return divmod_(a, b)
     def num2bin(self, a: Bigint, b: Bigint): return num2bin(a, b)
+    def pack(self, a: Bigint): return pack(a)
 
     def slash(self, a: Bigint, b: Bigint): return a / b
     def power(self, a: Bigint, b: Bigint): return a ** b
@@ -83,7 +84,7 @@ class Ops(SmartContract):
     def index_shifted(self, data: ByteString, i: Bigint): return data[i >> 1]
 
 
-UNARY = {'not', 'neg', 'abs'}
+UNARY = {'not', 'neg', 'abs', 'pack'}
 METHOD = {'and': 'and_', 'or': 'or_', 'not': 'not_'}
 
 

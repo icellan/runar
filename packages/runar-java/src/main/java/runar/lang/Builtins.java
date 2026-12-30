@@ -343,9 +343,12 @@ public final class Builtins {
         if (!SimulatorContext.isActive()) throw notInSimulator("pack");
         return MockCrypto.pack(v);
     }
-    /** {@link Bigint} overload of {@link #pack(BigInteger)}. */
+    /**
+     * {@link Bigint} overload of {@link #pack(BigInteger)}. OP_BIN2NUM takes a
+     * number that is not minimally encoded, which {@code .value()} refuses (F-0199).
+     */
     public static ByteString pack(Bigint v) {
-        return pack(v.value());
+        return pack(MockCrypto.decodeScriptNumber(v.scriptBytes()));
     }
     /** Decode a script number of any width; same operation as {@code bin2num}. */
     public static BigInteger unpack(ByteString bs) {

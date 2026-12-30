@@ -808,6 +808,7 @@ module Runar
     # OP_BIN2NUM OP_SIZE OP_NUM2BIN, so the result is minimal even for an
     # unlocking argument the spender padded. Use num2bin for a fixed width.
     def pack(v)
+      v = Runar::ScriptOps.num2bin_operand(v)
       # Magnitude bits plus the sign bit, rounded up to whole bytes.
       v.zero? ? '' : num2bin(v, (v.abs.bit_length / 8) + 1)
     end

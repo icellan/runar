@@ -1,5 +1,5 @@
 {
-  "_doc": "F-0199: what the COMPILED SCRIPT computes for the native integer operators. Each row is a postfix program over integers (`[\"16\",\"3\",\"shl\",\"1\",\"shr\"]` is `(16 << 3) >> 1`). `bytes` is the raw stack item the expression leaves, hex; `num` is the number a numeric opcode reads from it. `bytes: \"abort\"` means the script fails while computing the row; `num: \"abort\"` means the bytes exist but are not a minimally encoded script number, so a byte opcode or OP_NUM2BIN may still consume them while every other numeric read fails. \"Not minimally encoded\" is refused by @bsv/sdk, and by go-sdk only with its VerifyMinimalData flag. It is a policy rule, not a consensus rule: a contract must not rely on it to block a spend. A row without `num` leaves a ByteString (num2bin); a comparison leaves 01 or the empty string. Integers are decimal strings so no JSON reader rounds them. Rows are derived by executing the TS-compiled script on @bsv/sdk Spend (packages/runar-testing/src/__tests__/f0199-native-operators-onchain.test.ts re-derives every row) and cross-checked by the Go-compiled script on go-sdk's interpreter (packages/runar-go/f0199_native_operators_test.go). Every tier's native runtime replays this file.",
+  "_doc": "F-0199: what the COMPILED SCRIPT computes for the native integer operators. Each row is a postfix program over integers (`[\"16\",\"3\",\"shl\",\"1\",\"shr\"]` is `(16 << 3) >> 1`). `bytes` is the raw stack item the expression leaves, hex; `num` is the number a numeric opcode reads from it. `bytes: \"abort\"` means the script fails while computing the row; `num: \"abort\"` means the bytes exist but are not a minimally encoded script number, so a byte opcode, OP_NUM2BIN or OP_BIN2NUM (`pack`) may still consume them while every other numeric read fails. \"Not minimally encoded\" is refused by @bsv/sdk, and by go-sdk only with its VerifyMinimalData flag. It is a policy rule, not a consensus rule: a contract must not rely on it to block a spend. A row without `num` leaves a ByteString (num2bin, pack); a comparison leaves 01 or the empty string. Integers are decimal strings so no JSON reader rounds them. Rows are derived by executing the TS-compiled script on @bsv/sdk Spend (packages/runar-testing/src/__tests__/f0199-native-operators-onchain.test.ts re-derives every row) and cross-checked by the Go-compiled script on go-sdk's interpreter (packages/runar-go/f0199_native_operators_test.go). Every tier's native runtime replays this file.",
   "rows": [
     {"rpn": ["17", "5", "div"], "bytes": "03", "num": "3"},
     {"rpn": ["17", "5", "mod"], "bytes": "02", "num": "2"},
@@ -247,6 +247,14 @@
     {"rpn": ["127", "-127", "xor", "3", "num2bin"], "bytes": "000000"},
     {"rpn": ["1", "1", "shr", "0", "num2bin"], "bytes": ""},
     {"rpn": ["256", "1", "shr", "1", "num2bin"], "bytes": "00"},
-    {"rpn": ["4", "1", "1", "shr", "num2bin"], "bytes": "abort"}
+    {"rpn": ["4", "1", "1", "shr", "num2bin"], "bytes": "abort"},
+    {"rpn": ["0", "pack"], "bytes": ""},
+    {"rpn": ["5", "pack"], "bytes": "05"},
+    {"rpn": ["-128", "pack"], "bytes": "8080"},
+    {"rpn": ["1", "1", "shr", "pack"], "bytes": ""},
+    {"rpn": ["2", "8", "shl", "pack"], "bytes": ""},
+    {"rpn": ["64", "1", "shl", "pack"], "bytes": ""},
+    {"rpn": ["1280", "8", "shl", "pack"], "bytes": "05"},
+    {"rpn": ["5", "256", "and", "pack"], "bytes": "abort"}
   ]
 }

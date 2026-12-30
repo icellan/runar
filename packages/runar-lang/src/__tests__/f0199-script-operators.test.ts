@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { SmartContract, StatefulSmartContract, abs, bool, divmod, num2bin, safediv, safemod } from '../runtime/index.js';
+import { SmartContract, StatefulSmartContract, abs, bool, divmod, num2bin, pack, safediv, safemod } from '../runtime/index.js';
 import { StatefulSmartContract as PlainBase } from '../index.js';
 import { RawNumber, encodeScriptNumber } from '../script-operators.js';
 import { rewriteContracts, scriptOperators } from '../vitest.js';
@@ -45,6 +45,7 @@ class Ops extends StatefulSmartContract {
       if (t === 'neg') { s = [...s, -b]; continue; }
       if (t === 'not') { s = [...s, ~b]; continue; }
       if (t === 'abs') { s = [...s, abs(b)]; continue; }
+      if (t === 'pack') { s = [...s, pack(b)]; continue; }
       const a = s.pop();
       if (t === 'add') s = [...s, a + b];
       else if (t === 'sub') s = [...s, a - b];
@@ -109,12 +110,12 @@ const hex = (v: unknown) =>
 describe('F-0199: a contract class run as plain TypeScript follows the script', () => {
   const value = (r: Row): unknown => new Ops().evaluate(r.rpn);
 
-  it('has the whole table', () => expect(rows.length).toBe(247));
+  it('has the whole table', () => expect(rows.length).toBe(255));
 
   for (const r of rows) {
     it(r.rpn.join(' '), () => {
       expect(attempt(() => hex(value(r)))).toBe(r.bytes);
-      if (r.rpn[r.rpn.length - 1] !== 'num2bin') {
+      if (!['num2bin', 'pack'].includes(r.rpn[r.rpn.length - 1]!)) {
         expect(attempt(() => new Ops().plusZero(value(r)))).toBe(r.num ?? 'abort');
       }
     });

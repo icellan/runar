@@ -2,7 +2,7 @@
 //! operators, fixtures/f0199-native-operators-onchain.json (derived on @bsv/sdk
 //! Spend, cross-checked on go-sdk).
 //!
-//! Proves: safediv, safemod, divmod, abs and num2bin return the script's result
+//! Proves: safediv, safemod, divmod, abs, num2bin and pack return the script's result
 //! for every row whose operands and result fit i64, and Zig's own
 //! @divTrunc / @rem agree with OP_DIV / OP_MOD on them.
 //! Does NOT prove: native aborts. A row the script fails ends in a Zig panic,
@@ -55,11 +55,12 @@ test "F-0199: native builtins return the script's result for every row that fits
         const a = row.arg(0) orelse continue;
         const b: i64 = if (row.rpn.len == 3) (row.arg(1) orelse continue) else 0;
 
-        if (std.mem.eql(u8, row.op(), "num2bin")) {
+        const packs = std.mem.eql(u8, row.op(), "pack");
+        if (packs or std.mem.eql(u8, row.op(), "num2bin")) {
             const want = try allocator.alloc(u8, row.bytes.len / 2);
             defer allocator.free(want);
             _ = try std.fmt.hexToBytes(want, row.bytes);
-            try std.testing.expectEqualSlices(u8, want, builtins.num2bin(a, b));
+            try std.testing.expectEqualSlices(u8, want, if (packs) builtins.pack(a) else builtins.num2bin(a, b));
             checked += 1;
             continue;
         }

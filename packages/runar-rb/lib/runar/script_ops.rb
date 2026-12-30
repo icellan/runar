@@ -19,8 +19,8 @@ require 'ripper'
 #
 # A byte operator can leave bytes that are not a minimally encoded number:
 # `1 >> 1` is the byte 00, and every numeric opcode refuses it. That result is a
-# `RawNumber`. Another byte operator or `num2bin` may consume it; any numeric
-# read of it raises, as the script would fail.
+# `RawNumber`. Another byte operator, `num2bin` or `pack` may consume it; any
+# numeric read of it raises, as the script would fail.
 
 # Evaluates a method definition inside a contract class with the refinements on.
 # Defined at the top level on purpose: a string `class_eval` also searches the
@@ -107,8 +107,8 @@ module Runar
         hex(interpreter.scriptnum_invert_bytes([a].pack('H*').bytes))
       end
 
-      # The numeric value OP_NUM2BIN takes from a stack item. It is the one
-      # numeric opcode that accepts a non-minimal encoding.
+      # The numeric value OP_NUM2BIN and OP_BIN2NUM (`pack`) take from a stack
+      # item. They are the numeric opcodes that accept a non-minimal encoding.
       def num2bin_operand(value)
         value.is_a?(RawNumber) ? interpreter.decode_scriptnum_bytes(value.script_bytes) : value
       end

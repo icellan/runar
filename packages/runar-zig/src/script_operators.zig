@@ -251,8 +251,8 @@ pub inline fn argument(a: anytype) @TypeOf(a) {
     return if (@TypeOf(a) == i64) fit(number(item(a))) else a;
 }
 
-/// The number `num2bin` takes: OP_NUM2BIN accepts a non-minimal one. It is also
-/// what the state continuation writes.
+/// The number `num2bin` or `pack` takes: OP_NUM2BIN and OP_BIN2NUM accept a
+/// non-minimal one. It is also what the state continuation writes.
 pub inline fn num2binOperand(a: anytype) @TypeOf(a) {
     return if (@TypeOf(a) == i64) settled(a) else a;
 }

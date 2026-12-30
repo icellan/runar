@@ -255,7 +255,8 @@ pub fn argument<T: ScriptValue>(v: T) -> T {
     v.into_argument()
 }
 
-/// The number `num2bin` takes: OP_NUM2BIN accepts a non-minimal one.
+/// The number `num2bin` or `pack` takes: OP_NUM2BIN and OP_BIN2NUM accept a
+/// non-minimal one.
 pub fn num2bin_operand(v: impl std::borrow::Borrow<i64>) -> i64 {
     let v = *v.borrow();
     if in_band(v) { fit(bin2num_big(&item(v).bytes)) } else { v }

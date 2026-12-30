@@ -271,7 +271,7 @@ export function int2str(value: bigint, byteLen: bigint): ByteString {
 
 /** The minimal script-number encoding of `value` (empty for 0). */
 export function pack(value: bigint): ByteString {
-  return bytesToHex(encodeScriptNumber(value)) as ByteString;
+  return bytesToHex(encodeScriptNumber(num2binOperand(value))) as ByteString;
 }
 
 /** Decode a script number of any width; the same operation as `bin2num`. */

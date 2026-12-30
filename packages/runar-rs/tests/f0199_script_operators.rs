@@ -62,6 +62,7 @@ runar_lang::native_contract! {
                 else { unmapped(op) }
             }
             pub fn at_size(&self, a: Bigint, size: Bigint) -> ByteString { num2bin(a, size as usize) }
+            pub fn packed(&self, a: Bigint) -> ByteString { pack(a) }
             pub fn at_size_by_ref(&self, a: Bigint) -> ByteString { num2bin(&a, 8) }
             pub fn plus_zero(&self, a: Bigint) -> Bigint { a + 0 }
 
@@ -148,7 +149,8 @@ fn every_row_matches_the_script() {
             wide += 1;
             continue;
         }
-        let sized = rpn.last() == Some(&"num2bin");
+        let packs = rpn.last() == Some(&"pack");
+        let sized = packs || rpn.last() == Some(&"num2bin");
         let body = if sized { &rpn[..rpn.len() - 1] } else { &rpn[..] };
         let eval = || {
             let mut s: Vec<i64> = Vec::new();
@@ -170,7 +172,7 @@ fn every_row_matches_the_script() {
         if sized {
             let got = attempt(|| {
                 let s = eval();
-                hex(&c.at_size(s[0], s[1]))
+                if packs { hex(&c.packed(s[0])) } else { hex(&c.at_size(s[0], s[1])) }
             }).unwrap_or("abort".into());
             if got != bytes {
                 bad.push(format!("{name}: native {got}, script {bytes}"));
@@ -187,7 +189,7 @@ fn every_row_matches_the_script() {
         checked += 1;
     }
     assert_eq!(bad, Vec::<String>::new());
-    assert_eq!((checked, wide), (242, 5));
+    assert_eq!((checked, wide), (250, 5));
 }
 
 #[test]

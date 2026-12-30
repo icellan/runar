@@ -44,6 +44,10 @@ pub const ScriptOps = struct {
         return if (size == 8) runar.num2bin(a, @intCast(width)) else runar.num2bin(a, size);
     }
 
+    pub fn packOf(a: i64) []const u8 {
+        return runar.pack(a);
+    }
+
     pub fn plusZero(a: i64) i64 {
         return a + 0;
     }

@@ -51,6 +51,7 @@ class F0199Ops < Runar::SmartContract
   def op_safemod(a, b) = safemod(a, b)
   def op_divmod(a, b) = divmod(a, b)
   def op_num2bin(a, b) = num2bin(a, b)
+  def op_pack(a) = pack(a)
 
   def power(a, b) = a**b
   def literals = 5 & 256
@@ -161,7 +162,7 @@ RSpec.describe 'F-0199 native operators' do
       if t.match?(/\A-?\d+\z/)
         stack.push(t.to_i)
       else
-        stack.push(c.send("op_#{t}", *stack.pop(%w[not neg abs].include?(t) ? 1 : 2)))
+        stack.push(c.send("op_#{t}", *stack.pop(%w[not neg abs pack].include?(t) ? 1 : 2)))
       end
     end
     stack.pop

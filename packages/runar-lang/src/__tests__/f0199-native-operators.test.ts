@@ -8,7 +8,7 @@ import * as rt from '../runtime/index.js';
 // packages/runar-zig/src/fixtures/f0199-native-operators-onchain.json (derived
 // on @bsv/sdk Spend, cross-checked on go-sdk).
 //
-// Proves: num2bin, safediv, safemod, divmod and abs return the script's result
+// Proves: num2bin, pack, safediv, safemod, divmod and abs return the script's result
 // for every row, or throw where the script fails; JavaScript's own `/ % + - *`
 // on bigint agree with Script on every row; `<< >> & | ^ ~` do not.
 // Does not prove: what a contract class does. Its operators are rewritten, see
@@ -35,7 +35,7 @@ const want = (r: Row) => r.num ?? r.bytes;
 
 describe('F-0199: native TypeScript runtime vs the script', () => {
   const builtins = {
-    num2bin: rt.num2bin, safediv: rt.safediv, safemod: rt.safemod, divmod: rt.divmod, abs: (a: bigint) => rt.abs(a),
+    num2bin: rt.num2bin, pack: (a: bigint) => rt.pack(a), safediv: rt.safediv, safemod: rt.safemod, divmod: rt.divmod, abs: (a: bigint) => rt.abs(a),
   };
   for (const r of byOp(Object.keys(builtins))) {
     it(r.rpn.join(' '), () => expect(run(builtins, r)).toBe(want(r)));

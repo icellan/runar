@@ -86,9 +86,12 @@ rows:
 		}
 		name, last := strings.Join(r.RPN, " "), len(r.RPN)-1
 		c := &Ops{}
-		if r.RPN[last] == "num2bin" {
+		if op := r.RPN[last]; op == "num2bin" || op == "pack" {
 			got := abortOr(func() string {
 				s := c.Eval(r.RPN[:last], integer)
+				if op == "pack" {
+					return hex.EncodeToString([]byte(c.Pack(s[0])))
+				}
 				return hex.EncodeToString([]byte(c.Num2Bin(s[0], s[1])))
 			})
 			if got != r.Bytes {
@@ -119,7 +122,7 @@ rows:
 		}
 		checked++
 	}
-	if checked != 239 || wide != 5 || refused != len(builtinRefuses) || checked+wide+refused != len(doc.Rows) {
+	if checked != 247 || wide != 5 || refused != len(builtinRefuses) || checked+wide+refused != len(doc.Rows) {
 		t.Errorf("%d rows checked, %d with an operand wider than int64, %d refused by a builtin, of %d",
 			checked, wide, refused, len(doc.Rows))
 	}

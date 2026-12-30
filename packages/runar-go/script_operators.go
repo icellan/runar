@@ -105,8 +105,8 @@ func stackBytes(v int64) []byte {
 	return anfScriptNumEncode(big.NewInt(v))
 }
 
-// num2BinOperand is the value OP_NUM2BIN takes, the one numeric opcode that
-// accepts a non-minimal number. It is also what the state continuation writes.
+// num2BinOperand is the value OP_NUM2BIN and OP_BIN2NUM take, the two numeric
+// opcodes that accept a non-minimal number. It is also what the state continuation writes.
 func num2BinOperand(v int64) int64 {
 	it, ok := itemOf(v)
 	if !ok {
@@ -245,8 +245,8 @@ func ScriptArg[T any](a T) T {
 	return a
 }
 
-// ScriptNum2BinArg passes the number to Num2Bin: OP_NUM2BIN accepts a
-// non-minimal one.
+// ScriptNum2BinArg passes the number to Num2Bin or Pack: OP_NUM2BIN and
+// OP_BIN2NUM accept a non-minimal one.
 func ScriptNum2BinArg[T ~int | ~int64](a T) T {
 	return T(num2BinOperand(int64(a)))
 }

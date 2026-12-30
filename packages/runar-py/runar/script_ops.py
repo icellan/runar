@@ -15,8 +15,8 @@ operators.
 
 A byte operator can leave bytes that are not a minimally encoded number:
 ``1 >> 1`` is the byte ``00``, and every numeric opcode refuses it. That result
-is a ``RawNumber``. Another byte operator or ``num2bin`` may consume it; any
-numeric read of it raises, as the script would fail.
+is a ``RawNumber``. Another byte operator, ``num2bin`` or ``pack`` may consume it;
+any numeric read of it raises, as the script would fail.
 """
 
 import ast
@@ -53,8 +53,8 @@ def _numeric(x: Any) -> int:
 
 class RawNumber:
     """A script stack item left by a byte operator that is not a minimally
-    encoded number. Byte operators and ``num2bin`` accept it; reading it as a
-    number raises ``ValueError``."""
+    encoded number. Byte operators, ``num2bin`` and ``pack`` accept it; reading
+    it as a number raises ``ValueError``."""
 
     __slots__ = ('script_bytes',)
 
