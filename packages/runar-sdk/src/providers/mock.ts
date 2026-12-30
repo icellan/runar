@@ -36,8 +36,12 @@ import { assertFeeRate } from '../deployment.js';
  * assembly and issue #107's broadcaster-injection tests use) — an input that
  * carries neither can never match a known outpoint. */
 function inputOutpointKey(input: Transaction['inputs'][number]): string {
-  const txid = input.sourceTXID ?? input.sourceTransaction?.id('hex');
-  return `${txid}:${input.sourceOutputIndex}`;
+  return `${inputTxid(input)}:${input.sourceOutputIndex}`;
+}
+
+/** The txid an input spends: its `sourceTXID`, or its `sourceTransaction`'s. */
+function inputTxid(input: Transaction['inputs'][number]): string | undefined {
+  return input.sourceTXID ?? input.sourceTransaction?.id('hex');
 }
 
 function validateBroadcastTx(
@@ -87,7 +91,7 @@ function validateBroadcastTx(
     try {
       // F-0148: plus NULLFAIL, which plain `Spend` skips (see nullfail-spend.ts).
       const spend = new NullFailSpend({
-        sourceTXID: input.sourceTXID!,
+        sourceTXID: inputTxid(input)!,
         sourceOutputIndex: input.sourceOutputIndex,
         sourceSatoshis: known.satoshis,
         lockingScript: LockingScript.fromHex(known.script),

@@ -125,6 +125,8 @@ keeps the script it was created with. This list is not complete.
 - **`call()` warns about `checkMultiSig(...) || checkSig(...)`** (F-0396) when more than one `Sig` argument is `null`.
   The one signer signs every slot, and a node refuses the failing arm unless its signatures are `EMPTY_SIG`.
   `MockProvider` already refuses that transaction (F-0148).
+- **`MockProvider` accepts a correct spend whose input carries only `sourceTransaction`** (F-0627). It validated the
+  signature with no source txid and refused it.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
