@@ -25,4 +25,10 @@ describe('F-1453: which loop shapes the guides say are accepted', () => {
   it('python.md does not call range half-open at both ends', () => {
     expect(read('docs/formats/python.md')).not.toContain('half-open at both ends');
   });
+
+  it('zig.md shows a typed loop variable and says the declaration must be adjacent', () => {
+    const doc = read('docs/formats/zig.md');
+    expect(doc).toContain('var i: i64 = 0; while (i < N)');
+    expect(doc).toContain('directly before the `while`');
+  });
 });

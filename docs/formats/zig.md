@@ -147,7 +147,7 @@ The parser strips the namespace and lowers these to the standard builtin names u
 Supported:
 
 - `if { ... } else { ... }`
-- counted loops written as `var i = 0; while (i < N) : (i += 1) { ... }` (or `-=` with `>` / `>=`), with a literal bound and a unit step
+- counted loops written as `var i: i64 = 0; while (i < N) : (i += 1) { ... }` (or `-=` with `>` / `>=`), with a literal bound and a unit step. The declaration must be directly before the `while`; a statement between them is refused
 - local `const` and `var` (a `const` local cannot be reassigned: the compiler refuses `Cannot assign to 'x' because it is a constant.`; use `var`)
 - assignments and compound assignments
 
