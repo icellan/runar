@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 
 import runar.lang.Builtins;
 import runar.lang.runtime.SimulatorContext;
+import runar.lang.sdk.AnfInterpreter;
 import runar.lang.sdk.Json;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -134,7 +135,7 @@ class F0199NativeOperatorsTest {
                         num = "abort";
                     }
                 }
-            } catch (RuntimeException e) {
+            } catch (ArithmeticException | IllegalArgumentException | AnfInterpreter.InterpreterException e) {
                 bytes = "abort";
             }
             if (!bytes.equals(row.bytes()) || !Objects.equals(num, row.num())) {

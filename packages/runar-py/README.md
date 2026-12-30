@@ -790,7 +790,7 @@ def load_contract(file_name: str):
 ```
 
 The operators `<< >> & | ^ ~ // % **` in a contract's methods follow Script, not Python: `5 & 256` raises, `~5` is `-122` and
-`-7 // 2` is `-3`. The base class re-reads the source of each method that uses one, so a contract class defined from
+`-7 // 2` is `-3`. The base class re-reads the source of each method to do this, so a contract class defined from
 text with no source available raises. A contract that reads the result of `1 >> 1` as a number raises too, because the
 script's result is not a minimal number. Test code outside the contract keeps Python's operators. See
 [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).

@@ -733,10 +733,19 @@ pub fn clamp(value: base.Bigint, lo: base.Bigint, hi: base.Bigint) base.Bigint {
     return @min(@max(value, lo), hi);
 }
 
+/// Truncated quotient; `b` is not zero. minInt(i64) / -1 is 2^63 on chain and
+/// does not fit i64. Panic in every build mode: `@divTrunc` is undefined there in
+/// ReleaseFast and ReleaseSmall (F-0199).
+fn checkedDiv(a: base.Bigint, b: base.Bigint) base.Bigint {
+    // CONTRACT-ABORT: refuse a quotient the native Bigint cannot hold.
+    if (b == -1 and a == std.math.minInt(base.Bigint)) @panic("integer overflow: minInt(i64) / -1 does not fit i64");
+    return @divTrunc(a, b);
+}
+
 /// Script: `OP_DUP OP_0NOTEQUAL OP_VERIFY OP_DIV` — a zero divisor fails.
 pub fn safediv(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
     assert(rhs != 0);
-    return @divTrunc(lhs, rhs);
+    return checkedDiv(lhs, rhs);
 }
 
 /// Script: `OP_DUP OP_0NOTEQUAL OP_VERIFY OP_MOD` — a zero divisor fails.
@@ -753,7 +762,7 @@ pub fn safemod(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
 pub fn divmod(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
     // CONTRACT-ABORT: OP_DIV by zero fails the script.
     if (rhs == 0) @panic("divmod: division by zero");
-    return @divTrunc(lhs, rhs);
+    return checkedDiv(lhs, rhs);
 }
 
 pub fn abs(value: base.Bigint) base.Bigint {
@@ -798,7 +807,7 @@ pub fn pow(base_value: base.Bigint, exponent: base.Bigint) base.Bigint {
 pub fn mulDiv(a: base.Bigint, b: base.Bigint, divisor: base.Bigint) base.Bigint {
     // CONTRACT-ABORT: OP_DIV by zero fails the script.
     if (divisor == 0) @panic("mulDiv: division by zero");
-    return @divTrunc(checkedMul(a, b), divisor);
+    return checkedDiv(checkedMul(a, b), divisor);
 }
 
 /// Script: `<amount> <bps> OP_MUL 10000 OP_DIV` — basis points, truncated

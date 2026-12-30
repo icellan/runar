@@ -59,8 +59,10 @@ keeps the script it was created with. This list is not complete.
   as native code follow the compiled script. They used the host language's integer rules, so a native test could pass
   where the script fails. A test that expected the host result, or a pass where the script aborts, now fails. Contract
   source and compiled scripts do not change.
-- Python and Ruby read the contract's source to do this. A contract class that uses these operators and has no readable
-  source raises when it is defined.
+- Python and Ruby read the contract's source to do this. Python refuses any contract class whose source is not readable;
+  Ruby refuses one that uses these operators.
+- At the end of a public method the state holds minimal numbers again, as the next spend reads them. In Java this needs
+  `ContractSimulator`.
 - Java: `Bigint.value()`, `equals` and the comparisons throw `ArithmeticException` when a byte operator left bytes that
   are not a minimal script number. `Bigint.mod` of a negative dividend is negative, as `OP_MOD` gives.
 - Not changed: Go, Rust and Zig contracts still use the host's 64-bit operators, and so does a TypeScript class run

@@ -20,7 +20,6 @@ numeric read of it raises, as the script would fail.
 """
 
 import ast
-import dis
 import functools
 import linecache
 import operator
@@ -234,30 +233,46 @@ def _rewritten_code(filename: str, source: str) -> dict:
     return found
 
 
-def _uses_script_operators(code: types.CodeType) -> bool:
-    for ins in dis.get_instructions(code):
-        if ins.opname == 'UNARY_INVERT':
-            return True
-        if ins.opname == 'BINARY_OP':
-            if ins.argrepr.rstrip('=') in ('<<', '>>', '&', '|', '^', '//', '/', '%', '**'):
-                return True
-        elif ins.opname.startswith(('BINARY_', 'INPLACE_')) and ins.opname.split('_', 1)[1] in (
-                'LSHIFT', 'RSHIFT', 'AND', 'OR', 'XOR', 'FLOOR_DIVIDE', 'TRUE_DIVIDE', 'MODULO', 'POWER'):
-            return True  # Python 3.10
-    return any(_uses_script_operators(c) for c in code.co_consts if isinstance(c, types.CodeType))
+def minimal(value: Any) -> Any:
+    """``value`` as the state continuation writes it: OP_NUM2BIN turns a raw
+    number into a plain one. Lists (FixedArray) are converted in place."""
+    if isinstance(value, RawNumber):
+        from runar.builtins import bin2num
+        return bin2num(value.script_bytes)
+    if isinstance(value, list):
+        value[:] = [minimal(v) for v in value]
+    return value
+
+
+def _spend(fn: Callable) -> Callable:
+    """Wrap a public method of a stateful contract: when the outermost call
+    ends, the state holds minimal numbers, as the next spend would read them."""
+    @functools.wraps(fn)
+    def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if self.__dict__.get('_runar_in_spend'):
+            return fn(self, *args, **kwargs)
+        self.__dict__['_runar_in_spend'] = True
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            del self.__dict__['_runar_in_spend']
+            for name, value in self.__dict__.items():
+                self.__dict__[name] = minimal(value)
+    return method
 
 
 def apply_script_operators(cls: type) -> None:
     """Give the methods defined in ``cls`` Script's operators.
 
-    Raises ``RuntimeError`` when a method uses one of them and its source
-    cannot be read: running it with Python's operators would be a silent wrong
-    answer.
+    Raises ``RuntimeError`` when a method's source cannot be read: running it
+    with Python's operators would be a silent wrong answer. That holds for every
+    method, because Python folds constant expressions such as ``~5`` and leaves
+    no trace of the operator.
     """
     import runar.script_ops as ops
     for name, member in list(vars(cls).items()):
         fn = member.__func__ if isinstance(member, (staticmethod, classmethod)) else member
-        if not isinstance(fn, types.FunctionType):
+        if not isinstance(fn, types.FunctionType) or fn.__module__ == 'runar.base':
             continue
         code = fn.__code__
         linecache.checkcache(code.co_filename)
@@ -268,12 +283,16 @@ def apply_script_operators(cls: type) -> None:
                 new = _rewritten_code(code.co_filename, source).get((code.co_name, code.co_firstlineno))
             except SyntaxError:
                 pass
-        if new is not None and new.co_freevars == code.co_freevars:
-            fn.__globals__[_OPS_NAME] = ops
-            fn.__code__ = new
-        elif _uses_script_operators(code):
+        if new is None or new.co_freevars != code.co_freevars:
             raise RuntimeError(
-                f'{cls.__name__}.{name} uses an operator that Script defines differently from '
-                f'Python, and its source ({code.co_filename}) is not readable, so it cannot run '
-                'with Script semantics. Load the contract from a file.'
+                f'{cls.__name__}.{name}: its source ({code.co_filename}) is not readable, so it '
+                'cannot run with Script semantics. Load the contract from a file.'
             )
+        fn.__globals__[_OPS_NAME] = ops
+        fn.__code__ = new
+
+
+def wrap_public_methods(cls: type) -> None:
+    for name, fn in list(vars(cls).items()):
+        if isinstance(fn, types.FunctionType) and getattr(fn, '_runar_public', False):
+            setattr(cls, name, _spend(fn))

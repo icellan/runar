@@ -19,7 +19,7 @@ import pytest
 
 import runar
 from runar import (
-    SmartContract, StatefulSmartContract, Bigint, ByteString, public,
+    SmartContract, StatefulSmartContract, Bigint, ByteString, FixedArray, public,
     num2bin, safediv, safemod, divmod_,
 )
 
@@ -166,35 +166,88 @@ def test_byte_strings():
         BytesOps().both(b'\x0f', b'\x3c\x00')
 
 
-def test_state_keeps_the_raw_bytes_between_operators():
-    class Counter(StatefulSmartContract):
-        count: Bigint
+class Counter(StatefulSmartContract):
+    count: Bigint
+    cells: FixedArray[Bigint, 2]
 
-        def __init__(self, count: Bigint):
-            super().__init__(count)
-            self.count = count
+    def __init__(self, count: Bigint):
+        super().__init__(count)
+        self.count = count
+        self.cells = [count, count]
 
-        @public
-        def halve(self): self.count >>= 1
+    @public
+    def halve(self): self.count >>= 1
 
-        @public
-        def restore(self): self.count = self.count | 5
+    @public
+    def restore(self): self.count = self.count | 5
 
+    @public
+    def or_zero(self): self.count = self.count | 0
+
+    @public
+    def both(self): self.count = (self.count >> 1) | 5
+
+    @public
+    def halve_cell(self): self.cells[0] = self.cells[0] >> 1
+
+    @public
+    def emit(self): self.add_output(1 >> 1, self.count >> 1)
+
+    @public
+    def outer(self):
+        self.halve()  # an inlined call, not a spend of its own
+        self.count = self.count | 5
+
+    @public
+    def fail(self):
+        self.count = self.count >> 1
+        assert self.count + 1 == 2
+
+
+def test_state_is_a_minimal_number_after_each_spend():
+    # packages/runar-sdk/src/__tests__/f0199-state-boundary-two-spends.test.ts
+    # proves the same verdicts with two chained transactions.
     c = Counter(1)
     c.halve()
-    assert num2bin(c.count, 8) == bytes(8)  # what the state continuation writes
-    c.restore()
+    assert c.count == 0
+    with pytest.raises(ValueError, match='OP_OR'):
+        c.restore()
+    c = Counter(1)
+    c.halve()
+    c.or_zero()
+    assert c.count == 0
+
+
+def test_raw_bytes_live_until_the_end_of_the_outermost_method():
+    c = Counter(1)
+    c.both()
     assert c.count == 5
+    c = Counter(1)
+    c.outer()
+    assert c.count == 5
+
+
+def test_every_value_written_to_state_is_normalised():
+    c = Counter(1)
+    c.halve_cell()
+    assert c.cells == [0, 1]
+    c.emit()
+    assert c._outputs == [{'kind': 'state', 'satoshis': 0, 'values': [0]}]
+    with pytest.raises(ValueError, match='non-minimally'):
+        c.fail()
+    assert c.count == 0
 
 
 def test_test_code_keeps_python_operators():
     assert (255 << 1, 5 & 256, -7 // 2) == (510, 0, -4)
 
 
-def test_a_contract_without_readable_source_is_refused():
+@pytest.mark.parametrize('expr', ['a >> 1', '~5', '5 & 256', '-7 // 2', 'a + 1'])
+def test_a_contract_without_readable_source_is_refused(expr):
+    # Python folds `~5` before anyone can see the operator, so every method
+    # without readable source is refused, `a + 1` included.
     src = ('from runar import SmartContract\n'
            'class Hidden(SmartContract):\n'
-           '    def f(self, a): return a {} 1\n')
-    exec(compile(src.format('+'), '<no-such-file>', 'exec'), {})
+           f'    def f(self, a): return {expr}\n')
     with pytest.raises(RuntimeError, match='source'):
-        exec(compile(src.format('>>'), '<no-such-file>', 'exec'), {})
+        exec(compile(src, '<no-such-file>', 'exec'), {})

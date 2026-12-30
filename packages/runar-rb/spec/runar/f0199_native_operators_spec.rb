@@ -72,6 +72,81 @@ class F0199Ops < Runar::SmartContract
   end
 end
 
+class F0199Counter < Runar::StatefulSmartContract
+  prop :count, Bigint
+  prop :cells, [Bigint, 2]
+
+  def initialize(count)
+    super(count)
+    @count = count
+    @cells = [count, count]
+  end
+
+  runar_public
+  def halve
+    @count >>= 1
+  end
+
+  runar_public
+  def restore
+    @count = @count | 5
+  end
+
+  runar_public
+  def or_zero
+    @count = @count | 0
+  end
+
+  runar_public
+  def both
+    @count = (@count >> 1) | 5
+  end
+
+  runar_public
+  def halve_cell
+    @cells[0] = @cells[0] >> 1
+  end
+
+  runar_public
+  def emit
+    add_output(1 >> 1, @count >> 1)
+  end
+
+  runar_public
+  def outer
+    halve # an inlined call, not a spend of its own
+    @count = @count | 5
+  end
+end
+
+module F0199Outer
+  SIBLING = 1
+
+  module Inner
+    NEAR = 2
+
+    class Nested < Runar::SmartContract
+      OWN = 4
+
+      def shifts(a) = [a >> SIBLING, a >> NEAR, a >> OWN]
+
+      def frozen_literal(a)
+        ['literal'.frozen?, a >> 1]
+      end
+
+      def continued(a) = a.abs
+        .then { |x| x >> 1 }
+
+      def continued_operator(a) = (a >> 1)
+        .then { |x| x + 1 }
+
+      def after_comment(a) = a.abs
+        # a comment does not end the method
+        .then { |x| ~x }
+    end
+  end
+end
+
 RSpec.describe 'F-0199 native operators' do
   def abort_or
     yield
@@ -132,6 +207,46 @@ RSpec.describe 'F-0199 native operators' do
     expect([c.op_and('0f01', '3c00'), c.op_or('0f01', '3c00'), c.op_xor('0f01', '3c00'), c.op_not('0f01')])
       .to eq(%w[0c00 3f01 3301 f0fe])
     expect { c.op_and('0f', '3c00') }.to raise_error(RuntimeError, /same length/)
+  end
+
+  # packages/runar-sdk/src/__tests__/f0199-state-boundary-two-spends.test.ts
+  # proves the same verdicts with two chained transactions.
+  it 'reads the state as a minimal number in the next spend' do
+    c = F0199Counter.new(1)
+    c.halve
+    expect(c.count).to eq(0)
+    expect { c.restore }.to raise_error(RuntimeError, /OP_OR/)
+    c = F0199Counter.new(1)
+    c.halve
+    c.or_zero
+    expect(c.count).to eq(0)
+  end
+
+  it 'keeps the raw bytes until the outermost method ends' do
+    c = F0199Counter.new(1)
+    c.both
+    expect(c.count).to eq(5)
+    c = F0199Counter.new(1)
+    c.outer
+    expect(c.count).to eq(5)
+  end
+
+  it 'normalises every value written to state' do
+    c = F0199Counter.new(1)
+    c.halve_cell
+    expect(c.cells).to eq([0, 1])
+    c.emit
+    expect(c.outputs).to eq([{ satoshis: 0, values: [0] }])
+  end
+
+  it "keeps the method's constants, frozen literals and full text" do
+    c = F0199Outer::Inner::Nested.new
+    expect(c.shifts(32)).to eq([16, 8, 2])
+    expect(c.frozen_literal(4)).to eq([true, 2])
+    # On chain 1 >> 1 is a byte no numeric opcode reads.
+    expect { c.continued(1) + 0 }.to raise_error(RuntimeError, /non-minimally/)
+    expect(c.continued_operator(4)).to eq(3)
+    expect(c.after_comment(5)).to eq(-122)
   end
 
   it "keeps Ruby's operators outside contract methods" do

@@ -591,11 +591,15 @@ The compiled opcodes for `<< >> & | ^ ~` work on the bytes of a script number, n
 | `-7 / 2`, `-7 % 2` | `-3`, `-1` | `-3`, `-1` | `-4`, `1` |
 | `(1 >> 1) == 0` | fails: `1 >> 1` leaves the byte `00`, which is not a minimal number | `true` | `true` |
 
+A number that is not minimally encoded is refused by `@bsv/sdk`, and by `go-sdk` when its `VerifyMinimalData` flag is on. That is a policy rule, not a consensus rule. Treat the failure as a bug in the contract, never as a guard that stops a spend.
+
+A shift or bitwise result keeps its raw bytes until the public method ends. The state continuation then writes the property at a fixed width, so the next spend reads a minimal number: after `count = 1 >> 1`, `count | 5` succeeds in the same method and fails in the next spend. Python, Ruby and the Java `ContractSimulator` do the same. A Java contract method called directly, without the simulator, keeps the raw bytes in its field, because Java gives the runtime no way to see the call end.
+
 What a native test does with them depends on the tier:
 
 | Tier | Operators in a contract method |
 |---|---|
-| Python, Ruby | Follow Script. The base class re-reads the contract's source and recompiles its methods. If the source cannot be read, defining the class raises. Test code outside the contract keeps the host operators. |
+| Python, Ruby | Follow Script. The base class re-reads the contract's source and recompiles its methods. If the source of a method cannot be read, defining the class raises. Test code outside the contract keeps the host operators. |
 | Java | Follow Script on `Bigint` (`a.shl(b)`, `a.and(b)`, `a.mod(b)`, ...). A contract that spells them on `BigInteger` runs the JDK's integer methods. |
 | Go, Rust, Zig | **Host operators on a 64-bit integer.** These languages give the runtime no way to redefine them. A native test can pass where the script fails. |
 | TypeScript | `TestContract` follows Script. A contract class run as plain JavaScript through `runar-lang/runtime` uses JavaScript's operators. |

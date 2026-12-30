@@ -22,6 +22,7 @@
 //                             p384EncodeCompressed
 //   ecModReduce-zero          (D12 SECP-F1: modulus 0 aborts)
 //   num2bin-size              (F-0199: OP_NUM2BIN fails on size -1)
+//   safediv-min, divmod-min, muldiv-min   (F-0199: minInt(i64) / -1)
 //   ok                        (control: valid-length call, exits 0)
 //
 // Mirrors the CLI shim pattern of analyzer_cli.zig / canonicalise_cli.zig.
@@ -80,6 +81,12 @@ pub fn main(init: std.process.Init) !void {
         _ = builtins.ecModReduce(5, 0);
     } else if (std.mem.eql(u8, case, "num2bin-size")) {
         _ = builtins.num2bin(@as(i64, 5), -1);
+    } else if (std.mem.eql(u8, case, "safediv-min")) {
+        _ = builtins.safediv(std.math.minInt(i64), -1);
+    } else if (std.mem.eql(u8, case, "divmod-min")) {
+        _ = builtins.divmod(std.math.minInt(i64), -1);
+    } else if (std.mem.eql(u8, case, "muldiv-min")) {
+        _ = builtins.mulDiv(std.math.minInt(i64), 1, -1);
     } else if (std.mem.eql(u8, case, "ok")) {
         // Control: valid-length operands must not panic.
         _ = builtins.sha256Compress(&state32, &block64);

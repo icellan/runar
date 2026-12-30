@@ -4,7 +4,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
-from runar.script_ops import apply_script_operators
+from runar.script_ops import apply_script_operators, minimal, wrap_public_methods
 
 
 class SmartContract:
@@ -36,6 +36,10 @@ class StatefulSmartContract(SmartContract):
     tx_preimage: bytes = b''
     _outputs: list
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        wrap_public_methods(cls)
+
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self._outputs = []
@@ -54,8 +58,8 @@ class StatefulSmartContract(SmartContract):
         """Add an output with the given satoshis and state values."""
         self._outputs.append({
             "kind": "state",
-            "satoshis": satoshis,
-            "values": list(state_values),
+            "satoshis": minimal(satoshis),
+            "values": minimal(list(state_values)),
         })
 
     def add_raw_output(self, satoshis: int, script_bytes: bytes) -> None:
@@ -63,7 +67,7 @@ class StatefulSmartContract(SmartContract):
         in the continuation state — the script is used as-is."""
         self._outputs.append({
             "kind": "raw",
-            "satoshis": satoshis,
+            "satoshis": minimal(satoshis),
             "script_bytes": script_bytes,
         })
 
@@ -78,7 +82,7 @@ class StatefulSmartContract(SmartContract):
         """
         self._outputs.append({
             "kind": "data",
-            "satoshis": satoshis,
+            "satoshis": minimal(satoshis),
             "script_bytes": script_bytes,
         })
 

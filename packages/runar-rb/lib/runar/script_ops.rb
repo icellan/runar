@@ -25,9 +25,13 @@ require 'ripper'
 # Evaluates a method definition inside a contract class with the refinements on.
 # Defined at the top level on purpose: a string `class_eval` also searches the
 # caller's lexical scope for constants, and from inside `module Runar` a contract
-# would find Runar's own constants first.
-RUNAR_SCRIPT_OPS_EVAL = lambda do |klass, source, file, line|
-  klass.class_eval("using Runar::ScriptOps::Operators; #{source}", file, line)
+# would find Runar's own constants first. `outer` are the modules the class name
+# is nested in, outermost first: each one adds itself to that scope, so the
+# method still finds a sibling constant.
+RUNAR_SCRIPT_OPS_EVAL = lambda do |outer, klass, source, file, line|
+  evaluate = ->(mod, text, *at) { mod.class_eval(text, *at) }
+  outer.each { |mod| evaluate = evaluate.call(mod, '->(mod, text, *at) { mod.class_eval(text, *at) }') }
+  evaluate.call(klass, source, file, line)
 end
 
 module Runar
@@ -109,6 +113,34 @@ module Runar
         value.is_a?(RawNumber) ? interpreter.decode_scriptnum_bytes(value.script_bytes) : value
       end
 
+      # `value` as the state continuation writes it: OP_NUM2BIN turns a raw
+      # number into a plain one. Arrays (FixedArray) are converted in place.
+      def minimal(value)
+        case value
+        when RawNumber then num2bin_operand(value)
+        when Array then value.frozen? ? value : value.map! { |v| minimal(v) }
+        else value
+        end
+      end
+
+      # Run a public method of a stateful contract. When the outermost call ends,
+      # the state holds minimal numbers, as the next spend would read them.
+      def spend(contract)
+        return yield if contract.instance_variable_get(:@_runar_in_spend)
+
+        contract.instance_variable_set(:@_runar_in_spend, true)
+        begin
+          yield
+        ensure
+          contract.remove_instance_variable(:@_runar_in_spend)
+          contract.instance_variables.each do |name|
+            value = contract.instance_variable_get(name)
+            now = minimal(value)
+            contract.instance_variable_set(name, now) unless now.equal?(value)
+          end
+        end
+      end
+
       # Re-evaluate `klass`'s method `name` with Script's operators when its
       # source uses one of them.
       def rewrite(klass, name)
@@ -116,7 +148,7 @@ module Runar
         file, line = method.source_location
         return if file == BASE_FILE # the gem's own base-class methods
 
-        source = file && method_source(file, line, name)
+        source = file && method_source(method, file, line, name)
         if source.nil?
           return unless host_operators?(method)
 
@@ -129,7 +161,10 @@ module Runar
         private_method = klass.private_method_defined?(name)
         define_operators
         klass.send(:remove_method, name)
-        ::RUNAR_SCRIPT_OPS_EVAL.call(klass, source, file, line)
+        source = "using Runar::ScriptOps::Operators; #{source}"
+        frozen = File.foreach(file).take_while { |l| l.start_with?('#') }.grep(/frozen[_-]string[_-]literal:/i).first
+        source, line = "#{frozen}#{source}", line - 1 if frozen
+        ::RUNAR_SCRIPT_OPS_EVAL.call(enclosing_modules(klass), klass, source, file, line)
         klass.send(:private, name) if private_method
       end
 
@@ -149,22 +184,28 @@ module Runar
         interpreter.encode_scriptnum_bytes(n) == bytes ? n : RawNumber.new(bytes)
       end
 
-      # The text of the `def` that starts on `line`: the shortest run of lines
-      # that parses.
-      def method_source(file, line, name)
+      # The modules `A` and `A::B` for the class `A::B::C`.
+      def enclosing_modules(klass)
+        names = klass.name.to_s.split('::')[0...-1]
+        names.each_index.map { |i| Object.const_get(names[0..i].join('::')) }
+      end
+
+      # The text of the method's `def`, up to the end position Ruby recorded for
+      # it. Nil when the file does not hold that `def`.
+      def method_source(method, file, line, name)
         return nil unless File.file?(file)
 
-        lines = File.foreach(file).drop(line - 1)
-        at = lines.first&.index(/\bdef\s+#{Regexp.escape(name.to_s)}(?![\w?!])/)
-        return nil if at.nil?
+        iseq = RubyVM::InstructionSequence.of(method)
+        first, column, last, last_column = iseq && iseq.to_a[4][:code_location]
+        return nil unless first == line
 
-        text = +lines.shift[at..]
-        until Ripper.sexp(text)
-          return nil if lines.empty?
+        lines = File.foreach(file).drop(line - 1).take(last - first + 1)
+        return nil unless lines.length == last - first + 1
 
-          text << lines.shift
-        end
-        text
+        lines[-1] = lines[-1].byteslice(0, last_column)
+        lines[0] = lines[0].byteslice(column..)
+        text = lines.join
+        text if text.match?(/\Adef\s+#{Regexp.escape(name.to_s)}(?![\w?!])/) && Ripper.sexp(text)
       end
 
       def script_operators?(source)

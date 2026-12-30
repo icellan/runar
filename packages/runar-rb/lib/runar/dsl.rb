@@ -93,6 +93,12 @@ module Runar
           visibility: @_runar_next_visibility || :private,
           param_types: @_runar_next_param_types || {}
         }
+        if @_runar_next_visibility == :public && self < Runar::StatefulSmartContract
+          @_runar_spends ||= Module.new.tap { |wrappers| prepend wrappers }
+          @_runar_spends.define_method(method_name) do |*args, &block|
+            Runar::ScriptOps.spend(self) { super(*args, &block) }
+          end
+        end
         @_runar_next_visibility = nil
         @_runar_next_param_types = nil
         super

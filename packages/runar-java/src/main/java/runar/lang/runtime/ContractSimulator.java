@@ -172,7 +172,9 @@ public final class ContractSimulator {
         OutputCapture.push(sink);
         SimulatorContext.enter();
         try {
-            return target.invoke(contract, args);
+            Object result = target.invoke(contract, args);
+            normaliseState();
+            return result;
         } catch (InvocationTargetException ite) {
             Throwable cause = ite.getCause();
             if (cause instanceof AssertionError ae) throw ae;
@@ -512,6 +514,36 @@ public final class ContractSimulator {
             + (v == null ? "null" : v.getClass().getName()));
     }
 
+    /**
+     * A shift or bitwise operator can leave bytes in a field that are not a
+     * minimal number. The state continuation writes the field at a fixed width
+     * and the next spend reads a minimal number, so do that here (F-0199).
+     */
+    private void normaliseState() {
+        for (Field f : snapshotFields().keySet()) {
+            try {
+                Object v = f.get(contract);
+                Object now = minimal(v);
+                if (now != v) f.set(contract, now);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException("cannot normalise field '" + f.getName() + "'", e);
+            }
+        }
+    }
+
+    /** {@code v} as the state continuation writes it; the elements of an array too. */
+    private static Object minimal(Object v) {
+        if (v instanceof Bigint b) {
+            byte[] bytes = b.scriptBytes();
+            BigInteger n = MockCrypto.decodeScriptNumber(bytes);
+            return Arrays.equals(MockCrypto.encodeScriptNumber(n), bytes) ? b : Bigint.of(n);
+        }
+        if (v instanceof Object[] arr) {
+            for (int i = 0; i < arr.length; i++) arr[i] = minimal(arr[i]);
+        }
+        return v;
+    }
+
     private Map<Field, Object> snapshotFields() {
         Map<Field, Object> snap = new LinkedHashMap<>();
         for (Class<?> c = contract.getClass();
@@ -637,7 +669,7 @@ public final class ContractSimulator {
 
     /** Package-private accessor for {@link SmartContract#addOutput} delegation. */
     public static void captureOutput(java.math.BigInteger satoshis, Object[] values) {
-        OutputCapture.emit(Output.state(satoshis, values));
+        OutputCapture.emit(Output.state(satoshis, (Object[]) minimal(values.clone())));
     }
 
     public static void captureRawOutput(java.math.BigInteger satoshis, byte[] script) {
