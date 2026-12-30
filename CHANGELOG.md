@@ -71,12 +71,13 @@ keeps the script it was created with. This list is not complete.
   deployed keeps its old script, and an old token cannot be merged with a new one.
 - `merge` refused every token that a `send`, `transfer` or `merge` had made, because it accepted only parent
   transactions with unlocking scripts under 253 bytes, and only output 0. It now reads unlocking scripts of up to 65535
-  bytes and accepts output 0 or 1, so both outputs of a `transfer` can merge. `CompanionVerifier` has the same change.
+  bytes and accepts output 0 or 1, so both outputs of a `transfer` can merge. A companion in output 1 needs an output 0
+  with a script of 253 bytes or more, as every token has. `CompanionVerifier` has the same change.
 - Each merge puts a parent transaction in its unlocking script, so repeated merges of merged tokens reach the
   65535-byte limit. `send` the token to yourself first; the new output has a short parent.
-- **Security:** `merge` and `CompanionVerifier` did not check the first two bytes of the companion script. A script that
-  starts with `OP_1 OP_RETURN` followed by the token code passed as a token, although anyone can spend it. Both now
-  require the compiled prologue.
+- `merge` now checks the first two bytes of the companion script, which its code comparison left out. A companion must
+  run the whole token script, including the `OP_CODESEPARATOR` prologue. This does not limit supply: anyone can deploy
+  the script with any balance, and `merge` does not check where a token came from.
 - **Security:** `IntentCurrentBlockHeight` asserted `currentBlockHeight() <= deadline`, which stops nobody: the spender
   writes an old `nLockTime`. Script cannot enforce "not after". The example now teaches the direction that works:
   `currentBlockHeight() >= deadline`, with a check that the sequence number is not final.

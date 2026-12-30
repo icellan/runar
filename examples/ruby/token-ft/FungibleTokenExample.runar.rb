@@ -37,6 +37,17 @@ class FungibleToken < Runar::StatefulSmartContract
   # Companion-parent merge (W8 / SoloMerge): authenticates the companion via
   # other_parent_tx (supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes; any other parent fails the walk). Input count is not identity. Pin:
   # packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
+  #
+  # Limits of the walk: a companion in output 1 needs an output 0 with a script of 253 to
+  # 65535 bytes, as every token script has. Behind a shorter one, such as P2PKH, the merge
+  # fails. Each merge puts the parent of the other input in its unlocking script, so the
+  # scripts grow with every merge of a merged token. After a few merges in a row the parent
+  # has an unlocking script longer than 65535 bytes and the next merge fails. In both cases
+  # send the token to yourself first: the new UTXO is output 0 of a short parent. transfer
+  # and send never walk a parent.
+  #
+  # Not checked: where a token came from. Anyone can deploy this script with any token id
+  # and any balance, and merge accepts such a UTXO as a companion.
   runar_public sig: Sig, other_balance: Bigint, all_prevouts: ByteString, other_parent_tx: ByteString, output_satoshis: Bigint
   def merge(sig, other_balance, all_prevouts, other_parent_tx, output_satoshis)
     assert check_sig(sig, @owner)

@@ -32,6 +32,8 @@ import type { PubKey, Sig, ByteString, Sha256 } from 'runar-lang';
  *     to the companion output's locking script. A length read wrongly would put
  *     the walk inside bytes the parent's spender chose, so every other length
  *     encoding is refused.
+ *     A companion in output 1 also needs an output 0 with a script of 253 to
+ *     65535 bytes, as every AttributedToken script has.
  *  5. TEMPLATE IDENTITY -- hash256 of that script with the attribute slots
  *     EXCISED must equal the known template hash: the companion runs the
  *     expected contract's code, so a hand-built look-alike script fails.

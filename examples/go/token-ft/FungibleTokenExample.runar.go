@@ -22,6 +22,17 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // otherParentTx (supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes; any other parent fails the walk). Input count is not identity. Pin:
 // packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
 //
+// Limits of the walk: a companion in output 1 needs an output 0 with a script of 253 to
+// 65535 bytes, as every token script has. Behind a shorter one, such as P2PKH, the merge
+// fails. Each merge puts the parent of the other input in its unlocking script, so the
+// scripts grow with every merge of a merged token. After a few merges in a row the parent
+// has an unlocking script longer than 65535 bytes and the next merge fails. In both cases
+// send the token to yourself first: the new UTXO is output 0 of a short parent. transfer
+// and send never walk a parent.
+//
+// Not checked: where a token came from. Anyone can deploy this script with any token id and
+// any balance, and merge accepts such a UTXO as a companion.
+//
 // The output stores both individual balances (Balance and MergeBalance) so they can
 // be independently verified. Subsequent operations use the sum as the available balance.
 //

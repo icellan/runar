@@ -92,4 +92,14 @@ describe('F-1016: FungibleToken merge documents the supported parent profile', (
       expect(text).toMatch(/any other parent fails the walk/);
     });
   }
+
+  // h11 review: only the TypeScript source and the library copy stated these.
+  for (const path of [...SOURCES, 'packages/runar-lang/src/tokens/fungible.ts']) {
+    it(`${path}: states the limits of the walk and that origin is not checked`, () => {
+      const text = normalize(read(path)).replace(/[`*]|\{@code (\w+)\}/g, '$1');
+      expect(text).toMatch(/a companion in output 1 needs an output 0 with a script of 253 to 65535 bytes/);
+      expect(text).toMatch(/In both cases send the token to yourself first/);
+      expect(text).toMatch(/Anyone can deploy this script with any token ?id and any balance/i);
+    });
+  }
 });

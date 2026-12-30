@@ -121,6 +121,15 @@ describe('F-0229: tokens made by an earlier token spend can be merged', () => {
     },
   );
 
+  it('a token deployed in output 1 behind a short output 0 needs a `send` first', async () => {
+    const behind = coin(fundingTx([`76a914${PKH}88ac`, tokenScript(600n)]), 1);
+    const [direct] = (await merge({ c: deploy(400n), claimed: 400n }, { c: behind, claimed: 600n })).verdicts;
+    expect(direct!.ok).toBe(false);
+    const [moved] = await honest(behind, 'send', [], [600n]);
+    const r = await merge({ c: deploy(400n), claimed: 400n }, { c: moved!, claimed: 600n });
+    expect(r.verdicts).toEqual([{ ok: true }, { ok: true }]);
+  });
+
   it('a merged token again, and `send` clears the history once the parent is too long to walk', async () => {
     // Each merge carries the parent of the other input, so the unlocking
     // scripts grow with every merge. Past 65535 bytes the walk refuses.
