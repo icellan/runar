@@ -381,6 +381,11 @@ Built-in functions use snake_case and take references for byte-type arguments:
 | `int2str(n, byte_len)` / `int_2_str(n, byte_len)` | `int2str(n, byteLen)` |
 | `to_byte_string("hex")` | `toByteString('hex')` |
 
+**A `0x` hex token is a ByteString, not an integer.** Rúnar reads `0x006a` as the two bytes `00 6a`, while
+rustc reads it as the integer 106. Never write `0x10` to mean sixteen: it is the single byte `0x10`, and
+comparing it with a `bigint` does not type-check. A file that uses a `0x` literal as a ByteString does not
+compile under rustc.
+
 Five of these need a word beyond the mapping, because the obvious reading of
 the name is wrong:
 
@@ -389,7 +394,7 @@ the name is wrong:
   `ByteStringLiteral = 'toByteString' '(' StringLiteral ')'`, and all seven
   compilers fold it to a literal during ANF lowering, so it reaches the IR
   indistinguishable from the bare `'00ff'` the other eight surfaces use. In
-  `.runar.rs` it is also the ONLY spelling available: `ByteString` is `Vec<u8>`
+  `.runar.rs` it is also the only spelling that is valid Rust: `ByteString` is `Vec<u8>`
   in this tier, so a bare `"00ff"` is a `&str` that will not compare or assign
   to it, and no `PartialEq` between the two can be added from
   `packages/runar-rs` (orphan rule). Write `to_byte_string("00ff")` and the
