@@ -45,26 +45,35 @@ function keyOf(e: Expression): { id: string; shown: string } | undefined {
 export function repeatedMultiSigKeyWarnings(contract: ContractNode): string[] {
   const out: string[] = [];
   for (const method of contract.methods) {
-    /** Every array literal a local was given so far. */
-    const lists = new Map<string, Expression[][]>();
+    /**
+     * Every array literal a local was given so far. Sets by identity: `k = k` or `c ? k : k` must not grow them.
+     */
+    const lists = new Map<string, Set<Expression[]>>();
+    /** The literals already checked in this method. */
+    const checked = new Set<Expression[]>();
 
-    const literals = (e: Expression): Expression[][] => {
+    const collect = (e: Expression, into: Set<Expression[]>): void => {
       switch (e.kind) {
         case 'array_literal':
-          return [e.elements];
+          into.add(e.elements);
+          break;
         case 'identifier':
-          return lists.get(e.name) ?? [];
+          lists.get(e.name)?.forEach((l) => into.add(l));
+          break;
         case 'ternary_expr':
-          return [...literals(e.consequent), ...literals(e.alternate)];
-        default:
-          return [];
+          collect(e.consequent, into);
+          collect(e.alternate, into);
+          break;
       }
     };
     const give = (name: string, value: Expression): void => {
-      const found = literals(value);
-      if (found.length > 0) lists.set(name, [...(lists.get(name) ?? []), ...found]);
+      let into = lists.get(name);
+      if (!into) lists.set(name, (into = new Set()));
+      collect(value, into);
     };
     const check = (keys: Expression[]): void => {
+      if (checked.has(keys)) return;
+      checked.add(keys);
       const seen = new Set<string>();
       for (const k of keys) {
         const key = keyOf(k);
@@ -83,7 +92,9 @@ export function repeatedMultiSigKeyWarnings(contract: ContractNode): string[] {
           expr(e.callee);
           e.args.forEach(expr);
           if (e.callee.kind === 'identifier' && e.callee.name === 'checkMultiSig' && e.args.length === 2) {
-            literals(e.args[1]!).forEach(check);
+            const lits = new Set<Expression[]>();
+            collect(e.args[1]!, lits);
+            lits.forEach(check);
           }
           break;
         case 'binary_expr':

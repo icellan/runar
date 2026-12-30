@@ -1,8 +1,10 @@
 package runar.compiler.passes;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -40,7 +42,24 @@ final class MultiSigRepeatedKey {
     private final String method;
     private final List<String> out;
     /** Every array literal a local was given so far. */
-    private final Map<String, List<List<Expression>>> lists = new HashMap<>();
+    private final Map<String, LiteralSet> lists = new HashMap<>();
+    /** The literals already checked in this method. */
+    private final LiteralSet checked = new LiteralSet();
+
+    /**
+     * An ordered set of array literals, by identity: {@code k = k} or
+     * {@code c ? k : k} must not grow it.
+     */
+    private static final class LiteralSet {
+        final List<ArrayLiteralExpr> nodes = new ArrayList<>();
+        private final Set<ArrayLiteralExpr> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+
+        boolean add(ArrayLiteralExpr literal) {
+            boolean isNew = seen.add(literal);
+            if (isNew) nodes.add(literal);
+            return isNew;
+        }
+    }
 
     private MultiSigRepeatedKey(String method, List<String> out) {
         this.method = method;
@@ -79,23 +98,20 @@ final class MultiSigRepeatedKey {
         return null;
     }
 
-    private List<List<Expression>> literals(Expression e) {
-        if (e instanceof ArrayLiteralExpr al) return List.of(al.elements());
-        if (e instanceof Identifier i) return lists.getOrDefault(i.name(), List.of());
-        if (e instanceof TernaryExpr t) {
-            List<List<Expression>> both = new ArrayList<>(literals(t.consequent()));
-            both.addAll(literals(t.alternate()));
-            return both;
+    private void collect(Expression e, LiteralSet into) {
+        if (e instanceof ArrayLiteralExpr al) {
+            into.add(al);
+        } else if (e instanceof Identifier i) {
+            LiteralSet from = lists.get(i.name());
+            if (from != null && from != into) from.nodes.forEach(into::add);
+        } else if (e instanceof TernaryExpr t) {
+            collect(t.consequent(), into);
+            collect(t.alternate(), into);
         }
-        return List.of();
     }
 
     private void give(String name, Expression value) {
-        List<List<Expression>> found = literals(value);
-        if (found.isEmpty()) return;
-        List<List<Expression>> all = new ArrayList<>(lists.getOrDefault(name, List.of()));
-        all.addAll(found);
-        lists.put(name, all);
+        collect(value, lists.computeIfAbsent(name, n -> new LiteralSet()));
     }
 
     private void check(List<Expression> keys) {
@@ -137,7 +153,9 @@ final class MultiSigRepeatedKey {
                 && call.callee() instanceof Identifier id
                 && "checkMultiSig".equals(id.name())
                 && call.args().size() == 2) {
-            for (List<Expression> keys : literals(call.args().get(1))) check(keys);
+            LiteralSet found = new LiteralSet();
+            collect(call.args().get(1), found);
+            for (ArrayLiteralExpr literal : found.nodes) if (checked.add(literal)) check(literal.elements());
         }
     }
 }

@@ -27,8 +27,11 @@ module RunarCompiler
       def initialize(method, out)
         @method = method
         @out = out
-        # Every array literal a local was given so far.
+        # Every array literal a local was given so far. Sets by identity:
+        # `k = k` or `c ? k : k` must not grow them.
         @lists = {}
+        # The literals already checked in this method.
+        @checked = {}.compare_by_identity
       end
 
       def stmts(body)
@@ -67,21 +70,26 @@ module RunarCompiler
         end
       end
 
-      def literals(e)
+      def collect(e, into)
         case e
-        when ArrayLiteralExpr then [e.elements || []]
-        when Identifier then @lists.fetch(e.name, [])
-        when TernaryExpr then literals(e.consequent) + literals(e.alternate)
-        else []
+        when ArrayLiteralExpr then into[e.elements] = true if e.elements
+        when Identifier
+          source = @lists[e.name]
+          source.each_key { |keys| into[keys] = true } if source && !source.equal?(into)
+        when TernaryExpr
+          collect(e.consequent, into)
+          collect(e.alternate, into)
         end
       end
 
       def give(name, value)
-        found = literals(value)
-        @lists[name] = @lists.fetch(name, []) + found unless found.empty?
+        collect(value, @lists[name] ||= {}.compare_by_identity)
       end
 
       def check(keys)
+        return if @checked.key?(keys)
+
+        @checked[keys] = true
         seen = {}
         keys.each do |k|
           id, shown = key_of(k)
@@ -102,7 +110,9 @@ module RunarCompiler
           args = e.args || []
           args.each { |a| expr(a) }
           if e.callee.is_a?(Identifier) && e.callee.name == "checkMultiSig" && args.length == 2
-            literals(args[1]).each { |keys| check(keys) }
+            found = {}.compare_by_identity
+            collect(args[1], found)
+            found.each_key { |keys| check(keys) }
           end
         when BinaryExpr
           expr(e.left)

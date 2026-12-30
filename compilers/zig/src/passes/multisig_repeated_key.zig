@@ -24,6 +24,21 @@ const Error = Allocator.Error;
 /// `id` is equal for equal keys, `shown` goes in the text.
 const Key = struct { id: []const u8, shown: []const u8 };
 
+/// An ordered set of array literals, by identity (their address): `k = k` or
+/// `c ? k : k` must not grow it.
+const LiteralSet = struct {
+    items: std.ArrayListUnmanaged([]const Expression) = .empty,
+    seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
+
+    /// True when `keys` is new. An empty list has no key to repeat.
+    fn add(s: *LiteralSet, arena: Allocator, keys: []const Expression) Error!bool {
+        if (keys.len == 0) return false;
+        if ((try s.seen.getOrPut(arena, @intFromPtr(keys.ptr))).found_existing) return false;
+        try s.items.append(arena, keys);
+        return true;
+    }
+};
+
 const Walk = struct {
     /// Working memory, freed at the end of the pass.
     arena: Allocator,
@@ -31,7 +46,9 @@ const Walk = struct {
     allocator: Allocator,
     method: []const u8 = "",
     /// Every array literal a local was given so far.
-    lists: std.StringHashMapUnmanaged([]const []const Expression) = .empty,
+    lists: std.StringHashMapUnmanaged(*LiteralSet) = .empty,
+    /// The literals already checked in this method.
+    checked: LiteralSet = .{},
     seen_texts: std.StringHashMapUnmanaged(void) = .empty,
     out: *std.ArrayListUnmanaged(CompilerDiagnostic),
 
@@ -61,27 +78,29 @@ const Walk = struct {
         }
     }
 
-    fn literals(w: *Walk, e: Expression) Error![]const []const Expression {
+    fn collect(w: *Walk, e: Expression, into: *LiteralSet) Error!void {
         switch (e) {
-            .array_literal => |elems| {
-                const one = try w.arena.alloc([]const Expression, 1);
-                one[0] = elems;
-                return one;
+            .array_literal => |elems| _ = try into.add(w.arena, elems),
+            .identifier => |name| {
+                const from = w.lists.get(name) orelse return;
+                if (from == into) return;
+                for (from.items.items) |keys| _ = try into.add(w.arena, keys);
             },
-            .identifier => |name| return w.lists.get(name) orelse &.{},
-            .ternary => |t| return std.mem.concat(w.arena, []const Expression, &.{
-                try w.literals(t.then_expr),
-                try w.literals(t.else_expr),
-            }),
-            else => return &.{},
+            .ternary => |t| {
+                try w.collect(t.then_expr, into);
+                try w.collect(t.else_expr, into);
+            },
+            else => {},
         }
     }
 
     fn give(w: *Walk, name: []const u8, value: Expression) Error!void {
-        const found = try w.literals(value);
-        if (found.len == 0) return;
-        const before = w.lists.get(name) orelse &.{};
-        try w.lists.put(w.arena, name, try std.mem.concat(w.arena, []const Expression, &.{ before, found }));
+        const gop = try w.lists.getOrPut(w.arena, name);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = try w.arena.create(LiteralSet);
+            gop.value_ptr.*.* = .{};
+        }
+        try w.collect(value, gop.value_ptr.*);
     }
 
     fn check(w: *Walk, keys: []const Expression) Error!void {
@@ -128,7 +147,11 @@ const Walk = struct {
             .call => |call| {
                 for (call.args) |a| try w.expr(a);
                 if (call.args.len == 2 and std.mem.eql(u8, call.callee, "checkMultiSig")) {
-                    for (try w.literals(call.args[1])) |keys| try w.check(keys);
+                    var found: LiteralSet = .{};
+                    try w.collect(call.args[1], &found);
+                    for (found.items.items) |keys| {
+                        if (try w.checked.add(w.arena, keys)) try w.check(keys);
+                    }
                 }
             },
             .method_call => |mc| for (mc.args) |a| try w.expr(a),
@@ -163,6 +186,7 @@ pub fn warn(allocator: Allocator, contract: types.ContractNode, out: *std.ArrayL
     for (contract.methods) |m| {
         w.method = m.name;
         w.lists = .empty;
+        w.checked = .{};
         try w.stmts(m.body);
     }
 }

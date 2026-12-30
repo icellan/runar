@@ -49,3 +49,14 @@ test "F-0935: different keys do not warn" {
     const got = try repeats(arena.allocator(), HEAD ++ "assert(checkMultiSig([s1, s2], [this.a, this.b])); } }\n");
     try std.testing.expectEqual(@as(usize, 0), got.len);
 }
+
+test "F-0935: a list assigned to itself many times does not grow the walk" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src: std.ArrayListUnmanaged(u8) = .empty;
+    try src.appendSlice(a, HEAD ++ "let k = [this.a, this.b, this.a];\n");
+    for (0..64) |_| try src.appendSlice(a, "k = k;\nk = 1n > 0n ? k : k;\n");
+    try src.appendSlice(a, "assert(checkMultiSig([s1, s2], k)); } }\n");
+    try std.testing.expectEqual(@as(usize, 1), (try repeats(a, src.items)).len);
+}

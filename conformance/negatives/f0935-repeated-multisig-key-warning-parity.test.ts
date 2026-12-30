@@ -63,6 +63,17 @@ const WARN: { name: string; body: string; keys: string[] }[] = [
     keys: ['b'],
     body: 'let keys = [this.a, this.b]; if (x > 0n) { keys = [this.b, this.b]; } assert(checkMultiSig([s1, s2], keys));',
   },
+  // The walk must not double its list at each of these (2^64 entries).
+  {
+    name: '64 assignments of a list to itself',
+    keys: ['a'],
+    body: `let keys = [this.a, this.b, this.a]; ${'keys = keys; '.repeat(64)} assert(checkMultiSig([s1, s2], keys));`,
+  },
+  {
+    name: '64 ternaries of a list with itself',
+    keys: ['a'],
+    body: `let keys = [this.a, this.b, this.a]; ${'keys = x > 0n ? keys : keys; '.repeat(64)} assert(checkMultiSig([s1, s2], keys));`,
+  },
 ];
 
 const QUIET: { name: string; body: string }[] = [

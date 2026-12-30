@@ -43,24 +43,30 @@ class _Walk:
     def __init__(self, method: str, out: list[str]) -> None:
         self.method = method
         self.out = out
-        # Every array literal a local was given so far.
-        self.lists: dict[str, list[list]] = {}
+        # Every array literal a local was given so far, by id(). Sets by
+        # identity: `k = k` or `c ? k : k` must not grow them.
+        self.lists: dict[str, dict[int, list]] = {}
+        # The literals already checked in this method.
+        self.checked: set[int] = set()
 
-    def _literals(self, e) -> list[list]:
+    def _collect(self, e, into: dict[int, list]) -> None:
         if isinstance(e, ArrayLiteralExpr):
-            return [e.elements]
-        if isinstance(e, Identifier):
-            return self.lists.get(e.name, [])
-        if isinstance(e, TernaryExpr):
-            return self._literals(e.consequent) + self._literals(e.alternate)
-        return []
+            into[id(e.elements)] = e.elements
+        elif isinstance(e, Identifier):
+            source = self.lists.get(e.name)
+            if source is not None and source is not into:
+                into.update(source)
+        elif isinstance(e, TernaryExpr):
+            self._collect(e.consequent, into)
+            self._collect(e.alternate, into)
 
     def _give(self, name: str, value) -> None:
-        found = self._literals(value)
-        if found:
-            self.lists[name] = self.lists.get(name, []) + found
+        self._collect(value, self.lists.setdefault(name, {}))
 
     def _check(self, keys: list) -> None:
+        if id(keys) in self.checked:
+            return
+        self.checked.add(id(keys))
         seen: set[str] = set()
         for k in keys:
             key = _key_of(k)
@@ -99,7 +105,9 @@ class _Walk:
             for a in e.args:
                 self._expr(a)
             if isinstance(e.callee, Identifier) and e.callee.name == "checkMultiSig" and len(e.args) == 2:
-                for keys in self._literals(e.args[1]):
+                found: dict[int, list] = {}
+                self._collect(e.args[1], found)
+                for keys in found.values():
                     self._check(keys)
         elif isinstance(e, BinaryExpr):
             self._expr(e.left)

@@ -42,10 +42,31 @@ fn key_of(e: &Expression) -> Option<(String, String)> {
     }
 }
 
+/// An ordered set of array literals, by identity (their address): `k = k` or
+/// `c ? k : k` must not grow it.
+#[derive(Default)]
+struct LiteralSet<'a> {
+    items: Vec<&'a [Expression]>,
+    seen: HashSet<*const Expression>,
+}
+
+impl<'a> LiteralSet<'a> {
+    /// True when `keys` is new. An empty list has no key to repeat.
+    fn add(&mut self, keys: &'a [Expression]) -> bool {
+        let new = !keys.is_empty() && self.seen.insert(keys.as_ptr());
+        if new {
+            self.items.push(keys);
+        }
+        new
+    }
+}
+
 struct Walk<'a> {
     method: &'a str,
     /// Every array literal a local was given so far.
-    lists: HashMap<&'a str, Vec<&'a [Expression]>>,
+    lists: HashMap<&'a str, LiteralSet<'a>>,
+    /// The literals already checked in this method.
+    checked: LiteralSet<'a>,
     out: Vec<String>,
 }
 
@@ -54,41 +75,48 @@ pub fn repeated_multi_sig_key_warnings(contract: &ContractNode) -> Vec<String> {
     let mut w = Walk {
         method: "",
         lists: HashMap::new(),
+        checked: LiteralSet::default(),
         out: Vec::new(),
     };
     for m in &contract.methods {
         w.method = &m.name;
         w.lists.clear();
+        w.checked = LiteralSet::default();
         w.stmts(&m.body);
     }
     w.out
 }
 
 impl<'a> Walk<'a> {
-    fn literals(&self, e: &'a Expression) -> Vec<&'a [Expression]> {
+    fn collect(&self, e: &'a Expression, into: &mut LiteralSet<'a>) {
         match e {
-            Expression::ArrayLiteral { elements } => vec![elements.as_slice()],
+            Expression::ArrayLiteral { elements } => {
+                into.add(elements);
+            }
             Expression::Identifier { name, .. } => {
-                self.lists.get(name.as_str()).cloned().unwrap_or_default()
+                if let Some(from) = self.lists.get(name.as_str()) {
+                    from.items.iter().for_each(|keys| {
+                        into.add(keys);
+                    });
+                }
             }
             Expression::TernaryExpr {
                 consequent,
                 alternate,
                 ..
             } => {
-                let mut out = self.literals(consequent);
-                out.extend(self.literals(alternate));
-                out
+                self.collect(consequent, into);
+                self.collect(alternate, into);
             }
-            _ => Vec::new(),
+            _ => {}
         }
     }
 
     fn give(&mut self, name: &'a str, value: &'a Expression) {
-        let found = self.literals(value);
-        if !found.is_empty() {
-            self.lists.entry(name).or_default().extend(found);
-        }
+        // Taken out while it is filled: reading `name` itself then adds nothing.
+        let mut into = self.lists.remove(name).unwrap_or_default();
+        self.collect(value, &mut into);
+        self.lists.insert(name, into);
     }
 
     fn check(&mut self, keys: &[Expression]) {
@@ -147,8 +175,12 @@ impl<'a> Walk<'a> {
                 args.iter().for_each(|a| self.expr(a));
                 let named = matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "checkMultiSig");
                 if named && args.len() == 2 {
-                    for keys in self.literals(&args[1]) {
-                        self.check(keys);
+                    let mut found = LiteralSet::default();
+                    self.collect(&args[1], &mut found);
+                    for keys in found.items {
+                        if self.checked.add(keys) {
+                            self.check(keys);
+                        }
                     }
                 }
             }

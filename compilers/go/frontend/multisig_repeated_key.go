@@ -41,11 +41,32 @@ func multiSigKey(e Expression) (id, shown string, ok bool) {
 	return "", "", false
 }
 
+// literalSet is an ordered set of array literals, by identity (the address of
+// the first element): `k = k` or `c ? k : k` must not grow it.
+type literalSet struct {
+	items [][]Expression
+	seen  map[*Expression]bool
+}
+
+func newLiteralSet() *literalSet { return &literalSet{seen: map[*Expression]bool{}} }
+
+// add reports whether keys is new. An empty list has no key to repeat.
+func (s *literalSet) add(keys []Expression) bool {
+	if len(keys) == 0 || s.seen[&keys[0]] {
+		return false
+	}
+	s.seen[&keys[0]] = true
+	s.items = append(s.items, keys)
+	return true
+}
+
 type repeatedKeyWalk struct {
 	method string
 	// lists holds every array literal a local was given so far.
-	lists map[string][][]Expression
-	out   []string
+	lists map[string]*literalSet
+	// checked holds the literals already checked in this method.
+	checked *literalSet
+	out     []string
 }
 
 // repeatedMultiSigKeyWarnings returns the F-0935 warning texts, in source order.
@@ -53,28 +74,34 @@ func repeatedMultiSigKeyWarnings(contract *ContractNode) []string {
 	w := &repeatedKeyWalk{}
 	for _, m := range contract.Methods {
 		w.method = m.Name
-		w.lists = map[string][][]Expression{}
+		w.lists = map[string]*literalSet{}
+		w.checked = newLiteralSet()
 		w.stmts(m.Body)
 	}
 	return w.out
 }
 
-func (w *repeatedKeyWalk) literals(e Expression) [][]Expression {
+func (w *repeatedKeyWalk) collect(e Expression, into *literalSet) {
 	switch x := e.(type) {
 	case ArrayLiteralExpr:
-		return [][]Expression{x.Elements}
+		into.add(x.Elements)
 	case Identifier:
-		return w.lists[x.Name]
+		if from := w.lists[x.Name]; from != nil && from != into {
+			for _, keys := range from.items {
+				into.add(keys)
+			}
+		}
 	case TernaryExpr:
-		return append(append([][]Expression{}, w.literals(x.Consequent)...), w.literals(x.Alternate)...)
+		w.collect(x.Consequent, into)
+		w.collect(x.Alternate, into)
 	}
-	return nil
 }
 
 func (w *repeatedKeyWalk) give(name string, value Expression) {
-	if found := w.literals(value); len(found) > 0 {
-		w.lists[name] = append(append([][]Expression{}, w.lists[name]...), found...)
+	if w.lists[name] == nil {
+		w.lists[name] = newLiteralSet()
 	}
+	w.collect(value, w.lists[name])
 }
 
 func (w *repeatedKeyWalk) check(keys []Expression) {
@@ -132,8 +159,12 @@ func (w *repeatedKeyWalk) expr(e Expression) {
 			w.expr(a)
 		}
 		if callee, ok := x.Callee.(Identifier); ok && callee.Name == "checkMultiSig" && len(x.Args) == 2 {
-			for _, keys := range w.literals(x.Args[1]) {
-				w.check(keys)
+			found := newLiteralSet()
+			w.collect(x.Args[1], found)
+			for _, keys := range found.items {
+				if w.checked.add(keys) {
+					w.check(keys)
+				}
 			}
 		}
 	case BinaryExpr:
