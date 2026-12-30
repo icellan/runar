@@ -11,11 +11,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class RawTxParserTest {
 
     /**
-     * Parsed shape of the very first BSV / BTC P2PKH transaction
-     * ever (Hal Finney to Satoshi). 1-input, 2-output, version 1,
-     * locktime 0. Source: blockchain.com tx
-     * f4184fc596403b9d638783cf57adfe4c75c605f6356fbc91338530e9831e9e16.
+     * Satoshi's payment to Hal Finney, the first bitcoin transfer between two
+     * people: 10 BTC and 40 BTC change, both to P2PK outputs. 1 input,
+     * 2 outputs, version 1, locktime 0.
      */
+    private static final String HAL_TXID =
+        "f4184fc596403b9d638783cf57adfe4c75c605f6356fbc91338530e9831e9e16";
     private static final String HAL_TX =
         "0100000001c997a5e56e104102fa209c6a852dd90660a20b2d9c352423edce25857fcd3704000000004847"
       + "30440220" + "4e45e16932b8af514961a1d3a1a25fdf3f4f7732e9d624c6c61548ab5fb8cd410220181522ec8eca07de4860a4acdd12909d831cc56cbbac4622082221a8768d1d0901ffffffff0200ca9a3b00000000434104"
@@ -29,6 +30,11 @@ class RawTxParserTest {
         assertEquals(1, tx.inputs.size());
         assertEquals(2, tx.outputs.size());
         assertEquals(0, tx.locktime);
+        assertEquals(HAL_TXID,
+            ScriptUtils.reverseHex(ScriptUtils.bytesToHex(Hash160.doubleSha256(ScriptUtils.hexToBytes(HAL_TX)))));
+        for (RawTx.Output out : tx.outputs) {
+            assertTrue(out.scriptPubKeyHex.matches("4104[0-9a-f]{128}ac"), "a P2PK output");
+        }
         // Output 0 is 10 BTC; output 1 is the 40 BTC change back to Satoshi.
         assertEquals(10_00000000L, tx.outputs.get(0).satoshis);
         assertEquals(40_00000000L, tx.outputs.get(1).satoshis);
