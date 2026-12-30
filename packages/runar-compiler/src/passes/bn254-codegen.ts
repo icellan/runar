@@ -17,7 +17,7 @@
  */
 
 import type { StackOp } from '../ir/index.js';
-import { emitPointLenVerify } from './ec-codegen.js';
+import { assertArmsMatchDeclaredResult, emitPointLenVerify } from './ec-codegen.js';
 
 // ===========================================================================
 // Constants
@@ -1524,6 +1524,7 @@ export function emitBn254G1ScalarMul(emit: (op: StackOp) => void): void {
     // see bn254BuildJacobianAddAffineInline for why the strict H == 0 AND
     // R == 0 test is paid there and nowhere else.
     bn254BuildJacobianAddAffineInline(addEmit, t, bit === 0);
+    assertArmsMatchDeclaredResult(addOps, [], null);
     emit({ op: 'if', then: addOps, else: [] });
   }
 

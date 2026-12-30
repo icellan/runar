@@ -9,8 +9,8 @@
  * method, and every `findDepth` after it feeds a PICK or ROLL that addresses
  * the wrong stack item — a different locking script, with no diagnostic.
  *
- * `emitEcMul` runs this path 257 times per scalar multiplication, and the
- * P-256 / P-384 and BN254 codegens reuse the same tracker.
+ * No codegen calls `emitIf` today. The scalar-multiplication ladders run the
+ * same check on the `if` they build; f0963-ladder-arm-depth.test.ts pins that.
  */
 import { describe, it, expect } from 'vitest';
 import { ECTracker } from '../passes/ec-codegen.js';

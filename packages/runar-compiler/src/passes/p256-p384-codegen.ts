@@ -14,7 +14,7 @@
  */
 
 import type { StackOp } from '../ir/index.js';
-import { ECTracker, emitPointLenVerify, emitPointLengthGate, emitAffineInfinitySelect } from './ec-codegen.js';
+import { ECTracker, assertArmsMatchDeclaredResult, emitPointLenVerify, emitPointLengthGate, emitAffineInfinitySelect } from './ec-codegen.js';
 
 // ===========================================================================
 // P-256 constants (secp256r1 / NIST P-256)
@@ -996,6 +996,7 @@ function cEmitMul(
     // buildJacobianAddOrDoubleInline for why, and for what it costs not to.
     if (bit === 0) buildJacobianAddOrDoubleInline(addEmit, t, c);
     else buildJacobianAddAffineInline(addEmit, t, c);
+    assertArmsMatchDeclaredResult(addOps, [], null);
     emit({ op: 'if', then: addOps, else: [] });
   }
 

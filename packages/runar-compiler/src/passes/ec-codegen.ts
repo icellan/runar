@@ -50,13 +50,14 @@ function bigintToBytes32(n: bigint): Uint8Array {
  * that disagreed with each other — desynchronised the model from the real
  * stack. Every `findDepth` after that point returns a depth that is wrong by
  * the same amount, and PICK/ROLL silently address the wrong item: a different
- * locking script, not a compile error. The secp256k1 ladder runs this path 257
- * times per `ecMul`, and the P-256/P-384 and BN254 codegens reuse it.
+ * locking script, not a compile error. The scalar-multiplication ladders
+ * (secp256k1, P-256, P-384 and BN254 G1) build their `if` themselves and call
+ * this check once per step.
  *
  * Both arms must leave the same depth, and that depth must be the one
  * `resultName` promises: +1 for a named result, 0 for none.
  */
-function assertArmsMatchDeclaredResult(
+export function assertArmsMatchDeclaredResult(
   thenOps: StackOp[],
   elseOps: StackOp[],
   resultName: string | null,
@@ -1336,6 +1337,7 @@ export function emitEcMul(emit: (op: StackOp) => void): void {
     // buildJacobianAddOrDoubleInline for why, and for what it costs not to.
     if (bit === 0) buildJacobianAddOrDoubleInline(addEmit, t);
     else buildJacobianAddAffineInline(addEmit, t);
+    assertArmsMatchDeclaredResult(addOps, [], null);
     emit({ op: 'if', then: addOps, else: [] });
   }
 
