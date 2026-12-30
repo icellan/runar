@@ -171,7 +171,8 @@ export function cat(_a: ByteString, _b: ByteString): ByteString {
 
 /**
  * Extract a substring.
- * Compiles to: `OP_SUBSTR` (if available) or `OP_SPLIT + OP_SPLIT + OP_NIP`.
+ * Compiles to: `<start> OP_SPLIT OP_NIP <len> OP_SPLIT OP_DROP`. Aborts if
+ * `start` or `len` is negative or goes past the end.
  *
  * @param data  - Source byte string.
  * @param start - Zero-based byte offset.
@@ -247,8 +248,8 @@ export function bin2num(_data: ByteString): bigint {
 }
 
 /**
- * Convert an integer to its minimal-encoding byte-string representation.
- * Alias used in some contract idioms; compiles similarly to `num2bin`.
+ * Convert a number to a byte string of a given byte length (little-endian).
+ * Another name for {@link num2bin}. Compiles to: `OP_NUM2BIN`
  */
 export function int2str(_value: bigint, _byteLen: bigint): ByteString {
   return compilerStub('int2str');
@@ -1128,6 +1129,10 @@ export function bn254G1OnCurve(_p: Point): boolean {
 /**
  * BN254 optimal-ate pairing of one (G1, G2) pair. G1 is a Point; the G2 point
  * is passed as its four Fp limbs (x0, x1, y0, y1).
+ *
+ * No compiler accepts a call: the result is twelve Fp limbs, which no Rúnar
+ * type can hold, so the Go compiler refuses it (F-0159) and the others do not
+ * provide it. Use {@link bn254MultiPairing4} to check a pairing equation.
  */
 export function bn254Pairing(
   _p: Point, _qx0: bigint, _qx1: bigint, _qy0: bigint, _qy1: bigint,

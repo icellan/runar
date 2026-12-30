@@ -117,6 +117,8 @@ All domain types are branded TypeScript types. At runtime they are strings (hex-
 | `SigHashPreimage` | `string` | variable | `SigHashPreimage(hex)` | Valid hex |
 | `OpCodeType` | `string` | variable | `OpCodeType(hex)` | Valid hex |
 | `Point` | `string` | 64 | 128-char hex | Big-endian x[32] \|\| y[32], no prefix |
+| `P256Point` | `string` | 64 | `P256Point(hex)` | 128 hex chars; NIST P-256 x[32] \|\| y[32] |
+| `P384Point` | `string` | 96 | `P384Point(hex)` | 192 hex chars; NIST P-384 x[48] \|\| y[48] |
 | `RabinSig` | `bigint` | variable | literal `bigint` | -- |
 | `RabinPubKey` | `bigint` | variable | literal `bigint` | -- |
 | `SigHashType` | `bigint` | variable | `SigHash.ALL` etc. | -- |
@@ -218,6 +220,8 @@ These are methods on the base classes that the compiler maps to inline Bitcoin S
 | `this.getStateScript()` | `SmartContract`, `StatefulSmartContract` | `() => ByteString` | Returns the serialized state tail: the current values of the mutable (non-readonly) properties in declaration order (bigint 8 bytes, boolean 1 byte), then the hidden 32-byte `_spentOutpointHash` in a contract that has it, without the code part or OP_RETURN. A `StatefulSmartContract` builds its own continuation output from it, so contract code does not need to. |
 | `this.buildP2PKH(addr)` | `SmartContract`, `StatefulSmartContract` | `(addr: Addr) => ByteString` | Builds a standard P2PKH output script (OP_DUP OP_HASH160 \<addr\> OP_EQUALVERIFY OP_CHECKSIG). Useful for enforcing payment to a specific address. |
 | `this.addOutput(satoshis, ...stateValues)` | `StatefulSmartContract` | `(satoshis: bigint, ...stateValues: unknown[]) => void` | Registers a transaction output with the given satoshi amount and state values. State values correspond to mutable properties in declaration order. At method exit, the compiler verifies all registered outputs match the transaction's hashOutputs. |
+| `this.addRawOutput(satoshis, scriptBytes)` | `StatefulSmartContract` | `(satoshis: bigint, scriptBytes: ByteString) => void` | Registers an output with exactly the given locking script. It carries no state. |
+| `this.addDataOutput(satoshis, scriptBytes)` | `StatefulSmartContract` | `(satoshis: bigint, scriptBytes: ByteString) => void` | Registers an extra output, for example an OP_RETURN, after the state outputs and before the change output. |
 
 ---
 
@@ -247,7 +251,7 @@ Access preimage fields via `this.txPreimage`:
 | `extractHashPrevouts` | `(preimage: SigHashPreimage) => Sha256` | Extract 32-byte hashPrevouts |
 | `extractHashSequence` | `(preimage: SigHashPreimage) => Sha256` | Extract 32-byte hashSequence |
 | `extractOutpoint` | `(preimage: SigHashPreimage) => ByteString` | Extract 36-byte outpoint (txid + vout) |
-| `extractInputIndex` | `(preimage: SigHashPreimage) => bigint` | Extract the input vout index |
+| `extractInputIndex` | `(preimage: SigHashPreimage) => bigint` | Extract the output index (vout) of the spent outpoint; not the position of the input in the spending transaction |
 | `extractScriptCode` | `(preimage: SigHashPreimage) => ByteString` | Extract the scriptCode field, including its CompactSize length prefix (`CompactSize(len) \|\| scriptCode`) |
 | `extractAmount` | `(preimage: SigHashPreimage) => bigint` | Extract 8-byte input amount (satoshis) |
 | `extractSequence` | `(preimage: SigHashPreimage) => bigint` | Extract 4-byte nSequence |
