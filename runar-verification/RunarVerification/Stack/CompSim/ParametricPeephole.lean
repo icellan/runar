@@ -2026,6 +2026,143 @@ private theorem peepholeChainFold_noPH :
 def chainFoldStepFn (ops : List StackOp) : List StackOp :=
   applyPushAddPushSub (applyPushAddPushAdd ops)
 
+/-- Wave 90: Parametric scalar-depth step treating `.placeholder` identically to `.push`. -/
+def stepScalarDepthParam (op : StackOp) (d : Nat) : Option Nat :=
+  match op with
+  | .placeholder _ _ => some (d + 1)
+  | _ => stepScalarDepth op d
+
+def checkScalarDepthParam : List StackOp → Nat → Bool
+  | [], _ => true
+  | op :: rest, d =>
+      match stepScalarDepthParam op d with
+      | some d' => checkScalarDepthParam rest d'
+      | none => false
+
+private theorem stepScalarDepth_subst_eq_param (args : Nat → PushVal) (op : StackOp) (d : Nat) :
+    stepScalarDepth (substitutePlaceholdersTreeOp args op) d = stepScalarDepthParam op d := by
+  cases op with
+  | placeholder idx _ =>
+      simp only [substitutePlaceholdersTreeOp, stepScalarDepthParam]
+      cases args idx <;> rfl
+  | ifOp _ _ =>
+      rw [substTreeOp_ifOp]; rfl
+  | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+    | opcode _ | pushCodesepIndex | rawBytes _ => rfl
+
+private theorem checkScalarDepth_subst_eq_param (args : Nat → PushVal) :
+    ∀ ops d, checkScalarDepth (substitutePlaceholdersTree args ops) d = checkScalarDepthParam ops d
+  | [], _ => rfl
+  | op :: rest, d => by
+      simp only [substitutePlaceholdersTree, checkScalarDepth, checkScalarDepthParam,
+        stepScalarDepth_subst_eq_param]
+      cases stepScalarDepthParam op d with
+      | none => rfl
+      | some d' => exact checkScalarDepth_subst_eq_param args rest d'
+
+private theorem applyDoubleSwap_subst_comm (args : Nat → PushVal) :
+    ∀ ops, applyDoubleSwap (substitutePlaceholdersTree args ops) =
+      substitutePlaceholdersTree args (applyDoubleSwap ops) := by
+  intro ops
+  induction ops using applyDoubleSwap.induct with
+  | case1 => rfl
+  | case2 rest ih =>
+      simp only [substitutePlaceholdersTree, substitutePlaceholdersTreeOp, applyDoubleSwap]
+      exact ih
+  | case3 op rest hNot2 ih =>
+      rw [applyDoubleSwap.eq_3 op rest hNot2]
+      simp only [substitutePlaceholdersTree]
+      have hNot2Sub : ∀ r, substitutePlaceholdersTreeOp args op = .swap →
+          substitutePlaceholdersTree args rest = .swap :: r → False := by
+        intro r h1 h2
+        have hOpSw : op = .swap := by
+          cases op with
+          | swap => rfl
+          | ifOp _ _ => rw [substTreeOp_ifOp] at h1; cases h1
+          | placeholder _ _ => simp [substitutePlaceholdersTreeOp] at h1
+          | push _ | dup | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+            | opcode _ | pushCodesepIndex | rawBytes _ => simp [substitutePlaceholdersTreeOp] at h1
+        subst hOpSw
+        cases rest with
+        | nil => simp [substitutePlaceholdersTree] at h2
+        | cons op2 rest2 =>
+            simp only [substitutePlaceholdersTree] at h2
+            injection h2 with h2a _
+            have hOp2Sw : op2 = .swap := by
+              cases op2 with
+              | swap => rfl
+              | ifOp _ _ => rw [substTreeOp_ifOp] at h2a; cases h2a
+              | placeholder _ _ => simp [substitutePlaceholdersTreeOp] at h2a
+              | push _ | dup | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+                | opcode _ | pushCodesepIndex | rawBytes _ => simp [substitutePlaceholdersTreeOp] at h2a
+            subst hOp2Sw
+            exact hNot2 rest2 rfl rfl
+      rw [applyDoubleSwap.eq_3 (substitutePlaceholdersTreeOp args op) (substitutePlaceholdersTree args rest) hNot2Sub]
+      exact congrArg (substitutePlaceholdersTreeOp args op :: ·) ih
+
+private theorem applyNumEqualVerifyFuse_subst_comm (args : Nat → PushVal) :
+    ∀ ops, applyNumEqualVerifyFuse (substitutePlaceholdersTree args ops) =
+      substitutePlaceholdersTree args (applyNumEqualVerifyFuse ops) := by
+  intro ops
+  induction ops using applyNumEqualVerifyFuse.induct with
+  | case1 => rfl
+  | case2 rest ih =>
+      simp only [substitutePlaceholdersTree, substitutePlaceholdersTreeOp, applyNumEqualVerifyFuse]
+      exact congrArg (.opcode "OP_NUMEQUALVERIFY" :: ·) ih
+  | case3 op rest hNot2 ih =>
+      rw [applyNumEqualVerifyFuse.eq_3 op rest hNot2]
+      simp only [substitutePlaceholdersTree]
+      have hNot2Sub : ∀ r, substitutePlaceholdersTreeOp args op = .opcode "OP_NUMEQUAL" →
+          substitutePlaceholdersTree args rest = .opcode "OP_VERIFY" :: r → False := by
+        intro r h1 h2
+        have hOp1 : op = .opcode "OP_NUMEQUAL" := by
+          cases op with
+          | opcode s => simp [substitutePlaceholdersTreeOp] at h1; subst h1; rfl
+          | ifOp _ _ => rw [substTreeOp_ifOp] at h1; cases h1
+          | placeholder _ _ => simp [substitutePlaceholdersTreeOp] at h1
+          | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+            | pushCodesepIndex | rawBytes _ => simp [substitutePlaceholdersTreeOp] at h1
+        subst hOp1
+        cases rest with
+        | nil => simp [substitutePlaceholdersTree] at h2
+        | cons op2 rest2 =>
+            simp only [substitutePlaceholdersTree] at h2
+            injection h2 with h2a _
+            have hOp2 : op2 = .opcode "OP_VERIFY" := by
+              cases op2 with
+              | opcode s => simp [substitutePlaceholdersTreeOp] at h2a; subst h2a; rfl
+              | ifOp _ _ => rw [substTreeOp_ifOp] at h2a; cases h2a
+              | placeholder _ _ => simp [substitutePlaceholdersTreeOp] at h2a
+              | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+                | pushCodesepIndex | rawBytes _ => simp [substitutePlaceholdersTreeOp] at h2a
+            subst hOp2
+            exact hNot2 rest2 rfl rfl
+      rw [applyNumEqualVerifyFuse.eq_3 (substitutePlaceholdersTreeOp args op) (substitutePlaceholdersTree args rest) hNot2Sub]
+      exact congrArg (substitutePlaceholdersTreeOp args op :: ·) ih
+
+/-- Wave 90: Parametric Stage-1 gate for flat `SWAP SWAP` + `OP_NUMEQUAL OP_VERIFY`
+across `.placeholder` ops (covers mixed `tInt`/`tBytes` bitwise contracts like `bitwise-ops`). -/
+def checkSwapNumEqFuseParamOK (ops : List StackOp) (ts : List ValType) : Bool :=
+  noIfOpBool ops &&
+  checkScalarDepthParam ops ts.length &&
+  stackOpsEqP (peepholePassAll ops) (applyNumEqualVerifyFuse (applyDoubleSwap ops))
+
+theorem peepholePassAll_subst_runOps_eq_of_checkSwapNumEqFuseParamOK
+    (args : Nat → PushVal) (ops : List StackOp) (ts : List ValType) (s : StackState)
+    (hMatch : StackMatchesTypes s.stack ts)
+    (hOK : checkSwapNumEqFuseParamOK ops ts = true) :
+    runOps (substitutePlaceholdersTree args (peepholePassAll ops)) s =
+    runOps (substitutePlaceholdersTree args ops) s := by
+  unfold checkSwapNumEqFuseParamOK at hOK
+  simp only [Bool.and_eq_true] at hOK
+  obtain ⟨⟨_, hDepthP⟩, hEq⟩ := hOK
+  rw [stackOpsEqP_sound _ _ hEq,
+      ← applyNumEqualVerifyFuse_subst_comm args (applyDoubleSwap ops),
+      ← applyDoubleSwap_subst_comm args ops]
+  have hDepthSub : checkScalarDepth (substitutePlaceholdersTree args ops) ts.length = true := by
+    rw [checkScalarDepth_subst_eq_param]; exact hDepthP
+  exact runOps_swapNumEqFuse_eq_of_scalarDepth (substitutePlaceholdersTree args ops) ts s hMatch hDepthSub
+
 /-- **Full Parametric 4-Stage Peephole Gate (`checkParametricPeephole`):**
 Checks all 4 stages of `Pipeline.peepholeMethodOps` (`peepholePassAll`, `peepholePostFold`,
 `peepholeChainFold`, `peepholeRollPickFold`) across `.placeholder` barriers using the
@@ -2034,7 +2171,7 @@ def checkParametricPeephole (ctorTy : Nat → ValType) (ops : List StackOp) (ts 
   let s1 := peepholePassAll ops
   let s2 := peepholePostFold s1
   let s3 := peepholeChainFold s2
-  let passOK := stackOpsEqP s1 ops || checkParamBarrier ctorTy checkStagePassSeg ops ts
+  let passOK := stackOpsEqP s1 ops || checkSwapNumEqFuseParamOK ops ts || checkParamBarrier ctorTy checkStagePassSeg ops ts
   let chainOK := stackOpsEqP s3 s2 || checkParamBarrier ctorTy checkStageChainSeg s2 ts
   let rollOK := stackOpsEqP (peepholeRollPickFold s3) s3 || checkParamBarrier ctorTy checkStageRollSeg s3 ts
   passOK && chainOK && rollOK
@@ -2070,8 +2207,9 @@ theorem peepholeMethodOps_subst_runOps_eq_of_paramOK
   -- Stage 1: `peepholePassAll`
   have h1 : runOps (substitutePlaceholdersTree args (peepholePassAll ops)) s =
       runOps (substitutePlaceholdersTree args ops) s := by
-    rcases hPass with hEq | hBar
+    rcases hPass with (hEq | hSwapNE) | hBar
     · rw [stackOpsEqP_sound _ _ hEq]
+    · exact peepholePassAll_subst_runOps_eq_of_checkSwapNumEqFuseParamOK args ops ts s hMatch hSwapNE
     · exact paramBarrier_subst_runOps_eq peepholePassAll checkStagePassSeg ctorTy args
         hPassNil peepholePassAll_append_ph peepholePassAll_append_ifOp peepholePassAll_noPH
         (fun seg ts' s' _ hSeg hM' hA' => peepholePassAll_runOps_eq_of_checkStagePassSeg seg ts' s' hM' hA' hSeg)
