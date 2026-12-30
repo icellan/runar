@@ -122,6 +122,9 @@ keeps the script it was created with. This list is not complete.
   not reported.
 - **`runar init` refuses a directory that is not empty** (F-0478). It used to overwrite `package.json`, `README.md` and
   every other file it creates.
+- **`call()` warns about `checkMultiSig(...) || checkSig(...)`** (F-0396) when more than one `Sig` argument is `null`.
+  The one signer signs every slot, and a node refuses the failing arm unless its signatures are `EMPTY_SIG`.
+  `MockProvider` already refuses that transaction (F-0148).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

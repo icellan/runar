@@ -140,8 +140,9 @@ export function isEmptySig(value: unknown): value is typeof EMPTY_SIG {
 
 /**
  * True when the locking script looks like OR-CHECKSIG (OP_BOOLOR + OP_CHECKSIG)
- * rather than multi-sig (OP_CHECKMULTISIG). Used to scope the multi-null-Sig
- * soft warning so genuine checkMultiSig unlocks are not spammed.
+ * rather than plain multi-sig (OP_CHECKMULTISIG and no OP_CHECKSIG). Used to
+ * scope the multi-null-Sig soft warning so genuine checkMultiSig unlocks are
+ * not spammed.
  *
  * Exported for unit tests.
  */
@@ -150,10 +151,10 @@ export function isLikelyOrCheckSigMethod(artifact: {
   script?: string;
   scriptHex?: string;
 }): boolean {
+  // F-0396: OP_CHECKMULTISIG in the script does not rule the shape out. In
+  // `checkMultiSig(...) || checkSig(...)` the failing multisig arm needs empty
+  // signatures too. A script with OP_CHECKMULTISIG alone matches neither test.
   const asm = (artifact.asm ?? '').toUpperCase();
-  if (asm.includes('OP_CHECKMULTISIG')) {
-    return false;
-  }
   if (asm.includes('OP_BOOLOR') && asm.includes('OP_CHECKSIG')) {
     return true;
   }
@@ -1279,7 +1280,8 @@ export class RunarContract {
     // gets the same real signature and the failing CHECKSIG trips BIP146
     // NULLFAIL on broadcast.
     //
-    // Do NOT warn for genuine multi-sig (OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY):
+    // Do NOT warn for plain multi-sig (OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY
+    // with no OP_CHECKSIG beside it):
     // those require multiple real signatures (AND-style), not EMPTY_SIG.
     if (sigIndices.length >= 2 && isLikelyOrCheckSigMethod(this.artifact)) {
       console.warn(
