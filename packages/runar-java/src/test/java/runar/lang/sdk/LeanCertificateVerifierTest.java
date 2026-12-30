@@ -102,7 +102,7 @@ class LeanCertificateVerifierTest {
     }
 
     @Test
-    void buildsLeanDeployedVerifySpecWithFixedArrayState() {
+    void buildsLeanDeployedVerifySpecWithFixedArrayState() throws Exception {
         String tplHex = "00ab000400000000819c6951";
         RunarArtifact.FixedArrayMeta fa = new RunarArtifact.FixedArrayMeta(
             "FixedArray<bigint, 2>", 2, List.of("grid__0", "grid__1", "grid__2", "grid__3")
@@ -138,5 +138,105 @@ class LeanCertificateVerifierTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> sv = (Map<String, Object>) spec.get("stateValues");
         assertEquals(List.of(List.of("1", "2"), List.of("3", "4")), sv.get("grid"));
+
+        // Wave 91: Live end-to-end check against Lean `runarVerify --verify-deployed` when RUNAR_VERIFY_BIN is set.
+        String verifyBin = System.getenv("RUNAR_VERIFY_BIN");
+        if (verifyBin != null && !verifyBin.isEmpty()) {
+            Path tmpDir = Files.createTempDirectory("runar-java-w91");
+            try {
+                Path specPath = tmpDir.resolve("sample-grid.json");
+                Files.writeString(specPath, toJson(spec));
+                Process p = new ProcessBuilder(verifyBin, "--allow-assembly-only", "--json", "--verify-deployed", specPath.toString())
+                    .redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes());
+                int rc = p.waitFor();
+                assertEquals(0, rc, out);
+                assertTrue(out.contains("\"ok\":true") && out.contains("\"deployedByteMatch\":true"), out);
+
+                Map<String, Object> tampered = new java.util.LinkedHashMap<>(spec);
+                tampered.put("deployedHex", spec.get("deployedHex") + "51");
+                Path tPath = tmpDir.resolve("sample-grid-tampered.json");
+                Files.writeString(tPath, toJson(tampered));
+                Process tp = new ProcessBuilder(verifyBin, "--allow-assembly-only", "--json", "--verify-deployed", tPath.toString())
+                    .redirectErrorStream(true).start();
+                assertNotEquals(0, tp.waitFor(), "tampered deployedHex must fail");
+
+                Path p2pkhDir = Path.of("..", "..", "conformance", "tests", "basic-p2pkh").toAbsolutePath().normalize();
+                if (Files.exists(p2pkhDir.resolve("expected-ir.json"))) {
+                    String tpl = Files.readString(p2pkhDir.resolve("expected-script.hex")).trim();
+                    String pkhArg = "11".repeat(20);
+                    RunarArtifact pArt = new RunarArtifact(
+                        "runar-v0.4.4", "1.0.0", "P2PKH", "SmartContract",
+                        new RunarArtifact.ABI(
+                            new RunarArtifact.ABIConstructor(List.of(new RunarArtifact.ABIParam("pubKeyHash", "Addr", null))),
+                            List.of()
+                        ),
+                        tpl, "", "", List.of(),
+                        List.of(new RunarArtifact.ConstructorSlot(0, 2)),
+                        List.of(), null, List.of(), null, List.of(), List.of(), null, null
+                    );
+                    List<Object> pArgs = List.of(pkhArg);
+                    RunarContract pContract = new RunarContract(pArt, pArgs);
+                    Map<String, Object> pSpec = new java.util.LinkedHashMap<>(
+                        LeanCertificateVerifier.buildLeanDeployedVerifySpec(pContract, pArgs, null, null)
+                    );
+                    pSpec.put("ir", Json.parse(Files.readString(p2pkhDir.resolve("expected-ir.json"))));
+                    Path pPath = tmpDir.resolve("p2pkh.json");
+                    Files.writeString(pPath, toJson(pSpec));
+                    Process pp = new ProcessBuilder(verifyBin, "--json", "--verify-deployed", pPath.toString())
+                        .redirectErrorStream(true).start();
+                    String pOut = new String(pp.getInputStream().readAllBytes());
+                    assertEquals(0, pp.waitFor(), pOut);
+                    assertTrue(
+                        pOut.contains("\"ok\":true") && pOut.contains("\"templateVerified\":true")
+                            && pOut.contains("parametricCtor_cf_splice_acceptAgrees"),
+                        pOut
+                    );
+                }
+            } finally {
+                try (var walk = Files.walk(tmpDir)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(f -> {
+                        try { Files.deleteIfExists(f); } catch (Exception ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
+    private static String toJson(Object val) {
+        if (val == null) return "null";
+        if (val instanceof Boolean || val instanceof Number) return val.toString();
+        if (val instanceof String s) {
+            StringBuilder sb = new StringBuilder("\"");
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '\\') sb.append("\\\\");
+                else if (c == '"') sb.append("\\\"");
+                else if (c == '\n') sb.append("\\n");
+                else if (c == '\r') sb.append("\\r");
+                else if (c == '\t') sb.append("\\t");
+                else sb.append(c);
+            }
+            return sb.append("\"").toString();
+        }
+        if (val instanceof List<?> list) {
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) sb.append(",");
+                sb.append(toJson(list.get(i)));
+            }
+            return sb.append("]").toString();
+        }
+        if (val instanceof Map<?, ?> map) {
+            StringBuilder sb = new StringBuilder("{");
+            boolean first = true;
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                if (!first) sb.append(",");
+                first = false;
+                sb.append(toJson(String.valueOf(e.getKey()))).append(":").append(toJson(e.getValue()));
+            }
+            return sb.append("}").toString();
+        }
+        return toJson(String.valueOf(val));
     }
 }

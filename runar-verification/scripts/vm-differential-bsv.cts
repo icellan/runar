@@ -20,6 +20,56 @@ const VERIF_DIR = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(VERIF_DIR, '.lake/build/bin/vmOracle');
 const GO_ORACLE_PATH = process.env.RUNAR_GO_VM_ORACLE || path.join(VERIF_DIR, '.lake/build/bin/goVmOracle');
 const REQUIRE_GO_ORACLE = process.env.RUNAR_REQUIRE_GO_VM_ORACLE === '1';
+const REQUIRE_BSVS_ORACLE = process.env.RUNAR_REQUIRE_BSVS_ORACLE === '1';
+
+function resolveBsvsBin(): string | null {
+  if (process.env.RUNAR_BSVS_BIN) {
+    return fs.existsSync(process.env.RUNAR_BSVS_BIN) ? process.env.RUNAR_BSVS_BIN : null;
+  }
+  // Auto-detect sibling checkout `../bsv-script-lean` (compiled `bsvs` binary or `eval/bsvs` wrapper)
+  const candidates = [
+    path.resolve(VERIF_DIR, '../../bsv-script-lean/lean/.lake/build/bin/bsvs'),
+    path.resolve(VERIF_DIR, '../../../../bsv-script-lean/lean/.lake/build/bin/bsvs'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function encodeVarIntHex(n: number): string {
+  if (n < 0xfd) return n.toString(16).padStart(2, '0');
+  if (n <= 0xffff) {
+    const b = Buffer.alloc(3);
+    b[0] = 0xfd;
+    b.writeUInt16LE(n, 1);
+    return b.toString('hex');
+  }
+  const b = Buffer.alloc(5);
+  b[0] = 0xfe;
+  b.writeUInt32LE(n, 1);
+  return b.toString('hex');
+}
+
+/** Build a minimal well-formed 1-input 1-output Bitcoin tx for `bsv-script-lean` (`bsvs corpus`). */
+function buildBsvsTxHex(txVersion: 1 | 2, unlockHex: string): string {
+  const ver = Buffer.alloc(4);
+  ver.writeInt32LE(txVersion, 0);
+  const scriptBytes = unlockHex.length / 2;
+  return (
+    ver.toString('hex') +
+    '01' + // 1 input
+    '11'.repeat(32) + // prevout txid
+    '00000000' + // vout = 0
+    encodeVarIntHex(scriptBytes) +
+    unlockHex +
+    'ffffffff' + // sequence
+    '01' + // 1 output
+    '0100000000000000' + // 1 sat
+    '0151' + // OP_TRUE
+    '00000000' // locktime
+  );
+}
 
 interface Vector {
   name: string;
@@ -442,9 +492,85 @@ try {
     }
   }
 
+  // Tier 1 (bsv-script-lean): Optional/required 4th independent BSV VM oracle pinned to bitcoin-sv v1.2.3
+  const bsvsBin = resolveBsvsBin();
+  if (REQUIRE_BSVS_ORACLE && !bsvsBin) {
+    console.error('FAIL: RUNAR_REQUIRE_BSVS_ORACLE=1 but bsv-script-lean `bsvs` binary not found (set RUNAR_BSVS_BIN)');
+    process.exit(2);
+  }
+  const bsvsMap = new Map<string, { accepted: boolean; code: string | null }>();
+  const bsvsV1Map = new Map<string, { accepted: boolean; code: string | null }>();
+  if (bsvsBin) {
+    const bsvsV2Path = path.join(tmpDir, 'bsvs-v2.jsonl');
+    const bsvsV1Path = path.join(tmpDir, 'bsvs-v1.jsonl');
+    const mkEntry = (v: Vector, txVersion: 1 | 2, consensus: boolean) =>
+      JSON.stringify({
+        id: v.name,
+        family: 'runar',
+        rule: 'vm-diff',
+        tx: buildBsvsTxHex(txVersion, v.unlockHex),
+        prevouts: [
+          {
+            txid: '11'.repeat(32),
+            vout: 0,
+            script: v.lockHex,
+            satoshis: 100000,
+            height: 967896,
+          },
+        ],
+        params: {
+          spend_height: 967896,
+          era: 'post-chronicle',
+          consensus,
+          tx_version: txVersion,
+        },
+        expect: {},
+      });
+    fs.writeFileSync(bsvsV2Path, VECTORS.map((v) => mkEntry(v, 2, true)).join('\n') + '\n', 'utf-8');
+    fs.writeFileSync(bsvsV1Path, STRICT_V1_VECTORS.map((v) => mkEntry(v, 1, false)).join('\n') + '\n', 'utf-8');
+    const bsvsV2Out = execFileSync(bsvsBin, ['corpus', bsvsV2Path, '--config', 'sv'], {
+      encoding: 'utf-8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    for (const line of bsvsV2Out.trim().split('\n')) {
+      if (!line.trim()) continue;
+      const obj = JSON.parse(line);
+      bsvsMap.set(obj.id, { accepted: obj.spec.verdict === 'valid', code: obj.spec.code ?? null });
+    }
+    // Also cross-check Teranode config parity on all v2 vectors
+    const bsvsTeraOut = execFileSync(bsvsBin, ['corpus', bsvsV2Path, '--config', 'teranode'], {
+      encoding: 'utf-8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    for (const line of bsvsTeraOut.trim().split('\n')) {
+      if (!line.trim()) continue;
+      const obj = JSON.parse(line);
+      const svRes = bsvsMap.get(obj.id);
+      const teraAcc = obj.spec.verdict === 'valid';
+      if (svRes && svRes.accepted !== teraAcc) {
+        console.error(
+          `FAIL [${obj.id}]: bsvs sv vs teranode divergence! sv=${svRes.accepted} (${svRes.code}) vs teranode=${teraAcc} (${obj.spec.code})`,
+        );
+        process.exit(1);
+      }
+    }
+    const bsvsV1Out = execFileSync(bsvsBin, ['corpus', bsvsV1Path, '--config', 'sv'], {
+      encoding: 'utf-8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    for (const line of bsvsV1Out.trim().split('\n')) {
+      if (!line.trim()) continue;
+      const obj = JSON.parse(line);
+      const mem = obj['spec-mempool'] ?? obj.spec;
+      bsvsV1Map.set(obj.id, { accepted: mem.verdict === 'valid', code: mem.code ?? null });
+    }
+  }
+
   let matched = 0;
   let goMatched = 0;
   let goKnownRShiftNumBugs = 0;
+  let bsvsMatched = 0;
+  let bsvsV1Matched = 0;
   let v1Matched = 0;
   let failures = 0;
 
@@ -488,6 +614,20 @@ try {
         goMatched++;
       }
     }
+    if (bsvsBin) {
+      const bsvsRes = bsvsMap.get(v.name);
+      if (!bsvsRes) {
+        ok = false;
+        console.error(`FAIL [${v.name}]: missing bsv-script-lean (bsvs) oracle output`);
+      } else if (bsvsRes.accepted !== lean.accepted || bsvsRes.accepted !== bsv.accepted) {
+        ok = false;
+        console.error(
+          `FAIL [${v.name}]: 4-WAY DIVERGENCE (bsv-script-lean bitcoin-sv v1.2.3)! lean=${lean.accepted} bsv=${bsv.accepted} bsvs=${bsvsRes.accepted} (code=${bsvsRes.code ?? 'none'})`,
+        );
+      } else {
+        bsvsMatched++;
+      }
+    }
     if (ok) {
       matched++;
     } else {
@@ -495,7 +635,7 @@ try {
     }
   }
 
-  // Wave 66: Validate strict nVersion=1 (SCRIPT_VERIFY_MINIMALDATA) 3-way
+  // Wave 66: Validate strict nVersion=1 (SCRIPT_VERIFY_MINIMALDATA) 3-way / 4-way
   for (const v of STRICT_V1_VECTORS) {
     const bsv = runBsvSpend(v.unlockHex, v.lockHex, 1);
     const lean = leanV1Map.get(v.name);
@@ -530,6 +670,20 @@ try {
         );
       }
     }
+    if (bsvsBin) {
+      const bsvsRes = bsvsV1Map.get(v.name);
+      if (!bsvsRes) {
+        ok = false;
+        console.error(`FAIL [v1/${v.name}]: missing bsv-script-lean (bsvs) v1 oracle output`);
+      } else if (bsvsRes.accepted !== lean.accepted || bsvsRes.accepted !== bsv.accepted) {
+        ok = false;
+        console.error(
+          `FAIL [v1/${v.name}]: STRICT nVersion=1 4-WAY DIVERGENCE (bsv-script-lean bitcoin-sv v1.2.3)! lean=${lean.accepted} bsv=${bsv.accepted} bsvs=${bsvsRes.accepted} (code=${bsvsRes.code ?? 'none'})`,
+        );
+      } else {
+        bsvsV1Matched++;
+      }
+    }
     if (ok) {
       v1Matched++;
     } else {
@@ -555,9 +709,12 @@ try {
     }
   }
 
+  const bsvsDesc = bsvsBin
+    ? ` == bsv-script-lean (${bsvsMatched}/${VECTORS.length} v2, ${bsvsV1Matched}/${STRICT_V1_VECTORS.length} strict v1)`
+    : '';
   const engineDesc = useGoOracle
-    ? `3-Way runBsvConsensusBytes == @bsv/sdk == go-sdk (${goMatched}/${VECTORS.length} Go v2 exact, ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)`
-    : 'runBsvConsensusBytes vs @bsv/sdk Spend';
+    ? `${bsvsBin ? '4' : '3'}-Way runBsvConsensusBytes == @bsv/sdk == go-sdk (${goMatched}/${VECTORS.length} Go v2 exact, ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)${bsvsDesc}`
+    : `runBsvConsensusBytes vs @bsv/sdk Spend${bsvsDesc}`;
   console.log(
     `\nAdversarial VM Differential (${engineDesc}): ${matched}/${VECTORS.length} v2 + ${v1Matched}/${STRICT_V1_VECTORS.length} strict v1 exact matches, 0 unexpected drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
   );

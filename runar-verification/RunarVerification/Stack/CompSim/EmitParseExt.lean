@@ -1220,11 +1220,16 @@ def CanonValRel (t : CanonTag) (vP vO : ANF.Eval.Value) : Prop :=
         decodeMinimalLE bs = i ∧ (i ≠ 0 → bs.size > 0) ∧ (i = 0 → bs.size = 0) ∧
         bs.toList = (encodeMinimalLE i).toList
 
-def CanonTag.join (t1 t2 : CanonTag) : Option CanonTag :=
-  if t1 == t2 then some t1
-  else if t1 == .exact then some t2
-  else if t2 == .exact then some t1
-  else none
+def CanonTag.join : CanonTag → CanonTag → Option CanonTag
+  | .exact, t => some t
+  | t, .exact => some t
+  | .boolAsInt, .boolAsInt => some .boolAsInt
+  | .intAsBytes, .intAsBytes => some .intAsBytes
+  | .bytes0AsInt, .bytes0AsInt => some .bytes0AsInt
+  | .bytes1AsInt, .bytes1AsInt => some .bytes1AsInt
+  | .bytes0AsInt, .bytes1AsInt => some .bytes1AsInt
+  | .bytes1AsInt, .bytes0AsInt => some .bytes1AsInt
+  | _, _ => none
 
 def joinCanonTags : List CanonTag → List CanonTag → Option (List CanonTag)
   | [], [] => some []
@@ -1234,15 +1239,22 @@ def joinCanonTags : List CanonTag → List CanonTag → Option (List CanonTag)
       some (t :: r)
   | _, _ => none
 
+private theorem canonValRel_bytes0_to_bytes1 {vP vO : ANF.Eval.Value}
+    (hR : CanonValRel .bytes0AsInt vP vO) : CanonValRel .bytes1AsInt vP vO := by
+  rcases hR with hEq | ⟨hO, hP⟩
+  · exact Or.inl hEq
+  · exact Or.inr ⟨0, ByteArray.empty, hO, hP, decodeMinimalLE_empty, fun h => absurd rfl h, fun _ => rfl,
+      by simp [encodeMinimalLE]⟩
+
 private theorem canonValRel_of_join_left {t1 t2 t : CanonTag} {vP vO : ANF.Eval.Value}
     (hJ : t1.join t2 = some t) (hR : CanonValRel t1 vP vO) : CanonValRel t vP vO := by
-  cases t1 <;> cases t2 <;> simp [CanonTag.join] at hJ <;> subst hJ
-  all_goals first | exact hR | exact Or.inl hR
+  cases t1 <;> cases t2 <;> simp only [CanonTag.join, Option.some.injEq, reduceCtorEq] at hJ <;> subst hJ
+  all_goals first | exact hR | exact Or.inl hR | exact canonValRel_bytes0_to_bytes1 hR
 
 private theorem canonValRel_of_join_right {t1 t2 t : CanonTag} {vP vO : ANF.Eval.Value}
     (hJ : t1.join t2 = some t) (hR : CanonValRel t2 vP vO) : CanonValRel t vP vO := by
-  cases t1 <;> cases t2 <;> simp [CanonTag.join] at hJ <;> subst hJ
-  all_goals first | exact hR | exact Or.inl hR
+  cases t1 <;> cases t2 <;> simp only [CanonTag.join, Option.some.injEq, reduceCtorEq] at hJ <;> subst hJ
+  all_goals first | exact hR | exact Or.inl hR | exact canonValRel_bytes0_to_bytes1 hR
 
 /-- Stack-list relation matching `CanonTag` element-by-element. -/
 def CanonListRel : List CanonTag → List ANF.Eval.Value → List ANF.Eval.Value → Prop
