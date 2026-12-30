@@ -129,6 +129,9 @@ keeps the script it was created with. This list is not complete.
   signature with no source txid and refused it.
 - **`runar codegen` writes every wrapper or none** (F-1748). An artifact with no ABI ended the command with an uncaught
   `TypeError` after the wrappers before it had been written. There is still no Ruby or Java generator.
+- **`executeStrict` and `computeNewState` answer the declared sighash type for `extractSigHashType`** (F-0625). It was
+  undefined, which a comparison read as 0, so strict mode refused a correct `=== 65n` assert and accepted `=== 0n`.
+  Strict mode refuses the call in a stateless method, whose sighash type it cannot know.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

@@ -181,6 +181,7 @@ interface MockPreimageValue {
   readonly locktime?: bigint;
   readonly sequence?: bigint;
   readonly outpoint?: string;
+  readonly sigHashType?: bigint;
 }
 
 /** N-360: the source name of a param bound under its `<name>@local` slot, else undefined. */
@@ -463,11 +464,19 @@ function runMethod(
       if (source !== undefined && source in args) env[param.name] = args[source];
     }
   }
+  const prologueAsserts = detectAutoInjectedPrologueAsserts(method.body);
+  // F-0625: the prologue demands one sighash type of the preimage (binding 5 is
+  // the constant), so that is what `extractSigHashType` answers. Not in on-chain
+  // mode, which takes no mock preimage.
+  const sigHashType = prologueAsserts.size > 0 && !strict?.realCrypto
+    ? toBigInt((method.body[5]!.value as { value: unknown }).value)
+    : undefined;
   if (
-    (continuation?.inputAmount !== undefined || continuation?.scriptCode !== undefined
+    sigHashType !== undefined ||
+    ((continuation?.inputAmount !== undefined || continuation?.scriptCode !== undefined
       || continuation?.locktime !== undefined || continuation?.sequence !== undefined
       || continuation?.outpoint !== undefined)
-    && method.params.some((p) => p.name === 'txPreimage')
+    && method.params.some((p) => p.name === 'txPreimage'))
   ) {
     const mock: MockPreimageValue = {
       __runarMockPreimage: true,
@@ -476,6 +485,7 @@ function runMethod(
       locktime: continuation?.locktime,
       sequence: continuation?.sequence,
       outpoint: continuation?.outpoint,
+      sigHashType,
     };
     env['txPreimage'] = mock;
   }
@@ -495,7 +505,7 @@ function runMethod(
   // for plain strict mode only (on-chain mode keeps enforcing both asserts
   // for real, unchanged).
   const strictWithPrologue: StrictCtx | null = (strict && !strict.realCrypto)
-    ? { ...strict, mockedPrologueAsserts: detectAutoInjectedPrologueAsserts(method.body) }
+    ? { ...strict, mockedPrologueAsserts: prologueAsserts }
     : strict;
 
   // Walk bindings
@@ -648,6 +658,14 @@ function evalValue(
       // not require a minimal encoding.
       if (value.func === 'verifyRabinSig') {
         return verifyRabinSigFn(value.args.map((a) => rabinOperandBytes(env[a], scriptBytes[a])));
+      }
+      if (value.func === 'extractSigHashType' && strict) {
+        const preimage = env[value.args[0] ?? ''];
+        if (!isMockPreimage(preimage) || preimage.sigHashType === undefined) {
+          throw new Error(
+            'extractSigHashType: the ANF interpreter cannot tell the sighash type of this preimage off chain',
+          );
+        }
       }
       // D12 BM-F6: a builtin's numeric operands are consumed by numeric
       // opcodes on chain, which abort on a non-minimal encoding (`1n >> 1n`
@@ -1554,19 +1572,13 @@ function evalCall(
       if (isMockPreimage(args[0]) && args[0].scriptCode !== undefined) return args[0].scriptCode;
       return '';
 
-    // A-3, KNOWN REMAINING GAP: `extractSigHashType` IS a real runar-lang
-    // builtin (`preimage.ts`), unlike its three siblings above it has no
-    // dummy value here, and `04-anf-lower.ts` emits it on every stateful
-    // method. Measured across this package's suite plus `examples/` and
-    // `packages/runar-testing`: 317 evaluations, every one of them consumed
-    // by an `assert` that lenient mode skips, so the `undefined` never
-    // reaches a state field. Refusing it would break every stateful call for
-    // a value nothing reads; giving it a dummy would change strict-mode
-    // assert outcomes. Left as-is and pinned by name in
-    // `a3-unmodelled-builtin-fails-closed.test.ts` so it is visible rather
-    // than silent.
+    // F-0625: the mode the compiler's prologue demands (see `runMethod`). A
+    // method with no prologue has no mode the interpreter knows: strict mode
+    // refuses the call before it gets here, and the lenient walk, which skips
+    // the assert that reads it, keeps `undefined` (pinned by name in
+    // `a3-unmodelled-builtin-fails-closed.test.ts`).
     case 'extractSigHashType':
-      return undefined;
+      return isMockPreimage(args[0]) ? args[0].sigHashType : undefined;
 
     // A-3: compiler-synthesized pseudo-functions, NOT runar-lang builtins —
     // `04-anf-lower.ts` emits these `kind:'call'` nodes itself and none of
