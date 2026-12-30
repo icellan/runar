@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use runar_lang::sdk::anf_interpreter::{compute_new_state, ANFProgram};
 use runar_lang::sdk::SdkValue;
 
-fn byte_at(data: &str, i: i64) -> Result<i64, String> {
+fn byte_at(data: &str, i: impl Into<num_bigint::BigInt>) -> Result<i64, String> {
     let anf: ANFProgram = serde_json::from_value(serde_json::json!({
         "contractName": "ByteStore",
         "properties": [{"name": "out", "type": "bigint", "readonly": false}],
@@ -28,7 +28,7 @@ fn byte_at(data: &str, i: i64) -> Result<i64, String> {
     let state = HashMap::from([("out".to_string(), SdkValue::Int(7))]);
     let args = HashMap::from([
         ("data".to_string(), SdkValue::Bytes(data.to_string())),
-        ("i".to_string(), SdkValue::Int(i)),
+        ("i".to_string(), SdkValue::BigInt(i.into())),
     ]);
     match compute_new_state(&anf, "read", &state, &args, &[])?.get("out") {
         Some(SdkValue::Int(n)) => Ok(*n),
@@ -44,9 +44,11 @@ fn the_byte_is_unsigned() {
 
 #[test]
 fn an_index_without_a_byte_is_refused() {
-    for (data, i) in [("007f80ff", 4), ("007f80ff", 5), ("007f80ff", -1), ("007f80ff", 1 << 32), ("", 0)] {
+    for (data, i) in [("007f80ff", 4), ("007f80ff", 5), ("007f80ff", -1), ("007f80ff", 1i64 << 32), ("", 0)] {
         let e = byte_at(data, i).expect_err(&format!("{data}[{i}] was read"));
         assert!(e.contains("t2"), "refused elsewhere: {e}");
         assert!(!e.contains("model"), "refused as not modelled: {e}");
     }
+    // Wider than i64: not read as 0.
+    byte_at("007f80ff", num_bigint::BigInt::from(1) << 64).expect_err("index 2^64 was read");
 }

@@ -33,6 +33,10 @@ class F1420Bytes < Runar::StatefulSmartContract
     data[@cells[0]]
   end
 
+  def digits(data)
+    [data[0, 2], data[2..3]]
+  end
+
   def store(i, v)
     @cells[i] = v
     @cells[i] += 1
@@ -77,6 +81,10 @@ RSpec.describe 'F-1420: ByteString index in a contract method' do
   it 'keeps the elements of a FixedArray' do
     contract.store(1, 5)
     expect(contract.cells).to eq([1, 6])
+  end
+
+  it "keeps Ruby's other forms of String#[]" do
+    expect(contract.digits(data)).to eq(%w[00 7f])
   end
 
   it "keeps Ruby's String#[] outside contract methods" do
