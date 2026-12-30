@@ -190,7 +190,7 @@ Bitcoin Script development today forces a choice between hand-writing opcodes (e
 - **Test natively** — `vitest` for TS, `go test` for Go, `cargo test` for Rust, `rspec` for Ruby, `pytest` for Python, `zig build test` for Zig, JUnit for Java examples
 - **Seven compilers** — TypeScript (reference), Go, Rust, Python, Zig, Ruby, Java — byte-identical output, with one stated exception: the EVM/STARK proof-system primitives (BN254/Groth16, BabyBear, KoalaBear, Poseidon2, Merkle, SP1 FRI) are conformance-scoped to the Go tier by project policy (R-130). That policy is about what is conformance-tested, not where code lives: TS, Rust, Python, Zig and Ruby carry ports that `conformance/go-only-parity/` (R-037) holds to "refuse, or match Go byte for byte", and Java refuses them. The 5 conformance fixtures that use them carry an explicit `"compilers": ["go"]` allowlist. The other 99 are byte-identical across all seven. See [CLAUDE.md](CLAUDE.md) for the two invariants stated exactly, and `conformance/README.md` for the per-fixture allowlist.
 - **Post-quantum (experimental)** — WOTS+ and SLH-DSA signature verification in Bitcoin Script. FIPS 205 specifies SHA-256 for SLH-DSA-SHA2-128s/128f; the 192/256 sets are a SHA-256-only variant, not FIPS 205, because FIPS 205 needs SHA-512 there and Bitcoin Script has none (#137). The shipped wallet examples are deliberately naive constructions (see `examples/ts/post-quantum-*-naive-INSECURE*`); treat the PQ surface as experimental, not production-ready.
-- **Nanopass architecture** — 6 small passes, each auditable in a single sitting
+- **Nanopass architecture** — small passes, each auditable in a single sitting
 - **Full IDE support** — type checking, autocompletion, go-to-definition in every language
 
 ---
@@ -484,13 +484,14 @@ The Zig example tree is backed by `packages/runar-zig` and a shared runner at `e
 
 ### Compilation Pipeline
 
-The compiler is structured as six small, composable nanopass transforms. Each pass does one thing, transforms one IR into the next, and is small enough to audit in a single sitting.
+The compiler is structured as six numbered nanopass transforms plus a fixed-array expansion step (3b). Each pass does one thing, transforms one IR into the next, and is small enough to audit in a single sitting.
 
 | Pass | Name | Input | Output |
 |------|------|-------|--------|
 | 1 | **Parse** | Source (any format) | Rúnar AST |
 | 2 | **Validate** | Rúnar AST | Validated AST |
 | 3 | **Type-check** | Validated AST | Typed AST |
+| 3b | **Expand fixed arrays** | Typed AST | AST with scalar properties |
 | 4 | **ANF Lower** | Typed AST | ANF IR |
 | 5 | **Stack Lower** | ANF IR | Stack IR |
 | 6 | **Emit** | Stack IR | Bitcoin Script |
@@ -528,7 +529,7 @@ Only a strict subset of each language is valid Rúnar. The compiler enforces thi
 ```
 packages/
   runar-lang/          # Language types and builtins (developer imports)
-  runar-compiler/      # TypeScript compiler (6 nanopass passes)
+  runar-compiler/      # TypeScript compiler (nanopass pipeline)
   runar-ir-schema/     # Shared IR type definitions and JSON schemas
   runar-testing/       # TestContract API, Script VM, interpreter, fuzzer
   runar-sdk/           # Deployment SDK (providers, signers)

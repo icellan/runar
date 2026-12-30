@@ -1038,6 +1038,7 @@ and weak-coverage-kind policies.
 - The Ruby format guide, the README Zig P2PKH snippet and `examples/java/README.md` match the tree again; the whitepaper
   carries a status note saying it describes an earlier state (F-0871).
 - Byte-identity across compilers is now described as tested on the conformance corpus, not promised for every source (F-1434).
+- The README pipeline table lists pass 3b, fixed-array expansion (F-1957).
 
 ## [1.0.0-rc.1] — 2026-06-22
 
