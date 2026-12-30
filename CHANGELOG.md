@@ -199,6 +199,8 @@ keeps the script it was created with. This list is not complete.
 - `TransactionBuilder.buildCallTransaction` refuses a new contract output that is above the input value, or that would
   leave a miner fee above the limit of a terminal call. It has no change output on that path, so the surplus was paid
   to the miner with no error (F-0598).
+- The JSON reader refuses input nested deeper than 512 levels. A hostile provider response raised a
+  `StackOverflowError` that no `RuntimeException` handler catches; it is a `ProviderException` now (F-0659).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
