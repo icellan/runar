@@ -18,6 +18,7 @@ import {
   SLH_SHA2_192s, SLH_SHA2_192f,
   SLH_SHA2_256s, SLH_SHA2_256f,
 } from '../crypto/slh-dsa.js';
+import { onlyReaches } from './param-use.js';
 import { verifyTestMessageSig, checkSigEncodingError } from '../crypto/ecdsa.js';
 import { rabinVerify as rabinVerifyImpl } from '../crypto/rabin.js';
 import type {
@@ -112,6 +113,13 @@ class AssertionError extends Error {
     this.name = 'AssertionError';
   }
 }
+
+/** Byte widths the script checks on public-method parameters (05-stack-lower.ts fixedWidthStateBytes). */
+const PARAM_WIDTHS: Readonly<Record<string, number>> = {
+  PubKey: 33, Addr: 20, Ripemd160: 20, Sha256: 32, Point: 64, P256Point: 64, P384Point: 96,
+};
+/** A PubKey that reaches only these has no width check (05-stack-lower.ts PUBKEY_VERIFY_FUNCS). */
+const PUBKEY_VERIFY_FUNCS: ReadonlySet<string> = new Set(['checkSig', 'checkMultiSig', 'hash160']);
 
 class ReturnException {
   constructor(public readonly value: RunarValue | undefined) {}
@@ -397,17 +405,23 @@ export class RunarInterpreter {
   }
 
   /**
-   * F-0214: the state and outputs `methodName` would leave if no `assert` or
-   * failed signature stopped it, i.e. the transaction an attacker builds for a
-   * call this interpreter rejects. A runtime error (a zero divisor, an
-   * out-of-range split) still ends the run, with what was built so far. The
-   * contract's own state and outputs are not changed.
+   * F-0214: the state and outputs `methodName` would leave if no `assert`,
+   * parameter gate, intrinsic guard or failed signature stopped it, i.e. the
+   * transaction an attacker builds for a call this interpreter rejects. An error
+   * with no value to go on with (a zero divisor, an out-of-range split, a
+   * construct this interpreter does not support) still ends the run; `stoppedBy`
+   * then says why, and the state and outputs are only what was built so far.
+   * The contract's own state and outputs are not changed.
    */
   outcomeIgnoringAsserts(
     contract: ContractNode,
     methodName: string,
     args: Record<string, RunarValue>,
-  ): { state: Record<string, RunarValue>; outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] } {
+  ): {
+    state: Record<string, RunarValue>;
+    outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[];
+    stoppedBy: string | undefined;
+  } {
     const props = this.props;
     const outputs = this._outputs;
     this.props = new Map(props);
@@ -415,10 +429,14 @@ export class RunarInterpreter {
     this._attempted = undefined;
     this._ignoreAsserts = true;
     try {
-      this.executeMethod(contract, methodName, args);
+      const run = this.executeMethod(contract, methodName, args);
       // A call refused before its body ran attempted nothing.
       const attempted = (this._attempted ?? { props, outputs: [] }) as { props: Map<string, RunarValue>; outputs: typeof outputs };
-      return { state: Object.fromEntries(attempted.props), outputs: attempted.outputs };
+      return {
+        state: Object.fromEntries(attempted.props),
+        outputs: attempted.outputs,
+        stoppedBy: run.success ? undefined : (run.error ?? 'unknown error'),
+      };
     } finally {
       this._ignoreAsserts = false;
       this._attempted = undefined;
@@ -466,6 +484,7 @@ export class RunarInterpreter {
         param.type.kind === 'primitive_type' &&
         param.type.name === 'boolean' &&
         arg.kind !== 'boolean' &&
+        !this._ignoreAsserts &&
         !isBooleanAbiEncoding(arg)
       ) {
         return {
@@ -473,6 +492,28 @@ export class RunarInterpreter {
           error:
             `boolean parameter '${param.name}' is not one of the ABI encodings [] / [01]; ` +
             'the deployed script rejects it at the boolean parameter gate',
+        };
+      }
+      // #180 / #213 / D13 mirror: the script also checks the width of a
+      // fixed-width parameter before the body runs (05-stack-lower.ts
+      // paramNeedsWidthGate), except a PubKey that only reaches a signature
+      // check or hash160.
+      const width = param.type.kind === 'primitive_type' ? PARAM_WIDTHS[param.type.name] : undefined;
+      if (
+        width !== undefined &&
+        !this._ignoreAsserts &&
+        this.toBytes(arg).length !== width &&
+        !(
+          param.type.kind === 'primitive_type' &&
+          param.type.name === 'PubKey' &&
+          onlyReaches(contract, methodName, param.name, (f) => PUBKEY_VERIFY_FUNCS.has(f))
+        )
+      ) {
+        return {
+          success: false,
+          error:
+            `parameter '${param.name}' is ${this.toBytes(arg).length} bytes, not ${width}; ` +
+            'the deployed script rejects it at the parameter width gate',
         };
       }
       initMap.set(param.name, arg);
@@ -1124,9 +1165,16 @@ export class RunarInterpreter {
 
       case 'checkSig': {
         // Real ECDSA verification over the fixed TEST_MESSAGE.
-        if (this._ignoreAsserts) return { kind: 'boolean', value: true };
         const sig = this.toBytes(args[0]!);
         const pubKey = this.toBytes(args[1]!);
+        // Not `true` for a signature that fails: a method may branch on the
+        // result, and the script takes the arm of the real one.
+        if (this._ignoreAsserts) {
+          return {
+            kind: 'boolean',
+            value: checkSigEncodingError(sig, pubKey) === null && verifyTestMessageSig(sig, pubKey),
+          };
+        }
         // F-227: OP_CHECKSIG ABORTS on a malformed signature or public-key
         // encoding; it does not push false. Answering false here let
         // `checkSig(a, A) || checkSig(b, B)` take the other arm and accept a
@@ -1527,7 +1575,7 @@ export class RunarInterpreter {
         }
         const sha1 = createHash('sha256').update(bytesToHash).digest();
         const actualHash = new Uint8Array(createHash('sha256').update(sha1).digest());
-        if (!bytesEqual(actualHash, expectedHash)) {
+        if (!bytesEqual(actualHash, expectedHash) && !this._ignoreAsserts) {
           throw new AssertionError(
             `extractPrevOutputScript(${idx}): hash256(witness) !== expectedHash`,
           );
@@ -1554,7 +1602,7 @@ export class RunarInterpreter {
         const sOnce = createHash('sha256').update(serialised).digest();
         const sTwice = new Uint8Array(createHash('sha256').update(sOnce).digest());
         const expectedOutHash = this._mockPreimageBytes['outputHash'] ?? new Uint8Array(32);
-        if (!bytesEqual(sTwice, expectedOutHash)) {
+        if (!bytesEqual(sTwice, expectedOutHash) && !this._ignoreAsserts) {
           throw new AssertionError(
             'requireOutputP2PKH: hash256(serialisedOutputs) !== preimage.hashOutputs',
           );
@@ -1584,7 +1632,7 @@ export class RunarInterpreter {
         }
         const offset = Number(idx * 34n);
         const slice = serialised.slice(offset, offset + 34);
-        if (!bytesEqual(slice, expected)) {
+        if (!bytesEqual(slice, expected) && !this._ignoreAsserts) {
           throw new AssertionError(
             `requireOutputP2PKH(${idx}): output bytes mismatch`,
           );
@@ -1597,7 +1645,7 @@ export class RunarInterpreter {
         // exactly as the compiled script asserts it (04-anf-lower.ts): an
         // nLockTime >= 500000000 is a Unix timestamp, not a height.
         const lt = this._mockPreimage.locktime ?? 0n;
-        if (lt >= 500000000n) {
+        if (lt >= 500000000n && !this._ignoreAsserts) {
           throw new AssertionError(
             `currentBlockHeight(): nLockTime ${lt} is a Unix timestamp (>= 500000000), not a block height`,
           );

@@ -359,7 +359,7 @@ export class TestContract {
     let verdict: ScriptVerdict;
     try {
       const after = result.success
-        ? { state: this.interpreter.getState(), outputs: this.interpreter.getOutputs() }
+        ? { state: this.interpreter.getState(), outputs: this.interpreter.getOutputs(), stoppedBy: undefined }
         : this.interpreter.outcomeIgnoringAsserts(this.contract, methodName, args);
       const spec: ContractCallSpec = {
         contract: this.contract,
@@ -371,6 +371,7 @@ export class TestContract {
         args: plainRecord(args),
         outputs: after.outputs.map(callOutput),
         rejected: !result.success,
+        stoppedBy: after.stoppedBy,
         ...this.interpreter.spendContext(),
       };
       verdict = executeContractCall(spec);

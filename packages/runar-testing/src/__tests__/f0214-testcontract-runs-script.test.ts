@@ -9,13 +9,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
+import { compile } from 'runar-compiler';
 import { TestContract, ScriptDisagreementError } from '../test-contract.js';
 import { ScriptNotExecutedError } from '../oracle/contract-call-execution.js';
 import { ALICE, BOB } from '../test-keys.js';
 import { signTestMessage } from '../crypto/ecdsa.js';
 
 const IMPORTS = `import {
-  SmartContract, StatefulSmartContract, assert, checkSig, checkMultiSig, sha256, hash256, len,
+  SmartContract, StatefulSmartContract, assert, checkSig, checkMultiSig, sha256, hash160, hash256, len, pow, currentBlockHeight,
   extractScriptCode, extractHashPrevouts, extractLocktime, extractOutputHash, extractOutpoint,
 } from 'runar-lang';
 import type { ByteString, PubKey, Sig } from 'runar-lang';
@@ -73,21 +74,131 @@ describe('F-0214: a disagreement fails the call', () => {
     expect(thrown(() => c.call('f'))).toBeInstanceOf(ScriptDisagreementError);
   });
 
-  it.each([['PubKey', 33], ['Sha256', 32], ['Point', 64]])(
-    'interpreter accepts, script rejects: a public %s param of the wrong width',
-    (type, width) => {
-      const src = stateless(`public f(p: ${type}) { assert(len(p) > 0n); }`).replace('PubKey, Sig', 'Point, PubKey, Sha256, Sig');
-      const c = TestContract.fromSource(src, { k: 0n });
-      expect(c.call('f', { p: '02'.repeat(width) }).script!.accepted).toBe(true);
-      expect(thrown(() => c.call('f', { p: '02'.repeat(width - 1) }))).toBeInstanceOf(ScriptDisagreementError);
-    },
-  );
-
   it('leaves the state as it was before the call', () => {
     const c = TestContract.fromSource(
       stateful('public f() { this.count = this.count + 1n; assert(len(this.txPreimage) === 181n); }'), { count: 7n });
     expect(thrown(() => c.call('f'))).toBeInstanceOf(ScriptDisagreementError);
     expect(c.state.count).toBe(7n);
+  });
+});
+
+/**
+ * The interpreter runs `source`, the script leg runs a compile of the same
+ * contract with `guard` removed: the shape of a miscompile that loses a guard.
+ */
+function withScriptGuardLost(source: string, guard: string, props: Record<string, unknown>, replacement = ''): TestContract {
+  expect(source.split(guard)).toHaveLength(2);
+  const c = TestContract.fromSource(source, props);
+  const result = compile(source.replace(guard, replacement));
+  if (!result.artifact) throw new Error(result.diagnostics.map((d) => d.message).join('; '));
+  (c as unknown as { artifact: unknown }).artifact = result.artifact;
+  return c;
+}
+
+describe('F-0214: a rejected call is not judged on outputs its body did not finish', () => {
+  // Each body writes state AFTER the point where the interpreter stops, so the
+  // continuation it can offer the script is the wrong one. Before the fix all
+  // four returned `success: false` with no caveat.
+
+  it('an interpreter gap before the write (`&` on ByteStrings)', () => {
+    const c = TestContract.fromSource(stateful(`public f(a: ByteString, b: ByteString) {
+      assert((a & b) === b); this.count = this.count + 1n; assert(true); }`), { count: 0n });
+    const e = thrown(() => c.call('f', { a: 'ff', b: '0f' }));
+    expect(e).toBeInstanceOf(ScriptNotExecutedError);
+    expect(e.message).toMatch(/refused the outputs.*Unsupported binary operation/s);
+    expect(c.state.count).toBe(0n);
+  });
+
+  it('an honest checkMultiSig before the write', () => {
+    const c = TestContract.fromSource(stateful(`public f(s1: Sig, s2: Sig, a: PubKey, b: PubKey) {
+      assert(checkMultiSig([s1, s2], [a, b])); this.count = this.count + 1n; assert(true); }`), { count: 0n });
+    const e = thrown(() => c.call('f', { s1: SIG, s2: BOB.testSig, a: ALICE.pubKey, b: BOB.pubKey }));
+    expect(e).toBeInstanceOf(ScriptNotExecutedError);
+    expect(e.message).toMatch(/refused the outputs/);
+  });
+
+  it('a script that lost the currentBlockHeight() guard', () => {
+    const src = stateful(`public f() {
+      const h = currentBlockHeight(); assert(h >= 0n); this.count = this.count + 1n; assert(true); }`);
+    const lost = withScriptGuardLost(src, 'currentBlockHeight();', { count: 0n }, 'extractLocktime(this.txPreimage);');
+    lost.setMockPreimage({ locktime: 500000001n });
+    expect(thrown(() => lost.call('f')).message).toMatch(/ACCEPTS the spend/);
+    const honest = TestContract.fromSource(src, { count: 0n });
+    honest.setMockPreimage({ locktime: 500000001n });
+    expect(honest.call('f')).toMatchObject({ success: false, script: { accepted: false } });
+  });
+
+  it('a script that lost a guard on a checkSig branch', () => {
+    const guard = 'assert(len(s) > 0n);';
+    const src = stateful(`public f(s: Sig, p: PubKey) {
+      if (checkSig(s, p)) { this.count = this.count + 1n; } else { this.count = this.count + 2n; }
+      ${guard} assert(true); }`);
+    const lost = withScriptGuardLost(src, guard, { count: 0n });
+    expect(thrown(() => lost.call('f', { s: '', p: ALICE.pubKey })).message).toMatch(/ACCEPTS the spend/);
+  });
+
+  it('a script that lost a domain guard the interpreter cannot continue past', () => {
+    const src = stateful('public f(e: bigint) { this.count = pow(1n, e); assert(true); }');
+    expect(TestContract.fromSource(src, { count: 0n }).call('f', { e: 40n }).script!.accepted).toBe(false);
+    const lost = withScriptGuardLost(src, 'pow(1n, e)', { count: 0n }, '1n');
+    expect(thrown(() => lost.call('f', { e: 40n }))).toBeInstanceOf(ScriptNotExecutedError);
+  });
+
+  it('a script guard that itself reads the outputs the body did not finish', () => {
+    // The script refuses at `extractOutputHash(...) === h`, before its own
+    // output check, but only because the offered outputs are not the body's.
+    const c = TestContract.fromSource(stateful(`public f(a: ByteString, b: ByteString, h: ByteString) {
+      assert((a & b) === b); assert(extractOutputHash(this.txPreimage) === h);
+      this.count = this.count + 1n; assert(true); }`), { count: 0n });
+    const e = thrown(() => c.call('f', { a: 'ff', b: '0f', h: '11'.repeat(32) }));
+    expect(e).toBeInstanceOf(ScriptNotExecutedError);
+  });
+
+  it.each([
+    ['default continuation', 'this.count = 1n;'],
+    ['addOutput', 'this.addOutput(1000n, 1n);'],
+    ['addRawOutput', "this.addOutput(1000n, 1n); this.addRawOutput(1000n, '51');"],
+    ['addDataOutput', "this.addDataOutput(0n, '006a'); this.count = 1n;"],
+    ['an output in a branch', 'if (this.count === 0n) { this.count = 1n; } else { this.count = 2n; }'],
+  ])('the output check is what refuses the spend: %s', (_name, write) => {
+    // Pins the rule the harness relies on: a script that enforces no guard of
+    // its own runs to its end and is refused by the output check there.
+    for (const other of ['', 'public g() { this.count = 9n; assert(true); }']) {
+      const c = TestContract.fromSource(stateful(`public f(a: ByteString, b: ByteString) {
+        assert((a & b) === b); ${write} assert(true); } ${other}`), { count: 0n });
+      const e = thrown(() => c.call('f', { a: 'ff', b: '0f' }));
+      expect(e).toBeInstanceOf(ScriptNotExecutedError);
+      expect(e.message).toMatch(/refused the outputs/);
+    }
+  });
+});
+
+describe('F-0214: the public-parameter width gate', () => {
+  const src = (body: string) => stateless(body).replace('PubKey, Sig', 'Addr, P256Point, P384Point, Point, PubKey, Ripemd160, Sha256, Sig');
+  it.each([
+    ['PubKey', 33], ['Sha256', 32], ['Addr', 20], ['Ripemd160', 20], ['Point', 64], ['P256Point', 64], ['P384Point', 96],
+  ])('both engines refuse a public %s param of the wrong width', (type, width) => {
+    const c = TestContract.fromSource(src(`public f(p: ${type}) { assert(len(p) > 0n); }`), { k: 0n });
+    expect(c.call('f', { p: '02'.repeat(width) }).success).toBe(true);
+    for (const w of [width - 1, width + 1]) {
+      const r = c.call('f', { p: '02'.repeat(w) });
+      expect(r).toMatchObject({ success: false, script: { accepted: false } });
+      expect(r.error).toMatch(/width/);
+    }
+  });
+
+  it('a PubKey that only reaches checkSig / hash160 has no gate, in either engine', () => {
+    const c = TestContract.fromSource(src(`private h(q: PubKey): Ripemd160 { return hash160(q); }
+      public f(p: PubKey, d: ByteString) { const k = p; assert(this.h(k) === d); }`), { k: 0n });
+    const p = '02'.repeat(20);
+    const d = createHash('ripemd160').update(createHash('sha256').update(Buffer.from(p, 'hex')).digest()).digest('hex');
+    expect(c.call('f', { p, d }).script!.accepted).toBe(true);
+  });
+
+  it('a script that lost the gate is reported', () => {
+    const good = src('public f(p: Point) { assert(len(p) > 0n); }');
+    const lost = withScriptGuardLost(good, 'p: Point', { k: 0n }, 'p: ByteString');
+    expect(thrown(() => lost.call('f', { p: '02'.repeat(63) }))).toBeInstanceOf(ScriptDisagreementError);
   });
 });
 

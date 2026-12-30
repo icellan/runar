@@ -15,8 +15,10 @@
  *   - nVersion / nLockTime / nSequence / amount / outpoint are the
  *     `setMockPreimage*` values;
  *   - the outputs are the ones the interpreter derived. For a rejected call they
- *     are what the method body would have built with its asserts ignored, so a
- *     script that lost a guard is not rejected for a wrong output instead;
+ *     are what the method body would have built with its asserts ignored. If
+ *     those are not the outputs the script wants, a script that lost its guard
+ *     would be refused for them instead. That refusal is not a verdict: see
+ *     `refusedOutputsOnly`;
  *   - `hashPrevouts`, `hashSequence` and `outputHash` are DIGESTS in the
  *     TestContract API, so there may be no list of inputs or outputs behind
  *     them. The engine is given the digest itself (its `sigHashCache`). The
@@ -41,6 +43,7 @@ import {
 import { RunarContract, encodeArg, encodePushData } from 'runar-sdk';
 import type { ContractNode, Expression, RunarArtifact } from 'runar-ir-schema';
 import { newConsensusSpend, CONSENSUS_TX_VERSION } from '../consensus-spend.js';
+import { onlyReaches } from '../interpreter/param-use.js';
 import { privKeyOfTestSignature } from '../crypto/ecdsa.js';
 import { bytesToHex } from '../vm/utils.js';
 
@@ -72,6 +75,8 @@ export interface ContractCallSpec {
   /** The interpreter rejected the call: `outputs` / `propsAfter` are what the
    *  body would have built with its asserts ignored. */
   rejected: boolean;
+  /** Why that run stopped before the end of the body, if it did. */
+  stoppedBy?: string;
 }
 
 export interface ScriptVerdict {
@@ -120,33 +125,42 @@ function satoshis(value: bigint, what: string): number {
 const isVerifier = (name: string): boolean =>
   name === 'checkSig' || name === 'checkMultiSig' || name === 'checkPreimage' || name.startsWith('extract');
 
-/** Is `param` read only as an argument of a signature / preimage builtin, private methods followed? */
-function isOnlyVerified(contract: ContractNode, methodName: string, param: string, seen = new Set<string>()): boolean {
-  const key = `${methodName}/${param}`;
-  if (seen.has(key)) return true;
-  seen.add(key);
-  const method = contract.methods.find((m) => m.name === methodName);
-  if (!method) return false;
-  const isParam = (e: Expression): boolean => e.kind === 'identifier' && e.name === param;
+/**
+ * May `method`, itself or through a helper, read the digest of the outputs? Yes
+ * if it names a built-in that does, or uses the preimage outside `extract*`.
+ */
+function readsOutputs(contract: ContractNode, method: string): boolean {
+  const OUTPUT_READERS = ['extractOutputHash', 'extractOutputs', 'requireOutputP2PKH'];
   const visit = (node: unknown): boolean => {
-    if (Array.isArray(node)) return node.every(visit);
-    if (typeof node !== 'object' || node === null) return true;
+    if (Array.isArray(node)) return node.some(visit);
+    if (typeof node !== 'object' || node === null) return false;
     const e = node as Expression;
-    if (e.kind === 'identifier') return !isParam(e);
-    if (e.kind !== 'call_expr') return Object.values(node).every(visit);
-    const callee =
-      e.callee.kind === 'identifier' ? e.callee.name : e.callee.kind === 'property_access' ? e.callee.property : '';
-    const callable = contract.methods.find((m) => m.name === callee && m.visibility === 'private');
-    return e.args.every((arg, i) => {
-      if (isParam(arg)) {
-        if (callable) return isOnlyVerified(contract, callee, callable.params[i]?.name ?? '', seen);
-        return isVerifier(callee);
-      }
-      if (arg.kind === 'array_literal' && isVerifier(callee)) return arg.elements.every((x) => isParam(x) || visit(x));
-      return visit(arg);
-    });
+    if (e.kind === 'property_access') return e.property === 'txPreimage';
+    if (e.kind === 'call_expr' && e.callee.kind === 'identifier') {
+      if (OUTPUT_READERS.includes(e.callee.name)) return true;
+      if (e.callee.name.startsWith('extract')) return e.args.some((x) => x.kind !== 'property_access' && visit(x));
+    }
+    return Object.values(node).some(visit);
   };
-  return visit(method.body);
+  return contract.methods.some((m) => (m.name === method || m.visibility === 'private') && visit(m.body));
+}
+
+/**
+ * May the script have refused only the outputs it was offered, and not the call?
+ *
+ * The compiler puts the output check last in every method that has outputs, and
+ * every guard before it aborts at its own opcode. So a script that ran to its
+ * end enforced no guard, and refused the outputs. An abort before that does not
+ * depend on them, unless the method reads the output digest itself: then it
+ * proves something only if the body finished and the outputs are its own.
+ */
+function refusedOutputsOnly(spec: ContractCallSpec, e: ScriptEvaluationError, lockingScript: LockingScript): boolean {
+  if (e.context === 'LockingScript' && e.programCounter >= lockingScript.chunks.length) return true;
+  return (
+    spec.stoppedBy !== undefined &&
+    spec.preimageBytes['outputHash'] === undefined &&
+    readsOutputs(spec.contract, spec.method)
+  );
 }
 
 /** Build the spend `spec` describes and run it. Throws {@link ScriptNotExecutedError} when it cannot be built. */
@@ -283,7 +297,7 @@ function execute(spec: ContractCallSpec): ScriptVerdict {
 
   // --- The unlocking script, in ABI order (see RunarContract.finalizeCall) --
   const substituted = (param: string, what: string): void => {
-    if (!isOnlyVerified(spec.contract, spec.method, param)) {
+    if (!onlyReaches(spec.contract, spec.method, param, isVerifier)) {
       throw new ScriptNotExecutedError(
         `'${param}' has to be replaced by ${what}, and the contract also uses its bytes for something else, ` +
           'so the interpreter and the script cannot be given the same call',
@@ -342,9 +356,10 @@ function execute(spec: ContractCallSpec): ScriptVerdict {
   });
   if (publicMethods.length > 1) unlockingHex += encodeArg(BigInt(methodIndex));
 
+  const lockingScript = LockingScript.fromHex(lockingHex);
   const spend = newConsensusSpend({
     ...context,
-    lockingScript: LockingScript.fromHex(lockingHex),
+    lockingScript,
     unlockingScript: UnlockingScript.fromHex(unlockingHex),
     sigHashCache,
   });
@@ -352,6 +367,13 @@ function execute(spec: ContractCallSpec): ScriptVerdict {
     return { accepted: spend.validate(), caveats, lockingHex, unlockingHex };
   } catch (e) {
     if (!(e instanceof ScriptEvaluationError)) throw e;
+    const hasOutputs = stateNames.length > 0 && method.isTerminal !== true;
+    if (spec.rejected && hasOutputs && refusedOutputsOnly(spec, e, lockingScript)) {
+      throw new ScriptNotExecutedError(
+        `the script refused the outputs it was offered, so it did not show that it refuses the call` +
+          (spec.stoppedBy === undefined ? '' : `; the outputs may be wrong because the interpreter stopped before the end of the method: ${spec.stoppedBy}`),
+      );
+    }
     return { accepted: false, error: e.message, caveats, lockingHex, unlockingHex };
   }
 }
