@@ -20,6 +20,16 @@ import type { ANFProgram } from 'runar-ir-schema';
 const ABORT = 'ABORT' as const;
 const P495 = 1n << 495n;
 
+/** How the interpreter refuses each input that aborts the script. */
+const ABORTS: Record<string, RegExp> = {
+  divmod: /^divmod: division by zero$/,
+  mulDiv: /^mulDiv: division by zero$/,
+  pow: /^pow: (negative exponent|exponent outside the supported domain)/,
+  sqrt: /^sqrt: (negative input|input outside the supported domain)/,
+  safediv: /^safediv: division by zero$/,
+  safemod: /^safemod: modulo by zero$/,
+};
+
 const VECTORS: Array<[string, bigint[], bigint | typeof ABORT]> = [
   ['divmod', [-7n, 2n], -3n],
   ['divmod', [7n, -2n], -3n],
@@ -71,7 +81,7 @@ describe('F-134: SDK ANF interpreter math builtins match the compiled script', (
     const label = `${func}(${args.map((a) => (a === P495 ? '2**495' : String(a))).join(', ')})`;
     it(`${label} -> ${String(want)}`, () => {
       if (want === ABORT) {
-        expect(() => probe(func, args)).toThrow();
+        expect(() => probe(func, args)).toThrow(ABORTS[func]!);
       } else {
         expect(probe(func, args)).toBe(want);
       }

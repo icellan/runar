@@ -269,9 +269,8 @@ describe('ANF interpreter: builtins', () => {
     });
 
     const result = computeNewState(anf, 'test', { h: '' }, { data: '' });
-    // hash160 of empty input should be a 20-byte (40 hex char) hash
-    expect(typeof result.h).toBe('string');
-    expect((result.h as string).length).toBe(40);
+    // RIPEMD160(SHA256(''))
+    expect(result.h).toBe('b472a266d0bd89c13706a4132ccfb16f7c3b9fcb');
   });
 });
 

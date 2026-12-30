@@ -16,6 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import { RunarContract } from '../contract.js';
 import { MockProvider } from '../providers/mock.js';
+import { Transaction, Utils } from '@bsv/sdk';
 import { LocalSigner } from '../signers/local.js';
 import { buildP2PKHScript } from '../script-utils.js';
 import { WitnessValueMissingError } from '../errors.js';
@@ -85,11 +86,23 @@ function makeArtifactWithIntentWitness(
             ...witnessParams,
           ],
         },
+        // A second public method, so that the unlock ends with a selector.
+        { name: 'other', isPublic: true, params: [] },
       ],
     },
     stateFields,
     codeSeparatorIndex: 0,
   };
+}
+
+/** What follows the BIP-143 preimage in the unlock of the call's contract input. */
+function afterPreimage(callTxHex: string): string[] {
+  const pushes = Transaction.fromHex(callTxHex).inputs[0]!.unlockingScript!.chunks
+    .map((c) => Utils.toHex(c.data ?? []));
+  // Version 1, then hashPrevouts: only the preimage is that long and starts so.
+  const at = pushes.findIndex((p) => p.startsWith('01000000') && p.length > 300);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return pushes.slice(at + 1);
 }
 
 describe('R-6 — intent-intrinsic witness values', () => {
@@ -237,15 +250,8 @@ describe('R-6 — intent-intrinsic witness values', () => {
 
       const broadcastedTxs = provider.getBroadcastedTxs();
       expect(broadcastedTxs.length).toBe(2); // deploy + call
-      const callTxHex = broadcastedTxs[1]!;
-
-      // Find both witness pushes in ABI order. PUSHDATA for 4 bytes = `04` + data.
-      const push0 = '04' + w0Hex;
-      const push1 = '04' + w1Hex;
-      const idx0 = callTxHex.indexOf(push0);
-      const idx1 = callTxHex.indexOf(push1);
-      expect(idx0).toBeGreaterThanOrEqual(0);
-      expect(idx1).toBeGreaterThan(idx0); // _prevOutScript_1 follows _prevOutScript_0
+      // Both witnesses in ABI order, then the selector (OP_0).
+      expect(afterPreimage(broadcastedTxs[1]!)).toEqual([w0Hex, w1Hex, '']);
     });
 
     it('appends both `_prevOutScript_<i>` and `_serialisedOutputs` with prevOuts FIRST', async () => {
@@ -267,13 +273,7 @@ describe('R-6 — intent-intrinsic witness values', () => {
 
       await contract.call('move', [1n], provider, signer, { newState: { count: 1n } });
 
-      const callTxHex = provider.getBroadcastedTxs()[1]!;
-      const pushPrev = '04' + prevOutHex;
-      const pushSerial = '04' + serialisedHex;
-      const idxPrev = callTxHex.indexOf(pushPrev);
-      const idxSerial = callTxHex.indexOf(pushSerial);
-      expect(idxPrev).toBeGreaterThanOrEqual(0);
-      expect(idxSerial).toBeGreaterThan(idxPrev);
+      expect(afterPreimage(provider.getBroadcastedTxs()[1]!)).toEqual([prevOutHex, serialisedHex, '']);
     });
 
     it('accepts witness values as Uint8Array', async () => {

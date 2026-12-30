@@ -88,8 +88,11 @@ describe('G6 — null for a non-auto-resolved ByteString param must fail loudly'
   });
 
   it('an explicit empty ByteString is still accepted (the documented escape hatch)', async () => {
-    const { contract } = await deploy(MEMO_SRC, 'MemoBump.runar.ts', [0n]);
-    const prepared = await contract.prepareCall('bump', ['']);
-    expect(prepared).toBeTruthy();
+    // The script itself requires an empty memo, and MockProvider runs it.
+    const onlyEmpty = MEMO_SRC.replace('len(memo) >= 0n', 'len(memo) === 0n');
+    const { contract, provider } = await deploy(onlyEmpty, 'MemoBump.runar.ts', [0n]);
+    await contract.call('bump', ['']);
+    expect(provider.getBroadcastedTxs()).toHaveLength(2);
+    expect(contract.state.counter).toBe(1n);
   });
 });

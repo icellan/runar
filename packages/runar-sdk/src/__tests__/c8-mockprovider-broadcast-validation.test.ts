@@ -29,7 +29,8 @@ function makeScriptInvalidTx(): Transaction {
     unlockingScript: new UnlockingScript(),
     sequence: 0xffffffff,
   });
-  tx.addOutput({ satoshis: 500, lockingScript: LockingScript.fromHex('51') });
+  // Pays a fee, so that only the script can fail it.
+  tx.addOutput({ satoshis: 400, lockingScript: LockingScript.fromHex('51') });
   return tx;
 }
 
@@ -58,7 +59,7 @@ describe('MockProvider — broadcast validation is default-on (C8 part 2 / Phase
       script: '00', // OP_FALSE — unsatisfiable by an empty unlocking script
     });
 
-    await expect(provider.broadcast(makeScriptInvalidTx())).rejects.toThrow();
+    await expect(provider.broadcast(makeScriptInvalidTx())).rejects.toThrow(/Script evaluation error: The top stack element must be truthy/);
   });
 
   it('GREEN: a default MockProvider() rejects an underfunded tx (outputs > known inputs)', async () => {
@@ -70,7 +71,7 @@ describe('MockProvider — broadcast validation is default-on (C8 part 2 / Phase
       script: '51', // OP_TRUE — script-valid regardless of amounts
     });
 
-    await expect(provider.broadcast(makeUnderfundedTx())).rejects.toThrow();
+    await expect(provider.broadcast(makeUnderfundedTx())).rejects.toThrow(/fee too low: paid -9500 sats/);
   });
 
   it('GREEN: a default MockProvider() still accepts a script-valid, well-funded tx', async () => {
@@ -155,6 +156,6 @@ describe('MockProvider — broadcast validation is default-on (C8 part 2 / Phase
       script: '00',
     });
 
-    await expect(provider.broadcast(makeScriptInvalidTx())).rejects.toThrow();
+    await expect(provider.broadcast(makeScriptInvalidTx())).rejects.toThrow(/Script evaluation error: The top stack element must be truthy/);
   });
 });
