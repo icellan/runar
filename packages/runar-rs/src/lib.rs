@@ -15,6 +15,8 @@ pub mod p256;
 pub mod p384;
 pub mod prelude;
 pub mod rabin;
+#[doc(hidden)]
+pub mod script_operators;
 pub mod sdk;
 pub mod slh_dsa;
 pub mod test_keys;
@@ -23,6 +25,29 @@ pub mod wots_plus;
 
 // Re-export proc-macro attributes so `#[runar::contract]` works.
 pub use runar_lang_macros::{contract, sighash, stateful_contract, unsafe_contract};
+
+#[doc(hidden)]
+pub use runar_lang_macros::__native_contract;
+
+/// Compiles a `.runar.rs` contract as native Rust whose operators follow the
+/// compiled script, for `cargo test`:
+///
+/// ```ignore
+/// runar::native_contract! {
+///     #[path = "MyContract.runar.rs"]
+///     mod contract;
+/// }
+/// use contract::*;
+/// ```
+///
+/// Without it `#[runar::contract]` is a compile error: `5 & 256` is 0 on `i64`
+/// and aborts on chain.
+#[macro_export]
+macro_rules! native_contract {
+    ($($module:tt)*) => {
+        $crate::__native_contract! { ($crate) $($module)* }
+    };
+}
 
 /// Runs the Rúnar frontend (parse → validate → typecheck) on a `.runar.rs`
 /// source string. Returns `Ok(())` if the contract is valid Rúnar, or an

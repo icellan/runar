@@ -1,5 +1,7 @@
-#[path = "BabyBearExt4Demo.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "BabyBearExt4Demo.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

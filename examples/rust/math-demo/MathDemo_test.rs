@@ -1,5 +1,7 @@
-#[path = "MathDemo.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "MathDemo.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

@@ -8,8 +8,10 @@
 // parsed AST or moves the compiled IR/hex goldens. This test now runs the
 // real contract instead of only the Rúnar frontend.
 
-#[path = "MultiMethod.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "MultiMethod.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

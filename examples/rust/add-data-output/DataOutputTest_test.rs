@@ -14,8 +14,10 @@ fn test_compile() {
     .unwrap();
 }
 
-#[path = "DataOutputTest.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "DataOutputTest.runar.rs"]
+    mod contract;
+}
 
 #[test]
 fn native_publish_compiles_and_runs() {

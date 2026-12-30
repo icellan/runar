@@ -1,5 +1,7 @@
-#[path = "ECDemo.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "ECDemo.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

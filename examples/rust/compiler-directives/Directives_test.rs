@@ -1,5 +1,7 @@
-#[path = "Directives.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Directives.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

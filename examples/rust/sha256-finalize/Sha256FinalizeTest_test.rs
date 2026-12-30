@@ -1,5 +1,7 @@
-#[path = "Sha256FinalizeTest.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Sha256FinalizeTest.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

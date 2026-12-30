@@ -8,8 +8,10 @@
 //! compile checks below it is also run as native Rust via `#[path] mod
 //! contract;` to exercise the actual literal-index writes.
 
-#[path = "Grid2x2.v2.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Grid2x2.v2.runar.rs"]
+    mod contract;
+}
 
 use runar_compiler_rust::compile_from_source_str;
 

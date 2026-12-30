@@ -1,0 +1,5 @@
+error: this macro has no Script counterpart, and its operators would be Rust's
+  --> tests/compile_fail/native_contract_macro.rs:10:17
+   |
+10 |                 debug_assert!(self.count >> 1 == 5);
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

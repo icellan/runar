@@ -15,8 +15,10 @@
 // the compiled Bitcoin Script — `test_compile` only runs the Rúnar frontend,
 // and on-chain behaviour is the job of the Spend-based suites.
 
-#[path = "NFTExample.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "NFTExample.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

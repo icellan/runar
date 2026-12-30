@@ -1,0 +1,5 @@
+error: #[contract] outside runar::native_contract! runs with Rust's integer operators, which differ from the compiled script. Write runar::native_contract! { #[path = "MyContract.runar.rs"] mod contract; }
+ --> tests/compile_fail/contract_outside_native_contract.rs:4:12
+  |
+4 | pub struct Counter {
+  |            ^^^^^^^

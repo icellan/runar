@@ -10,8 +10,10 @@
 //! Rúnar, and `spec/grammar.md` section 11 makes it the ByteStringLiteral
 //! production, so it now reaches the IR as a literal like every other surface.
 
-#[path = "R1K1Wallet.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "R1K1Wallet.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::{

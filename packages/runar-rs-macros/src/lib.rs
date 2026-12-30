@@ -18,11 +18,18 @@
 //! Rust-level transform, so applying the wrong attribute compiles here and is
 //! caught there.
 //!
+//! The attributes take effect inside `runar::native_contract!`, which expands
+//! them and gives the contract's operators Script semantics (F-0199). Anywhere
+//! else they are a compile error, because the `impl` block would run on Rust's
+//! integer operators.
+//!
 //! Methods live in a plain `impl ContractName { ... }` block — no attribute is
 //! required. `pub fn` marks a public spending entry point; bare `fn` is a
 //! private helper. The former `#[runar::methods]` and `#[public]` attributes
 //! have been removed; the Rúnar `.runar.rs` parsers reject them with a
 //! migration diagnostic.
+
+mod native;
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -58,22 +65,45 @@ fn expand_contract_like(item: TokenStream, name: &str) -> TokenStream {
     let parsed = parse_macro_input!(item as Item);
 
     // Only structs are supported — bail out with a compile error otherwise.
-    let mut s: ItemStruct = match parsed {
-        Item::Struct(s) => s,
-        other => {
-            let err = syn::Error::new_spanned(
-                &other,
-                format!("#[{name}] can only be applied to a struct"),
-            );
-            return err.into_compile_error().into();
-        }
+    let (at, msg): (&dyn quote::ToTokens, String) = match &parsed {
+        Item::Struct(s) => (
+            &s.ident,
+            format!(
+                "#[{name}] outside runar::native_contract! runs with Rust's integer operators, which differ \
+                 from the compiled script. Write runar::native_contract! {{ #[path = \"MyContract.runar.rs\"] \
+                 mod contract; }}"
+            ),
+        ),
+        other => (other, format!("#[{name}] can only be applied to a struct")),
     };
+    syn::Error::new_spanned(at, msg).into_compile_error().into()
+}
 
+/// A contract as native Rust whose operators follow Script (F-0199):
+///
+/// ```ignore
+/// runar::native_contract! {
+///     #[path = "MyContract.runar.rs"]
+///     mod contract;
+/// }
+/// use contract::*;
+/// ```
+///
+/// The module may also be written inline, `mod contract { ... }`. Use it as
+/// `runar::native_contract!`; this is the half that needs `$crate`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __native_contract(input: TokenStream) -> TokenStream {
+    native::expand(input.into()).unwrap_or_else(|e| e.into_compile_error()).into()
+}
+
+/// The struct without its field markers, and the native `add_output` family.
+fn expand_struct(mut s: ItemStruct, rt: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     let ident = s.ident.clone();
     let mut_fields = mutable_named_fields(&s.fields);
     strip_field_markers(&mut s.fields);
 
-    let field_args = mut_fields.iter().map(|(n, ty)| quote! { #n: #ty });
+    let field_args = mut_fields.iter().map(|(n, ty)| quote! { mut #n: #ty });
     let field_names: Vec<_> = mut_fields.iter().map(|(n, _)| n.clone()).collect();
     let output_fields = mut_fields.iter().map(|(n, ty)| quote! { pub #n: #ty });
     let vis = s.vis.clone();
@@ -146,7 +176,9 @@ fn expand_contract_like(item: TokenStream, name: &str) -> TokenStream {
 
         impl #ident {
             #[allow(dead_code)]
-            fn add_output(&mut self, satoshis: i64, #(#field_args),*) {
+            fn add_output(&mut self, mut satoshis: i64, #(#field_args),*) {
+                #rt::settle(&mut satoshis);
+                #(#rt::settle(&mut #field_names);)*
                 #log_ident.with(|log| {
                     log.borrow_mut().push(#output_ident { satoshis, #(#field_names),* })
                 });
@@ -158,7 +190,8 @@ fn expand_contract_like(item: TokenStream, name: &str) -> TokenStream {
                 #log_ident.with(|log| ::std::mem::take(&mut *log.borrow_mut()))
             }
             #[allow(dead_code)]
-            fn add_raw_output(&mut self, satoshis: i64, script: impl ::core::convert::AsRef<[u8]>) {
+            fn add_raw_output(&mut self, mut satoshis: i64, script: impl ::core::convert::AsRef<[u8]>) {
+                #rt::settle(&mut satoshis);
                 #raw_log_ident.with(|log| {
                     log.borrow_mut().push(#raw_output_ident { satoshis, script: script.as_ref().to_vec() })
                 });
@@ -170,7 +203,8 @@ fn expand_contract_like(item: TokenStream, name: &str) -> TokenStream {
                 #raw_log_ident.with(|log| ::std::mem::take(&mut *log.borrow_mut()))
             }
             #[allow(dead_code)]
-            fn add_data_output(&mut self, satoshis: i64, data: impl ::core::convert::AsRef<[u8]>) {
+            fn add_data_output(&mut self, mut satoshis: i64, data: impl ::core::convert::AsRef<[u8]>) {
+                #rt::settle(&mut satoshis);
                 #data_log_ident.with(|log| {
                     log.borrow_mut().push(#data_output_ident { satoshis, data: data.as_ref().to_vec() })
                 });
@@ -183,7 +217,6 @@ fn expand_contract_like(item: TokenStream, name: &str) -> TokenStream {
             }
         }
     }
-    .into()
 }
 
 fn mutable_named_fields(fields: &Fields) -> Vec<(syn::Ident, syn::Type)> {

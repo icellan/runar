@@ -12,8 +12,10 @@
 // runs here rather than being explained away. Keeping the compile check as the
 // only coverage would leave the contract's central claim unexecuted — which is
 // how the truncation survived in the first place.
-#[path = "ECPrimitives.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "ECPrimitives.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

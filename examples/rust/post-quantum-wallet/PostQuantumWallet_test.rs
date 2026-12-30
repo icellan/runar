@@ -1,5 +1,7 @@
-#[path = "PostQuantumWallet.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "PostQuantumWallet.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::{hash160, wots_keygen, wots_sign, ALICE};

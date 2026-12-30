@@ -2,6 +2,7 @@
 name = "runar-lang-macros"
 version = "1.0.0-rc.1"
 edition = "2021"
+rust-version = "1.88"
 description = "Proc-macro attributes for Rúnar smart contract development"
 license = "MIT"
 repository = "https://github.com/icellan/runar"
@@ -13,7 +14,7 @@ categories = ["cryptography"]
 proc-macro = true
 
 [dependencies]
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit-mut"] }
 quote = "1"
 proc-macro2 = "1"
 

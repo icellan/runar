@@ -1,5 +1,7 @@
-#[path = "Auction.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Auction.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

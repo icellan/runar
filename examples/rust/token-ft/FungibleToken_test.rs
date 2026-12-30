@@ -27,8 +27,10 @@
 // in `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
 // Nothing here says anything about the compiled Bitcoin Script.
 
-#[path = "FungibleTokenExample.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "FungibleTokenExample.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

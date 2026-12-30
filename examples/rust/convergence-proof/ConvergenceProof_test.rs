@@ -1,5 +1,7 @@
-#[path = "ConvergenceProof.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "ConvergenceProof.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

@@ -3,26 +3,30 @@
 //! Verifies that `#[contract]` behaves as documented — specifically, that it
 //! strips `#[readonly]` field annotations so the struct compiles under rustc.
 //! Methods live in a plain `impl` block with no attribute; `pub fn` marks a
-//! public spending entry point.
+//! public spending entry point. The attributes work inside `native_contract!`
+//! only (F-0199).
 
-use runar_lang_macros::{contract, stateful_contract};
+runar_lang::native_contract! {
+    mod c1 {
+        #[contract]
+        pub struct StripsReadonly {
+            #[readonly]
+            pub a: i64,
+            pub b: Vec<u8>,
+        }
 
-#[contract]
-pub struct StripsReadonly {
-    #[readonly]
-    pub a: i64,
-    pub b: Vec<u8>,
-}
+        impl StripsReadonly {
+            pub fn plain(&self) -> i64 {
+                self.a
+            }
 
-impl StripsReadonly {
-    pub fn plain(&self) -> i64 {
-        self.a
+            pub fn with_args(&self, x: i64) -> i64 {
+                self.a + x
+            }
+        }
     }
-
-    pub fn with_args(&self, x: i64) -> i64 {
-        self.a + x
-    }
 }
+use c1::*;
 
 #[test]
 fn strips_readonly_and_preserves_fields() {
@@ -40,11 +44,16 @@ fn plain_impl_methods_work() {
 
 // --- `#[readonly]` with surrounding whitespace is also stripped --------------
 
-#[contract]
-pub struct StripsSpacedReadonly {
-    # [readonly]
-    pub a: i64,
+runar_lang::native_contract! {
+    mod c2 {
+        #[contract]
+        pub struct StripsSpacedReadonly {
+            # [readonly]
+            pub a: i64,
+        }
+    }
 }
+use c2::*;
 
 #[test]
 fn strips_spaced_readonly_form() {
@@ -57,21 +66,26 @@ fn strips_spaced_readonly_form() {
 // `add_data_output` into Bitcoin Script, but rustc needs those methods on
 // the struct. The attribute is the output-recording surface — not a free
 // function the contract author has to stub in every test file.
-#[contract]
-pub struct RecordsOutputs {
-    #[readonly]
-    pub owner: Vec<u8>,
-    pub count: i64,
-}
+runar_lang::native_contract! {
+    mod c3 {
+        #[contract]
+        pub struct RecordsOutputs {
+            #[readonly]
+            pub owner: Vec<u8>,
+            pub count: i64,
+        }
 
-impl RecordsOutputs {
-    pub fn bump(&mut self) {
-        self.count += 1;
-        self.add_output(0, self.count);
-        self.add_raw_output(1000, vec![0x51_u8]);
-        self.add_data_output(0, vec![1_u8, 2, 3]);
+        impl RecordsOutputs {
+            pub fn bump(&mut self) {
+                self.count += 1;
+                self.add_output(0, self.count);
+                self.add_raw_output(1000, vec![0x51_u8]);
+                self.add_data_output(0, vec![1_u8, 2, 3]);
+            }
+        }
     }
 }
+use c3::*;
 
 #[test]
 fn add_output_intrinsics_exist_on_the_generated_struct() {
@@ -141,19 +155,24 @@ fn add_raw_output_and_add_data_output_record_their_arguments() {
 // declares it on the struct, but it is not a mutable state slot — parsers
 // omit it, and `add_output` must too, or token-ft's
 // `add_output(sats, owner, balance, merge_balance)` fails to typecheck.
-#[stateful_contract]
-pub struct ImplicitPreimage {
-    pub owner: Vec<u8>,
-    pub balance: i64,
-    pub tx_preimage: Vec<u8>,
-    pub tx_preimage_backup: Vec<u8>,
-}
+runar_lang::native_contract! {
+    mod c4 {
+        #[stateful_contract]
+        pub struct ImplicitPreimage {
+            pub owner: Vec<u8>,
+            pub balance: i64,
+            pub tx_preimage: Vec<u8>,
+            pub tx_preimage_backup: Vec<u8>,
+        }
 
-impl ImplicitPreimage {
-    pub fn bump(&mut self) {
-        self.add_output(0, self.owner.clone(), self.balance, self.tx_preimage_backup.clone());
+        impl ImplicitPreimage {
+            pub fn bump(&mut self) {
+                self.add_output(0, self.owner.clone(), self.balance, self.tx_preimage_backup.clone());
+            }
+        }
     }
 }
+use c4::*;
 
 #[test]
 fn add_output_omits_implicit_preimage() {
@@ -176,32 +195,39 @@ fn add_output_omits_implicit_preimage() {
 // annotated contract compiles and behaves as plain Rust; does not prove
 // anything about the Rúnar frontend's reading of the flags (the compiler's
 // n093_native_directives test does that).
-#[stateful_contract]
-pub struct StripsEmbedAlways {
-    #[readonly]
-    #[embed_always]
-    pub tag: Vec<u8>,
-    #[embed_always]
-    #[readonly]
-    pub other_tag: Vec<u8>,
-    #[embed_always]
-    pub count: i64,
-}
+runar_lang::native_contract! {
+    mod c5 {
+        use super::*;
 
-impl StripsEmbedAlways {
-    #[sighash(SINGLE | FORKID)]
-    pub fn bump(&mut self) {
-        self.count += 1;
-        self.add_output(0, self.count);
+        #[stateful_contract]
+        pub struct StripsEmbedAlways {
+            #[readonly]
+            #[embed_always]
+            pub tag: Vec<u8>,
+            #[embed_always]
+            #[readonly]
+            pub other_tag: Vec<u8>,
+            #[embed_always]
+            pub count: i64,
+        }
+
+        impl StripsEmbedAlways {
+            #[sighash(SINGLE | FORKID)]
+            pub fn bump(&mut self) {
+                self.count += 1;
+                self.add_output(0, self.count);
+            }
+
+            #[runar_lang::sighash(ALL | ANYONECANPAY | FORKID)]
+            pub fn tag_len(&self) -> i64 {
+                self.tag.len() as i64 + self.other_tag.len() as i64
+            }
+        }
     }
-
-    #[runar_lang_macros::sighash(ALL | ANYONECANPAY | FORKID)]
-    pub fn tag_len(&self) -> usize {
-        self.tag.len() + self.other_tag.len()
-    }
 }
+use c5::*;
 
-use runar_lang_macros::sighash;
+use runar_lang::sighash;
 
 #[test]
 fn n093_embed_always_stripped_and_sighash_passes_through() {

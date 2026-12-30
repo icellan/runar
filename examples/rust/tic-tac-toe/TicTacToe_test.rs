@@ -18,8 +18,10 @@
 //! The contract is `#[path]`-included, so these tests execute the SHIPPED
 //! code. An edit to `TicTacToe.runar.rs` now fails this file.
 
-#[path = "TicTacToe.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "TicTacToe.runar.rs"]
+    mod contract;
+}
 
 use contract::TicTacToe;
 use runar::prelude::*;

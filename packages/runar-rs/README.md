@@ -69,10 +69,10 @@ paths in this README reduce to `runar_lang::…` instead of `runar::…`.
 The proc-macro crate `runar-lang-macros` is pulled in transitively; you do not
 need to declare it explicitly.
 
-Minimum supported Rust version: **1.87**. `runar-lang` declares no
-`rust-version` of its own; the floor comes from its `runar-compiler-rust`
-dependency (`rust-version = "1.87"` in
-[`compilers/rust/Cargo.toml`](../../compilers/rust/Cargo.toml)).
+Minimum supported Rust version: **1.88**. `runar-lang` declares no
+`rust-version` of its own; the floor comes from its `runar-lang-macros`
+dependency (`rust-version = "1.88"` in
+[`packages/runar-rs-macros/Cargo.toml`](../runar-rs-macros/Cargo.toml)).
 
 The SDK has no compile-time feature flags — every provider, signer, and codegen
 helper compiles by default. The transitive dependency surface is documented in
@@ -1099,8 +1099,10 @@ arithmetic / control flow, but it's free, runs in milliseconds, and catches
 the vast majority of bugs:
 
 ```rust
-#[path = "Counter.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Counter.runar.rs"]
+    mod contract;
+}
 use contract::Counter;
 
 #[test]
@@ -1163,10 +1165,9 @@ fn smoke_test_counter(artifact: runar::sdk::RunarArtifact) -> Result<(), String>
 
 Note the `Signer` import — `LocalSigner::get_address()` is on the trait.
 
-Native operators are not Script operators. In a contract run as native code, `<< >> & | ^` and bitwise NOT act on the
-64-bit host integer, while the compiled script applies them to the script number's bytes, so a native test can pass where
-the script fails: `5 & 256` is 0 here and aborts on chain. Test such a method with `execute_strict`, which follows
-Script. The math builtins follow Script. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+Rust's integer operators are not Script's: `5 & 256` is 0 in Rust and aborts on chain. `runar::native_contract!` includes
+a contract with `<< >> & | ^ !`, arithmetic and comparisons that follow the compiled script. A contract included without
+it does not compile. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 11b. Integration testing against a regtest node
 

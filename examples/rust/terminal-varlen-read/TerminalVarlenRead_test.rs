@@ -3,8 +3,10 @@
 //! The contract calls `len`, which `packages/runar-rs` did not ship, so it had
 //! never been compiled as Rust and `reveal` had never been executed off-chain.
 
-#[path = "TerminalVarlenRead.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "TerminalVarlenRead.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

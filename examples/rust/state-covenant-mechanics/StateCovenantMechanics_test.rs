@@ -3,8 +3,10 @@
 //! The contract calls `len`, which `packages/runar-rs` did not ship, so none of
 //! its guards had ever been executed off-chain in this tier.
 
-#[path = "StateCovenantMechanics.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "StateCovenantMechanics.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

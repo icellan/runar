@@ -17,8 +17,10 @@
 //! run_off_chain` fails the day the stub starts answering, instead of the
 //! disagreement quietly persisting behind a compile-only test.
 
-#[path = "IntentPrevOutputScript.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "IntentPrevOutputScript.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

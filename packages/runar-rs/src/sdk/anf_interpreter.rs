@@ -2000,7 +2000,7 @@ fn verify_wots_val(args: &[Val]) -> Result<Val, String> {
 }
 
 /// Minimal Script-number encoding of an arbitrary-width integer.
-fn encode_script_num_big(n: &num_bigint::BigInt) -> Vec<u8> {
+pub(crate) fn encode_script_num_big(n: &num_bigint::BigInt) -> Vec<u8> {
     let mut out = n.magnitude().to_bytes_le();
     if out == [0u8] || out.is_empty() {
         return Vec::new();
@@ -2102,7 +2102,7 @@ fn copy_property_script_bytes(
 
 /// OP_AND / OP_OR / OP_XOR on raw stack bytes. `Err` (carrying the same message
 /// the deployed opcode fails with) on a length mismatch.
-fn script_num_bitwise_bytes(op: &str, av: &[u8], bv: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn script_num_bitwise_bytes(op: &str, av: &[u8], bv: &[u8]) -> Result<Vec<u8>, String> {
     if av.len() != bv.len() {
         let name = match op {
             "&" => "OP_AND",
@@ -2123,7 +2123,7 @@ fn script_num_bitwise_bytes(op: &str, av: &[u8], bv: &[u8]) -> Result<Vec<u8>, S
 }
 
 /// OP_INVERT: flip every bit of the operand's raw stack bytes (length-preserving).
-fn script_num_invert_bytes(av: &[u8]) -> Vec<u8> {
+pub(crate) fn script_num_invert_bytes(av: &[u8]) -> Vec<u8> {
     av.iter().map(|b| !b).collect()
 }
 
@@ -2132,7 +2132,7 @@ fn script_num_invert_bytes(av: &[u8]) -> Vec<u8> {
 /// numeric shift count (read as a number on-chain, so only `val`'s bytes are
 /// length-significant). `Err` on a negative shift. Uses `BigUint` so the shift
 /// math is exact for the full script-number range (matches the TS BigInt ref).
-fn script_num_shift_bytes(op: &str, val: &[u8], shift: i64) -> Result<Vec<u8>, String> {
+pub(crate) fn script_num_shift_bytes(op: &str, val: &[u8], shift: i64) -> Result<Vec<u8>, String> {
     if shift < 0 {
         return Err(if op == "<<" {
             "OP_LSHIFT: negative shift".to_string()

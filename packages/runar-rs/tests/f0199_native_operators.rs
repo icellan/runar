@@ -8,9 +8,9 @@
 //! `i64::MIN % -1` panics where the script answers 0. `execute_strict`, the
 //! route the docs give for these operators, gets every row's number or refuses
 //! it, chained rows included; it also refuses two rows at `i64::MIN`.
-//! Does not prove: that the HOST operators `<< >> & | ^ !` in a `.runar.rs`
-//! method body follow Script. They are `i64` operators and the contract macro
-//! never sees the `impl` block; the last test pins that they differ.
+//! Does not prove: what the operators in a contract method do.
+//! `native_contract!` rewrites those, see `f0199_script_operators.rs`; one test
+//! here pins why Rust's own cannot be used.
 
 use std::collections::HashMap;
 use std::panic;
@@ -109,7 +109,7 @@ fn host_shift_and_bitwise_operators_do_not_follow_script() {
             }
             .to_string()
         });
-        assert!(!bad.is_empty(), "host {op} now follows Script; update the README");
+        assert!(!bad.is_empty(), "host {op} now follows Script");
     }
 }
 
