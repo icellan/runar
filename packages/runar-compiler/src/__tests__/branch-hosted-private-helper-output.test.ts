@@ -27,11 +27,10 @@
  * replaced by a plain `assert`, while its continuation `cat` chain still had
  * exactly two leaves (the one top-level output, and change).
  *
- * Either outcome is a pass here: a loud `branchOutputRejectionReason` refusal,
- * or an artifact whose continuation commits to the branch's output too. What
- * is NOT acceptable is today's silent third option — emit the bytes, commit to
- * neither. (With the fix in place this shape takes the SECOND route: it is
- * representable, so it compiles and the branch joins the hashed set.)
+ * With the fix this shape is representable: it compiles, and the branch joins
+ * the hashed set. The test requires both. (F-1737: it used to accept a refusal
+ * too, in a `catch` that `compile()` can never reach, and it did not look at
+ * `result.success`, so a failure in stack lowering or emit passed.)
  *
  * SCOPE — what this test does NOT cover:
  *   - It asserts the ANF/continuation shape, not on-chain spendability. There
@@ -132,33 +131,20 @@ function continuationLeaves(body: ANFBinding[]): string[] {
 }
 
 describe('R-001: branch-hosted private-helper output', () => {
-  it('either refuses the shape, or commits the helper output to the continuation hash', () => {
-    let result: ReturnType<typeof compile> | null = null;
-    let error: Error | null = null;
-    try {
-      result = compile(BRANCH_HOSTED_HELPER_OUTPUT, {
-        fileName: 'BranchHostedHelperOutput.runar.ts',
-      });
-    } catch (e) {
-      error = e as Error;
-    }
+  it('compiles, and commits the helper output to the continuation hash', () => {
+    const result = compile(BRANCH_HOSTED_HELPER_OUTPUT, {
+      fileName: 'BranchHostedHelperOutput.runar.ts',
+    });
+    expect(result.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message)).toEqual([]);
+    expect(result.success).toBe(true);
 
-    // Outcome 1 (the reviewers' expected result): a loud refusal. The guard
-    // that exists for exactly this shape finally sees it.
-    if (error !== null) {
-      expect(error.message).toMatch(
-        /Cannot compile conditional that both declares outputs and/,
-      );
-      return;
-    }
-
-    // Outcome 2: it compiles — then the continuation MUST cover the helper's
-    // output. Concretely: no `method_call` to an output-emitting private
-    // helper may survive ANF (a surviving one is the escape hatch, since
-    // stack lowering inlines it behind the continuation builder's back), and
-    // the branch that hosts it must be one of the hashed leaves.
-    const anf = result?.anf;
-    expect(anf, 'compilation reported no error, so the ANF program must exist').not.toBeNull();
+    // The continuation MUST cover the helper's output. Concretely: no
+    // `method_call` to an output-emitting private helper may survive ANF (a
+    // surviving one is the escape hatch, since stack lowering inlines it
+    // behind the continuation builder's back), and the branch that hosts it
+    // must be one of the hashed leaves.
+    const anf = result.anf;
+    expect(anf).not.toBeNull();
     const method = anf!.methods.find((m) => m.name === 'tick');
     expect(method, 'expected the public method `tick` in the lowered program').toBeDefined();
     const body: ANFBinding[] = method!.body;
