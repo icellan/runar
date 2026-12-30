@@ -1043,6 +1043,8 @@ and weak-coverage-kind policies.
   `0x` prefix (F-1433).
 - The Zig guide and the grammar say that the counted `while` loop is accepted, and the Python guide describes `range`
   correctly (F-1453).
+- The formats README no longer says parser parity has no exceptions in one place and names the Java `FixedArray` one in
+  another, and no longer claims Stack IR parity (F-1452).
 
 ## [1.0.0-rc.1] — 2026-06-22
 

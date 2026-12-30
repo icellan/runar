@@ -2,7 +2,7 @@
 
 Rúnar's canonical input format is TypeScript (`.runar.ts`). In addition, eight **experimental** alternative input formats are available. All formats compile through the same pipeline and produce identical Bitcoin Script output for equivalent contracts.
 
-Every one of the seven compilers (TypeScript, Go, Rust, Python, Zig, Ruby, Java) parses all nine formats. That is the frontend-parity invariant in [CLAUDE.md](../../CLAUDE.md), and CI enforces it with the all-tier parser-only matrix (`conformance/runner/index.ts --parser-only`): every compiler parses every (fixture, format) pair. The one recorded exception is `FixedArray<T, N>` on the Java surface, which javac cannot parse; fixtures that use it carry a `parserSkip` entry for `.runar.java` (see [java.md](./java.md)).
+Every one of the seven compilers (TypeScript, Go, Rust, Python, Zig, Ruby, Java) parses all nine formats. That is the frontend-parity invariant in [CLAUDE.md](../../CLAUDE.md), and CI enforces it with the all-tier parser-only matrix (`conformance/runner/index.ts --parser-only`): every compiler parses every (fixture, format) pair. The recorded exceptions are constructs a surface cannot express: `FixedArray<T, N>` on the Java surface (`.runar.java`), which javac cannot parse (see [java.md](./java.md)), and the conditional expression `c ? a : b` on the four surfaces that have none (`.runar.move`, `.runar.go`, `.runar.rs`, `.runar.zig`). Fixtures that need either one list those surfaces in `parserSkip`.
 
 ---
 
@@ -70,7 +70,7 @@ Each compiler has a native format (the one written in its own language), and eve
 | Ruby (`compilers/ruby`) | `.runar.rb` | the other eight |
 | Java (`compilers/java`) | `.runar.java` | the other eight |
 
-Frontend parity has no exceptions at the parser level; Stack-IR and hex parity are scoped per fixture (see the second invariant in [CLAUDE.md](../../CLAUDE.md) and `conformance/README.md`).
+The parser-level exceptions are the `parserSkip` cases listed at the top of this page; ANF IR and hex parity are scoped per fixture (see the second invariant in [CLAUDE.md](../../CLAUDE.md) and `conformance/README.md`).
 
 ---
 
