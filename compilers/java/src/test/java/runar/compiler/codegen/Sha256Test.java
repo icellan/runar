@@ -41,7 +41,7 @@ class Sha256Test {
     void compressOpCount() {
         List<StackOp> ops = new ArrayList<>();
         Sha256.emitSha256Compress(ops::add);
-        // Matches Python reference count: 21,292 ops.
+        // 21,292 ops of compression plus the 6-op operand guard.
         assertEquals(21298, ops.size(), "sha256Compress op count drift");
     }
 

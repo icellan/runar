@@ -1062,7 +1062,7 @@ class StackLowerTest {
             """;
         StackProgram p = compile(src, "H.runar.java");
         StackMethod m = findMethod(p, "verify");
-        // SHA-256 compress is ~74KB script: many thousand ops.
+        // SHA-256 compress is ~23KB script: many thousand ops.
         assertTrue(totalOps(m.ops()) > 1000,
             "sha256Compress dispatch must reach Sha256.java and emit > 1000 ops; got "
                 + totalOps(m.ops()));

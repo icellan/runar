@@ -257,7 +257,7 @@ export function emitSha256Compress(emit: (op: StackOp) => void): void {
  * Stack on exit:  [..., hash(32 BE)]
  *
  * Applies SHA-256 padding to `remaining`, then compresses 1 or 2 blocks.
- * Uses OP_IF branching: script contains sha256Compress code twice (~46KB total).
+ * Uses OP_IF branching: script contains the sha256Compress code three times (~69.5KB total).
  */
 export function emitSha256Finalize(emit: (op: StackOp) => void): void {
   const em = new Emitter(3); // state + remaining + msgBitLen

@@ -16,10 +16,10 @@ import static runar.lang.Builtins.sha256Finalize;
  * <p>The {@code sha256Finalize} intrinsic handles FIPS 180-4 padding
  * internally: it appends the 0x80 byte, zero-pads, and appends the 8-byte
  * big-endian bit length, then compresses one or two blocks depending on
- * the remaining length:
+ * the remaining length (~70 KB script, which holds both paths):
  * <ul>
- *   <li>remaining ≤ 55 bytes: single-block path (one compression, ~74 KB script)</li>
- *   <li>56-119 bytes: two-block path (two compressions, ~148 KB script)</li>
+ *   <li>remaining ≤ 55 bytes: single-block path (one compression)</li>
+ *   <li>56-119 bytes: two-block path (two compressions)</li>
  * </ul>
  *
  * <p>The {@code msgBitLen} parameter is the TOTAL message bit length

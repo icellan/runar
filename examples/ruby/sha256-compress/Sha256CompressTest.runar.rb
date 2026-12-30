@@ -29,7 +29,7 @@ require 'runar'
 # produces an intermediate state for the next block. Use sha256_finalize for
 # the final (possibly partial) block to apply padding automatically.
 #
-# The compiled Bitcoin Script for sha256_compress is approximately 74 KB
+# The compiled Bitcoin Script for sha256_compress is approximately 23 KB
 # (64 rounds of bit manipulation using OP_LSHIFT, OP_RSHIFT, OP_AND, OP_XOR).
 #
 # Scope: a demonstration of the raw sha256_compress intrinsic, not a standalone SHA-256 hash lock. The spender supplies

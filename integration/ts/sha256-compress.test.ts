@@ -3,7 +3,7 @@
  * on a real regtest node.
  *
  * Each test compiles a minimal stateless contract, deploys on regtest, and spends
- * via contract.call(). The compiled script is ~74KB (64 rounds × ~1000 ops each),
+ * via contract.call(). The compiled script is ~23KB (64 rounds × ~330 ops each),
  * validated by a real BSV node, not just the SDK interpreter.
  *
  * Tests include:

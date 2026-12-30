@@ -514,7 +514,7 @@ def emit_sha256_finalize(emit: Callable[["StackOp"], None]) -> None:
     Stack on exit:  [..., hash(32 BE)]
 
     Applies SHA-256 padding to `remaining`, then compresses 1 or 2 blocks.
-    Uses OP_IF branching: script contains sha256Compress code twice (~46KB total)."""
+    Uses OP_IF branching: script contains the sha256Compress code three times (~69.5KB total)."""
     em = _Emitter(3)  # state + remaining + msgBitLen
 
     # ---- Step 1: Convert msgBitLen to 8-byte BE ----
