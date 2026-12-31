@@ -242,7 +242,7 @@ for (const variant of PROVEN_BINDING_VARIANTS) {
 
       it('REJECTS the same transaction\'s genuine preimage under any OTHER scope', () => {
         const ctx = ctxFor(7);
-        for (const other of [0x41, 0x43, 0xc1, 0xc3, 0x42]) {
+        for (const other of [0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3]) {
           if (other === flag) continue;
           expect(run(ctx, preimageOf(ctx, other)).ok, `scope 0x${other.toString(16)}`).toBe(false);
         }
