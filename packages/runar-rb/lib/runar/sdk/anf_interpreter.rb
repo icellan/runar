@@ -85,8 +85,15 @@ module Runar
       # @return [String] 32-byte binary sighash
       attr_reader :sighash
 
+      # @return [RunarArtifact, nil] the artifact the ANF belongs to
+      attr_reader :artifact
+
       # @param sighash [String] hex string (64 chars) or 32-byte binary string
-      def initialize(sighash)
+      # @param artifact [RunarArtifact, nil] the artifact the ANF belongs to.
+      #   Needed when the method calls +checkPreimage+, as every stateful method
+      #   does: with the constructor args it gives the script the preimage must
+      #   carry. Without it such a call is refused.
+      def initialize(sighash, artifact: nil)
         bytes = if sighash.is_a?(String) && sighash.length == 64 && sighash.match?(/\A[0-9a-fA-F]+\z/)
                   [sighash].pack('H*')
                 elsif sighash.is_a?(String) && sighash.bytesize == 32
@@ -100,6 +107,7 @@ module Runar
                 "OnChainCryptoContext: sighash must be exactly 32 bytes, got #{bytes.bytesize}"
         end
         @sighash = bytes
+        @artifact = artifact
       end
 
       # 32-byte sighash as a hex string.
@@ -303,8 +311,10 @@ module Runar
       # this entry point performs real verification.
       #
       # F-0227: pass the BIP-143 preimage as the hex +txPreimage+ argument.
-      # Every +extract*+ builtin reads it, and the state in its scriptCode must
-      # be +current_state+; anything else raises {OnChainUnverifiableError}. So
+      # Every +extract*+ builtin reads it. The state in its scriptCode must be
+      # +current_state+, and the code in it must be that of +ctx.artifact+ with
+      # +constructor_args+, from after the OP_CODESEPARATOR the method checks the
+      # preimage at; anything else raises {OnChainUnverifiableError}. So
       # does a method that creates a continuation: its output scripts cannot be
       # rebuilt here, so the preimage's hashOutputs cannot be checked.
       #
@@ -436,6 +446,10 @@ module Runar
           else
             Set.new
           end
+        if real_crypto_ctx
+          Thread.current[:runar_bound_preimage] =
+            bind_preimage(method, anf, env, constructor_args, real_crypto_ctx)
+        end
         eval_bindings(Array(method['body']), env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf)
 
         [current_state.merge(state_delta), data_outputs, raw_outputs, ordered_outputs]
@@ -443,6 +457,7 @@ module Runar
         Thread.current[:runar_max_loop_iterations] = nil
         Thread.current[:runar_strict_method] = nil
         Thread.current[:runar_real_crypto] = nil
+        Thread.current[:runar_bound_preimage] = nil
         Thread.current[:runar_script_bytes] = nil
         Thread.current[:runar_mocked_prologue_asserts] = nil
       end
@@ -658,6 +673,8 @@ module Runar
             end
 
             nil
+          elsif Thread.current[:runar_real_crypto] && value['func'] == 'checkPreimage'
+            check_bound_preimage(call_args[0], Thread.current[:runar_real_crypto], binding_name)
           else
             eval_call(value['func'], call_args)
           end
@@ -850,23 +867,11 @@ module Runar
           # true unless a real-crypto context is active) — same mock/real
           # split, regardless of whether a witness context is also present.
           real_crypto = Thread.current[:runar_real_crypto]
-          if real_crypto
-            verify_preimage_real(env[value['preimage']], real_crypto.sighash)
-          else
-            true
-          end
+          real_crypto ? check_bound_preimage(env[value['preimage']], real_crypto, binding_name) : true
 
-        when 'deserialize_state'
-          # F-0227: the script reads the state from the preimage, the
-          # interpreter from current_state; on-chain mode refuses unless they are
-          # the same.
-          if Thread.current[:runar_real_crypto]
-            check_preimage_state(env[value['preimage']], anf, env, Thread.current[:runar_strict_method], binding_name)
-          end
-          nil
-
-        when 'get_state_script'
-          # On-chain-only operations — skip in simulation.
+        when 'deserialize_state', 'get_state_script'
+          # On-chain-only operations — skip in simulation. bind_preimage has
+          # compared the state in the preimage with current_state.
           nil
 
         when 'array_literal'
@@ -1114,7 +1119,7 @@ module Runar
           real_crypto ? verify_multi_sig_real(args[0], args[1], real_crypto.sighash) : true
 
         when 'checkPreimage'
-          real_crypto ? verify_preimage_real(args[0], real_crypto.sighash) : true
+          true # on-chain mode answers it in eval_value
 
         # Real hash functions.
         when 'sha256'   then hash_fn('sha256',   args[0])
@@ -1765,25 +1770,77 @@ module Runar
         end
       end
 
-      # The bytes after the OP_RETURN that separates code from state, as hex, or
-      # nil. +script_code+ (hex) starts with its CompactSize length.
-      def state_section(script_code)
+      # The script in a scriptCode (hex), or nil when its CompactSize length is
+      # wrong.
+      def script_code_script(script_code)
         first = script_code[0, 2].to_i(16)
         size = { 0xfd => 2, 0xfe => 4, 0xff => 8 }.fetch(first, 0)
         script = script_code[(2 + size * 2)..] || ''
         length = size.zero? ? first : bin2num_int("#{script_code[2, size * 2]}00")
-        return nil if length * 2 != script.length
-
-        at = State.find_last_op_return(script)
-        at.negative? ? nil : script[(at + 2)..]
+        length * 2 == script.length ? script : nil
       end
 
-      # Refuse unless the state section of the preimage's scriptCode is the
-      # serialization of the mutable properties the interpreter runs with. The
+      # Find the argument whose hash256 is the sighash and refuse unless its
+      # scriptCode is this contract's: the state of the call, and the code the
+      # artifact and +constructor_args+ give. Returns that argument, or nil.
+      def bind_preimage(method, anf, env, constructor_args, ctx)
+        name = Array(method['params']).map { |p| p['name'] }.find { |n| verify_preimage_real(env[n], ctx.sighash) }
+        return nil if name.nil?
+
+        script = script_code_script(preimage_field('extractScriptCode', env[name]))
+        stateful = Array(anf['properties']).any? { |p| !p['readonly'] }
+        tail = stateful ? "6a#{check_preimage_state(script, anf, env, method['name'], name)}" : ''
+        check_preimage_script(script, tail, constructor_args, ctx, method['name'], name)
+        to_hex_arg(env[name])
+      end
+
+      # Refuse unless +script+ is the script of the artifact with
+      # +constructor_args+ and the state in +tail+, from after the
+      # OP_CODESEPARATOR the method checks its preimage at. An inscription in it
+      # is data, not code: it is taken over.
+      def check_preimage_script(script, tail, constructor_args, ctx, method_name, binding_name)
+        refuse = ->(reason) { raise Runar::SDK::OnChainUnverifiableError.new(method_name, binding_name, reason) }
+        if ctx.artifact.nil?
+          refuse.call("the artifact is needed to compare the preimage's scriptCode with the contract's script")
+        end
+        begin
+          contract = RunarContract.new(ctx.artifact, constructor_args)
+          inscription = Ordinals.parse_inscription_envelope(script || '')
+          contract.with_inscription(inscription) if inscription
+          methods = ctx.artifact.abi.methods.select(&:is_public)
+          index = methods.index { |m| m.name == method_name }
+          raise ArgumentError, "the artifact has no public method '#{method_name}'" if index.nil?
+
+          slot = methods[index].params.index { |p| p.name == binding_name }
+          separator = contract.send(:get_code_sep_index, index, slot && [slot])
+          expected = (contract.send(:get_code_part_hex) + tail)[((separator + 1) * 2)..]
+        rescue StandardError => e
+          refuse.call("the contract's script cannot be built: #{e.message}")
+        end
+        return if script && script.casecmp?(expected)
+
+        refuse.call("the preimage's scriptCode is not the script of this contract")
+      end
+
+      # +checkPreimage+ on chain: false when the hash differs. A preimage that is
+      # no argument of the method was not compared with the contract's script.
+      def check_bound_preimage(preimage, ctx, binding_name)
+        return false unless verify_preimage_real(preimage, ctx.sighash)
+        return true if Thread.current[:runar_bound_preimage]
+
+        raise Runar::SDK::OnChainUnverifiableError.new(
+          Thread.current[:runar_strict_method], binding_name,
+          'the preimage is not an argument of the method, so its scriptCode was not checked'
+        )
+      end
+
+      # Refuse unless the state section of the script, after its last OP_RETURN, is
+      # the serialization of the mutable properties the interpreter runs with. The
       # whole section is compared: with a variable-length field, another state's
-      # bytes can end with the caller's.
-      def check_preimage_state(preimage, anf, env, method_name, binding_name)
-        section = state_section(preimage_field('extractScriptCode', preimage))
+      # bytes can end with the caller's. Returns the section.
+      def check_preimage_state(script, anf, env, method_name, binding_name)
+        at = script ? State.find_last_op_return(script) : -1
+        section = at.negative? ? nil : script[(at + 2)..]
         fields = Array(anf['properties']).reject { |p| p['readonly'] }.each_with_index.map do |p, i|
           StateField.new(name: p['name'], type: p['type'], index: i)
         end
@@ -1794,7 +1851,7 @@ module Runar
             method_name, binding_name, "the current state cannot be serialized: #{e.message}"
           )
         end
-        return if section && section.casecmp?(state)
+        return state if section && section.casecmp?(state)
 
         raise Runar::SDK::OnChainUnverifiableError.new(
           method_name, binding_name, "the preimage's scriptCode does not carry the state the call runs with"

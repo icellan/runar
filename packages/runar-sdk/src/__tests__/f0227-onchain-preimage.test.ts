@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LockingScript, Spend, Transaction } from '@bsv/sdk';
-import type { ANFProgram } from 'runar-ir-schema';
+import type { ANFProgram, RunarArtifact } from 'runar-ir-schema';
 import { AssertionFailureError, OnChainUnverifiableError, executeOnChainAuthoritative } from '../index.js';
 
 // F-0227: executeOnChainAuthoritative over compiled stateful methods, from the
@@ -13,7 +13,9 @@ import { AssertionFailureError, OnChainUnverifiableError, executeOnChainAuthorit
 // the preimages of the terminal ones with the state unchanged; a preimage that
 // hashes to the given sighash but carries another state, sighash type or field
 // is refused; a method with a continuation is refused, because the interpreter
-// cannot rebuild its outputs.
+// cannot rebuild its outputs; so is a preimage that carries another script
+// than the artifact and the constructor arguments give, or any without the
+// artifact.
 
 type Json = null | boolean | string | Json[] | { [k: string]: Json };
 interface VectorCase {
@@ -22,18 +24,22 @@ interface VectorCase {
   state: Record<string, Json>;
   args: Record<string, Json>;
   sighash: string;
-  refused: null | 'assert' | 'abort' | 'state' | 'continuation';
+  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument';
+}
+interface Program {
+  constructorArgs: Json[];
+  cases: VectorCase[];
+  anf: ANFProgram;
+  artifact: Json;
 }
 
 const vectors = JSON.parse(readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../../../../conformance/sdk-preimage/vectors.json'), 'utf8',
 )) as {
-  constructorArgs: Json[];
   spentOutput: { script: string; satoshis: number | string };
   spends: Record<string, string>;
-  cases: VectorCase[];
-  anf: ANFProgram;
-};
+  stateless: Program;
+} & Program;
 
 const revive = (v: Json): unknown => {
   if (typeof v === 'string') return /^-?\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v;
@@ -42,12 +48,17 @@ const revive = (v: Json): unknown => {
   return v;
 };
 
-const run = (c: VectorCase, bytes = false) => {
+const run = (program: Program, c: VectorCase, bytes = false, withArtifact = true) => {
   const args = revive(c.args) as Record<string, unknown>;
-  if (bytes) args['txPreimage'] = Uint8Array.from(Buffer.from(args['txPreimage'] as string, 'hex'));
+  if (bytes) {
+    for (const name of ['txPreimage', 'preimage']) {
+      if (name in args) args[name] = Uint8Array.from(Buffer.from(args[name] as string, 'hex'));
+    }
+  }
   return executeOnChainAuthoritative(
-    vectors.anf, c.method, revive(c.state) as Record<string, unknown>, args,
-    revive(vectors.constructorArgs) as unknown[], { sighash: c.sighash },
+    program.anf, c.method, revive(c.state) as Record<string, unknown>, args,
+    revive(program.constructorArgs) as unknown[],
+    { sighash: c.sighash, ...(withArtifact ? { artifact: revive(program.artifact) as unknown as RunarArtifact } : {}) },
   );
 };
 
@@ -71,23 +82,27 @@ describe('F-0227 vectors: the recorded transactions', () => {
   }
 });
 
-describe('F-0227: executeOnChainAuthoritative over a compiled stateful method', () => {
-  for (const c of vectors.cases) {
-    it(`${c.method}: ${c.name}: ${c.refused === null ? 'accepted' : `refused (${c.refused})`}`, () => {
-      if (c.refused === null) {
-        expect(run(c).state).toEqual(revive(c.state));
-        expect(run(c, true).state).toEqual(revive(c.state));
-        return;
-      }
-      let err: unknown;
-      try { run(c); } catch (e) { err = e; }
-      expect(err).toBeInstanceOf(Error);
-      expect(err instanceof AssertionFailureError).toBe(c.refused !== 'abort');
-      expect(err instanceof OnChainUnverifiableError).toBe(c.refused === 'state' || c.refused === 'continuation');
-      expect((err as Error).message).toMatch({
-        assert: /assert failed/, abort: /abort/, state: /does not carry the state/,
-        continuation: /cannot be rebuilt off-chain/,
-      }[c.refused]);
-    });
-  }
-});
+for (const [title, program] of [['stateful', vectors], ['stateless', vectors.stateless]] as const) {
+  describe(`F-0227: executeOnChainAuthoritative over a compiled ${title} method`, () => {
+    for (const c of program.cases) {
+      it(`${c.method}: ${c.name}: ${c.refused === null ? 'accepted' : `refused (${c.refused})`}`, () => {
+        if (c.refused === null) {
+          expect(run(program, c).state).toEqual(revive(c.state));
+          expect(run(program, c, true).state).toEqual(revive(c.state));
+          expect(() => run(program, c, false, false)).toThrow(/the artifact is needed/);
+          return;
+        }
+        let err: unknown;
+        try { run(program, c); } catch (e) { err = e; }
+        expect(err).toBeInstanceOf(Error);
+        expect(err instanceof AssertionFailureError).toBe(c.refused !== 'abort');
+        expect(err instanceof OnChainUnverifiableError).toBe(['state', 'continuation', 'script', 'argument'].includes(c.refused));
+        expect((err as Error).message).toMatch({
+          assert: /assert failed/, abort: /abort/, state: /does not carry the state/,
+          continuation: /cannot be rebuilt off-chain/, script: /is not the script of this contract/,
+          argument: /is not an argument of the method/,
+        }[c.refused]);
+      });
+    }
+  });
+}

@@ -99,11 +99,16 @@ class OnChainCryptoContext:
 
     Construct with either a 64-character hex string (with or without ``0x``
     prefix) or a 32-byte ``bytes`` / ``bytearray`` value.
+
+    ``artifact`` is the :class:`RunarArtifact` the ANF belongs to. It is needed
+    when the method calls ``checkPreimage``, as every stateful method does: with
+    the constructor args it gives the script the preimage must carry. Without
+    it such a call is refused.
     """
 
-    __slots__ = ("sighash",)
+    __slots__ = ("sighash", "artifact")
 
-    def __init__(self, sighash: Union[str, bytes, bytearray]) -> None:
+    def __init__(self, sighash: Union[str, bytes, bytearray], artifact: Any = None) -> None:
         if isinstance(sighash, str):
             s = sighash[2:] if sighash.startswith("0x") or sighash.startswith("0X") else sighash
             try:
@@ -125,6 +130,7 @@ class OnChainCryptoContext:
                 f"got {len(b)}"
             )
         self.sighash: bytes = b
+        self.artifact = artifact
 
 
 class OnChainUnverifiableError(AssertionFailureError):
@@ -195,34 +201,37 @@ def _extract_from_preimage(func: str, preimage_val: Any) -> Any:
     return field.hex()
 
 
-def _state_section(script_code: bytes) -> Optional[bytes]:
-    """The bytes after the OP_RETURN that separates code from state, or
-    ``None``. ``script_code`` starts with its CompactSize length."""
-    from runar.sdk.state import find_last_op_return
-
+def _script_code_script(script_code: bytes) -> Optional[bytes]:
+    """The script in a ``scriptCode``, or ``None`` when its CompactSize length
+    is wrong."""
     first = script_code[0] if script_code else 0
     size = {0xfd: 2, 0xfe: 4, 0xff: 8}.get(first, 0)
     script = script_code[1 + size:]
     length = int.from_bytes(script_code[1:1 + size], 'little') if size else first
-    if length != len(script):
+    return script if length == len(script) else None
+
+
+def _state_section(script_code: bytes) -> Optional[bytes]:
+    """The bytes after the OP_RETURN that separates code from state, or ``None``."""
+    from runar.sdk.state import find_last_op_return
+
+    script = _script_code_script(script_code)
+    if script is None:
         return None
     at = find_last_op_return(script.hex())
     return None if at < 0 else script[at // 2 + 1:]
 
 
 def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
-                          strict: '_StrictCtx', binding_name: str) -> None:
+                          strict: '_StrictCtx', binding_name: str) -> bytes:
     """Refuse unless the state section of the preimage's scriptCode is the
     serialization of the mutable properties the interpreter is running with.
     The whole section is compared: with a variable-length field, another
-    state's bytes can end with the caller's."""
+    state's bytes can end with the caller's. Returns the section."""
     from runar.sdk.state import serialize_state
     from runar.sdk.types import StateField
 
-    pre = _to_byte_array(preimage_val)
-    if pre is None:
-        raise ValueError('deserialize_state: on-chain mode needs the preimage as hex or bytes')
-    script_code = _preimage_slice('extractScriptCode', pre)
+    script_code = _preimage_slice('extractScriptCode', _to_byte_array(preimage_val))
     fields = [
         StateField(name=p['name'], type=p['type'], index=i)
         for i, p in enumerate(anf.get('properties', []))
@@ -239,6 +248,74 @@ def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
             strict.method_name, binding_name,
             "the preimage's scriptCode does not carry the state the call runs with",
         )
+    return state
+
+
+def _check_preimage_script(preimage_val: Any, state: Optional[bytes], constructor_args: list,
+                           strict: '_StrictCtx', binding_name: str) -> None:
+    """Refuse unless the preimage's scriptCode is the script of the artifact
+    with ``constructor_args`` and ``state``, from after the OP_CODESEPARATOR the
+    method checks its preimage at. An inscription in it is data, not code: it is
+    taken over."""
+    from runar.sdk.contract import RunarContract
+    from runar.sdk.ordinals import parse_inscription_envelope
+
+    script = _script_code_script(_preimage_slice('extractScriptCode', _to_byte_array(preimage_val)))
+    artifact = strict.real_crypto.artifact
+    if artifact is None:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            "the artifact is needed to compare the preimage's scriptCode with the contract's script",
+        )
+    try:
+        contract = RunarContract(artifact, constructor_args)
+        inscription = parse_inscription_envelope((script or b'').hex())
+        if inscription is not None:
+            contract.with_inscription(inscription)
+        methods = [m for m in artifact.abi.methods if m.is_public]
+        index = [m.name for m in methods].index(strict.method_name)
+        names = [p.name for p in methods[index].params]
+        full = contract._get_code_part_hex() + ('' if state is None else '6a' + state.hex())
+        at = contract._get_code_sep_index(index, [names.index(binding_name)] if binding_name in names else None)
+        expected = bytes.fromhex(full[(at + 1) * 2:])
+    except Exception as exc:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, f"the contract's script cannot be built: {exc}",
+        ) from exc
+    if script != expected:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, "the preimage's scriptCode is not the script of this contract",
+        )
+
+
+def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str, Any],
+                   constructor_args: list) -> None:
+    """Find the argument whose hash256 is the sighash and refuse unless its
+    scriptCode is this contract's: the state of the call, and the code the
+    artifact and ``constructor_args`` give."""
+    for param in method.get('params', []):
+        name = param['name']
+        if not _verify_preimage(env.get(name), strict.real_crypto.sighash):
+            continue
+        has_state = any(not p.get('readonly', False) for p in anf.get('properties', []))
+        state = _check_preimage_state(env[name], anf, env, strict, name) if has_state else None
+        _check_preimage_script(env[name], state, constructor_args, strict, name)
+        strict.preimage = _to_byte_array(env[name])
+        return
+
+
+def _check_bound_preimage(preimage_val: Any, strict: '_StrictCtx', binding_name: str) -> bool:
+    """``checkPreimage`` on chain: ``False`` when the hash differs. A preimage
+    that is no argument of the method was not compared with the contract's
+    script."""
+    if not _verify_preimage(preimage_val, strict.real_crypto.sighash):
+        return False
+    if strict.preimage is None:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            'the preimage is not an argument of the method, so its scriptCode was not checked',
+        )
+    return True
 
 
 class _StrictCtx:
@@ -251,7 +328,7 @@ class _StrictCtx:
     authoritative mode used by :func:`execute_on_chain_authoritative`).
     """
 
-    __slots__ = ("method_name", "real_crypto", "mocked_prologue_asserts")
+    __slots__ = ("method_name", "real_crypto", "mocked_prologue_asserts", "preimage")
 
     def __init__(
         self,
@@ -269,6 +346,9 @@ class _StrictCtx:
         # for ``execute_on_chain_authoritative``, which keeps enforcing
         # both for real.
         self.mocked_prologue_asserts: set = set()
+        # The argument whose hash256 is the sighash, once ``_bind_preimage``
+        # has checked its scriptCode.
+        self.preimage: Optional[bytes] = None
 
 
 def _detect_auto_injected_prologue_asserts(body: List[dict]) -> set:
@@ -511,6 +591,12 @@ def execute_on_chain_authoritative(
 
     Raises :class:`AssertionFailureError` when any ``assert(...)`` (including
     the implicit one wrapping a failed crypto built-in) fires.
+
+    F-0227: pass the BIP-143 preimage as the ``txPreimage`` argument, as hex or
+    bytes. The state in its scriptCode must be ``current_state``, and the code
+    in it must be that of ``ctx.artifact`` with ``constructor_args``, from after
+    the OP_CODESEPARATOR the method checks the preimage at; anything else raises
+    :class:`OnChainUnverifiableError`.
 
     The ``ctx`` parameter is mandatory and carries the sighash, so it is
     impossible to call this entry point accidentally without supplying the
@@ -837,6 +923,8 @@ def _run_method(
         strict.mocked_prologue_asserts = _detect_auto_injected_prologue_asserts(
             method.get('body', []),
         )
+    elif strict is not None:
+        _bind_preimage(strict, method, anf, env, constructor_args)
 
     # Walk bindings. In strict mode an AssertionFailureError raised from any
     # nested if/loop/private-method call propagates up out of this function
@@ -1155,6 +1243,8 @@ def _eval_value(
                 raise AssertionFailureError(strict.method_name, binding_name)
             return None
         real_crypto = strict.real_crypto if strict is not None else None
+        if real_crypto is not None and value.get('func') == 'checkPreimage':
+            return _check_bound_preimage(call_args[0] if call_args else None, strict, binding_name)
         return _eval_call(
             value['func'], call_args, real_crypto=real_crypto, intent=intent,
         )
@@ -1335,17 +1425,10 @@ def _eval_value(
     # mode; only ``execute_on_chain_authoritative`` performs real
     # verification.
     if kind == 'check_preimage':
-        real_crypto = strict.real_crypto if strict is not None else None
-        if real_crypto is None:
+        if strict is None or strict.real_crypto is None:
             return True
-        pre_ref = value.get('preimage', '')
-        return _verify_preimage(env.get(pre_ref), real_crypto.sighash)
-    if kind == 'deserialize_state' and strict is not None and strict.real_crypto is not None:
-        # F-0227 round 2: the script reads the contract's state from the
-        # preimage's scriptCode; the interpreter reads it from current_state.
-        # Refuse unless the two agree byte for byte.
-        _check_preimage_state(env.get(value.get('preimage', '')), anf, env, strict, binding_name)
-        return None
+        return _check_bound_preimage(env.get(value.get('preimage', '')), strict, binding_name)
+    # ``_bind_preimage`` has compared the state in the preimage with current_state.
     if kind in ('deserialize_state', 'get_state_script'):
         return None
     # N-259: the element values, in order. Its only consumer is
@@ -1602,10 +1685,7 @@ def _eval_call(
         pks = args[1] if len(args) > 1 else None
         return _verify_multi_sig(sigs, pks, real_crypto.sighash)
     if func == 'checkPreimage':
-        if real_crypto is None:
-            return True
-        pre = args[0] if len(args) > 0 else None
-        return _verify_preimage(pre, real_crypto.sighash)
+        return True  # on-chain mode answers it in ``_eval_value``
 
     # Crypto -- real hashes
     if func == 'sha256':

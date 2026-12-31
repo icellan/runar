@@ -21,8 +21,8 @@ script reads ``this.count`` from the preimage, the interpreter from
 
 What this proves: each of those inputs is now refused; the same contracts
 pass when the preimage matches what the script checks (``LockTx`` with
-nLocktime 0, ``Term.close`` with type 0x41 and the caller's state in the
-scriptCode); each ``extract*`` field is read from the bytes at the offsets the
+nLocktime 0, ``Term.close`` with type 0x41, and the contract's script with the
+caller's state as the scriptCode); each ``extract*`` field is read from the bytes at the offsets the
 compiled script uses; and a preimage too short for a field aborts, as
 ``OP_SPLIT`` does.
 
@@ -35,6 +35,7 @@ bytes; the other six interpreters (not changed here).
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 
@@ -44,6 +45,8 @@ from runar.sdk.anf_interpreter import (
     OnChainCryptoContext,
     execute_on_chain_authoritative,
 )
+from runar.sdk.contract import RunarContract
+from runar.sdk.types import RunarArtifact
 
 HEADER = (
     "import { StatefulSmartContract, SmartContract, assert, checkPreimage, extractLocktime, "
@@ -103,16 +106,33 @@ def _anf(name: str) -> dict:
     return _ANF_CACHE[name]
 
 
-def _state_script(count: int) -> bytes:
-    # code (OP_1) OP_RETURN <count as the 8-byte LE sign-magnitude state word>
-    return b'\x51\x6a' + count.to_bytes(8, 'little')
+def _artifact(name: str) -> RunarArtifact:
+    result = compiler.compile_from_source_str_with_result(HEADER + SOURCES[name], f'{name}.runar.ts')
+    return RunarArtifact.from_dict(json.loads(compiler.artifact_to_json(result.artifact)))
+
+
+def _code(name: str, method: str) -> bytes:
+    # The code of the contract from after the OP_CODESEPARATOR of the method.
+    artifact = _artifact(name)
+    contract = RunarContract(artifact, [5] if artifact.state_fields else [])
+    index = [m.name for m in artifact.abi.methods if m.is_public].index(method)
+    return bytes.fromhex(contract._get_code_part_hex()[(contract._get_code_sep_index(index) + 1) * 2:])
+
+
+def _state_script(count: int, name: str = 'Term', method: str = 'close') -> bytes:
+    # code OP_RETURN <count as the 8-byte LE sign-magnitude state word>
+    return _code(name, method) + b'\x6a' + count.to_bytes(8, 'little')
 
 
 # Term has a default continuation, so its state ends with the hidden field.
 TERM_STATE = {'count': 5, '_spentOutpointHash': '00' * 32}
 
 
-def _preimage(*, script: bytes = b'\x51', amount: int = 10_000, sequence: int = 0xFFFFFFFE,
+def _compact_size(n: int) -> bytes:
+    return bytes([n]) if n < 0xfd else b'\xfd' + n.to_bytes(2, 'little')
+
+
+def _preimage(*, script: bytes, amount: int = 10_000, sequence: int = 0xFFFFFFFE,
               hash_outputs: bytes = b'\x00' * 32, locktime: int = 0, sighash_type: int = 0x41) -> bytes:
     """A BIP-143 preimage: the layout the compiled extractors split."""
     return (
@@ -120,7 +140,7 @@ def _preimage(*, script: bytes = b'\x51', amount: int = 10_000, sequence: int = 
         + b'\x11' * 32                                 # hashPrevouts
         + b'\x22' * 32                                 # hashSequence
         + b'\x33' * 32 + (3).to_bytes(4, 'little')     # outpoint (txid, vout 3)
-        + bytes([len(script)]) + script                # scriptCode
+        + _compact_size(len(script)) + script          # scriptCode
         + amount.to_bytes(8, 'little')
         + sequence.to_bytes(4, 'little')
         + hash_outputs
@@ -133,7 +153,8 @@ def _run(name: str, method: str, state: dict, args: dict, preimage: bytes, *, si
     digest_of = preimage if sighash_of is None else sighash_of
     sighash = hashlib.sha256(hashlib.sha256(digest_of).digest()).digest()
     return execute_on_chain_authoritative(
-        _anf(name), method, state, dict(args, txPreimage=preimage.hex()), [], OnChainCryptoContext(sighash),
+        _anf(name), method, state, dict(args, txPreimage=preimage.hex()), [5] if state else [],
+        OnChainCryptoContext(sighash, _artifact(name)),
     )
 
 
@@ -142,7 +163,7 @@ def _run(name: str, method: str, state: dict, args: dict, preimage: bytes, *, si
 def test_multi_split_with_foreign_hash_outputs_is_refused():
     with pytest.raises(AssertionFailureError):
         _run('Multi', 'split', {'count': 5}, {'_changePKH': '00' * 20, '_changeAmount': 0},
-             _preimage(script=_state_script(5), hash_outputs=b'\x44' * 32))
+             _preimage(script=_state_script(5, 'Multi', 'split'), hash_outputs=b'\x44' * 32))
 
 
 def test_term_close_with_sighash_type_c3_is_refused():
@@ -152,7 +173,7 @@ def test_term_close_with_sighash_type_c3_is_refused():
 
 def test_locktx_with_nonzero_locktime_is_refused():
     with pytest.raises(AssertionFailureError):
-        _run('LockTx', 'unlock', {}, {}, _preimage(locktime=500_000))
+        _run('LockTx', 'unlock', {}, {}, _preimage(script=_code('LockTx', 'unlock'), locktime=500_000))
 
 
 def test_term_close_with_state_other_than_the_preimage_is_refused():
@@ -163,7 +184,7 @@ def test_term_close_with_state_other_than_the_preimage_is_refused():
 # --- the same contracts pass when the preimage agrees with the script ------
 
 def test_locktx_with_zero_locktime_passes():
-    assert _run('LockTx', 'unlock', {}, {}, _preimage(locktime=0)) == ({}, [], [])
+    assert _run('LockTx', 'unlock', {}, {}, _preimage(script=_code('LockTx', 'unlock'), locktime=0)) == ({}, [], [])
 
 
 def test_term_close_with_matching_preimage_passes():
@@ -174,12 +195,12 @@ def test_term_close_with_matching_preimage_passes():
 # --- every extractor reads the bytes at the script's offsets ---------------
 
 def test_each_extractor_reads_the_bound_preimage():
-    script = b'\x76\xa9\x14' + b'\x55' * 20 + b'\x88\xac'
+    script = _code('Fields', 'unlock')
     pre = _preimage(script=script, amount=123_456, sequence=0xFFFFFFF0, hash_outputs=b'\x66' * 32,
                     locktime=0xFFFFFFFE, sighash_type=0xC1)
     args = {
         'version': 2, 'hp': '11' * 32, 'hs': '22' * 32, 'op': '33' * 32 + '03000000', 'idx': 3,
-        'sc': (bytes([len(script)]) + script).hex(), 'amount': 123_456, 'seq': 0xFFFFFFF0,
+        'sc': (_compact_size(len(script)) + script).hex(), 'amount': 123_456, 'seq': 0xFFFFFFF0,
         'ho': '66' * 32, 'lt': 0xFFFFFFFE, 'sht': 0xC1,
     }
     assert _run('Fields', 'unlock', {}, args, pre) == ({}, [], [])

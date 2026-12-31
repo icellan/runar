@@ -3,8 +3,8 @@ stateful methods (conformance/sdk-preimage/vectors.json).
 
 Proves: the right preimage of a real spend is accepted, with the state
 unchanged; a preimage that hashes to the given sighash but carries another
-state, sighash type or field is refused; a method with a continuation is
-refused. Does not prove: that the recorded transactions are valid (the
+state, sighash type, field or script is refused, and so is any preimage
+without the artifact; a method with a continuation is refused. Does not prove: that the recorded transactions are valid (the
 TypeScript test runs Spend on them).
 """
 
@@ -22,6 +22,7 @@ from runar.sdk.anf_interpreter import (
     OnChainUnverifiableError,
     execute_on_chain_authoritative,
 )
+from runar.sdk.types import RunarArtifact
 
 VECTORS = json.loads(
     (Path(__file__).resolve().parents[3] / 'conformance' / 'sdk-preimage' / 'vectors.json').read_text()
@@ -36,25 +37,34 @@ def _revive(v):
     return int(v[:-1]) if isinstance(v, str) and re.fullmatch(r'-?\d+n', v) else v
 
 
-@pytest.mark.parametrize('case', VECTORS['cases'], ids=lambda c: f"{c['method']}: {c['name']}")
-def test_vector(case):
+@pytest.mark.parametrize(
+    ('program', 'case'),
+    [pytest.param(p, c, id=f"{p['anf']['contractName']}.{c['method']}: {c['name']}")
+     for p in (VECTORS, VECTORS['stateless']) for c in p['cases']],
+)
+def test_vector(program, case):
     state = _revive(case['state'])
+    artifact = RunarArtifact.from_dict(program['artifact'])
 
-    def run():
+    def run(artifact=artifact):
         return execute_on_chain_authoritative(
-            VECTORS['anf'], case['method'], state, _revive(case['args']),
-            _revive(VECTORS['constructorArgs']), OnChainCryptoContext(case['sighash']),
+            program['anf'], case['method'], state, _revive(case['args']),
+            _revive(program['constructorArgs']), OnChainCryptoContext(case['sighash'], artifact),
         )
 
     refused = case['refused']
     if refused is None:
         assert run() == (state, [], [])
+        with pytest.raises(OnChainUnverifiableError, match='the artifact is needed'):
+            run(artifact=None)
         return
     expected = {
         'assert': (AssertionFailureError, 'assert failed'),
         'abort': (ValueError, 'abort'),
         'state': (OnChainUnverifiableError, 'does not carry the state'),
         'continuation': (OnChainUnverifiableError, 'cannot be rebuilt off-chain'),
+        'script': (OnChainUnverifiableError, 'is not the script of this contract'),
+        'argument': (OnChainUnverifiableError, 'is not an argument of the method'),
     }[refused]
     with pytest.raises(expected[0], match=expected[1]):
         run()

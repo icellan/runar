@@ -2638,6 +2638,28 @@ public final class RunarContract {
     }
 
     /**
+     * The script the preimage of {@code methodName} carries for a contract that
+     * is not deployed: the code part and {@code tail}, from after the
+     * OP_CODESEPARATOR the method checks the param {@code preimageParam} at.
+     */
+    String preimageScript(String methodName, String preimageParam, String tail) {
+        int index = findPublicMethodIndex(methodName);
+        if (index < 0) {
+            throw new IllegalArgumentException("the artifact has no public method '" + methodName + "'");
+        }
+        RunarArtifact.ABIMethod method = artifact.abi().methods().stream()
+            .filter(RunarArtifact.ABIMethod::isPublic).toList().get(index);
+        List<Integer> slot = null;
+        for (int i = 0; i < method.params().size(); i++) {
+            if (method.params().get(i).name().equals(preimageParam)) slot = List.of(i);
+        }
+        Integer recorded = recordedSeparator(method, "SigHashPreimage", slot);
+        int separator = recorded != null ? separatorOffset(recorded) : getCodeSepIndex(index);
+        return (ContractScript.renderCodePart(artifact, constructorArgs, inscription) + tail)
+            .substring((separator + 1) * 2);
+    }
+
+    /**
      * The portion of the live locking script that {@link #getCodeSepIndex} is
      * allowed to byte-walk: the CODE part only.
      *

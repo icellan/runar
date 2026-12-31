@@ -21,6 +21,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hash, PrivateKey, Utils } from '@bsv/sdk';
 import { compile } from '../../packages/runar-compiler/src/index.js';
+import type { RunarArtifact } from '../../packages/runar-ir-schema/src/index.js';
 import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
 import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
 import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
@@ -29,6 +30,7 @@ import { buildP2PKHScript } from '../../packages/runar-sdk/src/script-utils.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const VECTORS_PATH = join(HERE, 'vectors.json');
 const SOURCE = 'OnChainProbe.runar.ts';
+const STATELESS_SOURCE = 'OnChainStateless.runar.ts';
 const PRIV = '0000000000000000000000000000000000000000000000000000000000000001';
 const TAG = '02abcd';
 const SATS = 10_000;
@@ -41,7 +43,7 @@ interface Case {
   args: Record<string, Value>;
   sighash: string;
   /** null: accepted, and the state is unchanged. */
-  refused: null | 'assert' | 'abort' | 'state' | 'continuation';
+  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument';
 }
 
 const hash256 = (hex: string): string => Utils.toHex(Hash.hash256(Utils.toArray(hex, 'hex')));
@@ -60,9 +62,78 @@ const replaceOnce = (hex: string, from: string, to: string): string => {
   return hex.replace(from, to);
 };
 
+const compactSize = (n: number): string => (n < 0xfd ? le(n, 1) : `fd${le(n, 2)}`);
+/** The preimage with another script as its scriptCode. */
+const withScript = (preimage: string, script: string): string =>
+  preimage.slice(0, 208) + compactSize(script.length / 2) + script + preimage.slice(-104);
+/** The script in the preimage's scriptCode. */
+const scriptOf = (preimage: string): string =>
+  preimage.slice(208 + (preimage.slice(208, 210) === 'fd' ? 6 : 2), -104);
+
+/** What the SDKs read of the artifact; `anf` is in the vectors once, on its own. */
+const sdkArtifact = ({ anf: _anf, sourceMap: _map, asm: _asm, buildTimestamp: _at, ...rest }: RunarArtifact) =>
+  ({ ...rest, asm: '', buildTimestamp: '1970-01-01T00:00:00.000Z' });
+
+const compileFile = (file: string) => {
+  const result = compile(readFileSync(join(HERE, file), 'utf8'), { fileName: file });
+  if (!result.artifact || !result.anf) throw new Error(JSON.stringify(result.diagnostics));
+  return { artifact: result.artifact, anf: result.anf };
+};
+
+/** A stateless method that checks a preimage it takes as an argument. */
+async function buildStateless(signer: LocalSigner, other: string): Promise<Record<string, unknown>> {
+  const { artifact, anf } = compileFile(STATELESS_SOURCE);
+  const constructorArgs = [await signer.getPublicKey(), 5n];
+  const spend = async (method: string, args: (bigint | null)[], inscribed = false, built = constructorArgs) => {
+    const contract = new RunarContract(artifact, built);
+    if (inscribed) contract.withInscription({ contentType: 'text/plain', data: '6869' });
+    const script = contract.getLockingScript();
+    const utxo = { txid: '11'.repeat(32), outputIndex: 3, satoshis: SATS, script };
+    const provider = new MockProvider('testnet');
+    provider.addContractUtxo(script, utxo);
+    const connected = RunarContract.fromUtxo(artifact, utxo);
+    connected.connect(provider, signer);
+    const prepared = await connected.prepareCall(method, args, {
+      terminalOutputs: [{ satoshis: SATS - 5_000, scriptHex: buildP2PKHScript(constructorArgs[0] as string) }],
+    });
+    await connected.finalizeCall(prepared, {});
+    if (provider.getValidationStats().validated < 1) throw new Error(`${method}: not validated`);
+    return { script, preimage: prepared.preimage };
+  };
+  const make = (name: string, method: string, x: bigint, preimage: string, refused: Case['refused']): Case =>
+    ({ name, method, state: {}, args: { x, preimage }, sighash: hash256(preimage), refused });
+  const first = await spend('first', [5n, null]);
+  const second = await spend('second', [6n, null]);
+  const inscribed = await spend('first', [5n, null], true);
+  const otherLimit = await spend('first', [6n, null], false, [constructorArgs[0]!, 6n]);
+  const otherOwner = await spend('first', [5n, null], false, [other, 5n]);
+  if (scriptOf(first.preimage) === scriptOf(second.preimage)) throw new Error('both methods have one scriptCode');
+  const code = scriptOf(first.preimage);
+  return {
+    source: `conformance/sdk-preimage/${STATELESS_SOURCE}`,
+    constructorArgs,
+    cases: [
+      make('the right preimage', 'first', 5n, first.preimage, null),
+      make('the right preimage, after another OP_CODESEPARATOR', 'second', 6n, second.preimage, null),
+      make('the output carries an inscription', 'first', 5n, inscribed.preimage, null),
+      make('the whole locking script', 'first', 5n, withScript(first.preimage, first.script), 'script'),
+      make('the scriptCode of another method', 'first', 5n, withScript(first.preimage, scriptOf(second.preimage)), 'script'),
+      make('the script of an instance with another limit', 'first', 5n, otherLimit.preimage, 'script'),
+      make('the script of an instance with another owner', 'first', 5n, otherOwner.preimage, 'script'),
+      make('an empty scriptCode', 'first', 5n, withScript(first.preimage, ''), 'script'),
+      make('one byte after the script', 'first', 5n, withScript(first.preimage, `${code}61`), 'script'),
+      {
+        name: 'the method assembles the preimage', method: 'assembled', state: {}, refused: 'argument',
+        args: { head: first.preimage.slice(0, 200), tail: first.preimage.slice(200) }, sighash: hash256(first.preimage),
+      },
+    ],
+    artifact: sdkArtifact(artifact),
+    anf,
+  };
+}
+
 export async function buildVectors(): Promise<Record<string, unknown>> {
-  const { artifact, diagnostics } = compile(readFileSync(join(HERE, SOURCE), 'utf8'), { fileName: SOURCE });
-  if (!artifact) throw new Error(JSON.stringify(diagnostics));
+  const { artifact } = compileFile(SOURCE);
   const signer = new LocalSigner(PRIV);
   const pubKey = await signer.getPublicKey();
   const address = await signer.getAddress();
@@ -82,14 +153,14 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     contract.connect(provider, signer);
     return { provider, contract };
   };
+  const sign = (preimage: string): string =>
+    `${PrivateKey.fromHex(PRIV).sign(Hash.sha256(Utils.toArray(preimage, 'hex'))).toDER('hex') as string}41`;
   const spend = async (method: string, args: (bigint | string | null)[], sig?: 'sign') => {
     const { provider, contract } = connect();
     const prepared = await contract.prepareCall(method, args, method === 'bump' ? {} : { terminalOutputs, locktime: 1_234, sequence: 0xfffffffe });
     // `bump` checks a SINGLE preimage; `prepared.sighash` is what a user signs.
     if (method !== 'bump' && hash256(prepared.preimage) !== prepared.sighash) throw new Error(`${method}: sighash is not hash256(preimage)`);
-    const signature = sig
-      ? `${PrivateKey.fromHex(PRIV).sign(Hash.sha256(Utils.toArray(prepared.preimage, 'hex'))).toDER('hex') as string}41`
-      : '';
+    const signature = sig ? sign(prepared.preimage) : '';
     await contract.finalizeCall(prepared, sig ? { 0: signature } : {});
     if (provider.getValidationStats().validated < 1) throw new Error(`${method}: not validated`);
     return { txHex: provider.getBroadcastedTxs()[0]!, preimage: prepared.preimage, signature };
@@ -140,6 +211,14 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
   };
   const { txPreimage: _, ...noPreimage } = right.args;
   const word = (v: number): string => le(v, 8);
+  const tail = scriptOf(p).slice(scriptOf(p).lastIndexOf(`6a03${TAG}${word(5)}`));
+  const code = scriptOf(p).slice(0, -tail.length);
+  const otherKey = await new LocalSigner(`${'00'.repeat(31)}02`).getPublicKey();
+  const signedFor = (base: Case, preimage: string): Case => ({
+    ...base,
+    args: { ...base.args, sig: sign(preimage), txPreimage: preimage },
+    sighash: hash256(preimage),
+  });
   const cases: Case[] = [
     right, rightSigned, rightHelper, rightFields,
     but(right, 'a preimage of another sighash', 'assert', { sighash: '00'.repeat(32) }),
@@ -177,6 +256,15 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     }),
     but(right, 'a preimage of 3 bytes', 'abort', { preimage: '000000' }),
     but(right, 'a preimage too short for a scriptCode', 'abort', { preimage: `${'00'.repeat(151)}41000000` }),
+    // The scriptCode of another contract, or of another instance of this one.
+    // The state in it is that of the call in every one of them.
+    but(right, 'one byte of the code changed', 'script', { preimage: withScript(p, patch(code + tail, 0, '61')) }),
+    but(right, 'OP_1 as the whole code', 'script', { preimage: withScript(p, `51${tail}`) }),
+    but(right, 'no code', 'script', { preimage: withScript(p, tail) }),
+    but(right, 'the whole locking script', 'script', { preimage: withScript(p, script) }),
+    but(right, 'a byte between the code and the state', 'script', { preimage: withScript(p, `${code}61${tail}`) }),
+    { ...signedFor(rightSigned, withScript(signed.preimage, scriptOf(signed.preimage).replaceAll(pubKey, otherKey))),
+      name: 'the script of another owner, signed by the owner of the call', refused: 'script' },
   ].map((c) => (c.name === 'a method with a continuation' ? { ...c, refused: 'continuation' as const } : c));
 
   return {
@@ -186,15 +274,19 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
       '`constructorArgs` and `sighash`. A string "<n>n" is an integer; every other string is hex. With `refused` null the ' +
       'call must succeed and return `state` unchanged. Otherwise it must be refused: `assert` = a failed assertion; ' +
       '`abort` = an operation the script aborts on; `state` = the preimage does not carry the state of the caller; ' +
+      '`script` = the preimage carries another script than the one `artifact` and `constructorArgs` give; ' +
+      '`argument` = the checked preimage is no argument of the method, so its script was not compared; ' +
       '`continuation` = the method creates a continuation, whose outputs the interpreter cannot rebuild, so it cannot ' +
       'check hashOutputs. `spends` are the transactions behind the accepted cases. ' +
-      'Generated by conformance/sdk-preimage/generate.ts.',
+      '`stateless` holds the same for a contract without state. Generated by conformance/sdk-preimage/generate.ts.',
     source: `conformance/sdk-preimage/${SOURCE}`,
     constructorArgs: [TAG, 5n, true, pubKey],
     spentOutput: { script, satoshis: SATS },
     spends: { close: close.txHex, closeSigned: signed.txHex, closeByHelper: helper.txHex, fields: fields.txHex, bump: bump.txHex },
     cases,
     anf: artifact.anf,
+    artifact: sdkArtifact(artifact),
+    stateless: await buildStateless(signer, otherKey),
   };
 }
 

@@ -3674,6 +3674,18 @@ impl RunarContract {
         prefix
     }
 
+    /// The script the preimage of `method_name` carries: the code part and
+    /// `tail`, from after the OP_CODESEPARATOR the method checks the param
+    /// `preimage_param` at.
+    pub(crate) fn preimage_script(&self, method_name: &str, preimage_param: &str, tail: &str) -> Result<String, String> {
+        let (index, method) = (self.artifact.abi.methods.iter().filter(|m| m.is_public).enumerate())
+            .find(|(_, m)| m.name == method_name)
+            .ok_or_else(|| format!("the artifact has no public method '{method_name}'"))?;
+        let slot = method.params.iter().position(|p| p.name == preimage_param).map(|i| [i]);
+        let separator = self.get_code_sep_index(index, slot.as_ref().map(|s| &s[..]));
+        Ok((self.get_code_part_hex() + tail).split_off((separator + 1) as usize * 2))
+    }
+
     /// Find the public method index for a method name, or 0 if not found.
     fn find_method_index(&self, name: &str) -> usize {
         let public_methods: Vec<&AbiMethod> = self.artifact.abi.methods.iter().filter(|m| m.is_public).collect();

@@ -5067,6 +5067,33 @@ pub const RunarContract = struct {
         return null;
     }
 
+    /// The script the preimage of `method_name` carries: the code part and `tail`,
+    /// from after the OP_CODESEPARATOR the method checks the param
+    /// `preimage_param` at. Caller owns the result.
+    pub fn preimageScript(
+        self: *const RunarContract,
+        method_name: []const u8,
+        preimage_param: []const u8,
+        tail: []const u8,
+    ) ![]const u8 {
+        var index: usize = 0;
+        const method = for (self.artifact.abi.methods) |*m| {
+            if (!m.is_public) continue;
+            if (std.mem.eql(u8, m.name, method_name)) break m;
+            index += 1;
+        } else return ContractError.MethodNotFound;
+        const slot = for (method.params, 0..) |p, i| {
+            if (std.mem.eql(u8, p.name, preimage_param)) break i;
+        } else null;
+        const recorded = if (slot) |i| try self.recordedSeparator(method, "SigHashPreimage", &.{i}) else null;
+        const separator = if (recorded) |position| try self.separatorOffset(position) else try self.getCodeSepIndex(index);
+        const code = try self.getCodePartHex();
+        defer self.allocator.free(code);
+        const full = try std.mem.concat(self.allocator, u8, &.{ code, tail });
+        defer self.allocator.free(full);
+        return self.allocator.dupe(u8, try scriptAfterCodeSep(full, separator));
+    }
+
     /// getCodePartHex returns the code portion of the locking script (without state).
     /// Includes the inscription envelope if one is attached -- this is required for
     /// stateful contracts where the on-chain hashOutputs verification includes

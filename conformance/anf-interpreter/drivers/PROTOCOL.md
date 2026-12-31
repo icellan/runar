@@ -167,10 +167,12 @@ non-zero with a stderr message.
     `../checkmultisig-onchain.test.ts` over `../checkmultisig-onchain/vectors.json`.
   - `checkPreimage(preimage)` → `hash256(preimage) == sighash`
     byte-equal.
-  - A hex `txPreimage` arg is bound, every `extract*` builtin reads it,
-    `deserialize_state` refuses unless it carries `currentState`, and the
-    auto-injected continuation check is refused (F-0227). Each SDK's own tests
-    replay `../../sdk-preimage/vectors.json`; the drivers do not.
+  - A hex `txPreimage` arg is bound, every `extract*` builtin reads it, and the
+    auto-injected continuation check is refused (F-0227). An argument whose
+    hash256 is the sighash must carry `currentState` and the script of the
+    compiled artifact with the constructor args. The drivers take no artifact, so
+    they refuse a method that calls `checkPreimage`. Each SDK's own tests replay
+    `../../sdk-preimage/vectors.json`; the drivers do not.
 
   Required input field: `sighash` (32-byte hex string). Drivers exit
   non-zero with stderr if it's missing or malformed.

@@ -23,7 +23,8 @@ import org.junit.jupiter.api.TestFactory;
  *
  * <p>Proves: the preimage of a real terminal spend is accepted, with the state
  * unchanged; one that hashes to the given sighash but carries another state,
- * sighash type or field is refused; a method with a continuation is refused.
+ * sighash type, field or script is refused, and so is any preimage without the
+ * artifact; a method with a continuation is refused.
  */
 class F0227OnChainPreimageTest {
 
@@ -50,9 +51,18 @@ class F0227OnChainPreimageTest {
     @TestFactory
     @SuppressWarnings("unchecked")
     List<DynamicTest> vectors() throws Exception {
-        Map<String, Object> doc = Json.asObject(Json.parse(
+        Map<String, Object> vectors = Json.asObject(Json.parse(
             Files.readString(Path.of("../../conformance/sdk-preimage/vectors.json"))));
+        List<DynamicTest> tests = new ArrayList<>();
+        tests.addAll(replay(vectors));
+        tests.addAll(replay(map(vectors.get("stateless"))));
+        return tests;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<DynamicTest> replay(Map<String, Object> doc) {
         Map<String, Object> anf = map(doc.get("anf"));
+        RunarArtifact artifact = RunarArtifact.fromJson(JsonWriter.write(doc.get("artifact")));
         List<Object> ctorArgs = (List<Object>) revive(doc.get("constructorArgs"));
         List<DynamicTest> tests = new ArrayList<>();
         for (Object o : (List<Object>) doc.get("cases")) {
@@ -63,13 +73,19 @@ class F0227OnChainPreimageTest {
                 Map<String, Object> state = map(revive(c.get("state")));
                 Map<String, Object> args = map(revive(c.get("args")));
                 AnfInterpreter.OnChainCryptoContext ctx =
-                    AnfInterpreter.OnChainCryptoContext.fromHex((String) c.get("sighash"));
+                    AnfInterpreter.OnChainCryptoContext.fromHex((String) c.get("sighash")).withArtifact(artifact);
                 if (refused == null) {
                     assertEquals(state, AnfInterpreter.executeOnChainAuthoritative(
                         anf, method, state, args, ctorArgs, ctx).newState);
-                    args.put("txPreimage", HexFormat.of().parseHex((String) args.get("txPreimage")));
+                    for (String name : List.of("txPreimage", "preimage")) {
+                        args.computeIfPresent(name, (k, v) -> HexFormat.of().parseHex((String) v));
+                    }
                     assertEquals(state, AnfInterpreter.executeOnChainAuthoritative(
                         anf, method, state, args, ctorArgs, ctx).newState);
+                    RuntimeException e = assertThrows(AnfInterpreter.OnChainUnverifiableException.class, () ->
+                        AnfInterpreter.executeOnChainAuthoritative(
+                            anf, method, state, args, ctorArgs, ctx.withArtifact(null)));
+                    assertTrue(e.getMessage().contains("the artifact is needed"), e.toString());
                     return;
                 }
                 RuntimeException e = assertThrows(RuntimeException.class, () ->
@@ -79,6 +95,8 @@ class F0227OnChainPreimageTest {
                     case "abort" -> "abort";
                     case "state" -> "does not carry the state";
                     case "continuation" -> "cannot be rebuilt off-chain";
+                    case "script" -> "is not the script of this contract";
+                    case "argument" -> "is not an argument of the method";
                     default -> throw new IllegalStateException("unknown verdict " + refused);
                 };
                 assertTrue(e.getMessage().contains(want), e.toString());

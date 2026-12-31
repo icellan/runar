@@ -4,10 +4,12 @@
 //!
 //! Proves: the preimage of a real terminal spend is accepted, with the state
 //! unchanged; one that hashes to the given sighash but carries another state,
-//! sighash type or field is refused; a method with a continuation is refused.
+//! sighash type, field or script is refused, and so is any preimage without the
+//! artifact; a method with a continuation is refused.
 
 const std = @import("std");
 const interp = @import("sdk_anf_interpreter.zig");
+const RunarArtifact = @import("sdk_types.zig").RunarArtifact;
 
 const ANFValue = interp.ANFValue;
 const VECTORS = "../../conformance/sdk-preimage/vectors.json";
@@ -30,12 +32,18 @@ fn reviveMap(a: std.mem.Allocator, v: std.json.Value) !std.StringHashMap(ANFValu
     return out;
 }
 
-test "F-0227: on-chain mode accepts exactly the preimage that carries the state" {
+test "F-0227: on-chain mode accepts exactly the preimage of the contract's script" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, VECTORS, a, .limited(4 * 1024 * 1024));
     const doc = (try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{})).object;
+    try replay(a, doc);
+    try replay(a, doc.get("stateless").?.object);
+}
+
+fn replay(a: std.mem.Allocator, doc: std.json.ObjectMap) !void {
+    var artifact = try RunarArtifact.fromJson(a, try std.json.Stringify.valueAlloc(a, doc.get("artifact").?, .{}));
     const anf = try interp.parseANFFromJson(a, try std.json.Stringify.valueAlloc(a, doc.get("anf").?, .{}));
     var ctor: std.ArrayList(ANFValue) = .empty;
     for (doc.get("constructorArgs").?.array.items) |v| try ctor.append(a, try revive(v));
@@ -58,7 +66,7 @@ test "F-0227: on-chain mode accepts exactly the preimage that carries the state"
             state,
             try reviveMap(a, case.get("args").?),
             ctor.items,
-            .{ .sighash = sighash },
+            .{ .sighash = sighash, .artifact = &artifact },
             &info,
         );
         const refused: []const u8 = switch (case.get("refused").?) {
@@ -79,7 +87,19 @@ test "F-0227: on-chain mode accepts exactly the preimage that carries the state"
                 };
                 if (!same) break :ok false;
             }
-            break :ok true;
+            var bare: interp.AssertionFailureInfo = .{};
+            _ = interp.executeOnChainAuthoritativeWithFailureInfo(
+                a,
+                &anf,
+                method,
+                state,
+                try reviveMap(a, case.get("args").?),
+                ctor.items,
+                .{ .sighash = sighash },
+                &bare,
+            ) catch |err| break :ok err == error.AssertionFailure and
+                std.mem.eql(u8, bare.reason, "the artifact is needed to compare the preimage's scriptCode with the contract's script");
+            break :ok false;
         } else |err| ok: {
             if (std.mem.eql(u8, refused, "abort")) break :ok err == error.ScriptNumberError;
             const reason: []const u8 = if (std.mem.eql(u8, refused, "assert"))
@@ -88,6 +108,10 @@ test "F-0227: on-chain mode accepts exactly the preimage that carries the state"
                 "the preimage's scriptCode does not carry the state the call runs with"
             else if (std.mem.eql(u8, refused, "continuation"))
                 "the continuation outputs cannot be rebuilt off-chain, so their hash cannot be checked against the preimage hashOutputs"
+            else if (std.mem.eql(u8, refused, "script"))
+                "the preimage's scriptCode is not the script of this contract"
+            else if (std.mem.eql(u8, refused, "argument"))
+                "the preimage is not an argument of the method, so its scriptCode was not checked"
             else
                 break :ok false;
             break :ok err == error.AssertionFailure and std.mem.eql(u8, info.reason, reason);
@@ -116,7 +140,8 @@ test "F-0227: a preimage in upper-case hex is the same preimage" {
         try args.put("txPreimage", .{ .bytes = try std.ascii.allocUpperString(a, args.get("txPreimage").?.bytes) });
         var sighash: [32]u8 = undefined;
         _ = try std.fmt.hexToBytes(&sighash, case.get("sighash").?.string);
-        _ = try interp.executeOnChainAuthoritative(a, &anf, case.get("method").?.string, try reviveMap(a, case.get("state").?), args, ctor.items, .{ .sighash = sighash });
+        var artifact = try RunarArtifact.fromJson(a, try std.json.Stringify.valueAlloc(a, doc.get("artifact").?, .{}));
+        _ = try interp.executeOnChainAuthoritative(a, &anf, case.get("method").?.string, try reviveMap(a, case.get("state").?), args, ctor.items, .{ .sighash = sighash, .artifact = &artifact });
         return;
     }
     return error.VectorMissing;

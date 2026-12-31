@@ -125,6 +125,9 @@ type strictCtx struct {
 	// runMethod only in plain strict mode (realCrypto == nil); left nil for
 	// ExecuteOnChainAuthoritative, which keeps enforcing both for real.
 	mockedPrologueAsserts map[uintptr]bool
+	// preimage is the argument whose hash256 is the sighash, once
+	// anfBindPreimage has checked its scriptCode. nil until then.
+	preimage []byte
 }
 
 // anfDetectAutoInjectedPrologueAsserts is the Go port of the TS reference's
@@ -360,8 +363,14 @@ func (f *InterpreterFixture) SetMockPreimageOutputHash(bytes []byte) {
 //   - checkPreimage(preimage) computes hash256(preimage) (SHA-256 of SHA-256)
 //     and byte-compares to Sighash. Returns true on match. Mirrors the on-chain
 //     OP_PUSH_TX semantic.
+//
+// Artifact is the artifact the ANF belongs to. It is needed when the method
+// calls checkPreimage, as every stateful method does: with the constructor args
+// it gives the script the preimage must carry. A nil Artifact refuses such a
+// call.
 type RealCryptoCtx struct {
-	Sighash [32]byte
+	Sighash  [32]byte
+	Artifact *RunarArtifact
 }
 
 // NewRealCryptoCtxFromHex builds a RealCryptoCtx from a hex-encoded sighash
@@ -466,8 +475,10 @@ func ExecuteStrictWithFixture(
 // implicit one wrapping a failed crypto built-in — fires.
 //
 // F-0227: pass the BIP-143 preimage as args["txPreimage"], as hex or []byte.
-// Every extract* builtin reads it, and the state in its scriptCode must be
-// currentState; anything else is refused with a Reason. So is a method that
+// Every extract* builtin reads it. The state in its scriptCode must be
+// currentState, and the code in it must be that of ctx.Artifact with
+// constructorArgs, from after the OP_CODESEPARATOR the method checks the
+// preimage at; anything else is refused with a Reason. So is a method that
 // creates a continuation: its output scripts cannot be rebuilt here, so the
 // preimage's hashOutputs cannot be checked.
 //
@@ -755,6 +766,8 @@ func runMethod(
 	// mutating it here is safe — it's never shared across calls.
 	if strict != nil && strict.realCrypto == nil {
 		strict.mockedPrologueAsserts = anfDetectAutoInjectedPrologueAsserts(method.Body)
+	} else if strict != nil {
+		anfBindPreimage(strict, method, anf, env, constructorArgs)
 	}
 	anfEvalBindings(anf, method.Body, env, stateDelta, &dataOutputs, &rawOutputs, orderedOutputs, strict, fixture, scriptBytes)
 
@@ -954,6 +967,13 @@ func anfEvalValue(
 		var rc *RealCryptoCtx
 		if strict != nil {
 			rc = strict.realCrypto
+		}
+		if rc != nil && funcName == "checkPreimage" {
+			var pre interface{}
+			if len(argVals) > 0 {
+				pre = argVals[0]
+			}
+			return anfCheckBoundPreimage(pre, strict, bindingName)
 		}
 		methodNameForErr := ""
 		if strict != nil {
@@ -1231,18 +1251,11 @@ func anfEvalValue(
 			return true
 		}
 		preRef, _ := value["preimage"].(string)
-		return anfVerifyPreimage(env[preRef], strict.realCrypto.Sighash[:])
+		return anfCheckBoundPreimage(env[preRef], strict, bindingName)
 
-	// On-chain-only operations — skip
-	case "deserialize_state":
-		// F-0227: the script reads the state from the preimage, the interpreter
-		// from currentState; on-chain mode refuses unless they are the same.
-		if strict != nil && strict.realCrypto != nil {
-			preRef, _ := value["preimage"].(string)
-			anfCheckPreimageState(env[preRef], anf, env, strict.methodName, bindingName)
-		}
-		return nil
-	case "get_state_script":
+	// On-chain-only operations — skip. anfBindPreimage has compared the state in
+	// the preimage with currentState.
+	case "deserialize_state", "get_state_script":
 		return nil
 
 	// N-259: the element values, in order. Its only consumer is
@@ -1468,14 +1481,7 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		}
 		return anfVerifyMultiSig(sigs, pks, realCrypto.Sighash[:])
 	case "checkPreimage":
-		if realCrypto == nil {
-			return true
-		}
-		var pre interface{}
-		if len(args) > 0 {
-			pre = args[0]
-		}
-		return anfVerifyPreimage(pre, realCrypto.Sighash[:])
+		return true // on-chain mode answers it in anfEvalValue
 
 	// Crypto — real hashes
 	case "sha256":
@@ -2208,9 +2214,9 @@ func anfPreimageField(funcName string, preimage interface{}) []byte {
 	return b[start:end]
 }
 
-// anfStateSection returns the bytes after the OP_RETURN that separates code
-// from state, as hex. scriptCode starts with its CompactSize length.
-func anfStateSection(scriptCode []byte) (string, bool) {
+// anfScriptCodeScript returns the script in a scriptCode, as hex. false: its
+// CompactSize length is wrong.
+func anfScriptCodeScript(scriptCode []byte) (string, bool) {
 	if len(scriptCode) == 0 {
 		return "", false
 	}
@@ -2229,20 +2235,99 @@ func anfStateSection(scriptCode []byte) (string, bool) {
 	if length != uint64(len(code)) {
 		return "", false
 	}
-	script := hex.EncodeToString(code)
-	at := FindLastOpReturn(script)
-	if at < 0 {
-		return "", false
-	}
-	return script[at+2:], true
+	return hex.EncodeToString(code), true
 }
 
-// anfCheckPreimageState refuses unless the state section of the preimage's
-// scriptCode is the serialization of the mutable properties the interpreter
+// anfBindPreimage finds the argument whose hash256 is the sighash and refuses
+// unless its scriptCode is this contract's: the state of the call, and the code
+// that the artifact and constructorArgs give.
+func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env map[string]interface{}, constructorArgs []interface{}) {
+	for _, param := range method.Params {
+		preimage := env[param.Name]
+		if !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
+			continue
+		}
+		script, ok := anfScriptCodeScript(anfPreimageField("extractScriptCode", preimage))
+		tail := ""
+		for _, p := range anf.Properties {
+			if !p.Readonly {
+				tail = "6a" + anfCheckPreimageState(script, ok, anf, env, strict.methodName, param.Name)
+				break
+			}
+		}
+		anfCheckPreimageScript(script, tail, constructorArgs, strict, param.Name)
+		strict.preimage = anfToHexBytes(preimage)
+		return
+	}
+}
+
+// anfCheckPreimageScript refuses unless script is the script of the artifact
+// with constructorArgs and the state in tail, from after the OP_CODESEPARATOR
+// the method checks its preimage at. An inscription in it is data, not code: it
+// is taken over.
+func anfCheckPreimageScript(script, tail string, constructorArgs []interface{}, strict *strictCtx, bindingName string) {
+	refuse := func(reason string) {
+		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: reason})
+	}
+	artifact := strict.realCrypto.Artifact
+	if artifact == nil {
+		refuse("the artifact is needed to compare the preimage's scriptCode with the contract's script")
+	}
+	expected, err := func() (expected string, err error) {
+		// NewRunarContract panics on constructor args the artifact cannot take.
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("%v", r)
+			}
+		}()
+		contract := NewRunarContract(artifact, constructorArgs)
+		if inscription := ParseInscriptionEnvelope(script); inscription != nil {
+			if _, err := contract.WithInscription(inscription); err != nil {
+				return "", err
+			}
+		}
+		for index, m := range contract.getPublicMethods() {
+			if m.Name != strict.methodName {
+				continue
+			}
+			var slots []int
+			for i, p := range m.Params {
+				if p.Name == bindingName {
+					slots = []int{i}
+				}
+			}
+			full := contract.getCodePartHex() + tail
+			return full[(contract.codeSepIndexFor(index, slots)+1)*2:], nil
+		}
+		return "", fmt.Errorf("the artifact has no public method '%s'", strict.methodName)
+	}()
+	if err != nil {
+		refuse(fmt.Sprintf("the contract's script cannot be built: %v", err))
+	}
+	if !strings.EqualFold(script, expected) {
+		refuse("the preimage's scriptCode is not the script of this contract")
+	}
+}
+
+// anfCheckBoundPreimage is checkPreimage on chain: false when the hash differs.
+// A preimage that is no argument of the method was not compared with the
+// contract's script.
+func anfCheckBoundPreimage(preimage interface{}, strict *strictCtx, bindingName string) bool {
+	if !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
+		return false
+	}
+	if strict.preimage == nil {
+		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName,
+			Reason: "the preimage is not an argument of the method, so its scriptCode was not checked"})
+	}
+	return true
+}
+
+// anfCheckPreimageState refuses unless the state section of the script (ok:
+// the preimage's scriptCode is well formed), after its last OP_RETURN, is the serialization of the mutable properties the interpreter
 // runs with. The whole section is compared: with a variable-length field,
-// another state's bytes can end with the caller's.
-func anfCheckPreimageState(preimage interface{}, anf *ANFProgram, env map[string]interface{}, methodName, bindingName string) {
-	section, ok := anfStateSection(anfPreimageField("extractScriptCode", preimage))
+// another state's bytes can end with the caller's. Returns the section.
+func anfCheckPreimageState(script string, ok bool, anf *ANFProgram, env map[string]interface{}, methodName, bindingName string) string {
 	var fields []StateField
 	for _, p := range anf.Properties {
 		if !p.Readonly {
@@ -2259,10 +2344,12 @@ func anfCheckPreimageState(preimage interface{}, anf *ANFProgram, env map[string
 		}()
 		return SerializeState(fields, env)
 	}()
-	if !ok || !strings.EqualFold(section, state) {
+	at := FindLastOpReturn(script)
+	if !ok || at < 0 || !strings.EqualFold(script[at+2:], state) {
 		panic(&AssertionFailureError{MethodName: methodName, BindingName: bindingName,
 			Reason: "the preimage's scriptCode does not carry the state the call runs with"})
 	}
+	return state
 }
 
 // ---------------------------------------------------------------------------

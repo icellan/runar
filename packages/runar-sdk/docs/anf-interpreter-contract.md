@@ -136,20 +136,30 @@ locking script, only the on-chain VM catches it.
   checked.
 
   For a compiled stateful method, pass the transaction's BIP-143 preimage as
-  the `txPreimage` argument and its hash256 as `sighash` (F-0227). In this mode:
+  the `txPreimage` argument, its hash256 as `sighash`, and the compiled artifact
+  in the context (F-0227). A stateless method that calls `checkPreimage` needs the
+  artifact too. In this mode:
 
   - every `extract*` builtin reads its field from that preimage, at the offsets
     the compiled script splits at. There are no placeholder values, and a
     preimage too short for a field aborts;
-  - `deserialize_state` refuses unless the state section of the preimage's
-    scriptCode (everything after the first OP_RETURN at an opcode boundary) is
-    exactly the serialization of `currentState`. The script reads its state from
-    there, so a matching hash alone says nothing about the state you passed;
+  - the call is refused unless the state section of the preimage's scriptCode
+    (everything after the first OP_RETURN at an opcode boundary) is exactly the
+    serialization of `currentState`. The script reads its state from there, so a
+    matching hash alone says nothing about the state you passed;
+  - the call is refused unless the rest of the scriptCode is the code of the
+    artifact with `constructorArgs`, from after the OP_CODESEPARATOR the method
+    checks the preimage at. Otherwise the preimage of another output, with other
+    code or another owner, would pass. An inscription in the script is taken over
+    from the preimage: it is data, not code. Without the artifact there is
+    nothing to compare with, so the call is refused;
+  - a `checkPreimage` of a preimage that is no argument of the method, such as one
+    built in the method body, is refused: only arguments are compared;
   - a method that creates a continuation is refused at the compiler's final
     hashOutputs check. The interpreter cannot rebuild the continuation scripts,
     and it does not skip the check. Terminal methods run to the end.
 
-  The last two throw `OnChainUnverifiableError`, a subclass of
+  These refusals throw `OnChainUnverifiableError`, a subclass of
   `AssertionFailureError` (`OnChainUnverifiableException` in Java; an
   `AssertionFailureError` with a `Reason` in Go, and with the reason in
   `binding_name` in Rust; `error.AssertionFailure` with
@@ -181,7 +191,7 @@ each implementation.
 | `add_data_output` | records to `dataOutputs[]` (`anf-interpreter.ts:243-252`) | records | records (`AnfInterpreter.java:361-369`) |
 | `add_raw_output` | **recorded** — pushed to `rawOutputs[]` and to the ordered state-class `outputs[]` (`anf-interpreter.ts:577+`) | **recorded** (`sdk_anf_interpreter.zig:1012+`) | **recorded** — pushed to `rawOutputs` and `outputs` (`AnfInterpreter.java:961+`) |
 | `check_preimage` | answers `true`; in on-chain mode compares hash256(preimage) with the sighash | the same | the same |
-| `deserialize_state` | **skipped**; in on-chain mode refuses unless the preimage carries the current state (F-0227) | as TS | as TS |
+| `deserialize_state` | **skipped**; on-chain mode has compared the state in the preimage before the first binding (F-0227) | as TS | as TS |
 | `get_state_script` | **skipped** (`anf-interpreter.ts:257`) | **skipped** | **skipped** (`AnfInterpreter.java:57`) |
 | `array_literal` | **handled** — the env-resolved `elements` values, in order (`anf-interpreter.ts`, `case 'array_literal'`, N-259); enables real-crypto `checkMultiSig` | **handled** — collects the env-resolved values for each `elements` ref into an `ANFValue.array` (`sdk_anf_interpreter.zig:550+`); enables real-crypto `checkMultiSig` | **handled** — a `List` of the env-resolved `elements` values (`AnfInterpreter.java`, `case "array_literal"`, N-259) |
 
@@ -261,7 +271,7 @@ still TS / Java / Zig only; when it lands, this matrix should grow
 
 ### Summary of intentional skips
 
-- **On-chain-only kinds** (`check_preimage`, `deserialize_state`, `get_state_script`): in lenient and strict mode `check_preimage` answers `true` and the other two are skipped. In real-crypto mode `check_preimage` compares `hash256(preimage)` with the sighash, like the `checkPreimage(preimage)` call, and `deserialize_state` checks that the preimage carries the current state (F-0227, see "When to use which mode"). `get_state_script` is always skipped. **`add_raw_output` is NOT among them** — R-198: this list, the per-kind table and the "out of scope" note below all said it was skipped, while the section above them ("`add_raw_output` simulation — supported (pass-through only)") and every implementation said otherwise. The implementations win: TS, Zig and Java each record the output and append it to the ordered state-class list so a transaction builder can emit it at the right index (finding G1).
+- **On-chain-only kinds** (`check_preimage`, `deserialize_state`, `get_state_script`): in lenient and strict mode `check_preimage` answers `true` and the other two are skipped. In real-crypto mode `check_preimage` compares `hash256(preimage)` with the sighash, like the `checkPreimage(preimage)` call. The state and the code in the preimage are checked once, before the first binding (F-0227, see "When to use which mode"), so the other two are skipped there too. **`add_raw_output` is NOT among them** — R-198: this list, the per-kind table and the "out of scope" note below all said it was skipped, while the section above them ("`add_raw_output` simulation — supported (pass-through only)") and every implementation said otherwise. The implementations win: TS, Zig and Java each record the output and append it to the ordered state-class list so a transaction builder can emit it at the right index (finding G1).
 - **`assert`**: all three SDKs skip by default and enforce in `executeStrict` / `executeOnChainAuthoritative` — TS throws `AssertionFailureError`, Zig returns `error.AssertionFailure`, Java throws `AssertionFailureException`. The two strict modes both enforce explicit `assert(...)` predicates; only `executeOnChainAuthoritative` additionally verifies `checkSig` / `checkMultiSig` / `checkPreimage` against the caller-supplied sighash.
 - **`array_literal`**: every SDK materializes the binding's `elements` values as a list (N-259; Zig did first), so a contract that builds its multisig sigs/pks lists in the body via `array_literal` works under real-crypto in all seven. Before N-259 six SDKs left it undefined and on-chain `checkMultiSig` answered false for every input.
 

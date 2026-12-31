@@ -4,12 +4,13 @@
 //!
 //! Proves: the preimage of a real terminal spend is accepted, with the state
 //! unchanged; one that hashes to the given sighash but carries another state,
-//! sighash type or field is refused; a method with a continuation is refused.
+//! sighash type, field or script is refused, and so is any preimage without the
+//! artifact; a method with a continuation is refused.
 
 use std::collections::HashMap;
 
 use runar_lang::sdk::anf_interpreter::{execute_on_chain_authoritative, ANFProgram, OnChainCryptoContext};
-use runar_lang::sdk::SdkValue;
+use runar_lang::sdk::{RunarArtifact, SdkValue};
 use serde_json::Value;
 
 fn revive(v: &Value) -> SdkValue {
@@ -30,6 +31,12 @@ fn revive_map(v: &Value) -> HashMap<String, SdkValue> {
 #[test]
 fn f0227_onchain_preimage_vectors() {
     let doc: Value = serde_json::from_str(include_str!("../../../conformance/sdk-preimage/vectors.json")).unwrap();
+    replay(&doc);
+    replay(&doc["stateless"]);
+}
+
+fn replay(doc: &Value) {
+    let artifact: RunarArtifact = serde_json::from_value(doc["artifact"].clone()).unwrap();
     let anf: ANFProgram = serde_json::from_value(doc["anf"].clone()).unwrap();
     let ctor_args: Vec<SdkValue> = doc["constructorArgs"].as_array().unwrap().iter().map(revive).collect();
     let cases = doc["cases"].as_array().unwrap();
@@ -39,14 +46,11 @@ fn f0227_onchain_preimage_vectors() {
         let name = format!("{}: {}", case["method"].as_str().unwrap(), case["name"].as_str().unwrap());
         let state = revive_map(&case["state"]);
         let ctx = OnChainCryptoContext::from_hex(case["sighash"].as_str().unwrap()).unwrap();
-        let got = execute_on_chain_authoritative(
-            &anf,
-            case["method"].as_str().unwrap(),
-            &state,
-            &revive_map(&case["args"]),
-            &ctor_args,
-            &ctx,
-        );
+        let run = |ctx: &OnChainCryptoContext| {
+            let args = revive_map(&case["args"]);
+            execute_on_chain_authoritative(&anf, case["method"].as_str().unwrap(), &state, &args, &ctor_args, ctx)
+        };
+        let got = run(&ctx.clone().with_artifact(artifact.clone()));
         let want = match case["refused"].as_str() {
             None => {
                 match got {
@@ -54,12 +58,18 @@ fn f0227_onchain_preimage_vectors() {
                     Ok((after, _, _)) if after != state => failures.push(format!("{name}: state changed")),
                     Ok(_) => {}
                 }
+                match run(&ctx) {
+                    Err(e) if e.to_string().contains("the artifact is needed") => {}
+                    other => failures.push(format!("{name}: {other:?} without the artifact")),
+                }
                 continue;
             }
             // An opcode abort is an AssertionFailureError in this SDK, too.
             Some("assert" | "abort") => "assert failed",
             Some("state") => "does not carry the state",
             Some("continuation") => "cannot be rebuilt off-chain",
+            Some("script") => "is not the script of this contract",
+            Some("argument") => "is not an argument of the method",
             Some(other) => panic!("unknown verdict {other}"),
         };
         match got {

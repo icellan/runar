@@ -229,6 +229,12 @@ keeps the script it was created with. This list is not complete.
   still refused, with a reason: its output scripts cannot be rebuilt off chain.
 - Fixed (Python): the state check accepted a preimage whose state only ends with the given state, which can happen with
   a variable-length field. The whole state section must match.
+- **BREAKING:** the preimage must carry the contract's own script. A preimage with the right state but other code or
+  other constructor args, such as the spend of another owner's output, was accepted. Pass the compiled artifact in the
+  context (TypeScript and Zig `artifact`, Go `Artifact`, Rust and Java `with_artifact` / `withArtifact`, Python and Ruby
+  `artifact` argument). Without it, a method that calls `checkPreimage` is refused. Methods that do not call it, such as
+  P2PKH, need no artifact. A preimage that is no argument of the method is refused too. In Rust,
+  `OnChainCryptoContext` has a new public field, so a struct literal needs `artifact: None`.
 - The shared vectors in `conformance/sdk-preimage/` come from transactions that `@bsv/sdk` `Spend` accepts.
 
 ### Java SDK (F-0598 and others)

@@ -18,7 +18,7 @@ use sha2::{Sha256, Digest as Sha256Digest};
 use ripemd::Ripemd160;
 use k256::ecdsa::{Signature as K256Signature, VerifyingKey, signature::hazmat::PrehashVerifier};
 use super::errors::MAX_SCRIPT_BYTES;
-use super::types::SdkValue;
+use super::types::{RunarArtifact, SdkValue};
 
 // ---------------------------------------------------------------------------
 // ANF types (deserialized from artifact JSON)
@@ -358,6 +358,9 @@ pub(crate) struct StrictCtx {
     /// real. Safe only while the owning `ANFMethod.body` outlives the
     /// walk and is never reallocated — true for every call site here.
     pub(crate) mocked_prologue_asserts: std::collections::HashSet<usize>,
+    /// The argument whose hash256 is the sighash, once `bind_preimage` has
+    /// checked its scriptCode.
+    pub(crate) preimage: Option<Vec<u8>>,
 }
 
 /// Rust port of the TS reference's `detectAutoInjectedPrologueAsserts`
@@ -569,6 +572,10 @@ impl std::error::Error for IntentInterpreterError {}
 pub struct OnChainCryptoContext {
     /// 32-byte BIP-143 sighash.
     pub sighash: [u8; 32],
+    /// The artifact the ANF belongs to. Needed when the method calls
+    /// `checkPreimage`, as every stateful method does: with the constructor args
+    /// it gives the script the preimage must carry. `None` refuses such a call.
+    pub artifact: Option<RunarArtifact>,
 }
 
 impl OnChainCryptoContext {
@@ -586,7 +593,13 @@ impl OnChainCryptoContext {
         }
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&bytes);
-        Ok(Self { sighash: arr })
+        Ok(Self { sighash: arr, artifact: None })
+    }
+
+    /// The context with the artifact set.
+    pub fn with_artifact(mut self, artifact: RunarArtifact) -> Self {
+        self.artifact = Some(artifact);
+        self
     }
 }
 
@@ -716,6 +729,7 @@ pub fn execute_strict(
         real_crypto: None,
         witness: None,
         mocked_prologue_asserts: std::collections::HashSet::new(),
+        preimage: None,
     };
     match run_method(
         anf,
@@ -738,9 +752,10 @@ pub fn execute_strict(
 /// (including the implicit one wrapping a failed crypto built-in) fires.
 ///
 /// F-0227: pass the BIP-143 preimage as `args["txPreimage"]`, a hex
-/// `SdkValue::Bytes`. Every `extract*` builtin reads it, and the state in its
-/// scriptCode must be `current_state`; anything else is refused, with the
-/// reason in the error's `binding_name`. So is a method that creates a
+/// `SdkValue::Bytes`. Every `extract*` builtin reads it. The state in its
+/// scriptCode must be `current_state`, and the code in it must be that of
+/// `ctx.artifact` with `constructor_args`, from after the OP_CODESEPARATOR the
+/// method checks the preimage at; anything else is refused, with the reason in the error's `binding_name`. So is a method that creates a
 /// continuation: its output scripts cannot be rebuilt here, so the preimage's
 /// hashOutputs cannot be checked.
 ///
@@ -764,6 +779,7 @@ pub fn execute_on_chain_authoritative(
         real_crypto: Some(ctx.clone()),
         witness: None,
         mocked_prologue_asserts: std::collections::HashSet::new(),
+        preimage: None,
     };
     match run_method(
         anf,
@@ -910,6 +926,7 @@ pub fn execute_with_witness(
         real_crypto: None,
         witness: Some(witness.clone()),
         mocked_prologue_asserts: std::collections::HashSet::new(),
+        preimage: None,
     };
     match run_method(
         &anf_clone,
@@ -1048,16 +1065,15 @@ fn run_method(
     // both prologue asserts for real, unchanged). Each `StrictCtx` is
     // freshly constructed per top-level call (execute_strict et al.), so
     // cloning + overwriting the field here is safe.
-    let strict_with_prologue: Option<StrictCtx> = strict.and_then(|s| {
-        if s.real_crypto.is_none() {
-            let mut c = s.clone();
+    let mut strict_with_prologue: Option<StrictCtx> = strict.cloned();
+    if let Some(c) = strict_with_prologue.as_mut() {
+        if c.real_crypto.is_none() {
             c.mocked_prologue_asserts = detect_auto_injected_prologue_asserts(&method.body);
-            Some(c)
         } else {
-            None
+            c.preimage = bind_preimage(c, method, anf, &env, constructor_args)?;
         }
-    });
-    let effective_strict: Option<&StrictCtx> = strict_with_prologue.as_ref().or(strict);
+    }
+    let effective_strict: Option<&StrictCtx> = strict_with_prologue.as_ref();
 
     // Walk bindings — strict-mode assert failures bubble up through `?`.
     eval_bindings(
@@ -1472,6 +1488,9 @@ fn eval_value(
                 ));
             }
             let real_crypto = strict.and_then(|c| c.real_crypto.as_ref());
+            if let Some(rc) = real_crypto.filter(|_| func == "checkPreimage") {
+                return check_bound_preimage(args.first(), rc, strict, binding_name);
+            }
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
             // `checkSig(a, A) || checkSig(b, B)` take the other arm and accept a
@@ -1814,24 +1833,13 @@ fn eval_value(
         // split, regardless of whether a witness context is also present.
         "check_preimage" => {
             match strict.and_then(|c| c.real_crypto.as_ref()) {
-                Some(rc) => {
-                    let pre_ref = str_field(value, "preimage");
-                    let pre = env.get(&pre_ref).cloned().unwrap_or(Val::Undefined);
-                    Val::Bool(verify_preimage_real(&pre, &rc.sighash))
-                }
+                Some(rc) => check_bound_preimage(env.get(&str_field(value, "preimage")), rc, strict, binding_name)?,
                 None => Val::Bool(true),
             }
         }
-        // F-0227: the script reads the state from the preimage, the interpreter
-        // from `current_state`; on-chain mode refuses unless they are the same.
-        "deserialize_state" => {
-            if strict.is_some_and(|c| c.real_crypto.is_some()) {
-                check_preimage_state(env.get(&str_field(value, "preimage")), anf, env)
-                    .map_err(|r| on_chain_refusal(strict, binding_name, r))?;
-            }
-            Val::Undefined
-        }
-        "get_state_script" => Val::Undefined,
+        // `bind_preimage` has compared the state in the preimage with
+        // `current_state`.
+        "deserialize_state" | "get_state_script" => Val::Undefined,
 
         // N-259: the element values, in order. Its only consumer is
         // `checkMultiSig`, which lenient mode mocks to true and on-chain mode
@@ -1936,9 +1944,9 @@ fn split_preimage(func: &str, preimage: Option<&Val>) -> Result<Vec<u8>, String>
     Ok(bytes[start as usize..end as usize].to_vec())
 }
 
-/// The bytes after the OP_RETURN that separates code from state, as hex.
-/// `script_code` starts with its CompactSize length.
-fn state_section(script_code: &[u8]) -> Option<String> {
+/// The script in a scriptCode, as hex; `None` when its CompactSize length is
+/// wrong.
+fn script_code_script(script_code: &[u8]) -> Option<String> {
     let first = *script_code.first()?;
     let size = match first {
         0xfd => 2,
@@ -1955,16 +1963,98 @@ fn state_section(script_code: &[u8]) -> Option<String> {
     if length != script.len() as u64 {
         return None;
     }
-    let hex = bytes_to_hex(script);
-    super::state::find_last_op_return(&hex).map(|at| hex[at + 2..].to_string())
+    Some(bytes_to_hex(script))
 }
 
-/// Refuse unless the state section of the preimage's scriptCode is the
+/// Find the argument whose hash256 is the sighash and refuse unless its
+/// scriptCode is this contract's: the state of the call, and the code the
+/// artifact and `constructor_args` give. Returns that argument.
+fn bind_preimage(
+    strict: &StrictCtx,
+    method: &ANFMethod,
+    anf: &ANFProgram,
+    env: &HashMap<String, Val>,
+    constructor_args: &[SdkValue],
+) -> Result<Option<Vec<u8>>, AssertionFailureError> {
+    let Some(rc) = strict.real_crypto.as_ref() else { return Ok(None) };
+    let Some((name, preimage)) = method
+        .params
+        .iter()
+        .filter_map(|p| env.get(&p.name).map(|v| (&p.name, v)))
+        .find(|(_, v)| verify_preimage_real(v, &rc.sighash))
+    else {
+        return Ok(None);
+    };
+    let check = || -> Result<(), String> {
+        let script = script_code_script(&split_preimage("extractScriptCode", Some(preimage))?);
+        let tail = if anf.properties.iter().any(|p| !p.readonly) {
+            format!("6a{}", check_preimage_state(script.as_deref(), anf, env)?)
+        } else {
+            String::new()
+        };
+        check_preimage_script(script.as_deref(), &tail, rc, constructor_args, &strict.method_name, name)
+    };
+    check().map_err(|r| on_chain_refusal(Some(strict), name, r))?;
+    Ok(val_to_bytes(preimage))
+}
+
+/// Refuse unless `script` is the script of the artifact with `constructor_args`
+/// and the state in `tail`, from after the OP_CODESEPARATOR the method checks
+/// its preimage at. An inscription in it is data, not code: it is taken over.
+fn check_preimage_script(
+    script: Option<&str>,
+    tail: &str,
+    rc: &OnChainCryptoContext,
+    constructor_args: &[SdkValue],
+    method_name: &str,
+    preimage_param: &str,
+) -> Result<(), String> {
+    let artifact = rc.artifact.as_ref().ok_or(
+        "the artifact is needed to compare the preimage's scriptCode with the contract's script",
+    )?;
+    // RunarContract panics on constructor args the artifact cannot take.
+    let expected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut contract = super::contract::RunarContract::new(artifact.clone(), constructor_args.to_vec());
+        if let Some(inscription) = super::ordinals::parse_inscription_envelope(script.unwrap_or("")) {
+            contract.with_inscription(inscription)?;
+        }
+        contract.preimage_script(method_name, preimage_param, tail)
+    }))
+    .unwrap_or_else(|p| {
+        let text = p.downcast_ref::<String>().cloned();
+        Err(text.or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())
+    })
+    .map_err(|e| format!("the contract's script cannot be built: {e}"))?;
+    if !script.is_some_and(|s| s.eq_ignore_ascii_case(&expected)) {
+        return Err("the preimage's scriptCode is not the script of this contract".to_string());
+    }
+    Ok(())
+}
+
+/// `checkPreimage` on chain: false when the hash differs. A preimage that is no
+/// argument of the method was not compared with the contract's script.
+fn check_bound_preimage(
+    preimage: Option<&Val>,
+    rc: &OnChainCryptoContext,
+    strict: Option<&StrictCtx>,
+    binding_name: &str,
+) -> Result<Val, AssertionFailureError> {
+    if !preimage.is_some_and(|p| verify_preimage_real(p, &rc.sighash)) {
+        return Ok(Val::Bool(false));
+    }
+    if !strict.is_some_and(|c| c.preimage.is_some()) {
+        let reason = "the preimage is not an argument of the method, so its scriptCode was not checked";
+        return Err(on_chain_refusal(strict, binding_name, reason.to_string()));
+    }
+    Ok(Val::Bool(true))
+}
+
+/// Refuse unless the state section of the script, after its last OP_RETURN, is the
 /// serialization of the mutable properties the interpreter runs with. The whole
 /// section is compared: with a variable-length field, another state's bytes can
-/// end with the caller's.
-fn check_preimage_state(preimage: Option<&Val>, anf: &ANFProgram, env: &HashMap<String, Val>) -> Result<(), String> {
-    let section = state_section(&split_preimage("extractScriptCode", preimage)?);
+/// end with the caller's. Returns the section.
+fn check_preimage_state(script: Option<&str>, anf: &ANFProgram, env: &HashMap<String, Val>) -> Result<String, String> {
+    let section = script.and_then(|s| super::state::find_last_op_return(s).map(|at| &s[at + 2..]));
     let mut fields = Vec::new();
     let mut values = HashMap::new();
     for (index, p) in anf.properties.iter().filter(|p| !p.readonly).enumerate() {
@@ -1987,7 +2077,7 @@ fn check_preimage_state(preimage: Option<&Val>, anf: &ANFProgram, env: &HashMap<
     if !section.is_some_and(|s| s.eq_ignore_ascii_case(&state)) {
         return Err("the preimage's scriptCode does not carry the state the call runs with".to_string());
     }
-    Ok(())
+    Ok(state)
 }
 
 /// F-0161: `Some(reason)` when `eval_bin_op` has no arm for `op` on these
@@ -2727,14 +2817,8 @@ fn eval_call(
                 Val::Bool(true)
             }
         }
-        "checkPreimage" => {
-            if let Some(rc) = real_crypto {
-                let pre = args.first().cloned().unwrap_or(Val::Undefined);
-                Val::Bool(verify_preimage_real(&pre, &rc.sighash))
-            } else {
-                Val::Bool(true)
-            }
-        }
+        // On-chain mode answers it in `eval_value`.
+        "checkPreimage" => Val::Bool(true),
 
         // Crypto — real hashes
         "sha256" => hash_fn_sha256(&args.first().map(|a| a.as_hex()).unwrap_or_default()),
@@ -4355,7 +4439,7 @@ mod real_crypto_tests {
             ]),
         );
 
-        let ctx = OnChainCryptoContext { sighash };
+        let ctx = OnChainCryptoContext { sighash, artifact: None };
 
         let (new_state, _, _) =
             execute_on_chain_authoritative(&anf, "unlock", &state, &args, &[], &ctx).expect(

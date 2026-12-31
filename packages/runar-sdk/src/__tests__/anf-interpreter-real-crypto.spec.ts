@@ -8,7 +8,7 @@ import {
   AssertionFailureError,
 } from '../anf-interpreter.js';
 import * as RunarSdk from '../index.js';
-import type { ANFProgram } from 'runar-ir-schema';
+import type { ANFProgram, RunarArtifact } from 'runar-ir-schema';
 
 // ---------------------------------------------------------------------------
 // Real-crypto mode: executeOnChainAuthoritative.
@@ -57,6 +57,19 @@ function makeP2PKHGuardANF(): ANFProgram {
     }],
   };
 }
+
+/** The artifact of a contract whose whole code is OP_1. */
+const op1Artifact = (contractName: string): RunarArtifact => ({
+  version: 'runar-v1.0.0-rc.1', compilerVersion: '1.0.0-rc.1', contractName, script: '51', asm: 'OP_1', buildTimestamp: '',
+  abi: {
+    constructor: { params: [] },
+    methods: [{ name: 'unlock', params: [{ name: 'preimage', type: 'SigHashPreimage' }], isPublic: true }],
+  },
+});
+
+/** A preimage of zeros except for its scriptCode and its sighash type. */
+const preimageOf = (script: string): string =>
+  '00'.repeat(104) + (script.length / 2).toString(16).padStart(2, '0') + script + '00'.repeat(48) + '41000000';
 
 function makePreimageGuardANF(): ANFProgram {
   // unlock(preimage): assert(checkPreimage(preimage)); value = 1.
@@ -195,9 +208,9 @@ describe('ANF interpreter — executeOnChainAuthoritative', () => {
   // checkPreimage — verifies hash256(preimage) === sighash
   describe('checkPreimage', () => {
     const anf = makePreimageGuardANF();
-    // Construct a preimage whose hash256 equals our sighash. To do this
-    // backwards, we pick an arbitrary preimage and use its sighash.
-    const preimageHex = 'deadbeefcafebabef00d1234567890abcdef1234';
+    const artifact = op1Artifact('PreimageGuard');
+    // The script of the contract with `value` 0, and the sighash of the preimage.
+    const preimageHex = preimageOf(`516a${'00'.repeat(8)}`);
     const preimageBytes = Utils.toArray(preimageHex, 'hex');
     const matchingSighash = Hash.hash256(preimageBytes);
 
@@ -208,7 +221,7 @@ describe('ANF interpreter — executeOnChainAuthoritative', () => {
         { value: 0n },
         { preimage: preimageHex },
         [],
-        { sighash: matchingSighash },
+        { sighash: matchingSighash, artifact },
       );
       expect(result.state.value).toBe(1n);
     });
@@ -391,11 +404,11 @@ describe('ANF interpreter — executeOnChainAuthoritative', () => {
 
     it('throws AssertionFailureError when the helper checkPreimage gets a preimage of another sighash', () => {
       const preAnf = makeHelperPreimageANF();
-      const preimageHex = 'deadbeefcafebabef00d1234567890abcdef1234';
+      const preimageHex = preimageOf('51');
       const matching = Hash.hash256(Utils.toArray(preimageHex, 'hex'));
       // control: the matching sighash passes
       expect(() => executeOnChainAuthoritative(
-        preAnf, 'unlock', {}, { preimage: preimageHex }, [], { sighash: matching },
+        preAnf, 'unlock', {}, { preimage: preimageHex }, [], { sighash: matching, artifact: op1Artifact('HelperPreimage') },
       )).not.toThrow();
       expect(() => executeOnChainAuthoritative(
         preAnf, 'unlock', {}, { preimage: preimageHex }, [], { sighash: sighashHex },

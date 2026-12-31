@@ -43,6 +43,7 @@ import type {
   ANFProgram,
   ANFBinding,
   ANFValue,
+  RunarArtifact,
 } from 'runar-ir-schema';
 import { Hash, Utils, PublicKey, Signature, BigNumber, TransactionSignature } from '@bsv/sdk';
 // `verify` from @bsv/sdk's ECDSA module performs raw ECDSA verification
@@ -55,6 +56,8 @@ import { verify as ecdsaVerifyRaw } from '@bsv/sdk/primitives/ECDSA';
 import { decodeScriptNumber } from './script-utils.js';
 import { findLastOpReturn, serializeState } from './state.js';
 import { isStrictDerSignature } from './der.js';
+import { RunarContract } from './contract.js';
+import { parseInscriptionEnvelope } from './ordinals/envelope.js';
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -297,6 +300,12 @@ export function executeStrict(
 export interface OnChainCryptoContext {
   /** 32-byte BIP-143 sighash, as a hex string or `Uint8Array`. */
   sighash: string | Uint8Array;
+  /**
+   * The artifact `anf` belongs to. Needed when the method calls
+   * `checkPreimage`, as every stateful method does: with `constructorArgs` it
+   * gives the script the preimage must carry. Without it such a call is refused.
+   */
+  artifact?: RunarArtifact;
 }
 
 /**
@@ -309,6 +318,8 @@ export interface OnChainCryptoContext {
  * F-0227: pass the BIP-143 preimage as the `txPreimage` argument, as hex or
  * bytes. Every `extract*` builtin reads it, and the state in its scriptCode
  * must be `currentState`; anything else throws {@link OnChainUnverifiableError}.
+ * The code in it must be that of `ctx.artifact` with `constructorArgs`, from
+ * after the OP_CODESEPARATOR the method checks the preimage at.
  * So does a method that creates a continuation: its output scripts cannot be
  * rebuilt here, so the preimage's hashOutputs cannot be checked.
  *
@@ -327,14 +338,21 @@ export function executeOnChainAuthoritative(
   const sighash = normalizeSighash(ctx.sighash);
   return runMethod(anf, methodName, currentState, args, constructorArgs, {
     methodName,
-    realCrypto: { sighash },
+    realCrypto: { sighash, artifact: ctx.artifact },
   });
+}
+
+interface RealCrypto {
+  sighash: number[];
+  artifact?: RunarArtifact;
+  /** The argument whose hash256 is `sighash`, once its scriptCode is checked. */
+  preimage?: number[];
 }
 
 interface StrictCtx {
   methodName: string;
   /** When set, crypto built-ins verify against this 32-byte sighash. */
-  realCrypto?: { sighash: number[] };
+  realCrypto?: RealCrypto;
   /**
    * F-164 (round 2): the specific `assert` ANFValue objects (by reference)
    * that are the auto-injected stateful-method prologue's own asserts
@@ -528,9 +546,9 @@ function runMethod(
   // F-164 (round 2): compute the mocked-prologue-assert set once per method,
   // for plain strict mode only (on-chain mode keeps enforcing both asserts
   // for real, unchanged).
-  const strictWithPrologue: StrictCtx | null = (strict && !strict.realCrypto)
-    ? { ...strict, mockedPrologueAsserts: prologueAsserts }
-    : strict;
+  const strictWithPrologue: StrictCtx | null = !strict ? null : strict.realCrypto
+    ? { ...strict, realCrypto: bindPreimage(strict.realCrypto, method, anf, env, constructorArgs) }
+    : { ...strict, mockedPrologueAsserts: prologueAsserts };
 
   // Walk bindings
   evalBindings(method.body, env, stateDelta, dataOutputs, rawOutputs, outputs, anf, strictWithPrologue);
@@ -700,6 +718,9 @@ function evalValue(
         if (i === 0 && (value.func === 'num2bin' || value.func === 'int2str' || value.func === 'pack')) return;
         assertMinimalNumericOperand(scriptBytes[a], env[a], value.func);
       });
+      if (value.func === 'checkPreimage' && strict?.realCrypto) {
+        return checkBoundPreimage(env[value.args[0] ?? ''], strict.realCrypto, strict.methodName, bindingName);
+      }
       return evalCall(
         value.func,
         value.args.map((a) => env[a]),
@@ -903,18 +924,13 @@ function evalValue(
     // method).
     case 'check_preimage': {
       if (!strict?.realCrypto) return true;
-      return verifyPreimage(env[value.preimage], strict.realCrypto.sighash);
+      return checkBoundPreimage(env[value.preimage], strict.realCrypto, strict.methodName, bindingName);
     }
 
     // On-chain-only operations — skip in simulation. These ANF kinds are
     // markers consumed by the codegen, not by the off-chain interpreter.
+    // `bindPreimage` has compared the state in the preimage with `currentState`.
     case 'deserialize_state':
-      // F-0227: the script reads the state from the preimage, the interpreter
-      // from `currentState`; on-chain mode refuses unless they are the same.
-      if (strict?.realCrypto && anf) {
-        checkPreimageState(env[value.preimage], anf, env, strict.methodName, bindingName);
-      }
-      return undefined;
     case 'get_state_script':
       return undefined;
 
@@ -1280,7 +1296,7 @@ function evalUnaryOp(op: string, operand: unknown, resultType?: string): unknown
 function evalCall(
   func: string,
   args: unknown[],
-  realCrypto?: { sighash: number[] },
+  realCrypto?: RealCrypto,
 ): unknown {
   // F-0227: on-chain mode reads every field from the preimage, never a mock.
   if (realCrypto && Object.hasOwn(PREIMAGE_FIELDS, func)) return extractFromPreimage(func, args[0]);
@@ -1317,10 +1333,8 @@ function evalCall(
       if (!realCrypto) return true;
       return verifyMultiSig(args[0], args[1], realCrypto.sighash);
     }
-    case 'checkPreimage': {
-      if (!realCrypto) return true;
-      return verifyPreimage(args[0], realCrypto.sighash);
-    }
+    case 'checkPreimage':
+      return true; // on-chain mode answers it in `evalValue`
 
     // Crypto — real hashes
     case 'sha256': return hashFn('sha256', args[0]);
@@ -2298,6 +2312,40 @@ function verifyPreimage(preimageVal: unknown, sighash: number[]): boolean {
 }
 
 /**
+ * `checkPreimage` on chain: false when the hash differs. A preimage that is no
+ * argument of the method was not compared with the contract's script.
+ */
+function checkBoundPreimage(
+  preimage: unknown, realCrypto: RealCrypto, methodName: string, bindingName: string,
+): boolean {
+  if (!verifyPreimage(preimage, realCrypto.sighash)) return false;
+  if (!realCrypto.preimage) {
+    throw new OnChainUnverifiableError(
+      methodName, bindingName, 'the preimage is not an argument of the method, so its scriptCode was not checked',
+    );
+  }
+  return true;
+}
+
+/**
+ * Find the argument whose hash256 is the sighash and refuse unless its
+ * scriptCode is this contract's: the state of the call, and the code
+ * `artifact` and `constructorArgs` give.
+ */
+function bindPreimage(
+  realCrypto: RealCrypto, method: ANFProgram['methods'][number], anf: ANFProgram,
+  env: Record<string, unknown>, constructorArgs: unknown[],
+): RealCrypto {
+  const param = method.params.find((p) => verifyPreimage(env[p.name], realCrypto.sighash));
+  if (!param) return realCrypto;
+  const state = anf.properties.some((p) => !p.readonly)
+    ? checkPreimageState(env[param.name], anf, env, method.name, param.name)
+    : null;
+  checkPreimageScript(env[param.name], state, realCrypto.artifact, constructorArgs, method.name, param.name);
+  return { ...realCrypto, preimage: toByteArray(env[param.name])! };
+}
+
+/**
  * F-0227: where the compiled extractors (`lowerExtractor` in
  * `05-stack-lower.ts`) split each field out of the BIP-143 preimage. A negative
  * offset counts from the end. scriptCode has no fixed length: it runs from byte
@@ -2341,29 +2389,31 @@ function extractFromPreimage(func: string, preimage: unknown): unknown {
   }
 }
 
-/**
- * The bytes after the OP_RETURN that separates code from state, as hex, or
- * null. `scriptCode` starts with its CompactSize length.
- */
-function stateSection(scriptCode: number[]): string | null {
+/** The script in a `scriptCode`, as hex, or null when its CompactSize length is wrong. */
+function scriptCodeScript(scriptCode: number[]): string | null {
   const first = scriptCode[0] ?? 0;
   const size = first === 0xfd ? 2 : first === 0xfe ? 4 : first === 0xff ? 8 : 0;
   const script = Utils.toHex(scriptCode.slice(1 + size));
   const length = size === 0 ? first : Number(bin2numBigInt(Utils.toHex([...scriptCode.slice(1, 1 + size), 0])));
-  if (length * 2 !== script.length) return null;
-  const at = findLastOpReturn(script);
-  return at < 0 ? null : script.slice(at + 2);
+  return length * 2 === script.length ? script : null;
+}
+
+/** The bytes after the OP_RETURN that separates code from state, as hex, or null. */
+function stateSection(scriptCode: number[]): string | null {
+  const script = scriptCodeScript(scriptCode);
+  const at = script === null ? -1 : findLastOpReturn(script);
+  return at < 0 ? null : script!.slice(at + 2);
 }
 
 /**
  * Refuse unless the state section of the preimage's scriptCode is the
  * serialization of the mutable properties the interpreter runs with. The whole
  * section is compared: with a variable-length field, another state's bytes can
- * end with the caller's.
+ * end with the caller's. Returns the section.
  */
 function checkPreimageState(
   preimage: unknown, anf: ANFProgram, env: Record<string, unknown>, methodName: string, bindingName: string,
-): void {
+): string {
   const section = stateSection(preimageField('extractScriptCode', preimage));
   let state: string;
   try {
@@ -2380,6 +2430,36 @@ function checkPreimageState(
       methodName, bindingName, "the preimage's scriptCode does not carry the state the call runs with",
     );
   }
+  return section;
+}
+
+/**
+ * Refuse unless the preimage's scriptCode is the script of `artifact` with
+ * `constructorArgs` and `state`, from after the OP_CODESEPARATOR the method
+ * checks its preimage at. An inscription in it is data, not code: it is taken over.
+ */
+function checkPreimageScript(
+  preimage: unknown, state: string | null, artifact: RunarArtifact | undefined, constructorArgs: unknown[],
+  methodName: string, bindingName: string,
+): void {
+  const script = scriptCodeScript(preimageField('extractScriptCode', preimage));
+  const refuse = (reason: string): never => { throw new OnChainUnverifiableError(methodName, bindingName, reason); };
+  if (!artifact) return refuse("the artifact is needed to compare the preimage's scriptCode with the contract's script");
+  let expected: string;
+  try {
+    const contract = new RunarContract(artifact, constructorArgs);
+    const inscription = parseInscriptionEnvelope(script ?? '');
+    if (inscription) contract.withInscription(inscription);
+    const methods = artifact.abi.methods.filter((m) => m.isPublic);
+    const index = methods.findIndex((m) => m.name === methodName);
+    if (index < 0) throw new Error(`the artifact has no public method '${methodName}'`);
+    const slot = methods[index]!.params.findIndex((p) => p.name === bindingName);
+    const full = contract.getCodePartHex() + (state === null ? '' : `6a${state}`);
+    expected = contract.covenantSubscript(full, index, slot < 0 ? undefined : [slot]).toLowerCase();
+  } catch (e) {
+    return refuse(`the contract's script cannot be built: ${(e as Error).message}`);
+  }
+  if (script !== expected) refuse("the preimage's scriptCode is not the script of this contract");
 }
 
 function bin2numBigInt(hex: string): bigint {

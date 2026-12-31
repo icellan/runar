@@ -1,0 +1,32 @@
+import { SmartContract, assert, cat, checkPreimage } from 'runar-lang';
+import type { ByteString, PubKey, SigHashPreimage } from 'runar-lang';
+
+/** Stateless methods for the on-chain mode of the SDK interpreters: each has its own OP_CODESEPARATOR. */
+export class OnChainStateless extends SmartContract {
+  readonly owner: PubKey;
+  readonly limit: bigint;
+
+  constructor(owner: PubKey, limit: bigint) {
+    super(owner, limit);
+    this.owner = owner;
+    this.limit = limit;
+  }
+
+  public first(x: bigint, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(x === this.limit);
+    assert(this.owner !== '00');
+  }
+
+  public second(x: bigint, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(x > this.limit);
+    assert(this.owner !== '00');
+  }
+
+  // No argument is the preimage, so the interpreters cannot compare its script.
+  public assembled(head: ByteString, tail: ByteString) {
+    assert(checkPreimage(cat(head, tail)));
+    assert(this.limit === 5n);
+  }
+}
