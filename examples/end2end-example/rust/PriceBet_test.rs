@@ -80,6 +80,37 @@ fn test_cancel() {
     new_price_bet().cancel(&alice_sig, &bob_sig);
 }
 
+/// F-1130: with both signatures valid the branch taken is unobservable. Here
+/// the other slot holds the wrong party's signature, so only the winner's can
+/// settle: above, below and at the strike. Native Rust execution; the compiled
+/// script is executed by `../PriceBet.script.test.ts`.
+#[test]
+fn test_settle_only_winner_authorizes() {
+    let alice_sig = ALICE.sign_test_message();
+    let bob_sig = BOB.sign_test_message();
+    for (price, winner_is_alice) in [(60000, true), (30000, false), (50000, false)] {
+        let (rabin_sig, pad) = sign_price(price);
+        for winner_signs in [true, false] {
+            let only = if winner_signs == winner_is_alice { &alice_sig } else { &bob_sig };
+            let accepted = std::panic::catch_unwind(|| {
+                new_price_bet().settle(price, &rabin_sig, &pad, only, only)
+            })
+            .is_ok();
+            assert_eq!(accepted, winner_signs, "price {price}, winner_signs {winner_signs}");
+        }
+    }
+}
+
+/// F-1130: cancel needs each signature; the other party's is valid in each case.
+#[test]
+fn test_cancel_requires_each_signature() {
+    let alice_sig = ALICE.sign_test_message();
+    let bob_sig = BOB.sign_test_message();
+    for (a, b) in [(&bob_sig, &bob_sig), (&alice_sig, &alice_sig)] {
+        assert!(std::panic::catch_unwind(|| new_price_bet().cancel(a, b)).is_err());
+    }
+}
+
 #[test]
 fn test_compile() {
     runar::compile_check(
