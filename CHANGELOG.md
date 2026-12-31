@@ -649,7 +649,8 @@ keeps the script it was created with. This list is not complete.
   so it is refused, as rustc and Move refuse it. For `fn h(&self, x: Bigint) { ...; x == self.k }` write `-> bool`, or
   assert the comparison.
 - **BREAKING: a dropped comparison is refused in two more places.** A call used as a statement to a helper that returns
-  a comparison: `result of 'h' has no effect; did you mean assert(h(...))?`. And an explicit discard:
+  a comparison: `result of 'h' has no effect; did you mean assert(h(...))?`. This holds even when the helper also asserts,
+  writes state or adds outputs. Assert the result, or bind it: `const ok: boolean = this.step(a);`. And an explicit discard:
   `_ = a == b` in `.runar.go`, `let _ = a == b;` in `.runar.rs` and `.runar.move`. Any other discarded value still
   compiles there.
 - **BREAKING: any other statement that only computes a value is a compile error in every format:** `!ok;`, `a && b;`,

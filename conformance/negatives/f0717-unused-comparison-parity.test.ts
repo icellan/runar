@@ -228,6 +228,8 @@ const REFUSED_BUILTIN: Array<[want: string, name: string, src: string]> = [
   [GUARDED, 'ts: a > 1n && this.gt(a);', withHelper('ts', 'a > 1n && this.gt(a);', '  private gt(x: bigint) { assert(x > 1n); }\n')],
   [GUARDED, 'ts: a > 1n ? this.gt(a) : this.gt(1n);',
     withHelper('ts', 'a > 1n ? this.gt(a) : this.gt(1n);', '  private gt(x: bigint) { assert(x > 1n); }\n')],
+  [DROPPED('same'), 'ts: this.same(a); that also asserts', withHelper('ts', 'this.same(a);',
+    '  private same(x: bigint): boolean { assert(x > 1n); return x === this.k; }\n')],
 ];
 
 /** A loop variable whose declared type cannot hold its integer start. */
@@ -259,6 +261,8 @@ const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
   ['zig discard of a bare name', 'zig', CONTRACT.zig!('_ = a;'), '00a0'],
   ['go discard of a bare name', 'go', CONTRACT.go!('_ = a'), '767c00a077'],
   ['rs discard of a bare name', 'rs', CONTRACT.rs!('let _ = a;'), '767c00a077'],
+  ['ts bound result of a helper that asserts', 'ts', withHelper('ts', 'const ok: boolean = this.same(a);',
+    '  private same(x: bigint): boolean { assert(x > 1n); return x === this.k; }\n'), '767651a069009c7c00a077'],
   ['ts built-in that asserts', 'ts', CONTRACT.ts!('safediv(a, 3n);'), '7653769269967c00a077'],
   ['zig signed types other than i64', 'zig', CONTRACT.zig!('const b: i32 = a; runar.assert(self.same(b) == self.k);')
     .replace('k: i64,', 'k: runar.Readonly(i32),').replace(/\};\n$/, '    fn same(self: *const C, x: Bigint) isize { _ = self; return x; }\n};\n'), '76009d00a0'],

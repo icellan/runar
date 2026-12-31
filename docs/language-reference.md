@@ -596,7 +596,7 @@ A call whose result is dropped is refused in these cases:
 
 - **A built-in that returns a boolean**, such as `checkSig(sig, pk);`: `result of 'checkSig' has no effect; did you mean assert(checkSig(...))?`. Without `assert`, anyone could spend the output.
 - **Any other built-in that only returns a value**, such as `hash160(pk);`: `result of 'hash160' has no effect; use it or remove it`.
-- **A helper that returns a comparison or a boolean built-in**.
+- **A helper that returns a comparison or a boolean built-in**, also when the helper asserts something, writes state or adds outputs. Assert the result, or bind it if you do not need it: `const ok: boolean = this.step(a);`.
 
 These built-ins fail the script for some arguments, so they may stand alone: `safediv`, `safemod`, `pow`, `sqrt`, `gcd`, `log2`, `reverseBytes`, `sha256Compress`, `sha256Finalize`, `blake3Compress`, `extractPrevOutputScript`, `currentBlockHeight`, and the elliptic curve, field and Merkle root functions that return a value (except `ecModReduce`). `assert`, `exit` and `requireOutputP2PKH` return nothing and are statements. A call behind `&&`, `||` or `? :` is not a statement; write an `if`.
 
