@@ -1021,9 +1021,8 @@ pub const RunarContract = struct {
         const funding_sign = options.funding_signer orelse sign;
         const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
-        try test_key_guard.assertNotPublishedTestKey(prov.getNetwork(), address);
-
         const change_address = options.change_address orelse address;
+        try test_key_guard.assertNoPublishedTestKey(self.allocator, prov.getNetwork(), address, change_address);
 
         const locking_script = try self.getLockingScript();
         defer self.allocator.free(locking_script);

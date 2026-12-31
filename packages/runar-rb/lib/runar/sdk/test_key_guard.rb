@@ -2,30 +2,42 @@
 
 module Runar
   module SDK
-    # The Rúnar SDKs ship these keys for tests, so anyone can spend coins sent to
-    # their addresses (F-1693). Every SDK holds the union of the seven key lists; the
+    # The Rúnar SDKs ship these keys for tests, so anyone can spend coins paid to
+    # their public key hashes (F-1693). Every SDK holds the union of the seven key lists; the
     # Go list has another CHARLIE.
-    PUBLISHED_TEST_KEY_ADDRESSES = [
-      '1F3sAm6ZtwLAUnj7d38pGFxtP3RVEvtsbV', # ALICE
-      '1DZ7fCVer2DBK7XvMQxvFc1hbXLRyunQM4', # BOB
-      '1ANL9AEytMoMwB8uTBRWcK6JhUNs7PDbxC', # CHARLIE
-      '1Ljov72Bymu55PFahaptQnHxy9yKg5PSQG', # DAVE
-      '1FaUUmdrRT33RRtFbZTRwffysKmq1vxz2W', # EVE
-      '1Q1pE5vPGEEMqRcVRMbtBK842Y6Pzo6nK9', # FRANK
-      '18aF6pYXKDSXjXHpidt2G6okdVdBr8zA7z', # GRACE
-      '16Syw4SugWs4siKbK8cuxJXM2ukh2GKpRi', # HEIDI
-      '1KcDEAcEYgV661HME6Sb6h4kQotaCanyHb', # IVAN
-      '1Mbsb8YKL3d38qyEom29NRzLcQc1ajYQNH', # JUDY
-      '1HzqHQR7KRxPSAgNAA5Xy3F4WFerFkcnrf', # CHARLIE (Go)
+    PUBLISHED_TEST_KEY_HASHES = [
+      '9a1c78a507689f6f54b847ad1cef1e614ee23f1e', # ALICE
+      '89b460e4e984ef496ff0b135712f3d9b9fc80482', # BOB
+      '66c1d8577d77be82e3e0e6ac0e14402e3fc67ff3', # CHARLIE
+      'd88306005f88e2f485f0b36cbbbc19a4690a6937', # DAVE
+      '9fe66d04519c5bb39a5e458d817206e7e0eb80ec', # EVE
+      'fc7250a211deddc70ee5a2738de5f07817351cef', # FRANK
+      '531260aa2a199e228c537dfa42c82bea2c7c1f4d', # GRACE
+      '3bc28d6d92d9073fb5e3adf481795eaf446bceed', # HEIDI
+      'cc1b07838e387deacd0e5232e1e8b49f4c29e484', # IVAN
+      'e1fae3324e28a4ef5ee01f14dd337ac6c85d1d90', # JUDY
+      'ba7206de89300d9a565304c45154f567d96b3184', # CHARLIE (Go)
     ].freeze
 
-    # Refuse to fund a mainnet deploy from a published test key. Only a deploy: a
-    # call is how coins get out of a contract.
-    def self.assert_not_published_test_key(network, address, context)
-      return unless network == 'mainnet' && PUBLISHED_TEST_KEY_ADDRESSES.include?(address)
+    # Refuse a deploy that pays from, or sends its change to, a published test key,
+    # unless the provider reports a test network. Any other name may be mainnet. The
+    # key hash is compared, because the same key also has a testnet address. Only a
+    # deploy: a call is how coins get out of a contract.
+    def self.assert_no_published_test_key(network, funding, change, context)
+      return if %w[testnet regtest].include?(network)
 
-      raise ArgumentError, "#{context}: the funding address #{address} belongs to a test key that the SDKs " \
-                           'publish, so anyone can spend its mainnet coins. Use a key of your own.'
+      { 'funding' => funding, 'change' => change }.each do |role, address|
+        begin
+          key_hash = build_p2pkh_script(address)[6, 40].downcase
+        rescue ArgumentError
+          next # Not an address. The deploy itself reports that for the change.
+        end
+        next unless PUBLISHED_TEST_KEY_HASHES.include?(key_hash)
+
+        raise ArgumentError, "#{context}: the #{role} address #{address} belongs to a test key that the SDKs " \
+                             'publish, so anyone can spend its coins. Use a key of your own ' \
+                             "(provider network: #{network.inspect})."
+      end
     end
   end
 end

@@ -207,8 +207,10 @@ module Runar
         require_change_address(opts, 'deploy')
         funding_signer = opts.funding_signer || signer
         address        = funding_signer.get_address
-        SDK.assert_not_published_test_key(provider.get_network, address, "#{@artifact.contract_name}.deploy")
         change_address = opts.change_address.to_s.empty? ? address : opts.change_address
+        SDK.assert_no_published_test_key(
+          provider.get_network, address, change_address, "#{@artifact.contract_name}.deploy"
+        )
         locking_script = get_locking_script
 
         # DoS-bound: reject pathological scripts BEFORE any signing / broadcast.

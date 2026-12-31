@@ -47,6 +47,8 @@ class PrBStateRollbackTest {
 
     /** Delegates to a MockProvider; broadcast throws while {@code refuse} is set. */
     private static final class RefusingProvider implements Provider {
+        @Override public String getNetwork() { return "testnet"; }
+
         final MockProvider inner = new MockProvider();
         boolean refuse;
 

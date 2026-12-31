@@ -1,30 +1,43 @@
 package runar
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
-// publishedTestKeyAddresses are the addresses of the test keys. The Rúnar SDKs ship these keys for tests, so anyone can spend coins sent to
-// their addresses (F-1693). Every SDK holds the union of the seven key lists; the
-// Go list has another CHARLIE.
-var publishedTestKeyAddresses = map[string]bool{
-	"1F3sAm6ZtwLAUnj7d38pGFxtP3RVEvtsbV": true, // ALICE
-	"1DZ7fCVer2DBK7XvMQxvFc1hbXLRyunQM4": true, // BOB
-	"1ANL9AEytMoMwB8uTBRWcK6JhUNs7PDbxC": true, // CHARLIE
-	"1Ljov72Bymu55PFahaptQnHxy9yKg5PSQG": true, // DAVE
-	"1FaUUmdrRT33RRtFbZTRwffysKmq1vxz2W": true, // EVE
-	"1Q1pE5vPGEEMqRcVRMbtBK842Y6Pzo6nK9": true, // FRANK
-	"18aF6pYXKDSXjXHpidt2G6okdVdBr8zA7z": true, // GRACE
-	"16Syw4SugWs4siKbK8cuxJXM2ukh2GKpRi": true, // HEIDI
-	"1KcDEAcEYgV661HME6Sb6h4kQotaCanyHb": true, // IVAN
-	"1Mbsb8YKL3d38qyEom29NRzLcQc1ajYQNH": true, // JUDY
-	"1HzqHQR7KRxPSAgNAA5Xy3F4WFerFkcnrf": true, // CHARLIE (Go)
+// publishedTestKeyHashes are the public key hashes of the test keys.
+// The Rúnar SDKs ship these keys for tests, so anyone can spend coins paid to them
+// (F-1693). Every SDK holds the union of the seven key lists; the Go list has
+// another CHARLIE.
+var publishedTestKeyHashes = map[string]bool{
+	"9a1c78a507689f6f54b847ad1cef1e614ee23f1e": true, // ALICE
+	"89b460e4e984ef496ff0b135712f3d9b9fc80482": true, // BOB
+	"66c1d8577d77be82e3e0e6ac0e14402e3fc67ff3": true, // CHARLIE
+	"d88306005f88e2f485f0b36cbbbc19a4690a6937": true, // DAVE
+	"9fe66d04519c5bb39a5e458d817206e7e0eb80ec": true, // EVE
+	"fc7250a211deddc70ee5a2738de5f07817351cef": true, // FRANK
+	"531260aa2a199e228c537dfa42c82bea2c7c1f4d": true, // GRACE
+	"3bc28d6d92d9073fb5e3adf481795eaf446bceed": true, // HEIDI
+	"cc1b07838e387deacd0e5232e1e8b49f4c29e484": true, // IVAN
+	"e1fae3324e28a4ef5ee01f14dd337ac6c85d1d90": true, // JUDY
+	"ba7206de89300d9a565304c45154f567d96b3184": true, // CHARLIE (Go)
 }
 
-// assertNotPublishedTestKey refuses to fund a mainnet deploy from a published
-// test key. Only a deploy: a call is how coins get out of a contract.
-func assertNotPublishedTestKey(network, address, context string) error {
-	if network == "mainnet" && publishedTestKeyAddresses[address] {
-		return fmt.Errorf("%s: the funding address %s belongs to a test key that the SDKs publish, "+
-			"so anyone can spend its mainnet coins. Use a key of your own", context, address)
+// assertNoPublishedTestKey refuses a deploy that pays from, or sends its change
+// to, a published test key, unless the provider reports a test network. Any other
+// name may be mainnet. The key hash is compared, because the same key also has a
+// testnet address. Only a deploy: a call is how coins get out of a contract.
+func assertNoPublishedTestKey(network, funding, change, context string) error {
+	if network == "testnet" || network == "regtest" {
+		return nil
+	}
+	for _, a := range [][2]string{{"funding", funding}, {"change", change}} {
+		script, err := tryBuildP2PKHScript(a[1])
+		// Not an address: the deploy itself reports that for the change.
+		if err == nil && publishedTestKeyHashes[strings.ToLower(script[6:46])] {
+			return fmt.Errorf("%s: the %s address %s belongs to a test key that the SDKs publish, "+
+				"so anyone can spend its coins. Use a key of your own (provider network: %q)", context, a[0], a[1], network)
+		}
 	}
 	return nil
 }

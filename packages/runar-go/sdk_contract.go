@@ -855,13 +855,12 @@ func (c *RunarContract) Deploy(
 	if err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: getting address: %w", err)
 	}
-	if err := assertNotPublishedTestKey(provider.GetNetwork(), address, c.Artifact.ContractName+".Deploy"); err != nil {
-		return "", nil, err
-	}
-
 	changeAddress := options.ChangeAddress
 	if changeAddress == "" {
 		changeAddress = address
+	}
+	if err := assertNoPublishedTestKey(provider.GetNetwork(), address, changeAddress, c.Artifact.ContractName+".Deploy"); err != nil {
+		return "", nil, err
 	}
 	if err := checkFixedArrayShapes(c.Artifact.StateFields, c.state); err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: %w", err)

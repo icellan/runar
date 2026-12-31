@@ -51,6 +51,9 @@ public final class RpcProvider implements Provider {
 
     public RpcClient rpc() { return rpc; }
 
+    @Override
+    public String getNetwork() { return "regtest"; }
+
     /** How many transactions the SDK has handed to the node through this provider. */
     public int broadcastAttempts() { return broadcastAttempts; }
 
