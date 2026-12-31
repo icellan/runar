@@ -371,7 +371,7 @@ theorem runOpcode_preserves_preimage (code : String) (s s' : StackState)
     rcases p with ⟨v, s1⟩; simp only [hP] at h
     cases hB : asBytes? v with
     | some _ => simp only [hB, Except.ok.injEq] at h; subst h; simpa [StackState.push] using pop?_preserves_preimage hP
-    | none => simp only [hB] at h; cases v <;> simp at h; subst h; simpa [StackState.push] using pop?_preserves_preimage hP
+    | none => simp only [hB] at h; cases v <;> simp at h <;> (subst h; simpa [StackState.push] using pop?_preserves_preimage hP)
   · cases hP : popN s 2 with | error _ => simp [hP] at h | ok p =>
     rcases p with ⟨vs, s1⟩; simp only [hP] at h
     cases vs with | nil => simp at h | cons sz r1 => cases r1 with | nil => simp at h | cons v r2 => cases r2 with | cons _ _ => simp at h | nil =>

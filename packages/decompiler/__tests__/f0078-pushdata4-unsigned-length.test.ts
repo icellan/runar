@@ -8,7 +8,7 @@
  *  - `4e fb ff ff ff` (length -5) put the cursor back at 0 and looped,
  *    pushing ops until the heap ran out (exit 134 through `decompile()`).
  *
- * The looping case runs in a child process with a 64 MB heap and a wall cap,
+ * The looping case runs in a child process with a 128 MB heap and a wall cap,
  * because a synchronous loop cannot be timed out in-process.
  *
  * Proves: a high-bit OP_PUSHDATA4 length is read as unsigned, so it is a

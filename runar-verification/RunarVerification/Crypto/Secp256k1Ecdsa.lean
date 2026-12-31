@@ -1270,11 +1270,13 @@ theorem ecdsaVerifyDerAnyS_anySDerSig_iff (h expectedHash : ByteArray) (flag : U
     · intro ⟨_, hMod⟩
       exact (ecdsaVerifyDerAnyS_iff_modN h expectedHash flag hZero).mpr hMod
 
-/-- Honest, satisfiable cryptographic non-collision premise for ONE fixed target sighash
+/-- **Explicit cryptographic assumption (NOT a Lean theorem):**
+Honest, satisfiable double-SHA256 non-collision assumption for ONE fixed target sighash
 `expectedHash` (e.g. `hash256 realPre`): no preimage `pre` whose double-SHA256 digest differs
 from `expectedHash` hits the $\le 3$ mod-`CURVE_N` residue/conjugate targets of `expectedHash`.
-(Replaces the impossible pigeonhole quantification over all $2^{256} \times 2^{256}$ arbitrary
-32-byte arrays retired in Wave 77A.) -/
+This is a standard cryptographic assumption carried explicitly as a premise (never proved
+in Lean or asserted as an axiom; replaces the impossible pigeonhole quantification over all
+$2^{256} \times 2^{256}$ arbitrary 32-byte arrays retired in Wave 77A). -/
 def Hash256NoModNCollision (expectedHash : ByteArray) : Prop :=
   ∀ pre : ByteArray,
     let h := ANF.Eval.Crypto.hash256 pre

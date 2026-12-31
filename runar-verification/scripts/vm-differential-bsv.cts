@@ -429,6 +429,10 @@ const STRICT_V1_VECTORS: Vector[] = [
   { name: 'v1-nonmin-push-4c0142-rejects', unlockHex: '', lockHex: '4c0142', expectAccept: false },
   { name: 'v1-nonmin-push-unlock-0101-rejects', unlockHex: '0101', lockHex: '519c', expectAccept: false },
   { name: 'v1-if-op2-bsv-accepts', unlockHex: '', lockHex: '52635168', expectAccept: true },
+  // Wave 95 (Audit F6): BSV consensus parity regressions
+  { name: 'v1-f6-sigpushonly-op-add-rejects', unlockHex: '515193', lockHex: '5287', expectAccept: false },
+  { name: 'v1-f6-altstack-nonempty-accepts', unlockHex: '51', lockHex: '6b51', expectAccept: true },
+  { name: 'v1-f6-equal-bin2num-accepts', unlockHex: '51', lockHex: '518781', expectAccept: true },
 ];
 
 // Write batch manifest and invoke Lean vmOracle once for nVersion=2 and once for strict nVersion=1.

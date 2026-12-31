@@ -909,6 +909,12 @@ keeps the script it was created with. This list is not complete.
   lap, and check outputs already locked by one. Scripts of contracts that contain the shape change; so do some
   that were correct only because of the values involved. No golden, fixture or example in the repository changes.
 
+### SDK (TypeScript): parameter checks exported from the package root (#243)
+
+- **`runar-sdk`:** `assertFixedWidthValue`, `isSdkSuppliedParam` and `isAutoInjectedWitnessParam` can now
+  be imported from `runar-sdk`. They are the functions `call()` and `buildContractUnlock()` use, so tools
+  that build arguments or state themselves no longer need their own copies. No behaviour change.
+
 ### SDK ANF interpreters (all seven tiers): `addOutput` no longer writes the property (#197)
 
 - **TS, Go, Rust, Python, Ruby, Zig, Java SDK ANF interpreters:** `this.addOutput(sats, ...values)` serialises

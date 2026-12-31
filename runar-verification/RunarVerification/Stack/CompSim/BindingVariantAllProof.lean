@@ -1068,128 +1068,222 @@ theorem ecdsaVerifySecp256k1_anySAll_sound (h : ByteArray)
   exact (ecdsa_k1_verify_eq anySPrivKey (beUnsignedInt h) (anySAllScalar h)
     hLo hLt (Or.inl hCong)).2.2 hOn
 
-/-! ## 6. Concrete End-to-End Chronicle `nVersion = 2` vs `nVersion = 1` Witness on `StatefulBindingAll` -/
+/-- **Wave 95 (Audit F7) Complete Single-Method Stateful Active-Pin `compileHexSafe` Theorem
+for `@bindingVariant all` (`compileHexSafe_complete_stateful_acceptAgreesClean_all`):**
+Certifies BOTH current `0x43` (`SIGHASH_SINGLE|FORKID`, 617B) AND legacy `0x41` (`SIGHASH_ALL|FORKID`,
+660B) `@bindingVariant all` contracts with `CLEANSTACK`, `MINIMALDATA`, and exact active-pin
+full-wrapper semantics under `PushTxAllOracleConsistentFor` (Chronicle `nVersion > 1`)! -/
+theorem compileHexSafe_complete_stateful_acceptAgreesClean_all
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hVer : CompileHexSafeComplete.checkCompileHexCompleteStatefulFor .all p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hOracle : PushTxAllOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : CompileHexSafeWrappers.ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = CompileHexSafeActivePins.compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (CompileHexSafeWrappers.compileHexStackOf p) = [sm] →
+      CompileHexSafeComplete.peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      CompileHexSafeActivePins.splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxAllOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      CompileHexSafeActivePins.PinTopIsCodePartLen beforePin codePart sMid) :
+    ∃ bytes : ByteArray,
+      CompileHexSafeCapstone.hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+        (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have hFlag : validPushTxFlagByte (pushTxFlagByte sp.flag) := by
+    unfold CompileHexSafeComplete.checkCompileHexCompleteStatefulFor at hVer
+    cases hWF : WF.programIsWF p with
+    | false => simp [hWF] at hVer
+    | true =>
+        cases hAl : CompileHexSafeActivePins.checkCompileHexPinAligned p with
+        | false => simp [hWF, hAl] at hVer
+        | true =>
+            simp only [hWF, hAl, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub, hSplit] at hVer
+            cases hPubS : Emit.publicMethodsOf (CompileHexSafeWrappers.compileHexStackOf p) with
+            | nil => rw [hPubS] at hVer; cases hVer
+            | cons sm rs =>
+                cases rs with
+                | cons _ _ => rw [hPubS] at hVer; cases hVer
+                | nil =>
+                    rw [hPubS] at hVer; simp only [Bool.and_eq_true] at hVer
+                    have hArm := hVer.1.2
+                    unfold CompileHexSafeComplete.checkCompileHexCompleteStatefulArmFor at hArm
+                    cases hM : checkStatefulMethodFor .all p m with
+                    | false => simp [hM] at hArm
+                    | true =>
+                        unfold checkStatefulMethodFor at hM
+                        rw [hSplit] at hM; simp only [Bool.and_eq_true] at hM
+                        exact validPushTxFlagByte_of_B hM.1.2
+  exact CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_for .all
+    p m Γ0 codePart hex sp (pushTxAllOps (pushTxFlagByte sp.flag)) initialAnf initialStack
+    hCompileHex hVer hPub hSplit hΓ0
+    (pushTxBindingSoundFor_all_chronicleV2 initialStack.preimage sp.flag hFlag hOracle)
+    hEntry hGates hCodeLen hPinTop
 
-/-- Execute `BindingVariantGuard.statefulBindingAllAnf` (`@bindingVariant all`, 653-byte script)
-on a real BIP-143 stateful spend under BOTH:
-1. Chronicle `nVersion = 2` (`bsvExecFlagsForTxVersion true 2` + `ecdsaVerifyDerSecp256k1ForVersion true 2`) → **MUST ACCEPT cleanly!**
-2. Strict `nVersion = 1` (`bsvExecFlagsForTxVersion true 1` + `ecdsaVerifyDerSecp256k1ForVersion true 1`) → **MUST REJECT!**
-3. Tampered `nVersion = 2` spend (wrong continuation state `count = 99`) → **MUST REJECT!** -/
-def runBindingVariantAllConcreteWitness : ConcreteWitnessReport :=
-  match ANFProgram.fromString BindingVariantGuard.statefulBindingAllAnf with
+-- Wave 95 (F7): Both current 617B 0x43 and legacy 660B 0x41 StatefulBindingAll pass the
+-- strict full-wrapper `@bindingVariant all` theorem gate!
+#guard match ANFProgram.fromString BindingVariantGuard.statefulBindingAllAnf with
+  | .ok p => CompileHexSafeComplete.checkCompileHexCompleteStatefulFor .all p
+  | .error _ => false
+#guard match ANFProgram.fromString BindingVariantGuard.statefulBindingAllLegacy0x41Anf with
+  | .ok p => CompileHexSafeComplete.checkCompileHexCompleteStatefulFor .all p
+  | .error _ => false
+
+/-! ## 6. Concrete End-to-End Chronicle `nVersion = 2` vs `nVersion = 1` Witness on Current 617B `0x43` `StatefulBindingAll` (Audit F7) -/
+
+/-- Execute the CURRENT 617-byte `0x43` (`SIGHASH_SINGLE|FORKID`) `BindingVariantGuard.statefulBindingAllAnf`
+on a real **fee-paying, multi-input, multi-output** BIP-143 stateful spend:
+- Input 0: 626B `StatefulBindingAll` contract UTXO (`5000` satoshis, `count = 0`)
+- Input 1: real ECDSA-signed 25B P2PKH funding UTXO (`1000` satoshis)
+- Output 0: 626B continuation contract (`5000` satoshis, `count = 1`, bound by `0x43` at index 0)
+- Output 1: sibling 25B P2PKH change output (`500` satoshis; **500-sat fee**, `6000 → 5500`)
+Checks BOTH inputs under Chronicle `nVersion = 2` (accepts cleanly), strict `nVersion = 1` (rejects),
+and tampered continuation (`count = 99`, rejects), PLUS legacy 660B `0x41` regression! -/
+private def runBvAllPair (label : String) (anfJson : String) (shFlag : UInt8) (hasChangeParams : Bool) :
+    ConcreteWitnessReport × List ConcreteSpendExport :=
+  match ANFProgram.fromString anfJson with
   | .error e =>
-      { contractName := "StatefulBindingAll.bump (@bindingVariant all)", acceptedValid := false,
-        rejectedBadSig := false, rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
-        detail := s!"ANF parse failed: {e}" }
+      ({ contractName := label, acceptedValid := false, rejectedBadSig := false,
+         rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+         detail := s!"ANF parse failed: {e}" }, [])
   | .ok prog =>
       match Pipeline.compileHexSafe prog with
       | .error e =>
-          { contractName := "StatefulBindingAll.bump (@bindingVariant all)", acceptedValid := false,
-            rejectedBadSig := false, rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
-            detail := s!"compileHexSafe failed: {reprStr e}" }
+          ({ contractName := label, acceptedValid := false, rejectedBadSig := false,
+             rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+             detail := s!"compileHexSafe failed: {reprStr e}" }, [])
       | .ok hex =>
           match CompileHexSafeCapstone.hexToBytes hex with
           | none =>
-              { contractName := "StatefulBindingAll.bump (@bindingVariant all)", acceptedValid := false,
-                rejectedBadSig := false, rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
-                detail := "hexToBytes failed" }
+              ({ contractName := label, acceptedValid := false, rejectedBadSig := false,
+                 rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+                 detail := "hexToBytes failed" }, [])
           | some codeBytes =>
               let stateOf (c : Int) : ByteArray := ANF.Eval.Crypto.numToBinFixed c 8
               let deployedBytes := codeBytes ++ ByteArray.mk #[0x6a] ++ stateOf 0
               let nextDeployed := codeBytes ++ ByteArray.mk #[0x6a] ++ stateOf 1
               let badNextDeployed := codeBytes ++ ByteArray.mk #[0x6a] ++ stateOf 99
-              let txV2 : SpendingTx :=
-                { version := 2
-                  inputs := [{ prevTxid := ByteArray.mk (Array.replicate 32 0x93), prevVout := 0, prevSatoshis := 5000, sequence := 0xffffffff }]
-                  outputs := [{ satoshis := 5000, lockingScript := nextDeployed }]
+              let fundPriv : Int := 7
+              let fundPub := ecEncodeCompressed (ecMulGen fundPriv)
+              let fundPkh := ANF.Eval.Crypto.hash160 fundPub
+              let p2pkhLock := ByteArray.mk #[0x76, 0xa9, 0x14] ++ fundPkh ++ ByteArray.mk #[0x88, 0xac]
+              let baseTx (ver : UInt32) (out0Script : ByteArray) : SpendingTx :=
+                { version := ver
+                  inputs :=
+                    [ { prevTxid := ByteArray.mk (Array.replicate 32 0x93), prevVout := 0, prevSatoshis := 5000, sequence := 0xffffffff }
+                    , { prevTxid := ByteArray.mk (Array.replicate 32 0x94), prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
+                  outputs :=
+                    [ { satoshis := 5000, lockingScript := out0Script }
+                    , { satoshis := 500, lockingScript := p2pkhLock } ]
                   locktime := 0 }
-              let txV1 : SpendingTx := { txV2 with version := 1 }
-              let txV2Bad : SpendingTx :=
-                { txV2 with outputs := [{ satoshis := 5000, lockingScript := badNextDeployed }] }
+              let signFundingInput (tx : SpendingTx) : Option SpendingTx :=
+                match serializeBip143Preimage tx 1 p2pkhLock 0x41 with
+                | none => none
+                | some pre1 =>
+                    let sig1 := testOnlyInsecureK1SignSecp256k1Der fundPriv (ANF.Eval.Crypto.hash256 pre1) 0x41
+                    let unlock1 := encodeSdkUnlockingScript [.bytes sig1, .bytes fundPub] none
+                    match tx.inputs with
+                    | [i0, i1] => some { tx with inputs := [i0, { i1 with scriptSig := unlock1 }] }
+                    | _ => none
               let csOff := initialCodeSepOffset codeBytes
               let scriptCode := deployedBytes.extract csOff deployedBytes.size
-              match serializeBip143Preimage txV2 0 scriptCode 0x41,
-                    serializeBip143Preimage txV1 0 scriptCode 0x41,
-                    serializeBip143Preimage txV2Bad 0 scriptCode 0x41 with
-              | some preV2, some preV1, some preBad =>
-                  let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-                  let runWithVer (tx : SpendingTx) (pre : ByteArray) : Bool :=
-                    let unlockBytes := encodeSdkUnlockingScript
-                      [.bytes codeBytes, .bytes zeroPkh, .bigint 0, .bigint 5000, .bytes pre] none
-                    let txVer : Int := Int.ofNat tx.version.toNat
-                    let flags := bsvExecFlagsForTxVersion true txVer
-                    let verifier := ecdsaVerifyDerSecp256k1ForVersion true txVer
-                    let env := bsvConsensusEnvOfSpendingTx tx 0 deployedBytes verifier flags
-                    let emptyState : StackState :=
-                      { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
-                    match runBsvConsensusBytes env unlockBytes emptyState with
-                    | .ok sAfterUnlock =>
-                        scriptAcceptsClean (runBsvConsensusBytes env deployedBytes { sAfterUnlock with altstack := [] })
-                    | .error _ => false
-                  let okV2 := runWithVer txV2 preV2
-                  let rejV1 := !(runWithVer txV1 preV1)
-                  let rejBad := !(runWithVer txV2Bad preBad)
-                  { contractName := "StatefulBindingAll.bump (@bindingVariant all)"
-                    acceptedValid := okV2
-                    rejectedBadSig := rejV1
-                    rejectedBadSpend := rejBad
-                    compiledBytes := codeBytes.size
-                    deployedBytes := deployedBytes.size
-                    detail := if okV2 && rejV1 && rejBad then
-                                "OK (Chronicle nVersion=2 accepted, nVersion=1 rejected, wrong continuation rejected)"
-                              else s!"FAIL okV2={okV2} rejV1={rejV1} rejBad={rejBad}" }
+              let mkUnlock (pre : ByteArray) : ByteArray :=
+                if hasChangeParams then
+                  encodeSdkUnlockingScript [.bytes codeBytes, .bytes fundPkh, .bigint 500, .bigint 5000, .bytes pre] none
+                else
+                  encodeSdkUnlockingScript [.bytes codeBytes, .bigint 5000, .bytes pre] none
+              match signFundingInput (baseTx 2 nextDeployed),
+                    signFundingInput (baseTx 1 nextDeployed),
+                    signFundingInput (baseTx 2 badNextDeployed) with
+              | some txV2, some txV1, some txV2Bad =>
+                  match serializeBip143Preimage txV2 0 scriptCode shFlag,
+                        serializeBip143Preimage txV1 0 scriptCode shFlag,
+                        serializeBip143Preimage txV2Bad 0 scriptCode shFlag with
+                  | some preV2, some preV1, some preBad =>
+                      let runInput (tx : SpendingTx) (idx : Nat) (lockBs unlockBs : ByteArray) : Bool :=
+                        let txVer : Int := Int.ofNat tx.version.toNat
+                        let flags := bsvExecFlagsForTxVersion true txVer
+                        let verifier := ecdsaVerifyDerSecp256k1ForVersion true txVer
+                        let env := bsvConsensusEnvOfSpendingTx tx idx lockBs verifier flags
+                        let emptyState : StackState :=
+                          { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
+                        match runBsvConsensusBytes env unlockBs emptyState with
+                        | .ok sAfterUnlock =>
+                            scriptAcceptsClean (runBsvConsensusBytes env lockBs { sAfterUnlock with altstack := [] })
+                        | .error _ => false
+                      let uV2 := mkUnlock preV2
+                      let uV1 := mkUnlock preV1
+                      let uBad := mkUnlock preBad
+                      let fundUnlockV2 := (txV2.inputs[1]?.map (·.scriptSig)).getD ByteArray.empty
+                      let okV2 := runInput txV2 0 deployedBytes uV2 && runInput txV2 1 p2pkhLock fundUnlockV2
+                      let rejV1 := !(runInput txV1 0 deployedBytes uV1)
+                      let rejBad := !(runInput txV2Bad 0 deployedBytes uBad)
+                      let idPfx := if hasChangeParams then "StatefulBindingAllLegacy0x41" else "StatefulBindingAll"
+                      let report : ConcreteWitnessReport :=
+                        { contractName := label
+                          acceptedValid := okV2
+                          rejectedBadSig := rejV1
+                          rejectedBadSpend := rejBad
+                          compiledBytes := codeBytes.size
+                          deployedBytes := deployedBytes.size
+                          detail := if okV2 && rejV1 && rejBad then
+                                      s!"OK ({codeBytes.size}B, fee=500sat, 2 signed inputs, Chronicle nVersion=2 accepted, nVersion=1 rejected, bad state rejected)"
+                                    else s!"FAIL okV2={okV2} rejV1={rejV1} rejBad={rejBad}" }
+                      let exports : List ConcreteSpendExport :=
+                        [ { id := s!"{idPfx}.chronicleV2.valid"
+                            rule := "binding-variant-all-chronicle-v2"
+                            tx := txV2, deployedBytes, unlockBytes := uV2
+                            expectValid := true, consensus := false
+                            extraPrevoutScripts := [p2pkhLock] }
+                        , { id := s!"{idPfx}.nVersion1.rejected"
+                            rule := "binding-variant-all-nversion1-reject"
+                            tx := txV1, deployedBytes, unlockBytes := uV1
+                            expectValid := false, consensus := false
+                            extraPrevoutScripts := [p2pkhLock] }
+                        , { id := s!"{idPfx}.chronicleV2.badState"
+                            rule := "binding-variant-all-tampered-state"
+                            tx := txV2Bad, deployedBytes, unlockBytes := uBad
+                            expectValid := false, consensus := false
+                            extraPrevoutScripts := [p2pkhLock] } ]
+                      (report, exports)
+                  | _, _, _ =>
+                      ({ contractName := label, acceptedValid := false, rejectedBadSig := false,
+                         rejectedBadSpend := false, compiledBytes := codeBytes.size,
+                         deployedBytes := deployedBytes.size, detail := "serializeBip143Preimage failed" }, [])
               | _, _, _ =>
-                  { contractName := "StatefulBindingAll.bump (@bindingVariant all)", acceptedValid := false,
-                    rejectedBadSig := false, rejectedBadSpend := false,
-                    compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
-                    detail := "serializeBip143Preimage failed" }
+                  ({ contractName := label, acceptedValid := false, rejectedBadSig := false,
+                     rejectedBadSpend := false, compiledBytes := codeBytes.size,
+                     deployedBytes := deployedBytes.size, detail := "funding input sign failed" }, [])
 
-/-- Export the 3 concrete `@bindingVariant all` spend transactions (Chronicle `nVersion = 2`
-accepted, strict `nVersion = 1` rejected, tampered continuation rejected) as `bsvs corpus` JSONL. -/
+def runBindingVariantAllConcreteWitness : ConcreteWitnessReport :=
+  (runBvAllPair "StatefulBindingAll.bump (current 617B 0x43 @bindingVariant all)"
+    BindingVariantGuard.statefulBindingAllAnf 0x43 false).1
+
+def runBindingVariantAllLegacy0x41Witness : ConcreteWitnessReport :=
+  (runBvAllPair "StatefulBindingAllLegacy0x41.bump (legacy 660B 0x41 @bindingVariant all)"
+    BindingVariantGuard.statefulBindingAllLegacy0x41Anf 0x41 true).1
+
+/-- Export the concrete `@bindingVariant all` spend transactions for BOTH the current 617B `0x43`
+fixture AND the labeled legacy 660B `0x41` fixture (each fee-paying with real signed funding input 1)
+as `bsvs corpus` JSONL. -/
 def exportBindingVariantAllSpends : List ConcreteSpendExport :=
-  match ANFProgram.fromString BindingVariantGuard.statefulBindingAllAnf with
-  | .error _ => []
-  | .ok prog =>
-      match Pipeline.compileHexSafe prog with
-      | .error _ => []
-      | .ok hex =>
-          match CompileHexSafeCapstone.hexToBytes hex with
-          | none => []
-          | some codeBytes =>
-              let stateOf (c : Int) : ByteArray := ANF.Eval.Crypto.numToBinFixed c 8
-              let deployedBytes := codeBytes ++ ByteArray.mk #[0x6a] ++ stateOf 0
-              let nextDeployed := codeBytes ++ ByteArray.mk #[0x6a] ++ stateOf 1
-              let badNextDeployed := codeBytes ++ ByteArray.mk #[0x6a] ++ stateOf 99
-              let txV2 : SpendingTx :=
-                { version := 2
-                  inputs := [{ prevTxid := ByteArray.mk (Array.replicate 32 0x93), prevVout := 0, prevSatoshis := 5000, sequence := 0xffffffff }]
-                  outputs := [{ satoshis := 5000, lockingScript := nextDeployed }]
-                  locktime := 0 }
-              let txV1 : SpendingTx := { txV2 with version := 1 }
-              let txV2Bad : SpendingTx :=
-                { txV2 with outputs := [{ satoshis := 5000, lockingScript := badNextDeployed }] }
-              let csOff := initialCodeSepOffset codeBytes
-              let scriptCode := deployedBytes.extract csOff deployedBytes.size
-              match serializeBip143Preimage txV2 0 scriptCode 0x41,
-                    serializeBip143Preimage txV1 0 scriptCode 0x41,
-                    serializeBip143Preimage txV2Bad 0 scriptCode 0x41 with
-              | some preV2, some preV1, some preBad =>
-                  let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-                  let mkUnlock (pre : ByteArray) :=
-                    encodeSdkUnlockingScript [.bytes codeBytes, .bytes zeroPkh, .bigint 0, .bigint 5000, .bytes pre] none
-                  [ { id := "StatefulBindingAll.chronicleV2.valid"
-                      rule := "binding-variant-all-chronicle-v2"
-                      tx := txV2, deployedBytes, unlockBytes := mkUnlock preV2
-                      expectValid := true, consensus := false }
-                  , { id := "StatefulBindingAll.nVersion1.rejected"
-                      rule := "binding-variant-all-nversion1-reject"
-                      tx := txV1, deployedBytes, unlockBytes := mkUnlock preV1
-                      expectValid := false, consensus := false }
-                  , { id := "StatefulBindingAll.chronicleV2.badState"
-                      rule := "binding-variant-all-tampered-state"
-                      tx := txV2Bad, deployedBytes, unlockBytes := mkUnlock preBad
-                      expectValid := false, consensus := false } ]
-              | _, _, _ => []
+  (runBvAllPair "StatefulBindingAll" BindingVariantGuard.statefulBindingAllAnf 0x43 false).2 ++
+  (runBvAllPair "StatefulBindingAllLegacy0x41" BindingVariantGuard.statefulBindingAllLegacy0x41Anf 0x41 true).2
 
 /-! ## 7. Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
@@ -1202,6 +1296,7 @@ def exportBindingVariantAllSpends : List ConcreteSpendExport :=
 #audit_axioms runOps_pushTxAllOps_eq
 #audit_axioms pushTxBindingSoundFor_all_chronicleV2
 #audit_axioms ecdsaVerifySecp256k1_anySAll_sound
+#audit_axioms compileHexSafe_complete_stateful_acceptAgreesClean_all
 
 end BindingVariantAllProof
 end CompSim

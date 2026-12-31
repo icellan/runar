@@ -1019,28 +1019,33 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- fingerprint to v2:28f:1241123b:0132c1e5789780d9. Full live
 -- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]`
 -- (0ms–553ms) and 104/105 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1241123b:0132c1e5789780d9"⟩,
+-- 2026-12-31 (Waves 94–97 audit remediation): aligned `OP_BIN2NUM` on `.vBool`
+-- in `Stack/Eval/Defs.lean` (F6 `bsvs` parity; eval is not on the compile path),
+-- moving the executable model fingerprint to v2:28f:1243669b:f01412e628c8fdda.
+-- Full live `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors
+-- `[fresh]` (0ms–691ms) and 104/105 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1243669b:f01412e628c8fdda"⟩,
 ]
 
 /--

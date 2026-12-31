@@ -2528,6 +2528,433 @@ theorem compileHexSafe_complete_stateful_acceptAgreesClean_lowS
                   unfold acceptAgreesClean at hAcc ⊢
                   rw [hRunEq]; exact hAcc
 
+/-- Wave 95 (F7): Binding-variant-parametric per-arm split-gate active-pin stateful verifier
+(`bv = .lowS` or `bv = .all`). -/
+def checkCompileHexCompleteStatefulArmFor (bv : BindingVariant)
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod) (flag : Option Nat) (len : Nat) : Bool :=
+  if !checkStatefulMethodFor bv p m then false
+  else if !checkStatefulCleanStackMethodFor bv p m flag then false
+  else if !(decide (m.params.length ≤ 32767)) then false
+  else
+    match initialParamTypes? m.params,
+          peelParamGates p m sm.ops,
+          peelParamGates p m (patchPinOps len sm.ops) with
+    | some Γ0, some uBody, some pBody =>
+        let usesCode := methodUsesCodePart p.methods p.properties m
+        let initTypes := statefulInitialTypes Γ0 usesCode
+        let baseFinalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+        let hasHoist := (Lower.lower p).methods.any (·.needsCodeSeparator)
+        if !checkStatefulCleanStackOpsFor bv uBody initTypes flag then false
+        else if !checkStatefulCleanStackOpsFor bv pBody initTypes flag then false
+        else if !firstByteNotPickOrRoll (Emit.emitOpsFast pBody) then false
+        else
+          match splitAtRawBytes baseFinalOps, splitAtRawBytes uBody, splitAtRawBytes pBody with
+          | some (basePreFin, baseBlob, basePostFin),
+            some (uPre, uBlob, uPost),
+            some (pPre, pBlob, pPost) =>
+              match structureFlatIfs basePreFin, structureFlatIfs basePostFin,
+                    structureFlatIfs uPre, structureFlatIfs uPost,
+                    structureFlatIfs pPre, structureFlatIfs pPost with
+              | some basePreS, some basePostS, some uPreS, some uPostS, some pPreS, some pPostS =>
+                  let expectedPreS := if hasHoist then Lower.stripCodeSeparators basePreS else basePreS
+                  let expectedPostS := if hasHoist then Lower.stripCodeSeparators basePostS else basePostS
+                  let pinOK :=
+                    if stackOpsEqC uPostS pPostS then true
+                    else
+                      match splitFlatAtActivePin uPostS with
+                      | none => false
+                      | some (beforePin, afterPin) =>
+                          stackOpsEqC uPostS (beforePin ++ Lower.verifyCodePartLenOps ++ afterPin) &&
+                          stackOpsEqC pPostS (beforePin ++ patchedCodePartLenOps len ++ afterPin)
+                  (baseBlob.data == uBlob.data) &&
+                  (uBlob.data == pBlob.data) &&
+                  stackOpsEqC uPreS expectedPreS &&
+                  stackOpsEqC pPreS uPreS &&
+                  stackOpsEqC uPostS expectedPostS &&
+                  pinOK
+              | _, _, _, _, _, _ => false
+          | _, _, _ => false
+    | _, _, _ => false
+
+/-- Wave 95 (F7): Binding-variant-parametric complete single-method stateful active-pin verifier
+(`bv = .lowS` or `bv = .all`). -/
+def checkCompileHexCompleteStatefulFor (bv : BindingVariant) (p : ANFProgram) : Bool :=
+  if !WF.programIsWF p then false
+  else if !checkCompileHexPinAligned p then false
+  else
+    match p.methods.filter (·.isPublic) with
+    | [m] =>
+        match splitStatefulBody m.body with
+        | none => false
+        | some sp =>
+            let stack := compileHexStackOf p
+            let pinLen := compileHexPinLen p
+            match Emit.publicMethodsOf stack with
+            | [sm] =>
+                decide (pinLen < 2 ^ 31) &&
+                checkCompileHexCompleteStatefulArmFor bv p m sm sp.flag pinLen &&
+                programMinimalSafeC stack
+            | _ => false
+    | _ => false
+
+private theorem completeStatefulArm_acceptAgreesClean_for (bv : BindingVariant)
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (decoded : List StackOp) (pinLen : Nat) (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hArm : checkCompileHexCompleteStatefulArmFor bv p m sm sp.flag pinLen = true)
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag bv) decoded)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = pinLen)
+    (hLenLt : pinLen < 2 ^ 31)
+    (hPinTop : ∀ uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps decoded s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid) :
+    let patchedOps := patchPinOps pinLen sm.ops
+    acceptAgreesClean
+      (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast patchedOps) initialStack) ∧
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast patchedOps) initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  let usesCode := methodUsesCodePart p.methods p.properties m
+  let initTypes := statefulInitialTypes Γ0 usesCode
+  let baseFinalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  let patchedOps := patchPinOps pinLen sm.ops
+  unfold checkCompileHexCompleteStatefulArmFor at hArm
+  cases hLowS : checkStatefulMethodFor bv p m with
+  | false => simp [hLowS] at hArm
+  | true =>
+      cases hCleanM : checkStatefulCleanStackMethodFor bv p m sp.flag with
+      | false => simp [hLowS, hCleanM] at hArm
+      | true =>
+          cases hMLenB : decide (m.params.length ≤ 32767) with
+          | false => simp [hLowS, hCleanM, hMLenB] at hArm
+          | true =>
+              have hMLen : m.params.length ≤ 32767 := of_decide_eq_true hMLenB
+              simp only [hLowS, hCleanM, hMLenB, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0] at hArm
+              cases hPeelU : peelParamGates p m sm.ops with
+              | none => simp [hPeelU] at hArm
+              | some uBody =>
+                  cases hPeelP : peelParamGates p m patchedOps with
+                  | none =>
+                      have hPeelP' : peelParamGates p m (patchPinOps pinLen sm.ops) = none := hPeelP
+                      simp [hPeelU, hPeelP'] at hArm
+                  | some pBody =>
+                      have hPeelP' : peelParamGates p m (patchPinOps pinLen sm.ops) = some pBody := hPeelP
+                      simp only [hPeelU, hPeelP'] at hArm
+                      cases hCleanU : checkStatefulCleanStackOpsFor bv uBody initTypes sp.flag with
+                      | false =>
+                          have hF : checkStatefulCleanStackOpsFor bv uBody (statefulInitialTypes Γ0 (methodUsesCodePart p.methods p.properties m)) sp.flag = false := hCleanU
+                          simp [hF] at hArm
+                      | true =>
+                          have hTU : checkStatefulCleanStackOpsFor bv uBody (statefulInitialTypes Γ0 (methodUsesCodePart p.methods p.properties m)) sp.flag = true := hCleanU
+                          cases hCleanP : checkStatefulCleanStackOpsFor bv pBody initTypes sp.flag with
+                          | false =>
+                              have hF : checkStatefulCleanStackOpsFor bv pBody (statefulInitialTypes Γ0 (methodUsesCodePart p.methods p.properties m)) sp.flag = false := hCleanP
+                              simp [hTU, hF] at hArm
+                          | true =>
+                              have hTP : checkStatefulCleanStackOpsFor bv pBody (statefulInitialTypes Γ0 (methodUsesCodePart p.methods p.properties m)) sp.flag = true := hCleanP
+                              cases hNotPR : firstByteNotPickOrRoll (Emit.emitOpsFast pBody) with
+                              | false => simp [hTU, hTP, hNotPR] at hArm
+                              | true =>
+                                  simp only [hTU, hTP, hNotPR, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hArm
+                                  cases hSpB : splitAtRawBytes baseFinalOps with
+                                  | none =>
+                                      change (match splitAtRawBytes baseFinalOps, splitAtRawBytes uBody, splitAtRawBytes pBody with | _, _, _ => _) = true at hArm
+                                      rw [hSpB] at hArm; cases hArm
+                                  | some tB =>
+                                      rcases tB with ⟨basePreFin, baseBlob, basePostFin⟩
+                                      cases hSpU : splitAtRawBytes uBody with
+                                      | none =>
+                                          change (match splitAtRawBytes baseFinalOps, splitAtRawBytes uBody, splitAtRawBytes pBody with | _, _, _ => _) = true at hArm
+                                          rw [hSpB, hSpU] at hArm; cases hArm
+                                      | some tU =>
+                                          rcases tU with ⟨uPre, uBlob, uPost⟩
+                                          cases hSpP : splitAtRawBytes pBody with
+                                          | none =>
+                                              change (match splitAtRawBytes baseFinalOps, splitAtRawBytes uBody, splitAtRawBytes pBody with | _, _, _ => _) = true at hArm
+                                              rw [hSpB, hSpU, hSpP] at hArm; cases hArm
+                                          | some tP =>
+                                              rcases tP with ⟨pPre, pBlob, pPost⟩
+                                              change (match splitAtRawBytes baseFinalOps, splitAtRawBytes uBody, splitAtRawBytes pBody with | _, _, _ => _) = true at hArm
+                                              rw [hSpB, hSpU, hSpP] at hArm; dsimp only at hArm
+                                              cases hSBP : structureFlatIfs basePreFin with
+                                              | none => rw [hSBP] at hArm; cases hArm
+                                              | some basePreS =>
+                                                  cases hSBQ : structureFlatIfs basePostFin with
+                                                  | none => rw [hSBP, hSBQ] at hArm; cases hArm
+                                                  | some basePostS =>
+                                                      cases hSUP : structureFlatIfs uPre with
+                                                      | none => rw [hSBP, hSBQ, hSUP] at hArm; cases hArm
+                                                      | some uPreS =>
+                                                          cases hSUQ : structureFlatIfs uPost with
+                                                          | none => rw [hSBP, hSBQ, hSUP, hSUQ] at hArm; cases hArm
+                                                          | some uPostS =>
+                                                              cases hSPP : structureFlatIfs pPre with
+                                                              | none => rw [hSBP, hSBQ, hSUP, hSUQ, hSPP] at hArm; cases hArm
+                                                              | some pPreS =>
+                                                                  cases hSPQ : structureFlatIfs pPost with
+                                                                  | none => rw [hSBP, hSBQ, hSUP, hSUQ, hSPP, hSPQ] at hArm; cases hArm
+                                                                  | some pPostS =>
+                                                                      rw [hSBP, hSBQ, hSUP, hSUQ, hSPP, hSPQ] at hArm
+                                                                      dsimp only at hArm
+                                                                      simp only [Bool.and_eq_true, beq_iff_eq] at hArm
+                                                                      obtain ⟨⟨⟨⟨⟨hBUEq, hUPEq⟩, hPreExpB⟩, hPreUEqB⟩, hPostExpB⟩, hPinOK⟩ := hArm
+                                                                      have hPreUEq : pPreS = uPreS := stackOpsEqC_sound _ _ hPreUEqB
+                                                                      have hPreExp := stackOpsEqC_sound _ _ hPreExpB
+                                                                      have hPostExp := stackOpsEqC_sound _ _ hPostExpB
+                                                                      have hDist : distinctNamesS (m.params.map (·.name)) = true := by
+                                                                        unfold checkStatefulCleanStackMethodFor at hCleanM
+                                                                        cases hD : distinctNamesS (m.params.map (·.name)) <;> simp [hD] at hCleanM; rfl
+                                                                      have hMatch0 : StackAltMatch initialStack (initTypes, []) :=
+                                                                        ⟨stackMatchesTypes_of_statefulEntry hΓ0 hDist hEntry,
+                                                                         by simp [hEntry.altEmpty, StackMatchesTypes]⟩
+                                                                      have hPatchedSplit : patchedOps = Pipeline.paramGatesForMethod p m ++ pBody :=
+                                                                        peelParamGates_sound hPeelP
+                                                                      obtain ⟨hShapePBody, hCleanPBody⟩ :=
+                                                                        runParsedBytes_statefulCleanStack_shape_for bv pBody initTypes sp.flag decoded initialStack
+                                                                          hCleanP hPushTx hMatch0
+                                                                      have hParsePBody : ∃ opsP, Parse.parseScript (Emit.emitOpsFast pBody) = .ok opsP := by
+                                                                        unfold checkStatefulCleanStackOpsFor at hCleanP
+                                                                        cases hVF : validPushTxFlagByteB (pushTxFlagByte sp.flag) with
+                                                                        | false => simp [hVF] at hCleanP
+                                                                        | true =>
+                                                                            simp only [hVF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hSpP] at hCleanP
+                                                                            cases hBl : (pBlob.data == (Lower.checkPreimageBindingBytesFor sp.flag bv).data) with
+                                                                            | false => simp [hBl] at hCleanP
+                                                                            | true =>
+                                                                                simp only [hBl, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hSPP, hSPQ] at hCleanP
+                                                                                cases hTy : checkStackTypesIf pPreS (initTypes, []) with
+                                                                                | none => simp [hTy] at hCleanP
+                                                                                | some pairM =>
+                                                                                    rcases pairM with ⟨mt, am⟩
+                                                                                    cases mt with
+                                                                                    | nil => simp [hTy] at hCleanP
+                                                                                    | cons t0 mr =>
+                                                                                        cases t0 <;> simp [hTy] at hCleanP
+                                                                                        cases am with
+                                                                                        | cons _ _ => simp at hCleanP
+                                                                                        | nil =>
+                                                                                            simp only [Bool.and_eq_true] at hCleanP
+                                                                                            have hBlobEqP : pBlob = Lower.checkPreimageBindingBytesFor sp.flag bv := by
+                                                                                              cases pBlob with | mk d1 =>
+                                                                                              cases hB : Lower.checkPreimageBindingBytesFor sp.flag bv with | mk d2 =>
+                                                                                              rw [hB] at hBl
+                                                                                              exact congrArg ByteArray.mk (beq_iff_eq.mp hBl)
+                                                                                            have hAppE : ∀ xs ys : List StackOp, Emit.emitOps (xs ++ ys) = Emit.emitOps xs ++ Emit.emitOps ys := by
+                                                                                              intro xs ys; induction xs with
+                                                                                              | nil => simp [Emit.emitOps, ByteArray.empty_append]
+                                                                                              | cons x xs ih' => simp [Emit.emitOps, ih', ByteArray.append_assoc]
+                                                                                            have hEmitP : Emit.emitOpsFast pBody =
+                                                                                                Emit.emitOpsFast (foldPushRollPick pPreS ++ decoded ++ foldPushRollPick pPostS) := by
+                                                                                              rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+                                                                                                  ← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+                                                                                                  splitAtRawBytes_eq hSpP, hBlobEqP]
+                                                                                              rw [hAppE, hAppE, hAppE, hAppE]
+                                                                                              have hRaw : Emit.emitOps [.rawBytes (Lower.checkPreimageBindingBytesFor sp.flag bv)] =
+                                                                                                  Lower.checkPreimageBindingBytesFor sp.flag bv := by
+                                                                                                simp [Emit.emitOps, Emit.emitStackOp, ByteArray.append_empty]
+                                                                                              rw [hRaw, ← emitOps_structureFlatIfs hSPP, ← emitOps_structureFlatIfs hSPQ,
+                                                                                                  ← emitOps_foldPushRollPick pPreS, ← emitOps_foldPushRollPick pPostS,
+                                                                                                  hPushTx.emitEq]
+                                                                                            have hAllEmP : compEmittableOpsExt (foldPushRollPick pPreS ++ decoded ++ foldPushRollPick pPostS) = true := by
+                                                                                              rw [compEmittableOpsExt_append, compEmittableOpsExt_append,
+                                                                                                  hCleanP.1.1.1, hPushTx.emittable, hCleanP.1.1.2]; rfl
+                                                                                            exact ⟨_, by rw [hEmitP]; exact parseScript_emitOpsFast_of_compEmittableExt _ hAllEmP⟩
+                                                                      obtain ⟨opsP, hParseP⟩ := hParsePBody
+                                                                      have hGateRunEq :
+                                                                          Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast patchedOps) initialStack =
+                                                                          Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast pBody) initialStack := by
+                                                                        rw [hPatchedSplit]
+                                                                        exact runParsedBytes_paramGates_append_ok p m pBody opsP initialStack
+                                                                          hMLen hNotPR hParseP hGates
+                                                                      have hExecP := runParsedBytes_statefulCleanStack_exec_eq_ap_for bv pBody initTypes sp.flag
+                                                                        pPre pPost pPreS pPostS decoded pBlob initialStack
+                                                                        hCleanP hSpP hSPP hSPQ hPushTx hMatch0
+                                                                      have hCleanBase : checkStatefulCleanStackOpsFor bv baseFinalOps initTypes sp.flag = true := by
+                                                                        unfold checkStatefulCleanStackMethodFor at hCleanM
+                                                                        simp only [hDist, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0] at hCleanM
+                                                                        exact hCleanM
+                                                                      have hExecBase := runParsedBytes_statefulCleanStack_exec_eq_ap_for bv baseFinalOps initTypes sp.flag
+                                                                        basePreFin basePostFin basePreS basePostS decoded baseBlob initialStack
+                                                                        hCleanBase hSpB hSBP hSBQ hPushTx hMatch0
+                                                                      have hPreRunEq : runOps pPreS initialStack = runOps basePreS initialStack := by
+                                                                        rw [hPreUEq, hPreExp]
+                                                                        split
+                                                                        · exact runOps_stripCodeSeparators_eq basePreS initialStack
+                                                                        · rfl
+                                                                      have hPostRunEq :
+                                                                          (runOps pPreS initialStack >>= fun s1 =>
+                                                                            runOps decoded s1 >>= fun sMid =>
+                                                                              runOps pPostS sMid) =
+                                                                          (runOps basePreS initialStack >>= fun s1 =>
+                                                                            runOps decoded s1 >>= fun sMid =>
+                                                                              runOps basePostS sMid) := by
+                                                                        rw [hPreRunEq]
+                                                                        cases hR1 : runOps basePreS initialStack with
+                                                                        | error _ => rfl
+                                                                        | ok s1 =>
+                                                                            dsimp only [Bind.bind, Except.bind]
+                                                                            cases hR2 : runOps decoded s1 with
+                                                                            | error _ => rfl
+                                                                            | ok sMid =>
+                                                                                dsimp only [Bind.bind, Except.bind]
+                                                                                have hUPostEqBase : runOps uPostS sMid = runOps basePostS sMid := by
+                                                                                  rw [hPostExp]
+                                                                                  split
+                                                                                  · exact runOps_stripCodeSeparators_eq basePostS sMid
+                                                                                  · rfl
+                                                                                cases hSame : stackOpsEqC uPostS pPostS with
+                                                                                | true => rw [← stackOpsEqC_sound _ _ hSame, hUPostEqBase]
+                                                                                | false =>
+                                                                                    simp only [hSame, Bool.false_eq_true, ↓reduceIte] at hPinOK
+                                                                                    cases hSpPin : splitFlatAtActivePin uPostS with
+                                                                                    | none => simp [hSpPin] at hPinOK
+                                                                                    | some pair =>
+                                                                                        rcases pair with ⟨beforePin, afterPin⟩
+                                                                                        simp only [hSpPin, Bool.and_eq_true] at hPinOK
+                                                                                        have hU1 := stackOpsEqC_sound _ _ hPinOK.1
+                                                                                        have hP1 := stackOpsEqC_sound _ _ hPinOK.2
+                                                                                        have hR1U : runOps uPreS initialStack = .ok s1 := by
+                                                                                          rw [← hPreUEq, hPreRunEq, hR1]
+                                                                                        have hPinT := hPinTop uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid
+                                                                                          hPeelU hSpU hSUP hSUQ hSpPin hR1U hR2
+                                                                                        rw [hP1, ← hUPostEqBase, hU1]
+                                                                                        exact runOps_activePin_post_eq beforePin afterPin pinLen codePart sMid hLenLt hCodeLen hPinT
+                                                                      have hBvFlagFull : sp.bv = bv ∧ checkStatefulMethodFull p m = true := by
+                                                                        unfold checkStatefulMethodFor at hLowS
+                                                                        rw [hSplit] at hLowS
+                                                                        simp only [Bool.and_eq_true] at hLowS
+                                                                        have hBvEq : sp.bv = bv := by
+                                                                          have hB := hLowS.1.1
+                                                                          cases h1 : sp.bv <;> cases h2 : bv <;> simp [h1, h2] at hB <;> rfl
+                                                                        exact ⟨hBvEq, hLowS.2⟩
+                                                                      obtain ⟨hBvEq, hFullM⟩ := hBvFlagFull
+                                                                      have hPushTxFor : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded := by
+                                                                        rw [hBvEq]; exact hPushTx
+                                                                      have hBaseAcc := statefulMethod_core_acceptAgrees p m Γ0 codePart sp
+                                                                        decoded initialAnf initialStack
+                                                                        hFullM hSplit hΓ0 hPushTxFor hEntry
+                                                                      refine ⟨?_, fun sF hOk => hShapePBody sF (hGateRunEq ▸ hOk)⟩
+                                                                      unfold acceptAgreesClean
+                                                                      rw [hGateRunEq, hCleanPBody, hExecP]
+                                                                      have hRunEqFull :
+                                                                          runOps (pPreS ++ decoded ++ pPostS) initialStack =
+                                                                          runOps (basePreS ++ decoded ++ basePostS) initialStack := by
+                                                                        rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append,
+                                                                            Stack.Eval.runOps_append, Stack.Eval.runOps_append, hPreRunEq]
+                                                                        cases hR1 : runOps basePreS initialStack with
+                                                                        | error _ => rfl
+                                                                        | ok s1 =>
+                                                                            dsimp only
+                                                                            cases hR2 : runOps decoded s1 with
+                                                                            | error _ => rfl
+                                                                            | ok sMid =>
+                                                                                dsimp only
+                                                                                have hM := hPostRunEq
+                                                                                rw [hPreRunEq, hR1] at hM
+                                                                                dsimp only [Bind.bind, Except.bind] at hM
+                                                                                rw [hR2] at hM
+                                                                                exact hM
+                                                                      rw [hRunEqFull, ← hExecBase]
+                                                                      exact hBaseAcc
+
+/-- **Wave 95 (F7) Binding-Variant-Parametric Complete Single-Method Stateful Active-Pin `compileHexSafe`:**
+Covers BOTH `.lowS` (422B blob) AND `.all` (376B Chronicle v2 blob) with zero compiler axioms! -/
+theorem compileHexSafe_complete_stateful_acceptAgreesClean_for (bv : BindingVariant)
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (decoded : List StackOp) (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hVer : checkCompileHexCompleteStatefulFor bv p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag bv) decoded)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (compileHexStackOf p) = [sm] →
+      peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps decoded s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+        (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  unfold checkCompileHexCompleteStatefulFor at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      cases hAlign : checkCompileHexPinAligned p with
+      | false => simp [hWF, hAlign] at hVer
+      | true =>
+          simp only [hWF, hAlign, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub, hSplit] at hVer
+          cases hPubS : Emit.publicMethodsOf (compileHexStackOf p) with
+          | nil => rw [hPubS] at hVer; cases hVer
+          | cons sm restS =>
+              cases restS with
+              | cons _ _ => rw [hPubS] at hVer; cases hVer
+              | nil =>
+                  rw [hPubS] at hVer
+                  simp only [Bool.and_eq_true, decide_eq_true_eq] at hVer
+                  obtain ⟨⟨hLenLt, hArm⟩, hMinC⟩ := hVer
+                  have hMinStd : programMinimalSafe (compileHexStackOf p) = true := by
+                    rw [← programMinimalSafeC_eq]; exact hMinC
+                  obtain ⟨bytes, hHex, hMin⟩ :=
+                    compileHexSafe_activePin_minimalData p hex hCompileHex hMinStd hAlign
+                  have hBytesEq :
+                      bytes = Emit.appendBA (Pipeline.r010CodeSeparatorPrologue (compileHexStackOf p))
+                                (Emit.emitOpsFast (patchPinOps (compileHexPinLen p) sm.ops)) := by
+                    have hEq1 := compileHexSafe_extract_patched_bytes p hex hCompileHex hAlign
+                    rw [hEq1] at hHex
+                    injection hHex with hB; subst hB
+                    unfold Emit.emitFast patchPinStackProgram
+                    have hPubMap : Emit.publicMethodsOf
+                        { compileHexStackOf p with
+                          methods := (compileHexStackOf p).methods.map fun m' =>
+                            { m' with ops := patchPinOps (compileHexPinLen p) m'.ops } } =
+                        [{ sm with ops := patchPinOps (compileHexPinLen p) sm.ops }] := by
+                      unfold Emit.publicMethodsOf at hPubS ⊢
+                      rw [List.filter_map]
+                      have hComp : Emit.isPublicStackMethod ∘
+                          (fun m' : StackMethod => { m' with ops := patchPinOps (compileHexPinLen p) m'.ops }) =
+                          Emit.isPublicStackMethod := rfl
+                      rw [hComp, hPubS]; rfl
+                    rw [hPubMap]
+                  obtain ⟨hAcc, hShape⟩ :=
+                    completeStatefulArm_acceptAgreesClean_for bv p m sm Γ0 codePart sp decoded
+                      (compileHexPinLen p) initialAnf initialStack hArm hSplit hΓ0 hPushTx hEntry hGates
+                      hCodeLen hLenLt (fun uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid =>
+                        hPinTop sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid hPubS)
+                  have hRunEq : Pipeline.Soundness.runParsedBytes bytes initialStack =
+                      Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast (patchPinOps (compileHexPinLen p) sm.ops)) initialStack := by
+                    rw [hBytesEq]
+                    exact r010CodeSeparatorPrologue_runParsedBytes_eq _ _ _
+                  refine ⟨bytes, hHex, hMin, ?_, fun sF hOk => hShape sF (hRunEq ▸ hOk)⟩
+                  unfold acceptAgreesClean at hAcc ⊢
+                  rw [hRunEq]; exact hAcc
+
 /-- **Wave 48 Headline Theorem 6 (Structural Discharge of `PinTopIsCodePartLen`):** -/
 theorem pinTopIsCodePartLen_of_opSize
     (pre : List StackOp) (codePart : ByteArray) (sMid : StackState)

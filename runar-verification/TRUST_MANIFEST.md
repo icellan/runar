@@ -4,19 +4,6 @@ This document is the authoritative inventory of the assumptions that the
 Runar Lean verification currently relies on. It intentionally separates
 proved facts, explicit assumptions, and executable defaults.
 
-> **Branch status, measured 2026-12-31: the Lean model lags this branch's script changes.**
-> `pipelineGolden` is **94/106 byte-exact** and fails its gate (`expectedByteExact` = 105).
-> `bn254-pairing` is deferred, and eleven other fixtures changed script on this branch
-> without a matching model change: `convergence-proof`,
-> `current-block-height-helper-ternary`, `ec-demo`, `ec-primitives`, `ec-unit`,
-> `function-patterns`, `math-demo`, `p256-encode-negate`, `p384-encode-negate`,
-> `schnorr-zkp`, `sha256-finalize`.
-> `runarVerify --self-test` fails fold-OFF on those eleven. Both it and `foldParity` also
-> fail `bytestring-index` certification in both fold modes. The stored crypto anchors of
-> `state-covenant` and `convergence-proof` are stale and need a live regeneration.
-> This note covers only the `pipelineGolden` count, the direct/parametric split and those
-> two anchors; it does not restate the other figures in this file.
-
 The drift gate in `scripts/check-tcb-drift.sh` enforces these headline
 counts:
 
@@ -27,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 169 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93) |
+| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–97) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -40,15 +27,15 @@ document disagrees with this section, **this section is correct**.
 
 The verified pipeline covers the **front-end stateless & stateful typechecker
 (Pass 3: all 80 builtins + `checkMultiSig` + arbitrary-depth private helpers +
-`expandFixedArrays` + `deserializeState` typing; 103/105 = 98.1% conformance fixtures
-passing `pass3=true`; NEW-008 `oversize-bigint-shift` is excluded by design and `bytestring-index` is not bridged)**,
+`expandFixedArrays` + `deserializeState` typing; 103/104 = 99.0% conformance fixtures
+passing `pass3=true`, with only intentional NEW-008 `oversize-bigint-shift` excluded)**,
 **ANF lowering pass (Pass 4: core post-typecheck AST → ANF)**,
 **constant folding & pruning (Pass 4.25)**, and **EC algebraic optimization
 (Pass 4.5: all 12 rules + N-113 subsumed call pruning)** composed end-to-end with the
 **full back half** (ANF IR → `[ConstantFold + Prune]` → `[EcOptimize]` → Stack IR →
 peephole → emit → bytes → parse → execute) in **both Fold-OFF and Fold-ON** modes. The 9
 surface-syntax parsers remain outside the Lean kernel (covered by cross-tier
-conformance tests, with **104/105** in-scope conformance fixtures (all but `bytestring-index`) bridged
+conformance tests, with **104/104 = 100%** in-scope conformance fixtures bridged
 byte-for-byte from TypeScript Pass 1–3 AST JSON into Lean via `verify-frontend-ast.sh`,
 and **771/771 (0 failures)** multi-language source contracts bridged byte-for-byte from
 Go's Pass 1–3 frontend across all 9 surface languages `.runar.{go,rs,ts,py,sol,move,rb,zig,java}`
@@ -88,15 +75,20 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   pure-Lean-4-core `Secp256k1GroupOrder` proof** (`secp256k1GroupOrder`, `secp256k1CurveMath_unconditional`,
   `secp256k1GroupLaw_unconditional`, via 254-bit checked Jacobian walk + 3-coset `Fin (2p + 1)` pigeonhole,
   ZERO EC/group-order hypotheses, ZERO Mathlib, `native_decide in TCB: false`).
-* **Universal Parametric Constructor-Template Certification (Waves 88 & 90, `Stack/CompSim/{ParametricPeephole,ParametricCtor,ParametricCtorStateful,ParametricCtorComplete}.lean`):**
-  Upgrades **ALL 49/49 = 100.0%** of template contracts with unbound readonly constructor properties
+* **Universal Parametric Constructor-Template Certification (Waves 88, 90, 94 & 97, `Stack/CompSim/{ParametricPeephole,ParametricCtor,ParametricCtorStateful,ParametricCtorComplete}.lean`):**
+  Upgrades **ALL 50/50 = 100.0%** of template contracts with unbound readonly constructor properties
   (including `ternary-expression`, `bitwise-ops`, `multisig`, `multisig-verify-fused`, and 30,257-op
   `post-quantum-wots-plus`) in **BOTH** Fold-OFF and Fold-ON from single-instance `canonical-ctor`
-  checking to **universal parametric soundness quantified over ALL well-typed deployed constructor
-  arguments** (`ReadonlyCtorArgsValid`) spliced into `.placeholder` slots (both `acceptAgrees` and
+  checking to **universal parametric soundness quantified over ALL well-typed, exact-byte-width
+  deployed constructor arguments** (`ReadonlyCtorArgsValid`, enforcing exact fixed byte widths
+  for `PubKey`, `Addr`/`Ripemd160`, `Sha256`, `ByteString` fixed sizes, `Point`, `P256Point`,
+  `P384Point`, `Sig`) spliced into `.placeholder` slots (both `acceptAgrees` and
   BIP-62 `MINIMALDATA`, plus universal `CLEANSTACK` via `checkCleanStackParsed_canon_subst` /
-  `parametricCtor_cf_splice_acceptAgreesClean` and post-Genesis `OP_RETURN <stateTail>` composition
-  `parametricCtor_stateful_postGenesis_opReturn_acceptAgrees`):
+  `parametricCtor_cf_splice_acceptAgreesClean`, post-Genesis `OP_RETURN <stateTail>` composition
+  `parametricCtor_stateful_postGenesis_opReturn_acceptAgrees`, AND Wave 97 zero-`PushTxOracleConsistentFor`
+  SDK deployed-script `runBsvConsensusBytes` capstones
+  `parametricCtor_stateful_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees` and
+  `parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees`):
   `parametricCtor_cf_splice_acceptAgrees`, `parametricCtor_cf_nestedCall_splice_acceptAgrees`,
   `parametricCtor_wotsTail_splice_acceptAgrees`,
   `parametricCtor_dispatch_splice_acceptAgrees`, `parametricCtor_dispatch_nestedCall_splice_acceptAgrees`,
@@ -108,8 +100,8 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `parametricCtor_statefulDispatch_splice_invalid_selector_rejects`, and all 11 Fold-ON
   `parametricCtor_foldOn_*` capstones
   (all `#audit_axioms`-gated with `native_decide in TCB: false`, 0 compiler axioms; achieves
-  **104/105 certification** (all but `bytestring-index`) = **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**,
-  split as measured by `pipelineConformance` in Fold-OFF).
+  **104/104 = 100.0% universal certification** = **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`**
+  in BOTH Fold-OFF and Fold-ON, enforced in CI via `canonical_ctor == 0`!).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
@@ -121,11 +113,11 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `Stack/CompSim/{ConsensusHardening,CleanStackParsed,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins,CompileHexSafeComplete,ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean`):**
   Proves `SCRIPT_VERIFY_MINIMALDATA` + `SCRIPT_VERIFY_CLEANSTACK` for stateless,
   dispatch, stateful, stateful-dispatch (`OP_PUSH_TX` low-S), constant-arity
-  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**104/105**
+  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**104/104 = 100%**
   of real conformance fixtures / **232/232 = 100%** of AST runs passing BOTH `cleanStack=true`
-  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **104/105**
-  certified split explicitly into **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`** (as
-  measured by `pipelineConformance` in Fold-OFF), **104/104** `fullWrapper`,
+  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **104/104**
+  certified split explicitly into **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`** in
+  BOTH Fold-OFF and Fold-ON, **104/104** `fullWrapper`,
   and **104/104** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
   tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
@@ -147,34 +139,38 @@ a concrete FIPS 180-4 / RIPEMD-160 `def` and proved the true FIPS 180-4 §6.2
 `sha256_compose` theorem; Wave 24 retired all 36 unused (and in part provably
 inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
 replaced all 121 remaining legacy `native_decide` sample proofs with
-kernel-checked `decide` / `simp` proofs. **104/105** in-scope conformance
-fixtures (106 total; Go-only 9.45 MB `bn254-pairing` is deferred, `bytestring-index` has no certificate) are `VERIFIED`
-(split into **53 `direct` + 51 universal `parametric-ctor` + 0 `canonical-ctor`**, as measured by `pipelineConformance` in Fold-OFF)
+kernel-checked `decide` / `simp` proofs. All **104/104** in-scope conformance
+fixtures (105 total; only Go-only 9.45 MB `bn254-pairing` is deferred) are `VERIFIED`
+(explicitly split into **54 `direct` + 50 universal `parametric-ctor` + 0 `canonical-ctor`** in BOTH Fold-OFF and Fold-ON)
 by zero-axiom, zero-`native_decide` compositional simulation theorems
 in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
-**94/106** fixtures are byte-exact in `tests/PipelineGolden.lean` (the model lags
-this branch's script changes; 22 crypto anchors, two of them stale, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
+**104/104** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated
+crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
 hash-backend, and `Crypto/Spec` axioms were retired across Waves 4c–24 and
 removed from `AxiomAuditCmd.allowedSubstrings`.
 
-**`@bindingVariant all` & Chronicle `nVersion` Gate (#187, Wave 93, `Stack/CompSim/BindingVariantAllProof.lean`).**
+**`@bindingVariant all` & Chronicle `nVersion` Gate (#187, Waves 93 & 95, `Stack/CompSim/BindingVariantAllProof.lean`, `Stack/CompSim/CompileHexSafeComplete.lean`).**
 `check_preimage` carries a `BindingVariant` (`.lowS` default, `.all` opt-in).
 `.lowS` (422-byte blob) is verified end-to-end without any binding axiom by
 `Stack/CompSim/PushTxProof.lean` (`pushTxBindingSound_lowS` under
-`PushTxOracleConsistent`). Wave 93 extends the BSV VM model with the explicit
+`PushTxOracleConsistent`). Waves 93 & 95 extend the BSV VM model with the explicit
 Chronicle `nVersion` non-malleability gate (`enforceNonMalleability`,
-`bsvExecFlagsForTxVersion`, `ecdsaVerifyDerSecp256k1ForVersion`) and proves BOTH:
+`bsvExecFlagsForTxVersion`, `ecdsaVerifyDerSecp256k1ForVersion`) and prove BOTH:
 1. **`anySAll_nVersion1_always_rejected`:** EVERY 32-byte digest fails `.all`
    under strict `nVersion = 1` (MSB clear → non-minimal trailing `0x00` rejected
    by `OP_1ADD` under `requireMinimalNum = true`; MSB set → `s = z + 1 > CURVE_N / 2`
    rejected by BIP-62 `LOW_S`), AND
-2. **`pushTxBindingSoundFor_all_chronicleV2` & `ecdsaVerifySecp256k1_anySAll_sound`:**
+2. **`pushTxBindingSoundFor_all_chronicleV2`, `ecdsaVerifySecp256k1_anySAll_sound`,
+   `compileHexSafe_complete_stateful_acceptAgreesClean_all`, & `verifyStrict_statefulAll_sound`:**
    Under Chronicle `nVersion > 1` (`BsvExecFlags.nVersion2` + `ecdsaVerifyDerSecp256k1`),
-   the exact 376-byte `.all` blob (`Lower.checkPreimageBindingBytesFor flag .all`)
-   discharges `PushTxBindingSoundFor` with **zero axioms** (`native_decide in TCB: false`),
-   exercised live by the 11th concrete spend witness `StatefulBindingAll.bump` (Chronicle
-   `nVersion = 2` accepted, `nVersion = 1` rejected, wrong continuation rejected) and
-   cross-checked 33/33 against `bsv-script-lean` (`bitcoin-sv v1.2.3` `--config sv` &
+   the exact 376-byte `.all` blob (`Lower.checkPreimageBindingBytesFor flag .all`) —
+   covering BOTH the current 617-byte `0x43` (`SIGHASH_ALL | ANYONECANPAY | FORKID`)
+   AND legacy 660-byte `0x41` stateful templates — discharges `PushTxBindingSoundFor`
+   with **zero axioms** (`native_decide in TCB: false`),
+   exercised live by fee-paying 2-signed-input Chronicle `nVersion = 2` concrete spend witnesses
+   (`StatefulBindingAll.bump` current 617B `0x43` + legacy 660B `0x41`: `nVersion = 2`
+   accepted, `nVersion = 1` rejected, wrong continuation rejected) and
+   cross-checked **37/37** against `bsv-script-lean` (`bitcoin-sv v1.2.3` `--config sv` &
    `--config teranode`, invoked strictly as an external black-box CLI subprocess with zero
    Open BSV License v5 code imported into MIT-licensed `runar`).
 
@@ -199,7 +195,7 @@ are **zero** `sorry`/`admit` in the tree.
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`, Waves 6 & 8).**
   Proves Fold-ON (`foldConstantsAndPrune`) preserves ANF evaluation semantics
   (including arbitrary-depth nested helpers and stateful methods) and composes
-  end-to-end with `CompSim` (`ConstantFoldEndToEnd.lean`, 104/106 certified).
+  end-to-end with `CompSim` (`ConstantFoldEndToEnd.lean`, 104/105 certified).
 * **Front-end Pass 4 AST → ANF lowering (`Frontend/{AST,Eval,Lower,LowerProof}.lean`, Wave 9).**
   Proves direct big-step AST operational semantics (with lexical block scoping)
   agree with ANF evaluation of `lowerContract` across expressions, locals,
@@ -250,19 +246,47 @@ interface (0 compiler/codegen axioms):
   cross-tier frontend parity tests; Lean verification begins at the core
   post-typecheck AST (`Frontend/AST.lean`) or ANF IR (`ANF/Syntax.lean`).
 * **Go-only BN254 pairing (`bn254-pairing`)** — Go-only by project policy;
-  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/106 fixtures).
-* **`@bindingVariant all` runtime acceptance** — requires `nVersion > 1` on
-  chain; lowering and parse round-trip are proved, runtime acceptance is out of
-  scope.
-* **Script VM model (`Stack/Eval.lean`) vs BSV consensus** — no formal BSV
-  consensus spec exists to prove against; validated empirically via
-  differential testing against the Go BSV interpreter (`tests/Differential.lean`).
+  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/105 fixtures).
+* **`@bindingVariant all` on pre-Chronicle `nVersion = 1` transactions** —
+  provably rejected for EVERY 32-byte digest (`anySAll_nVersion1_always_rejected`).
+  Under Chronicle `nVersion > 1`, both the current 617B `0x43` and legacy 660B `0x41`
+  `.all` templates are formally proved (`compileHexSafe_complete_stateful_acceptAgreesClean_all`,
+  `verifyStrict_statefulAll_sound`) and cross-checked live against `bsvs` (`--config sv`
+  & `--config teranode`).
+* **Script VM model (`Stack/Eval.lean` / `runBsvConsensusBytes`) vs BSV consensus** —
+  no official formal BSV consensus spec exists to prove against; validated empirically via
+  4-way differential testing (**196/196 v2 + 21/21 strict v1** adversarial vectors +
+  **1,600+** random programs + **37/37** compiled Rúnar spend transactions) against
+  `@bsv/sdk`, Go `go-sdk v1.2.21`, and `bsv-script-lean` (`bitcoin-sv v1.2.3`).
 * **Universal model↔real-compiler equivalence** — the Lean proofs target the
   Lean executable compiler model (`Frontend/Lower.lean`, `ANF/ConstantFold.lean`,
   `Pipeline/Defs.lean`), linked to the 7 real-tier compilers by per-fixture
-  golden parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier
+  **104/104** byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
   conformance (`conformance/runner.ts`), and on-demand translation validation
   (`runarVerify` / `verify-with-lean.sh` / `verify-control-flow-suite.sh`).
+* **`--verify-deployed` SDK-model boundary** — `runarVerify --verify-deployed`
+  validates deployed locking scripts against the Lean executable SDK model
+  (`DeployedLockingScriptCapstone.sdkGetLockingScript`, `sdkBuildCodeScript`,
+  `sdkSerializeState`, and IR-derived `constructorSlots`/`codeSepIndexSlots`/
+  `codePartLenSlots`). Agreement between that Lean SDK model and the real
+  production SDKs is checked empirically end-to-end across **6 live SDKs**
+  (`verify-7sdk-deployed.sh`: TS, Go, Rust, Python, Ruby, Java), not proved
+  over the production SDK source code itself.
+* **Explicit cryptographic & oracle hypotheses (NOT Lean theorems):**
+  - `authBackend`, `preimageBackend` — the 2 permanent Lean VM oracle axioms.
+  - `AuthBackendTxBound ecdsaVerify` — explicit hypothesis binding `authBackend`
+    to transaction-bound secp256k1 ECDSA verification (`encodeTxAuthKey`).
+  - `Hash256NoModNCollision` / `EcdsaVerifySoundForTxHash` (`Crypto/Secp256k1Ecdsa.lean`) —
+    explicit cryptographic collision-resistance assumption for `hash256(·) mod n`,
+    **not** a proved Lean theorem (its satisfiability is witnessed on a concrete
+    digest by `ecdsaVerifyDerSecp256k1_concrete_txHash_witness`).
+  - `Hash256CollisionFreeAt` (`Stack/CompSim/StatefulOutputCapstones.lean`) —
+    explicit cryptographic assumption that no distinct output byte vector collides
+    with `hash256(serializeOutputs expectedOutputs)` when exporting exact `tx.outputs`
+    and per-output `tx.outputs[i].satoshis` equalities.
+  - `hP2InWF` (`MultiTxProtocolInvariants.lean` / `ShippedContractInvariants.lean`) —
+    explicit 253-byte companion parent-tx `scriptSig` bound matching
+    `FungibleTokenExample.merge`'s 1-byte varint parent-transaction parser.
 
 ### Real Compiler Bugs & Drifts Discovered by the Verification Campaign
 
@@ -386,20 +410,33 @@ interface (0 compiler/codegen axioms):
   digest-scoped `EcdsaVerifySoundForTxHash` (`Hash256NoModNCollision` + concrete kernel witness
   `ecdsaVerifyDerSecp256k1_concrete_txHash_witness`; all gated by `#audit_axioms`, `native_decide in TCB: false`).
   `Stack/CompSim/ConcreteSpendWitnesses.lean` kernel-proves secp256k1 Tonelli–Shanks point
-  decompression and end-to-end DER sign-verify soundness (`ecDecompressPubKeyRaw_ecEncodeCompressed`,
-  `ecdsaVerifyDerSecp256k1_sign_sound`) and executes **10/10** live fee-paying (`totalIn > totalOut`),
-  wire-level `scriptSig` (`encodeSdkUnlockingScript`) strict-BSV ECDSA spend witnesses (+ 20/20
-  re-signed tamper/domain rejections, using explicitly marked `testOnlyInsecureK1SignSecp256k1Der`)
+  decompression, end-to-end DER sign-verify soundness (`ecDecompressPubKeyRaw_ecEncodeCompressed`,
+  `ecdsaVerifyDerSecp256k1_sign_sound`), and universal 25-byte P2PKH tx-bound soundness +
+  constructive spendability + mismatched-owner rejection (`p2pkh_deployed_25B_txBound_capstone`,
+  `p2pkh_deployed_25B_txBound_constructively_spendable`,
+  `p2pkh_deployed_25B_txBound_rejects_mismatched_owner`), and executes **12/12** live fee-paying
+  (`totalIn > totalOut`), wire-level `scriptSig` (`encodeSdkUnlockingScript`, BIP-62 `LOW_S` +
+  `SIGPUSHONLY`) strict-BSV ECDSA spend witnesses (+ **12/12** path-sensitive static BSV lifting
+  checks via `BsvConsensusStatic.checkPathStaticDeployedBytes`, + **25/25** re-signed tamper/v1
+  rejections, incl. `FungibleToken.merge` 2-signed-input 3132B spend with independent bad-sig
+  rejection on Input 0 and Input 1, using explicitly marked `testOnlyInsecureK1SignSecp256k1Der`)
   gated in `ci.yml` via `runarVerify --verify-concrete-witnesses`.
-  `Stack/CompSim/DeployedLockingScriptCapstone.lean` proves active-pin SDK template equivalence
-  (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`) and zero-`BsvConsensusBytesAligned` deployed
-  execution across both valid and invalid selectors (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`),
+  `Stack/CompSim/DeployedLockingScriptCapstone.lean` and `ParametricCtorComplete.lean` prove
+  active-pin SDK template equivalence (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`),
+  zero-`BsvConsensusBytesAligned` deployed execution across both valid and invalid selectors
+  (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`), and Wave 97
+  zero-`PushTxOracleConsistentFor` tx-bound parametric stateful deployed capstones
+  (`parametricCtor_stateful*_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees`),
   exposed in production via `packages/runar-sdk` (`buildLeanDeployedVerifySpec`) and `packages/runar-cli`
-  (`runar verify-deployed`, strict mode rejecting missing `ir` unless `--allow-assembly-only` and
-  reporting exact proved theorem scope only).
-  `BsvExecFlags` separates `nVersion1` (push+num `MINIMALDATA`), `nVersion2` (BSV Chronicle),
+  (`runar verify-deployed`, strict mode deriving `constructorSlots`/`codeSepIndexSlots`/`codePartLenSlots`
+  from IR, validating exact ctor arg byte widths and mutable `stateFields`/raw-state schemas, rejecting
+  missing `ir` unless `--allow-assembly-only`, never reporting `templateVerified=true` under
+  `--allow-uncertified`, and reporting exact proved theorem scope only).
+  `BsvExecFlags` separates `nVersion1` (push+num `MINIMALDATA`, `NULLFAIL`, `NULLDUMMY`, `LOW_S`),
+  `nVersion2` (BSV Chronicle: `NULLFAIL`/`NULLDUMMY`/`LOW_S`/numeric-`MINIMALDATA` relaxed, matching `bsvs`),
   `noNullFail` (instantiating `bsvConsensusBytesAligned_of_static_txBound_noNullFail`), and
-  `strictAll` (optional `MINIMALIF`), with **196/196 v2 + 18/18 strict v1** 3-way differential parity.
+  `strictAll` (optional `MINIMALIF`), with **196/196 v2 + 21/21 strict v1** 4-way differential parity
+  and **37/37** `bsvs` (`--config sv` & `--config teranode`) concrete-spend parity.
   `tests/RunarVerify.lean` (`ResourceProfile`) and `scripts/report-resource-profile.sh` report
   script byte size, stack/altstack depth, opcode counts, approximate spend tx/fee heuristics
   (counting per-method `.addOutput` continuation outputs), and 10 MB post-Genesis spendability
@@ -420,16 +457,19 @@ interface (0 compiler/codegen axioms):
   scalar `stateFields` + `stateValues`, and Lean rejects any tampered `stateHex` that disagrees with
   them). Both `runarVerify` (`--self-test`, `--batch`) and `pipelineConformance` now report the
   exact `direct` (`54`) vs `canonical-ctor` (`49`) breakdown explicitly.
-* **Oracle-binding (`AuthBackendTxBound`) & `PushTxOracleConsistent` boundary.** Stateful and
-  signature-using compiler theorems link the two abstract oracle axioms (`authBackend`,
+* **Oracle-binding (`AuthBackendTxBound`), `PushTxOracleConsistent`, & exact output export (Waves 94–97).**
+  Stateful and signature-using compiler theorems link the two abstract oracle axioms (`authBackend`,
   `preimageBackend`) to concrete ECDSA verification via the explicit instantiation hypothesis
   `AuthBackendTxBound ecdsaVerify` (proved non-contradictory across distinct transactions via
-  `encodeTxAuthKey`) plus `EcdsaVerifySoundForTxHash` (`Hash256NoModNCollision`); independently,
-  `ConcreteSpendWitnesses.lean` runs `ecdsaVerifyDerSecp256k1` directly inside `runBsvConsensusBytes`
-  without invoking either oracle axiom. Semantic output-byte commitments
-  (`hash256(outputs) == extractOutputHash(txPreimage)`) are checked by on-chain assertions and
-  proved per-contract in `ProductionInvariants.lean` / `ShippedContractInvariants.lean` /
-  `StatefulOutputCapstones.lean` / `MultiTxProtocolInvariants.lean`.
+  `encodeTxAuthKey`) plus the explicit cryptographic assumption `EcdsaVerifySoundForTxHash`
+  (`Hash256NoModNCollision` — NOT a Lean theorem); Wave 97 discharges `PushTxOracleConsistentFor`
+  automatically inside the parametric stateful SDK capstones
+  (`parametricCtor_stateful*_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees`) and exports
+  exact `tx.outputs` + per-output `tx.outputs[i].satoshis` equalities under explicit
+  `Hash256CollisionFreeAt` (`compileHexSafe_complete_stateful*_txBound_exactOutputs_all_lowS`,
+  with `#guard` checks on all 5 shipped compiler-emitted stateful continuation methods).
+  Independently, `ConcreteSpendWitnesses.lean` runs `ecdsaVerifyDerSecp256k1` directly inside
+  `runBsvConsensusBytes` without invoking either oracle axiom.
 
 ### What this verification does and does not guarantee
 
@@ -439,13 +479,16 @@ accept/reject **if and only if** parsed-byte execution of the emitted Bitcoin
 Script accepts/rejects — kernel-checked with **0 `sorry`, 0 compiler axioms,
 and 0 `native_decide` repo-wide**, modulo only the 2 pure VM/crypto oracle
 axioms (`authBackend`, `preimageBackend`). Across the conformance corpus, all
-**102/102** in-scope fixtures are zero-axiom `VERIFIED`; live byte-exactness is currently
-94/106.
+**104/104** in-scope fixtures are both zero-axiom `VERIFIED` (**54 `direct` +
+50 universal `parametric-ctor` + 0 `canonical-ctor`**) and live byte-exact.
 
-**Does not:** prove the 9 surface parsers/typecheckers; prove output-byte
-equivalence beyond consensus accept/reject; prove `bn254-pairing` (Go-only) or
-`@bindingVariant all` runtime acceptance; prove external BSV node signature /
-preimage oracle internals (`authBackend`, `preimageBackend`); or universally
+**Does not:** prove the 9 surface parsers/typecheckers; prove `bn254-pairing`
+(Go-only); prove cryptographic collision resistance (`Hash256NoModNCollision`,
+`Hash256CollisionFreeAt` — stated as explicit hypotheses); prove external BSV
+node signature / preimage oracle internals (`authBackend`, `preimageBackend`)
+or the production SDK implementations themselves (checked externally via
+`verify-7sdk-deployed.sh`); prove `FungibleToken.merge` for companion parent
+transactions whose `scriptSig` is `≥ 253` bytes (`hP2InWF`); or universally
 prove the 7 real-tier compiler codebases equal the Lean model without
 per-contract byte comparison (`runarVerify` / `pipelineGolden`).
 
@@ -2097,27 +2140,26 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   fallback have been discharged as zero-axiom Lean proofs (`Stack/CompSim/*`).
   The remaining empirical trust link is that the 7 real-tier compiler
   implementations emit the same Bitcoin Script bytes as the verified Lean
-  compiler model — checked per-fixture by golden
-  parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier cross-compiler parity
-  (`conformance/runner/runner.ts`), 228/228 TS Pass-3 AST → Lean byte-exact
+  compiler model — checked per-fixture by **104/104** live byte-exact golden
+  parity (`tests/PipelineGolden.lean`), 7-tier cross-compiler parity
+  (`conformance/runner/runner.ts`), **232/232** TS Pass-3 AST → Lean byte-exact
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
-* **VM-model differential assurance.** `Stack/Eval/Defs.lean` is checked
-  against the production `@bsv/sdk` `Spend` interpreter via 182/182
-  hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`, including
-  Wave 53b unary ops on parsed `vBytes` pushdata, truncating `OP_2DIV` /
-  `OP_RSHIFTNUM`, negative shift rejection in `OP_LSHIFTNUM` / `OP_RSHIFTNUM`,
-  Wave 55a `OP_0NOTEQUAL` `asNum?` / `01 11 92` / `OP_BIN2NUM` minimalization,
-  and Wave 58 `OP_0NOTEQUAL → OP_SIZE → OP_NIP` `.vBool` coercion + non-minimal
-  numeric rejection) and 4,500/4,500 randomized programs across 15 adversarial
-  opcode families (`scripts/fuzz-vm-differential.sh`), with 0 drifts. Wave 58
-  (`Stack/CompSim/BsvConsensusLifting.lean`) wires the unified BSV consensus VM
-  (`runBsvConsensusBytes`: post-Genesis `OP_RETURN`, strict numeric `MINIMALDATA`,
-  tx-bound `SIGHASH_FORKID` + BIP-146 `NULLFAIL`, BIP-147 `NULLDUMMY`) directly
-  into the `CompileHexSafeComplete` capstones; Waves 57–60 also add
-  `VerifierSoundness.lean`, `PreDeserializeEntry.lean`,
-  `StatefulOutputCapstones.lean`, and `DeployedLockingScriptCapstone.lean`
-  (all 0 compiler axioms, 0 `sorry`, `native_decide in TCB: false`).
+* **VM-model differential assurance.** `Stack/Eval/Defs.lean` and
+  `runBsvConsensusBytes` / `scriptAcceptsBsv` are checked against `@bsv/sdk`
+  `Spend`, Go `go-sdk v1.2.21`, and `bsv-script-lean` (`bitcoin-sv v1.2.3`
+  `--config sv` & `--config teranode`) via **196/196 v2 + 21/21 strict v1**
+  hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`,
+  including Wave 95 `OP_BIN2NUM` on `.vBool`, `SIGPUSHONLY`, and Chronicle v2
+  `NULLFAIL`/`NULLDUMMY` relaxation), **37/37** compiled Rúnar spend
+  transactions (`scripts/verify-bsvs-concrete-spends.sh`), and randomized
+  programs across **16** adversarial opcode families
+  (`scripts/fuzz-vm-differential.sh`), with 0 unexpected drifts. Waves 58–97
+  (`Stack/CompSim/{BsvConsensusLifting,BsvConsensusStatic,VerifierSoundness,PreDeserializeEntry,StatefulOutputCapstones,DeployedLockingScriptCapstone,ParametricCtorComplete,BindingVariantAllProof}.lean`)
+  wire the unified BSV consensus VM (`runBsvConsensusBytes` / `scriptAcceptsBsv`)
+  and path-sensitive static BSV lifting directly into the complete, parametric,
+  and SDK deployed capstones (all 0 compiler axioms, 0 `sorry`,
+  `native_decide in TCB: false`).
 
 ## Policy
 

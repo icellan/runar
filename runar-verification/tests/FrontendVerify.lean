@@ -25,6 +25,7 @@
 
 import RunarVerification.Frontend.LowerProof
 import RunarVerification.Frontend.StatefulProof
+import RunarVerification.Frontend.FullPipelineCapstone
 import RunarVerification.Frontend.Pass3Verify
 import RunarVerification.Frontend.Pass3MethodsVerify
 import RunarVerification.Frontend.StatefulPass3Verify
@@ -33,6 +34,7 @@ import RunarVerification.Frontend.Json
 import RunarVerification.ANF.EcOptimize
 import RunarVerification.Stack.CompSim.ConsensusHardening
 import RunarVerification.Stack.CompSim.CleanStackParsed
+import RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified
 import RunarVerification.Stack.CompSim.StatefulConsensusHardening
 
 open RunarVerification
@@ -44,6 +46,25 @@ open RunarVerification.Stack.Eval
 open RunarVerification.Stack.CompSim
 open RunarVerification.Frontend
 open RunarVerification.Frontend.Json
+
+/-- Wave 94 (F3): Compile-time existence check for EVERY theorem label emitted by `FrontendVerify`. -/
+private theorem frontendTheoremExistenceChecks : True := by
+  let _ := @RunarVerification.Frontend.ast_to_script_cf_acceptAgrees
+  let _ := @RunarVerification.Frontend.ast_to_script_foldOn_cf_acceptAgrees
+  let _ := @RunarVerification.Frontend.ast_to_script_dispatch_acceptAgrees
+  let _ := @RunarVerification.Frontend.ast_to_script_foldOn_dispatch_acceptAgrees
+  let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_ecOpt_cf_acceptAgrees
+  let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_foldOn_ecOpt_cf_acceptAgrees
+  let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_ecOpt_dispatch_acceptAgrees
+  let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_foldOn_ecOpt_dispatch_acceptAgrees
+  let _ := @RunarVerification.Frontend.ast_to_script_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.Frontend.ast_to_script_foldOn_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.Frontend.ast_to_script_statefulDispatch_acceptAgrees_lowS
+  let _ := @RunarVerification.Frontend.ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS
+  let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_ecOpt_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified.pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified.pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS
+  trivial
 
 /-- Wave 86: Explicit, narrow allowlist of contracts intentionally excluded from strict
 Pass-3 typecheck enforcement (`OversizeBigintShift` tests NEW-008 bigint bitwise shift
@@ -281,11 +302,11 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               | false, false, false => "ast_to_script_stateful_acceptAgrees_lowS"
               | false, true,  false => "ast_to_script_ecOpt_stateful_acceptAgrees_lowS"
               | true,  false, false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
-              | true,  true,  false => "ast_to_script_foldOn_ecOpt_stateful_acceptAgrees_lowS"
+              | true,  true,  false => "pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS"
               | false, false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
-              | false, true,  true  => "ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS"
+              | false, true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
               | true,  false, true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
-              | true,  true,  true  => "ast_to_script_foldOn_ecOpt_statefulDispatch_acceptAgrees_lowS"
+              | true,  true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then

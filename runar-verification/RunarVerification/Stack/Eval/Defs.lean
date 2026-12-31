@@ -811,6 +811,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
               -- (`vBigint 0` takes the `asBytes?` arm above and decodes to 0).
               match v with
               | .vBigint i => .ok (s'.push (.vBigint i))
+              | .vBool b   => .ok (s'.push (.vBigint (if b then 1 else 0)))
               | _          => .error (.typeError "OP_BIN2NUM: not bytes")
   | "OP_NUM2BIN" =>
       match popN s 2 with
