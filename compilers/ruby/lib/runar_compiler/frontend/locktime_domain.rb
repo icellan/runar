@@ -300,13 +300,16 @@ module RunarCompiler
           # caller (inlined, this.height() IS its returned expression). A bare
           # h(...) naming a private method is that helper too (F-0175), as the
           # ANF lowerer resolves it.
+          # The argument levels are computed once for both readings: computing
+          # them again for the builtin doubled the work per nesting level (#326).
+          levels = (e.args || []).map { |a| expr_level(a, names, helper_return) }
           name = helper_call_name(e)
-          lv = (helper_return.call(name, (e.args || []).map { |a| expr_level(a, names, helper_return) }) if name && helper_return)
+          lv = (helper_return.call(name, levels) if name && helper_return)
           if !lv.nil?
             lv
           elsif e.callee.is_a?(Identifier)
             # A builtin (identifier callee) derives from its arguments.
-            any.call(*(e.args || []))
+            levels.any? { |l| l != NONE } ? DERIVED : NONE
           else
             NONE
           end

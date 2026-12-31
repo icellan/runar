@@ -454,14 +454,14 @@ function exprLevel(e: Expression, names: Map<string, number>, helperReturn?: Hel
       // no pin, and any timestamp-domain nLockTime passed a height gate. A
       // bare `h(...)` naming a private method is that helper too (F-0175),
       // as the ANF lowerer resolves it.
+      // The argument levels are computed once for both readings: computing
+      // them again for the builtin doubled the work per nesting level (#326).
+      const levels = e.args.map((a) => exprLevel(a, names, helperReturn));
       const name = helperCallName(e);
-      const lv =
-        name !== undefined && helperReturn !== undefined
-          ? helperReturn(name, e.args.map((a) => exprLevel(a, names, helperReturn)))
-          : undefined;
+      const lv = name !== undefined && helperReturn !== undefined ? helperReturn(name, levels) : undefined;
       if (lv !== undefined) return lv;
       // A builtin (identifier callee) derives from its arguments.
-      if (e.callee.kind === 'identifier') return any(...e.args);
+      if (e.callee.kind === 'identifier') return levels.some((l) => l !== NONE) ? DERIVED : NONE;
       return NONE;
     }
     default:
