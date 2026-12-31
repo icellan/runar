@@ -50,14 +50,20 @@ func blockCompiles(t *testing.T) *atomic.Int32 {
 	return started
 }
 
+// waitForFreeSlots takes every slot and gives them back: that proves they are
+// free, and orders the finished compiles before the caller restores the hooks.
 func waitForFreeSlots(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(compileSlots) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d compile slots still held", len(compileSlots))
+	deadline := time.After(5 * time.Second)
+	for i := 0; i < maxConcurrentCompiles; i++ {
+		select {
+		case compileSlots <- struct{}{}:
+		case <-deadline:
+			t.Fatalf("%d compile slots still held", len(compileSlots)-i)
 		}
-		time.Sleep(time.Millisecond)
+	}
+	for i := 0; i < maxConcurrentCompiles; i++ {
+		<-compileSlots
 	}
 }
 
