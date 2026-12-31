@@ -1268,16 +1268,11 @@ class _ValidationContext:
         elif isinstance(stmt, ForStmt):
             self._validate_for_statement(stmt)
         elif isinstance(stmt, ExpressionStmt):
-            # F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
-            e = stmt.expr
-            if _drops_comparison(e):
+            # F-0717: only a call, `++` or `--` does something as a statement.
+            if _drops_comparison(stmt.expr):
                 self._add_error("comparison has no effect; did you mean assert(a == b)?", loc=stmt.source_location)
-            elif stmt.source_location.file.lower().endswith((".runar.go", ".runar.java", ".runar.zig")) and (
-                (isinstance(e, BinaryExpr) and e.op in ("===", "!==", "<", "<=", ">", ">=", "&&", "||"))
-                or (isinstance(e, UnaryExpr) and e.op == "!")
-            ):
-                self._add_error("a condition used as a statement checks nothing: assert it or remove it",
-                                loc=stmt.source_location)
+            elif not isinstance(stmt.expr, (CallExpr, IncrementExpr, DecrementExpr)):
+                self._add_error("expression value has no effect; assert it or remove it", loc=stmt.source_location)
             self._validate_expression(stmt.expr)
         elif isinstance(stmt, ReturnStmt):
             if stmt.value is not None:

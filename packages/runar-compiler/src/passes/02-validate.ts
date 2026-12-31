@@ -1178,7 +1178,7 @@ function validateAsmUsage(method: MethodNode, ctx: ValidationContext): void {
 // ---------------------------------------------------------------------------
 
 const UNUSED_COMPARISON = 'comparison has no effect; did you mean assert(a == b)?';
-const UNUSED_CONDITION = 'a condition used as a statement checks nothing: assert it or remove it';
+const UNUSED_VALUE = 'expression value has no effect; assert it or remove it';
 
 /** A comparison whose result is lost when `e` is a statement, also under `!` or at the end of `&&` / `||` (F-0717). */
 function dropsComparison(e: Expression): boolean {
@@ -1188,10 +1188,9 @@ function dropsComparison(e: Expression): boolean {
   return ['===', '!==', '<', '<=', '>', '>='].includes(e.op);
 }
 
-/** A comparison, `&&`, `||` or `!` (F-0717). */
-function isCondition(e: Expression): boolean {
-  return (e.kind === 'binary_expr' && ['===', '!==', '<', '<=', '>', '>=', '&&', '||'].includes(e.op))
-    || (e.kind === 'unary_expr' && e.op === '!');
+/** Only a call, `++` or `--` does something as a statement (F-0717). */
+function hasEffect(e: Expression): boolean {
+  return e.kind === 'call_expr' || e.kind === 'increment_expr' || e.kind === 'decrement_expr';
 }
 
 function validateStatement(stmt: Statement, ctx: ValidationContext): void {
@@ -1219,11 +1218,10 @@ function validateStatement(stmt: Statement, ctx: ValidationContext): void {
       break;
 
     case 'expression_statement':
-      // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
       if (dropsComparison(stmt.expression)) {
         ctx.errors.push(makeDiagnostic(UNUSED_COMPARISON, 'error', stmt.sourceLocation));
-      } else if (/\.runar\.(go|java|zig)$/i.test(stmt.sourceLocation.file) && isCondition(stmt.expression)) {
-        ctx.errors.push(makeDiagnostic(UNUSED_CONDITION, 'error', stmt.sourceLocation));
+      } else if (!hasEffect(stmt.expression)) {
+        ctx.errors.push(makeDiagnostic(UNUSED_VALUE, 'error', stmt.sourceLocation));
       }
       validateExpression(stmt.expression, ctx);
       break;

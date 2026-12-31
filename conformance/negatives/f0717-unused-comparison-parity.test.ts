@@ -5,17 +5,18 @@ import { join } from 'node:path';
 import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.js';
 
 /**
- * F-0717: a comparison used as a statement (`a == b;`) checks nothing, so every
- * compiler refuses it on every surface.
+ * F-0717: an expression used as a statement (`a == b;`, `!ok;`, `ok;`) checks
+ * nothing unless it is a call, so every compiler refuses it on every surface.
  *
  * Proves: each of the seven CLIs refuses each `REFUSED` statement with the
- * shared sentence, and compiles each `KEPT` contract to the recorded script.
- * The kept ones hold a comparison that is a return value, not a statement.
- * Does not prove: anything about other expressions whose value is dropped
- * (`a + b;`, `ok;`), which compile, and `!ok;` and `p && q;`, which only
- * .runar.go, .runar.java and .runar.zig refuse.
+ * shared sentence for its kind, and compiles each `KEPT` contract to the
+ * recorded script. The kept ones hold a return value, a call or a Zig discard
+ * of a bare name.
+ * Does not prove: anything about a call whose result is dropped
+ * (`within(a, 1n, 5n);`), which compiles.
  */
 const WANT = 'comparison has no effect; did you mean assert(a == b)?';
+const WANT_VALUE = 'expression value has no effect; assert it or remove it';
 
 /** A contract C with a readonly number k, whose unlock(a) starts with `stmt`. */
 const CONTRACT: Record<string, (stmt: string) => string> = {
@@ -119,7 +120,22 @@ const REFUSED: Array<[ext: string, stmt: string]> = [
   ['java', 'a.eq(this.k);'], ['java', 'a.gt(this.k);'],
 ];
 
-/** A comparison at the end of a value-returning helper is its return value. */
+/** Statements that hold no dropped comparison and still do nothing. */
+const REFUSED_VALUE: Array<[ext: string, stmt: string]> = [
+  ['ts', 'a;'], ['ts', '(a);'], ['ts', 'this.k;'], ['ts', 'a + 1n;'], ['ts', '-a;'], ['ts', '1n;'], ['ts', 'true;'],
+  ['ts', '!within(a, 1n, 5n);'], ['ts', 'a > 1n && within(a, 1n, 5n);'], ['ts', 'a > 1n ? a : this.k;'],
+  ['ts', 'if (a > 1n) { a; }'], ['ts', 'for (let i = 0n; i < 2n; i++) { i; }'],
+  ['sol', 'a;'], ['sol', '!within(a, 1, 5);'], ['sol', 'a + 1;'],
+  ['move', 'a;'], ['move', '!within(a, 1, 5);'], ['move', 'a + 1;'],
+  ['go', 'a'], ['go', '!runar.Within(a, 1, 5)'], ['go', 'a + 1'],
+  ['rs', 'a;'], ['rs', '!within(a, 1, 5);'], ['rs', 'a + 1;'],
+  ['py', 'a'], ['py', 'not within(a, 1, 5)'], ['py', 'a + 1'], ['py', '-a'], ['py', '42'], ['py', 'True'],
+  ['zig', 'a;'], ['zig', '!runar.within(a, 1, 5);'], ['zig', '_ = self.k + a;'], ['zig', '_ = self.k;'],
+  ['rb', 'a'], ['rb', '!within(a, 1, 5)'], ['rb', 'a + 1'], ['rb', '-a'], ['rb', '42'], ['rb', 'true'],
+  ['java', 'a;'], ['java', '!within(a, Bigint.of(1), Bigint.of(5));'], ['java', 'a.plus(this.k);'],
+];
+
+/** A last expression is a return value; a call and `_ = name;` are statements. */
 const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
   ['rs helper ending in a comparison', 'rs', CONTRACT.rs!('assert!(self.same(a));')
     .replace(/\}\n$/, '    fn same(&self, x: Bigint) -> bool { x == self.k }\n}\n'), '76009d00a0'],
@@ -127,6 +143,9 @@ const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
     .replace(/\}\n$/, '    fun same(contract: &C, x: bigint): bool { x == contract.k }\n}\n'), '76009d00a0'],
   ['rb helper ending in a comparison', 'rb', CONTRACT.rb!('assert same(a)')
     .replace(/end\n$/, '  private\n  params x: Bigint\n  def same(x)\n    x == @k\n  end\nend\n'), '76009d00a0'],
+  ['zig discard of a bare name', 'zig', CONTRACT.zig!('_ = a;'), '00a0'],
+  ['ts helper call statement', 'ts', CONTRACT.ts!('this.check(a);')
+    .replace(/\}\n$/, '  private check(x: bigint) { assert(x === this.k); }\n}\n'), '76009d00a0'],
 ];
 
 const TIERS = buildSourceTiers();
@@ -141,19 +160,27 @@ function write(ext: string, src: string): string {
   return path;
 }
 
-describe('F-0717: a comparison used as a statement is refused', () => {
+describe('F-0717: an expression statement without an effect is refused', () => {
   it('has all seven tiers', () => {
     expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
   });
 
   const inConstructor = CONTRACT.ts!('').replace('this.k = k;', 'this.k = k; k === 3n;');
-  for (const [ext, stmt, src] of [...REFUSED, ['ts', 'k === 3n; in the constructor', inConstructor]] as Array<[string, string, string?]>) {
+  const refused: Array<[want: string, ext: string, stmt: string, src?: string]> = [
+    ...REFUSED.map(([ext, stmt]) => [WANT, ext, stmt] as [string, string, string]),
+    [WANT, 'ts', 'k === 3n; in the constructor', inConstructor],
+    ...REFUSED_VALUE.map(([ext, stmt]) => [WANT_VALUE, ext, stmt] as [string, string, string]),
+    [WANT_VALUE, 'ts', 'k; in the constructor', inConstructor.replace('k === 3n;', 'k;')],
+  ];
+  for (const [want, ext, stmt, src] of refused) {
     it(`.runar.${ext}: ${stmt}`, () => {
       const path = write(ext, src ?? CONTRACT[ext]!(stmt));
       expect(each((t) => {
         const j = judge(t, path);
         if (j.verdict !== 'rejected') return `ACCEPTED: ${compileHex(t, path)}`;
-        return j.diag.includes(WANT) ? 'refused' : `wrong diagnostic: ${j.diag.slice(0, 400)}`;
+        // javac itself refuses `a;` before the compiler sees it.
+        const own = ext === 'java' && t.id === 'java' && j.diag.includes('not a statement');
+        return own || j.diag.includes(want) ? 'refused' : `wrong diagnostic: ${j.diag.slice(0, 400)}`;
       })).toEqual(each(() => 'refused'));
     }, 900_000);
   }

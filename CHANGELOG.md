@@ -645,9 +645,12 @@ keeps the script it was created with. This list is not complete.
   `ok && a == b;`. The error is `comparison has no effect; did you mean assert(a == b)?`. The compilers dropped the
   result, so a forgotten assertion compiled without the check. The last expression of a Rust, Move or Ruby helper is its
   return value and still compiles.
-- **BREAKING (`.runar.go`, `.runar.java`, `.runar.zig`): any other condition used as a statement is a compile error:**
-  `!ok;`, `a && b;`.
-- These two rules also refuse valid host code: `_ = a == b;` in Zig and `a.eq(b);` in Java. Both check nothing.
+- **BREAKING: any other statement that only computes a value is a compile error in every format:** `!ok;`, `a && b;`,
+  `ok;`, `a + 1;`, `c ? x : y;`. The error is `expression value has no effect; assert it or remove it`. Calls,
+  assignments, `++` and `--` still compile as statements. A call whose result is dropped still compiles too, so
+  `checkSig(sig, pk);` without `assert` checks nothing.
+- These two rules also refuse valid host code: `_ = a == b;` and `_ = a + 1;` in Zig and `a.eq(b);` in Java. Zig's
+  `_ = a;`, for an unused name, still compiles.
 - **BREAKING (`.runar.go`): a line cannot start with an operator, `(`, `[` or `.` that continues the line above.** Go
   ends the statement at the line break. For `b := a` with `- 1` below it, TypeScript, Rust, Ruby and Zig compiled `a - 1`
   and Go, Python and Java compiled `a`. `~a` is refused (Go spells it `^a`).

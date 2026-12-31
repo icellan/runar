@@ -1942,19 +1942,13 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             }
         }
         Statement::ExpressionStatement { expression, source_location } => {
-            // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
-            let condition = match expression {
-                Expression::BinaryExpr { op, .. } => matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe | BinaryOp::Lt
-                    | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::And | BinaryOp::Or),
-                Expression::UnaryExpr { op, .. } => matches!(op, UnaryOp::Not),
-                _ => false,
-            };
-            let file = source_location.file.to_ascii_lowercase();
-            let host_refuses = [".runar.go", ".runar.java", ".runar.zig"].iter().any(|x| file.ends_with(x));
+            // F-0717: only a call, `++` or `--` does something as a statement.
+            let has_effect = matches!(expression, Expression::CallExpr { .. }
+                | Expression::IncrementExpr { .. } | Expression::DecrementExpr { .. });
             if drops_comparison(expression) {
                 errors.push(Diagnostic::error("comparison has no effect; did you mean assert(a == b)?", Some(source_location.clone())));
-            } else if condition && host_refuses {
-                errors.push(Diagnostic::error("a condition used as a statement checks nothing: assert it or remove it", Some(source_location.clone())));
+            } else if !has_effect {
+                errors.push(Diagnostic::error("expression value has no effect; assert it or remove it", Some(source_location.clone())));
             }
             validate_expression(expression, errors);
         }

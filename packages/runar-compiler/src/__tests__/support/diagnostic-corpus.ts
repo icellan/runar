@@ -1380,9 +1380,9 @@ class Unused extends SmartContract {
 `,
   },
   {
-    // F-0717: only on the surfaces whose own compiler refuses it.
-    target: 'a condition used as a statement checks nothing',
-    name: 'unused-condition',
+    // F-0717: on every surface.
+    target: 'expression value has no effect; assert it or remove it',
+    name: 'unused-value',
     fileName: 'Unused.runar.zig',
     source: `const runar = @import("runar");
 

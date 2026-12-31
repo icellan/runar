@@ -162,23 +162,18 @@ class Disc extends SmartContract {
 const ZIG_DISC = zig('_ = self.check(x);');
 const RB_NEG = rb('assert !_check(x)', '!(x == @t)');
 
-/** [case name, file name, source, pinned hex (fold OFF and ON agree for these)]. */
+/**
+ * [case name, file name, source, pinned hex (fold OFF and ON agree for these)].
+ * A bare value (`-x`, `42`) is refused: see f0717-unused-comparison-parity.test.ts.
+ */
 const POSITIVE: Array<[string, string, string, string]> = [
   ['zig `_ = self.check(x);`', 'Disc.runar.zig', ZIG_DISC, '76009d5177'],
   ['zig `_ = self; _ = x;`', 'Disc.runar.zig', zig('_ = self;\n        _ = x;'), '5177'],
-  ['zig `_ = self.t + x;`', 'Disc.runar.zig', zig('_ = self.t + x;'), '007c935177'],
   ['rb helper `!(x == @t)`', 'Disc.runar.rb', RB_NEG, '009c'],
   ['rb helper ending in `false`', 'Disc.runar.rb', rb('assert !_check(x)', 'assert x == @t\n    false'), '009d0091'],
   ['rb helper ending in `@t + 1`', 'Disc.runar.rb', rb('assert x == _check(x)', '@t + 1'), '767c008b7b7c9c77'],
   ['rb `(_check(x))`', 'Disc.runar.rb', rb('(_check(x))\n    assert true', RB_HELPER), '76009d5177'],
-  ['rb `-x`', 'Disc.runar.rb', rb('-x\n    assert true', RB_HELPER), '8f5177'],
-  ['rb `42`', 'Disc.runar.rb', rb('42\n    assert true', RB_HELPER), '012a517777'],
-  ['rb `true`', 'Disc.runar.rb', rb('true\n    assert true', RB_HELPER), '51517777'],
   ['py `(self._check(x))`', 'Disc.runar.py', py('(self._check(x))'), '76009d5177'],
-  ['py `not within(x, 1, 5)`', 'Disc.runar.py', py('not within(x, 1, 5)'), '5155a5915177'],
-  ['py `-x`', 'Disc.runar.py', py('-x'), '8f5177'],
-  ['py `42`', 'Disc.runar.py', py('42'), '012a517777'],
-  ['py `True`', 'Disc.runar.py', py('True'), '51517777'],
   ['java `;`', 'Disc.runar.java', java(';'), '5177'],
   ['java `check(x);;`', 'Disc.runar.java', java('check(x);;'), '76009d5177'],
   ['java `if (...) { ; }`', 'Disc.runar.java', java('if (x.gt(Bigint.ZERO)) { ; }\n        check(x);'), '7600a0636876009d5177'],
@@ -312,7 +307,7 @@ describe('N-053 statement drops — seven-tier parity', () => {
     it(`${tier.id} refuses rb \`!_check(x)\` on a bigint-returning helper (D12 FE-F4)`, () => {
       // Case-insensitive: the tiers' pre-existing wording of this diagnostic
       // differs only in the capital O (TS/Rust "Operand", the rest "operand").
-      expect(refusal(tier, write('Disc.runar.rb', rb('!_check(x)\n    assert true', RB_HELPER))).toLowerCase()).toContain(
+      expect(refusal(tier, write('Disc.runar.rb', rb('assert !_check(x)', RB_HELPER))).toLowerCase()).toContain(
         "operand of '!' must be boolean, got 'bigint'",
       );
     });

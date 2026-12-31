@@ -66,10 +66,9 @@ test "F-0218: return does not take a value from the next line" {
     const a = arena.allocator();
     const body = "    this.last = this.f(a)" ++ tail;
     _ = try hex(a, body, "  private f(a: bigint): bigint {\n    return a + 1n\n  }\n");
-    // The bare `return` leaves `f` without a value. Every tier's type checker
-    // reports that (N-511), so the error is TypeCheckFailed.
+    // The value is then a statement of its own, which has no effect (F-0717).
     var diagnostics: compiler_api.CompileDiagnostics = .{};
-    try std.testing.expectError(error.TypeCheckFailed, compiler_api.compileSourceWithDiagnostics(
+    try std.testing.expectError(error.ValidationFailed, compiler_api.compileSourceWithDiagnostics(
         a,
         try source(a, body, "  private f(a: bigint): bigint {\n    return\n    a + 1n\n  }\n"),
         "Uses.runar.ts",
@@ -78,7 +77,7 @@ test "F-0218: return does not take a value from the next line" {
     ));
     var found = false;
     for (diagnostics.errors) |line| {
-        if (std.mem.indexOf(u8, line, "Method 'f' declares return type 'bigint' but does not return a value on every path") != null) found = true;
+        if (std.mem.indexOf(u8, line, "expression value has no effect") != null) found = true;
     }
     try std.testing.expect(found);
 }

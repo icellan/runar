@@ -762,7 +762,7 @@ fn dropsComparison(expr: Expression) bool {
     };
 }
 
-/// F-0717: refuses a condition used as a statement.
+/// F-0717: refuses an expression statement that has no effect.
 /// N-429: hex-format check for every ByteString literal in a method body,
 /// mirroring the TS `validateExpression` walk. `asm(...)` calls are skipped:
 /// their body literal is validated by `checkAsmCall` under its own messages.
@@ -773,23 +773,17 @@ fn walkStatementForHex(
 ) !void {
     switch (stmt) {
         .expr_stmt => |e| {
-            // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
-            const condition = switch (e.expr) {
-                .binary_op => |b| switch (b.op) {
-                    .eq, .neq, .lt, .gt, .lte, .gte, .and_op, .or_op => true,
-                    else => false,
-                },
-                .unary_op => |u| u.op == .not,
+            // F-0717: only a call, `++` or `--` does something as a statement.
+            const has_effect = switch (e.expr) {
+                .call, .method_call, .increment, .decrement => true,
                 else => false,
             };
-            const host_refuses = if (e.source_loc) |l| std.ascii.endsWithIgnoreCase(l.file, ".runar.go") or
-                std.ascii.endsWithIgnoreCase(l.file, ".runar.java") or std.ascii.endsWithIgnoreCase(l.file, ".runar.zig") else false;
             if (dropsComparison(e.expr)) try errors.append(allocator, .{
                 .message = "comparison has no effect; did you mean assert(a == b)?",
                 .location = e.source_loc,
                 .severity = .@"error",
-            }) else if (condition and host_refuses) try errors.append(allocator, .{
-                .message = "a condition used as a statement checks nothing: assert it or remove it",
+            }) else if (!has_effect) try errors.append(allocator, .{
+                .message = "expression value has no effect; assert it or remove it",
                 .location = e.source_loc,
                 .severity = .@"error",
             });
@@ -808,7 +802,11 @@ fn walkStatementForHex(
             }
         },
         .for_stmt => |fs| {
-            if (fs.update) |u| try walkStatementForHex(allocator, u.*, errors);
+            // The loop rules judge the update clause itself.
+            if (fs.update) |u| switch (u.*) {
+                .expr_stmt => |e| try walkExprForHex(allocator, e.expr, errors),
+                else => try walkStatementForHex(allocator, u.*, errors),
+            };
             for (fs.body) |s| try walkStatementForHex(allocator, s, errors);
         },
         .assert_stmt => |a| try walkExprForHex(allocator, a.condition, errors),

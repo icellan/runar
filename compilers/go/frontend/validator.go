@@ -1461,25 +1461,13 @@ func dropsComparison(e Expression) bool {
 	return false
 }
 
-// isCondition reports a comparison, `&&`, `||` or `!` (F-0717).
-func isCondition(e Expression) bool {
-	switch x := e.(type) {
-	case BinaryExpr:
-		switch x.Op {
-		case "===", "!==", "<", "<=", ">", ">=", "&&", "||":
-			return true
-		}
-	case UnaryExpr:
-		return x.Op == "!"
+// hasEffect: only a call, `++` or `--` does something as a statement (F-0717).
+func hasEffect(e Expression) bool {
+	switch e.(type) {
+	case CallExpr, IncrementExpr, DecrementExpr:
+		return true
 	}
 	return false
-}
-
-// hostRefusesUnusedValue reports a surface whose own compiler refuses an
-// expression statement that only computes a value (F-0717).
-func hostRefusesUnusedValue(file string) bool {
-	file = strings.ToLower(file)
-	return strings.HasSuffix(file, ".runar.go") || strings.HasSuffix(file, ".runar.java") || strings.HasSuffix(file, ".runar.zig")
 }
 
 func (ctx *validationContext) validateStatement(stmt Statement) {
@@ -1509,11 +1497,10 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 	case ForStmt:
 		ctx.validateForStatement(s)
 	case ExpressionStmt:
-		// F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
 		if dropsComparison(s.Expr) {
 			ctx.addErrorWithLoc("comparison has no effect; did you mean assert(a == b)?", &s.SourceLocation)
-		} else if hostRefusesUnusedValue(s.SourceLocation.File) && isCondition(s.Expr) {
-			ctx.addErrorWithLoc("a condition used as a statement checks nothing: assert it or remove it", &s.SourceLocation)
+		} else if !hasEffect(s.Expr) {
+			ctx.addErrorWithLoc("expression value has no effect; assert it or remove it", &s.SourceLocation)
 		}
 		ctx.validateExpression(s.Expr)
 	case ReturnStmt:

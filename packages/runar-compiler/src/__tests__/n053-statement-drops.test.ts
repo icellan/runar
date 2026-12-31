@@ -18,7 +18,7 @@ import { parseZigSource } from '../passes/01-parse-zig.js';
  *    parentheses were skipped), inverting the guard of every caller; `false`,
  *    `42`, `-x` vanished, and `@x + 1` returned `@x` (the ivar statement
  *    stopped after `@x`'s postfix chain). A token that can begin an expression now begins an
- *    expression statement; any other token is refused with the shared
+ *    expression statement (refused when it has no effect, F-0717); any other token is refused with the shared
  *    diagnostic "Unsupported statement starting with '<token>'".
  *
  * What this proves: in the reference tier, each shape compiles to the bytes
@@ -29,6 +29,8 @@ import { parseZigSource } from '../passes/01-parse-zig.js';
  * conformance/negatives/n053-statement-drop-parity.test.ts); class-body token
  * skipping (N-004 / N-033, separate items).
  */
+
+const NO_EFFECT = 'expression value has no effect; assert it or remove it';
 
 const errorsOf = (src: string, fileName: string): string[] =>
   compile(src, { fileName, disableConstantFolding: true }).diagnostics
@@ -106,8 +108,8 @@ describe('N-053 .runar.zig `_ = expr;` keeps the expression', () => {
     expect(hexOf(zig('_ = self.check(x);'), 'Disc.runar.zig')).toBe(want);
   });
 
-  it('`_ = x;` lowers like the expression statement `x;`', () => {
-    const want = hexOf(tsTwin('x;\n    assert(true);', TS_CHECK), 'Disc.runar.ts');
+  it('`_ = x;` adds nothing to the script', () => {
+    const want = hexOf(tsTwin('assert(true);', TS_CHECK), 'Disc.runar.ts');
     expect(hexOf(zig('_ = x;'), 'Disc.runar.zig')).toBe(want);
   });
 });
@@ -166,16 +168,14 @@ describe('N-053 .runar.rb statements are lowered or refused, never skipped', () 
   });
 
   const rbHelper = 'assert x == @t\n    x';
-  const rbTwins: Array<[string, string]> = [
-    ['(_check(x))', '(this.check(x));'],
-    ['-x', '-x;'],
-    ['42', '42n;'],
-    ['true', 'true;'],
-  ];
-  for (const [stmt, twin] of rbTwins) {
-    it(`\`${stmt}\` is an expression statement (same bytes as \`${twin}\`)`, () => {
-      const want = hexOf(tsTwin(`${twin}\n    assert(true);`, TS_CHECK), 'Disc.runar.ts');
-      expect(hexOf(rb(`${stmt}\n    assert true`, rbHelper), 'Disc.runar.rb')).toBe(want);
+  it('`(_check(x))` is an expression statement (same bytes as `(this.check(x));`)', () => {
+    const want = hexOf(tsTwin('(this.check(x));\n    assert(true);', TS_CHECK), 'Disc.runar.ts');
+    expect(hexOf(rb('(_check(x))\n    assert true', rbHelper), 'Disc.runar.rb')).toBe(want);
+  });
+
+  for (const stmt of ['-x', '42', 'true']) {
+    it(`\`${stmt}\` is refused: it has no effect (F-0717)`, () => {
+      expect(errorsOf(rb(`${stmt}\n    assert true`, rbHelper), 'Disc.runar.rb')).toEqual([NO_EFFECT]);
     });
   }
 
@@ -186,8 +186,8 @@ describe('N-053 .runar.rb statements are lowered or refused, never skipped', () 
     const errs = (src: string, fileName: string): string[] =>
       compile(src, { fileName }).diagnostics.filter((d) => d.severity === 'error').map((d) => d.message);
     const want = "Operand of '!' must be boolean, got 'bigint'";
-    expect(errs(tsTwin('!this.check(x);\n    assert(true);', TS_CHECK), 'Disc.runar.ts')).toContain(want);
-    expect(errs(rb('!_check(x)\n    assert true', rbHelper), 'Disc.runar.rb')).toContain(want);
+    expect(errs(tsTwin('assert(!this.check(x));', TS_CHECK), 'Disc.runar.ts')).toContain(want);
+    expect(errs(rb('assert !_check(x)', rbHelper), 'Disc.runar.rb')).toContain(want);
   });
 
   for (const tok of ['do', 'in', 'class', 'def']) {
@@ -226,17 +226,14 @@ class Disc(SmartContract):
 `;
 
 describe('N-053 .runar.py statements are lowered or refused, never skipped', () => {
-  const pyTwins: Array<[string, string]> = [
-    ['(self._check(x))', '(this.check(x));'],
-    ['not within(x, 1, 5)', '!within(x, 1n, 5n);'],
-    ['-x', '-x;'],
-    ['42', '42n;'],
-    ['True', 'true;'],
-  ];
-  for (const [stmt, twin] of pyTwins) {
-    it(`\`${stmt}\` is an expression statement (same bytes as \`${twin}\`)`, () => {
-      const want = hexOf(tsTwin(`${twin}\n    assert(true);`, TS_CHECK), 'Disc.runar.ts');
-      expect(hexOf(py(stmt), 'Disc.runar.py')).toBe(want);
+  it('`(self._check(x))` is an expression statement (same bytes as `(this.check(x));`)', () => {
+    const want = hexOf(tsTwin('(this.check(x));\n    assert(true);', TS_CHECK), 'Disc.runar.ts');
+    expect(hexOf(py('(self._check(x))'), 'Disc.runar.py')).toBe(want);
+  });
+
+  for (const stmt of ['not within(x, 1, 5)', '-x', '42', 'True']) {
+    it(`\`${stmt}\` is refused: it has no effect (F-0717)`, () => {
+      expect(errorsOf(py(stmt), 'Disc.runar.py')).toEqual([NO_EFFECT]);
     });
   }
 

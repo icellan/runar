@@ -1566,14 +1566,11 @@ module RunarCompiler
         when ForStmt
           validate_for_statement(stmt)
         when ExpressionStmt
-          # F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
-          e = stmt.expr
-          if drops_comparison?(e)
+          # F-0717: only a call, `++` or `--` does something as a statement.
+          if drops_comparison?(stmt.expr)
             add_error("comparison has no effect; did you mean assert(a == b)?", loc: stmt.source_location)
-          elsif stmt.source_location&.file.to_s.downcase.end_with?(".runar.go", ".runar.java", ".runar.zig") &&
-             ((e.is_a?(BinaryExpr) && %w[=== !== < <= > >= && ||].include?(e.op)) ||
-              (e.is_a?(UnaryExpr) && e.op == "!"))
-            add_error("a condition used as a statement checks nothing: assert it or remove it", loc: stmt.source_location)
+          elsif [CallExpr, MethodCallExpr, IncrementExpr, DecrementExpr].none? { |k| stmt.expr.is_a?(k) }
+            add_error("expression value has no effect; assert it or remove it", loc: stmt.source_location)
           end
           validate_expression(stmt.expr)
         when ReturnStmt

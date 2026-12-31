@@ -62,7 +62,7 @@ const FOLD_OFF_TIERS: Tier[] = TIERS.map((t) => ({
 }));
 
 const UNEXPECTED = (tok: string): string => `Unexpected token in expression: '${tok}'`;
-const UNDEFINED = (name: string): string => `Undefined variable '${name}'`;
+const NO_EFFECT = 'expression value has no effect; assert it or remove it';
 
 // ---------------------------------------------------------------------------
 // Sources (one contract per surface; `@@` is the probed statement)
@@ -191,8 +191,8 @@ const REFUSED: Array<[string, string, string, string, string[]]> = [
   ['rs `assert!(...);;`', 'Disc.runar.rs', rs('assert!(x == self.t);;'), UNEXPECTED(';'), ['ts', 'zig', 'ruby']],
   ['sol `;`', 'Disc.runar.sol', sol(';'), UNEXPECTED(';'), ['ts', 'zig']],
   ['sol `require(...);;`', 'Disc.runar.sol', sol('require(x == t);;'), UNEXPECTED(';'), ['ts', 'zig']],
-  ['move `abort 0;`', 'Disc.runar.move', move('abort 0;'), UNDEFINED('abort'), ['ts', 'zig']],
-  ['move `if (...) { abort 0; };`', 'Disc.runar.move', move('if (x != self.t) { abort 0; };'), UNDEFINED('abort'), ['ts', 'zig']],
+  ['move `abort 0;`', 'Disc.runar.move', move('abort 0;'), NO_EFFECT, ['ts', 'zig']],
+  ['move `if (...) { abort 0; };`', 'Disc.runar.move', move('if (x != self.t) { abort 0; };'), NO_EFFECT, ['ts', 'zig']],
   ['go `;`', 'Disc.runar.go', go(';'), UNEXPECTED(';'), ['ts', 'rust', 'python', 'java']],
   ['go `;` on the line after a statement', 'Disc.runar.go', go('runar.Assert(x == c.T)\n\t;'), UNEXPECTED(';'), ['ts', 'rust', 'python', 'java']],
   ['go `stmt; ;`', 'Disc.runar.go', go('runar.Assert(x == c.T); ;'), UNEXPECTED(';'), ['ts', 'rust', 'python', 'java']],
