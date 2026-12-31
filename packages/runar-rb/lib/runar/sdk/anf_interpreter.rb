@@ -538,7 +538,7 @@ module Runar
               end
               witness[name]
             else
-              env[name]
+              env[slot]
             end
           end
 
