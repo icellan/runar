@@ -699,7 +699,7 @@ class GoParser extends ParserCore<GoToken> {
    */
   private checkLineBreaks(): void {
     const ends = ['ident', 'number', 'hexstring', 'string', 'true', 'false', ')', ']', '}'];
-    const goesOn = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '!=', '<', '<=', '>', '>=', '.', ',', '(', '[', '{', '=', ':=', '+=', '-=', '*=', '/=', '%='];
+    const goesOn = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '!=', '<', '<=', '>', '>=', '.', ',', '(', '[', '{', '=', ':=', '+=', '-=', '*=', '/=', '%=', '++', '--'];
     let depth = 0;
     const calls: boolean[] = []; // per open `(` or `[`: is it a call's, whose missing `,` parseArguments refuses
     for (let i = 0; i < this.tokens.length; i++) {

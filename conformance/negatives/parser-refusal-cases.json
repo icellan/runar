@@ -1655,6 +1655,34 @@
     },
     {
       "item": "F-0717",
+      "name": "go line break before ++",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.StatefulSmartContract\n\tA runar.Int\n\tB runar.Int\n}\nfunc (c *C) Bump() {\n\tc.A\n\t++\n\tc.B\n\trunar.Assert(true)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go line break before ++ after a parenthesis",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.StatefulSmartContract\n\tA runar.Int\n\tB runar.Int\n}\nfunc (c *C) Bump() {\n\t(c.A)\n\t++\n\tc.B\n\trunar.Assert(true)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go prefix ++",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.StatefulSmartContract\n\tA runar.Int\n\tB runar.Int\n}\nfunc (c *C) Bump() {\n\t++c.A\n\trunar.Assert(true)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go prefix --",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.StatefulSmartContract\n\tA runar.Int\n\tB runar.Int\n}\nfunc (c *C) Bump() {\n\t--c.A\n\trunar.Assert(true)\n}\n"
+    },
+    {
+      "item": "F-0717",
       "name": "go line break before the argument list",
       "file": "C.runar.go",
       "want": null,

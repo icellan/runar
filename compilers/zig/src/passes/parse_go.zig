@@ -138,7 +138,8 @@ fn continuesLineAbove(before: ?Token, tok: Token, closes: bool) bool {
         .plus, .minus, .star, .slash, .percent, .ampersand, .pipe, .caret,
         .lshift, .rshift, .amp_amp, .pipe_pipe, .eqeq, .bang_eq, .lt, .lt_eq,
         .gt, .gt_eq, .dot, .comma, .lparen, .lbracket, .lbrace, .assign,
-        .colon_assign, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq => true,
+        .colon_assign, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq,
+        .plus_plus, .minus_minus => true,
         .rparen, .rbracket => closes,
         else => false,
     };

@@ -4,7 +4,7 @@
 //!
 //! Proves: a non-lvalue operand is refused with the sentence all tiers share
 //! and nothing else, a parenthesised property compiles as the plain `c.A++`,
-//! and a glued statement or a `++` on the next line is still refused.
+//! and a glued statement, a `++` on the next line and a prefix `++` are refused.
 //! Does not prove: `=` / `+=` on a parenthesised target, which this parser
 //! still refuses in its own words.
 
@@ -38,7 +38,20 @@ fn a_statement_glued_after_it_is_still_refused() {
     assert!(err.contains("expected ';' or a line break between statements"), "{err}");
 }
 
+/// With `c.A` on the line after it, `++` would otherwise be read as `++c.A`.
 #[test]
 fn an_operator_on_the_next_line_is_still_refused() {
-    compile("(c.A)\n\t++").unwrap_err();
+    for body in ["(c.A)\n\t++\n\tc.A", "c.A\n\t++\n\tc.A", "x\n\t--"] {
+        let err = compile(body).expect_err(body);
+        assert!(err.contains("Go ends the statement at the line break"), "{body}: {err}");
+    }
+}
+
+/// Go has no prefix form, and the other tiers refuse it.
+#[test]
+fn a_prefix_operator_is_refused() {
+    for body in ["++x", "--x", "++c.A", "--c.A", "(c.A)++\n\t++c.A"] {
+        let err = compile(body).expect_err(body);
+        assert!(err.contains("Unexpected token in expression"), "{body}: {err}");
+    }
 }

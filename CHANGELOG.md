@@ -680,6 +680,9 @@ keeps the script it was created with. This list is not complete.
   same holds for two methods on one line. The Go compiler already refused these after a `}`.
 - **BREAKING (`.runar.go`): the value of a `return` must start on the same line.** Go ends the statement there.
   TypeScript, Rust, Zig and Ruby compiled the value on the next line.
+
+  and Go, Python and Java compiled `a`. Two statements on one line need a `;`, and `~a` is refused (Go spells it `^a`).
+  This includes `++` and `--` on the next line. The Rust compiler also refuses the prefix form, `++x`, which Go lacks.
 - **BREAKING (`.runar.zig`): `/* */` comments and a missing `;` are refused.** Zig has neither.
 - `.runar.sol` and `.runar.move` need the `;` after a declaration, an assignment and an assertion. `.runar.sol`,
   `.runar.move` and `.runar.rs` need the `,` between arguments, parameters and array elements.

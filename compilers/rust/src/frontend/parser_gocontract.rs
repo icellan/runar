@@ -1265,7 +1265,7 @@ impl<'a> GoParser<'a> {
                     | TokenType::Gt | TokenType::GtEq | TokenType::Dot | TokenType::Comma
                     | TokenType::LParen | TokenType::LBracket | TokenType::LBrace | TokenType::Eq
                     | TokenType::ColonEq | TokenType::PlusEq | TokenType::MinusEq | TokenType::StarEq
-                    | TokenType::SlashEq | TokenType::PercentEq);
+                    | TokenType::SlashEq | TokenType::PercentEq | TokenType::PlusPlus | TokenType::MinusMinus);
                 if ends && (goes_on || closes) {
                     let loc = Self::loc_at(&self.file, t.line, t.col);
                     self.errors.push(Diagnostic::error(GO_LINE_BREAK, Some(loc)));
@@ -2467,35 +2467,16 @@ impl<'a> GoParser<'a> {
                 self.parse_ident_statement(loc)
             }
 
-            // Standalone increment/decrement is unlikely at statement start but handle anyway
-            TokenType::PlusPlus | TokenType::MinusMinus => {
-                let is_inc = matches!(self.current().typ, TokenType::PlusPlus);
-                self.advance();
-                let operand = self.parse_primary()?;
-                if is_inc {
-                    Some(Statement::ExpressionStatement {
-                        expression: Expression::IncrementExpr { operand: Box::new(operand), prefix: true },
-                        source_location: loc,
-                    })
-                } else {
-                    Some(Statement::ExpressionStatement {
-                        expression: Expression::DecrementExpr { operand: Box::new(operand), prefix: true },
-                        source_location: loc,
-                    })
-                }
-            }
-
             _ => {
                 // Try as expression statement. `(x)++` starts here too, and its
                 // `++` is not the start of the next statement (F-0034).
                 let expr = self.parse_expr()?;
-                let same_line = self.current().line == self.tokens[self.pos.saturating_sub(1)].line;
                 let expression = match self.current().typ {
-                    TokenType::PlusPlus if same_line => {
+                    TokenType::PlusPlus => {
                         self.advance();
                         Expression::IncrementExpr { operand: Box::new(expr), prefix: false }
                     }
-                    TokenType::MinusMinus if same_line => {
+                    TokenType::MinusMinus => {
                         self.advance();
                         Expression::DecrementExpr { operand: Box::new(expr), prefix: false }
                     }
