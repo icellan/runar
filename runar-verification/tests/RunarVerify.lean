@@ -20,6 +20,7 @@ import RunarVerification.Stack.CompSim.ParametricCtorStateful
 import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.Stack.CompSim.BindingVariantAllProof
 import RunarVerification.Stack.CompSim.WireUnlockConverse
+import RunarVerification.Stack.CompSim.FtMultiByteMerge
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -299,6 +300,7 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_nonPushOnly_rejected
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_extraItems_rejected_of_pathStatic
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_dispatch_invalidSelector_rejected
+  let _ := @RunarVerification.Stack.CompSim.FtMultiByteMerge.parseCompanionParentTxOutput0MultiByte_serializeSpendingTx
   trivial
 
 /-- Certify `pEff` directly (`"direct"`), or (unless `requireDirect = true`) universally over
@@ -1617,7 +1619,8 @@ stack and runs `BsvConsensusStatic.checkPathStaticDeployedBytes` with exact per-
 private def runStaticBsvApplicabilityChecks : Array (String × Bool × String) := Id.run do
   let exports :=
     (CompSim.ConcreteSpendWitnesses.exportAllConcreteSpendWitnesses ++
-     CompSim.BindingVariantAllProof.exportBindingVariantAllSpends).filter (·.expectValid)
+     CompSim.BindingVariantAllProof.exportBindingVariantAllSpends ++
+     CompSim.FtMultiByteMerge.exportFtMultiByteChainSpends).filter (·.expectValid)
   let mut out : Array (String × Bool × String) := #[]
   for e in exports do
     let txVer : Int := Int.ofNat e.tx.version.toNat
@@ -1652,12 +1655,14 @@ def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
   let (baseOk, baseReports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
   let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
   let bvLegacyReport := CompSim.BindingVariantAllProof.runBindingVariantAllLegacy0x41Witness
-  let reports := baseReports ++ [bvAllReport, bvLegacyReport]
+  let ftMbReport := CompSim.FtMultiByteMerge.runFtMultiByteChainConcreteWitness
+  let reports := baseReports ++ [bvAllReport, bvLegacyReport, ftMbReport]
   let staticChecks := runStaticBsvApplicabilityChecks
   let staticOk := staticChecks.all fun (_, ok, _) => ok
   let allOk := baseOk && staticOk &&
     bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend &&
-    bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend
+    bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend &&
+    ftMbReport.acceptedValid && ftMbReport.rejectedBadSig && ftMbReport.rejectedBadSpend
   if jsonOut then
     let items := reports.map fun r =>
       s!"\{\"contract\":\"{jsonEscape r.contractName}\",\"acceptedValid\":{r.acceptedValid},\"rejectedBadSig\":{r.rejectedBadSig},\"rejectedBadSpend\":{r.rejectedBadSpend},\"compiledBytes\":{r.compiledBytes},\"deployedBytes\":{r.deployedBytes},\"detail\":\"{jsonEscape r.detail}\"}"
@@ -1680,7 +1685,8 @@ def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
 def runDumpConcreteWitnessesCmd : IO UInt32 := do
   let exports :=
     CompSim.ConcreteSpendWitnesses.exportAllConcreteSpendWitnesses ++
-    CompSim.BindingVariantAllProof.exportBindingVariantAllSpends
+    CompSim.BindingVariantAllProof.exportBindingVariantAllSpends ++
+    CompSim.FtMultiByteMerge.exportFtMultiByteChainSpends
   for e in exports do
     IO.println e.toBsvsJsonl
   return 0
@@ -2343,10 +2349,12 @@ def runSelfTest : IO UInt32 := do
   let (witnessBaseOk, witnessBaseReports) := witnessTask.get
   let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
   let bvLegacyReport := CompSim.BindingVariantAllProof.runBindingVariantAllLegacy0x41Witness
-  let witnessReports := witnessBaseReports ++ [bvAllReport, bvLegacyReport]
+  let ftMbReport := CompSim.FtMultiByteMerge.runFtMultiByteChainConcreteWitness
+  let witnessReports := witnessBaseReports ++ [bvAllReport, bvLegacyReport, ftMbReport]
   let witnessOk := witnessBaseOk &&
     bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend &&
-    bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend
+    bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend &&
+    ftMbReport.acceptedValid && ftMbReport.rejectedBadSig && ftMbReport.rejectedBadSpend
   if !witnessOk then
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
