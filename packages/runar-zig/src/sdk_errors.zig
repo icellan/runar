@@ -58,6 +58,14 @@ pub fn assertScriptHexUnderLimit(
     }
 }
 
+/// F-1730: like `std.fmt.bufPrint`, but text that does not fit is cut and ends
+/// in "...". It used to be replaced by an empty message.
+fn printTruncated(buf: []u8, comptime fmt: []const u8, args: anytype) []u8 {
+    var w = @import("std").Io.Writer.fixed(buf);
+    w.print(fmt, args) catch @memcpy(buf[buf.len - 3 ..], "...");
+    return w.buffered();
+}
+
 /// N-426: a stateful call whose `change_address` is not the key the
 /// covenant's `_changePKH` enforces (hash160 of `change_pub_key`, or of the
 /// signer's key when unset) builds a spend the network rejects. Refused before
@@ -80,13 +88,13 @@ pub const LastChangeAddressError = struct {
 
 pub fn raiseChangeAddressMismatch(change_address: []const u8) ChangeAddressError {
     var rec = LastChangeAddressError{ .message_buf = undefined, .message_len = 0 };
-    const msg = @import("std").fmt.bufPrint(
+    const msg = printTruncated(
         &rec.message_buf,
         "changeAddress {s} does not match the change key the covenant enforces " ++
             "(hash160 of changePubKey, or of the signer's key when changePubKey is unset); " ++
             "pass changePubKey for that address",
         .{change_address},
-    ) catch rec.message_buf[0..0];
+    );
     rec.message_len = msg.len;
     last_change_address_error = rec;
     return error.ChangeAddressMismatch;
@@ -328,8 +336,7 @@ pub fn lastSingleMergeMessage() []const u8 {
 
 /// Record the TS `RunarContract.call` D25 refusal text for `method_name`.
 pub fn recordSingleMergeRefusal(method_name: []const u8) void {
-    const std = @import("std");
-    const s = std.fmt.bufPrint(
+    const s = printTruncated(
         &last_single_merge_buf,
         "RunarContract.call({s}): additionalContractInputs cannot be spent into one " ++
             "continuation by a SIGHASH_SINGLE method (the default for a contract whose continuation " ++
@@ -337,7 +344,7 @@ pub fn recordSingleMergeRefusal(method_name: []const u8) void {
             "index. Merge with an addOutput method instead (see FungibleToken.merge), or build each " ++
             "input's continuation with assembleMultiContractCall",
         .{method_name},
-    ) catch last_single_merge_buf[0..0];
+    );
     last_single_merge_len = s.len;
 }
 
@@ -357,24 +364,22 @@ pub fn lastScriptCodeMessage() []const u8 {
 }
 
 pub fn recordNoSingleScriptCode(method_name: []const u8, param_type: []const u8) void {
-    const std = @import("std");
-    const s = std.fmt.bufPrint(
+    const s = printTruncated(
         &last_script_code_buf,
         "RunarContract: method '{s}' checks its {s} params against more than one part of the " ++
             "locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; " ++
             "refusing to build the call (F-0204)",
         .{ method_name, param_type },
-    ) catch last_script_code_buf[0..0];
+    );
     last_script_code_len = s.len;
 }
 
 pub fn recordCodeSeparatorNotFound(position: i32) void {
-    const std = @import("std");
-    const s = std.fmt.bufPrint(
+    const s = printTruncated(
         &last_script_code_buf,
         "RunarContract: scriptCodeParams names OP_CODESEPARATOR {d}, which the script does not have (F-0204)",
         .{position},
-    ) catch last_script_code_buf[0..0];
+    );
     last_script_code_len = s.len;
 }
 
@@ -395,12 +400,11 @@ pub fn lastPqPubKeyMessage() []const u8 {
 
 /// Record the shared PQ-F1 refusal text.
 pub fn recordPqPubKeyRefusal(name: []const u8, scheme: []const u8, length: usize, got: usize) void {
-    const std = @import("std");
-    const s = std.fmt.bufPrint(
+    const s = printTruncated(
         &last_pq_pubkey_buf,
         "RunarContract: constructor arg '{s}' is the {s} public key and must be exactly {d} bytes, got {d}. " ++
             "A locking script built from it would refuse every valid signature, so the output could never be spent (PQ-F1)",
         .{ name, scheme, length, got },
-    ) catch last_pq_pubkey_buf[0..0];
+    );
     last_pq_pubkey_len = s.len;
 }

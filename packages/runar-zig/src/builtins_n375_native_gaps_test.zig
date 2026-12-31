@@ -69,10 +69,11 @@ test "p256Negate of a zero y coordinate stays zero (p - 0 reduced mod p)" {
 }
 
 test "setMockBlockHeight drives currentBlockHeight and returns the previous value" {
-    try std.testing.expectEqual(@as(i64, 0), root.currentBlockHeight());
+    // F-1730: start from a known height, whatever ran before.
+    const original = root.setMockBlockHeight(7);
+    defer _ = root.setMockBlockHeight(original);
     const prev = root.setMockBlockHeight(812345);
-    defer _ = root.setMockBlockHeight(prev);
-    try std.testing.expectEqual(@as(i64, 0), prev);
+    try std.testing.expectEqual(@as(i64, 7), prev);
     try std.testing.expectEqual(@as(i64, 812345), root.currentBlockHeight());
 }
 
