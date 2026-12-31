@@ -70,6 +70,12 @@ const withScript = (preimage: string, script: string): string =>
 const scriptOf = (preimage: string): string =>
   preimage.slice(208 + (preimage.slice(208, 210) === 'fd' ? 6 : 2), -104);
 
+/** The signature by PRIV over the preimage, with the type byte of the sighash (0x41) after the DER. */
+const sign = (preimage: string): string =>
+  `${PrivateKey.fromHex(PRIV).sign(Hash.sha256(Utils.toArray(preimage, 'hex'))).toDER('hex') as string}41`;
+/** The same signature with another type byte. */
+const withType = (sig: string, type: string): string => sig.slice(0, -2) + type;
+
 /** What the SDKs read of the artifact; `anf` is in the vectors once, on its own. */
 const sdkArtifact = ({ anf: _anf, sourceMap: _map, asm: _asm, buildTimestamp: _at, ...rest }: RunarArtifact) =>
   ({ ...rest, asm: '', buildTimestamp: '1970-01-01T00:00:00.000Z' });
@@ -84,7 +90,7 @@ const compileFile = (file: string) => {
 async function buildStateless(signer: LocalSigner, other: string): Promise<Record<string, unknown>> {
   const { artifact, anf } = compileFile(STATELESS_SOURCE);
   const constructorArgs = [await signer.getPublicKey(), 5n];
-  const spend = async (method: string, args: (bigint | null)[], inscribed = false, built = constructorArgs) => {
+  const spend = async (method: string, args: (bigint | null)[], inscribed = false, built = constructorArgs, signed = 0) => {
     const contract = new RunarContract(artifact, built);
     if (inscribed) contract.withInscription({ contentType: 'text/plain', data: '6869' });
     const script = contract.getLockingScript();
@@ -96,7 +102,8 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
     const prepared = await connected.prepareCall(method, args, {
       terminalOutputs: [{ satoshis: SATS - 5_000, scriptHex: buildP2PKHScript(constructorArgs[0] as string) }],
     });
-    await connected.finalizeCall(prepared, {});
+    const sig = sign(prepared.preimage);
+    await connected.finalizeCall(prepared, Object.fromEntries(Array.from({ length: signed }, (_, i) => [i, sig])));
     if (provider.getValidationStats().validated < 1) throw new Error(`${method}: not validated`);
     return { script, preimage: prepared.preimage };
   };
@@ -109,6 +116,14 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
   const otherOwner = await spend('first', [5n, null], false, [other, 5n]);
   if (scriptOf(first.preimage) === scriptOf(second.preimage)) throw new Error('both methods have one scriptCode');
   const code = scriptOf(first.preimage);
+  const twice = await spend('signedTwice', [null, null, null], false, constructorArgs, 2);
+  const signedTwice = (name: string, type1: string, type2: string, refused: Case['refused']): Case => {
+    const sig = sign(twice.preimage);
+    return {
+      name, method: 'signedTwice', state: {}, refused, sighash: hash256(twice.preimage),
+      args: { sig1: withType(sig, type1), sig2: withType(sig, type2), preimage: twice.preimage },
+    };
+  };
   return {
     source: `conformance/sdk-preimage/${STATELESS_SOURCE}`,
     constructorArgs,
@@ -122,6 +137,9 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
       make('the script of an instance with another owner', 'first', 5n, otherOwner.preimage, 'script'),
       make('an empty scriptCode', 'first', 5n, withScript(first.preimage, ''), 'script'),
       make('one byte after the script', 'first', 5n, withScript(first.preimage, `${code}61`), 'script'),
+      signedTwice('both signatures have the sighash type of the preimage', '41', '41', null),
+      signedTwice('the first signature has sighash type NONE|FORKID', '42', '41', 'abort'),
+      signedTwice('the last signature has sighash type ALL|FORKID|ANYONECANPAY', '41', 'c1', 'abort'),
       {
         name: 'the method assembles the preimage', method: 'assembled', state: {}, refused: 'argument',
         args: { head: first.preimage.slice(0, 200), tail: first.preimage.slice(200) }, sighash: hash256(first.preimage),
@@ -153,8 +171,6 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     contract.connect(provider, signer);
     return { provider, contract };
   };
-  const sign = (preimage: string): string =>
-    `${PrivateKey.fromHex(PRIV).sign(Hash.sha256(Utils.toArray(preimage, 'hex'))).toDER('hex') as string}41`;
   const spend = async (method: string, args: (bigint | string | null)[], sig?: 'sign') => {
     const { provider, contract } = connect();
     const prepared = await contract.prepareCall(method, args, method === 'bump' ? {} : { terminalOutputs, locktime: 1_234, sequence: 0xfffffffe });
@@ -239,6 +255,10 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     }),
     but(right, 'no OP_RETURN before the state', 'state', { preimage: replaceOnce(p, `6a03${TAG}${word(5)}`, `6103${TAG}${word(5)}`) }),
     but(rightSigned, 'the signature covers another preimage', 'abort', { preimage: patch(signed.preimage, 0, '02') }),
+    ...([
+      ['ALL without FORKID', '01'], ['SINGLE|FORKID', '43'], ['ALL|FORKID|ANYONECANPAY', 'c1'], ['0', '00'],
+    ] as const).map(([name, type]) =>
+      but(rightSigned, `the signature has sighash type ${name}`, 'abort', { args: { sig: withType(signed.signature, type) } })),
     but(rightHelper, 'a private helper reads another amount', 'assert', { preimage: patch(helper.preimage, -52, le(SATS - 1, 8)) }),
     ...([
       ['version', 0, '02000000'], ['hashPrevouts', 4, '44'], ['hashSequence', 36, '44'], ['outpoint', 68, '44'],

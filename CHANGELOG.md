@@ -235,6 +235,9 @@ keeps the script it was created with. This list is not complete.
   `artifact` argument). Without it, a method that calls `checkPreimage` is refused. Methods that do not call it, such as
   P2PKH, need no artifact. A preimage that is no argument of the method is refused too. In Rust,
   `OnChainCryptoContext` has a new public field, so a struct literal needs `artifact: None`.
+- Fixed: `checkSig` and `checkMultiSig` accepted a signature whose sighash byte differs from the sighash type of the
+  preimage. A node refuses that spend; the mode now aborts. In a method without a preimage argument, such as P2PKH, the
+  type is unknown and the byte is still not checked.
 - The shared vectors in `conformance/sdk-preimage/` come from transactions that `@bsv/sdk` `Spend` accepts.
 
 ### Java SDK (F-0598 and others)

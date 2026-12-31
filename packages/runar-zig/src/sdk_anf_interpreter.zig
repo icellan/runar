@@ -1177,6 +1177,9 @@ fn evalNode(
             if (real_crypto != null and std.mem.eql(u8, c.func, "checkPreimage")) {
                 return checkBoundPreimage(allocator, strict_ctx.?, getArg(c.args, 0, env));
             }
+            if (std.mem.eql(u8, c.func, "checkSig") or std.mem.eql(u8, c.func, "checkMultiSig")) {
+                if (strict_ctx) |sc| if (!signatureTypesMatch(getArg(c.args, 0, env), sc.preimage)) return error.ScriptNumberError;
+            }
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
             // `checkSig(a, A) || checkSig(b, B)` take the other arm and accept a
@@ -2910,6 +2913,26 @@ fn contractScript(
     var contract = try contract_mod.RunarContract.init(allocator, artifact, args);
     if (try ordinals.parseInscriptionEnvelope(allocator, script)) |inscription| try contract.withInscription(inscription);
     return contract.preimageScript(method_name, preimage_param, tail);
+}
+
+/// The preimage (hex) ends with the sighash type of the digest, so a non-empty
+/// signature with another type byte cannot verify on chain, and NULLFAIL aborts.
+/// ECDSA alone does not see that byte. Without a preimage the type is unknown and
+/// is not checked.
+fn signatureTypesMatch(sigs: ANFValue, preimage: ?[]const u8) bool {
+    const pre = preimage orelse return true;
+    switch (sigs) {
+        .array => |items| {
+            for (items) |sig| if (!signatureTypesMatch(sig, preimage)) return false;
+            return true;
+        },
+        .bytes => |hex| {
+            if (hex.len < 2) return true;
+            return std.ascii.eqlIgnoreCase(hex[hex.len - 2 ..], pre[pre.len - 8 .. pre.len - 6]) and
+                std.mem.eql(u8, pre[pre.len - 6 ..], "000000");
+        },
+        else => return true,
+    }
 }
 
 /// `checkPreimage` on chain: false when the hash differs. A preimage that is no

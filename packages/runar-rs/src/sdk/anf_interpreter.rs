@@ -1491,6 +1491,14 @@ fn eval_value(
             if let Some(rc) = real_crypto.filter(|_| func == "checkPreimage") {
                 return check_bound_preimage(args.first(), rc, strict, binding_name);
             }
+            if matches!(func.as_str(), "checkSig" | "checkMultiSig")
+                && !signature_types_match(args.first(), strict.and_then(|c| c.preimage.as_deref()))
+            {
+                return Err(AssertionFailureError {
+                    method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+                    binding_name: binding_name.to_string(),
+                });
+            }
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
             // `checkSig(a, A) || checkSig(b, B)` take the other arm and accept a
@@ -2029,6 +2037,23 @@ fn check_preimage_script(
         return Err("the preimage's scriptCode is not the script of this contract".to_string());
     }
     Ok(())
+}
+
+/// The preimage ends with the sighash type of the digest, so a non-empty
+/// signature with another type byte cannot verify on chain, and NULLFAIL aborts.
+/// ECDSA alone does not see that byte. Without a preimage the type is unknown and
+/// is not checked.
+fn signature_types_match(sigs: Option<&Val>, preimage: Option<&[u8]>) -> bool {
+    let Some(preimage) = preimage else { return true };
+    let sigs = match sigs {
+        Some(Val::Array(items)) => items.as_slice(),
+        Some(sig) => std::slice::from_ref(sig),
+        None => &[],
+    };
+    sigs.iter().filter_map(val_to_bytes).all(|sig| match sig.last() {
+        Some(t) => preimage.ends_with(&[*t, 0, 0, 0]),
+        None => true,
+    })
 }
 
 /// `checkPreimage` on chain: false when the hash differs. A preimage that is no

@@ -676,6 +676,9 @@ module Runar
           elsif Thread.current[:runar_real_crypto] && value['func'] == 'checkPreimage'
             check_bound_preimage(call_args[0], Thread.current[:runar_real_crypto], binding_name)
           else
+            if %w[checkSig checkMultiSig].include?(value['func'])
+              check_signature_types(value['func'], call_args[0], Thread.current[:runar_bound_preimage])
+            end
             eval_call(value['func'], call_args)
           end
 
@@ -1820,6 +1823,22 @@ module Runar
         return if script && script.casecmp?(expected)
 
         refuse.call("the preimage's scriptCode is not the script of this contract")
+      end
+
+      # The preimage (hex) ends with the sighash type of the digest, so a non-empty
+      # signature with another type byte cannot verify on chain, and NULLFAIL
+      # aborts. ECDSA alone does not see that byte. Without a preimage the type is
+      # unknown and is not checked.
+      def check_signature_types(func, sigs, preimage)
+        return if preimage.nil?
+
+        (sigs.is_a?(Array) ? sigs : [sigs]).each do |sig|
+          hex = to_hex_arg(sig).to_s
+          next if hex.empty? || "#{hex[-2..]}000000".casecmp?(preimage[-8..])
+
+          raise "#{func}: a signature's sighash type is not that of the preimage, so it cannot verify — " \
+                'a node aborts the script under NULLFAIL (BIP146)'
+        end
       end
 
       # +checkPreimage+ on chain: false when the hash differs. A preimage that is

@@ -1,5 +1,5 @@
-import { SmartContract, assert, cat, checkPreimage } from 'runar-lang';
-import type { ByteString, PubKey, SigHashPreimage } from 'runar-lang';
+import { SmartContract, assert, cat, checkMultiSig, checkPreimage } from 'runar-lang';
+import type { ByteString, PubKey, Sig, SigHashPreimage } from 'runar-lang';
 
 /** Stateless methods for the on-chain mode of the SDK interpreters: each has its own OP_CODESEPARATOR. */
 export class OnChainStateless extends SmartContract {
@@ -28,5 +28,11 @@ export class OnChainStateless extends SmartContract {
   public assembled(head: ByteString, tail: ByteString) {
     assert(checkPreimage(cat(head, tail)));
     assert(this.limit === 5n);
+  }
+
+  public signedTwice(sig1: Sig, sig2: Sig, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(this.limit === 5n);
+    assert(checkMultiSig([sig1, sig2], [this.owner, this.owner]));
   }
 }

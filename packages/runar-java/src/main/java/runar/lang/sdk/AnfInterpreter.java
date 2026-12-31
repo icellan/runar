@@ -1075,6 +1075,10 @@ public final class AnfInterpreter {
                     Object preimage = argVals.isEmpty() ? null : argVals.get(0);
                     return checkBoundPreimage(preimage, realCrypto, methodName, bindingName);
                 }
+                if (realCrypto != null && !argVals.isEmpty()
+                    && ("checkSig".equals(func) || "checkMultiSig".equals(func))) {
+                    checkSignatureTypes(func, argVals.get(0), realCrypto.preimage());
+                }
                 return evalCall(func, argVals, realCrypto, witness);
             }
             case "method_call": {
@@ -2459,6 +2463,26 @@ public final class AnfInterpreter {
         if (!expected.equalsIgnoreCase(script)) {
             throw new OnChainUnverifiableException(methodName, bindingName,
                 "the preimage's scriptCode is not the script of this contract");
+        }
+    }
+
+    /**
+     * The preimage ends with the sighash type of the digest, so a non-empty
+     * signature with another type byte cannot verify on chain, and NULLFAIL
+     * aborts. ECDSA alone does not see that byte. Without a preimage the type is
+     * unknown and is not checked.
+     */
+    private static void checkSignatureTypes(String func, Object sigs, byte[] preimage) {
+        if (preimage == null) return;
+        byte[] type = Arrays.copyOfRange(preimage, preimage.length - 4, preimage.length);
+        for (Object sig : sigs instanceof List<?> list ? list : java.util.Collections.singletonList(sigs)) {
+            byte[] bytes = toBytes(sig);
+            if (bytes == null || bytes.length == 0) continue;
+            if (!Arrays.equals(new byte[] {bytes[bytes.length - 1], 0, 0, 0}, type)) {
+                throw new InterpreterException(func
+                    + ": a signature's sighash type is not that of the preimage, so it cannot verify"
+                    + " \u2014 a node aborts the script under NULLFAIL (BIP146)");
+            }
         }
     }
 

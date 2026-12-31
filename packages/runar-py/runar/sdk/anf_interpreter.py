@@ -304,6 +304,22 @@ def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str,
         return
 
 
+def _check_signature_types(func: str, sigs: Any, preimage: Optional[bytes]) -> None:
+    """The preimage ends with the sighash type of the digest, so a non-empty
+    signature with another type byte cannot verify on chain, and NULLFAIL aborts.
+    ECDSA alone does not see that byte. Without a preimage the type is unknown
+    and is not checked."""
+    if preimage is None:
+        return
+    for sig in sigs if isinstance(sigs, list) else [sigs]:
+        sig_bytes = _to_byte_array(sig)
+        if sig_bytes and bytes([sig_bytes[-1], 0, 0, 0]) != preimage[-4:]:
+            raise ValueError(
+                f"{func}: a signature's sighash type is not that of the preimage, so it cannot verify — "
+                'a node aborts the script under NULLFAIL (BIP146)'
+            )
+
+
 def _check_bound_preimage(preimage_val: Any, strict: '_StrictCtx', binding_name: str) -> bool:
     """``checkPreimage`` on chain: ``False`` when the hash differs. A preimage
     that is no argument of the method was not compared with the contract's
@@ -1245,6 +1261,8 @@ def _eval_value(
         real_crypto = strict.real_crypto if strict is not None else None
         if real_crypto is not None and value.get('func') == 'checkPreimage':
             return _check_bound_preimage(call_args[0] if call_args else None, strict, binding_name)
+        if strict is not None and value.get('func') in ('checkSig', 'checkMultiSig'):
+            _check_signature_types(value['func'], call_args[0] if call_args else None, strict.preimage)
         return _eval_call(
             value['func'], call_args, real_crypto=real_crypto, intent=intent,
         )

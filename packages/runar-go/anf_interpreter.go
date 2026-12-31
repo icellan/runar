@@ -975,6 +975,9 @@ func anfEvalValue(
 			}
 			return anfCheckBoundPreimage(pre, strict, bindingName)
 		}
+		if rc != nil && len(argVals) > 0 && (funcName == "checkSig" || funcName == "checkMultiSig") {
+			anfCheckSignatureTypes(funcName, argVals[0], strict.preimage)
+		}
 		methodNameForErr := ""
 		if strict != nil {
 			methodNameForErr = strict.methodName
@@ -2306,6 +2309,27 @@ func anfCheckPreimageScript(script, tail string, constructorArgs []interface{}, 
 	}
 	if !strings.EqualFold(script, expected) {
 		refuse("the preimage's scriptCode is not the script of this contract")
+	}
+}
+
+// anfCheckSignatureTypes: the preimage ends with the sighash type of the digest,
+// so a non-empty signature with another type byte cannot verify on chain, and
+// NULLFAIL aborts. ECDSA alone does not see that byte. Without a preimage the
+// type is unknown and is not checked.
+func anfCheckSignatureTypes(funcName string, sigs interface{}, preimage []byte) {
+	if preimage == nil {
+		return
+	}
+	list, ok := sigs.([]interface{})
+	if !ok {
+		list = []interface{}{sigs}
+	}
+	for _, v := range list {
+		sig := anfToHexBytes(v)
+		if len(sig) > 0 && !bytes.Equal([]byte{sig[len(sig)-1], 0, 0, 0}, preimage[len(preimage)-4:]) {
+			panic(&ScriptOpcodeError{Opcode: funcName, Message: "a signature's sighash type is not that of the preimage, so it cannot verify" +
+				" — a node aborts the script under NULLFAIL (BIP146)"})
+		}
 	}
 }
 

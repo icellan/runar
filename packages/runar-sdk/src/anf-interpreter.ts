@@ -721,6 +721,9 @@ function evalValue(
       if (value.func === 'checkPreimage' && strict?.realCrypto) {
         return checkBoundPreimage(env[value.args[0] ?? ''], strict.realCrypto, strict.methodName, bindingName);
       }
+      if (value.func === 'checkSig' || value.func === 'checkMultiSig') {
+        checkSignatureTypes(value.func, env[value.args[0] ?? ''], strict?.realCrypto?.preimage);
+      }
       return evalCall(
         value.func,
         value.args.map((a) => env[a]),
@@ -2309,6 +2312,26 @@ function verifyPreimage(preimageVal: unknown, sighash: number[]): boolean {
     if (computed[i] !== sighash[i]) return false;
   }
   return true;
+}
+
+/**
+ * The preimage ends with the sighash type of the digest, so a non-empty
+ * signature with another type byte cannot verify on chain, and NULLFAIL aborts
+ * (see `checkSig` in `evalCall`). ECDSA alone does not see that byte. Without a
+ * preimage the type is unknown and is not checked.
+ */
+function checkSignatureTypes(func: string, sigs: unknown, preimage: number[] | undefined): void {
+  if (!preimage) return;
+  const type = Utils.toHex(preimage.slice(-4));
+  for (const sig of Array.isArray(sigs) ? sigs : [sigs]) {
+    const bytes = toByteArray(sig);
+    if (bytes?.length && Utils.toHex([bytes[bytes.length - 1]!, 0, 0, 0]) !== type) {
+      throw new Error(
+        `${func}: a signature's sighash type is not that of the preimage, so it cannot verify — ` +
+          'a node aborts the script under NULLFAIL (BIP146)',
+      );
+    }
+  }
 }
 
 /**
