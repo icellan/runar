@@ -22,18 +22,6 @@ let busy = false;
 // compiles on every round, so a template that stops working is a broken
 // example contract rather than a stale string in a script tag.
 
-const LANG_FILENAMES = {
-  ts: 'P2PKH.runar.ts',
-  sol: 'P2PKH.runar.sol',
-  move: 'P2PKH.runar.move',
-  go: 'P2PKH.runar.go',
-  rs: 'P2PKH.runar.rs',
-  py: 'P2PKH.runar.py',
-  rb: 'P2PKH.runar.rb',
-  zig: 'P2PKH.runar.zig',
-  java: 'P2PKH.runar.java',
-};
-
 function selectedInitLang() {
   const el = document.getElementById('lang-select');
   return (el && el.value) || 'ts';
@@ -128,7 +116,6 @@ async function compileSource() {
     const data = await api('POST', '/api/compile', {
       source,
       lang,
-      filename: LANG_FILENAMES[lang] || '',
     });
     while (resultEl.firstChild) resultEl.removeChild(resultEl.firstChild);
     const ok = document.createElement('div');
