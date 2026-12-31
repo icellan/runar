@@ -75,7 +75,12 @@ export {
   deserializeState,
   extractStateFromScript,
   findLastOpReturn,
+  assertFixedWidthValue,
 } from './state.js';
+
+// Parameter rules call() and buildContractUnlock() apply, for tools that build
+// arguments outside them (#243)
+export { isSdkSuppliedParam, isAutoInjectedWitnessParam } from './sdk-params.js';
 
 // OP_PUSH_TX
 export { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
