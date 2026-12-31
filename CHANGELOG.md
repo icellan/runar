@@ -179,8 +179,9 @@ keeps the script it was created with. This list is not complete.
 - `TestContract` and the Rabin, ECDSA and mock-preimage helpers refuse invalid hex. They used to read a bad pair as
   `0x00` and drop an odd nibble (F-0656).
 - **BREAKING:** `TestContract` rejects a call that would commit a state number of magnitude 2^63 or more, which the
-  contract's 8-byte state word cannot hold. An `interpreterOnly` call used to succeed. A call that runs the script
-  now reports the same rejection through `ScriptNotExecutedError` (F-1683).
+  contract's 8-byte state word cannot hold. A call that runs the script used to throw `ScriptNotExecutedError`; it now
+  returns `success: false` with `script.accepted: false`. An `interpreterOnly` call used to succeed and now returns
+  `success: false` (F-1683).
 - **Fuzzer renderers spell the same contract in every format.** Property initializers are no longer passed to `super(...)` or dropped (Go and Rust get a private `init()`, Python and Ruby property defaults), byte-string literals use the hex form each frontend accepts, leaf types come from their declarations in the Java and Zig renderers, and the Go, Rust and Zig renderers now throw on a ternary instead of emitting source their frontends cannot parse (F-1766).
 - **Solidity-like and Move-style fuzzer renderers.** `renderSolidity` and `renderMove` join `RENDERERS` (`sol`, `move`), so both frontends can be compiled differentially; each matches the TypeScript rendering byte for byte on seeded samples. Move has no ternary, so `renderMove` refuses one (F-1763).
 

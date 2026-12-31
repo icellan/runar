@@ -324,6 +324,27 @@ function sha256Compress(state: Uint8Array, block: Uint8Array): Uint8Array {
   return out;
 }
 
+/**
+ * Whether `method`, or a private helper it calls, names `addOutput` or
+ * `addRawOutput` on any path. This is static, as in the compiler: it decides
+ * whether the method gets the default state continuation.
+ */
+function emitsStateOutput(method: MethodNode, methods: MethodNode[], seen = new Set<MethodNode>()): boolean {
+  seen.add(method);
+  const visit = (node: unknown): boolean => {
+    if (typeof node !== 'object' || node === null) return false;
+    const { kind, callee } = node as { kind?: string; callee?: { name?: string; property?: string } };
+    if (kind === 'call_expr' && callee) {
+      const name = callee.property ?? callee.name;
+      if (name === 'addOutput' || name === 'addRawOutput') return true;
+      const helper = methods.find((m) => m.name === name);
+      if (helper && !seen.has(helper) && emitsStateOutput(helper, methods, seen)) return true;
+    }
+    return Object.values(node).some(visit);
+  };
+  return visit(method.body);
+}
+
 /** SHA-256 padding + the final one or two compressions. */
 function sha256Finalize(state: Uint8Array, remaining: Uint8Array, msgBitLen: bigint): Uint8Array {
   const withMarker = new Uint8Array(remaining.length + 1);
@@ -546,7 +567,7 @@ export class RunarInterpreter {
     try {
       const returnValue = this.executeStatements(method.body, env, contract.methods);
       for (const [name, value] of this.props) this.props.set(name, committed(value));
-      if (!this._ignoreAsserts) this.assertStateFits(contract);
+      if (!this._ignoreAsserts) this.assertStateFits(contract, method);
       this._attempted = { props: this.props, outputs: this._outputs };
       return { success: true, returnValue: returnValue ?? { kind: 'void' } };
     } catch (e) {
@@ -570,11 +591,14 @@ export class RunarInterpreter {
 
   /**
    * F-1683: the continuation stores a numeric state field as `OP_NUM2BIN 8`,
-   * which aborts on a magnitude of 2^63 or more.
+   * which aborts on a magnitude of 2^63 or more. A method that emits its own
+   * state outputs commits only their values; any other method gets the default
+   * continuation, which commits the properties.
    */
-  private assertStateFits(contract: ContractNode): void {
+  private assertStateFits(contract: ContractNode, method: MethodNode): void {
     if (contract.parentClass !== 'StatefulSmartContract') return;
-    const states = [Object.fromEntries(this.props), ...this._outputs.map((o) => o.stateValues)];
+    const states = this._outputs.map((o) => o.stateValues);
+    if (!emitsStateOutput(method, contract.methods)) states.push(Object.fromEntries(this.props));
     for (const prop of contract.properties) {
       if (prop.readonly || prop.type.kind !== 'primitive_type') continue;
       if (STATE_FIELD_WIDTHS[prop.type.name]?.encoding !== 'num2bin-le8') continue;
