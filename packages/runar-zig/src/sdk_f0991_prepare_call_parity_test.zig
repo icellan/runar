@@ -13,9 +13,9 @@
 //! Proves: extra outputs are refused and leave the contract unchanged; the
 //! marker is filled on a stateful method and refused on a stateless one; for
 //! `addOutput(1000, ...)` prepareCall and call build the same continuation; and
-//! for amounts computed from the preimage and for `allPrevouts` both broadcast the transaction the
-//! TypeScript SDK broadcasts, which its MockProvider validated by running every
-//! input script.
+//! for amounts computed from the preimage and for `allPrevouts` both broadcast
+//! the transaction the TypeScript SDK broadcasts, whose input scripts that
+//! SDK's MockProvider ran and accepted.
 //! Does NOT prove: that a node accepts the prepared transaction (Zig has no
 //! ScriptVM).
 
@@ -357,7 +357,7 @@ test "F-0991: allPrevouts filled by prepareCall gives the transaction of the Typ
     const cases = [_]struct { funding: []const i64, merge: bool, ts_txid: []const u8 }{
         .{ .funding = &.{50_000}, .merge = false, .ts_txid = "2b04580464b03826561ec776699619f269b67cf313bb62f789f72df8d3c61c22" },
         // Two funding inputs: the outpoints are 36 bytes longer than the first estimate.
-        .{ .funding = &.{ 700, 600 }, .merge = false, .ts_txid = "5731389ca3dc1b89cf84ec544c5372c273dbaefa8fc983740634295319959929" },
+        .{ .funding = &.{ 250, 240 }, .merge = false, .ts_txid = "5be8d679cd278aa9fcc5b3a2e2fe7731681e65545a2daba85491093a2ba26920" },
         .{ .funding = &.{50_000}, .merge = true, .ts_txid = "f9f87c372b662c21f026281e152b5fa81aae70c8be24b33fa375ee1ef3f6f959" },
     };
     for (cases) |case| {
