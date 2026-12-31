@@ -36,7 +36,14 @@ import { randomBytes, createHash, generatePrimeSync } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
-import { decodeRpcResponse, mineBlocks, readPrice, requireConfirmed, signExactPrice } from './regtest-demo-helpers.js';
+import {
+  decodeRpcResponse,
+  fundingOutputs,
+  mineBlocks,
+  readPrice,
+  requireConfirmed,
+  signExactPrice,
+} from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -625,9 +632,12 @@ async function main(): Promise<void> {
   label('Output 0', `PriceBet locking script (${CONTRACT_SATS} sats)`);
   label('Fee', '0 sats');
 
-  const fundOutputs: TxOutput[] = [
-    { satoshis: CONTRACT_SATS, script: lockingScript },
-  ];
+  const fundOutputs: TxOutput[] = fundingOutputs(aliceUtxo.satoshis, bobUtxo.satoshis, CONTRACT_SATS, {
+    contract: lockingScript,
+    alice: aliceP2PKH,
+    bob: bobP2PKH,
+  });
+  for (const [i, o] of fundOutputs.slice(1).entries()) label(`Output ${i + 1}`, `change (${o.satoshis} sats)`);
 
   const unsignedFundTx = buildRawTx(
     [

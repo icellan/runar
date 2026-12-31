@@ -171,3 +171,35 @@ export async function mineBlocks(
     await rpc('generatetoaddress', [nBlocks, addr]);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Transaction plan and checks
+// ---------------------------------------------------------------------------
+
+export interface PlannedOutput {
+  satoshis: number;
+  script: string;
+}
+
+/**
+ * The funding transaction's outputs: the contract takes `stake`, half from each
+ * party, and whatever a party's UTXO holds above that half goes back to that
+ * party instead of to the miner. Refuses a UTXO smaller than its half.
+ */
+export function fundingOutputs(
+  aliceSats: number,
+  bobSats: number,
+  stake: number,
+  scripts: { contract: string; alice: string; bob: string },
+): PlannedOutput[] {
+  const half = stake / 2;
+  const outputs: PlannedOutput[] = [{ satoshis: stake, script: scripts.contract }];
+  for (const [who, sats, script] of [
+    ['Alice', aliceSats, scripts.alice],
+    ['Bob', bobSats, scripts.bob],
+  ] as const) {
+    if (sats < half) throw new Error(`${who}'s UTXO holds ${sats} sats, less than the ${half} sats stake`);
+    if (sats > half) outputs.push({ satoshis: sats - half, script });
+  }
+  return outputs;
+}
