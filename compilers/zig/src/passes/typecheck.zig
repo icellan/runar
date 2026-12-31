@@ -4603,6 +4603,7 @@ fn n019ArrayElementIncrementContract(alloc: Allocator) !ContractNode {
         .readonly = false,
         .fixed_array_length = 3,
         .fixed_array_element = .bigint,
+        .fixed_array_depth = 1,
     };
 
     return .{
