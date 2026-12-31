@@ -1526,9 +1526,10 @@ pub const RunarContract = struct {
             //     and the on-chain hashOutputs equality check would fail.
             //   - no explicit state: auto-compute both from ANF.
             const has_explicit_state = if (options) |o| o.new_state != null else false;
+            const spend = SpendContext.init(contract_utxo.satoshis, new_satoshis, options);
             if (has_multi_output) {
                 if (has_continuation and self.artifact.anf_json != null) {
-                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs);
+                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs, spend);
                 }
                 const code_part = try self.getCodePartHex();
                 defer self.allocator.free(code_part);
@@ -1562,7 +1563,7 @@ pub const RunarContract = struct {
                 // tx builder via stateful_contract_outputs below.
             } else if (has_explicit_state) {
                 if (has_continuation and self.artifact.anf_json != null) {
-                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs);
+                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs, spend);
                 }
                 const ns = options.?.new_state.?;
                 // D25: see `boundState`.
@@ -1573,12 +1574,7 @@ pub const RunarContract = struct {
                 new_locking_script = try self.getLockingScript();
             } else if (has_continuation and self.artifact.anf_json != null) {
                 // Auto-compute new state + data outputs from ANF IR
-                anf_data_outputs = try self.autoComputeState(method_name, user_params, resolved_args, &anf_ordered_outputs, .{
-                    .input_amount = contract_utxo.satoshis,
-                    .new_amount = new_satoshis,
-                    .locktime = if (options) |o| (o.locktime orelse 0) else 0,
-                    .sequence = if (options) |o| o.sequence else null,
-                });
+                anf_data_outputs = try self.autoComputeState(method_name, user_params, resolved_args, &anf_ordered_outputs, spend);
                 new_locking_script = try self.getLockingScript();
             } else {
                 new_locking_script = try self.getLockingScript();
@@ -3021,15 +3017,11 @@ pub const RunarContract = struct {
                 }
                 ordered.deinit(self.allocator);
             }
+            const spend = SpendContext.init(contract_utxo.satoshis, new_satoshis, options);
             const data_outs = if (explicit_state != null)
-                try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &ordered)
+                try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &ordered, spend)
             else
-                try self.autoComputeState(method_name, user_params, resolved_args, &ordered, .{
-                    .input_amount = contract_utxo.satoshis,
-                    .new_amount = new_satoshis,
-                    .locktime = if (options) |o| (o.locktime orelse 0) else 0,
-                    .sequence = if (options) |o| o.sequence else null,
-                });
+                try self.autoComputeState(method_name, user_params, resolved_args, &ordered, spend);
             defer {
                 for (data_outs) |d| self.allocator.free(d.script);
                 if (data_outs.len > 0) self.allocator.free(data_outs);
@@ -4280,6 +4272,26 @@ pub const RunarContract = struct {
         }
     }
 
+    /// What the interpreter must know of the transaction being built.
+    const SpendContext = struct {
+        /// F-024 (R14): the spent UTXO's satoshis (`extractAmount(txPreimage)`)
+        /// and the continuation's (`continuationAmount()` = `_newAmount`).
+        input_amount: i64,
+        new_amount: i64,
+        /// D12 D2: the call tx's nLockTime and input-0 nSequence override.
+        locktime: u32,
+        sequence: ?u32,
+
+        fn init(input_amount: i64, new_amount: i64, options: ?types.CallOptions) SpendContext {
+            return .{
+                .input_amount = input_amount,
+                .new_amount = new_amount,
+                .locktime = if (options) |o| (o.locktime orelse 0) else 0,
+                .sequence = if (options) |o| o.sequence else null,
+            };
+        }
+    };
+
     /// Auto-compute state transitions from the ANF IR embedded in the artifact.
     /// Also returns any data outputs declared via `this.addDataOutput(...)` in
     /// the method body, allocated from `self.allocator`. Caller owns both the
@@ -4297,10 +4309,7 @@ pub const RunarContract = struct {
         user_params: []types.ABIParam,
         resolved_args: []const types.StateValue,
         ordered_out: ?*std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry),
-        // F-024 (R14): the spent UTXO's satoshis (`extractAmount(txPreimage)`)
-        // and the continuation's (`continuationAmount()` = `_newAmount`).
-        // D12 D2: the call tx's nLockTime and input-0 nSequence override.
-        continuation: struct { input_amount: i64, new_amount: i64, locktime: u32 = 0, sequence: ?u32 = null },
+        spend: SpendContext,
     ) ![]anf_interp.DataOutputEntry {
         const empty: []anf_interp.DataOutputEntry = &.{};
         const anf_json = self.artifact.anf_json orelse return empty;
@@ -4336,8 +4345,8 @@ pub const RunarContract = struct {
         // F-024 (R14): a default single-output continuation reads both amounts,
         // and the state the script re-derives must match. The interpreter binds
         // them only for a method that declares the matching implicit params.
-        try named_args.put("txPreimage", .{ .int = continuation.input_amount });
-        try named_args.put("_newAmount", .{ .int = continuation.new_amount });
+        try named_args.put("txPreimage", .{ .int = spend.input_amount });
+        try named_args.put("_newAmount", .{ .int = spend.new_amount });
 
         // R67: extractScriptCode(txPreimage) gets the contract's OWN real
         // codePart (post-OP_CODESEPARATOR, CompactSize-prefixed exactly as
@@ -4372,8 +4381,8 @@ pub const RunarContract = struct {
         // the transaction this call builds, instead of the historical dummies
         // (0 / 0xfffffffe / none) that made a state field derived from them
         // diverge from the script.
-        mock_env.locktime = continuation.locktime;
-        mock_env.sequence = call_mod.resolveInputSequence(continuation.locktime, continuation.sequence);
+        mock_env.locktime = spend.locktime;
+        mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
         // F-0470: the intent witnesses the unlocking script will carry.
         try self.bindIntentWitnesses(&mock_env, method_name);
@@ -4502,6 +4511,7 @@ pub const RunarContract = struct {
         user_params: []types.ABIParam,
         resolved_args: []const types.StateValue,
         ordered_out: ?*std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry),
+        spend: SpendContext,
     ) ![]anf_interp.DataOutputEntry {
         const empty: []anf_interp.DataOutputEntry = &.{};
         const anf_json = self.artifact.anf_json orelse return empty;
@@ -4525,6 +4535,11 @@ pub const RunarContract = struct {
                 try named_args.put(param.name, stateValueToAnf(resolved_args[i])); // F-0641
             }
         }
+        // F-0991: as in autoComputeState. Without them `extractAmount` was the
+        // interpreter's 10000-sat default and `addOutput(extractAmount(..), ..)`
+        // built a continuation the covenant rejects.
+        try named_args.put("txPreimage", .{ .int = spend.input_amount });
+        try named_args.put("_newAmount", .{ .int = spend.new_amount });
 
         var ctor_anf_args = try work.alloc(anf_interp.ANFValue, self.constructor_args.len);
         for (self.constructor_args, 0..) |arg, i| {
@@ -4563,6 +4578,8 @@ pub const RunarContract = struct {
         var mock_env = anf_interp.MockEnv.init(work);
         defer mock_env.deinit();
         mock_env.script_code_hex = script_code_hex;
+        mock_env.locktime = spend.locktime;
+        mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         // D12 D2 / D25: the real spent outpoint, so an add_output's hidden
         // `_spentOutpointHash = sha256(extractOutpoint(txPreimage))` state
         // value is the one the covenant computes (36 zero bytes otherwise).

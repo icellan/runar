@@ -6,8 +6,15 @@
 //!   - the `.int = 0` marker for `allPrevouts` stayed OP_0;
 //!   - `addOutput(N, ...)` was built at the spent input's value, not at N.
 //!
-//! Proves: the first three are refused and leave the contract unchanged, and
-//! for `addOutput(1000, ...)` prepareCall and call build the same continuation.
+//! An explicit `new_state` also hid the spent amount, nLockTime and nSequence
+//! from the interpreter, in `call` too: `addOutput(extractAmount(..), ..)` was
+//! built at 10000 sat.
+//!
+//! Proves: the first three are refused and leave the contract unchanged; for
+//! `addOutput(1000, ...)` prepareCall and call build the same continuation; and
+//! for amounts computed from the preimage both broadcast the transaction the
+//! TypeScript SDK broadcasts, which its MockProvider validated by running every
+//! input script.
 //! Does NOT prove: that a node accepts the prepared transaction (Zig has no
 //! ScriptVM).
 
@@ -17,6 +24,8 @@ const types = @import("sdk_types.zig");
 const provider_mod = @import("sdk_provider.zig");
 const signer_mod = @import("sdk_signer.zig");
 const contract_mod = @import("sdk_contract.zig");
+const deploy_mod = @import("sdk_deploy.zig");
+const frontend = @import("runar_frontend");
 
 const ContractError = contract_mod.ContractError;
 const KEY = "00" ** 31 ++ "05";
@@ -184,5 +193,127 @@ test "F-0991: prepareCall builds the continuation at the addOutput amount, as ca
         try std.testing.expectEqual(by_call.satoshis, by_prepare.satoshis);
         try std.testing.expectEqualStrings(by_call.script, by_prepare.script);
         try std.testing.expectEqual(by_call.satoshis, fx.contract.getCurrentUtxo().?.satoshis);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Whole transactions against the TypeScript SDK
+// ---------------------------------------------------------------------------
+
+/// `conformance/sdk-call/MergeCounter.runar.ts` without its comments: the
+/// continuation is worth `extractAmount(this.txPreimage)`, the spent value.
+const AMOUNT_SRC =
+    \\import { StatefulSmartContract, assert, checkSig, extractAmount } from 'runar-lang';
+    \\import type { PubKey, Sig } from 'runar-lang';
+    \\class MergeCounter extends StatefulSmartContract {
+    \\  count: bigint;
+    \\  readonly owner: PubKey;
+    \\  constructor(count: bigint, owner: PubKey) { super(count, owner); this.count = count; this.owner = owner; }
+    \\  public increment(sig: Sig) {
+    \\    assert(checkSig(sig, this.owner));
+    \\    this.addOutput(extractAmount(this.txPreimage), this.count + 1n);
+    \\  }
+    \\}
+;
+
+/// The same contract with the continuation worth nLockTime + nSequence.
+const LOCKTIME_SRC =
+    \\import { StatefulSmartContract, assert, checkSig, extractLocktime, extractSequence } from 'runar-lang';
+    \\import type { PubKey, Sig } from 'runar-lang';
+    \\class MergeCounter extends StatefulSmartContract {
+    \\  count: bigint;
+    \\  readonly owner: PubKey;
+    \\  constructor(count: bigint, owner: PubKey) { super(count, owner); this.count = count; this.owner = owner; }
+    \\  public increment(sig: Sig) {
+    \\    assert(checkSig(sig, this.owner));
+    \\    this.addOutput(extractLocktime(this.txPreimage) + extractSequence(this.txPreimage), this.count + 1n);
+    \\  }
+    \\}
+;
+
+const CONTRACT_SATS = 7777;
+
+/// MockProvider returns a made-up txid, so hash the transaction itself.
+fn txidFromHex(a: std.mem.Allocator, tx_hex: []const u8) ![]u8 {
+    const raw = try bsvz.primitives.hex.decode(a, tx_hex);
+    defer a.free(raw);
+    const Sha256 = std.crypto.hash.sha2.Sha256;
+    var d: [32]u8 = undefined;
+    Sha256.hash(raw, &d, .{});
+    Sha256.hash(&d, &d, .{});
+    std.mem.reverse(u8, &d);
+    return a.dupe(u8, &std.fmt.bytesToHex(d, .lower));
+}
+
+/// One broadcast of `method` on a contract of count 5 whose UTXO, dd..dd:1,
+/// is worth 7777 sat. `funding` lists the values of the wallet's UTXOs
+/// aa..aa:0 and bb..bb:1. With `merge`, ee..ee:3 (same script and value) is
+/// spent too. Returns the
+/// txid.
+fn txidOf(src: []const u8, method: []const u8, n_args: usize, funding: []const i64, merge: bool, options: types.CallOptions, two_phase: bool) ![]u8 {
+    const a = std.testing.allocator;
+    var compiled = try frontend.compileSource(a, src, "C.runar.ts");
+    defer compiled.deinit(a);
+    var artifact = try types.RunarArtifact.fromJson(a, compiled.artifact_json.?);
+    defer artifact.deinit();
+    var prov = provider_mod.MockProvider.init(a, "testnet");
+    defer prov.deinit();
+    var local = try signer_mod.LocalSigner.fromHex(KEY);
+    const signer = local.signer();
+    const addr = try signer.getAddress(a);
+    defer a.free(addr);
+    const pk = try signer.getPublicKey(a);
+    defer a.free(pk);
+    const fund_script = try deploy_mod.buildP2PKHScript(a, addr);
+    defer a.free(fund_script);
+    for (funding, 0..) |sats, i| {
+        try prov.addUtxo(addr, .{ .txid = ([_][]const u8{ "aa" ** 32, "bb" ** 32 })[i], .output_index = @intCast(i), .satoshis = sats, .script = fund_script });
+    }
+    var contract = try contract_mod.RunarContract.init(a, &artifact, &.{ .{ .int = 5 }, .{ .bytes = pk } });
+    defer contract.deinit();
+    const script = try contract.getLockingScript();
+    defer a.free(script);
+    try prov.addKnownOutpoint("dd" ** 32, 1, script, CONTRACT_SATS);
+    try prov.addKnownOutpoint("ee" ** 32, 3, script, CONTRACT_SATS);
+    try contract.setCurrentUtxo(.{ .txid = "dd" ** 32, .output_index = 1, .satoshis = CONTRACT_SATS, .script = script });
+
+    const extra = [_]types.UTXO{.{ .txid = "ee" ** 32, .output_index = 3, .satoshis = CONTRACT_SATS, .script = script }};
+    var opts = options;
+    if (merge) opts.additional_contract_inputs = &extra;
+    const args = ([_]types.StateValue{.{ .int = 0 }} ** 2)[0..n_args];
+    if (!two_phase) {
+        a.free(try contract.call(method, args, prov.provider(), signer, opts));
+        return txidFromHex(a, prov.getBroadcastedTxs()[0]);
+    }
+
+    var prepared = try contract.prepareCall(method, args, prov.provider(), signer, opts);
+    defer prepared.deinit(a);
+    // The owner's checkSig runs after the OP_CODESEPARATOR.
+    const code_sep: usize = @intCast((try contract.getCodeSepIndex(0)).?);
+    const sig = try signer.sign(a, prepared.tx_hex, 0, script[(code_sep + 1) * 2 ..], CONTRACT_SATS, null);
+    defer a.free(sig);
+    a.free(try contract.finalizeCall(&prepared, &.{sig}, prov.provider()));
+    return txidFromHex(a, prov.getBroadcastedTxs()[0]);
+}
+
+test "F-0991: with new_state, a computed addOutput amount matches the TypeScript SDK in call and in prepareCall" {
+    const a = std.testing.allocator;
+    const six = [_]types.StateValue{.{ .int = 6 }};
+    // Each txid is the one the TypeScript SDK's call() broadcasts for the same
+    // inputs, both with and without `newState: { count: 6n }`.
+    const cases = [_]struct { src: []const u8, options: types.CallOptions, ts_txid: []const u8 }{
+        .{ .src = AMOUNT_SRC, .options = .{}, .ts_txid = "9087703de50beb91d56943a24848a5059ec269028145317f206b5a1e1d52827f" },
+        .{ .src = LOCKTIME_SRC, .options = .{ .locktime = 1500, .sequence = 100 }, .ts_txid = "4fe4ffe4dbb3d31ba765daad53183a97b075b243088af13e7006f213cb72e293" },
+    };
+    for (cases) |case| {
+        for ([_]?[]const types.StateValue{ null, &six }) |new_state| {
+            for ([_]bool{ false, true }) |two_phase| {
+                var options = case.options;
+                options.new_state = new_state;
+                const txid = try txidOf(case.src, "increment", 1, &.{50_000}, false, options, two_phase);
+                defer a.free(txid);
+                try std.testing.expectEqualStrings(case.ts_txid, txid);
+            }
+        }
     }
 }

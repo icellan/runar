@@ -607,7 +607,7 @@ pub const CallOptions = struct {
     satoshis: i64 = 0,                        // override continuation amount
     change_address: ?[]const u8 = null,
     change_pub_key: ?[]const u8 = null,       // key (hex) whose hash160 is the covenant's _changePKH; defaults to the signer's key
-    new_state: ?[]const StateValue = null,    // skip ANF auto-state
+    new_state: ?[]const StateValue = null,    // state of the continuation; see 9b for the interpreter
     outputs: ?[]const OutputSpec = null,      // several continuation outputs { satoshis, state }; wins over new_state
     data_outputs: ?[]const ContractOutput = null, // skip addDataOutput resolution
     terminal_outputs: ?[]const ContractOutput = null, // methods that fully spend the contract UTXO: exactly these outputs, no continuation, no change
@@ -791,6 +791,12 @@ stateful contracts whose public methods take `Sig` parameters. BIP-143 leaves
 the input scripts out of the sighash, so a real DER signature that is a byte or
 two shorter than the placeholder does not invalidate the signature; the
 transaction pays a marginally higher effective fee.
+
+`options.new_state` sets the state of the continuation, in `call` and in
+`prepareCall`. The SDK still runs the method in its interpreter to learn the
+outputs and their amounts, so a method whose arithmetic leaves the `i64` range
+returns `error.ScriptNumberError`. An artifact without `anf` is not
+interpreted.
 
 The prepared transaction carries one state continuation and the change.
 `prepareCall` returns `error.PrepareCallExtraOutputsUnsupported` for a method

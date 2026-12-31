@@ -234,6 +234,11 @@ keeps the script it was created with. This list is not complete.
 
 - Fixed: `prepareCall` builds the continuation at the amount of `this.addOutput(N, ...)`, as `call` does. It used the
   spent output's value, so the node rejected the transaction (F-0991).
+- Fixed: `call` and `prepareCall` with `options.new_state` or `options.outputs` read the real input amount, `nLockTime`
+  and `nSequence` when the method computes an output from them, as in `this.addOutput(extractAmount(this.txPreimage), ...)`.
+  They took 10000 satoshis, so the continuation had the wrong value and the node rejected the transaction (F-0991).
+- Changed: `prepareCall` with `options.new_state` runs the method in the interpreter, as `call` does. A method whose
+  arithmetic leaves the `i64` range returns `error.ScriptNumberError`; before, `prepareCall` did not look (F-0991).
 - Changed: `prepareCall` refuses what it cannot build. It returns `error.PrepareCallExtraOutputsUnsupported` for
   `options.outputs`, for `options.data_outputs`, and, also with `options.new_state`, for a method that emits data
   outputs, raw outputs or a second continuation. It returns `error.InvalidMethodArg` for the `.{ .int = 0 }` marker of
