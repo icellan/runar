@@ -240,6 +240,8 @@ keeps the script it was created with. This list is not complete.
   an `allPrevouts` argument. Each of these gave a transaction that the node rejects. Use `call` for them (F-0991).
 - Changed: `call` and `prepareCall` refuse a `.bytes` argument that is not even-length hex (`error.InvalidMethodArg`), and
   `finalizeCall` such a signature (`error.SignatureNotHex`). Before, only the broadcast failed (F-1743).
+- Fixed: `StatefulSmartContract.setTxPreimage` leaked the earlier preimage. The README now says that the native
+  runtime's state bytes are a test format, not the on-chain encoding (F-1742).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

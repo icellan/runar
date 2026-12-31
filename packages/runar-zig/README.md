@@ -1143,6 +1143,12 @@ inventory):
 | `runar.MockProvider` | [src/sdk_provider.zig](src/sdk_provider.zig) | In-memory UTXO store + fake-txid broadcaster. |
 | `runar.MockWalletClient` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | Deterministic BRC-100 wallet for `WalletProvider`/`WalletSigner` tests. |
 
+The state bytes of the native stateful runtime are a test format, not the
+on-chain encoding: `getStateScript`, the continuation scripts of `addOutput`,
+and so `hashOutputs`, use a tagged layout that starts with `rnrt`. Compare them
+only with values from the same runtime. For the bytes a deployed contract
+holds, use `RunarContract.getLockingScript`.
+
 Real hashes (`sha256`, `hash160`, `hash256`, `ripemd160`, `blake3Hash`)
 and post-quantum verifiers (`verifyRabinSig`, `verifyWOTS`,
 `verifySLHDSA_SHA2_*`) always run real math, even in mocked tests.

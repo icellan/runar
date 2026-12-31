@@ -170,7 +170,10 @@ pub const StatefulSmartContract = struct {
     }
 
     pub fn setTxPreimage(self: *StatefulSmartContract, tx_preimage: SigHashPreimage) !void {
-        self.txPreimage = try self.allocator.dupe(u8, tx_preimage);
+        // Copy first: `tx_preimage` may be a view of the current one.
+        const copy = try self.allocator.dupe(u8, tx_preimage);
+        if (self.txPreimage.len != 0) self.allocator.free(self.txPreimage);
+        self.txPreimage = copy;
     }
 
     pub fn resetOutputs(self: *StatefulSmartContract) void {
@@ -374,6 +377,7 @@ fn freeOutputValues(allocator: std.mem.Allocator, values: []OutputValue) void {
     allocator.free(values);
 }
 
+// Not the on-chain state encoding; see README section 13a (F-1742).
 const test_state_magic = "rnrt";
 
 fn serializeOutputValueSlice(allocator: std.mem.Allocator, values: []const OutputValue) StatefulRuntimeError![]u8 {
@@ -555,6 +559,17 @@ test "stateful runtime supports explicit current-state and continuation envelope
     const hash = try runtime.hashOutputs();
     defer std.testing.allocator.free(hash);
     try std.testing.expectEqualSlices(u8, &bsvz.crypto.hash.hash256(serialized).bytes, hash);
+}
+
+test "F-1742: setTxPreimage frees the preimage it replaces" {
+    var runtime = StatefulSmartContract.init(std.testing.allocator);
+    defer runtime.deinit();
+    try runtime.setTxPreimage("first");
+    try runtime.setTxPreimage("second"); // the test runner reports a leak
+    try std.testing.expectEqualStrings("second", runtime.txPreimage);
+    // The new value may be a view of the old one.
+    try runtime.setTxPreimage(runtime.txPreimage[0..3]);
+    try std.testing.expectEqualStrings("sec", runtime.txPreimage);
 }
 
 test "serialize helpers produce explicit deterministic test state bytes" {
