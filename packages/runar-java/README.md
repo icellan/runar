@@ -81,7 +81,7 @@ For a Maven build:
 
 The SDK also depends on the frontend-only `build.runar:runar-java-compiler`
 artifact so [`CompileCheck`](src/main/java/runar/lang/sdk/CompileCheck.java)
-can run parse → validate → typecheck without shelling out to a separate
+can run parse → validate → typecheck → expand fixed arrays → ANF lowering without shelling out to a separate
 compiler binary. In a multi-module repo the dev build composite-includes
 `compilers/java` via `settings.gradle.kts`; consumers of the published
 artifact get the compiler frontend as a transitive Maven dependency.
@@ -405,7 +405,7 @@ class P2PKH extends SmartContract {
 ## 7. Compiling
 
 [`CompileCheck`](src/main/java/runar/lang/sdk/CompileCheck.java) runs the
-Rúnar Java frontend (parse → validate → expand-fixed-arrays → typecheck)
+Rúnar Java frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering)
 on a contract source file or string. It does not produce a binary
 artifact; for that, use the `runar` CLI (see below). `CompileCheck` is
 the right tool to wire into JUnit tests so a CI build catches contract

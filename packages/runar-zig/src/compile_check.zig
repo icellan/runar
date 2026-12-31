@@ -9,6 +9,8 @@ pub const CompileCheckStage = enum {
     parse,
     validate,
     typecheck,
+    /// Passes 3b and 4: fixed-array expansion and ANF lowering (F-1191).
+    lower,
 };
 
 pub const CompileCheckResult = struct {
@@ -88,6 +90,23 @@ pub fn compileCheckSource(
             .messages = try duplicateMessages(allocator, typecheck_result.errors),
         };
     }
+
+    // F-1191: fixed-array expansion and ANF lowering refuse contracts that the
+    // passes above accept. `runPipeline` repeats those passes, so whatever it
+    // still refuses comes from the two new ones. Stack lowering does not run:
+    // its few refusals (a stack deeper than the limit, for example) only a full
+    // compile sees.
+    var diag: frontend.Diagnostics = .{};
+    _ = frontend.runPipeline(work_allocator, source, file_name, .{ .stop_after = .anf }, &diag) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return .{
+            .stage = .lower,
+            .messages = try duplicateMessages(
+                allocator,
+                if (diag.errors.items.len > 0) diag.errors.items else &.{@errorName(err)},
+            ),
+        };
+    };
 
     return .{
         .stage = null,
@@ -466,4 +485,54 @@ test "compileCheckFile reads and checks a file" {
     defer result.deinit(std.testing.allocator);
 
     try std.testing.expect(result.ok());
+}
+
+test "F-1191: compileCheckSource refuses what array expansion and ANF lowering refuse" {
+    const allocator = std.testing.allocator;
+    // A stateful method that writes no state must end with an assert.
+    const no_final_assert =
+        \\import { StatefulSmartContract, assert } from "runar-lang";
+        \\export class T extends StatefulSmartContract {
+        \\  count: bigint;
+        \\  constructor(count: bigint) { super(count); this.count = count; }
+        \\  public m(x: bigint) {
+        \\    assert(x > 0n);
+        \\    if (x > 1n) { assert(x > 2n); }
+        \\  }
+        \\}
+    ;
+    const short_array =
+        \\import { SmartContract, assert } from "runar-lang";
+        \\export class A extends SmartContract {
+        \\  readonly a: FixedArray<bigint, 3> = [1n, 2n];
+        \\  constructor() { super(); }
+        \\  public m(x: bigint) { assert(x === this.a[0]); }
+        \\}
+    ;
+    const cases = [_]struct { source: []const u8, text: []const u8, bad: []const u8, good: []const u8 }{
+        .{
+            .source = no_final_assert,
+            .text = "must end with an assert() call",
+            .bad = "    if (x > 1n) { assert(x > 2n); }\n",
+            .good = "",
+        },
+        .{
+            .source = short_array,
+            .text = "Initializer length 2 does not match FixedArray length 3",
+            .bad = "[1n, 2n]",
+            .good = "[1n, 2n, 3n]",
+        },
+    };
+    for (cases) |case| {
+        const refused = try compileCheckSource(allocator, case.source, "L.runar.ts");
+        defer refused.deinit(allocator);
+        try std.testing.expectEqual(@as(?CompileCheckStage, .lower), refused.stage);
+        try std.testing.expect(std.mem.indexOf(u8, refused.messages[0], case.text) != null);
+
+        const fixed = try std.mem.replaceOwned(u8, allocator, case.source, case.bad, case.good);
+        defer allocator.free(fixed);
+        const accepted = try compileCheckSource(allocator, fixed, "L.runar.ts");
+        defer accepted.deinit(allocator);
+        try std.testing.expect(accepted.ok());
+    }
 }

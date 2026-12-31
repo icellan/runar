@@ -231,7 +231,7 @@ Only Rúnar built-in functions and methods on `self` are callable from contract 
 
 ## Compiling
 
-The `compile_check` helper runs your source through the Rúnar frontend (parse → validate → typecheck) and raises on any error. It does not produce an artifact — use the `runar` CLI or `runar_compiler.compile_from_source(...)` for that.
+The `compile_check` helper runs your source through the Rúnar compiler up to ANF lowering (parse → validate → typecheck → expand fixed arrays → ANF lowering) and raises on any error. It does not produce an artifact — use the `runar` CLI or `runar_compiler.compile_from_source(...)` for that.
 
 ```python
 from runar import compile_check
@@ -962,7 +962,7 @@ Clamp `value` to `[lo, hi]`.
 
 #### `compile_check(source_or_path: str, file_name: str | None = None) -> None`
 
-Run the Rúnar frontend (parse → validate → typecheck) on a contract. Path or source string. Raises `RuntimeError` on any error or if `runar_compiler` is not installed.
+Run the Rúnar compiler up to ANF lowering (parse → validate → typecheck → expand fixed arrays → ANF lowering) on a contract. Path or source string. Raises `RuntimeError` on any error or if `runar_compiler` is not installed.
 
 #### `divmod_(a: int, b: int) -> int`
 
@@ -1705,7 +1705,7 @@ The Python SDK uses standard library exceptions throughout. Catch what makes sen
 | Exception | When |
 |-----------|------|
 | `ValueError` | Constructor arg count mismatch; method args of wrong arity; `from_txid` output index out of range; invalid output spec; `build_deploy_transaction` insufficient funds; `LocalSigner` invalid hex key length; `insert_unlocking_script` input index out of range. |
-| `RuntimeError` | `deploy`/`call`/`prepare_call`/`finalize_call` called without a provider, signer, or prior deployment; `MockProvider` lookup miss; provider HTTP/RPC errors; `compile_check` parse/validate/typecheck failures or missing `runar_compiler`; `LocalSigner` neither backend usable; `WalletProvider` ARC broadcast failures or overlay fetch failures. |
+| `RuntimeError` | `deploy`/`call`/`prepare_call`/`finalize_call` called without a provider, signer, or prior deployment; `MockProvider` lookup miss; provider HTTP/RPC errors; `compile_check` parse/validate/typecheck/ANF-lowering failures or missing `runar_compiler`; `LocalSigner` neither backend usable; `WalletProvider` ARC broadcast failures or overlay fetch failures. |
 | `AssertionError` | `assert_(False)` in contract code; failed `assert` in contract code. |
 | `TypeError` | `_as_bytes` argument is not `bytes` or hex `str`. |
 | `ImportError` | Internal — bubbled up to `RuntimeError("runar_compiler package not available...")` by `compile_check`. |

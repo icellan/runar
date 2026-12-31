@@ -49,6 +49,14 @@ keeps the script it was created with. This list is not complete.
 - Fixed: the hash, `bin2num` and `reverse_bytes` builtins of the Ruby runtime refuse a String that is not hex or has an
   odd number of digits. They returned a digest or number for other bytes. `sha256_finalize` in the Python runtime names its
   limit of 119 remaining bytes (F-0519).
+- **F-1191 (all six native packages): the compile check runs fixed-array
+  expansion and ANF lowering.** `CompileCheck` / `compile_check` stopped after
+  the type check (Rust and Java also expanded fixed arrays), so a contract that
+  only ANF lowering refuses, such as one with a loop that counts the wrong way,
+  passed its compile-check test and then did not compile. The check now goes
+  through the compiler's own passes. Stack lowering still does not run, so the
+  few refusals there (a stack deeper than the limit, for example) show only in a
+  full compile. In Zig, `CompileCheckStage` has a new member, `lower`.
 
 ### Examples and preimage-binding suite (F-0851, F-0950)
 

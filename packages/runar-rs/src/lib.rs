@@ -49,9 +49,11 @@ macro_rules! native_contract {
     };
 }
 
-/// Runs the Rúnar frontend (parse → validate → typecheck) on a `.runar.rs`
-/// source string. Returns `Ok(())` if the contract is valid Rúnar, or an
-/// error describing what failed.
+/// Runs the Rúnar compiler up to ANF lowering (parse → validate → typecheck →
+/// expand fixed arrays → ANF) on a `.runar.rs` source string. Returns `Ok(())`
+/// if the contract is valid Rúnar, or an error describing what failed. It does
+/// not run stack lowering, whose few refusals (a stack deeper than the limit,
+/// for example) only a full compile sees.
 ///
 /// ```ignore
 /// #[test]
@@ -61,39 +63,7 @@ macro_rules! native_contract {
 /// }
 /// ```
 pub fn compile_check(source: &str, file_name: &str) -> Result<(), String> {
-    let parse_result = runar_compiler_rust::frontend::parser::parse_source(source, Some(file_name));
-    if !parse_result.errors.is_empty() {
-        let msgs: Vec<String> = parse_result.errors.iter().map(|e| e.to_string()).collect();
-        return Err(format!("parse errors: {}", msgs.join("; ")));
-    }
-
-    let contract = parse_result
-        .contract
-        .ok_or_else(|| format!("no contract found in {}", file_name))?;
-
-    let validation = runar_compiler_rust::frontend::validator::validate(&contract);
-    if !validation.errors.is_empty() {
-        return Err(format!("validation errors: {}", validation.error_strings().join("; ")));
-    }
-
-    // D25: the effective continuation sighash (resolved by validate on a copy).
-    let mut contract = contract;
-    runar_compiler_rust::frontend::continuation_binding::resolve_continuation_binding(&mut contract);
-
-    let tc = runar_compiler_rust::frontend::typecheck::typecheck(&contract);
-    if !tc.errors.is_empty() {
-        return Err(format!("type check errors: {}", tc.error_strings().join("; ")));
-    }
-
-    // Pass 3b: expand fixed arrays (also runs in compile pipeline).
-    let expand =
-        runar_compiler_rust::frontend::expand_fixed_arrays::expand_fixed_arrays(
-            &runar_compiler_rust::frontend::continuation_binding::inject_continuation_binding(&contract),
-        );
-    if !expand.errors.is_empty() {
-        let msgs: Vec<String> = expand.errors.iter().map(|e| e.format_message()).collect();
-        return Err(format!("expand-fixed-arrays errors: {}", msgs.join("; ")));
-    }
-
-    Ok(())
+    // F-1191: the compiler's own passes 1-4. A list of passes kept here stopped
+    // before ANF lowering, so it accepted contracts that pass refuses.
+    runar_compiler_rust::compile_source_str_to_ir(source, Some(file_name)).map(|_| ())
 }

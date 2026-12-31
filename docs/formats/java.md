@@ -246,7 +246,8 @@ What that removed:
   ever compiled; their JUnit tests exercised the classes as ordinary Java objects
   and never called `CompileCheck`, which is why two permanently-broken contracts
   sat in a green suite. `packages/runar-compiler/src/__tests__/java-parser-examples.test.ts`
-  now runs every `examples/java` contract through parse → validate → typecheck, so
+  now runs every `examples/java` contract through
+  parse → validate → typecheck → ANF lowering, so
   a `.runar.java` file no compiler accepts fails the build.
 
 Port array-shaped contracts to Java by declaring the elements as individual scalar
@@ -450,7 +451,7 @@ class P2PKHSimulatorTest {
 
 `checkSig` and `checkMultiSig` are mocked: they check that the arguments are present (and, for multisig, the counts), not the signature. A test that passes here says nothing about signature validity. Hash functions (`hash160`, `hash256`, `sha256`, `ripemd160`) and the WOTS+, SLH-DSA, Rabin and NIST P-256/P-384 verifiers run real implementations. `checkPreimage` holds only for the BIP-143 preimage of the spending transaction the call describes (`callStateful`, or `callWithSpend` for a stateless contract) and throws when the call describes none.
 
-To check that a source file is valid Rúnar, run it through the compiler frontend (parse, validate, typecheck):
+To check that a source file is valid Rúnar, run it through the compiler frontend (parse, validate, typecheck, fixed-array expansion, ANF lowering):
 
 ```java
 runar.lang.sdk.CompileCheck.run(java.nio.file.Path.of("P2PKH.runar.java"));

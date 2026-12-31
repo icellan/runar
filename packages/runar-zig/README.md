@@ -423,7 +423,8 @@ Built-ins are documented in Section 15; see the `runar.<fn>` re-exports.
 
 The compiler is invoked from the `runar-compiler` package (TypeScript) or
 the standalone Zig compiler (`compilers/zig/`). The Zig SDK ships only
-the **frontend wrapper** that runs parse → validate → typecheck and
+the **frontend wrapper** that runs parse → validate → typecheck →
+expand fixed arrays → ANF lowering and
 returns whether the contract is acceptable Rúnar. It does not produce
 hex script — for that, run the Rúnar CLI or one of the language compilers
 and load the resulting JSON via `RunarArtifact.fromJson`.
@@ -466,7 +467,7 @@ pub const CompileCheckResult = struct {
     pub fn deinit(self: CompileCheckResult, allocator: std.mem.Allocator) void;
 };
 
-pub const CompileCheckStage = enum { parse, validate, typecheck };
+pub const CompileCheckStage = enum { parse, validate, typecheck, lower };
 ```
 
 Typical use inside a unit test:
@@ -1481,7 +1482,7 @@ each group.
 ### 15.1 Compilation
 
 ```zig
-pub const CompileCheckStage = enum { parse, validate, typecheck };
+pub const CompileCheckStage = enum { parse, validate, typecheck, lower };
 
 pub const CompileCheckResult = struct {
     stage: ?CompileCheckStage,         // null when ok()

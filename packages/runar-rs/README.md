@@ -325,7 +325,7 @@ fn compile_to_sdk_artifact(
 ```
 
 If you want to run **only the frontend** (parse → validate → typecheck →
-expand-fixed-arrays) — for example inside a `#[test]` that asserts a contract
+expand-fixed-arrays → ANF lowering) — for example inside a `#[test]` that asserts a contract
 compiles without producing the full artifact — use [`runar::compile_check`](src/lib.rs):
 
 ```rust
@@ -1297,7 +1297,7 @@ Section 4.
 
 #### `pub fn compile_check(source: &str, file_name: &str) -> Result<(), String>`
 
-Run the Rúnar frontend (parse → validate → typecheck → expand-fixed-arrays)
+Run the Rúnar frontend (parse → validate → typecheck → expand-fixed-arrays → ANF lowering)
 against a contract source string. Returns `Ok(())` if the contract is valid
 Rúnar; `Err(String)` describes the first failing pass.
 

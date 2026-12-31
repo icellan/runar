@@ -562,7 +562,7 @@ pnpm test -- --watch
 
 ## Native-Language Unit Testing
 
-Each of the six native frontends ships its own example tree that uses the host language's test runner. The native `runar` package/crate/gem/jar provides type aliases, mock crypto, real hash functions, and a `CompileCheck` / `compile_check` entry point that re-runs the contract through the frontend (parse → validate → typecheck).
+Each of the six native frontends ships its own example tree that uses the host language's test runner. The native `runar` package/crate/gem/jar provides type aliases, mock crypto, real hash functions, and a `CompileCheck` / `compile_check` entry point that re-runs the contract through the frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering). Stack lowering does not run, so its few refusals (a stack deeper than the limit, for example) only show in a full compile.
 
 The quick-reference commands per CLAUDE.md ⇒ "Build & Test":
 
@@ -1139,7 +1139,7 @@ Byte-backed types use `string` (not `[]byte`) so that `==` comparison works natu
 
 ### CompileCheck
 
-`runar.CompileCheck(filename)` runs the contract source through the Go compiler frontend (parse → validate → typecheck) and returns an error if anything fails. Always include a compile check test alongside your business logic tests:
+`runar.CompileCheck(filename)` runs the contract source through the Go compiler frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering) and returns an error if anything fails. Always include a compile check test alongside your business logic tests:
 
 ```go
 func TestMyContract_Compile(t *testing.T) {
@@ -1312,7 +1312,7 @@ Byte-backed types use `Vec<u8>`, so equality comparisons with `==` work via `Par
 
 ### compile_check
 
-`runar::compile_check(source, filename)` runs the contract through the Rust compiler frontend (parse → validate → typecheck) and returns `Result<(), String>`:
+`runar::compile_check(source, filename)` runs the contract through the Rust compiler frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering) and returns `Result<(), String>`:
 
 ```rust
 #[test]
