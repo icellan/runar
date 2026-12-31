@@ -2486,12 +2486,22 @@ impl<'a> GoParser<'a> {
             }
 
             _ => {
-                // Try as expression statement
-                if let Some(expr) = self.parse_expr() {
-                    Some(Statement::ExpressionStatement { expression: expr, source_location: loc })
-                } else {
-                    None
-                }
+                // Try as expression statement. `(x)++` starts here too, and its
+                // `++` is not the start of the next statement (F-0034).
+                let expr = self.parse_expr()?;
+                let same_line = self.current().line == self.tokens[self.pos.saturating_sub(1)].line;
+                let expression = match self.current().typ {
+                    TokenType::PlusPlus if same_line => {
+                        self.advance();
+                        Expression::IncrementExpr { operand: Box::new(expr), prefix: false }
+                    }
+                    TokenType::MinusMinus if same_line => {
+                        self.advance();
+                        Expression::DecrementExpr { operand: Box::new(expr), prefix: false }
+                    }
+                    _ => expr,
+                };
+                Some(Statement::ExpressionStatement { expression, source_location: loc })
             }
         }
     }
