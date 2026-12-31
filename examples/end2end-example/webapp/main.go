@@ -1025,33 +1025,37 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resultCh := make(chan compileResult, 1)
+	release := func() {
+		compilingClients.Delete(client)
+		<-compileSlots
+	}
 	go func() {
-		// Released before the result is sent, so a client that has its answer
-		// can compile again at once.
-		release := func() {
-			compilingClients.Delete(client)
-			<-compileSlots
-		}
 		// F-0725: net/http recovers a panic only on the handler goroutine, so
 		// one unrecovered here would end the process and with it every
 		// visitor's in-memory keys. Answer this request with an error instead.
 		defer func() {
 			if r := recover(); r != nil {
-				release()
 				resultCh <- compileResult{err: &compilerPanic{r}}
 			}
 		}()
 		hex, asm, anf, diags, err := compileSourceFn([]byte(req.Source), filename)
-		release()
 		resultCh <- compileResult{hex, asm, anf, diags, err}
 	}()
 
 	select {
 	case <-ctx.Done():
+		go func() {
+			<-resultCh
+			release()
+		}()
 		jsonError(w, fmt.Sprintf("compile exceeded %s", compileTimeout),
 			http.StatusServiceUnavailable)
 		return
 	case res := <-resultCh:
+		// Held until the response is written: an unread result stays in this
+		// process's memory. Deferred calls run before the last flush, so a
+		// client that has a small answer can compile again at once.
+		defer release()
 		if errors.Is(res.err, errCompileTimeout) {
 			jsonError(w, fmt.Sprintf("compile exceeded %s", compileTimeout), http.StatusServiceUnavailable)
 			return

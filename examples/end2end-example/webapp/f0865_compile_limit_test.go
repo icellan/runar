@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,5 +144,86 @@ func TestCompile_SlotIsFreeWhenTheResponseArrives(t *testing.T) {
 		if rec := postCompileFrom("10.0.3.1", "class C {}"); rec.Code != http.StatusOK {
 			t.Fatalf("request %d: %d %s", i, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// The child ends itself at its deadline, so a server that dies does not leave a
+// runaway compile behind. Its stdin stays open and nobody kills it here.
+func TestCompile_TheChildEndsItselfWithoutItsParent(t *testing.T) {
+	origTimeout := compileTimeout
+	t.Cleanup(func() { compileTimeout = origTimeout })
+	compileTimeout = 200 * time.Millisecond
+
+	cmd := compileChildCommand(context.Background())
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+		if code := cmd.ProcessState.ExitCode(); code != deadlineExitCode {
+			t.Fatalf("exit code %d, want %d", code, deadlineExitCode)
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatal("the child outlived its deadline")
+	}
+}
+
+// stalledWriter is a client that does not read its response.
+type stalledWriter struct {
+	*httptest.ResponseRecorder
+	writing, read chan struct{}
+}
+
+func (w stalledWriter) Write(p []byte) (int, error) {
+	w.writing <- struct{}{}
+	<-w.read
+	return w.ResponseRecorder.Write(p)
+}
+
+// An unsent result stays in the server's memory, so it keeps its slot.
+func TestCompile_SlotIsHeldUntilTheResponseIsWritten(t *testing.T) {
+	origFn := compileSourceFn
+	read := make(chan struct{})
+	var handlers sync.WaitGroup
+	t.Cleanup(func() {
+		close(read)
+		handlers.Wait()
+		waitForFreeSlots(t)
+		compileSourceFn = origFn
+	})
+	compileSourceFn = func([]byte, string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
+		return "00", "", nil, nil, nil
+	}
+
+	for i := 0; i < maxConcurrentCompiles; i++ {
+		w := stalledWriter{httptest.NewRecorder(), make(chan struct{}, 8), read}
+		req := httptest.NewRequest(http.MethodPost, "/api/compile",
+			strings.NewReader(`{"lang":"ts","source":"class C {}"}`))
+		req.RemoteAddr = fmt.Sprintf("10.0.4.%d:4000", i)
+		handlers.Add(1)
+		go func() {
+			defer handlers.Done()
+			handleCompile(w, req)
+		}()
+		select {
+		case <-w.writing:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("request %d never wrote its response", i)
+		}
+	}
+	if rec := postCompileFrom("10.0.4.0", "class C {}"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("same client with an unread response: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postCompileFrom("10.0.4.9", "class C {}"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("every slot holds an unread response: %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -36,4 +36,9 @@ serves the UI but cannot load templates or deploy.
 
 Each compile runs in a child process that is killed after 10 seconds and has a
 1 GiB memory budget (checked every 100 ms). Two compiles run at once, one per
-client address. Behind a reverse proxy all visitors share one address.
+client address. A slot stays taken until the response has been written (at most
+30 seconds). Behind a reverse proxy all visitors share one address.
+
+The limits are not a defence against a determined client. Two addresses (for
+example `127.0.0.1` and `::1`, or two from one IPv6 prefix) can hold both slots
+for as long as they keep sending.

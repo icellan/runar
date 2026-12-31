@@ -21,9 +21,17 @@ import (
 // stopped at the deadline, with its memory (F-0865).
 
 // compileChildEnv marks the child; its value is the child's memory budget.
-const compileChildEnv = "PRICEBET_COMPILE_CHILD"
+// compileDeadlineEnv is how long the child may live, in case no parent is left
+// to kill it.
+const (
+	compileChildEnv    = "PRICEBET_COMPILE_CHILD"
+	compileDeadlineEnv = "PRICEBET_COMPILE_DEADLINE"
+)
 
-const memoryExitCode = 3
+const (
+	memoryExitCode   = 3
+	deadlineExitCode = 4
+)
 
 // compileMemoryLimit is the memory one compile may take from the OS.
 var compileMemoryLimit uint64 = 1 << 30
@@ -38,7 +46,10 @@ var compileChildCommand = func(ctx context.Context) *exec.Cmd {
 		self = os.Args[0]
 	}
 	cmd := exec.CommandContext(ctx, self)
-	cmd.Env = append(os.Environ(), compileChildEnv+"="+strconv.FormatUint(compileMemoryLimit, 10))
+	// The second longer lets a living parent kill first and report the timeout.
+	cmd.Env = append(os.Environ(),
+		compileChildEnv+"="+strconv.FormatUint(compileMemoryLimit, 10),
+		compileDeadlineEnv+"="+(compileTimeout+time.Second).String())
 	return cmd
 }
 
@@ -59,6 +70,9 @@ type compileOutput struct {
 // init rather than main, so the test binary can serve as the child too.
 func init() {
 	if limit, err := strconv.ParseUint(os.Getenv(compileChildEnv), 10, 64); err == nil {
+		if life, err := time.ParseDuration(os.Getenv(compileDeadlineEnv)); err == nil {
+			time.AfterFunc(life, func() { os.Exit(deadlineExitCode) })
+		}
 		runCompileChild(limit, os.Stdin, os.Stdout)
 		os.Exit(0)
 	}
@@ -119,7 +133,7 @@ func compileInChild(source []byte, filename string) (string, string, json.RawMes
 
 	var exit *exec.ExitError
 	switch {
-	case ctx.Err() != nil:
+	case ctx.Err() != nil, errors.As(err, &exit) && exit.ExitCode() == deadlineExitCode:
 		return "", "", nil, nil, errCompileTimeout
 	case errors.As(err, &exit) && exit.ExitCode() == memoryExitCode:
 		return "", "", nil, nil, errors.New("compile exceeded its memory limit")
