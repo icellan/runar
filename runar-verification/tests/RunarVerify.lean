@@ -1569,25 +1569,70 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
           | _, _, _ =>
               fail nm "sdkGetLockingScript failed (invalid codePartLenSlots or slot bounds)"
 
-/-- Wave 72A + Wave 93: Run concrete end-to-end strict-BSV ECDSA-signed spend witnesses
-(10 flagship `nVersion=1` contracts + 1 Chronicle `nVersion=2` `@bindingVariant all` witness). -/
+/-- Wave 96 (Audit F5): Live path-sensitive static BSV-lifting applicability check across
+all positive exported concrete spend witnesses (`P2PKH`, `Auction.bid/close`, `SimpleNFT.transfer/burn`,
+`FungibleToken.transfer/send/merge`, `Escrow.release`, `CovenantVault.spend`, `StatefulBindingAll`
+current 617B 0x43 + legacy 660B 0x41). Evaluates each witness's real `unlockBytes` from empty
+stack and runs `BsvConsensusStatic.checkPathStaticDeployedBytes` with exact per-version flags. -/
+private def runStaticBsvApplicabilityChecks : Array (String × Bool × String) := Id.run do
+  let exports :=
+    (CompSim.ConcreteSpendWitnesses.exportAllConcreteSpendWitnesses ++
+     CompSim.BindingVariantAllProof.exportBindingVariantAllSpends).filter (·.expectValid)
+  let mut out : Array (String × Bool × String) := #[]
+  for e in exports do
+    let txVer : Int := Int.ofNat e.tx.version.toNat
+    let nonMall := CompSim.BindingVariantAllProof.enforceNonMalleability true txVer
+    let flags := CompSim.BindingVariantAllProof.bsvExecFlagsForTxVersion true txVer
+    let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion true txVer
+    let env := CompSim.BsvConsensusLifting.bsvConsensusEnvOfSpendingTx e.tx 0 e.deployedBytes verifier flags
+    let emptyState : Stack.Eval.StackState :=
+      { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
+    match CompSim.BsvConsensusLifting.runBsvConsensusBytes env e.unlockBytes emptyState with
+    | .error err =>
+        let errMsg := match err with
+          | .unboundName n => s!"unboundName({n})"
+          | .unboundProperty n => s!"unboundProperty({n})"
+          | .typeError m => s!"typeError({m})"
+          | .assertFailed => "assertFailed"
+          | .unsupported m => s!"unsupported({m})"
+          | .divByZero => "divByZero"
+        out := out.push (e.id, false, s!"unlock eval failed: {errMsg}")
+    | .ok afterUnlock =>
+        match CompSim.BsvConsensusStatic.checkPathStaticDeployedBytes nonMall nonMall afterUnlock.stack e.deployedBytes with
+        | .error msg =>
+            out := out.push (e.id, false, s!"static BSV check failed: {msg}")
+        | .ok res =>
+            let sigDesc := String.intercalate ", " (res.sigOps.map fun (c, off) => s!"{c}@{off}")
+            out := out.push (e.id, true, s!"OK (finalStk={res.stk.length}, finalAlt={res.alt.length}, sigOps=[{sigDesc}])")
+  return out
+
+/-- Wave 72A + Wave 93 + Wave 96 (F5/F8): Run concrete end-to-end strict-BSV ECDSA-signed spend witnesses
+AND live path-sensitive static BSV-lifting applicability checks across all 12 positive witnesses. -/
 def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
   let (baseOk, baseReports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
   let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
   let bvLegacyReport := CompSim.BindingVariantAllProof.runBindingVariantAllLegacy0x41Witness
   let reports := baseReports ++ [bvAllReport, bvLegacyReport]
-  let allOk := baseOk &&
+  let staticChecks := runStaticBsvApplicabilityChecks
+  let staticOk := staticChecks.all fun (_, ok, _) => ok
+  let allOk := baseOk && staticOk &&
     bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend &&
     bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend
   if jsonOut then
     let items := reports.map fun r =>
       s!"\{\"contract\":\"{jsonEscape r.contractName}\",\"acceptedValid\":{r.acceptedValid},\"rejectedBadSig\":{r.rejectedBadSig},\"rejectedBadSpend\":{r.rejectedBadSpend},\"compiledBytes\":{r.compiledBytes},\"deployedBytes\":{r.deployedBytes},\"detail\":\"{jsonEscape r.detail}\"}"
-    IO.println s!"\{\"schemaVersion\":2,\"mode\":\"concrete-witnesses\",\"ok\":{allOk},\"witnesses\":[{String.intercalate "," items}]}"
+    let staticItems := staticChecks.toList.map fun (id, ok, msg) =>
+      s!"\{\"id\":\"{jsonEscape id}\",\"applicable\":{ok},\"detail\":\"{jsonEscape msg}\"}"
+    IO.println s!"\{\"schemaVersion\":3,\"mode\":\"concrete-witnesses\",\"ok\":{allOk},\"staticBsvLiftingOk\":{staticOk},\"witnesses\":[{String.intercalate "," items}],\"staticBsvApplicability\":[{String.intercalate "," staticItems}]}"
   else
     let passed := (reports.filter fun r => r.acceptedValid && r.rejectedBadSig && r.rejectedBadSpend).length
-    IO.println s!"runarVerify --verify-concrete-witnesses: {passed}/{reports.length} strict-BSV ECDSA spend witnesses passed (ok={allOk})"
+    let staticPassed := (staticChecks.filter fun (_, ok, _) => ok).size
+    IO.println s!"runarVerify --verify-concrete-witnesses: {passed}/{reports.length} strict-BSV ECDSA spend witnesses passed, {staticPassed}/{staticChecks.size} path-sensitive static BSV lifting checks passed (ok={allOk})"
     for r in reports do
       IO.println s!"  {r.contractName} ({r.compiledBytes}B code / {r.deployedBytes}B deployed): {r.detail}"
+    for (id, ok, msg) in staticChecks do
+      let tag := if ok then "STATIC-BSV OK" else "STATIC-BSV FAIL"
+      IO.println s!"  [{tag}] {id}: {msg}"
   return if allOk then 0 else 1
 
 /-- Tier 1 / Wave 91: Dump all 33 real compiled concrete spend transactions as `bsvs corpus` JSONL
@@ -2258,6 +2303,10 @@ def runSelfTest : IO UInt32 := do
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
         failures := failures.push s!"[concrete-witness] {wr.contractName}: {wr.detail}"
+  -- Wave 96 (Audit F5): Live path-sensitive static BSV lifting applicability across all 12 positive witnesses
+  for (id, ok, msg) in runStaticBsvApplicabilityChecks do
+    if !ok then
+      failures := failures.push s!"[audit-f5-static-bsv] {id}: {msg}"
   -- Wave 95 (Audit F7): Strict template certification of CURRENT 617B 0x43 StatefulBindingAll
   let rBvAll := verifyOne "StatefulBindingAll-0x43" false false
     Stack.BindingVariantGuard.statefulBindingAllAnf (some Stack.BindingVariantGuard.tsStatefulBindingAllHex)

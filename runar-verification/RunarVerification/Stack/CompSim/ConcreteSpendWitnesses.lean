@@ -95,6 +95,14 @@ def ecdsaVerifyDerSecp256k1 (derSig pk digest : ByteArray) : Bool :=
   | some pt, some (r, s) => ecdsaVerifySecp256k1 r s pt (beUnsignedInt digest)
   | _, _ => false
 
+/-- Wave 96 (Audit F8): Strict BIP-62 `LOW_S` secp256k1 DER verifier (`s ≤ CURVE_N / 2`)
+used by `runConcreteBsvCheck` for all `nVersion = 1` concrete spend witnesses. -/
+def ecdsaVerifyDerSecp256k1StrictLowS (derSig pk digest : ByteArray) : Bool :=
+  match ecDecompressPubKey pk, parseDerSigRS derSig with
+  | some pt, some (r, s) =>
+      decide (s ≤ CURVE_N / 2) && ecdsaVerifySecp256k1 r s pt (beUnsignedInt digest)
+  | _, _ => false
+
 /-- **Wave 72A Theorem 1 (`ecdsaVerifyDerSecp256k1_anySPubKey_eq`):**
 `ecdsaVerifyDerSecp256k1` agrees **identically** with `ecdsaVerifyDerAnyS` on `anySPubKey`. -/
 theorem ecdsaVerifyDerSecp256k1_anySPubKey_eq (derSig digest : ByteArray) :
@@ -860,29 +868,30 @@ def txTotalInputs (tx : SpendingTx) : Nat :=
 def txTotalOutputs (tx : SpendingTx) : Nat :=
   tx.outputs.foldl (fun acc out => acc + out.satoshis.toNat) 0
 
-/-- Wave 78A: Full wire-level strict-BSV `scriptSig || scriptPubKey` spend check:
-1. Enforces strictly positive miner fee (`txTotalInputs tx > txTotalOutputs tx`, rejecting
-   unbalanced `bad-txns-in-belowout` and zero-fee spends);
-2. Encodes the unlocking arguments into raw `scriptSig` wire bytes via `encodeSdkUnlockingScript`
-   and checks BIP-62 `MINIMALDATA` on `scriptSigBytes`;
-3. Executes `scriptSigBytes` from the empty stack via `runBsvConsensusBytes`, clears `altstack`
-   (matching Bitcoin Core / BSV `EvalScript`), and executes `deployedBytes` under
-   `bsvConsensusEnvOfSpendingTx tx 0 deployedBytes ecdsaVerifyDerSecp256k1 bsvStrictExecFlags` +
-   `scriptAcceptsClean` (`CLEANSTACK`). -/
-private def runConcreteBsvCheck (tx : SpendingTx) (deployedBytes : ByteArray)
+/-- Wave 78A + Wave 96 (Audit F8): Full wire-level strict-BSV `scriptSig || scriptPubKey`
+spend check at arbitrary `inputIdx`, enforcing:
+1. Strictly positive miner fee (`txTotalInputs tx > txTotalOutputs tx`);
+2. `SCRIPT_VERIFY_SIGPUSHONLY` and BIP-62 `MINIMALDATA` on `scriptSigBytes`;
+3. Strict BIP-62 `LOW_S` (`ecdsaVerifyDerSecp256k1StrictLowS`) for `nVersion = 1` spends under
+   `bsvStrictExecFlags` + `scriptAcceptsClean` (`CLEANSTACK`). -/
+private def runConcreteBsvCheckAt (inputIdx : Nat) (tx : SpendingTx) (deployedBytes : ByteArray)
     (unlockArgs : List PushVal) (sel? : Option Nat) : Bool :=
   if !(txTotalInputs tx > txTotalOutputs tx) then false
   else
     let scriptSigBytes := encodeSdkUnlockingScript unlockArgs sel?
-    if !checkMinimalDataBytes scriptSigBytes.toList then false
+    if !checkSigPushOnlyBytes scriptSigBytes || !checkMinimalDataBytes scriptSigBytes.toList then false
     else
-      let env := bsvConsensusEnvOfSpendingTx tx 0 deployedBytes ecdsaVerifyDerSecp256k1 bsvStrictExecFlags
+      let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerifyDerSecp256k1StrictLowS bsvStrictExecFlags
       let emptyState : StackState := { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
       match runBsvConsensusBytes env scriptSigBytes emptyState with
       | .error _ => false
       | .ok afterUnlock =>
           let lockInit : StackState := { afterUnlock with altstack := [] }
           scriptAcceptsClean (runBsvConsensusBytes env deployedBytes lockInit)
+
+private def runConcreteBsvCheck (tx : SpendingTx) (deployedBytes : ByteArray)
+    (unlockArgs : List PushVal) (sel? : Option Nat) : Bool :=
+  runConcreteBsvCheckAt 0 tx deployedBytes unlockArgs sel?
 
 private def dummyTxid32 (tag : UInt8) : ByteArray :=
   ByteArray.mk (Array.replicate 32 tag)
@@ -1294,8 +1303,13 @@ def runFungibleTokenSendConcreteWitness : ConcreteWitnessReport :=
                 rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
                 detail := "serializeBip143Preimage failed" }
 
-/-- **Concrete Spend Witness 8: Shipped `FungibleToken.merge` (`sel = 2`, `SIGHASH_ALL | FORKID = 0x41`,
-2-input spending tx + real wire-serialized companion parent tx parser + `1000 + (200+50) = 1250` conservation!):** -/
+/-- **Concrete Spend Witness 8 (Wave 96 Audit F8 — Full 2-Signed-Input Real-Parent Merge):**
+Shipped `FungibleToken.merge` (`sel = 2`, `SIGHASH_ALL | FORKID = 0x41`):
+- BOTH Input 0 (`1000 + 0`) AND Input 1 (`200 + 50`) are real 3,132-byte `FungibleToken` contract UTXOs
+  created by real serialized parent transactions (`parent0Tx` and `parent1Tx`, no `OP_TRUE` `51` stub!).
+- BOTH Input 0 (`inputIdx = 0`) AND Input 1 (`inputIdx = 1`) are independently signed with Alice's
+  secp256k1 key and verified cleanly against the exact same merged output `(1000, 250)`.
+- Verifies independent bad-signature rejection on Input 0 AND on Input 1, PLUS inflated-supply rejection! -/
 def runFungibleTokenMergeConcreteWitness : ConcreteWitnessReport :=
   let alicePriv : Int := 11
   let alicePub := ecEncodeCompressed (ecMulGen alicePriv)
@@ -1315,58 +1329,75 @@ def runFungibleTokenMergeConcreteWitness : ConcreteWitnessReport :=
       | some codeBytes =>
           let stateOf (pk : ByteArray) (bal mergeBal : Int) : ByteArray :=
             pk ++ ANF.Eval.Crypto.numToBinFixed bal 8 ++ ANF.Eval.Crypto.numToBinFixed mergeBal 8
-          let deployedBytes := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 0))
-          let companionDeployed := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 200 50))
-          let otherParentTx : SpendingTx :=
+          let dep0 := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 0))
+          let dep1 := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 200 50))
+          let parent0Tx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x50, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
+              outputs := [{ satoshis := 1000, lockingScript := dep0 }]
+              locktime := 0 }
+          let parent1Tx : SpendingTx :=
             { version := 1
               inputs := [{ prevTxid := dummyTxid32 0x51, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
-              outputs := [{ satoshis := 1000, lockingScript := companionDeployed }]
+              outputs := [{ satoshis := 1000, lockingScript := dep1 }]
               locktime := 0 }
-          let otherParentTxBytes := serializeSpendingTx otherParentTx
-          let companionTxid := txidOf otherParentTx
+          let parent0TxBytes := serializeSpendingTx parent0Tx
+          let parent1TxBytes := serializeSpendingTx parent1Tx
           let outMerged := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 250))
           let outInflated := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 251))
           let tx : SpendingTx :=
             { version := 1
               inputs :=
-                [ { prevTxid := dummyTxid32 0x55, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
-                , { prevTxid := companionTxid, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
+                [ { prevTxid := txidOf parent0Tx, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
+                , { prevTxid := txidOf parent1Tx, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
               outputs := [{ satoshis := 1000, lockingScript := outMerged }]
               locktime := 0 }
           let txInflated : SpendingTx :=
             { tx with outputs := [{ satoshis := 1000, lockingScript := outInflated }] }
           let allPrevouts := serializeAllPrevouts tx.inputs
           let csOff := initialCodeSepOffset codeBytes
-          let scriptCode := deployedBytes.extract csOff deployedBytes.size
-          match serializeBip143Preimage tx 0 scriptCode 0x41,
-                serializeBip143Preimage txInflated 0 scriptCode 0x41 with
-          | some pre, some preInf =>
-              let sig := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+          let sc0 := dep0.extract csOff dep0.size
+          let sc1 := dep1.extract csOff dep1.size
+          match serializeBip143Preimage tx 0 sc0 0x41,
+                serializeBip143Preimage tx 1 sc1 0x41,
+                serializeBip143Preimage txInflated 0 sc0 0x41 with
+          | some pre0, some pre1, some preInf =>
+              let sig0 := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre0) 0x41
+              let sig1 := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre1) 0x41
               let sigInf := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preInf) 0x41
               let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-              let validArgs : List PushVal :=
-                [ .bytes codeBytes, .bytes sig, .bigint 250, .bytes allPrevouts,
-                  .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre ]
-              let badSigArgs : List PushVal :=
-                [ .bytes codeBytes, .bytes (tamperDerSig sig), .bigint 250, .bytes allPrevouts,
-                  .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre ]
-              let infArgs : List PushVal :=
+              let validArgs0 : List PushVal :=
+                [ .bytes codeBytes, .bytes sig0, .bigint 250, .bytes allPrevouts,
+                  .bytes parent1TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre0 ]
+              let badSigArgs0 : List PushVal :=
+                [ .bytes codeBytes, .bytes (tamperDerSig sig0), .bigint 250, .bytes allPrevouts,
+                  .bytes parent1TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre0 ]
+              let validArgs1 : List PushVal :=
+                [ .bytes codeBytes, .bytes sig1, .bigint 1000, .bytes allPrevouts,
+                  .bytes parent0TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre1 ]
+              let badSigArgs1 : List PushVal :=
+                [ .bytes codeBytes, .bytes (tamperDerSig sig1), .bigint 1000, .bytes allPrevouts,
+                  .bytes parent0TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre1 ]
+              let infArgs0 : List PushVal :=
                 [ .bytes codeBytes, .bytes sigInf, .bigint 251, .bytes allPrevouts,
-                  .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preInf ]
-              let okValid := runConcreteBsvCheck tx deployedBytes validArgs (some 2)
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigArgs (some 2))
-              let rejInf := !(runConcreteBsvCheck txInflated deployedBytes infArgs (some 2))
+                  .bytes parent1TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preInf ]
+              let okValid0 := runConcreteBsvCheckAt 0 tx dep0 validArgs0 (some 2)
+              let okValid1 := runConcreteBsvCheckAt 1 tx dep1 validArgs1 (some 2)
+              let rejBadSig0 := !(runConcreteBsvCheckAt 0 tx dep0 badSigArgs0 (some 2))
+              let rejBadSig1 := !(runConcreteBsvCheckAt 1 tx dep1 badSigArgs1 (some 2))
+              let rejInf := !(runConcreteBsvCheckAt 0 txInflated dep0 infArgs0 (some 2))
               { contractName := "FungibleToken.merge"
-                acceptedValid := okValid
-                rejectedBadSig := rejBadSig
+                acceptedValid := okValid0 && okValid1
+                rejectedBadSig := rejBadSig0 && rejBadSig1
                 rejectedBadSpend := rejInf
                 compiledBytes := codeBytes.size
-                deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejInf then "OK (0x41 OP_PUSH_TX + wire scriptSig + 2-input companion parent tx parser)"
-                          else s!"FAIL valid={okValid} badSig={rejBadSig} inflated={rejInf}" }
-          | _, _ =>
+                deployedBytes := dep0.size
+                detail := if okValid0 && okValid1 && rejBadSig0 && rejBadSig1 && rejInf then
+                            "OK (2 real signed 3132B FT inputs + 2 real serialized parent txs + independent bad-sig rejection on both inputs)"
+                          else s!"FAIL v0={okValid0} v1={okValid1} bs0={rejBadSig0} bs1={rejBadSig1} inf={rejInf}" }
+          | _, _, _ =>
               { contractName := "FungibleToken.merge", acceptedValid := false, rejectedBadSig := false,
-                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := dep0.size,
                 detail := "serializeBip143Preimage failed" }
 
 /-- **Concrete Spend Witness 9: Shipped `Escrow.release` (`sel = 0`, `SIGHASH_ALL | FORKID = 0x41`,
@@ -1699,35 +1730,71 @@ def exportAllConcreteSpendWitnesses : List ConcreteSpendExport := Id.run do
           [.bytes codeBytes, .bytes sig, .bytes ftBobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
           [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes ftBobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
           [.bytes codeBytes, .bytes sigS, .bytes ftBobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preS] (some 1)
-      -- merge
+      -- merge (Wave 96 Audit F8: BOTH inputs are real signed 3132B FT contract UTXOs with real serialized parents!)
       let depMerge := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 0))
       let compDep := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 200 50))
+      let parent0Tx : SpendingTx :=
+        { version := 1
+          inputs := [{ prevTxid := dummyTxid32 0x50, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
+          outputs := [{ satoshis := 1000, lockingScript := depMerge }]
+          locktime := 0 }
       let otherParentTx : SpendingTx :=
         { version := 1
           inputs := [{ prevTxid := dummyTxid32 0x51, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
           outputs := [{ satoshis := 1000, lockingScript := compDep }]
           locktime := 0 }
+      let parent0TxBytes := serializeSpendingTx parent0Tx
       let otherParentTxBytes := serializeSpendingTx otherParentTx
-      let companionTxid := txidOf otherParentTx
       let outMerged := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 250))
       let outMergeInf := assembleDeployedLockingScript codeBytes (some (stateOf ftAlicePub 1000 251))
-      let txMerge : SpendingTx :=
+      let txMergeBase : SpendingTx :=
         { version := 1
           inputs :=
-            [ { prevTxid := dummyTxid32 0x55, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
-            , { prevTxid := companionTxid, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
+            [ { prevTxid := txidOf parent0Tx, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
+            , { prevTxid := txidOf otherParentTx, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
           outputs := [{ satoshis := 1000, lockingScript := outMerged }]
           locktime := 0 }
-      let txMergeInf : SpendingTx := { txMerge with outputs := [{ satoshis := 1000, lockingScript := outMergeInf }] }
-      let allPrevouts := serializeAllPrevouts txMerge.inputs
-      let scMerge := depMerge.extract csOff depMerge.size
-      if let (some pre, some preI) := (serializeBip143Preimage txMerge 0 scMerge 0x41, serializeBip143Preimage txMergeInf 0 scMerge 0x41) then
-        let sig := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
-        let sigI := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 preI) 0x41
-        out := out ++ mkThreeExports "FungibleToken.merge" "stateful-ft-merge" depMerge txMerge txMergeInf
-          [.bytes codeBytes, .bytes sig, .bigint 250, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
-          [.bytes codeBytes, .bytes (tamperDerSig sig), .bigint 250, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
-          [.bytes codeBytes, .bytes sigI, .bigint 251, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preI] (some 2)
+      let txMergeInfBase : SpendingTx := { txMergeBase with outputs := [{ satoshis := 1000, lockingScript := outMergeInf }] }
+      let allPrevouts := serializeAllPrevouts txMergeBase.inputs
+      let scMerge0 := depMerge.extract csOff depMerge.size
+      let scMerge1 := compDep.extract csOff compDep.size
+      if let (some pre0, some pre1, some preI0) :=
+          (serializeBip143Preimage txMergeBase 0 scMerge0 0x41,
+           serializeBip143Preimage txMergeBase 1 scMerge1 0x41,
+           serializeBip143Preimage txMergeInfBase 0 scMerge0 0x41) then
+        let sig0 := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 pre0) 0x41
+        let sig1 := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 pre1) 0x41
+        let sigI := testOnlyInsecureK1SignSecp256k1Der ftAlicePriv (ANF.Eval.Crypto.hash256 preI0) 0x41
+        let unlock1Valid := encodeSdkUnlockingScript
+          [.bytes codeBytes, .bytes sig1, .bigint 1000, .bytes allPrevouts, .bytes parent0TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre1] (some 2)
+        let unlock1BadSig := encodeSdkUnlockingScript
+          [.bytes codeBytes, .bytes (tamperDerSig sig1), .bigint 1000, .bytes allPrevouts, .bytes parent0TxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre1] (some 2)
+        let withIn1 (t : SpendingTx) (u1 : ByteArray) : SpendingTx :=
+          match t.inputs with
+          | [i0, i1] => { t with inputs := [i0, { i1 with scriptSig := u1 }] }
+          | _ => t
+        let txMerge := withIn1 txMergeBase unlock1Valid
+        let txMergeBadIn1 := withIn1 txMergeBase unlock1BadSig
+        let txMergeInf := withIn1 txMergeInfBase unlock1Valid
+        let u0Valid := encodeSdkUnlockingScript
+          [.bytes codeBytes, .bytes sig0, .bigint 250, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre0] (some 2)
+        let u0BadSig := encodeSdkUnlockingScript
+          [.bytes codeBytes, .bytes (tamperDerSig sig0), .bigint 250, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre0] (some 2)
+        let u0Inf := encodeSdkUnlockingScript
+          [.bytes codeBytes, .bytes sigI, .bigint 251, .bytes allPrevouts, .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preI0] (some 2)
+        out := out ++
+          [ { id := "FungibleToken.merge.valid", rule := "stateful-ft-merge", tx := txMerge,
+              deployedBytes := depMerge, unlockBytes := u0Valid, expectValid := true,
+              extraPrevoutScripts := [compDep] }
+          , { id := "FungibleToken.merge.badSig", rule := "stateful-ft-merge", tx := txMerge,
+              deployedBytes := depMerge, unlockBytes := u0BadSig, expectValid := false,
+              extraPrevoutScripts := [compDep] }
+          , { id := "FungibleToken.merge.badSigInput1", rule := "stateful-ft-merge", tx := txMergeBadIn1,
+              deployedBytes := depMerge, unlockBytes := u0Valid, expectValid := false,
+              extraPrevoutScripts := [compDep] }
+          , { id := "FungibleToken.merge.badSpend", rule := "stateful-ft-merge", tx := txMergeInf,
+              deployedBytes := depMerge, unlockBytes := u0Inf, expectValid := false,
+              extraPrevoutScripts := [compDep] } ]
   -- 9. Escrow.release
   let buyerPriv : Int := 13
   let sellerPriv : Int := 14
@@ -1795,6 +1862,392 @@ def runAllConcreteSpendWitnesses : Bool × List ConcreteWitnessReport :=
   let allOk := decompAnySOk && reports.all fun r => r.acceptedValid && r.rejectedBadSig && r.rejectedBadSpend
   (allOk, reports)
 
+/-! ## Part 2b: Wave 96 (Audit F4) Transaction-Bound 25-Byte P2PKH Capstone & Non-Vacuous Spendability Witness -/
+
+/-- Exact 25-byte mainnet P2PKH locking script bytes (`76 a9 14 <20B> 88 ac`). -/
+private def p2pkhLock25 (pkh : ByteArray) : ByteArray :=
+  ByteArray.mk #[0x76, 0xa9, 0x14] ++ pkh ++ ByteArray.mk #[0x88, 0xac]
+
+private theorem byteArray_beq_iff_cw (a b : ByteArray) : (a == b) = true ↔ a = b := by
+  cases a with | mk da =>
+  cases b with | mk db =>
+  change (da == db) = true ↔ ByteArray.mk da = ByteArray.mk db
+  constructor
+  · intro h; exact congrArg ByteArray.mk (beq_iff_eq.mp h)
+  · intro h; injection h with hEq; subst hEq; exact beq_self_eq_true da
+
+private theorem p2pkhLock25_toList (pkh : ByteArray) :
+    (p2pkhLock25 pkh).toList = [0x76, 0xa9, 0x14] ++ pkh.toList ++ [0x88, 0xac] := by
+  unfold p2pkhLock25
+  rw [RunarVerification.Crypto.WotsPlusSpec.toList_append,
+      RunarVerification.Crypto.WotsPlusSpec.toList_append]
+  simp [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+
+private theorem p2pkhLock25_takeBytes_20 (pkh : ByteArray) (h20 : pkh.size = 20) (tail : List UInt8) :
+    Parse.takeBytes 20 (pkh.toList ++ tail) = .ok (pkh.toList, tail) := by
+  have hLen : pkh.toList.length = 20 := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; exact h20
+  have hTake : ∀ (n : Nat) (xs ys : List UInt8), xs.length = n →
+      Parse.takeBytes n (xs ++ ys) = .ok (xs, ys) := by
+    intro n
+    induction n with
+    | zero =>
+        intro xs ys hx
+        cases xs with
+        | nil => rfl
+        | cons _ _ => simp at hx
+    | succ k ih =>
+        intro xs ys hx
+        cases xs with
+        | nil => simp at hx
+        | cons x xs' =>
+            simp only [List.length_cons, Nat.succ.injEq] at hx
+            simp only [List.cons_append, Parse.takeBytes, ih xs' ys hx, Bind.bind, Except.bind]
+  exact hTake 20 pkh.toList tail hLen
+
+private theorem p2pkhLock25_cleanPrefix (pkh : ByteArray) (h20 : pkh.size = 20) :
+    codePrefixCleanForOpReturn (p2pkhLock25 pkh).toList 0 = true := by
+  rw [p2pkhLock25_toList]
+  have hLen : pkh.toList.length = 20 := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; exact h20
+  have hDrop : (pkh.toList ++ [0x88, 0xac]).drop 20 = [0x88, 0xac] := by
+    rw [List.drop_append_of_le_length (by omega), List.drop_eq_nil_of_le (by omega), List.nil_append]
+  have hStep3 : codePrefixCleanForOpReturn (20 :: (pkh.toList ++ [0x88, 0xac])) 0 = true := by
+    rw [codePrefixCleanForOpReturn.eq_def]
+    simp [hLen, hDrop, codePrefixCleanForOpReturn]
+  simp [codePrefixCleanForOpReturn, hStep3]
+
+private theorem p2pkhLock25_parseSpanned (pkh : ByteArray) (h20 : pkh.size = 20) :
+    parseScriptWithOffsets (p2pkhLock25 pkh) =
+      .ok [ .leaf .dup 0 1 false false
+          , .leaf (.opcode "OP_HASH160") 1 2 false false
+          , .leaf (.push (.bytes pkh)) 2 23 false false
+          , .leaf (.opcode "OP_EQUALVERIFY") 23 24 false false
+          , .leaf (.opcode "OP_CHECKSIG") 24 25 false false ] := by
+  unfold parseScriptWithOffsets parseOpsSpanned
+  rw [p2pkhLock25_toList]
+  have hLenL : pkh.toList.length = 20 := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; exact h20
+  have hTotLen : ([0x76, 0xa9, 0x14] ++ pkh.toList ++ [0x88, 0xac]).length = 25 := by
+    simp [List.length_append, hLenL]
+  rw [hTotLen]
+  have hTake := p2pkhLock25_takeBytes_20 pkh h20 [0x88, 0xac]
+  have hBA : ByteArray.mk pkh.toList.toArray = pkh := by
+    apply ByteArray.ext
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+  have hOp169 : opcodeName? 169 = some "OP_HASH160" := by decide
+  have hOp136 : opcodeName? 136 = some "OP_EQUALVERIFY" := by decide
+  have hOp172 : opcodeName? 172 = some "OP_CHECKSIG" := by decide
+  simp [List.cons_append, List.nil_append,
+    parseOpsSpannedFuel, parseStackOpSpannedFuel, Parse.parsePushVal?, Parse.decodeLiteralPush,
+    Parse.parseStackOp1?, isNonMinimalPushHead, hTake, hBA, hLenL,
+    hOp169, hOp136, hOp172, Bind.bind, Except.bind]
+
+private theorem runBsvConsensusSpannedOpsAux_leaf_nonCS
+    (env : BsvConsensusEnv) (op : StackOp) (a b : Nat) (rest : List SpannedOp) (s : StackState)
+    (hH : env.halted = false) (hNotRet : isOpReturnOp op = false) (hNotCS : op ≠ .opcode "OP_CODESEPARATOR") :
+    runBsvConsensusSpannedOpsAux env (.leaf op a b false false :: rest) s =
+      match stepBsvConsensusNonIf env op s with
+      | .error e => .error e
+      | .ok s1 => runBsvConsensusSpannedOpsAux env rest s1 := by
+  rw [runBsvConsensusSpannedOpsAux.eq_def]
+  simp only [hH, hNotRet, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+  cases stepBsvConsensusNonIf env op s with
+  | error e => rfl
+  | ok s1 =>
+      cases op with
+      | opcode c =>
+          by_cases hc : c = "OP_CODESEPARATOR"
+          · subst hc; exact absurd rfl hNotCS
+          · simp [hc]
+      | _ => rfl
+
+/-- **Wave 96 (Audit F4) Transaction-Bound Deployed 25-Byte P2PKH Capstone (`p2pkh_deployed_25B_txBound_capstone`):**
+Replaces the legacy `preimage = ByteArray.empty` check in `BoundDeploymentTyping.p2pkh_deployed_25B_full_capstone`
+with a **real transaction-bound** BSV consensus evaluation (`runBsvConsensusBytes` with
+`bsvConsensusEnvOfSpendingTx tx inputIdx (p2pkhLock25 pkh) ecdsaVerify flags`):
+For ANY 20-byte `pkh`, ANY spending transaction `tx`, ANY `inputIdx`, ANY `ecdsaVerify`,
+ANY post-Genesis `flags`, and ANY `(sig, pubKey)`:
+Clean execution accepts **IF AND ONLY IF** `hash160 pubKey = pkh ∧ txBoundVerifyOneSig env sig pubKey = true`! -/
+theorem p2pkh_deployed_25B_txBound_capstone
+    (pkh : ByteArray) (h20 : pkh.size = 20)
+    (tx : SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (hPG : flags.postGenesis = true)
+    (sig pubKey : ByteArray) :
+    let lockBytes := p2pkhLock25 pkh
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes ecdsaVerify flags
+    scriptAcceptsClean
+      (runBsvConsensusBytes env lockBytes
+        { stack := [.vBytes pubKey, .vBytes sig], altstack := [] }) = true ↔
+      (ANF.Eval.Crypto.hash160 pubKey = pkh ∧ txBoundVerifyOneSig env sig pubKey = true) := by
+  intro lockBytes env
+  have hSplit : (splitTopLevelOpReturn lockBytes).1 = lockBytes :=
+    congrArg Prod.fst (splitTopLevelOpReturn_clean_self lockBytes (p2pkhLock25_cleanPrefix pkh h20))
+  have hParse : parseScriptWithOffsets lockBytes =
+      .ok [ .leaf .dup 0 1 false false
+          , .leaf (.opcode "OP_HASH160") 1 2 false false
+          , .leaf (.push (.bytes pkh)) 2 23 false false
+          , .leaf (.opcode "OP_EQUALVERIFY") 23 24 false false
+          , .leaf (.opcode "OP_CHECKSIG") 24 25 false false ] :=
+    p2pkhLock25_parseSpanned pkh h20
+  have hRun : runBsvConsensusBytes env lockBytes
+      { stack := [.vBytes pubKey, .vBytes sig], altstack := [] } =
+      (if ANF.Eval.Crypto.hash160 pubKey == pkh then
+         txBoundCheckSig env.ecdsaVerify env.computeSighash 0 env.flags sig pubKey []
+           { stack := [.vBytes pubKey, .vBytes sig], altstack := [] }
+       else .error .assertFailed) := by
+    unfold runBsvConsensusBytes
+    have hEnvPG : env.flags.postGenesis = true := hPG
+    rw [if_pos hEnvPG, hSplit]
+    dsimp only
+    rw [hParse]
+    unfold runBsvConsensusSpannedOps
+    dsimp only
+    -- Step 1: OP_DUP
+    rw [runBsvConsensusSpannedOpsAux_leaf_nonCS _ _ _ _ _ _ rfl rfl (by intro h; cases h)]
+    have hStep1 : stepBsvConsensusNonIf { env with halted := false } .dup
+        { stack := [.vBytes pubKey, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes pubKey, .vBytes pubKey, .vBytes sig], altstack := [] } := rfl
+    rw [hStep1]; dsimp only
+    -- Step 2: OP_HASH160
+    rw [runBsvConsensusSpannedOpsAux_leaf_nonCS _ _ _ _ _ _ rfl rfl (by intro h; injection h with hc; exact absurd hc (by decide))]
+    have hStep2 : stepBsvConsensusNonIf { env with halted := false } (.opcode "OP_HASH160")
+        { stack := [.vBytes pubKey, .vBytes pubKey, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes (ANF.Eval.Crypto.hash160 pubKey), .vBytes pubKey, .vBytes sig], altstack := [] } := by
+      unfold stepBsvConsensusNonIf runBsvConsensusOpcode
+      simp only [show numericOperandCount "OP_HASH160" = 0 by rfl, topNumericOperandsMinimal,
+        Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      rfl
+    rw [hStep2]; dsimp only
+    -- Step 3: PUSH pkh
+    rw [runBsvConsensusSpannedOpsAux_leaf_nonCS _ _ _ _ _ _ rfl rfl (by intro h; cases h)]
+    have hStep3 : stepBsvConsensusNonIf { env with halted := false } (.push (.bytes pkh))
+        { stack := [.vBytes (ANF.Eval.Crypto.hash160 pubKey), .vBytes pubKey, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes pkh, .vBytes (ANF.Eval.Crypto.hash160 pubKey), .vBytes pubKey, .vBytes sig], altstack := [] } := rfl
+    rw [hStep3]; dsimp only
+    -- Step 4: OP_EQUALVERIFY
+    rw [runBsvConsensusSpannedOpsAux_leaf_nonCS _ _ _ _ _ _ rfl rfl (by intro h; injection h with hc; exact absurd hc (by decide))]
+    have hEqDec : decide ((ANF.Eval.Crypto.hash160 pubKey).toList = pkh.toList) = (ANF.Eval.Crypto.hash160 pubKey == pkh) := by
+      cases h : (ANF.Eval.Crypto.hash160 pubKey == pkh) with
+      | true =>
+          have h1 := (byteArray_beq_iff_cw _ _).mp h
+          rw [h1]; simp
+      | false =>
+          refine decide_eq_false (fun hL => ?_)
+          have hEqBA : ANF.Eval.Crypto.hash160 pubKey = pkh := by
+            apply ByteArray.ext
+            simpa [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList] using hL
+          rw [(byteArray_beq_iff_cw _ _).mpr hEqBA] at h; cases h
+    have hStep4 : stepBsvConsensusNonIf { env with halted := false } (.opcode "OP_EQUALVERIFY")
+        { stack := [.vBytes pkh, .vBytes (ANF.Eval.Crypto.hash160 pubKey), .vBytes pubKey, .vBytes sig], altstack := [] } =
+        (if (ANF.Eval.Crypto.hash160 pubKey == pkh) = true then
+          .ok { stack := [.vBytes pubKey, .vBytes sig], altstack := [] }
+         else .error .assertFailed) := by
+      unfold stepBsvConsensusNonIf runBsvConsensusOpcode
+      simp only [show numericOperandCount "OP_EQUALVERIFY" = 0 by rfl, topNumericOperandsMinimal,
+        Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+        show ("OP_EQUALVERIFY" == "OP_CHECKSIG") = false by decide,
+        show ("OP_EQUALVERIFY" == "OP_CHECKSIGVERIFY") = false by decide,
+        show ("OP_EQUALVERIFY" == "OP_CHECKMULTISIG") = false by decide,
+        show ("OP_EQUALVERIFY" == "OP_CHECKMULTISIGVERIFY") = false by decide]
+      change (if decide ((ANF.Eval.Crypto.hash160 pubKey).toList = pkh.toList) = true then
+          Except.ok ({ stack := [.vBytes pubKey, .vBytes sig], altstack := [] } : StackState)
+        else Except.error EvalError.assertFailed) = _
+      rw [hEqDec]
+    rw [hStep4]
+    cases hEq : (ANF.Eval.Crypto.hash160 pubKey == pkh) with
+    | false =>
+        simp [Except.map]
+    | true =>
+        simp only [↓reduceIte]
+        -- Step 5: OP_CHECKSIG
+        rw [runBsvConsensusSpannedOpsAux_leaf_nonCS _ _ _ _ _ _ rfl rfl (by intro h; injection h with hc; exact absurd hc (by decide))]
+        have hStep5 : stepBsvConsensusNonIf { env with halted := false } (.opcode "OP_CHECKSIG")
+            { stack := [.vBytes pubKey, .vBytes sig], altstack := [] } =
+            txBoundCheckSig env.ecdsaVerify env.computeSighash 0 env.flags sig pubKey []
+              { stack := [.vBytes pubKey, .vBytes sig], altstack := [] } := by
+          unfold stepBsvConsensusNonIf runBsvConsensusOpcode
+          simp only [show numericOperandCount "OP_CHECKSIG" = 0 by rfl, topNumericOperandsMinimal,
+            Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+          rfl
+        rw [hStep5]
+        cases txBoundCheckSig env.ecdsaVerify env.computeSighash 0 env.flags sig pubKey []
+          { stack := [.vBytes pubKey, .vBytes sig], altstack := [] } with
+        | error _ => rfl
+        | ok sFin =>
+            dsimp only
+            rw [runBsvConsensusSpannedOpsAux.eq_def]
+            rfl
+  rw [hRun]
+  cases hHash : (ANF.Eval.Crypto.hash160 pubKey == pkh) with
+  | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, scriptAcceptsClean]
+      constructor
+      · intro h; cases h
+      · intro ⟨hEq, _⟩; rw [(byteArray_beq_iff_cw _ _).mpr hEq] at hHash; cases hHash
+  | true =>
+      have hHashEq : ANF.Eval.Crypto.hash160 pubKey = pkh := (byteArray_beq_iff_cw _ _).mp hHash
+      simp only [↓reduceIte, hHashEq, true_and]
+      unfold txBoundCheckSig txBoundVerifyOneSig
+      have hEnvOff : env.codeSepOffset = 0 := rfl
+      rw [hEnvOff]
+      cases hSz : (sig.size == 0) with
+      | true =>
+          simp [scriptAcceptsClean, StackState.push, Stack.Eval.topTruthy, Stack.Eval.asBool?]
+      | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hFork : ((sig.get! (sig.size - 1) &&& 0x40) == 0) with
+          | true =>
+              simp only [↓reduceIte]
+              cases env.flags.requireNullFail <;>
+                simp [scriptAcceptsClean, StackState.push, Stack.Eval.topTruthy, Stack.Eval.asBool?]
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              cases hSH : env.computeSighash 0 (sig.get! (sig.size - 1)) with
+              | none =>
+                  cases env.flags.requireNullFail <;>
+                    simp [scriptAcceptsClean, StackState.push, Stack.Eval.topTruthy, Stack.Eval.asBool?]
+              | some sh =>
+                  cases hEv : env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pubKey sh with
+                  | true =>
+                      simp [hEv, scriptAcceptsClean, StackState.push, Stack.Eval.topTruthy, Stack.Eval.asBool?]
+                  | false =>
+                      cases env.flags.requireNullFail <;>
+                        simp [hEv, scriptAcceptsClean, StackState.push, Stack.Eval.topTruthy, Stack.Eval.asBool?]
+
+private theorem append_single_byte_last_cw (d : ByteArray) (b : UInt8) :
+    (d ++ ByteArray.mk #[b]).size ≠ 0 ∧
+    (d ++ ByteArray.mk #[b]).get! ((d ++ ByteArray.mk #[b]).size - 1) = b := by
+  have h1 : (ByteArray.mk #[b]).size = 1 := rfl
+  have hSz : (d ++ ByteArray.mk #[b]).size = d.size + 1 := by
+    rw [ByteArray.size_append, h1]
+  refine ⟨by omega, ?_⟩
+  have hSub : (d ++ ByteArray.mk #[b]).size - 1 = d.size := by omega
+  rw [hSub]
+  have hLt : d.size < (d ++ ByteArray.mk #[b]).size := by omega
+  have hGet : (d ++ ByteArray.mk #[b]).get! d.size = (d ++ ByteArray.mk #[b])[d.size]'hLt := by
+    simp only [ByteArray.get!]
+    exact getElem!_pos (d ++ ByteArray.mk #[b]).data d.size hLt
+  rw [hGet, ByteArray.getElem_append_right (Nat.le_refl _)]
+  simp only [Nat.sub_self]
+  rfl
+
+/-- **Wave 96 (Audit F4) Universal Constructive Non-Vacuous Spendability Theorem:**
+For ANY spending transaction `tx`, `inputIdx`, `privKey`, `flags` (`postGenesis = true`), and
+`pre` returned by `serializeBip143Preimage tx inputIdx (p2pkhLock25 pkh) 0x41`, signing
+`hash256 pre` with `privKey` produces a DER+`0x41` signature ACCEPTED by `runBsvConsensusBytes`
+under real secp256k1 ECDSA (`ecdsaVerifyDerSecp256k1`) — proving `p2pkh_deployed_25B_txBound_capstone`
+is constructively satisfiable (non-vacuous)! -/
+theorem p2pkh_deployed_25B_txBound_constructively_spendable
+    (tx : SpendingTx) (inputIdx : Nat) (privKey : Int) (flags : BsvExecFlags)
+    (pre : ByteArray)
+    (hPG : flags.postGenesis = true)
+    (hOn : ecOnCurve (ecMulGen privKey) = true)
+    (h20 : (ANF.Eval.Crypto.hash160 (ecEncodeCompressed (ecMulGen privKey))).size = 20)
+    (hPre : serializeBip143Preimage tx inputIdx
+      (p2pkhLock25 (ANF.Eval.Crypto.hash160 (ecEncodeCompressed (ecMulGen privKey)))) 0x41 = some pre)
+    (hNe : (beUnsignedInt (ANF.Eval.Crypto.hash256 pre) + GEN_X * privKey) % CURVE_N ≠ 0) :
+    let pubKey := ecEncodeCompressed (ecMulGen privKey)
+    let pkh := ANF.Eval.Crypto.hash160 pubKey
+    let lockBytes := p2pkhLock25 pkh
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes ecdsaVerifyDerSecp256k1 flags
+    let sig := testOnlyInsecureK1SignSecp256k1Der privKey (ANF.Eval.Crypto.hash256 pre) 0x41
+    scriptAcceptsClean
+      (runBsvConsensusBytes env lockBytes
+        { stack := [.vBytes pubKey, .vBytes sig], altstack := [] }) = true := by
+  intro pubKey pkh lockBytes env sig
+  apply (p2pkh_deployed_25B_txBound_capstone pkh h20 tx inputIdx ecdsaVerifyDerSecp256k1 flags hPG sig pubKey).mpr
+  refine ⟨rfl, ?_⟩
+  have hVer : ecdsaVerifyDerSecp256k1 (sig.extract 0 (sig.size - 1)) pubKey (ANF.Eval.Crypto.hash256 pre) = true :=
+    ecdsaVerifyDerSecp256k1_sign_sound privKey (ANF.Eval.Crypto.hash256 pre) 0x41 hOn hNe
+  let sBE := encodeDerPosInt (testOnlyInsecureK1LowS privKey (ANF.Eval.Crypto.hash256 pre))
+  let d := ByteArray.mk #[0x30, UInt8.ofNat (36 + sBE.size)] ++ anySDerPrefix ++
+    ByteArray.mk #[UInt8.ofNat sBE.size] ++ sBE
+  have hSigDef : sig = d ++ ByteArray.mk #[0x41] := rfl
+  obtain ⟨hSzPos, hLastByte⟩ := append_single_byte_last_cw d 0x41
+  rw [← hSigDef] at hSzPos hLastByte
+  have hSzBeq : (sig.size == 0) = false := beq_false_of_ne hSzPos
+  have hExtractAll : lockBytes.extract 0 lockBytes.size = lockBytes := by
+    apply ByteArray.ext; apply Array.ext
+    · simp
+    · intro i h1 h2; simp
+  have hSighash : env.computeSighash 0 0x41 = some (ANF.Eval.Crypto.hash256 pre) := by
+    unfold serializeBip143Preimage at hPre
+    cases hCtx : txContextOfSpendingTx tx inputIdx lockBytes 0x41 with
+    | none => rw [hCtx] at hPre; cases hPre
+    | some ctx =>
+        rw [hCtx] at hPre
+        simp only [Option.map_some, Option.some.injEq] at hPre
+        subst hPre
+        simp only [env, bsvConsensusEnvOfSpendingTx, hExtractAll, hCtx, Option.map_some]
+  have hFork : ((0x41 : UInt8) &&& 0x40 == 0) = false := by decide
+  unfold txBoundVerifyOneSig
+  rw [hSzBeq, hLastByte]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  rw [hFork]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  have hOff0 : (bsvConsensusEnvOfSpendingTx tx inputIdx (p2pkhLock25 pkh) ecdsaVerifyDerSecp256k1 flags).codeSepOffset = 0 := rfl
+  have hCS0 : (bsvConsensusEnvOfSpendingTx tx inputIdx (p2pkhLock25 pkh) ecdsaVerifyDerSecp256k1 flags).computeSighash 0 0x41 =
+      some (ANF.Eval.Crypto.hash256 pre) := hSighash
+  have hEv0 : (bsvConsensusEnvOfSpendingTx tx inputIdx (p2pkhLock25 pkh) ecdsaVerifyDerSecp256k1 flags).ecdsaVerify =
+      ecdsaVerifyDerSecp256k1 := rfl
+  rw [hOff0, hCS0, hEv0]
+  exact hVer
+
+/-- **Wave 96 (Audit F4) Universal Mismatched-Owner Rejection Theorem:**
+For ANY 20-byte `pkh`, ANY spending transaction `tx`, ANY `inputIdx`, ANY `ecdsaVerify`,
+ANY post-Genesis `flags`, ANY `sig`, and ANY `otherPub` with `hash160 otherPub ≠ pkh`,
+clean execution of `p2pkhLock25 pkh` rejects (`= false`). -/
+theorem p2pkh_deployed_25B_txBound_rejects_mismatched_owner
+    (pkh : ByteArray) (h20 : pkh.size = 20)
+    (tx : SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (hPG : flags.postGenesis = true)
+    (sig otherPub : ByteArray)
+    (hNe : ANF.Eval.Crypto.hash160 otherPub ≠ pkh) :
+    let lockBytes := p2pkhLock25 pkh
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes ecdsaVerify flags
+    scriptAcceptsClean
+      (runBsvConsensusBytes env lockBytes
+        { stack := [.vBytes otherPub, .vBytes sig], altstack := [] }) = false := by
+  intro lockBytes env
+  cases hAcc : scriptAcceptsClean
+      (runBsvConsensusBytes env lockBytes
+        { stack := [.vBytes otherPub, .vBytes sig], altstack := [] }) with
+  | false => rfl
+  | true =>
+      have hIff := (p2pkh_deployed_25B_txBound_capstone pkh h20 tx inputIdx ecdsaVerify flags hPG sig otherPub).mp hAcc
+      exact absurd hIff.1 hNe
+
+/-- Concrete signed P2PKH witness parameters (Alice `d = 2`, Bob `d = 3`, fee-paying v1 tx)
+checked via `#guard` under strict BIP-62 LOW_S (`ecdsaVerifyDerSecp256k1StrictLowS`) and `bsvStrictExecFlags`. -/
+private def f4AlicePriv : Int := 2
+private def f4AlicePub : ByteArray := ecEncodeCompressed (ecMulGen f4AlicePriv)
+private def f4BobPub : ByteArray := ecEncodeCompressed (ecMulGen 3)
+private def f4AlicePkh : ByteArray := ANF.Eval.Crypto.hash160 f4AlicePub
+private def f4P2pkhTx : SpendingTx :=
+  { version := 1
+    inputs := [{ prevTxid := dummyTxid32 0x11, prevVout := 0, prevSatoshis := 10000, sequence := 0xffffffff }]
+    outputs := [{ satoshis := 9500, lockingScript := ByteArray.mk #[0x51] }]
+    locktime := 0 }
+private def f4AliceSig : ByteArray :=
+  match serializeBip143Preimage f4P2pkhTx 0 (p2pkhLock25 f4AlicePkh) 0x41 with
+  | some pre => testOnlyInsecureK1SignSecp256k1Der f4AlicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+  | none => ByteArray.empty
+
+#guard f4AlicePkh.size == 20
+#guard
+  let lockBytes := p2pkhLock25 f4AlicePkh
+  let env := bsvConsensusEnvOfSpendingTx f4P2pkhTx 0 lockBytes ecdsaVerifyDerSecp256k1StrictLowS bsvStrictExecFlags
+  scriptAcceptsClean (runBsvConsensusBytes env lockBytes
+    { stack := [.vBytes f4AlicePub, .vBytes f4AliceSig], altstack := [] }) == true
+#guard
+  let lockBytes := p2pkhLock25 f4AlicePkh
+  let env := bsvConsensusEnvOfSpendingTx f4P2pkhTx 0 lockBytes ecdsaVerifyDerSecp256k1StrictLowS bsvStrictExecFlags
+  scriptAcceptsClean (runBsvConsensusBytes env lockBytes
+    { stack := [.vBytes f4BobPub, .vBytes f4AliceSig], altstack := [] }) == false
+
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms ecdsaVerifyDerSecp256k1_anySPubKey_eq
@@ -1803,6 +2256,9 @@ def runAllConcreteSpendWitnesses : Bool × List ConcreteWitnessReport :=
 #audit_axioms ecdsaVerifyDerSecp256k1_concrete_txHash_witness
 #audit_axioms ecdsaVerifySecp256k1_sign_k1_sound
 #audit_axioms ecDecompressPubKeyRaw_ecEncodeCompressed
+#audit_axioms p2pkh_deployed_25B_txBound_capstone
+#audit_axioms p2pkh_deployed_25B_txBound_constructively_spendable
+#audit_axioms p2pkh_deployed_25B_txBound_rejects_mismatched_owner
 #audit_axioms ecDecompressPubKey_ecEncodeCompressed
 #audit_axioms parseDerSigRS_signSecp256k1Der_stripFlag
 #audit_axioms ecdsaVerifyDerSecp256k1_sign_sound

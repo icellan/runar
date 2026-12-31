@@ -3085,6 +3085,1323 @@ theorem compileHexSafe_complete_cf_bsvConsensus_txBound_noNullFail_acceptAgreesC
       tx inputIdx fullLockingScript ecdsaVerify flags pushTxFlag targetOff bytes initAbsStk [] initialStack
       hNoNF hNoMinIf hTxBound hPre (fun sops hP => hStatic bytes sops hHex hP) ⟨hAbsRel, by rw [hAlt0]; trivial⟩)
 
+/-! ## Part 4c: Wave 96 (Audit F5) Path-Sensitive, Separator-Tracking, Plain-Sig-Aware Static BSV Checker -/
+
+/-- Path-sensitive abstract stack slot refining `AbsSlot`:
+tracks exact natural numbers (including `OP_0` = empty byte push `exactZeroBytes`) and exact
+booleans (`OP_NUMEQUAL`, `OP_NOT`) so multi-method dispatch selectors prune dead arms instead of
+merging incompatible arm stack shapes! -/
+inductive PathSlot where
+  | exactNat (n : Nat)
+  | exactZeroBytes
+  | exactBool (b : Bool)
+  | minNum
+  | any
+  deriving DecidableEq, Repr
+
+def PathSlot.toAbs : PathSlot → AbsSlot
+  | .exactNat n => .exactNat n
+  | .exactZeroBytes => .minNum
+  | .exactBool _ => .minNum
+  | .minNum => .minNum
+  | .any => .any
+
+def AbsSlot.toPath : AbsSlot → PathSlot
+  | .exactNat n => .exactNat n
+  | .minNum => .minNum
+  | .any => .any
+
+def PathSlot.satisfies : PathSlot → Value → Prop
+  | .exactNat n, v => v = .vBigint (Int.ofNat n)
+  | .exactZeroBytes, v => v = .vBytes ByteArray.empty
+  | .exactBool b, v => v = .vBool b
+  | .minNum, v => valueIsMinimalNum v = true
+  | .any, _ => True
+
+def PathSlot.asKnownNat? : PathSlot → Option Nat
+  | .exactNat n => some n
+  | .exactZeroBytes => some 0
+  | _ => none
+
+def PathSlot.asKnownBool? : PathSlot → Option Bool
+  | .exactBool b => some b
+  | .exactZeroBytes => some false
+  | .exactNat 0 => some false
+  | .exactNat (_ + 1) => some true
+  | _ => none
+
+def PathSlot.join : PathSlot → PathSlot → PathSlot
+  | .exactNat n, .exactNat m => if n == m then .exactNat n else .minNum
+  | .exactZeroBytes, .exactZeroBytes => .exactZeroBytes
+  | .exactBool a, .exactBool b => if a == b then .exactBool a else .minNum
+  | .exactNat _, .exactZeroBytes | .exactZeroBytes, .exactNat _
+  | .exactNat _, .exactBool _ | .exactBool _, .exactNat _
+  | .exactZeroBytes, .exactBool _ | .exactBool _, .exactZeroBytes
+  | .exactNat _, .minNum | .minNum, .exactNat _
+  | .exactZeroBytes, .minNum | .minNum, .exactZeroBytes
+  | .exactBool _, .minNum | .minNum, .exactBool _
+  | .minNum, .minNum => .minNum
+  | _, _ => .any
+
+/-- Exact concrete-value abstraction for initial `PathSlot` stack (used by concrete witness
+applicability checks in `runarVerify --verify-concrete-witnesses`). -/
+def pathSlotOfValue : Value → PathSlot
+  | .vBigint i => if 0 ≤ i then .exactNat i.toNat else .minNum
+  | .vBool b => .exactBool b
+  | .vBytes bs =>
+      if bs.size == 0 then .exactZeroBytes
+      else if isMinimalScriptNum bs then .minNum
+      else .any
+  | _ => .any
+
+theorem pathSlotOfValue_satisfies (v : Value) : (pathSlotOfValue v).satisfies v := by
+  cases v with
+  | vBigint i =>
+      unfold pathSlotOfValue
+      by_cases h : 0 ≤ i
+      · simp only [h, ↓reduceIte, PathSlot.satisfies]
+        exact congrArg Value.vBigint (Int.toNat_of_nonneg h).symm
+      · simp only [h, ↓reduceIte, PathSlot.satisfies]; rfl
+  | vBool b => rfl
+  | vBytes bs =>
+      unfold pathSlotOfValue
+      by_cases h0 : (bs.size == 0) = true
+      · simp only [h0, ↓reduceIte, PathSlot.satisfies]
+        have hSz : bs.size = 0 := beq_iff_eq.mp h0
+        cases bs with | mk d =>
+        have hD : d = #[] := Array.eq_empty_of_size_eq_zero hSz
+        subst hD; rfl
+      · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+        cases hM : isMinimalScriptNum bs <;> simp [PathSlot.satisfies, valueIsMinimalNum, hM]
+  | vOpaque _ => trivial
+  | vThis => trivial
+
+def PathStackRel : List PathSlot → List Value → Prop
+  | [], [] => True
+  | p :: ps, v :: vs => p.satisfies v ∧ PathStackRel ps vs
+  | _, _ => False
+
+def PathStateRel (stk alt : List PathSlot) (s : StackState) : Prop :=
+  PathStackRel stk s.stack ∧ PathStackRel alt s.altstack
+
+private theorem valueIsMinimalNum_empty_bytes :
+    valueIsMinimalNum (.vBytes ByteArray.empty) = true := by
+  decide +kernel
+
+private theorem pathSlot_satisfies_toAbs {p : PathSlot} {v : Value} (h : p.satisfies v) :
+    p.toAbs.satisfies v := by
+  cases p with
+  | exactNat n => exact h
+  | exactZeroBytes => subst h; exact valueIsMinimalNum_empty_bytes
+  | exactBool b => subst h; rfl
+  | minNum => exact h
+  | any => trivial
+
+private theorem absSlot_satisfies_toPath {a : AbsSlot} {v : Value} (h : a.satisfies v) :
+    a.toPath.satisfies v := by
+  cases a <;> exact h
+
+private theorem pathStackRel_toAbs : ∀ {ps : List PathSlot} {vs : List Value},
+    PathStackRel ps vs → AbsStackRel (ps.map PathSlot.toAbs) vs
+  | [], [], _ => trivial
+  | _ :: _, _ :: _, ⟨h1, hr⟩ => ⟨pathSlot_satisfies_toAbs h1, pathStackRel_toAbs hr⟩
+
+private theorem absStackRel_toPath : ∀ {as : List AbsSlot} {vs : List Value},
+    AbsStackRel as vs → PathStackRel (as.map AbsSlot.toPath) vs
+  | [], [], _ => trivial
+  | _ :: _, _ :: _, ⟨h1, hr⟩ => ⟨absSlot_satisfies_toPath h1, absStackRel_toPath hr⟩
+
+private theorem pathSlot_satisfies_join_left {a b : PathSlot} {v : Value} (h : a.satisfies v) :
+    (a.join b).satisfies v := by
+  have hMin : ∀ {x : PathSlot}, x.satisfies v → x ≠ .any → valueIsMinimalNum v = true := by
+    intro x hx hne
+    cases x with
+    | exactNat _ => subst hx; rfl
+    | exactZeroBytes => subst hx; exact valueIsMinimalNum_empty_bytes
+    | exactBool _ => subst hx; rfl
+    | minNum => exact hx
+    | any => exact absurd rfl hne
+  cases a with
+  | exactNat n =>
+      cases b with
+      | exactNat m =>
+          unfold PathSlot.join
+          by_cases hEq : (n == m) = true
+          · simp only [hEq, ↓reduceIte]; exact h
+          · simp only [hEq, Bool.false_eq_true, ↓reduceIte]; exact hMin h (fun hc => by cases hc)
+      | exactZeroBytes | exactBool _ | minNum => exact hMin h (fun hc => by cases hc)
+      | any => trivial
+  | exactZeroBytes =>
+      cases b with
+      | exactZeroBytes => exact h
+      | exactNat _ | exactBool _ | minNum => exact hMin h (fun hc => by cases hc)
+      | any => trivial
+  | exactBool ba =>
+      cases b with
+      | exactBool bb =>
+          unfold PathSlot.join
+          by_cases hEq : (ba == bb) = true
+          · simp only [hEq, ↓reduceIte]; exact h
+          · simp only [hEq, Bool.false_eq_true, ↓reduceIte]; exact hMin h (fun hc => by cases hc)
+      | exactNat _ | exactZeroBytes | minNum => exact hMin h (fun hc => by cases hc)
+      | any => trivial
+  | minNum =>
+      cases b <;> first | exact h | trivial
+  | any => cases b <;> trivial
+
+private theorem pathSlot_satisfies_join_right {a b : PathSlot} {v : Value} (h : b.satisfies v) :
+    (a.join b).satisfies v := by
+  have hMin : ∀ {x : PathSlot}, x.satisfies v → x ≠ .any → valueIsMinimalNum v = true := by
+    intro x hx hne
+    cases x with
+    | exactNat _ => subst hx; rfl
+    | exactZeroBytes => subst hx; exact valueIsMinimalNum_empty_bytes
+    | exactBool _ => subst hx; rfl
+    | minNum => exact hx
+    | any => exact absurd rfl hne
+  cases a with
+  | exactNat n =>
+      cases b with
+      | exactNat m =>
+          unfold PathSlot.join
+          by_cases hEq : (n == m) = true
+          · simp only [hEq, ↓reduceIte]; rw [beq_iff_eq.mp hEq]; exact h
+          · simp only [hEq, Bool.false_eq_true, ↓reduceIte]; exact hMin h (fun hc => by cases hc)
+      | exactZeroBytes | exactBool _ | minNum => exact hMin h (fun hc => by cases hc)
+      | any => trivial
+  | exactZeroBytes =>
+      cases b with
+      | exactZeroBytes => exact h
+      | exactNat _ | exactBool _ | minNum => exact hMin h (fun hc => by cases hc)
+      | any => trivial
+  | exactBool ba =>
+      cases b with
+      | exactBool bb =>
+          unfold PathSlot.join
+          by_cases hEq : (ba == bb) = true
+          · simp only [hEq, ↓reduceIte]; rw [beq_iff_eq.mp hEq]; exact h
+          · simp only [hEq, Bool.false_eq_true, ↓reduceIte]; exact hMin h (fun hc => by cases hc)
+      | exactNat _ | exactZeroBytes | minNum => exact hMin h (fun hc => by cases hc)
+      | any => trivial
+  | minNum =>
+      cases b with
+      | any => trivial
+      | _ => exact hMin h (fun hc => by cases hc)
+  | any => cases b <;> trivial
+
+def joinPathList? : List PathSlot → List PathSlot → Option (List PathSlot)
+  | [], [] => some []
+  | a :: ra, b :: rb =>
+      match joinPathList? ra rb with
+      | some r => some (a.join b :: r)
+      | none => none
+  | _, _ => none
+
+private theorem joinPathList?_sound_left : ∀ {xs ys zs : List PathSlot} {vs : List Value},
+    joinPathList? xs ys = some zs → PathStackRel xs vs → PathStackRel zs vs
+  | [], [], zs, [], hJ, _ => by cases hJ; trivial
+  | a :: ra, b :: rb, zs, v :: vs, hJ, ⟨hv, hr⟩ => by
+      unfold joinPathList? at hJ
+      cases hR : joinPathList? ra rb with
+      | none => simp [hR] at hJ
+      | some r =>
+          simp only [hR, Option.some.injEq] at hJ; subst hJ
+          exact ⟨pathSlot_satisfies_join_left hv, joinPathList?_sound_left hR hr⟩
+  | [], _ :: _, _, _, hJ, _ => by simp [joinPathList?] at hJ
+  | _ :: _, [], _, _, hJ, _ => by simp [joinPathList?] at hJ
+  | [], [], _, _ :: _, _, hRel => False.elim hRel
+  | _ :: _, _ :: _, _, [], _, hRel => False.elim hRel
+
+private theorem joinPathList?_sound_right : ∀ {xs ys zs : List PathSlot} {vs : List Value},
+    joinPathList? xs ys = some zs → PathStackRel ys vs → PathStackRel zs vs
+  | [], [], zs, [], hJ, _ => by cases hJ; trivial
+  | a :: ra, b :: rb, zs, v :: vs, hJ, ⟨hv, hr⟩ => by
+      unfold joinPathList? at hJ
+      cases hR : joinPathList? ra rb with
+      | none => simp [hR] at hJ
+      | some r =>
+          simp only [hR, Option.some.injEq] at hJ; subst hJ
+          exact ⟨pathSlot_satisfies_join_right hv, joinPathList?_sound_right hR hr⟩
+  | [], _ :: _, _, _, hJ, _ => by simp [joinPathList?] at hJ
+  | _ :: _, [], _, _, hJ, _ => by simp [joinPathList?] at hJ
+  | [], [], _, _ :: _, _, hRel => False.elim hRel
+  | _ :: _, _ :: _, _, [], _, hRel => False.elim hRel
+
+private def pathPick? : Nat → List PathSlot → Option PathSlot
+  | _, [] => none
+  | 0, a :: _ => some a
+  | d + 1, _ :: r => pathPick? d r
+
+private def pathRemoveAt? : Nat → List PathSlot → Option (PathSlot × List PathSlot)
+  | _, [] => none
+  | 0, a :: r => some (a, r)
+  | d + 1, b :: r =>
+      match pathRemoveAt? d r with
+      | some (a, r') => some (a, b :: r')
+      | none => none
+
+private theorem pathPick?_sound : ∀ (d : Nat) (ps : List PathSlot) (vs : List Value) (a : PathSlot),
+    pathPick? d ps = some a → PathStackRel ps vs →
+    d < vs.length ∧ a.satisfies vs[d]!
+  | d, [], _, _, hP, _ => by cases d <;> cases hP
+  | _, _ :: _, [], _, _, hRel => False.elim hRel
+  | 0, a :: _, v :: _, a', hP, ⟨hv, _⟩ => by cases hP; exact ⟨Nat.zero_lt_succ _, hv⟩
+  | d + 1, _ :: rp, _ :: rv, a, hP, ⟨_, hr⟩ => by
+      obtain ⟨hLt, hS⟩ := pathPick?_sound d rp rv a hP hr
+      exact ⟨Nat.succ_lt_succ hLt, hS⟩
+
+private theorem pathRemoveAt?_sound : ∀ (d : Nat) (ps : List PathSlot) (vs : List Value)
+    (a : PathSlot) (ps' : List PathSlot),
+    pathRemoveAt? d ps = some (a, ps') → PathStackRel ps vs →
+    d < vs.length ∧ a.satisfies vs[d]! ∧ PathStackRel ps' (vs.eraseIdx d)
+  | d, [], _, _, _, hR, _ => by cases d <;> cases hR
+  | _, _ :: _, [], _, _, _, hRel => False.elim hRel
+  | 0, a :: _, v :: _, a', ps', hR, ⟨hv, hr⟩ => by
+      cases hR; exact ⟨Nat.zero_lt_succ _, hv, hr⟩
+  | d + 1, b :: rp, vb :: rv, a, ps', hR, ⟨hb, hr⟩ => by
+      unfold pathRemoveAt? at hR
+      cases hRec : pathRemoveAt? d rp with
+      | none => rw [hRec] at hR; cases hR
+      | some pair =>
+          rcases pair with ⟨a0, r'⟩
+          rw [hRec] at hR
+          simp only [Option.some.injEq, Prod.mk.injEq] at hR
+          obtain ⟨rfl, rfl⟩ := hR
+          obtain ⟨hLt, hv, hr'⟩ := pathRemoveAt?_sound d rp rv a0 r' hRec hr
+          exact ⟨Nat.succ_lt_succ hLt, hv, hb, hr'⟩
+
+private theorem pathSlot_asKnownNat?_sound {p : PathSlot} {v : Value} {n : Nat}
+    (hSat : p.satisfies v) (hN : p.asKnownNat? = some n) :
+    asNum? v = some (Int.ofNat n) ∧ valueIsMinimalNum v = true := by
+  cases p with
+  | exactNat m =>
+      simp only [PathSlot.asKnownNat?, Option.some.injEq] at hN; subst hN; subst hSat
+      exact ⟨rfl, rfl⟩
+  | exactZeroBytes =>
+      simp only [PathSlot.asKnownNat?, Option.some.injEq] at hN; subst hN; subst hSat
+      exact ⟨by decide +kernel, by decide +kernel⟩
+  | exactBool _ | minNum | any => cases hN
+
+private theorem pathSlot_asKnownBool?_sound {p : PathSlot} {v : Value} {b : Bool}
+    (hSat : p.satisfies v) (hB : p.asKnownBool? = some b) :
+    asBool? v = some b := by
+  cases p with
+  | exactBool b0 =>
+      simp only [PathSlot.asKnownBool?, Option.some.injEq] at hB; subst hB; subst hSat; rfl
+  | exactZeroBytes =>
+      simp only [PathSlot.asKnownBool?, Option.some.injEq] at hB; subst hB; subst hSat; decide +kernel
+  | exactNat n =>
+      cases n with
+      | zero =>
+          simp only [PathSlot.asKnownBool?, Option.some.injEq] at hB; subst hB; subst hSat; rfl
+      | succ k =>
+          simp only [PathSlot.asKnownBool?, Option.some.injEq] at hB; subst hB; subst hSat
+          simp only [asBool?, Option.some.injEq]
+          exact decide_eq_true (Int.ofNat_ne_zero.mpr (Nat.succ_ne_zero k))
+  | minNum | any => cases hB
+
+/-- Path-sensitive single-opcode transfer function (using `if`-chain instead of string-literal
+`match` so kernel reduction & proof splitting stay O(1)). -/
+def checkPathStaticOpcode (code : String) (stk alt : List PathSlot) :
+    Option (List PathSlot × List PathSlot) :=
+  let fallback :=
+    match checkBsvStaticOpcode code (stk.map PathSlot.toAbs) (alt.map PathSlot.toAbs) with
+    | some (s', a') => some (s'.map AbsSlot.toPath, a'.map AbsSlot.toPath)
+    | none => none
+  if code == "OP_NUMEQUAL" then
+    match stk with
+    | b :: a :: r =>
+        match a.asKnownNat?, b.asKnownNat? with
+        | some na, some nb => some (.exactBool (na == nb) :: r, alt)
+        | _, _ => fallback
+    | _ => none
+  else if code == "OP_NOT" then
+    match stk with
+    | a :: r =>
+        match a.asKnownBool? with
+        | some ba => if (a.toAbs).isMin then some (.exactBool (!ba) :: r, alt) else none
+        | none => fallback
+    | _ => none
+  else if code == "OP_DUP" then match stk with | a :: r => some (a :: a :: r, alt) | _ => none
+  else if code == "OP_DROP" then match stk with | _ :: r => some (r, alt) | _ => none
+  else if code == "OP_VERIFY" then match stk with | _ :: r => some (r, alt) | _ => none
+  else if code == "OP_SWAP" then match stk with | a :: b :: r => some (b :: a :: r, alt) | _ => none
+  else if code == "OP_OVER" then match stk with | a :: b :: r => some (b :: a :: b :: r, alt) | _ => none
+  else if code == "OP_ROT" then match stk with | a :: b :: c :: r => some (c :: a :: b :: r, alt) | _ => none
+  else if code == "OP_NIP" then match stk with | a :: _ :: r => some (a :: r, alt) | _ => none
+  else if code == "OP_TUCK" then match stk with | a :: b :: r => some (a :: b :: a :: r, alt) | _ => none
+  else if code == "OP_2DUP" then match stk with | a :: b :: r => some (a :: b :: a :: b :: r, alt) | _ => none
+  else if code == "OP_2DROP" then match stk with | _ :: _ :: r => some (r, alt) | _ => none
+  else if code == "OP_2SWAP" then match stk with | a :: b :: c :: d :: r => some (c :: d :: a :: b :: r, alt) | _ => none
+  else if code == "OP_TOALTSTACK" then match stk with | a :: r => some (r, a :: alt) | _ => none
+  else if code == "OP_FROMALTSTACK" then match alt with | a :: r => some (a :: stk, r) | _ => none
+  else if code == "OP_NOP" then some (stk, alt)
+  else if code == "OP_CODESEPARATOR" then some (stk, alt)
+  else fallback
+
+/-- Path-sensitive single-op transfer function preserving exact `PathSlot`s across shuffles,
+pushes, `OP_NUMEQUAL`, and `OP_NOT`, and delegating all remaining opcodes to the already-proved
+`checkBsvStaticOpcode`! -/
+def checkPathStaticNonIf (op : StackOp) (stk alt : List PathSlot) :
+    Option (List PathSlot × List PathSlot) :=
+  match op with
+  | .push (.bigint i) => some ((if 0 ≤ i then .exactNat i.toNat else .minNum) :: stk, alt)
+  | .push (.bool b) => some (.exactBool b :: stk, alt)
+  | .push (.bytes bs) =>
+      let sl := if bs.size == 0 then .exactZeroBytes
+                else if isMinimalScriptNum bs then .minNum
+                else .any
+      some (sl :: stk, alt)
+  | .dup => match stk with | a :: r => some (a :: a :: r, alt) | _ => none
+  | .drop => match stk with | _ :: r => some (r, alt) | _ => none
+  | .swap => match stk with | a :: b :: r => some (b :: a :: r, alt) | _ => none
+  | .nip => match stk with | a :: _ :: r => some (a :: r, alt) | _ => none
+  | .over => match stk with | a :: b :: r => some (b :: a :: b :: r, alt) | _ => none
+  | .rot => match stk with | a :: b :: c :: r => some (c :: a :: b :: r, alt) | _ => none
+  | .tuck => match stk with | a :: b :: r => some (a :: b :: a :: r, alt) | _ => none
+  | .pick d | .pickStruct d =>
+      match pathPick? d stk with | some a => some (a :: stk, alt) | none => none
+  | .roll d =>
+      match pathRemoveAt? d stk with | some (a, r') => some (a :: r', alt) | none => none
+  | .opcode code => checkPathStaticOpcode code stk alt
+  | .ifOp _ _ | .placeholder _ _ | .pushCodesepIndex | .rawBytes _ => none
+
+private theorem checkPathStaticNonIf_sound
+    (env : BsvConsensusEnv) (op : StackOp) (stk alt stk' alt' : List PathSlot) (s : StackState)
+    (hChk : checkPathStaticNonIf op stk alt = some (stk', alt'))
+    (hRel : PathStateRel stk alt s)
+    (hAuth : opAuthAlignedProp env op s) :
+    opConsensusAlignedProp env op s ∧
+    (∀ s', stepNonIf op s = .ok s' → PathStateRel stk' alt' s') := by
+  have hRunFallback (code : String)
+      (hAuthC : BsvAuthOnlyOpcodeAligned env code s)
+      (hC : (match checkBsvStaticOpcode code (stk.map PathSlot.toAbs) (alt.map PathSlot.toAbs) with
+             | some (s', a') => some (s'.map AbsSlot.toPath, a'.map AbsSlot.toPath)
+             | none => none) = some (stk', alt')) :
+      opConsensusAlignedProp env (.opcode code) s ∧
+      (∀ s', stepNonIf (.opcode code) s = .ok s' → PathStateRel stk' alt' s') := by
+    cases hB : checkBsvStaticOpcode code (stk.map PathSlot.toAbs) (alt.map PathSlot.toAbs) with
+    | none => simp [hB] at hC
+    | some pair =>
+        rcases pair with ⟨sa, aa⟩
+        simp only [hB, Option.some.injEq, Prod.mk.injEq] at hC
+        obtain ⟨rfl, rfl⟩ := hC
+        have hAbs : AbsStateRel (stk.map PathSlot.toAbs) (alt.map PathSlot.toAbs) s :=
+          ⟨pathStackRel_toAbs hRel.1, pathStackRel_toAbs hRel.2⟩
+        have ⟨hAl, hPres⟩ := checkBsvStaticOpcode_sound env code _ _ sa aa s hB hAbs hAuthC
+        exact ⟨hAl, fun s' hRun => ⟨absStackRel_toPath (hPres s' hRun).1, absStackRel_toPath (hPres s' hRun).2⟩⟩
+  cases op with
+  | ifOp _ _ | placeholder _ _ | pushCodesepIndex | rawBytes _ => cases hChk
+  | push pv =>
+      cases pv with
+      | bigint i =>
+          cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+          simp [stepNonIf, StackState.push] at hRun; subst hRun
+          refine ⟨⟨?_, hRel.1⟩, hRel.2⟩
+          by_cases hi : 0 ≤ i
+          · simp only [hi, ↓reduceIte, PathSlot.satisfies]
+            exact congrArg Value.vBigint (Int.toNat_of_nonneg hi).symm
+          · simp only [hi, ↓reduceIte, PathSlot.satisfies]; rfl
+      | bool b =>
+          cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+          simp [stepNonIf, StackState.push] at hRun; subst hRun
+          exact ⟨⟨rfl, hRel.1⟩, hRel.2⟩
+      | bytes bs =>
+          cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+          simp [stepNonIf, StackState.push] at hRun; subst hRun
+          refine ⟨⟨?_, hRel.1⟩, hRel.2⟩
+          by_cases h0 : (bs.size == 0) = true
+          · simp only [h0, ↓reduceIte, PathSlot.satisfies]
+            have hSz : bs.size = 0 := beq_iff_eq.mp h0
+            cases bs with | mk d =>
+            have hD : d = #[] := Array.eq_empty_of_size_eq_zero hSz
+            subst hD; rfl
+          · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+            cases hM : isMinimalScriptNum bs <;> simp [PathSlot.satisfies, valueIsMinimalNum, hM]
+  | dup =>
+      cases stk with | nil => cases hChk | cons a r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al => cases vs with | nil => exact False.elim hRel.1 | cons v rv =>
+      simp [stepNonIf, applyDup, StackState.push] at hRun; subst hRun
+      exact ⟨⟨hRel.1.1, hRel.1.1, hRel.1.2⟩, hRel.2⟩
+  | drop =>
+      cases stk with | nil => cases hChk | cons a r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al => cases vs with | nil => exact False.elim hRel.1 | cons v rv =>
+      simp [stepNonIf, applyDrop] at hRun; subst hRun; exact ⟨hRel.1.2, hRel.2⟩
+  | swap =>
+      cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al =>
+      cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+      cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+      simp [stepNonIf, applySwap] at hRun; subst hRun
+      exact ⟨⟨hRel.1.2.1, hRel.1.1, hRel.1.2.2⟩, hRel.2⟩
+  | nip =>
+      cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al =>
+      cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+      cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+      simp [stepNonIf, applyNip] at hRun; subst hRun
+      exact ⟨⟨hRel.1.1, hRel.1.2.2⟩, hRel.2⟩
+  | over =>
+      cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al =>
+      cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+      cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+      simp [stepNonIf, applyOver] at hRun; subst hRun
+      exact ⟨⟨hRel.1.2.1, hRel.1.1, hRel.1.2.1, hRel.1.2.2⟩, hRel.2⟩
+  | rot =>
+      cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r2 =>
+      cases r2 with | nil => cases hChk | cons c r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al =>
+      cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+      cases r1v with | nil => exact False.elim hRel.1.2 | cons vb r2v =>
+      cases r2v with | nil => exact False.elim hRel.1.2.2 | cons vc rv =>
+      simp [stepNonIf, applyRot] at hRun; subst hRun
+      exact ⟨⟨hRel.1.2.2.1, hRel.1.1, hRel.1.2.1, hRel.1.2.2.2⟩, hRel.2⟩
+  | tuck =>
+      cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+      cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+      cases s with | mk vs al =>
+      cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+      cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+      simp [stepNonIf, applyTuck] at hRun; subst hRun
+      exact ⟨⟨hRel.1.1, hRel.1.2.1, hRel.1.1, hRel.1.2.2⟩, hRel.2⟩
+  | pick d | pickStruct d =>
+      unfold checkPathStaticNonIf at hChk; dsimp only at hChk
+      cases hP : pathPick? d stk with
+      | none => rw [hP] at hChk; cases hChk
+      | some a =>
+          rw [hP] at hChk; cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+          obtain ⟨hLt, hSat⟩ := pathPick?_sound d stk s.stack a hP hRel.1
+          unfold stepNonIf applyPick applyPickStruct StackState.push at hRun
+          have hNotGe : ¬(d ≥ s.stack.length) := by omega
+          simp only [hNotGe, ↓reduceIte] at hRun
+          cases hRun
+          exact ⟨⟨hSat, hRel.1⟩, hRel.2⟩
+  | roll d =>
+      unfold checkPathStaticNonIf at hChk; dsimp only at hChk
+      cases hR : pathRemoveAt? d stk with
+      | none => rw [hR] at hChk; cases hChk
+      | some pair =>
+          rcases pair with ⟨a, r'⟩
+          rw [hR] at hChk; cases hChk; refine ⟨trivial, fun s' hRun => ?_⟩
+          obtain ⟨hLt, hSat, hRel'⟩ := pathRemoveAt?_sound d stk s.stack a r' hR hRel.1
+          unfold stepNonIf applyRoll at hRun
+          have hNotGe : ¬(d ≥ s.stack.length) := by omega
+          simp only [hNotGe, ↓reduceIte] at hRun
+          cases hRun
+          exact ⟨⟨hSat, hRel'⟩, hRel.2⟩
+  | opcode code =>
+      have hAlign0 : numericOperandCount code = 0 → code ≠ "OP_CHECKMULTISIG" → code ≠ "OP_CHECKMULTISIGVERIFY" →
+          opConsensusAlignedProp env (.opcode code) s := fun h0 hN1 hN2 =>
+        ⟨fun _ => by rw [h0]; rfl, hAuth.1, hAuth.2.1, fun h => h.elim (fun h1 => absurd h1 hN1) (fun h2 => absurd h2 hN2)⟩
+      unfold checkPathStaticNonIf checkPathStaticOpcode at hChk
+      dsimp only at hChk
+      by_cases hNE : code = "OP_NUMEQUAL"
+      · subst hNE
+        simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with
+        | nil => cases hChk
+        | cons b r1 =>
+            cases r1 with
+            | nil => cases hChk
+            | cons a r =>
+                dsimp only at hChk
+                cases hNA : a.asKnownNat? with
+                | some na =>
+                    cases hNB : b.asKnownNat? with
+                    | some nb =>
+                        rw [hNA, hNB] at hChk; cases hChk
+                        cases s with | mk vs al =>
+                        cases vs with | nil => exact False.elim hRel.1 | cons vb r1v =>
+                        cases r1v with | nil => exact False.elim hRel.1.2 | cons va rv =>
+                        obtain ⟨hNumA, hMinA⟩ := pathSlot_asKnownNat?_sound hRel.1.2.1 hNA
+                        obtain ⟨hNumB, hMinB⟩ := pathSlot_asKnownNat?_sound hRel.1.1 hNB
+                        refine ⟨⟨fun _ => by simp [numericOperandCount, topNumericOperandsMinimal, hMinA, hMinB],
+                                 hAuth.1, hAuth.2.1, fun h => h.elim (fun h1 => absurd h1 (by decide)) (fun h2 => absurd h2 (by decide))⟩,
+                                fun s' hRun => ?_⟩
+                        simp only [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push,
+                          hNumA, hNumB, Except.ok.injEq] at hRun
+                        subst hRun
+                        have hEqB : decide (Int.ofNat na = Int.ofNat nb) = (na == nb) := by
+                          by_cases h : na = nb
+                          · subst h; simp
+                          · have hI : Int.ofNat na ≠ Int.ofNat nb := fun he => h (Int.ofNat.inj he)
+                            rw [decide_eq_false hI, beq_false_of_ne h]
+                        rw [hEqB]
+                        exact ⟨⟨rfl, hRel.1.2.2⟩, hRel.2⟩
+                    | none => rw [hNA, hNB] at hChk; exact hRunFallback "OP_NUMEQUAL" hAuth hChk
+                | none => rw [hNA] at hChk; exact hRunFallback "OP_NUMEQUAL" hAuth hChk
+      rw [if_neg (by simp [hNE])] at hChk
+      by_cases hNot : code = "OP_NOT"
+      · subst hNot
+        simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with
+        | nil => cases hChk
+        | cons a r =>
+            dsimp only at hChk
+            cases hBA : a.asKnownBool? with
+            | some ba =>
+                rw [hBA] at hChk
+                cases hMin : (a.toAbs).isMin with
+                | false => simp [hMin] at hChk
+                | true =>
+                    simp only [hMin, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
+                    obtain ⟨rfl, rfl⟩ := hChk
+                    cases s with | mk vs al =>
+                    cases vs with | nil => exact False.elim hRel.1 | cons va rv =>
+                    have hMinV : valueIsMinimalNum va = true :=
+                      AbsSlot.satisfies_isMin (pathSlot_satisfies_toAbs hRel.1.1) hMin
+                    have hBoolV : asBool? va = some ba := pathSlot_asKnownBool?_sound hRel.1.1 hBA
+                    refine ⟨⟨fun _ => by simp [numericOperandCount, topNumericOperandsMinimal, hMinV],
+                             hAuth.1, hAuth.2.1, fun h => h.elim (fun h1 => absurd h1 (by decide)) (fun h2 => absurd h2 (by decide))⟩,
+                            fun s' hRun => ?_⟩
+                    simp only [stepNonIf, runOpcode, StackState.pop?, hBoolV, Except.ok.injEq] at hRun
+                    subst hRun
+                    exact ⟨⟨rfl, hRel.1.2⟩, hRel.2⟩
+            | none => rw [hBA] at hChk; exact hRunFallback "OP_NOT" hAuth hChk
+      rw [if_neg (by simp [hNot])] at hChk
+      by_cases hDup : code = "OP_DUP"
+      · subst hDup; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al => cases vs with | nil => exact False.elim hRel.1 | cons va rv =>
+        simp [stepNonIf, runOpcode, applyDup, StackState.push] at hRun; subst hRun
+        exact ⟨⟨hRel.1.1, hRel.1.1, hRel.1.2⟩, hRel.2⟩
+      rw [if_neg (by simp [hDup])] at hChk
+      by_cases hDrp : code = "OP_DROP"
+      · subst hDrp; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al => cases vs with | nil => exact False.elim hRel.1 | cons va rv =>
+        simp [stepNonIf, runOpcode, applyDrop] at hRun; subst hRun; exact ⟨hRel.1.2, hRel.2⟩
+      rw [if_neg (by simp [hDrp])] at hChk
+      by_cases hVer : code = "OP_VERIFY"
+      · subst hVer; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al => cases vs with | nil => exact False.elim hRel.1 | cons va rv =>
+        simp only [stepNonIf, runOpcode, StackState.pop?] at hRun
+        cases hB : asBool? va with
+        | none => rw [hB] at hRun; cases hRun
+        | some b =>
+            cases b with
+            | false => rw [hB] at hRun; cases hRun
+            | true => rw [hB] at hRun; cases hRun; exact ⟨hRel.1.2, hRel.2⟩
+      rw [if_neg (by simp [hVer])] at hChk
+      by_cases hSwp : code = "OP_SWAP"
+      · subst hSwp; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+        simp [stepNonIf, runOpcode, applySwap] at hRun; subst hRun
+        exact ⟨⟨hRel.1.2.1, hRel.1.1, hRel.1.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [hSwp])] at hChk
+      by_cases hOvr : code = "OP_OVER"
+      · subst hOvr; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+        simp [stepNonIf, runOpcode, applyOver] at hRun; subst hRun
+        exact ⟨⟨hRel.1.2.1, hRel.1.1, hRel.1.2.1, hRel.1.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [hOvr])] at hChk
+      by_cases hRot : code = "OP_ROT"
+      · subst hRot; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r2 =>
+        cases r2 with | nil => cases hChk | cons c r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb r2v =>
+        cases r2v with | nil => exact False.elim hRel.1.2.2 | cons vc rv =>
+        simp [stepNonIf, runOpcode, applyRot] at hRun; subst hRun
+        exact ⟨⟨hRel.1.2.2.1, hRel.1.1, hRel.1.2.1, hRel.1.2.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [hRot])] at hChk
+      by_cases hNip : code = "OP_NIP"
+      · subst hNip; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+        simp [stepNonIf, runOpcode, applyNip] at hRun; subst hRun
+        exact ⟨⟨hRel.1.1, hRel.1.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [hNip])] at hChk
+      by_cases hTck : code = "OP_TUCK"
+      · subst hTck; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+        simp [stepNonIf, runOpcode, applyTuck] at hRun; subst hRun
+        exact ⟨⟨hRel.1.1, hRel.1.2.1, hRel.1.1, hRel.1.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [hTck])] at hChk
+      by_cases h2D : code = "OP_2DUP"
+      · subst h2D; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+        simp [stepNonIf, runOpcode, applyOver] at hRun; subst hRun
+        exact ⟨⟨hRel.1.1, hRel.1.2.1, hRel.1.1, hRel.1.2.1, hRel.1.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [h2D])] at hChk
+      by_cases h2Dr : code = "OP_2DROP"
+      · subst h2Dr; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb rv =>
+        simp [stepNonIf, runOpcode, applyDrop] at hRun; subst hRun
+        exact ⟨hRel.1.2.2, hRel.2⟩
+      rw [if_neg (by simp [h2Dr])] at hChk
+      by_cases h2Sw : code = "OP_2SWAP"
+      · subst h2Sw; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r1 => cases r1 with | nil => cases hChk | cons b r2 =>
+        cases r2 with | nil => cases hChk | cons c r3 => cases r3 with | nil => cases hChk | cons d r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al =>
+        cases vs with | nil => exact False.elim hRel.1 | cons va r1v =>
+        cases r1v with | nil => exact False.elim hRel.1.2 | cons vb r2v =>
+        cases r2v with | nil => exact False.elim hRel.1.2.2 | cons vc r3v =>
+        cases r3v with | nil => exact False.elim hRel.1.2.2.2 | cons vd rv =>
+        simp [stepNonIf, runOpcode, apply2Swap] at hRun; subst hRun
+        exact ⟨⟨hRel.1.2.2.1, hRel.1.2.2.2.1, hRel.1.1, hRel.1.2.1, hRel.1.2.2.2.2⟩, hRel.2⟩
+      rw [if_neg (by simp [h2Sw])] at hChk
+      by_cases hToA : code = "OP_TOALTSTACK"
+      · subst hToA; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases stk with | nil => cases hChk | cons a r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al => cases vs with | nil => exact False.elim hRel.1 | cons va rv =>
+        simp [stepNonIf, runOpcode, StackState.pop?] at hRun; subst hRun
+        exact ⟨hRel.1.2, ⟨hRel.1.1, hRel.2⟩⟩
+      rw [if_neg (by simp [hToA])] at hChk
+      by_cases hFrA : code = "OP_FROMALTSTACK"
+      · subst hFrA; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases alt with | nil => cases hChk | cons a r =>
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        cases s with | mk vs al => cases al with | nil => exact False.elim hRel.2 | cons va rv =>
+        simp [stepNonIf, runOpcode, StackState.push] at hRun; subst hRun
+        exact ⟨⟨hRel.2.1, hRel.1⟩, hRel.2.2⟩
+      rw [if_neg (by simp [hFrA])] at hChk
+      by_cases hNop : code = "OP_NOP"
+      · subst hNop; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        simp [stepNonIf, runOpcode] at hRun; subst hRun; exact hRel
+      rw [if_neg (by simp [hNop])] at hChk
+      by_cases hCS : code = "OP_CODESEPARATOR"
+      · subst hCS; simp only [beq_self_eq_true, ↓reduceIte] at hChk
+        cases hChk; refine ⟨hAlign0 rfl (by decide) (by decide), fun s' hRun => ?_⟩
+        simp [stepNonIf, runOpcode] at hRun; subst hRun; exact hRel
+      rw [if_neg (by simp [hCS])] at hChk
+      exact hRunFallback code hAuth hChk
+
+private def stackOpDiagName : StackOp → String
+  | .opcode c => c
+  | .push _ => "PUSH"
+  | .dup => "OP_DUP"
+  | .drop => "OP_DROP"
+  | .swap => "OP_SWAP"
+  | .nip => "OP_NIP"
+  | .over => "OP_OVER"
+  | .rot => "OP_ROT"
+  | .tuck => "OP_TUCK"
+  | .pick d => s!"OP_PICK({d})"
+  | .pickStruct d => s!"OP_PICK_STRUCT({d})"
+  | .roll d => s!"OP_ROLL({d})"
+  | .ifOp _ _ => "OP_IF"
+  | .placeholder i n => s!"PLACEHOLDER({i},{n})"
+  | .pushCodesepIndex => "PUSH_CODESEP_INDEX"
+  | .rawBytes bs => s!"RAW_BYTES({bs.size}B)"
+
+private def stackOpIsOpReturn : StackOp → Bool
+  | .opcode "OP_RETURN" => true
+  | _ => false
+
+/-- Result of path-sensitive static BSV consensus verification (Audit F5):
+records the final abstract stacks, tracked `OP_CODESEPARATOR` offset, and every executed
+`(sigOpcode, codeSepOffset)` pair along the checked path. -/
+structure PathStaticResult where
+  stk : List PathSlot
+  alt : List PathSlot
+  codeSepOffset : Option Nat
+  sigOps : List (String × Nat)
+  deriving Repr
+
+private def stepCodeSepOff (op : StackOp) (endOff : Nat) (curOff : Option Nat) : Option Nat :=
+  match op with
+  | .opcode "OP_CODESEPARATOR" => some endOff
+  | _ => curOff
+
+/-- Path-sensitive, separator-tracking static BSV consensus checker (Audit F5):
+- Prunes dead `OP_IF`/`OP_ELSE` arms when the condition is statically known (e.g. method selector!).
+- Tracks `OP_CODESEPARATOR` byte offsets per branch (supporting mid-script `OP_CODESEPARATOR` like `CovenantVault`!).
+- Supports BOTH strict `nVersion = 1` (`requireMinNum = true`) AND Chronicle `nVersion = 2` (`requireMinNum = false`).
+- Records every executed sig-op `(code, offset)` (supporting plain `OP_CHECKSIG` / `OP_CHECKMULTISIG`!).
+- Returns exact first-failure diagnostics (`Except.error msg`) if any opcode/offset fails! -/
+def checkPathStaticSpannedOps (requireMinNum requireMinPush : Bool) :
+    List SpannedOp → List PathSlot → List PathSlot → Option Nat → Except String PathStaticResult
+  | [], stk, alt, curOff => .ok { stk, alt, codeSepOffset := curOff, sigOps := [] }
+  | .leaf op startOff endOff nonMinDepth nonMinPush :: rest, stk, alt, curOff =>
+      if requireMinNum && nonMinDepth then
+        .error s!"offset {startOff}: non-minimal depth push ({stackOpDiagName op})"
+      else if requireMinPush && nonMinPush then
+        .error s!"offset {startOff}: non-minimal pushdata ({stackOpDiagName op})"
+      else if stackOpIsOpReturn op then
+        .error s!"offset {startOff}: unexpected OP_RETURN in code prefix"
+      else
+        let nextOff : Option Nat := stepCodeSepOff op endOff curOff
+        let sigHere : Except String (List (String × Nat)) :=
+          match op with
+          | .opcode code =>
+              if isSigCheckOpcode code then
+                match curOff with
+                | some off => .ok [(code, off)]
+                | none => .error s!"offset {startOff}: ambiguous OP_CODESEPARATOR offset before {code}"
+              else .ok []
+          | _ => .ok []
+        match sigHere with
+        | .error e => .error e
+        | .ok sHere =>
+            let stepped : Option (List PathSlot × List PathSlot) :=
+              if requireMinNum then checkPathStaticNonIf op stk alt
+              else
+                match checkPathStaticNonIf op stk alt with
+                | some res => some res
+                | none =>
+                    -- Under Chronicle nVersion=2 (`requireMinNum = false`), numeric ops accept `.any`!
+                    checkPathStaticNonIf op (stk.map fun (s : PathSlot) => if s == PathSlot.any then PathSlot.minNum else s) alt
+            match stepped with
+            | none => .error s!"offset {startOff}: abstract step failed on {stackOpDiagName op} (stackHeight={stk.length})"
+            | some (stk', alt') =>
+                match checkPathStaticSpannedOps requireMinNum requireMinPush rest stk' alt' nextOff with
+                | .error e => .error e
+                | .ok r => .ok { r with sigOps := sHere ++ r.sigOps }
+  | .ifOp thn els startOff _ :: rest, stk, alt, curOff =>
+      match stk with
+      | [] => .error s!"offset {startOff}: OP_IF stack underflow"
+      | cond :: stk0 =>
+          match cond.asKnownBool? with
+          | some true =>
+              match checkPathStaticSpannedOps requireMinNum requireMinPush thn stk0 alt curOff with
+              | .error e => .error e
+              | .ok rT =>
+                  match checkPathStaticSpannedOps requireMinNum requireMinPush rest rT.stk rT.alt rT.codeSepOffset with
+                  | .error e => .error e
+                  | .ok rR => .ok { rR with sigOps := rT.sigOps ++ rR.sigOps }
+          | some false =>
+              match els with
+              | none => checkPathStaticSpannedOps requireMinNum requireMinPush rest stk0 alt curOff
+              | some elsB =>
+                  match checkPathStaticSpannedOps requireMinNum requireMinPush elsB stk0 alt curOff with
+                  | .error e => .error e
+                  | .ok rE =>
+                      match checkPathStaticSpannedOps requireMinNum requireMinPush rest rE.stk rE.alt rE.codeSepOffset with
+                      | .error e => .error e
+                      | .ok rR => .ok { rR with sigOps := rE.sigOps ++ rR.sigOps }
+          | none =>
+              match checkPathStaticSpannedOps requireMinNum requireMinPush thn stk0 alt curOff with
+              | .error e => .error e
+              | .ok rT =>
+                  match els with
+                  | none =>
+                      match joinPathList? rT.stk stk0, joinPathList? rT.alt alt with
+                      | some stkM, some altM =>
+                          let offM := if rT.codeSepOffset == curOff then curOff else none
+                          match checkPathStaticSpannedOps requireMinNum requireMinPush rest stkM altM offM with
+                          | .error e => .error e
+                          | .ok rR => .ok { rR with sigOps := rT.sigOps ++ rR.sigOps }
+                      | _, _ => .error s!"offset {startOff}: OP_IF branch stack height mismatch (then={rT.stk.length}, skip={stk0.length})"
+                  | some elsB =>
+                      match checkPathStaticSpannedOps requireMinNum requireMinPush elsB stk0 alt curOff with
+                      | .error e => .error e
+                      | .ok rE =>
+                          match joinPathList? rT.stk rE.stk, joinPathList? rT.alt rE.alt with
+                          | some stkM, some altM =>
+                              let offM := if rT.codeSepOffset == rE.codeSepOffset then rT.codeSepOffset else none
+                              match checkPathStaticSpannedOps requireMinNum requireMinPush rest stkM altM offM with
+                              | .error e => .error e
+                              | .ok rR => .ok { rR with sigOps := rT.sigOps ++ rE.sigOps ++ rR.sigOps }
+                          | _, _ => .error s!"offset {startOff}: OP_IF/OP_ELSE stack height mismatch (then={rT.stk.length}, else={rE.stk.length})"
+termination_by sops _ _ _ => sizeOf sops
+decreasing_by
+  all_goals
+    simp_wf
+    omega
+
+/-- **Wave 96 (Audit F5) Path-Sensitive Static BSV Trace-Alignment Theorem:**
+For strict `nVersion = 1` (`requireMinNum = true, requireMinPush = true`), whenever
+`checkPathStaticSpannedOps true true sops stk alt curOff = .ok res`, `PathStateRel stk alt s`,
+`env.halted = false`, `env.flags.requireMinimalIf = false`, and `BsvAuthOnlySpannedTraceAligned env sops s`:
+**`BsvConsensusSpannedTraceAligned env sops s`** holds (full trace-level equivalence between
+`runBsvConsensusSpannedOpsAux` and base `runOps` — handling path-sensitive method-selector
+pruning, mid-script `OP_CODESEPARATOR`s, AND plain `OP_CHECKSIG`/`OP_CHECKMULTISIG`!). -/
+theorem bsvConsensusSpannedTraceAligned_of_pathStatic
+    (env : BsvConsensusEnv) (sops : List SpannedOp)
+    (stk alt : List PathSlot) (curOff : Option Nat) (res : PathStaticResult) (s : StackState)
+    (hHalted : env.halted = false)
+    (hNoMinIf : env.flags.requireMinimalIf = false)
+    (hChk : checkPathStaticSpannedOps true true sops stk alt curOff = .ok res)
+    (hRel : PathStateRel stk alt s)
+    (hAuth : BsvAuthOnlySpannedTraceAligned env sops s) :
+    BsvConsensusSpannedTraceAligned env sops s ∧
+    (∀ s' env', runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') →
+      PathStateRel res.stk res.alt s' ∧ env'.halted = false ∧ env'.flags = env.flags) := by
+  suffices h : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp)
+      (stk alt : List PathSlot) (curOff : Option Nat) (res : PathStaticResult) (s : StackState),
+      sizeOf sops ≤ n →
+      env.halted = false →
+      env.flags.requireMinimalIf = false →
+      checkPathStaticSpannedOps true true sops stk alt curOff = .ok res →
+      PathStateRel stk alt s →
+      BsvAuthOnlySpannedTraceAligned env sops s →
+      BsvConsensusSpannedTraceAligned env sops s ∧
+      (∀ s' env', runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') →
+        PathStateRel res.stk res.alt s' ∧ env'.halted = false ∧ env'.flags = env.flags) by
+    exact h (sizeOf sops) env sops stk alt curOff res s (Nat.le_refl _) hHalted hNoMinIf hChk hRel hAuth
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env sops stk alt curOff res s hSz hHalted hNoMinIf hChk hRel hAuth
+  cases sops with
+  | nil =>
+      unfold checkPathStaticSpannedOps at hChk
+      cases hChk
+      refine ⟨by unfold BsvConsensusSpannedTraceAligned; trivial, fun s' env' hR => ?_⟩
+      unfold runBsvConsensusSpannedOpsAux at hR; cases hR; exact ⟨hRel, hHalted, rfl⟩
+  | cons sop rest =>
+      have hRestLt : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases sop with
+      | leaf op startOff endOff nonMinDepth nonMinPush =>
+          unfold checkPathStaticSpannedOps at hChk
+          cases hNMD : nonMinDepth with
+          | true => simp [hNMD] at hChk
+          | false =>
+              cases hNMP : nonMinPush with
+              | true => simp [hNMD, hNMP] at hChk
+              | false =>
+                  cases hRet : stackOpIsOpReturn op with
+                  | true => simp [hNMD, hNMP, hRet] at hChk
+                  | false =>
+                      simp only [hNMD, hNMP, hRet, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at hChk
+                      cases hSig : (match op with
+                        | .opcode code =>
+                            if isSigCheckOpcode code then
+                              match curOff with
+                              | some off => Except.ok [(code, off)]
+                              | none => Except.error s!"offset {startOff}: ambiguous OP_CODESEPARATOR offset before {code}"
+                            else Except.ok []
+                        | _ => Except.ok []) with
+                      | error _ => rw [hSig] at hChk; cases hChk
+                      | ok sHere =>
+                          rw [hSig] at hChk; dsimp only at hChk
+                          cases hSt : checkPathStaticNonIf op stk alt with
+                          | none => rw [hSt] at hChk; cases hChk
+                          | some pair =>
+                              rcases pair with ⟨stk', alt'⟩
+                              rw [hSt] at hChk; dsimp only at hChk
+                              cases hRest : checkPathStaticSpannedOps true true rest stk' alt' (stepCodeSepOff op endOff curOff) with
+                              | error _ => rw [hRest] at hChk; cases hChk
+                              | ok rR =>
+                                  rw [hRest] at hChk; cases hChk
+                                  have hNoRet : op ≠ .opcode "OP_RETURN" := by
+                                    intro hEq; subst hEq; simp [stackOpIsOpReturn] at hRet
+                                  have hOpRetBool : isOpReturnOp op = false :=
+                                    isOpReturnOp_eq_false_of_ne op hNoRet
+                                  unfold BsvAuthOnlySpannedTraceAligned at hAuth
+                                  obtain ⟨hAuthHere, hAuthRest0⟩ := hAuth
+                                  obtain ⟨hAlignOp, hPres⟩ :=
+                                    checkPathStaticNonIf_sound env op stk alt stk' alt' s hSt hRel hAuthHere
+                                  have hStepEq : stepBsvConsensusNonIf env op s = stepNonIf op s := by
+                                    cases op with
+                                    | opcode code => exact runBsvConsensusOpcode_eq_runOpcode env code s hAlignOp
+                                    | ifOp _ _ => exact False.elim hAlignOp
+                                    | _ => rfl
+                                  let envNext := match op with | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff } | _ => env
+                                  have hEnvNextH : envNext.halted = false := by
+                                    dsimp only [envNext]; cases op with
+                                    | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [hc, hHalted]
+                                    | _ => exact hHalted
+                                  have hEnvNextF : envNext.flags = env.flags := by
+                                    dsimp only [envNext]; cases op with
+                                    | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [hc]
+                                    | _ => rfl
+                                  have hEnvNextMI : envNext.flags.requireMinimalIf = false := by
+                                    rw [hEnvNextF]; exact hNoMinIf
+                                  refine ⟨?_, ?_⟩
+                                  · unfold BsvConsensusSpannedTraceAligned
+                                    refine ⟨fun _ => hNoRet, fun _ => rfl, fun _ => rfl, hAlignOp, ?_⟩
+                                    cases hStep : stepNonIf op s with
+                                    | error _ => trivial
+                                    | ok s1 =>
+                                        have hAR : BsvAuthOnlySpannedTraceAligned envNext rest s1 := by
+                                          rw [hStep] at hAuthRest0; exact hAuthRest0
+                                        exact (ih _ hRestLt envNext rest stk' alt' _ rR s1 (Nat.le_refl _)
+                                          hEnvNextH hEnvNextMI hRest (hPres s1 hStep) hAR).1
+                                  · intro s' env' hRun
+                                    unfold runBsvConsensusSpannedOpsAux at hRun
+                                    simp only [hHalted, hOpRetBool, Bool.and_false,
+                                      Bool.false_eq_true, ↓reduceIte, hStepEq] at hRun
+                                    cases hStep : stepNonIf op s with
+                                    | error _ => rw [hStep] at hRun; cases hRun
+                                    | ok s1 =>
+                                        rw [hStep] at hRun; dsimp only at hRun
+                                        have hAR : BsvAuthOnlySpannedTraceAligned envNext rest s1 := by
+                                          rw [hStep] at hAuthRest0; exact hAuthRest0
+                                        split at hRun
+                                        · have hE : { env with codeSepOffset := endOff, halted := false } = envNext := by
+                                            cases env; simp [envNext] at hHalted ⊢; exact hHalted
+                                          rw [hE] at hRun
+                                          obtain ⟨hRelOut, hHOut, hFOut⟩ :=
+                                            (ih _ hRestLt envNext rest stk' alt' _ rR s1 (Nat.le_refl _)
+                                              hEnvNextH hEnvNextMI hRest (hPres s1 hStep) hAR).2 s' env' hRun
+                                          exact ⟨hRelOut, hHOut, hFOut.trans hEnvNextF⟩
+                                        · rename_i hNeCS
+                                          have hE : env = envNext := by
+                                            dsimp only [envNext]
+                                            split
+                                            · exfalso; exact hNeCS rfl
+                                            · rfl
+                                          rw [hE] at hRun
+                                          obtain ⟨hRelOut, hHOut, hFOut⟩ :=
+                                            (ih _ hRestLt envNext rest stk' alt' _ rR s1 (Nat.le_refl _)
+                                              hEnvNextH hEnvNextMI hRest (hPres s1 hStep) hAR).2 s' env' hRun
+                                          exact ⟨hRelOut, hHOut, hFOut.trans hEnvNextF⟩
+      | ifOp thn els startOff endOff =>
+          have hThnLt : sizeOf thn < n := by
+            simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold checkPathStaticSpannedOps at hChk
+          cases stk with
+          | nil => cases hChk
+          | cons cond stk0 =>
+              dsimp only at hChk
+              cases s with | mk vs al outs prs pre =>
+              cases vs with
+              | nil => exact False.elim hRel.1
+              | cons vCond vs0 =>
+                  have hPop : ({ stack := vCond :: vs0, altstack := al, outputs := outs, props := prs, preimage := pre } : StackState).pop? =
+                      some (vCond, { stack := vs0, altstack := al, outputs := outs, props := prs, preimage := pre }) := rfl
+                  let s0 : StackState := { stack := vs0, altstack := al, outputs := outs, props := prs, preimage := pre }
+                  have hRel0 : PathStateRel stk0 alt s0 := ⟨hRel.1.2, hRel.2⟩
+                  unfold BsvAuthOnlySpannedTraceAligned at hAuth
+                  rw [hPop] at hAuth; dsimp only at hAuth
+                  cases hKB : cond.asKnownBool? with
+                  | some b =>
+                      have hBoolEq : asBool? vCond = some b := pathSlot_asKnownBool?_sound hRel.1.1 hKB
+                      rw [hKB] at hChk
+                      cases b with
+                      | true =>
+                          dsimp only at hChk
+                          cases hThn : checkPathStaticSpannedOps true true thn stk0 alt curOff with
+                          | error _ => rw [hThn] at hChk; cases hChk
+                          | ok rT =>
+                              rw [hThn] at hChk; dsimp only at hChk
+                              cases hRest : checkPathStaticSpannedOps true true rest rT.stk rT.alt rT.codeSepOffset with
+                              | error _ => rw [hRest] at hChk; cases hChk
+                              | ok rR =>
+                                  rw [hRest] at hChk; cases hChk
+                                  rw [hBoolEq] at hAuth; dsimp only at hAuth
+                                  have ihT := ih _ hThnLt env thn stk0 alt curOff rT s0 (Nat.le_refl _)
+                                    hHalted hNoMinIf hThn hRel0 hAuth.1
+                                  refine ⟨?_, ?_⟩
+                                  · unfold BsvConsensusSpannedTraceAligned
+                                    rw [hPop]; dsimp only
+                                    refine ⟨(fun h => by rw [hNoMinIf] at h; cases h), ?_⟩
+                                    rw [hBoolEq]; dsimp only
+                                    refine ⟨ihT.1, ?_⟩
+                                    cases hRunT : runBsvConsensusSpannedOpsAux env thn s0 with
+                                    | error _ => trivial
+                                    | ok pair =>
+                                        rcases pair with ⟨s1, env1⟩
+                                        have hAuthR := hAuth.2; rw [hRunT] at hAuthR
+                                        obtain ⟨hRT, hH1, hF1⟩ := ihT.2 s1 env1 hRunT
+                                        exact (ih _ hRestLt env1 rest rT.stk rT.alt rT.codeSepOffset rR s1 (Nat.le_refl _)
+                                          hH1 (hF1 ▸ hNoMinIf) hRest hRT hAuthR).1
+                                  · intro s' env' hRun
+                                    unfold runBsvConsensusSpannedOpsAux at hRun
+                                    simp only [hHalted, Bool.false_eq_true, ↓reduceIte, hPop] at hRun
+                                    simp only [hNoMinIf, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hBoolEq] at hRun
+                                    cases hRunT : runBsvConsensusSpannedOpsAux env thn s0 with
+                                    | error _ => rw [hRunT] at hRun; cases hRun
+                                    | ok pair =>
+                                        rcases pair with ⟨s1, env1⟩
+                                        rw [hRunT] at hRun; dsimp only at hRun
+                                        have hAuthR := hAuth.2; rw [hRunT] at hAuthR
+                                        obtain ⟨hRT, hH1, hF1⟩ := ihT.2 s1 env1 hRunT
+                                        simp only [hH1, Bool.false_eq_true, ↓reduceIte] at hRun
+                                        obtain ⟨hRR, hH2, hF2⟩ :=
+                                          (ih _ hRestLt env1 rest rT.stk rT.alt rT.codeSepOffset rR s1 (Nat.le_refl _)
+                                            hH1 (hF1 ▸ hNoMinIf) hRest hRT hAuthR).2 s' env' hRun
+                                        exact ⟨hRR, hH2, hF2.trans hF1⟩
+                      | false =>
+                          dsimp only at hChk
+                          rw [hBoolEq] at hAuth; dsimp only at hAuth
+                          cases els with
+                          | none =>
+                              dsimp only at hChk
+                              have ihR := ih _ hRestLt env rest stk0 alt curOff res s0 (Nat.le_refl _)
+                                hHalted hNoMinIf hChk hRel0 hAuth
+                              refine ⟨?_, ?_⟩
+                              · unfold BsvConsensusSpannedTraceAligned
+                                rw [hPop]; dsimp only
+                                refine ⟨(fun h => by rw [hNoMinIf] at h; cases h), ?_⟩
+                                rw [hBoolEq]; dsimp only
+                                exact ihR.1
+                              · intro s' env' hRun
+                                unfold runBsvConsensusSpannedOpsAux at hRun
+                                simp only [hHalted, Bool.false_eq_true, ↓reduceIte, hPop] at hRun
+                                simp only [hNoMinIf, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hBoolEq] at hRun
+                                exact ihR.2 s' env' hRun
+                          | some elsB =>
+                              have hElsLt : sizeOf elsB < n := by
+                                simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                              dsimp only at hChk
+                              cases hEls : checkPathStaticSpannedOps true true elsB stk0 alt curOff with
+                              | error _ => rw [hEls] at hChk; cases hChk
+                              | ok rE =>
+                                  rw [hEls] at hChk; dsimp only at hChk
+                                  cases hRest : checkPathStaticSpannedOps true true rest rE.stk rE.alt rE.codeSepOffset with
+                                  | error _ => rw [hRest] at hChk; cases hChk
+                                  | ok rR =>
+                                      rw [hRest] at hChk; cases hChk
+                                      have ihE := ih _ hElsLt env elsB stk0 alt curOff rE s0 (Nat.le_refl _)
+                                        hHalted hNoMinIf hEls hRel0 hAuth.1
+                                      refine ⟨?_, ?_⟩
+                                      · unfold BsvConsensusSpannedTraceAligned
+                                        rw [hPop]; dsimp only
+                                        refine ⟨(fun h => by rw [hNoMinIf] at h; cases h), ?_⟩
+                                        rw [hBoolEq]; dsimp only
+                                        refine ⟨ihE.1, ?_⟩
+                                        cases hRunE : runBsvConsensusSpannedOpsAux env elsB s0 with
+                                        | error _ => trivial
+                                        | ok pair =>
+                                            rcases pair with ⟨s1, env1⟩
+                                            have hAuthR := hAuth.2; rw [hRunE] at hAuthR
+                                            obtain ⟨hRE, hH1, hF1⟩ := ihE.2 s1 env1 hRunE
+                                            exact (ih _ hRestLt env1 rest rE.stk rE.alt rE.codeSepOffset rR s1 (Nat.le_refl _)
+                                              hH1 (hF1 ▸ hNoMinIf) hRest hRE hAuthR).1
+                                      · intro s' env' hRun
+                                        unfold runBsvConsensusSpannedOpsAux at hRun
+                                        simp only [hHalted, Bool.false_eq_true, ↓reduceIte, hPop] at hRun
+                                        simp only [hNoMinIf, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hBoolEq] at hRun
+                                        cases hRunE : runBsvConsensusSpannedOpsAux env elsB s0 with
+                                        | error _ => rw [hRunE] at hRun; cases hRun
+                                        | ok pair =>
+                                            rcases pair with ⟨s1, env1⟩
+                                            rw [hRunE] at hRun; dsimp only at hRun
+                                            have hAuthR := hAuth.2; rw [hRunE] at hAuthR
+                                            obtain ⟨hRE, hH1, hF1⟩ := ihE.2 s1 env1 hRunE
+                                            simp only [hH1, Bool.false_eq_true, ↓reduceIte] at hRun
+                                            obtain ⟨hRR, hH2, hF2⟩ :=
+                                              (ih _ hRestLt env1 rest rE.stk rE.alt rE.codeSepOffset rR s1 (Nat.le_refl _)
+                                                hH1 (hF1 ▸ hNoMinIf) hRest hRE hAuthR).2 s' env' hRun
+                                            exact ⟨hRR, hH2, hF2.trans hF1⟩
+                  | none =>
+                      rw [hKB] at hChk; dsimp only at hChk
+                      cases hThn : checkPathStaticSpannedOps true true thn stk0 alt curOff with
+                      | error _ => rw [hThn] at hChk; cases hChk
+                      | ok rT =>
+                          rw [hThn] at hChk; dsimp only at hChk
+                          cases els with
+                          | none =>
+                              dsimp only at hChk
+                              cases hJS : joinPathList? rT.stk stk0 with
+                              | none => rw [hJS] at hChk; cases hChk
+                              | some stkM =>
+                                  cases hJA : joinPathList? rT.alt alt with
+                                  | none => rw [hJS, hJA] at hChk; cases hChk
+                                  | some altM =>
+                                      rw [hJS, hJA] at hChk; dsimp only at hChk
+                                      cases hRest : checkPathStaticSpannedOps true true rest stkM altM
+                                          (if rT.codeSepOffset == curOff then curOff else none) with
+                                      | error _ => rw [hRest] at hChk; cases hChk
+                                      | ok rR =>
+                                          rw [hRest] at hChk; cases hChk
+                                          refine ⟨?_, ?_⟩
+                                          · unfold BsvConsensusSpannedTraceAligned
+                                            rw [hPop]; dsimp only
+                                            refine ⟨(fun h => by rw [hNoMinIf] at h; cases h), ?_⟩
+                                            cases hB : asBool? vCond with
+                                            | none => trivial
+                                            | some b =>
+                                                rw [hB] at hAuth; dsimp only at hAuth
+                                                cases b with
+                                                | true =>
+                                                    have ihT := ih _ hThnLt env thn stk0 alt curOff rT s0 (Nat.le_refl _)
+                                                      hHalted hNoMinIf hThn hRel0 hAuth.1
+                                                    refine ⟨ihT.1, ?_⟩
+                                                    cases hRunT : runBsvConsensusSpannedOpsAux env thn s0 with
+                                                    | error _ => trivial
+                                                    | ok pair =>
+                                                        rcases pair with ⟨s1, env1⟩
+                                                        have hAuthR := hAuth.2; rw [hRunT] at hAuthR
+                                                        obtain ⟨hRT, hH1, hF1⟩ := ihT.2 s1 env1 hRunT
+                                                        have hRM : PathStateRel stkM altM s1 :=
+                                                          ⟨joinPathList?_sound_left hJS hRT.1, joinPathList?_sound_left hJA hRT.2⟩
+                                                        exact (ih _ hRestLt env1 rest stkM altM _ rR s1 (Nat.le_refl _)
+                                                          hH1 (hF1 ▸ hNoMinIf) hRest hRM hAuthR).1
+                                                | false =>
+                                                    have hRM : PathStateRel stkM altM s0 :=
+                                                      ⟨joinPathList?_sound_right hJS hRel0.1, joinPathList?_sound_right hJA hRel0.2⟩
+                                                    exact (ih _ hRestLt env rest stkM altM _ rR s0 (Nat.le_refl _)
+                                                      hHalted hNoMinIf hRest hRM hAuth).1
+                                          · intro s' env' hRun
+                                            unfold runBsvConsensusSpannedOpsAux at hRun
+                                            simp only [hHalted, Bool.false_eq_true, ↓reduceIte, hPop] at hRun
+                                            simp only [hNoMinIf, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hRun
+                                            cases hB : asBool? vCond with
+                                            | none => rw [hB] at hRun; cases hRun
+                                            | some b =>
+                                                rw [hB] at hRun hAuth; dsimp only at hRun hAuth
+                                                cases b with
+                                                | true =>
+                                                    have ihT := ih _ hThnLt env thn stk0 alt curOff rT s0 (Nat.le_refl _)
+                                                      hHalted hNoMinIf hThn hRel0 hAuth.1
+                                                    cases hRunT : runBsvConsensusSpannedOpsAux env thn s0 with
+                                                    | error _ => rw [hRunT] at hRun; cases hRun
+                                                    | ok pair =>
+                                                        rcases pair with ⟨s1, env1⟩
+                                                        rw [hRunT] at hRun; dsimp only at hRun
+                                                        have hAuthR := hAuth.2; rw [hRunT] at hAuthR
+                                                        obtain ⟨hRT, hH1, hF1⟩ := ihT.2 s1 env1 hRunT
+                                                        simp only [hH1, Bool.false_eq_true, ↓reduceIte] at hRun
+                                                        have hRM : PathStateRel stkM altM s1 :=
+                                                          ⟨joinPathList?_sound_left hJS hRT.1, joinPathList?_sound_left hJA hRT.2⟩
+                                                        obtain ⟨hRR, hH2, hF2⟩ :=
+                                                          (ih _ hRestLt env1 rest stkM altM _ rR s1 (Nat.le_refl _)
+                                                            hH1 (hF1 ▸ hNoMinIf) hRest hRM hAuthR).2 s' env' hRun
+                                                        exact ⟨hRR, hH2, hF2.trans hF1⟩
+                                                | false =>
+                                                    have hRM : PathStateRel stkM altM s0 :=
+                                                      ⟨joinPathList?_sound_right hJS hRel0.1, joinPathList?_sound_right hJA hRel0.2⟩
+                                                    exact (ih _ hRestLt env rest stkM altM _ rR s0 (Nat.le_refl _)
+                                                      hHalted hNoMinIf hRest hRM hAuth).2 s' env' hRun
+                          | some elsB =>
+                              have hElsLt : sizeOf elsB < n := by
+                                simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                              dsimp only at hChk
+                              cases hEls : checkPathStaticSpannedOps true true elsB stk0 alt curOff with
+                              | error _ => rw [hEls] at hChk; cases hChk
+                              | ok rE =>
+                                  rw [hEls] at hChk; dsimp only at hChk
+                                  cases hJS : joinPathList? rT.stk rE.stk with
+                                  | none => rw [hJS] at hChk; cases hChk
+                                  | some stkM =>
+                                      cases hJA : joinPathList? rT.alt rE.alt with
+                                      | none => rw [hJS, hJA] at hChk; cases hChk
+                                      | some altM =>
+                                          rw [hJS, hJA] at hChk; dsimp only at hChk
+                                          cases hRest : checkPathStaticSpannedOps true true rest stkM altM
+                                              (if rT.codeSepOffset == rE.codeSepOffset then rT.codeSepOffset else none) with
+                                          | error _ => rw [hRest] at hChk; cases hChk
+                                          | ok rR =>
+                                              rw [hRest] at hChk; cases hChk
+                                              refine ⟨?_, ?_⟩
+                                              · unfold BsvConsensusSpannedTraceAligned
+                                                rw [hPop]; dsimp only
+                                                refine ⟨(fun h => by rw [hNoMinIf] at h; cases h), ?_⟩
+                                                cases hB : asBool? vCond with
+                                                | none => trivial
+                                                | some b =>
+                                                    rw [hB] at hAuth; dsimp only at hAuth
+                                                    cases b with
+                                                    | true =>
+                                                        have ihT := ih _ hThnLt env thn stk0 alt curOff rT s0 (Nat.le_refl _)
+                                                          hHalted hNoMinIf hThn hRel0 hAuth.1
+                                                        refine ⟨ihT.1, ?_⟩
+                                                        cases hRunT : runBsvConsensusSpannedOpsAux env thn s0 with
+                                                        | error _ => trivial
+                                                        | ok pair =>
+                                                            rcases pair with ⟨s1, env1⟩
+                                                            have hAuthR := hAuth.2; rw [hRunT] at hAuthR
+                                                            obtain ⟨hRT, hH1, hF1⟩ := ihT.2 s1 env1 hRunT
+                                                            have hRM : PathStateRel stkM altM s1 :=
+                                                              ⟨joinPathList?_sound_left hJS hRT.1, joinPathList?_sound_left hJA hRT.2⟩
+                                                            exact (ih _ hRestLt env1 rest stkM altM _ rR s1 (Nat.le_refl _)
+                                                              hH1 (hF1 ▸ hNoMinIf) hRest hRM hAuthR).1
+                                                    | false =>
+                                                        have ihE := ih _ hElsLt env elsB stk0 alt curOff rE s0 (Nat.le_refl _)
+                                                          hHalted hNoMinIf hEls hRel0 hAuth.1
+                                                        refine ⟨ihE.1, ?_⟩
+                                                        cases hRunE : runBsvConsensusSpannedOpsAux env elsB s0 with
+                                                        | error _ => trivial
+                                                        | ok pair =>
+                                                            rcases pair with ⟨s1, env1⟩
+                                                            have hAuthR := hAuth.2; rw [hRunE] at hAuthR
+                                                            obtain ⟨hRE, hH1, hF1⟩ := ihE.2 s1 env1 hRunE
+                                                            have hRM : PathStateRel stkM altM s1 :=
+                                                              ⟨joinPathList?_sound_right hJS hRE.1, joinPathList?_sound_right hJA hRE.2⟩
+                                                            exact (ih _ hRestLt env1 rest stkM altM _ rR s1 (Nat.le_refl _)
+                                                              hH1 (hF1 ▸ hNoMinIf) hRest hRM hAuthR).1
+                                              · intro s' env' hRun
+                                                unfold runBsvConsensusSpannedOpsAux at hRun
+                                                simp only [hHalted, Bool.false_eq_true, ↓reduceIte, hPop] at hRun
+                                                simp only [hNoMinIf, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hRun
+                                                cases hB : asBool? vCond with
+                                                | none => rw [hB] at hRun; cases hRun
+                                                | some b =>
+                                                    rw [hB] at hRun hAuth; dsimp only at hRun hAuth
+                                                    cases b with
+                                                    | true =>
+                                                        have ihT := ih _ hThnLt env thn stk0 alt curOff rT s0 (Nat.le_refl _)
+                                                          hHalted hNoMinIf hThn hRel0 hAuth.1
+                                                        cases hRunT : runBsvConsensusSpannedOpsAux env thn s0 with
+                                                        | error _ => rw [hRunT] at hRun; cases hRun
+                                                        | ok pair =>
+                                                            rcases pair with ⟨s1, env1⟩
+                                                            rw [hRunT] at hRun; dsimp only at hRun
+                                                            have hAuthR := hAuth.2; rw [hRunT] at hAuthR
+                                                            obtain ⟨hRT, hH1, hF1⟩ := ihT.2 s1 env1 hRunT
+                                                            simp only [hH1, Bool.false_eq_true, ↓reduceIte] at hRun
+                                                            have hRM : PathStateRel stkM altM s1 :=
+                                                              ⟨joinPathList?_sound_left hJS hRT.1, joinPathList?_sound_left hJA hRT.2⟩
+                                                            obtain ⟨hRR, hH2, hF2⟩ :=
+                                                              (ih _ hRestLt env1 rest stkM altM _ rR s1 (Nat.le_refl _)
+                                                                hH1 (hF1 ▸ hNoMinIf) hRest hRM hAuthR).2 s' env' hRun
+                                                            exact ⟨hRR, hH2, hF2.trans hF1⟩
+                                                    | false =>
+                                                        have ihE := ih _ hElsLt env elsB stk0 alt curOff rE s0 (Nat.le_refl _)
+                                                          hHalted hNoMinIf hEls hRel0 hAuth.1
+                                                        cases hRunE : runBsvConsensusSpannedOpsAux env elsB s0 with
+                                                        | error _ => rw [hRunE] at hRun; cases hRun
+                                                        | ok pair =>
+                                                            rcases pair with ⟨s1, env1⟩
+                                                            rw [hRunE] at hRun; dsimp only at hRun
+                                                            have hAuthR := hAuth.2; rw [hRunE] at hAuthR
+                                                            obtain ⟨hRE, hH1, hF1⟩ := ihE.2 s1 env1 hRunE
+                                                            simp only [hH1, Bool.false_eq_true, ↓reduceIte] at hRun
+                                                            have hRM : PathStateRel stkM altM s1 :=
+                                                              ⟨joinPathList?_sound_right hJS hRE.1, joinPathList?_sound_right hJA hRE.2⟩
+                                                            obtain ⟨hRR, hH2, hF2⟩ :=
+                                                              (ih _ hRestLt env1 rest stkM altM _ rR s1 (Nat.le_refl _)
+                                                                hH1 (hF1 ▸ hNoMinIf) hRest hRM hAuthR).2 s' env' hRun
+                                                            exact ⟨hRR, hH2, hF2.trans hF1⟩
+
+/-- Top-level single-call path-sensitive static BSV consensus checker on raw deployed locking
+script bytes + initial concrete stack (used to gate concrete witness BSV-lifting applicability
+in CI and `runarVerify --verify-concrete-witnesses`). -/
+def checkPathStaticDeployedBytes (requireMinNum requireMinPush : Bool)
+    (initStack : List Value) (deployedBytes : ByteArray) : Except String PathStaticResult :=
+  let (codeBytes, _) := splitTopLevelOpReturn deployedBytes
+  if !codePrefixCleanForOpReturn codeBytes.toList 0 then
+    .error "code prefix failed codePrefixCleanForOpReturn"
+  else
+    match parseScriptWithOffsets codeBytes with
+    | .error e => .error s!"parseScriptWithOffsets failed: {reprStr e}"
+    | .ok sops =>
+        checkPathStaticSpannedOps requireMinNum requireMinPush sops
+          (initStack.map pathSlotOfValue) [] (some 0)
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms bsvAuthOnly_of_noSigOps
@@ -3102,6 +4419,8 @@ theorem compileHexSafe_complete_cf_bsvConsensus_txBound_noNullFail_acceptAgreesC
 #audit_axioms compileHexSafe_complete_cf_bsvConsensus_txBound_verifyOnly_acceptAgreesClean
 #audit_axioms compileHexSafe_complete_stateful_bsvConsensus_txBound_verifyOnly_acceptAgreesClean_lowS
 #audit_axioms compileHexSafe_complete_cf_bsvConsensus_txBound_noNullFail_acceptAgreesClean
+#audit_axioms pathSlotOfValue_satisfies
+#audit_axioms bsvConsensusSpannedTraceAligned_of_pathStatic
 
 end BsvConsensusStatic
 end CompSim
