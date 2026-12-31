@@ -40,6 +40,8 @@ describe('parser refusals agree in all seven tiers', () => {
       const got = each((t) => {
         const j = judge(t, path);
         if (j.verdict !== 'rejected') return `ACCEPTED: ${compileHex(t, path)}`;
+        // F-0944: no token-kind number and no exception text of the host language.
+        if (/token kind \d|invalid literal for int|For input string/.test(j.diag)) return `internal text: ${j.diag.slice(0, 400)}`;
         return j.diag.includes(row.want ?? '') ? 'refused' : `wrong diagnostic: ${j.diag.slice(0, 400)}`;
       });
       expect(got).toEqual(each(() => 'refused'));

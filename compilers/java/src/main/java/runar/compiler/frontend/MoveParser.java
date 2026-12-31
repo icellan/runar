@@ -551,8 +551,7 @@ public final class MoveParser {
         Token expect(Kind k) {
             Token t = advance();
             if (t.kind() != k) {
-                errors.add("line " + t.line() + ": expected token kind " + k
-                    + ", got " + t.kind() + " (" + repr(t.value()) + ")");
+                errors.add(LexDiag.expected(filename, t.line(), t.column(), k.name(), t.value()));
             }
             return t;
         }

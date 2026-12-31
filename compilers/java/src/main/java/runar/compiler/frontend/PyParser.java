@@ -886,8 +886,7 @@ public final class PyParser {
         Token expect(TokKind kind) {
             Token t = advance();
             if (t.kind != kind) {
-                addError("line " + t.line + ": expected token kind " + kind
-                    + ", got " + t.kind + " (" + repr(t.value) + ")");
+                errors.add(LexDiag.expected(fileName, t.line, t.col, kind.name(), t.value));
             }
             return t;
         }

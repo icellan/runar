@@ -33,6 +33,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     UNTERMINATED_STRING_LITERAL,
     go_bare_string_literal_message,
     invalid_escape_sequence_message,
+    expected_token,
     lex_error,
     with_lex_errors,
 )
@@ -835,9 +836,7 @@ class _GoParser:
     def expect(self, kind: int) -> Token:
         tok = self.advance()
         if tok.kind != kind:
-            self.add_error(
-                f"line {tok.line}: expected token kind {kind}, got {tok.kind} ({tok.value!r})"
-            )
+            self.errors.append(expected_token(globals(), kind, tok, self.file_name))
         return tok
 
     def expect_ident(self, value: str) -> Token:

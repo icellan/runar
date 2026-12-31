@@ -950,7 +950,7 @@ public final class ZigParser {
             if (current().kind == Kind.LBRACKET) {
                 advance();
                 Token len = expect(Kind.NUMBER, "array length");
-                int length = parseLongLiteral(len.value).intValueExact();
+                int length = len.kind == Kind.NUMBER ? parseLongLiteral(len.value).intValueExact() : 0;
                 expect(Kind.RBRACKET, "]");
                 ParsedType elem = nest.nested(this::parseType);
                 return new ParsedType(new FixedArrayType(elem.type, length), elem.rawName, false);

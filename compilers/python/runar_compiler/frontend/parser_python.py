@@ -31,6 +31,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
     invalid_escape_sequence_message,
+    expected_token,
     lex_error,
     with_lex_errors,
 )
@@ -736,7 +737,7 @@ class _PyParser:
     def expect(self, kind: int) -> Token:
         tok = self.advance()
         if tok.kind != kind:
-            self.add_error(f"line {tok.line}: expected token kind {kind}, got {tok.kind} ({tok.value!r})")
+            self.errors.append(expected_token(globals(), kind, tok, self.file_name))
         return tok
 
     def expect_ident(self, value: str) -> Token:

@@ -495,11 +495,28 @@ public final class SolParser {
             return tok;
         }
 
+        /** The name of a kind passed to {@link #expect}, for LexDiag.expected (F-0944). */
+        private static String tokenText(int kind) {
+            return switch (kind) {
+                case TOK_ASSIGN -> "ASSIGN";
+                case TOK_COLON -> "COLON";
+                case TOK_IDENT -> "IDENT";
+                case TOK_LBRACE -> "LBRACE";
+                case TOK_LBRACKET -> "LBRACKET";
+                case TOK_LPAREN -> "LPAREN";
+                case TOK_NUMBER -> "NUMBER";
+                case TOK_RBRACE -> "RBRACE";
+                case TOK_RBRACKET -> "RBRACKET";
+                case TOK_RPAREN -> "RPAREN";
+                case TOK_SEMICOLON -> "SEMICOLON";
+                default -> "token";
+            };
+        }
+
         Token expect(int kind) {
             Token tok = advance();
             if (tok.kind != kind) {
-                addError("line " + tok.line + ": expected token kind " + kind
-                    + ", got " + tok.kind + " ('" + tok.value + "')");
+                errors.add(LexDiag.expected(fileName, tok.line, tok.col, tokenText(kind), tok.value));
             }
             return tok;
         }

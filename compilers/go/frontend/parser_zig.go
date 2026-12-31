@@ -528,10 +528,30 @@ func (p *zigParser) advance() zigToken {
 	return tok
 }
 
+// zigTokText is how a kind passed to expect is written in source (F-0944).
+var zigTokText = map[zigTokenKind]string{
+	zigTokAssign:    "=",
+	zigTokColon:     ":",
+	zigTokComma:     ",",
+	zigTokConst:     "const",
+	zigTokDot:       ".",
+	zigTokFn:        "fn",
+	zigTokIdent:     "identifier",
+	zigTokLBrace:    "{",
+	zigTokLParen:    "(",
+	zigTokNumber:    "number",
+	zigTokPub:       "pub",
+	zigTokRBrace:    "}",
+	zigTokRBracket:  "]",
+	zigTokRParen:    ")",
+	zigTokSemicolon: ";",
+	zigTokStruct:    "struct",
+}
+
 func (p *zigParser) expect(kind zigTokenKind) zigToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(zigTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }

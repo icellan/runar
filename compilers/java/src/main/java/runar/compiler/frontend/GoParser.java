@@ -1040,7 +1040,7 @@ public final class GoParser {
         Token expect(Tok kind) {
             Token t = advance();
             if (t.kind != kind) {
-                addError("line " + t.line + ": expected " + kind + ", got " + t.kind + " (" + t.value + ")");
+                addError(LexDiag.expected(fileName, t.line, t.col, kind.name(), t.value));
             }
             return t;
         }

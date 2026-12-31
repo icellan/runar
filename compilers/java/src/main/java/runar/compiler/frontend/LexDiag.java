@@ -530,6 +530,32 @@ final class LexDiag {
     }
 
     /** {@code file:line:col: message}. */
+    /**
+     * A parser's "wanted this token, found that one" (F-0944), in the TS
+     * reference's words. {@code kind} is the wanted kind's name.
+     */
+    static String expected(String file, int line, int col, String kind, String got) {
+        String want = switch (kind) {
+            case "LPAREN" -> "(";
+            case "RPAREN" -> ")";
+            case "LBRACE" -> "{";
+            case "RBRACE" -> "}";
+            case "LBRACKET" -> "[";
+            case "RBRACKET" -> "]";
+            case "SEMICOLON", "SEMI" -> ";";
+            case "COMMA" -> ",";
+            case "DOT" -> ".";
+            case "DOTDOT" -> "..";
+            case "COLON" -> ":";
+            case "ASSIGN", "EQ" -> "=";
+            case "GT" -> ">";
+            case "IDENT" -> "identifier";
+            default -> kind.toLowerCase(java.util.Locale.ROOT);
+        };
+        String found = got == null || got.isEmpty() ? "end of file" : got.equals("\n") ? "end of line" : got;
+        return at(file, line, col, "Expected '" + want + "', got '" + found + "'");
+    }
+
     static String at(String file, int line, int col, String message) {
         return file + ":" + line + ":" + col + ": " + message;
     }

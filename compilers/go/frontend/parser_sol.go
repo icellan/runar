@@ -428,10 +428,25 @@ func (p *solParser) advance() solToken {
 	return tok
 }
 
+// solTokText is how a kind passed to expect is written in source (F-0944).
+var solTokText = map[solTokenKind]string{
+	solTokAssign:    "=",
+	solTokColon:     ":",
+	solTokIdent:     "identifier",
+	solTokLBrace:    "{",
+	solTokLBracket:  "[",
+	solTokLParen:    "(",
+	solTokNumber:    "number",
+	solTokRBrace:    "}",
+	solTokRBracket:  "]",
+	solTokRParen:    ")",
+	solTokSemicolon: ";",
+}
+
 func (p *solParser) expect(kind solTokenKind) solToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(solTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }

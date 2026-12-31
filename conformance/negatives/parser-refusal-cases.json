@@ -1729,6 +1729,76 @@
       "file": "C.runar.rb",
       "want": "then",
       "src": "require 'runar'\nclass C < Runar::SmartContract\n  prop :k, Bigint\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n  runar_public a: Bigint\n  def unlock(a)\n    if a > 0 then\n      assert a == @k\n    end\n  end\nend\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "zig slice parameter",
+      "file": "C.runar.zig",
+      "want": null,
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: []const runar.Sig) void { runar.assert(true); }\n};\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "zig named array length",
+      "file": "C.runar.zig",
+      "want": null,
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: [N]i64) void { runar.assert(true); }\n};\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "sol missing closing parenthesis",
+      "file": "C.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { require((a == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "move missing closing parenthesis",
+      "file": "C.runar.move",
+      "want": null,
+      "src": "module C {\n    struct C { k: u64 }\n    public fun unlock(contract: &C, a: u64) { assert!((a == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "zig missing closing parenthesis",
+      "file": "C.runar.zig",
+      "want": null,
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert((a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "rs missing closing parenthesis",
+      "file": "C.runar.rs",
+      "want": null,
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: Bigint) { assert!((a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "py missing closing parenthesis",
+      "file": "C.runar.py",
+      "want": null,
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        assert_((a == self.k)\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "rb missing closing parenthesis",
+      "file": "C.runar.rb",
+      "want": null,
+      "src": "require 'runar'\nclass C < Runar::SmartContract\n  prop :k, Bigint\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n  runar_public a: Bigint\n  def unlock(a)\n    assert (a == @k\n  end\nend\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "ts missing closing parenthesis",
+      "file": "C.runar.ts",
+      "want": null,
+      "src": "import { SmartContract, assert } from 'runar-lang';\nclass C extends SmartContract {\n  readonly k: bigint;\n  constructor(k: bigint) { super(k); this.k = k; }\n  public unlock(a: bigint) { assert((a === this.k); }\n}\n"
+    },
+    {
+      "item": "F-0944",
+      "name": "go missing closing parenthesis",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nrunar.Assert((a == c.K)\n}\n"
     }
   ],
   "accept": [

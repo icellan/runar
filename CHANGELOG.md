@@ -488,6 +488,13 @@ keeps the script it was created with. This list is not complete.
   compilers have no `const` locals.
 - **BREAKING (Java compiler, `.runar.java`): a `final` local is refused,** as in the six other compilers.
 
+### Compilers: parse errors name the token (F-0944)
+
+- The Go, Python, Ruby and Java compilers reported `line 5: expected token kind 7, got 10 (';')`. They now report
+  `C.runar.sol:5:57: Expected ')', got ';'`, with the file, line and column, as the TypeScript compiler does.
+- A `.runar.zig` slice type or a named array length gave a raw Python or Java number-parsing error. It now names the
+  missing array length.
+
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 
 - **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that

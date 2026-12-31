@@ -479,7 +479,7 @@ module RunarCompiler
       def expect(kind)
         tok = advance
         if tok.kind != kind
-          add_error("line #{tok.line}: expected token kind #{kind}, got #{tok.kind} (#{tok.value.inspect})")
+          @errors << Frontend.expected_token(TsTokens, kind, tok, @file_name)
         end
         tok
       end

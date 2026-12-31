@@ -456,6 +456,18 @@ func BareJavaPropertyAssignmentMsg(name string) string {
 	return "bare assignment to property '" + name + "' is not allowed; write `this." + name + " = ...`"
 }
 
+// expectedTokenMessage is a parser's "wanted this token, found that one"
+// (F-0944), in the TS reference's words. An empty got is the end of the file.
+func expectedTokenMessage(want, got string) string {
+	switch got {
+	case "":
+		got = "end of file"
+	case "\n":
+		got = "end of line"
+	}
+	return "Expected '" + want + "', got '" + got + "'"
+}
+
 // lexDiag builds a tokenizer diagnostic located at line:col of file.
 func lexDiag(msg, file string, line, col int) Diagnostic {
 	return Diagnostic{Message: msg, Severity: SeverityError, Loc: &SourceLocation{File: file, Line: line, Column: col}}

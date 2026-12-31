@@ -516,14 +516,35 @@ func (p *rustMacroParser) advance() rustToken {
 	return t
 }
 
+// rustTokText is how a kind passed to expect is written in source (F-0944).
+var rustTokText = map[rustTokKind]string{
+	rustTokColon:    ":",
+	rustTokComma:    ",",
+	rustTokDot:      ".",
+	rustTokDotDot:   "..",
+	rustTokEq:       "=",
+	rustTokFn:       "fn",
+	rustTokIdent:    "identifier",
+	rustTokImpl:     "impl",
+	rustTokLBrace:   "{",
+	rustTokLBracket: "[",
+	rustTokLParen:   "(",
+	rustTokNumber:   "number",
+	rustTokRBrace:   "}",
+	rustTokRBracket: "]",
+	rustTokRParen:   ")",
+	rustTokSemi:     ";",
+	rustTokStruct:   "struct",
+}
+
 func (p *rustMacroParser) expect(kind rustTokKind) {
 	if p.current().kind != kind {
 		t := p.current()
-		p.errors = append(p.errors, Diagnostic{
-			Message:  fmt.Sprintf("expected token kind %d, got %d ('%s') at %s:%d:%d", kind, t.kind, t.value, p.fileName, t.line, t.col),
-			Severity: SeverityError,
-			Loc:      &SourceLocation{File: p.fileName, Line: t.line, Column: t.col},
-		})
+		got := t.value
+		if got == "" { // punctuation tokens carry no text
+			got = rustTokText[t.kind]
+		}
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(rustTokText[kind], got), p.fileName, t.line, t.col))
 	}
 	p.advance()
 }

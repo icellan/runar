@@ -444,6 +444,25 @@ module RunarCompiler
                      loc: SourceLocation.new(file: file, line: line, column: column))
     end
 
+    TOKEN_TEXT = {
+      "LPAREN" => "(", "RPAREN" => ")", "LBRACE" => "{", "RBRACE" => "}", "LBRACKET" => "[", "RBRACKET" => "]",
+      "SEMICOLON" => ";", "SEMI" => ";", "COMMA" => ",", "DOT" => ".", "DOTDOT" => "..", "COLON" => ":",
+      "ASSIGN" => "=", "EQ" => "=", "LT" => "<", "GT" => ">", "IDENT" => "identifier", "EOF" => "end of file"
+    }.freeze
+
+    # A parser's "wanted this token, found that one" (F-0944), in the TS
+    # reference's words. `kinds` is the module whose TOK_* constants name the
+    # kinds.
+    def self.expected_token(kinds, kind, tok, file)
+      text = lambda do |k|
+        name = kinds.constants(false).find { |c| c.start_with?("TOK_") && kinds.const_get(c) == k }.to_s.delete_prefix("TOK_")
+        TOKEN_TEXT.fetch(name, name.downcase)
+      end
+      got = tok.value.to_s.empty? ? text.call(tok.kind) : tok.value
+      got = "end of line" if got == "\n"
+      lex_error("Expected '#{text.call(kind)}', got '#{got}'", file, tok.line, tok.col)
+    end
+
     # Put a tokenizer's diagnostics (F-011) in front of a ParseResult's own.
     def self.with_lex_errors(result, lex)
       result.errors = lex + result.errors unless lex.empty?

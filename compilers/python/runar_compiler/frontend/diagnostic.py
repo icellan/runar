@@ -486,6 +486,25 @@ def lex_error(message: str, file: str, line: int, column: int) -> Diagnostic:
                       loc=SourceLocation(file=file, line=line, column=column))
 
 
+_TOKEN_TEXT = {
+    "LPAREN": "(", "RPAREN": ")", "LBRACE": "{", "RBRACE": "}", "LBRACKET": "[", "RBRACKET": "]",
+    "SEMICOLON": ";", "SEMI": ";", "COMMA": ",", "DOT": ".", "DOTDOT": "..", "COLON": ":",
+    "ASSIGN": "=", "EQ": "=", "LT": "<", "GT": ">", "IDENT": "identifier", "EOF": "end of file",
+}
+
+
+def expected_token(kinds: dict, kind: int, tok, file: str) -> Diagnostic:
+    """A parser's "wanted this token, found that one" (F-0944), in the TS
+    reference's words. ``kinds`` is the parser module's ``globals()``, whose
+    ``TOK_*`` constants name the kinds."""
+    def text(k: int) -> str:
+        name = next((n[4:] for n, v in kinds.items() if n.startswith("TOK_") and v == k), "")
+        return _TOKEN_TEXT.get(name, name.lower())
+
+    got = "end of line" if tok.value == "\n" else tok.value or text(tok.kind)
+    return lex_error(f"Expected '{text(kind)}', got '{got}'", file, tok.line, tok.col)
+
+
 def with_lex_errors(result, lex: list):
     """Put a tokenizer's diagnostics (F-011) in front of a ParseResult's own."""
     if lex:

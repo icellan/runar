@@ -699,12 +699,36 @@ public final class RustParser {
             return false;
         }
 
+        /** The name of a kind passed to {@link #expect}, for LexDiag.expected (F-0944). */
+        private static String tokenText(int kind) {
+            return switch (kind) {
+                case TOK_COLON -> "COLON";
+                case TOK_COMMA -> "COMMA";
+                case TOK_DOT -> "DOT";
+                case TOK_DOTDOT -> "DOTDOT";
+                case TOK_EQ -> "EQ";
+                case TOK_FN -> "FN";
+                case TOK_GT -> "GT";
+                case TOK_IDENT -> "IDENT";
+                case TOK_IMPL -> "IMPL";
+                case TOK_IN -> "IN";
+                case TOK_LBRACE -> "LBRACE";
+                case TOK_LBRACKET -> "LBRACKET";
+                case TOK_LPAREN -> "LPAREN";
+                case TOK_NUMBER -> "NUMBER";
+                case TOK_RBRACE -> "RBRACE";
+                case TOK_RBRACKET -> "RBRACKET";
+                case TOK_RPAREN -> "RPAREN";
+                case TOK_SEMI -> "SEMI";
+                case TOK_STRUCT -> "STRUCT";
+                default -> "token";
+            };
+        }
+
         Token expect(int kind) {
             Token tok = peek();
             if (tok.kind != kind) {
-                addError("line " + tok.line + ":" + tok.col
-                    + ": expected token kind " + kind + ", got " + tok.kind
-                    + " (\"" + tok.value + "\")");
+                errors.add(LexDiag.expected(filename, tok.line, tok.col, tokenText(kind), tok.value));
             }
             return advance();
         }

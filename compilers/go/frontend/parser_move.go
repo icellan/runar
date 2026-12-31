@@ -468,10 +468,26 @@ func (p *moveParser) advance() moveToken {
 	return tok
 }
 
+// moveTokText is how a kind passed to expect is written in source (F-0944).
+var moveTokText = map[moveTokenKind]string{
+	moveTokColon:     ":",
+	moveTokComma:     ",",
+	moveTokGt:        ">",
+	moveTokIdent:     "identifier",
+	moveTokLBrace:    "{",
+	moveTokLBracket:  "[",
+	moveTokLParen:    "(",
+	moveTokNumber:    "number",
+	moveTokRBrace:    "}",
+	moveTokRBracket:  "]",
+	moveTokRParen:    ")",
+	moveTokSemicolon: ";",
+}
+
 func (p *moveParser) expect(kind moveTokenKind) moveToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(moveTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }

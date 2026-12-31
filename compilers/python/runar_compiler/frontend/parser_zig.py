@@ -989,7 +989,7 @@ class _ZigParser:
         if self._current().kind == TOK_LBRACKET:
             self._advance()
             length_tok = self._expect(TOK_NUMBER, "array length")
-            length = int(length_tok.value, 0) if length_tok.value else 0
+            length = int(length_tok.value, 0) if length_tok.kind == TOK_NUMBER else 0
             self._expect(TOK_RBRACKET, "]")
             with self._nest.nested(self._loc):
                 elem = self._parse_type()

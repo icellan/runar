@@ -894,10 +894,24 @@ func (p *pyParser) advance() pyToken {
 	return tok
 }
 
+// pyTokText is how a kind passed to expect is written in source (F-0944).
+var pyTokText = map[pyTokenKind]string{
+	pyTokColon:    ":",
+	pyTokComma:    ",",
+	pyTokDot:      ".",
+	pyTokIdent:    "identifier",
+	pyTokIndent:   "indent",
+	pyTokLBracket: "[",
+	pyTokLParen:   "(",
+	pyTokNumber:   "number",
+	pyTokRBracket: "]",
+	pyTokRParen:   ")",
+}
+
 func (p *pyParser) expect(kind pyTokenKind) pyToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(pyTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }
