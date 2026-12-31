@@ -78,7 +78,10 @@ this mode. Oracle: horizontal (tier agreement) only.
 
 Compares: 7 tiers on a generated CONTRACT (IR generator), rendered either to one
 TS source (`--render ts`, default) or to each tier's native surface
-(`--render native`, so each frontend is exercised). Compares final hex with
+(`--render native`, so each frontend is exercised). `--render native` also
+renders each contract to `.runar.sol` and `.runar.move`, which are no tier's own
+format, and feeds both to every tier (F-1763): 21 outputs per contract, named
+`<tier>`, `<tier>-sol` and `<tier>-move`. Compares final hex with
 `--hex`, ANF IR without it. `--stateful` mixes in `StatefulSmartContract`s.
 **Fold mode: OFF by default; `--fold-on` (with `--hex`) turns it ON (N-399).**
 By default every tier is invoked with `--disable-constant-folding` (and the TS
@@ -273,15 +276,15 @@ otherwise. Step names are matched verbatim by the doc test.
 | Fuzz (PR gate — fold-ON, fixed seed) | `fuzz` | PR only | `--anf --fold-on` | 40 programs, rendered `.runar.ts`, fold-ON, fails if folding changed no program |
 | Fuzz (PR gate — execution oracle, fixed seed) | `fuzz` | PR only | `--execute` | 60 contracts, TS tier only |
 | Fuzz (PR gate — tri-modal execution oracle, fixed seed) | `fuzz` | PR only | `--tri-modal` | 200 property runs, TS tier only |
-| Fuzz (PR gate — contract-level IR -> hex, fixed seed) | `fuzz` | PR only | `--ir --hex --render native` | 40 stateless contracts, 7 tiers |
-| Fuzz (PR gate — stateful contract-level IR -> hex, fixed seed) | `fuzz` | PR only | `--ir --hex --stateful --render native` | 40 contracts, 7 tiers |
+| Fuzz (PR gate — contract-level IR -> hex, fixed seed) | `fuzz` | PR only | `--ir --hex --render native` | 40 stateless contracts, 7 tiers x (native, `.sol`, `.move`) |
+| Fuzz (PR gate — stateful contract-level IR -> hex, fixed seed) | `fuzz` | PR only | `--ir --hex --stateful --render native` | 40 contracts, 7 tiers x (native, `.sol`, `.move`) |
 | Fuzz (ANF differential, all 7 tiers) | `fuzz` | non-PR | `--anf` | rotating seed, fold-OFF |
 | Fuzz (ANF differential fold-ON, all 7 tiers, rotating seed) | `fuzz` | non-PR | `--anf --fold-on` | rotating seed, same count/budget as the fold-OFF row, rendered `.runar.ts`, fails if folding changed no program (F-0122) |
 | Fuzz (execution oracle, rotating seed) | `fuzz` | non-PR | `--execute` | 500 contracts, TS tier only |
 | Fuzz (tri-modal execution oracle, rotating seed) | `fuzz` | non-PR | `--tri-modal` | 1000 property runs, TS tier only |
-| Fuzz (contract-level IR -> hex, rotating seed) | `fuzz` | non-PR | `--ir --hex --render native` | 200 contracts, 7 tiers |
-| Fuzz (stateful contract-level IR -> hex, rotating seed) | `fuzz` | non-PR | `--ir --hex --stateful --render native` | 200 contracts, 7 tiers |
-| Fuzz (contract-level ANF-depth compare, rotating seed) | `fuzz` | non-PR | `--ir --render native` | 200 contracts; the only run that compares ANF (`sourceLoc` stripped) |
+| Fuzz (contract-level IR -> hex, rotating seed) | `fuzz` | non-PR | `--ir --hex --render native` | 200 contracts, 7 tiers x (native, `.sol`, `.move`) |
+| Fuzz (stateful contract-level IR -> hex, rotating seed) | `fuzz` | non-PR | `--ir --hex --stateful --render native` | 200 contracts, 7 tiers x (native, `.sol`, `.move`) |
+| Fuzz (contract-level ANF-depth compare, rotating seed) | `fuzz` | non-PR | `--ir --render native` | 200 contracts, same 21 outputs; the only run that compares ANF (`sourceLoc` stripped) |
 | Canonical fuzz (PR gate — fixed seed, 6 fast tiers) | `fuzz-canonical` | PR only | `--canonical` | 64 cases, all tiers except Java |
 | Canonical Java gate (PR gate — deterministic, one-JVM batch) | `fuzz-canonical` | PR only | `canonical-java-gate.ts` | 256 cases, Java vs TS reference |
 | Canonical fuzz (all 7 SDK tiers) | `fuzz-canonical` | non-PR | `--canonical` | rotating seed, all 7 |

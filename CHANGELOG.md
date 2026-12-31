@@ -266,7 +266,7 @@ keeps the script it was created with. This list is not complete.
   returns `success: false` with `script.accepted: false`. An `interpreterOnly` call used to succeed and now returns
   `success: false` (F-1683).
 - **Fuzzer renderers spell the same contract in every format.** Property initializers are no longer passed to `super(...)` or dropped (Go and Rust get a private `init()`, Python and Ruby property defaults), byte-string literals use the hex form each frontend accepts, leaf types come from their declarations in the Java and Zig renderers, and the Go, Rust and Zig renderers now throw on a ternary instead of emitting source their frontends cannot parse (F-1766).
-- **Solidity-like and Move-style fuzzer renderers.** `renderSolidity` and `renderMove` join `RENDERERS` (`sol`, `move`), so both frontends can be compiled differentially; each matches the TypeScript rendering byte for byte on seeded samples. Move has no ternary, so `renderMove` refuses one (F-1763).
+- **Solidity-like and Move-style fuzzer renderers.** `renderSolidity` and `renderMove` join `RENDERERS` (`sol`, `move`), so both frontends can be compiled differentially, and `--ir --render native` compiles both on all seven tiers; each matches the TypeScript rendering byte for byte on seeded samples. Move has no ternary, so `renderMove` refuses one (F-1763).
 
 ### End-to-end examples: PriceBet and Blackjack apps and demos
 
