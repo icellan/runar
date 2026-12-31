@@ -151,10 +151,6 @@ func TestCompile_AbandonsCompileThatOverrunsDeadline(t *testing.T) {
 
 // Guard against the cap or the deadline breaking ordinary use: the reference
 // PriceBet source is well under both and must still compile end to end.
-//
-// (The bundled PriceBet.runar.java is deliberately not used here -- it fails
-// typecheck through the Go tier's Java front end at this commit, which is a
-// pre-existing defect unrelated to R-048.)
 func TestCompile_NormalRequestStillSucceeds(t *testing.T) {
 	src, err := os.ReadFile("../ts/PriceBet.runar.ts")
 	if err != nil {

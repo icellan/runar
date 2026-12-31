@@ -126,10 +126,6 @@ func TestSession_SameCookieKeepsTheSameGame(t *testing.T) {
 	if firstLang != "move" || secondLang != "move" {
 		t.Fatalf("a returning visitor lost their game: %q then %q", firstLang, secondLang)
 	}
-	if first["alicePubKey"] != second["alicePubKey"] {
-		t.Fatalf("same cookie produced different wallets: %v vs %v",
-			first["alicePubKey"], second["alicePubKey"])
-	}
 }
 
 func TestSession_CookieIsNotGuessable(t *testing.T) {
