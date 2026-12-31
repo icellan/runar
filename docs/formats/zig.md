@@ -135,8 +135,8 @@ Builtins are called through the `runar` namespace:
 
 ```zig
 runar.assert(condition);
-runar.hash160(pub_key);
-runar.checkSig(sig, pub_key);
+const pkh = runar.hash160(pub_key);
+runar.assert(runar.checkSig(sig, pub_key));
 runar.addOutput(satoshis, owner, balance);
 ```
 

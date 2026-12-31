@@ -47,7 +47,7 @@ class R189Inlined extends StatefulSmartContract {
   }
 
   public go(x: bigint, y: bigint) {
-    min(x, y);
+    const r = min(x, y);
   }
 }
 `
@@ -69,7 +69,7 @@ class R189InlinedUnread extends StatefulSmartContract {
   }
 
   public go(x: bigint, y: bigint) {
-    min(x, y);
+    const r = min(x, y);
   }
 }
 `
@@ -91,7 +91,7 @@ class R189InlinedExtra extends StatefulSmartContract {
   }
 
   public go(x: bigint, y: bigint) {
-    min(x, y);
+    const r = min(x, y);
   }
 }
 `
@@ -113,7 +113,7 @@ class R189MethodCall extends StatefulSmartContract {
   }
 
   public go(x: bigint, y: bigint) {
-    min(x, y);
+    const r = min(x, y);
     this.addOutput(1000n, this.count);
   }
 }

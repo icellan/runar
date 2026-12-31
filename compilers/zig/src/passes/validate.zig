@@ -20,6 +20,7 @@ const continuation_binding = @import("continuation_binding.zig");
 const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
+const typecheck = @import("typecheck.zig");
 const multisig_repeated_key = @import("multisig_repeated_key.zig");
 const loop_var_write = @import("loop_var_write.zig");
 const constructor_writes = @import("constructor_writes.zig");
@@ -750,8 +751,9 @@ fn utf16Len(s: []const u8) usize {
 
 /// A comparison whose result is lost when `expr` is a statement, also under
 /// `!`, in `&&` / `||`, in a ternary arm or returned by a method that `expr`
-/// calls (F-0717). `seen` holds the methods already looked at.
-fn dropsComparison(allocator: Allocator, contract: ContractNode, expr: Expression, seen: *StringSet) !bool {
+/// calls (F-0717). A call to a boolean built-in counts too. `seen` holds the
+/// methods already looked at; calls are ignored when it is null.
+fn dropsComparison(allocator: Allocator, contract: ContractNode, expr: Expression, seen: ?*StringSet) !bool {
     return switch (expr) {
         .binary_op => |b| switch (b.op) {
             .eq, .neq, .lt, .gt, .lte, .gte => true,
@@ -763,11 +765,13 @@ fn dropsComparison(allocator: Allocator, contract: ContractNode, expr: Expressio
         .ternary => |t| try dropsComparison(allocator, contract, t.then_expr, seen) or
             try dropsComparison(allocator, contract, t.else_expr, seen),
         .call, .method_call => {
+            const visited = seen orelse return false;
+            if (builtinResult(expr) == .boolean) return true;
             const name = calledName(expr) orelse return false;
-            if (seen.contains(name)) return false;
-            try seen.put(allocator, name, {});
+            if (visited.contains(name)) return false;
+            try visited.put(allocator, name, {});
             for (contract.methods) |m| {
-                if (std.mem.eql(u8, m.name, name)) return returnsComparison(allocator, contract, m.body, seen);
+                if (std.mem.eql(u8, m.name, name)) return returnsComparison(allocator, contract, m.body, visited);
             }
             return false;
         },
@@ -798,27 +802,86 @@ fn returnsComparison(allocator: Allocator, contract: ContractNode, body: []const
     return false;
 }
 
-/// Refuses a comparison that nothing reads: a statement, or `_ = ` / `let _ = `
-/// (F-0717).
-fn checkDroppedComparison(
+/// Built-ins that return a value but also fail the script for some arguments, so
+/// a statement still checks something. So do the curve, field and Merkle ones.
+const asserting_builtins = std.StaticStringMap(void).initComptime(.{
+    .{"safediv"},        .{"safemod"},      .{"pow"},                     .{"sqrt"},
+    .{"gcd"},            .{"log2"},         .{"sha256Compress"},          .{"sha256Finalize"},
+    .{"blake3Compress"}, .{"reverseBytes"}, .{"extractPrevOutputScript"}, .{"currentBlockHeight"},
+});
+
+/// What the result of a built-in call is good for; `.none` when `expr` is
+/// another expression or may stand alone (F-0717).
+fn builtinResult(expr: Expression) enum { none, boolean, value } {
+    const name = if (expr == .call) expr.call.callee else return .none;
+    const ret = typecheck.builtinReturnType(name) orelse return .none;
+    // The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+    if (ret == .void or std.mem.eql(u8, name, "checkPreimage")) return .none;
+    if (ret == .boolean) return .boolean;
+    if (asserting_builtins.has(name)) return .none;
+    if (std.mem.eql(u8, name, "ecModReduce")) return .value;
+    for ([_][]const u8{ "ec", "p256", "p384", "bb", "kb", "bn254", "merkleRoot" }) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix)) return .none;
+    }
+    return .value;
+}
+
+/// Only a call, `++` or `--` does something as a statement (F-0717).
+fn hasEffect(expr: Expression) bool {
+    return switch (expr) {
+        .call, .method_call, .increment, .decrement => true,
+        else => false,
+    };
+}
+
+/// `a && this.f()`, `c ? this.f() : 0n`: a call that does something behind a
+/// condition (F-0717).
+fn guardsCall(allocator: Allocator, contract: ContractNode, expr: Expression) error{OutOfMemory}!bool {
+    return switch (expr) {
+        .ternary => |t| try actsBehindCondition(allocator, contract, t.then_expr) or
+            try actsBehindCondition(allocator, contract, t.else_expr),
+        .binary_op => |b| (b.op == .and_op or b.op == .or_op) and try actsBehindCondition(allocator, contract, b.right),
+        else => false,
+    };
+}
+
+fn actsBehindCondition(allocator: Allocator, contract: ContractNode, expr: Expression) error{OutOfMemory}!bool {
+    if (try guardsCall(allocator, contract, expr)) return true;
+    if (!hasEffect(expr) or builtinResult(expr) != .none) return false;
+    var seen: StringSet = .empty;
+    defer seen.deinit(allocator);
+    return !try dropsComparison(allocator, contract, expr, &seen);
+}
+
+/// Refuses a result that nothing reads (F-0717): anything without an effect as a
+/// statement, and a comparison or a boolean call in `_ = ` / `let _ = `.
+fn checkUnread(
     allocator: Allocator,
     contract: ContractNode,
     expr: Expression,
     loc: ?types.SourceLocation,
+    is_statement: bool,
     errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
-) !bool {
+) !void {
+    const unused_value = "expression value has no effect; assert it or remove it";
     var seen: StringSet = .empty;
     defer seen.deinit(allocator);
-    if (!try dropsComparison(allocator, contract, expr, &seen)) return false;
-    try errors.append(allocator, .{
-        .message = if (calledName(expr)) |name|
-            try std.fmt.allocPrint(allocator, "comparison returned by '{s}' has no effect; did you mean assert({s}(...))?", .{ name, name })
+    const message = if (is_statement and try guardsCall(allocator, contract, expr))
+        "a call guarded by '&&', '||' or '? :' is not a statement; use an if statement"
+    else if (try dropsComparison(allocator, contract, expr, &seen))
+        if (calledName(expr)) |name|
+            try std.fmt.allocPrint(allocator, "result of '{s}' has no effect; did you mean assert({s}(...))?", .{ name, name })
+        else if (try dropsComparison(allocator, contract, expr, null))
+            "comparison has no effect; did you mean assert(a == b)?"
         else
-            "comparison has no effect; did you mean assert(a == b)?",
-        .location = loc,
-        .severity = .@"error",
-    });
-    return true;
+            unused_value
+    else if (is_statement and builtinResult(expr) == .value)
+        try std.fmt.allocPrint(allocator, "result of '{s}' has no effect; use it or remove it", .{expr.call.callee})
+    else if (is_statement and !hasEffect(expr))
+        unused_value
+    else
+        return;
+    try errors.append(allocator, .{ .message = message, .location = loc, .severity = .@"error" });
 }
 
 /// `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move parsers
@@ -842,28 +905,19 @@ fn walkStatementForHex(
 ) !void {
     switch (stmt) {
         .expr_stmt => |e| {
-            // F-0717: only a call, `++` or `--` does something as a statement.
-            const has_effect = switch (e.expr) {
-                .call, .method_call, .increment, .decrement => true,
-                else => false,
-            };
-            if (!try checkDroppedComparison(allocator, contract, e.expr, e.source_loc, errors) and !has_effect) try errors.append(allocator, .{
-                .message = "expression value has no effect; assert it or remove it",
-                .location = e.source_loc,
-                .severity = .@"error",
-            });
+            try checkUnread(allocator, contract, e.expr, e.source_loc, true, errors);
             try walkExprForHex(allocator, e.expr, errors);
         },
         .const_decl => |cd| {
-            if (isBlank(cd.name, cd.source_loc)) _ = try checkDroppedComparison(allocator, contract, cd.value, cd.source_loc, errors);
+            if (isBlank(cd.name, cd.source_loc)) try checkUnread(allocator, contract, cd.value, cd.source_loc, false, errors);
             try walkExprForHex(allocator, cd.value, errors);
         },
         .let_decl => |ld| if (ld.value) |v| {
-            if (isBlank(ld.name, ld.source_loc)) _ = try checkDroppedComparison(allocator, contract, v, ld.source_loc, errors);
+            if (isBlank(ld.name, ld.source_loc)) try checkUnread(allocator, contract, v, ld.source_loc, false, errors);
             try walkExprForHex(allocator, v, errors);
         },
         .assign => |a| {
-            if (isBlank(a.target, a.source_loc)) _ = try checkDroppedComparison(allocator, contract, a.value, a.source_loc, errors);
+            if (isBlank(a.target, a.source_loc)) try checkUnread(allocator, contract, a.value, a.source_loc, false, errors);
             try walkExprForHex(allocator, a.value, errors);
         },
         .if_stmt => |if_s| {

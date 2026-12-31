@@ -785,6 +785,11 @@ pub fn isByteFamily(t: RunarType) bool {
     };
 }
 
+/// The return type of the builtin `name`.
+pub fn builtinReturnType(name: []const u8) ?RunarType {
+    return if (builtin_functions.get(name)) |s| s.return_type else null;
+}
+
 /// Does the builtin `name` return a ByteString-family value?
 ///
 /// N-347: `anf_lower.zig` answers "is `f(x)` a byte string?" from this, i.e.

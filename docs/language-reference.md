@@ -590,7 +590,15 @@ The message must be a string literal. The compiler refuses any other second argu
 
 `assert` compiles to `OP_VERIFY` (or the condition is left on the stack if it is the final statement).
 
-A comparison without `assert` checks nothing. The compiler refuses `a == b;` as a statement, in every format: `comparison has no effect; did you mean assert(a == b)?`. It refuses every other statement that only computes a value too, such as `!ok;` or `ok;`: `expression value has no effect; assert it or remove it`. A call to a helper that returns a comparison is refused as a statement as well. Any other call is a statement, so `checkSig(sig, pk);` without `assert` compiles and checks nothing.
+A comparison without `assert` checks nothing. The compiler refuses `a == b;` as a statement, in every format: `comparison has no effect; did you mean assert(a == b)?`. It refuses every other statement that only computes a value too, such as `!ok;` or `ok;`: `expression value has no effect; assert it or remove it`.
+
+A call whose result is dropped is refused in these cases:
+
+- **A built-in that returns a boolean**, such as `checkSig(sig, pk);`: `result of 'checkSig' has no effect; did you mean assert(checkSig(...))?`. Without `assert`, anyone could spend the output.
+- **Any other built-in that only returns a value**, such as `hash160(pk);`: `result of 'hash160' has no effect; use it or remove it`.
+- **A helper that returns a comparison or a boolean built-in**.
+
+These built-ins fail the script for some arguments, so they may stand alone: `safediv`, `safemod`, `pow`, `sqrt`, `gcd`, `log2`, `reverseBytes`, `sha256Compress`, `sha256Finalize`, `blake3Compress`, `extractPrevOutputScript`, `currentBlockHeight`, and the elliptic curve, field and Merkle root functions that return a value (except `ecModReduce`). `assert`, `exit` and `requireOutputP2PKH` return nothing and are statements. A call behind `&&`, `||` or `? :` is not a statement; write an `if`.
 
 ### Return (private methods only)
 

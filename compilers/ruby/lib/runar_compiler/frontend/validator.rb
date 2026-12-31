@@ -1537,7 +1537,8 @@ module RunarCompiler
 
       # A comparison whose result is lost when `e` is a statement, also under
       # `!`, in `&&` / `||`, in a ternary arm or returned by a method that `e`
-      # calls (F-0717).
+      # calls (F-0717). A call to a boolean built-in counts too. Calls are
+      # ignored when `seen` is nil.
       def drops_comparison?(e, seen = [])
         case e
         when UnaryExpr
@@ -1545,6 +1546,9 @@ module RunarCompiler
         when TernaryExpr
           drops_comparison?(e.consequent, seen) || drops_comparison?(e.alternate, seen)
         when CallExpr
+          return false if seen.nil?
+          return true if builtin_result(e) == :boolean
+
           method = @contract.methods.find { |m| m.name == called_name(e) }
           return false if method.nil? || seen.include?(method.name)
 
@@ -1581,17 +1585,66 @@ module RunarCompiler
         end
       end
 
-      # Refuses a comparison that nothing reads: a statement, or `_ = ` /
-      # `let _ = ` (F-0717).
-      def check_dropped_comparison(e, loc)
-        return false unless drops_comparison?(e)
+      # Built-ins that return a value but also fail the script for some arguments,
+      # so a statement still checks something. So do the curve, field and Merkle
+      # ones.
+      ASSERTING_BUILTINS = %w[
+        safediv safemod pow sqrt gcd log2 sha256Compress sha256Finalize blake3Compress
+        reverseBytes extractPrevOutputScript currentBlockHeight
+      ].freeze
 
+      # :boolean or :value for a built-in call whose result is all it is good
+      # for, else nil (F-0717).
+      def builtin_result(e)
+        return unless e.is_a?(CallExpr) && e.callee.is_a?(Identifier)
+
+        name = e.callee.name
+        sig = BUILTIN_FUNCTIONS[name]
+        # The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+        return if sig.nil? || sig.return_type == "void" || name == "checkPreimage"
+        return :boolean if sig.return_type == "boolean"
+        return if ASSERTING_BUILTINS.include?(name)
+        return if name.start_with?("ec", "p256", "p384", "bb", "kb", "bn254", "merkleRoot") && name != "ecModReduce"
+
+        :value
+      end
+
+      # Only a call, `++` or `--` does something as a statement (F-0717).
+      def effect?(e)
+        [CallExpr, MethodCallExpr, IncrementExpr, DecrementExpr].any? { |k| e.is_a?(k) }
+      end
+
+      # `a && this.f()`, `c ? this.f() : 0n`: a call that does something behind a
+      # condition (F-0717).
+      def guards_call?(e)
+        acts = lambda do |x|
+          guards_call?(x) || (effect?(x) && builtin_result(x).nil? && !drops_comparison?(x))
+        end
+        return acts.(e.consequent) || acts.(e.alternate) if e.is_a?(TernaryExpr)
+
+        e.is_a?(BinaryExpr) && %w[&& ||].include?(e.op) && acts.(e.right)
+      end
+
+      # Refuses a result that nothing reads (F-0717): anything without an effect
+      # as a statement, and a comparison or a boolean call in `_ = ` / `let _ = `.
+      def check_unread(e, loc, statement:)
+        unused_value = "expression value has no effect; assert it or remove it"
         name = called_name(e)
-        add_error(
-          name ? "comparison returned by '#{name}' has no effect; did you mean assert(#{name}(...))?" : "comparison has no effect; did you mean assert(a == b)?",
-          loc: loc
-        )
-        true
+        if statement && guards_call?(e)
+          add_error("a call guarded by '&&', '||' or '? :' is not a statement; use an if statement", loc: loc)
+        elsif drops_comparison?(e)
+          if name
+            add_error("result of '#{name}' has no effect; did you mean assert(#{name}(...))?", loc: loc)
+          elsif drops_comparison?(e, nil)
+            add_error("comparison has no effect; did you mean assert(a == b)?", loc: loc)
+          else
+            add_error(unused_value, loc: loc)
+          end
+        elsif statement && builtin_result(e) == :value
+          add_error("result of '#{name}' has no effect; use it or remove it", loc: loc)
+        elsif statement && !effect?(e)
+          add_error(unused_value, loc: loc)
+        end
       end
 
       # `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move
@@ -1609,11 +1662,11 @@ module RunarCompiler
               loc: stmt.source_location
             )
           end
-          check_dropped_comparison(stmt.init, stmt.source_location) if blank?(stmt.name, stmt.source_location)
+          check_unread(stmt.init, stmt.source_location, statement: false) if blank?(stmt.name, stmt.source_location)
           validate_expression(stmt.init)
         when AssignmentStmt
           if stmt.target.is_a?(Identifier) && blank?(stmt.target.name, stmt.source_location)
-            check_dropped_comparison(stmt.value, stmt.source_location)
+            check_unread(stmt.value, stmt.source_location, statement: false)
           end
           validate_index_assignment_target(stmt)
           validate_expression(stmt.target)
@@ -1625,11 +1678,7 @@ module RunarCompiler
         when ForStmt
           validate_for_statement(stmt)
         when ExpressionStmt
-          # F-0717: only a call, `++` or `--` does something as a statement.
-          if !check_dropped_comparison(stmt.expr, stmt.source_location) &&
-             [CallExpr, MethodCallExpr, IncrementExpr, DecrementExpr].none? { |k| stmt.expr.is_a?(k) }
-            add_error("expression value has no effect; assert it or remove it", loc: stmt.source_location)
-          end
+          check_unread(stmt.expr, stmt.source_location, statement: true)
           validate_expression(stmt.expr)
         when ReturnStmt
           validate_expression(stmt.value) unless stmt.value.nil?

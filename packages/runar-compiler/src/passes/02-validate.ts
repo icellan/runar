@@ -17,6 +17,7 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { validateSighashUsage } from './sighash-validate.js';
 import { resolveContinuationBinding } from './continuation-binding.js';
+import { builtinReturnType } from './03-typecheck.js';
 import { isReservedSourceName, isInjectedParamName } from './reserved-names.js';
 import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
@@ -1178,18 +1179,21 @@ function validateAsmUsage(method: MethodNode, ctx: ValidationContext): void {
 // ---------------------------------------------------------------------------
 
 const UNUSED_COMPARISON = 'comparison has no effect; did you mean assert(a == b)?';
+const GUARDED_CALL = "a call guarded by '&&', '||' or '? :' is not a statement; use an if statement";
 const UNUSED_VALUE = 'expression value has no effect; assert it or remove it';
 
 /**
  * A comparison whose result is lost when `e` is a statement, also under `!`, in
  * `&&` / `||`, in a ternary arm or returned by a method that `e` calls (F-0717).
+ * A call to a boolean built-in counts too. Calls are ignored without `contract`.
  */
-function dropsComparison(e: Expression, contract: ContractNode, seen = new Set<string>()): boolean {
+function dropsComparison(e: Expression, contract: ContractNode | null, seen = new Set<string>()): boolean {
   const drops = (x: Expression): boolean => dropsComparison(x, contract, seen);
   if (e.kind === 'unary_expr') return e.op === '!' && drops(e.operand);
   if (e.kind === 'ternary_expr') return drops(e.consequent) || drops(e.alternate);
   if (e.kind === 'call_expr') {
-    const method = contract.methods.find((m) => m.name === calledName(e));
+    if (builtinResult(e) === 'boolean') return contract !== null;
+    const method = contract?.methods.find((m) => m.name === calledName(e));
     if (!method || seen.has(method.name)) return false;
     seen.add(method.name);
     return returnedValues(method.body).some(drops);
@@ -1216,17 +1220,62 @@ function returnedValues(body: Statement[]): Expression[] {
   });
 }
 
-/** Refuses a comparison that nothing reads: a statement, or `_ = ` / `let _ = ` (F-0717). */
-function checkDroppedComparison(e: Expression, loc: SourceLocation, ctx: ValidationContext): boolean {
-  if (!dropsComparison(e, ctx.contract)) return false;
+/**
+ * Built-ins that return a value but also fail the script for some arguments, so
+ * a statement still checks something. So do the curve, field and Merkle ones.
+ */
+const ASSERTING_BUILTINS = new Set([
+  'safediv', 'safemod', 'pow', 'sqrt', 'gcd', 'log2', 'sha256Compress', 'sha256Finalize', 'blake3Compress',
+  'reverseBytes', 'extractPrevOutputScript', 'currentBlockHeight',
+]);
+
+/**
+ * What the result of a built-in call is good for, or null when `e` is another
+ * expression or may stand alone (F-0717). A bare name is the built-in even when
+ * the contract has a public method of that name.
+ */
+function builtinResult(e: Expression): 'boolean' | 'value' | null {
+  if (e.kind !== 'call_expr' || e.callee.kind !== 'identifier') return null;
+  const name = e.callee.name;
+  const type = builtinReturnType(name);
+  // The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+  if (type === undefined || type === 'void' || name === 'checkPreimage') return null;
+  if (type === 'boolean') return 'boolean';
+  const asserts = ASSERTING_BUILTINS.has(name)
+    || (/^(ec|p256|p384|bb|kb|bn254|merkleRoot)/.test(name) && name !== 'ecModReduce');
+  return asserts ? null : 'value';
+}
+
+/** `a && this.f()`, `c ? this.f() : 0n`: a call that does something behind a condition (F-0717). */
+function guardsCall(e: Expression, contract: ContractNode): boolean {
+  const acts = (x: Expression): boolean => guardsCall(x, contract)
+    || (hasEffect(x) && builtinResult(x) === null && !dropsComparison(x, contract));
+  if (e.kind === 'ternary_expr') return acts(e.consequent) || acts(e.alternate);
+  return e.kind === 'binary_expr' && (e.op === '&&' || e.op === '||') && acts(e.right);
+}
+
+/**
+ * Refuses a result that nothing reads (F-0717): anything without an effect as a
+ * statement, and a comparison or a boolean call in `_ = ` / `let _ = `.
+ */
+function checkUnread(e: Expression, loc: SourceLocation, ctx: ValidationContext, isStatement: boolean): void {
   const name = calledName(e);
-  if (name === null) {
-    ctx.errors.push(makeDiagnostic(UNUSED_COMPARISON, 'error', loc));
-  } else {
-    ctx.errors.push(makeDiagnostic(
-      `comparison returned by '${name}' has no effect; did you mean assert(${name}(...))?`, 'error', loc));
+  if (isStatement && guardsCall(e, ctx.contract)) {
+    ctx.errors.push(makeDiagnostic(GUARDED_CALL, 'error', loc));
+  } else if (dropsComparison(e, ctx.contract)) {
+    if (name !== null) {
+      ctx.errors.push(makeDiagnostic(
+        `result of '${name}' has no effect; did you mean assert(${name}(...))?`, 'error', loc));
+    } else if (dropsComparison(e, null)) {
+      ctx.errors.push(makeDiagnostic(UNUSED_COMPARISON, 'error', loc));
+    } else {
+      ctx.errors.push(makeDiagnostic(UNUSED_VALUE, 'error', loc));
+    }
+  } else if (isStatement && builtinResult(e) === 'value') {
+    ctx.errors.push(makeDiagnostic(`result of '${name}' has no effect; use it or remove it`, 'error', loc));
+  } else if (isStatement && !hasEffect(e)) {
+    ctx.errors.push(makeDiagnostic(UNUSED_VALUE, 'error', loc));
   }
-  return true;
 }
 
 /** `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move parsers turn `_` into ''. */
@@ -1242,13 +1291,13 @@ function hasEffect(e: Expression): boolean {
 function validateStatement(stmt: Statement, ctx: ValidationContext): void {
   switch (stmt.kind) {
     case 'variable_decl':
-      if (isBlank(stmt.name, stmt.sourceLocation)) checkDroppedComparison(stmt.init, stmt.sourceLocation, ctx);
+      if (isBlank(stmt.name, stmt.sourceLocation)) checkUnread(stmt.init, stmt.sourceLocation, ctx, false);
       validateVariableDecl(stmt, ctx);
       break;
 
     case 'assignment':
       if (stmt.target.kind === 'identifier' && isBlank(stmt.target.name, stmt.sourceLocation)) {
-        checkDroppedComparison(stmt.value, stmt.sourceLocation, ctx);
+        checkUnread(stmt.value, stmt.sourceLocation, ctx, false);
       }
       validateIndexAssignmentTarget(stmt, ctx);
       validateExpression(stmt.target, ctx);
@@ -1268,9 +1317,7 @@ function validateStatement(stmt: Statement, ctx: ValidationContext): void {
       break;
 
     case 'expression_statement':
-      if (!checkDroppedComparison(stmt.expression, stmt.sourceLocation, ctx) && !hasEffect(stmt.expression)) {
-        ctx.errors.push(makeDiagnostic(UNUSED_VALUE, 'error', stmt.sourceLocation));
-      }
+      checkUnread(stmt.expression, stmt.sourceLocation, ctx, true);
       validateExpression(stmt.expression, ctx);
       break;
 

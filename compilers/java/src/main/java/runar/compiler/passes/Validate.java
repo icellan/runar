@@ -1560,11 +1560,14 @@ public final class Validate {
 
         /** A comparison whose result is lost when {@code e} is a statement, also under {@code !},
          * in {@code &&} / {@code ||}, in a ternary arm or returned by a method that {@code e}
-         * calls (F-0717). */
+         * calls (F-0717). A call to a boolean built-in counts too. Calls are ignored when
+         * {@code seen} is null. */
         private boolean dropsComparison(Expression e, Set<String> seen) {
             if (e instanceof UnaryExpr u) return u.op() == Expression.UnaryOp.NOT && dropsComparison(u.operand(), seen);
             if (e instanceof TernaryExpr t) return dropsComparison(t.consequent(), seen) || dropsComparison(t.alternate(), seen);
             if (e instanceof CallExpr) {
+                if (seen == null) return false;
+                if ("boolean".equals(builtinResult(e))) return true;
                 String name = calledName(e);
                 if (name == null || !seen.add(name)) return false;
                 for (MethodNode m : contract.methods()) {
@@ -1600,13 +1603,63 @@ public final class Validate {
             return false;
         }
 
-        /** Refuses a comparison that nothing reads: a statement, or {@code _ = } / {@code let _ = } (F-0717). */
-        private boolean checkDroppedComparison(Expression e, SourceLocation loc) {
-            if (!dropsComparison(e, new HashSet<>())) return false;
+        /** Built-ins that return a value but also fail the script for some arguments, so a
+         * statement still checks something. So do the curve, field and Merkle ones. */
+        private static final Set<String> ASSERTING_BUILTINS = Set.of(
+            "safediv", "safemod", "pow", "sqrt", "gcd", "log2", "sha256Compress", "sha256Finalize",
+            "blake3Compress", "reverseBytes", "extractPrevOutputScript", "currentBlockHeight");
+
+        /** "boolean" or "value" for a built-in call whose result is all it is good for, else null (F-0717). */
+        private static String builtinResult(Expression e) {
+            if (!(e instanceof CallExpr c) || !(c.callee() instanceof Identifier id)) return null;
+            String name = id.name();
+            String type = BuiltinRegistry.lookup(name).map(BuiltinRegistry.Signature::returnType).orElse("void");
+            // The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+            if (type.equals("void") || name.equals("checkPreimage")) return null;
+            if (type.equals("boolean")) return "boolean";
+            boolean asserts = ASSERTING_BUILTINS.contains(name)
+                || name.matches("(ec|p256|p384|bb|kb|bn254|merkleRoot).*") && !name.equals("ecModReduce");
+            return asserts ? null : "value";
+        }
+
+        /** Only a call, {@code ++} or {@code --} does something as a statement (F-0717). */
+        private static boolean hasEffect(Expression e) {
+            return e instanceof CallExpr || e instanceof IncrementExpr || e instanceof DecrementExpr;
+        }
+
+        /** {@code a && this.f()}, {@code c ? this.f() : 0n}: a call that does something behind a
+         * condition (F-0717). */
+        private boolean guardsCall(Expression e) {
+            if (e instanceof TernaryExpr t) return actsBehindCondition(t.consequent()) || actsBehindCondition(t.alternate());
+            return e instanceof BinaryExpr b && (b.op() == Expression.BinaryOp.AND || b.op() == Expression.BinaryOp.OR)
+                && actsBehindCondition(b.right());
+        }
+
+        private boolean actsBehindCondition(Expression e) {
+            return guardsCall(e)
+                || hasEffect(e) && builtinResult(e) == null && !dropsComparison(e, new HashSet<>());
+        }
+
+        /** Refuses a result that nothing reads (F-0717): anything without an effect as a statement,
+         * and a comparison or a boolean call in {@code _ = } / {@code let _ = }. */
+        private void checkUnread(Expression e, SourceLocation loc, boolean isStatement) {
+            String unusedValue = "expression value has no effect; assert it or remove it";
             String name = calledName(e);
-            error(name == null ? "comparison has no effect; did you mean assert(a == b)?"
-                : "comparison returned by '" + name + "' has no effect; did you mean assert(" + name + "(...))?", loc);
-            return true;
+            if (isStatement && guardsCall(e)) {
+                error("a call guarded by '&&', '||' or '? :' is not a statement; use an if statement", loc);
+            } else if (dropsComparison(e, new HashSet<>())) {
+                if (name != null) {
+                    error("result of '" + name + "' has no effect; did you mean assert(" + name + "(...))?", loc);
+                } else if (dropsComparison(e, null)) {
+                    error("comparison has no effect; did you mean assert(a == b)?", loc);
+                } else {
+                    error(unusedValue, loc);
+                }
+            } else if (isStatement && "value".equals(builtinResult(e))) {
+                error("result of '" + name + "' has no effect; use it or remove it", loc);
+            } else if (isStatement && !hasEffect(e)) {
+                error(unusedValue, loc);
+            }
         }
 
         /** {@code _ = e} on .go and {@code let _ = e} on .rs and .move; the .rs and .move parsers
@@ -1626,11 +1679,11 @@ public final class Validate {
                         v.sourceLocation()
                     );
                 }
-                if (isBlank(v.name(), v.sourceLocation())) checkDroppedComparison(v.init(), v.sourceLocation());
+                if (isBlank(v.name(), v.sourceLocation())) checkUnread(v.init(), v.sourceLocation(), false);
                 validateExpression(v.init());
             } else if (s instanceof AssignmentStatement a) {
                 if (a.target() instanceof Identifier id && isBlank(id.name(), a.sourceLocation())) {
-                    checkDroppedComparison(a.value(), a.sourceLocation());
+                    checkUnread(a.value(), a.sourceLocation(), false);
                 }
                 validateIndexAssignmentTarget(a);
                 validateExpression(a.target());
@@ -1648,12 +1701,7 @@ public final class Validate {
             } else if (s instanceof ForStatement f) {
                 validateForStatement(f);
             } else if (s instanceof ExpressionStatement e) {
-                // F-0717: only a call, `++` or `--` does something as a statement.
-                boolean hasEffect = e.expression() instanceof CallExpr || e.expression() instanceof IncrementExpr
-                    || e.expression() instanceof DecrementExpr;
-                if (!checkDroppedComparison(e.expression(), e.sourceLocation()) && !hasEffect) {
-                    error("expression value has no effect; assert it or remove it", e.sourceLocation());
-                }
+                checkUnread(e.expression(), e.sourceLocation(), true);
                 validateExpression(e.expression());
             } else if (s instanceof ReturnStatement r) {
                 if (r.value() != null) {

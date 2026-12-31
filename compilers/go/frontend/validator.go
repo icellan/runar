@@ -1446,7 +1446,8 @@ func isAssertCall(expr Expression) bool {
 
 // dropsComparison reports a comparison whose result is lost when e is a
 // statement, also under `!`, in `&&` / `||`, in a ternary arm or returned by a
-// method that e calls (F-0717).
+// method that e calls (F-0717). A call to a boolean built-in counts too. Calls
+// are ignored when seen is nil.
 func (ctx *validationContext) dropsComparison(e Expression, seen map[string]bool) bool {
 	switch x := e.(type) {
 	case BinaryExpr:
@@ -1461,6 +1462,12 @@ func (ctx *validationContext) dropsComparison(e Expression, seen map[string]bool
 	case TernaryExpr:
 		return ctx.dropsComparison(x.Consequent, seen) || ctx.dropsComparison(x.Alternate, seen)
 	case CallExpr:
+		if seen == nil {
+			return false
+		}
+		if builtinResult(x) == "boolean" {
+			return true
+		}
 		name := calledName(x)
 		if name == "" || seen[name] {
 			return false
@@ -1512,18 +1519,77 @@ func (ctx *validationContext) returnsComparison(body []Statement, seen map[strin
 	return false
 }
 
-// checkDroppedComparison refuses a comparison that nothing reads: a statement,
-// or `_ = ` / `let _ = ` (F-0717).
-func (ctx *validationContext) checkDroppedComparison(e Expression, loc *SourceLocation) bool {
-	if !ctx.dropsComparison(e, map[string]bool{}) {
-		return false
+// assertingBuiltins return a value but also fail the script for some arguments,
+// so a statement still checks something. So do the curve, field and Merkle ones.
+var assertingBuiltins = map[string]bool{
+	"safediv": true, "safemod": true, "pow": true, "sqrt": true, "gcd": true, "log2": true,
+	"sha256Compress": true, "sha256Finalize": true, "blake3Compress": true, "reverseBytes": true,
+	"extractPrevOutputScript": true, "currentBlockHeight": true,
+}
+
+// builtinResult is "boolean" or "value" for a built-in call whose result is all
+// it is good for, else "" (F-0717).
+func builtinResult(e Expression) string {
+	call, ok := e.(CallExpr)
+	if !ok {
+		return ""
 	}
-	msg := "comparison has no effect; did you mean assert(a == b)?"
-	if name := calledName(e); name != "" {
-		msg = fmt.Sprintf("comparison returned by '%s' has no effect; did you mean assert(%s(...))?", name, name)
+	id, ok := call.Callee.(Identifier)
+	if !ok {
+		return ""
 	}
-	ctx.addErrorWithLoc(msg, loc)
-	return true
+	sig, ok := builtinFunctions[id.Name]
+	// The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+	if !ok || sig.returnType == "void" || id.Name == "checkPreimage" || assertingBuiltins[id.Name] {
+		return ""
+	}
+	if sig.returnType == "boolean" {
+		return "boolean"
+	}
+	for _, prefix := range []string{"ec", "p256", "p384", "bb", "kb", "bn254", "merkleRoot"} {
+		if strings.HasPrefix(id.Name, prefix) && id.Name != "ecModReduce" {
+			return ""
+		}
+	}
+	return "value"
+}
+
+// guardsCall reports `a && this.f()` and `c ? this.f() : 0n`: a call that does
+// something behind a condition (F-0717).
+func (ctx *validationContext) guardsCall(e Expression) bool {
+	acts := func(x Expression) bool {
+		return ctx.guardsCall(x) || hasEffect(x) && builtinResult(x) == "" && !ctx.dropsComparison(x, map[string]bool{})
+	}
+	switch x := e.(type) {
+	case TernaryExpr:
+		return acts(x.Consequent) || acts(x.Alternate)
+	case BinaryExpr:
+		return (x.Op == "&&" || x.Op == "||") && acts(x.Right)
+	}
+	return false
+}
+
+// checkUnread refuses a result that nothing reads (F-0717): anything without an
+// effect as a statement, and a comparison or a boolean call in `_ = ` / `let _ = `.
+func (ctx *validationContext) checkUnread(e Expression, loc *SourceLocation, isStatement bool) {
+	const unusedValue = "expression value has no effect; assert it or remove it"
+	name := calledName(e)
+	switch {
+	case isStatement && ctx.guardsCall(e):
+		ctx.addErrorWithLoc("a call guarded by '&&', '||' or '? :' is not a statement; use an if statement", loc)
+	case ctx.dropsComparison(e, map[string]bool{}):
+		if name != "" {
+			ctx.addErrorWithLoc(fmt.Sprintf("result of '%s' has no effect; did you mean assert(%s(...))?", name, name), loc)
+		} else if ctx.dropsComparison(e, nil) {
+			ctx.addErrorWithLoc("comparison has no effect; did you mean assert(a == b)?", loc)
+		} else {
+			ctx.addErrorWithLoc(unusedValue, loc)
+		}
+	case isStatement && builtinResult(e) == "value":
+		ctx.addErrorWithLoc(fmt.Sprintf("result of '%s' has no effect; use it or remove it", name), loc)
+	case isStatement && !hasEffect(e):
+		ctx.addErrorWithLoc(unusedValue, loc)
+	}
 }
 
 // isBlank reports `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and
@@ -1555,12 +1621,12 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 			}
 		}
 		if isBlank(s.Name, s.SourceLocation) {
-			ctx.checkDroppedComparison(s.Init, &s.SourceLocation)
+			ctx.checkUnread(s.Init, &s.SourceLocation, false)
 		}
 		ctx.validateExpression(s.Init)
 	case AssignmentStmt:
 		if id, ok := s.Target.(Identifier); ok && isBlank(id.Name, s.SourceLocation) {
-			ctx.checkDroppedComparison(s.Value, &s.SourceLocation)
+			ctx.checkUnread(s.Value, &s.SourceLocation, false)
 		}
 		ctx.validateIndexAssignmentTarget(s)
 		ctx.validateExpression(s.Target)
@@ -1576,9 +1642,7 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 	case ForStmt:
 		ctx.validateForStatement(s)
 	case ExpressionStmt:
-		if !ctx.checkDroppedComparison(s.Expr, &s.SourceLocation) && !hasEffect(s.Expr) {
-			ctx.addErrorWithLoc("expression value has no effect; assert it or remove it", &s.SourceLocation)
-		}
+		ctx.checkUnread(s.Expr, &s.SourceLocation, true)
 		ctx.validateExpression(s.Expr)
 	case ReturnStmt:
 		if s.Value != nil {

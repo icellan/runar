@@ -649,13 +649,20 @@ keeps the script it was created with. This list is not complete.
   so it is refused, as rustc and Move refuse it. For `fn h(&self, x: Bigint) { ...; x == self.k }` write `-> bool`, or
   assert the comparison.
 - **BREAKING: a dropped comparison is refused in two more places.** A call used as a statement to a helper that returns
-  a comparison: `comparison returned by 'h' has no effect; did you mean assert(h(...))?`. And an explicit discard:
+  a comparison: `result of 'h' has no effect; did you mean assert(h(...))?`. And an explicit discard:
   `_ = a == b` in `.runar.go`, `let _ = a == b;` in `.runar.rs` and `.runar.move`. Any other discarded value still
   compiles there.
 - **BREAKING: any other statement that only computes a value is a compile error in every format:** `!ok;`, `a && b;`,
   `ok;`, `a + 1;`, `c ? x : y;`. The error is `expression value has no effect; assert it or remove it`. Calls,
-  assignments, `++` and `--` still compile as statements. A call whose result is dropped still compiles too, so
-  `checkSig(sig, pk);` without `assert` checks nothing.
+  assignments, `++` and `--` still compile as statements, except the calls below.
+- **BREAKING: `checkSig(sig, pk);` without `assert` is a compile error in every format.** It compiled to a script that
+  ignored the signature check, so anyone could spend the output. The same holds for every built-in that returns a boolean,
+  for a helper that returns one, and for `_ = runar.CheckSig(s, p)` and `let _ = check_sig(s, p);`. The error is
+  `result of 'checkSig' has no effect; did you mean assert(checkSig(...))?`.
+- **BREAKING: a statement that calls another built-in only for its value is a compile error,** such as `hash160(pk);`:
+  `result of 'hash160' has no effect; use it or remove it`. Built-ins that fail the script for some arguments, such as
+  `safediv`, `sqrt` and `ecAdd`, still compile as statements. `docs/language-reference.md` lists them.
+- **BREAKING: a call behind `&&`, `||` or `? :` is not a statement.** For `a > 1n && this.check(a);` write an `if`.
 - These rules also refuse valid host code: `_ = a == b;` and `_ = a + 1;` in Zig and `a.eq(b);` in Java. Zig's
   `_ = a;`, for an unused name, still compiles.
 - **BREAKING (Zig compiler): a loop variable whose type is not an integer is refused,** as in the six other compilers:

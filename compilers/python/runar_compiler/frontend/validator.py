@@ -48,7 +48,7 @@ from runar_compiler.frontend.loop_var_write import (
     find_loop_variable_writes,
     loop_variable_read_only_message,
 )
-from runar_compiler.frontend.typecheck import _expr_loc
+from runar_compiler.frontend.typecheck import BUILTIN_FUNCTIONS, _expr_loc
 
 
 # ---------------------------------------------------------------------------
@@ -1219,18 +1219,25 @@ class _ValidationContext:
     # Statement validation
     # -------------------------------------------------------------------
 
-    def _check_dropped_comparison(self, e: Expression, loc: SourceLocation) -> bool:
-        """Refuses a comparison that nothing reads: a statement, or ``_ = `` /
-        ``let _ = `` (F-0717)."""
-        if not _drops_comparison(e, self.contract, set()):
-            return False
+    def _check_unread(self, e: Expression, loc: SourceLocation, is_statement: bool) -> None:
+        """Refuses a result that nothing reads (F-0717): anything without an
+        effect as a statement, and a comparison or a boolean call in ``_ = `` /
+        ``let _ = ``."""
+        unused_value = "expression value has no effect; assert it or remove it"
         name = _called_name(e)
-        self._add_error(
-            "comparison has no effect; did you mean assert(a == b)?" if name is None
-            else f"comparison returned by '{name}' has no effect; did you mean assert({name}(...))?",
-            loc=loc,
-        )
-        return True
+        if is_statement and _guards_call(e, self.contract):
+            self._add_error("a call guarded by '&&', '||' or '? :' is not a statement; use an if statement", loc=loc)
+        elif _drops_comparison(e, self.contract, set()):
+            if name is not None:
+                self._add_error(f"result of '{name}' has no effect; did you mean assert({name}(...))?", loc=loc)
+            elif _drops_comparison(e, None, set()):
+                self._add_error("comparison has no effect; did you mean assert(a == b)?", loc=loc)
+            else:
+                self._add_error(unused_value, loc=loc)
+        elif is_statement and _builtin_result(e) == "value":
+            self._add_error(f"result of '{name}' has no effect; use it or remove it", loc=loc)
+        elif is_statement and not isinstance(e, _EFFECTS):
+            self._add_error(unused_value, loc=loc)
 
     def _validate_statement(self, stmt: Statement) -> None:
         # R-149: publish where we are, so a diagnostic raised from inside
@@ -1246,11 +1253,11 @@ class _ValidationContext:
                     loc=stmt.source_location,
                 )
             if _is_blank(stmt.name, stmt.source_location):
-                self._check_dropped_comparison(stmt.init, stmt.source_location)
+                self._check_unread(stmt.init, stmt.source_location, is_statement=False)
             self._validate_expression(stmt.init)
         elif isinstance(stmt, AssignmentStmt):
             if isinstance(stmt.target, Identifier) and _is_blank(stmt.target.name, stmt.source_location):
-                self._check_dropped_comparison(stmt.value, stmt.source_location)
+                self._check_unread(stmt.value, stmt.source_location, is_statement=False)
             # F-013: only a FixedArray property is index-writable. Any other
             # index target (a ByteString property, a local, a parameter) is
             # left alone by expand_fixed_arrays and anf_lower lowers it as a
@@ -1285,11 +1292,7 @@ class _ValidationContext:
         elif isinstance(stmt, ForStmt):
             self._validate_for_statement(stmt)
         elif isinstance(stmt, ExpressionStmt):
-            # F-0717: only a call, `++` or `--` does something as a statement.
-            if not self._check_dropped_comparison(stmt.expr, stmt.source_location) and not isinstance(
-                stmt.expr, (CallExpr, IncrementExpr, DecrementExpr)
-            ):
-                self._add_error("expression value has no effect; assert it or remove it", loc=stmt.source_location)
+            self._check_unread(stmt.expr, stmt.source_location, is_statement=True)
             self._validate_expression(stmt.expr)
         elif isinstance(stmt, ReturnStmt):
             if stmt.value is not None:
@@ -1777,15 +1780,20 @@ def _ends_with_assert(body: list[Statement]) -> bool:
     return False
 
 
-def _drops_comparison(e: Expression | None, contract: ContractNode, seen: set[str]) -> bool:
+def _drops_comparison(e: Expression | None, contract: ContractNode | None, seen: set[str]) -> bool:
     """A comparison whose result is lost when ``e`` is a statement, also under
     ``!``, in ``&&`` / ``||``, in a ternary arm or returned by a method that
-    ``e`` calls (F-0717)."""
+    ``e`` calls (F-0717). A call to a boolean built-in counts too. Calls are
+    ignored without ``contract``."""
     if isinstance(e, UnaryExpr):
         return e.op == "!" and _drops_comparison(e.operand, contract, seen)
     if isinstance(e, TernaryExpr):
         return _drops_comparison(e.consequent, contract, seen) or _drops_comparison(e.alternate, contract, seen)
     if isinstance(e, CallExpr):
+        if contract is None:
+            return False
+        if _builtin_result(e) == "boolean":
+            return True
         method = next((m for m in contract.methods if m.name == _called_name(e)), None)
         if method is None or method.name in seen:
             return False
@@ -1820,6 +1828,49 @@ def _returned_values(body: list[Statement]) -> list[Expression]:
         elif isinstance(s, ForStmt):
             values += _returned_values(s.body)
     return values
+
+
+#: Built-ins that return a value but also fail the script for some arguments, so
+#: a statement still checks something. So do the curve, field and Merkle ones.
+_ASSERTING_BUILTINS = frozenset({
+    "safediv", "safemod", "pow", "sqrt", "gcd", "log2", "sha256Compress", "sha256Finalize", "blake3Compress",
+    "reverseBytes", "extractPrevOutputScript", "currentBlockHeight",
+})
+
+
+def _builtin_result(e: Expression) -> str | None:
+    """``"boolean"`` or ``"value"`` for a built-in call whose result is all it is
+    good for, else None (F-0717)."""
+    if not isinstance(e, CallExpr) or not isinstance(e.callee, Identifier):
+        return None
+    name = e.callee.name
+    sig = BUILTIN_FUNCTIONS.get(name)
+    # The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+    if sig is None or sig.return_type == "void" or name == "checkPreimage":
+        return None
+    if sig.return_type == "boolean":
+        return "boolean"
+    if name in _ASSERTING_BUILTINS or (
+        name.startswith(("ec", "p256", "p384", "bb", "kb", "bn254", "merkleRoot")) and name != "ecModReduce"
+    ):
+        return None
+    return "value"
+
+
+def _guards_call(e: Expression | None, contract: ContractNode) -> bool:
+    """``a && this.f()``, ``c ? this.f() : 0n``: a call that does something
+    behind a condition (F-0717)."""
+    def acts(x: Expression | None) -> bool:
+        return _guards_call(x, contract) or (
+            isinstance(x, _EFFECTS) and _builtin_result(x) is None and not _drops_comparison(x, contract, set())
+        )
+    if isinstance(e, TernaryExpr):
+        return acts(e.consequent) or acts(e.alternate)
+    return isinstance(e, BinaryExpr) and e.op in ("&&", "||") and acts(e.right)
+
+
+#: Only a call, ``++`` or ``--`` does something as a statement (F-0717).
+_EFFECTS = (CallExpr, IncrementExpr, DecrementExpr)
 
 
 def _is_blank(name: str, loc: SourceLocation) -> bool:

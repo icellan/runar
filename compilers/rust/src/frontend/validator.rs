@@ -1840,8 +1840,9 @@ fn validate_index_assignment_target(
 
 /// A comparison whose result is lost when `e` is a statement, also under `!`,
 /// in `&&` / `||`, in a ternary arm or returned by a method that `e` calls
-/// (F-0717).
-fn drops_comparison(e: &Expression, contract: &ContractNode, seen: &mut HashSet<String>) -> bool {
+/// (F-0717). A call to a boolean built-in counts too. Calls are ignored without
+/// `contract`.
+fn drops_comparison(e: &Expression, contract: Option<&ContractNode>, seen: &mut HashSet<String>) -> bool {
     match e {
         Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, left, right, .. } => {
             drops_comparison(left, contract, seen) || drops_comparison(right, contract, seen)
@@ -1853,10 +1854,14 @@ fn drops_comparison(e: &Expression, contract: &ContractNode, seen: &mut HashSet<
             drops_comparison(consequent, contract, seen) || drops_comparison(alternate, contract, seen)
         }
         Expression::CallExpr { .. } => {
-            let Some(method) = contract.methods.iter().find(|m| Some(m.name.as_str()) == called_name(e)) else {
+            let Some(node) = contract else { return false };
+            if builtin_result(e) == Some("boolean") {
+                return true;
+            }
+            let Some(method) = node.methods.iter().find(|m| Some(m.name.as_str()) == called_name(e)) else {
                 return false;
             };
-            seen.insert(method.name.clone()) && returns_comparison(&method.body, contract, seen)
+            seen.insert(method.name.clone()) && returns_comparison(&method.body, node, seen)
         }
         _ => false,
     }
@@ -1876,7 +1881,7 @@ fn called_name(e: &Expression) -> Option<&str> {
 
 fn returns_comparison(body: &[Statement], contract: &ContractNode, seen: &mut HashSet<String>) -> bool {
     body.iter().any(|s| match s {
-        Statement::ReturnStatement { value: Some(v), .. } => drops_comparison(v, contract, seen),
+        Statement::ReturnStatement { value: Some(v), .. } => drops_comparison(v, Some(contract), seen),
         Statement::IfStatement { then_branch, else_branch, .. } => {
             returns_comparison(then_branch, contract, seen)
                 || else_branch.as_ref().is_some_and(|b| returns_comparison(b, contract, seen))
@@ -1886,18 +1891,68 @@ fn returns_comparison(body: &[Statement], contract: &ContractNode, seen: &mut Ha
     })
 }
 
-/// Refuses a comparison that nothing reads: a statement, or `_ = ` /
-/// `let _ = ` (F-0717).
-fn check_dropped_comparison(e: &Expression, loc: &SourceLocation, contract: &ContractNode, errors: &mut Vec<Diagnostic>) -> bool {
-    if !drops_comparison(e, contract, &mut HashSet::new()) {
-        return false;
+/// `Some("boolean")` or `Some("value")` for a built-in call whose result is all
+/// it is good for (F-0717). The named ones return a value but also fail the
+/// script for some arguments, so a statement still checks something. So do the
+/// curve, field and Merkle ones.
+fn builtin_result(e: &Expression) -> Option<&'static str> {
+    let Expression::CallExpr { callee, .. } = e else { return None };
+    let Expression::Identifier { name, .. } = callee.as_ref() else { return None };
+    match super::typecheck::builtin_return_type(name)? {
+        "void" => None,
+        // The rule for an unchecked preimage refuses a dropped checkPreimage(...).
+        "boolean" => (name != "checkPreimage").then_some("boolean"),
+        _ => {
+            let asserts = matches!(name.as_str(), "safediv" | "safemod" | "pow" | "sqrt" | "gcd" | "log2" | "sha256Compress"
+                | "sha256Finalize" | "blake3Compress" | "reverseBytes" | "extractPrevOutputScript" | "currentBlockHeight")
+                || (["ec", "p256", "p384", "bb", "kb", "bn254", "merkleRoot"].iter().any(|p| name.starts_with(p))
+                    && name != "ecModReduce");
+            (!asserts).then_some("value")
+        }
     }
-    let msg = match called_name(e) {
-        Some(name) => format!("comparison returned by '{name}' has no effect; did you mean assert({name}(...))?"),
-        None => "comparison has no effect; did you mean assert(a == b)?".to_string(),
+}
+
+/// Only a call, `++` or `--` does something as a statement (F-0717).
+fn has_effect(e: &Expression) -> bool {
+    matches!(e, Expression::CallExpr { .. } | Expression::IncrementExpr { .. } | Expression::DecrementExpr { .. })
+}
+
+/// `a && this.f()`, `c ? this.f() : 0n`: a call that does something behind a
+/// condition (F-0717).
+fn guards_call(e: &Expression, contract: &ContractNode) -> bool {
+    let acts = |x: &Expression| {
+        guards_call(x, contract)
+            || (has_effect(x) && builtin_result(x).is_none() && !drops_comparison(x, Some(contract), &mut HashSet::new()))
+    };
+    match e {
+        Expression::TernaryExpr { consequent, alternate, .. } => acts(consequent) || acts(alternate),
+        Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, right, .. } => acts(right),
+        _ => false,
+    }
+}
+
+/// Refuses a result that nothing reads (F-0717): anything without an effect as
+/// a statement, and a comparison or a boolean call in `_ = ` / `let _ = `.
+fn check_unread(e: &Expression, loc: &SourceLocation, contract: &ContractNode, is_statement: bool, errors: &mut Vec<Diagnostic>) {
+    const UNUSED_VALUE: &str = "expression value has no effect; assert it or remove it";
+    let msg = if is_statement && guards_call(e, contract) {
+        "a call guarded by '&&', '||' or '? :' is not a statement; use an if statement".to_string()
+    } else if drops_comparison(e, Some(contract), &mut HashSet::new()) {
+        match called_name(e) {
+            Some(name) => format!("result of '{name}' has no effect; did you mean assert({name}(...))?"),
+            None if drops_comparison(e, None, &mut HashSet::new()) => {
+                "comparison has no effect; did you mean assert(a == b)?".to_string()
+            }
+            None => UNUSED_VALUE.to_string(),
+        }
+    } else if is_statement && builtin_result(e) == Some("value") {
+        format!("result of '{}' has no effect; use it or remove it", called_name(e).unwrap_or_default())
+    } else if is_statement && !has_effect(e) {
+        UNUSED_VALUE.to_string()
+    } else {
+        return;
     };
     errors.push(Diagnostic::error(msg, Some(loc.clone())));
-    true
 }
 
 /// `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move parsers
@@ -1911,7 +1966,7 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
     match stmt {
         Statement::VariableDecl { name, var_type, init, source_location, .. } => {
             if is_blank(name, source_location) {
-                check_dropped_comparison(init, source_location, contract, errors);
+                check_unread(init, source_location, contract, false, errors);
             }
             if let Some(TypeNode::FixedArray { .. }) = var_type {
                 errors.push(Diagnostic::error(
@@ -1926,7 +1981,7 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
         }
         Statement::Assignment { target, value, source_location } => {
             if matches!(target, Expression::Identifier { name, .. } if is_blank(name, source_location)) {
-                check_dropped_comparison(value, source_location, contract, errors);
+                check_unread(value, source_location, contract, false, errors);
             }
             validate_index_assignment_target(target, source_location, contract, errors);
             validate_expression(target, errors);
@@ -2005,12 +2060,7 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             }
         }
         Statement::ExpressionStatement { expression, source_location } => {
-            // F-0717: only a call, `++` or `--` does something as a statement.
-            let has_effect = matches!(expression, Expression::CallExpr { .. }
-                | Expression::IncrementExpr { .. } | Expression::DecrementExpr { .. });
-            if !check_dropped_comparison(expression, source_location, contract, errors) && !has_effect {
-                errors.push(Diagnostic::error("expression value has no effect; assert it or remove it", Some(source_location.clone())));
-            }
+            check_unread(expression, source_location, contract, true, errors);
             validate_expression(expression, errors);
         }
         Statement::ReturnStatement { value, .. } => {

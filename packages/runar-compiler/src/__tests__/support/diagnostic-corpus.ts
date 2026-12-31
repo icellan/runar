@@ -1381,7 +1381,7 @@ class Unused extends SmartContract {
   },
   {
     // F-0717: on every surface.
-    target: "comparison returned by '*' has no effect; did you mean assert(*(...))?",
+    target: "result of '*' has no effect; did you mean assert(*(...))?",
     name: 'unused-returned-comparison',
     fileName: 'Unused.runar.ts',
     source: `import { SmartContract, assert } from 'runar-lang';
@@ -1393,6 +1393,39 @@ class Unused extends SmartContract {
     assert(a > 0n);
   }
   private same(x: bigint): boolean { return x === this.k; }
+}
+`,
+  },
+  {
+    // F-0717: on every surface.
+    target: "result of '*' has no effect; use it or remove it",
+    name: 'unused-builtin-value',
+    fileName: 'Unused.runar.ts',
+    source: `import { SmartContract, assert, abs } from 'runar-lang';
+class Unused extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(a: bigint) {
+    abs(a);
+    assert(a > 0n);
+  }
+}
+`,
+  },
+  {
+    // F-0717: on every surface.
+    target: "a call guarded by '&&', '||' or '? :' is not a statement; use an if statement",
+    name: 'guarded-call',
+    fileName: 'Unused.runar.ts',
+    source: `import { SmartContract, assert, abs } from 'runar-lang';
+class Unused extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(a: bigint) {
+    a > 1n && this.check(a);
+    assert(a > 0n);
+  }
+  private check(x: bigint) { assert(x > this.k); }
 }
 `,
   },

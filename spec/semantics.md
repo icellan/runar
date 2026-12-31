@@ -382,7 +382,7 @@ The loop variable `i` is substituted with the concrete iteration value in each u
     <e;, env, sigma>  ==>  <env, sigma>
 ```
 
-`e` MUST be a call, `++` or `--`. Any other expression has no effect here and is refused (`spec/grammar.md`, F-0717).
+`e` MUST be a call that does something besides returning a value, `++` or `--`. Any other expression has no effect here and is refused (`spec/grammar.md`, F-0717).
 
 ### 4.6 Return Statement
 

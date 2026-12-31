@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.js';
+import { buildSourceTiers, judge, compileHex, REPO, type Tier } from './tier-harness.js';
 
 /**
  * F-0717: an expression used as a statement (`a == b;`, `!ok;`, `ok;`) checks
@@ -13,8 +14,9 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
  * recorded script. The kept ones hold a return value, a call or a discard of a
  * bare name. `REFUSED_HELPER` holds comparisons that a helper drops or returns
  * to a call that drops them.
- * Does not prove: anything about a call whose result is dropped
- * (`within(a, 1n, 5n);`), which compiles.
+ * All seven CLIs sort every built-in the same way: refused or allowed alone.
+ * Does not prove: that this sorting is right; `f0717-dropped-builtin.test.ts` in
+ * runar-compiler checks that against the code generator.
  */
 const WANT = 'comparison has no effect; did you mean assert(a == b)?';
 const WANT_VALUE = 'expression value has no effect; assert it or remove it';
@@ -125,7 +127,7 @@ const REFUSED: Array<[ext: string, stmt: string]> = [
 /** Statements that hold no dropped comparison and still do nothing. */
 const REFUSED_VALUE: Array<[ext: string, stmt: string]> = [
   ['ts', 'a;'], ['ts', '(a);'], ['ts', 'this.k;'], ['ts', 'a + 1n;'], ['ts', '-a;'], ['ts', '1n;'], ['ts', 'true;'],
-  ['ts', '!within(a, 1n, 5n);'], ['ts', 'within(a, 1n, 5n) && within(a, 2n, 5n);'], ['ts', 'a > 1n ? a : this.k;'],
+  ['ts', '!within(a, 1n, 5n);'], ['ts', 'within(a, 1n, 5n) && within(a, 2n, 5n);'], ['ts', 'this.k > 1n ? within(a, 1n, 5n) : true;'], ['ts', 'a > 1n ? a : this.k;'],
   ['ts', 'if (a > 1n) { a; }'], ['ts', 'for (let i = 0n; i < 2n; i++) { i; }'],
   ['sol', 'a;'], ['sol', '!within(a, 1, 5);'], ['sol', 'a + 1;'],
   ['move', 'a;'], ['move', '!within(a, 1, 5);'], ['move', 'a + 1;'],
@@ -145,7 +147,7 @@ function withHelper(ext: string, stmt: string, helper: string): string {
 }
 
 const RB_HELPER = '  private\n  params x: Bigint\n  def same(x)\n    x == @k\n  end\n';
-const RETURNED = "comparison returned by 'same' has no effect; did you mean assert(same(...))?";
+const RETURNED = "result of 'same' has no effect; did you mean assert(same(...))?";
 
 /** A helper whose last comparison nothing reads. Without a return type it is a statement on .rs and .move. */
 const REFUSED_HELPER: Array<[want: string, name: string, src: string]> = [
@@ -182,6 +184,52 @@ const REFUSED_HELPER: Array<[want: string, name: string, src: string]> = [
   [RETURNED, 'java: same(a);', withHelper('java', 'same(a);', '    boolean same(Bigint x) { return x.eq(this.k); }\n')],
 ];
 
+/** unlock(a) becomes unlock(a, s, p) with a signature and a public key. */
+const SIG_PARAMS: Record<string, [from: string, to: string]> = {
+  ts: ['unlock(a: bigint)', 'unlock(a: bigint, s: Sig, p: PubKey)'],
+  sol: ['unlock(int a)', 'unlock(int a, Sig s, PubKey p)'],
+  move: ['a: bigint)', 'a: bigint, s: Sig, p: PubKey)'],
+  go: ['a runar.Int)', 'a runar.Int, s runar.Sig, p runar.PubKey)'],
+  rs: ['a: Bigint)', 'a: Bigint, s: &Sig, p: &PubKey)'],
+  py: ['unlock(self, a: Bigint)', 'unlock(self, a: Bigint, s: Sig, p: PubKey)'],
+  zig: ['a: i64)', 'a: i64, s: runar.Sig, p: runar.PubKey)'],
+  rb: ['runar_public a: Bigint\n  def unlock(a)', 'runar_public a: Bigint, s: Sig, p: PubKey\n  def unlock(a, s, p)'],
+  java: ['unlock(Bigint a)', 'unlock(Bigint a, Sig s, PubKey p)'],
+};
+const signed = (ext: string, stmt: string): string => {
+  const [from, to] = SIG_PARAMS[ext]!;
+  const src = CONTRACT[ext]!(stmt);
+  if (src.split(from).length !== 2) throw new Error(`no single '${from}' in the .runar.${ext} contract`);
+  return src.replace(from, to);
+};
+const DROPPED = (name: string): string => `result of '${name}' has no effect; did you mean assert(${name}(...))?`;
+const DROPPED_VALUE = (name: string): string => `result of '${name}' has no effect; use it or remove it`;
+const GUARDED = "a call guarded by '&&', '||' or '? :' is not a statement; use an if statement";
+
+/** A built-in that only returns a value, used as a statement: anyone could spend past `checkSig(s, p);`. */
+const REFUSED_BUILTIN: Array<[want: string, name: string, src: string]> = [
+  ...([['ts', 'checkSig(s, p);'], ['sol', 'checkSig(s, p);'], ['move', 'check_sig(s, p);'], ['go', 'runar.CheckSig(s, p)'],
+    ['go', '_ = runar.CheckSig(s, p)'], ['rs', 'check_sig(s, p);'], ['rs', 'let _ = check_sig(s, p);'], ['py', 'check_sig(s, p)'],
+    ['zig', 'runar.checkSig(s, p);'], ['zig', '_ = runar.checkSig(s, p);'], ['rb', 'check_sig(s, p)'], ['java', 'checkSig(s, p);'],
+  ] as const).map(([ext, stmt]): [string, string, string] => [DROPPED('checkSig'), `${ext}: ${stmt}`, signed(ext, stmt)]),
+  ...([['ts', 'abs(a);'], ['sol', 'abs(a);'], ['move', 'abs(a);'], ['go', 'runar.Abs(a)'], ['rs', 'abs(a);'], ['py', 'abs(a)'],
+    ['zig', '_ = runar.abs(a);'], ['rb', 'abs(a)'], ['java', 'abs(a);'],
+  ] as const).map(([ext, stmt]): [string, string, string] => [DROPPED_VALUE('abs'), `${ext}: ${stmt}`, CONTRACT[ext]!(stmt)]),
+  [DROPPED('checkSig'), 'ts: checkSig(s, p); in an if', signed('ts', 'if (a > 1n) { checkSig(s, p); }')],
+  [DROPPED('auth'), 'ts: this.auth(s, p); that returns checkSig(...)', signed('ts', 'this.auth(s, p);')
+    .replace(/\}\n$/, '  private auth(x: Sig, y: PubKey): boolean { return checkSig(x, y); }\n}\n')],
+  // A bare call is the built-in, not the public method of that name, so it drops OP_CHECKSIG.
+  [DROPPED('checkSig'), 'ts: checkSig(s, p); next to a public checkSig', signed('ts', 'checkSig(s, p);')
+    .replace(/\}\n$/, '  public checkSig(x: Sig, y: PubKey) { assert(this.k > 0n); }\n}\n')],
+  [DROPPED('checkSig'), 'py: check_sig(s, p) next to a public check_sig',
+    signed('py', 'check_sig(s, p)') + '\n    @public\n    def check_sig(self, x: Sig, y: PubKey):\n        assert_(self.k > 0)\n'],
+  [DROPPED('checkSig'), 'go: runar.CheckSig(s, p) next to a public CheckSig',
+    signed('go', 'runar.CheckSig(s, p)') + 'func (c *C) CheckSig(x runar.Sig, y runar.PubKey) {\n\trunar.Assert(c.K > 0)\n}\n'],
+  [GUARDED, 'ts: a > 1n && this.gt(a);', withHelper('ts', 'a > 1n && this.gt(a);', '  private gt(x: bigint) { assert(x > 1n); }\n')],
+  [GUARDED, 'ts: a > 1n ? this.gt(a) : this.gt(1n);',
+    withHelper('ts', 'a > 1n ? this.gt(a) : this.gt(1n);', '  private gt(x: bigint) { assert(x > 1n); }\n')],
+];
+
 /** A loop variable whose declared type cannot hold its integer start. */
 const LOOPS: Array<[ext: string, loop: string, bad: string, good: string[]]> = [
   ['ts', 'for (let i: TYPE = 0n; i < 2n; i++) { assert(a > 1n); }', 'boolean', ['bigint']],
@@ -211,6 +259,7 @@ const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
   ['zig discard of a bare name', 'zig', CONTRACT.zig!('_ = a;'), '00a0'],
   ['go discard of a bare name', 'go', CONTRACT.go!('_ = a'), '767c00a077'],
   ['rs discard of a bare name', 'rs', CONTRACT.rs!('let _ = a;'), '767c00a077'],
+  ['ts built-in that asserts', 'ts', CONTRACT.ts!('safediv(a, 3n);'), '7653769269967c00a077'],
   ['zig signed types other than i64', 'zig', CONTRACT.zig!('const b: i32 = a; runar.assert(self.same(b) == self.k);')
     .replace('k: i64,', 'k: runar.Readonly(i32),').replace(/\};\n$/, '    fn same(self: *const C, x: Bigint) isize { _ = self; return x; }\n};\n'), '76009d00a0'],
   ['ts local named _', 'ts', CONTRACT.ts!('const _ = a === this.k; assert(_);'), '76009d00a0'],
@@ -243,7 +292,7 @@ describe('F-0717: an expression statement without an effect is refused', () => {
     [WANT, 'ts', 'k === 3n; in the constructor', inConstructor],
     ...REFUSED_VALUE.map(([ext, stmt]) => [WANT_VALUE, ext, stmt] as [string, string, string]),
     [WANT_VALUE, 'ts', 'k; in the constructor', inConstructor.replace('k === 3n;', 'k;')],
-    ...REFUSED_HELPER.map(([want, name, src]) => [want, name.split(':')[0]!, name, src] as [string, string, string, string]),
+    ...[...REFUSED_HELPER, ...REFUSED_BUILTIN].map(([want, name, src]) => [want, name.split(':')[0]!, name, src] as [string, string, string, string]),
   ];
   for (const [want, ext, stmt, src] of refused) {
     it(`.runar.${ext}: ${stmt}`, () => {
@@ -288,4 +337,21 @@ describe('F-0717: an expression statement without an effect is refused', () => {
       expect(each((t) => compileHex(t, path))).toEqual(each(() => hex));
     }, 900_000);
   }
+
+  it('every tier sorts every built-in the same way', () => {
+    const table = readFileSync(join(REPO, 'packages/runar-compiler/src/passes/03-typecheck.ts'), 'utf8')
+      .split('const BUILTIN_FUNCTIONS')[1]!.split('\n]);')[0]!;
+    const names = [...table.matchAll(/\['(\w+)',\s*\{ params: /g)].map((m) => m[1]!);
+    expect(names.length).toBeGreaterThan(100);
+    const path = write('ts', CONTRACT.ts!(names.map((n) => `${n}(a);`).join('\n')));
+    const refused = each((t) => {
+      const run = spawnSync(t.cmd!, [...t.prefix, ...t.argsFor(path)], { cwd: t.cwd, encoding: 'utf8' });
+      return [...`${run.stdout}${run.stderr}`.matchAll(/result of '(\w+)' has no effect/g)].map((m) => m[1]!).sort();
+    });
+    expect(refused.ts).toEqual(expect.arrayContaining(['checkSig', 'sha256', 'blake3Hash', 'ecModReduce', 'ecOnCurve']));
+    for (const name of ['reverseBytes', 'ecNegate', 'bbFieldAdd', 'merkleRootSha256', 'assert']) {
+      expect(refused.ts).not.toContain(name);
+    }
+    expect(refused).toEqual(each(() => refused.ts!));
+  }, 300_000);
 });
