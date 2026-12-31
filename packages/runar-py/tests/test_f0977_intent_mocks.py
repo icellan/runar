@@ -74,3 +74,19 @@ def test_the_locktime_and_sequence_setters():
     finally:
         runar.set_mock_locktime(0)
         runar.set_mock_sequence(0xFFFFFFFE)
+
+
+def test_a_mock_left_set():
+    """Leaves every mock set. The conftest fixture resets them for the next test."""
+    runar.set_mock_locktime(7)
+    runar.set_mock_sequence(8)
+    runar.set_mock_prev_output_script(2, b'x')
+    runar.set_mock_serialised_outputs(b'y')
+    runar.set_mock_continuation_amount(9)
+
+
+def test_a_mock_left_set_does_not_reach_the_next_test():
+    # The setters return the previous value.
+    assert (runar.set_mock_locktime(0), runar.set_mock_sequence(0), runar.set_mock_prev_output_script(2, b''),
+            runar.set_mock_serialised_outputs(b''), runar.set_mock_continuation_amount(0)) == (
+        0, 0xFFFFFFFE, b'', b'', 10000)

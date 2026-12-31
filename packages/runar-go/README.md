@@ -1100,7 +1100,7 @@ func ExtractSequence(p SigHashPreimage) int64
 func ExtractVersion(p SigHashPreimage) int64
 ```
 
-Test-mode preimage accessors. They ignore the preimage and return mock values (`ExtractAmount` 10000, `ExtractVersion` 1, `ExtractLocktime` 0 or what `SetMockLocktime` set, `ExtractSequence` 0xfffffffe or what `SetMockSequence` set, `ExtractOutpoint` 36 zero bytes, `ExtractScriptCode` empty, and fixed hashes for `ExtractHashPrevouts` / `ExtractHashSequence`), with one exception: `ExtractOutputHash` reads the 32-byte hashOutputs field from the end of the preimage you pass, and returns 32 zero bytes when the preimage is shorter than 40 bytes. `ExtractPrevOutputScript` returns the script set with `SetMockPrevOutputScript` and panics when it does not hash to the expected value. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
+Test-mode preimage accessors. They ignore the preimage and return placeholder values, not those of a real transaction (`ExtractAmount` 10000, `ExtractVersion` 1, `ExtractLocktime` 0 or what `SetMockLocktime` set, `ExtractSequence` 0xfffffffe or what `SetMockSequence` set, `ExtractOutpoint` 36 zero bytes, `ExtractScriptCode` empty, and fixed hashes for `ExtractHashPrevouts` / `ExtractHashSequence`), with one exception: `ExtractOutputHash` reads the 32-byte hashOutputs field from the end of the preimage you pass, and returns 32 zero bytes when the preimage is shorter than 40 bytes. `ExtractPrevOutputScript` returns the script set with `SetMockPrevOutputScript` and panics when it does not hash to the expected value. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
 
 #### `ExtractConstructorArgs`
 

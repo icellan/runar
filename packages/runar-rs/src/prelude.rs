@@ -588,6 +588,9 @@ thread_local! {
 
 /// Returns 0 in test mode, unless a test has set another value with
 /// [`set_mock_locktime`].
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extract_locktime(_p: &[u8]) -> Int {
     MOCK_LOCKTIME.with(|c| c.get())
 }
@@ -600,6 +603,9 @@ pub fn set_mock_locktime(locktime: Int) -> Int {
 
 /// Returns 10000 in test mode — the mock input amount every other tier's
 /// `extract_amount` stub returns, and the default of [`continuation_amount`].
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extract_amount(_p: &[u8]) -> Int {
     10000
 }
@@ -611,6 +617,9 @@ pub fn extract_amount(_p: &[u8]) -> Int {
 /// interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
 /// one value that makes a #131 finality guard fail off-chain and makes
 /// nLockTime a consensus no-op on-chain (W7).
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extract_sequence(_p: &[u8]) -> Int {
     MOCK_SEQUENCE.with(|c| c.get())
 }

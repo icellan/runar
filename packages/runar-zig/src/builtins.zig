@@ -350,6 +350,9 @@ pub fn extractOutputHash(preimage: base.SigHashPreimage) base.Sha256 {
     return dupeBytes(&extracted.bytes);
 }
 
+/// Reads nLockTime from the preimage. For an absent or malformed preimage it returns
+/// 0, a placeholder: a passing native test then says nothing about the real
+/// transaction's value (docs/testing-guide.md).
 pub fn extractLocktime(preimage: base.SigHashPreimage) base.Bigint {
     const extracted = bsvz.transaction.extractLocktime(preimage) catch return 0;
     return extracted;
@@ -357,6 +360,9 @@ pub fn extractLocktime(preimage: base.SigHashPreimage) base.Bigint {
 
 /// Returns 10000 in test mode — the mock input amount every other tier's
 /// `extractAmount` stub returns, and the default of `continuationAmount`.
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extractAmount(preimage: base.SigHashPreimage) base.Bigint {
     _ = preimage;
     return 10000;
@@ -369,6 +375,9 @@ pub fn extractAmount(preimage: base.SigHashPreimage) base.Bigint {
 /// interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
 /// one value that makes a #131 finality guard fail off-chain and makes
 /// nLockTime a consensus no-op on-chain (W7).
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extractSequence(preimage: base.SigHashPreimage) base.Bigint {
     _ = preimage;
     return mock_sequence;

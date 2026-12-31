@@ -780,6 +780,9 @@ var (
 
 // ExtractLocktime returns 0 in test mode, unless a test has set another value
 // with SetMockLocktime.
+//
+// A placeholder: no preimage is read, so a passing native test says nothing about
+// the real transaction's value (docs/testing-guide.md).
 func ExtractLocktime(p SigHashPreimage) int64 { return mockLocktime }
 
 // SetMockLocktime sets what ExtractLocktime and CurrentBlockHeight return in
@@ -807,6 +810,9 @@ func ExtractOutputHash(p SigHashPreimage) Sha256Digest {
 }
 
 // ExtractAmount returns 10000 in test mode.
+//
+// A placeholder: no preimage is read, so a passing native test says nothing about
+// the real transaction's value (docs/testing-guide.md).
 func ExtractAmount(p SigHashPreimage) int64 { return 10000 }
 
 // ExtractVersion returns 1 in test mode.
@@ -819,6 +825,9 @@ func ExtractVersion(p SigHashPreimage) int64 { return 1 }
 // interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
 // one value that makes a #131 finality guard fail off-chain and makes
 // nLockTime a consensus no-op on-chain (W7).
+//
+// A placeholder: no preimage is read, so a passing native test says nothing about
+// the real transaction's value (docs/testing-guide.md).
 func ExtractSequence(p SigHashPreimage) int64 { return mockSequence }
 
 // SetMockSequence sets what ExtractSequence returns in test mode and returns a
@@ -874,6 +883,17 @@ func SetMockSerialisedOutputs(outputs ByteString) (restore func()) {
 	prev := mockSerialisedOutputs
 	mockSerialisedOutputs = outputs
 	return func() { mockSerialisedOutputs = prev }
+}
+
+// ResetMocks undoes every SetMock* call. The mock values are process globals, so a
+// test that sets one restores it with the returned func or with
+// t.Cleanup(runar.ResetMocks); otherwise later tests see it.
+func ResetMocks() {
+	mockLocktime = 0
+	mockSequence = 0xfffffffe
+	mockPrevOutputScripts = map[int64]ByteString{}
+	mockSerialisedOutputs = ""
+	mockContinuationAmount = 10000
 }
 
 // ExtractPrevOutputScript is the native form of the cross-input

@@ -97,7 +97,8 @@ keeps the script it was created with. This list is not complete.
   assertion of the compiled script on a witness the test sets, as Zig already did,
   and fail without one. They used to return an empty value, do nothing, or return
   0. The other extractors in Go, Rust, Python, Ruby and Zig still return their
-  documented fixed test values.
+  documented fixed test values; the documentation now calls amount, nLockTime and
+  nSequence placeholders. Go `ResetMocks` and Python `reset_mocks` undo every mock setter.
 - **F-1190: nLockTime and nSequence can be set in native tests.** Go
   `SetMockLocktime` / `SetMockSequence`, Rust and Python `set_mock_locktime` /
   `set_mock_sequence`, Ruby `Runar::Builtins.mock_locktime` / `mock_sequence`, Zig

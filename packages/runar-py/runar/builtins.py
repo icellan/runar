@@ -610,7 +610,10 @@ _mock_sequence = 0xfffffffe
 
 def extract_locktime(preimage: bytes) -> int:
     """Returns 0 in test mode, unless a test has set another value with
-    ``set_mock_locktime``."""
+    ``set_mock_locktime``.
+
+    A placeholder: no preimage is read, so a passing native test says nothing about
+    the real transaction's value (docs/testing-guide.md)."""
     return _mock_locktime
 
 
@@ -644,6 +647,10 @@ def extract_output_hash(preimage) -> bytes:
     return b'\x00' * 32
 
 def extract_amount(preimage: bytes) -> int:
+    """Returns 10000 in test mode.
+
+    A placeholder: no preimage is read, so a passing native test says nothing about
+    the real transaction's value (docs/testing-guide.md)."""
     return 10000
 
 def extract_version(preimage: bytes) -> int:
@@ -657,6 +664,9 @@ def extract_sequence(preimage: bytes) -> int:
     interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
     one value that makes a #131 finality guard fail off-chain and makes
     nLockTime a consensus no-op on-chain (W7).
+
+    A placeholder: no preimage is read, so a passing native test says nothing about
+    the real transaction's value (docs/testing-guide.md).
     """
     return _mock_sequence
 
@@ -724,6 +734,17 @@ def set_mock_serialised_outputs(outputs: bytes) -> bytes:
     global _mock_serialised_outputs
     prev, _mock_serialised_outputs = _mock_serialised_outputs, _as_bytes(outputs)
     return prev
+
+
+def reset_mocks() -> None:
+    """Undo every ``set_mock_*`` call. The mock values are module globals, so call
+    this between tests (an autouse pytest fixture does); otherwise a value that one
+    test sets reaches later tests."""
+    set_mock_locktime(0)
+    set_mock_sequence(0xfffffffe)
+    _mock_prev_output_scripts.clear()
+    set_mock_serialised_outputs(b'')
+    set_mock_continuation_amount(10000)
 
 
 def extract_prev_output_script(input_index: int, expected_script_hash, prefix_len: int | None = None) -> bytes:

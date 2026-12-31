@@ -748,6 +748,10 @@ The preimage extractors of the native tiers return fixed test values, whatever t
 
 The intent intrinsics make the assertion of the compiled script on that value, so they fail when a test sets nothing. Only Java also checks the outputs against the preimage's hashOutputs. In Java every extractor throws `IllegalStateException` when the call has no preimage.
 
+**In Go, Rust, Python, Ruby and Zig the amount, nLockTime and nSequence are placeholders.** `extractAmount` returns 10000, `extractLocktime` 0 and `extractSequence` 0xfffffffe unless a test sets another value; Zig alone reads nLockTime from a well-formed preimage. The extractors do not refuse a call without a preimage. A native test that passes on these values does not show that the compiled contract accepts, or refuses, a real transaction with other values: set the value in the test, and cover the rule with `TestContract`, `ScriptVM` or a regtest spend.
+
+In Go and Python the values above are process globals. Undo them after each test: `t.Cleanup(runar.ResetMocks)` in Go, or an autouse pytest fixture that calls `runar.reset_mocks()` in Python.
+
 ### What is mocked vs. real in the interpreter
 
 | Builtin | Behavior in interpreter | Notes |

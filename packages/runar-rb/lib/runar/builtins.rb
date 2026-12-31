@@ -479,6 +479,9 @@ module Runar
 
     # Returns 0 in test mode, unless a test has set
     # Runar::Builtins.mock_locktime.
+    #
+    # A placeholder: no preimage is read, so a passing native test says nothing about
+    # the real transaction's value (docs/testing-guide.md).
     def extract_locktime(_preimage)
       Builtins.mock_locktime
     end
@@ -500,6 +503,10 @@ module Runar
       end
     end
 
+    # Returns 10000 in test mode.
+    #
+    # A placeholder: no preimage is read, so a passing native test says nothing about
+    # the real transaction's value (docs/testing-guide.md).
     def extract_amount(_preimage)
       10_000
     end
@@ -516,6 +523,9 @@ module Runar
     # interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
     # one value that makes a #131 finality guard fail off-chain and makes
     # nLockTime a consensus no-op on-chain (W7).
+    #
+    # A placeholder: no preimage is read, so a passing native test says nothing about
+    # the real transaction's value (docs/testing-guide.md).
     def extract_sequence(_preimage)
       Builtins.mock_sequence
     end

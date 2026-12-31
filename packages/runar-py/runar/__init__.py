@@ -20,7 +20,7 @@ from runar.builtins import (
     extract_prev_output_script, require_output_p2pkh, current_block_height,
     continuation_amount, set_mock_continuation_amount,
     set_mock_locktime, set_mock_sequence,
-    set_mock_prev_output_script, set_mock_serialised_outputs,
+    set_mock_prev_output_script, set_mock_serialised_outputs, reset_mocks,
     num2bin, bin2num, pack, unpack, int_to_str, cat, substr, split, left, right, reverse_bytes, len_,
     to_byte_string, build_change_output, exit,
     verify_rabin_sig,
@@ -131,7 +131,7 @@ __all__ = [
     # N-027: test-mode knob for continuation_amount()
     'set_mock_continuation_amount',
     'set_mock_locktime', 'set_mock_sequence',
-    'set_mock_prev_output_script', 'set_mock_serialised_outputs',
+    'set_mock_prev_output_script', 'set_mock_serialised_outputs', 'reset_mocks',
     # Binary utilities
     'num2bin', 'bin2num', 'pack', 'unpack', 'int_to_str', 'cat', 'substr',
     'split', 'left', 'right', 'reverse_bytes', 'len_', 'to_byte_string', 'build_change_output',

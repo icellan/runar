@@ -75,3 +75,19 @@ func TestF0977_IntentMocksAssertWhatTheScriptAsserts(t *testing.T) {
 		t.Error("the mocks were not restored")
 	}
 }
+
+// ResetMocks undoes every SetMock* call, so a test that forgets to restore one
+// value cannot change the result of a later test.
+func TestF0977_ResetMocks(t *testing.T) {
+	defer ResetMocks()
+	SetMockLocktime(7)
+	SetMockSequence(8)
+	SetMockPrevOutputScript(2, "x")
+	SetMockSerialisedOutputs("y")
+	SetMockContinuationAmount(9)
+	ResetMocks()
+	if ExtractLocktime("") != 0 || ExtractSequence("") != 0xfffffffe || ContinuationAmount() != 10000 ||
+		mockPrevOutputScripts[2] != "" || mockSerialisedOutputs != "" {
+		t.Error("a mock value is left after ResetMocks")
+	}
+}
