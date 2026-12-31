@@ -162,7 +162,7 @@ describe('N-251 negate-cancel rewrite agrees with the adder on (x, 0)', () => {
       };
       for (const [mode, scripts] of Object.entries(modes)) {
         it(`${mode}: every input class gets the pinned answer`, () => {
-          const got: Record<string, Outcome> = {};
+          const got: Record<string, Outcome | 'other'> = {};
           for (const [name, q] of Object.entries(INPUTS)) got[name] = outcome(scripts, q);
           expect(got).toEqual(EXPECTED);
         });

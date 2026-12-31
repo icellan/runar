@@ -115,7 +115,7 @@ describe('N-104 EC optimizer identity rewrites keep the replaced builtin\'s oper
       const modes = { optimized: build(), unoptimized: build({ disableEcOptimizer: true }) };
       for (const [mode, c] of Object.entries(modes)) {
         it(`${mode}: every input class gets the pinned answer`, () => {
-          const got: Record<string, Outcome> = {};
+          const got: Record<string, Outcome | 'other'> = {};
           for (const [name, q] of Object.entries(INPUTS)) got[name] = outcome(c.eq, c.ne, q);
           expect(got).toEqual(table);
         });
