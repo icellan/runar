@@ -42,10 +42,10 @@
  * The comparison row is the milder one: OP_EQUAL over a value the script
  * treats as a number is OVER-STRICT, so a witness that encodes the same
  * number with different bytes is rejected. Executed below. Honest bound, same
- * as N-054's: a node applying SCRIPT_VERIFY_MINIMALDATA would abort the
- * OP_NUMEQUAL over that same non-minimal operand rather than accept it, so on
- * a standard relay path both opcodes end in "spend fails" — the defect is
- * semantic and cross-tier rather than a live fund loss.
+ * as N-054's: in a version-1 transaction the minimal-encoding rule aborts the
+ * OP_NUMEQUAL over that same non-minimal operand, so there both opcodes end in
+ * "spend fails". The spender chooses nVersion, and version > 1 is exempt from
+ * the rule (see `consensus-spend.ts`), so that bound does not protect a UTXO.
  *
  * TypeScript is the MINORITY and TypeScript is RIGHT. The fix moves six tiers,
  * not one, and the argument is the type system, not the headcount.

@@ -10,7 +10,8 @@
  *       - unary `-`           -> OP_NEGATE
  *       - `++` / `--`         -> OP_ADD / OP_SUB with 1
  *       - ByteString `d[i]`   -> `i` is OP_SPLIT's position operand
- *     Each of them decodes with fRequireMinimal on a node and aborts.
+ *     Each of them decodes with fRequireMinimal and aborts in a version-1
+ *     transaction (version > 1 is exempt, see `consensus-spend.ts`).
  *
  *     `sha256Finalize`'s msgBitLen is the deliberate counter-example: the
  *     codegen feeds it ONLY to `9 OP_NUM2BIN`, whose VALUE operand is
