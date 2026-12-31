@@ -16,10 +16,12 @@ Zig syntax conventions used in Runar contracts:
   - ``runar.builtin()`` calls lowered to bare builtin identifiers
   - ``and``/``or`` keywords map to ``&&``/``||``
   - ``while (cond) : (update) { body }`` for bounded loops
-  - ``@divTrunc(a, b)`` → ``/``, ``@mod(a, b)`` → ``%``, etc.
+  - ``@divTrunc(a, b)`` → ``/``, ``@mod(a, b)`` → ``((a % b) + b) % b``, etc.
 """
 
 from __future__ import annotations
+
+import copy
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 
@@ -531,6 +533,9 @@ class _ZigParser:
         self._errors: list[str] = []
         # N-448: token indexes of string literals whose bare use is legal.
         self._bare_literal_ok: set[int] = set()
+        # F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+        # which must hold neither.
+        self._call_count = 0
         self._contract_name = "UnnamedContract"
         self._parent_class = "SmartContract"
         self._properties: list[PropertyNode] = []
@@ -1654,16 +1659,25 @@ class _ZigParser:
 
             if builtin_name in ("divTrunc", "mod"):
                 self._expect(TOK_LPAREN, "(")
-                start = self._loc()
                 left = self._parse_expression()
                 self._expect(TOK_COMMA, ",")
+                calls_before = self._call_count
                 right = self._parse_expression()
                 self._expect(TOK_RPAREN, ")")
-                op_map = {
-                    "divTrunc": "/",
-                    "mod": "%",
-                }
-                return BinaryExpr(op=op_map[builtin_name], left=left, right=right)
+                if builtin_name == "divTrunc":
+                    return BinaryExpr(op="/", left=left, right=right)
+                # F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that
+                # of the dividend. ((a % b) + b) % b is @mod(a, b) for either
+                # sign of b.
+                if self._call_count != calls_before:
+                    self._errors.append(
+                        f"{self._file}:{tok.line}:{tok.col}: "
+                        "the divisor of @mod must not contain a call or another @mod: assign it to a const first"
+                    )
+                self._call_count += 1
+                inner = BinaryExpr(op="%", left=left, right=copy.deepcopy(right))
+                total = BinaryExpr(op="+", left=inner, right=copy.deepcopy(right))
+                return BinaryExpr(op="%", left=total, right=right)
 
             if builtin_name in ("intCast", "as"):
                 self._expect(TOK_LPAREN, "(")
@@ -1804,6 +1818,7 @@ class _ZigParser:
                         a for a in args
                         if not (isinstance(a, Identifier) and a.name in self._stateful_context_names)
                     ]
+                self._call_count += 1
                 expr = CallExpr(callee=expr, args=args)
                 continue
 

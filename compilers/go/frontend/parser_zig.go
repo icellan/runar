@@ -161,6 +161,10 @@ type zigParser struct {
 
 	// N-448: token indexes of string literals whose bare use is legal.
 	bareLiteralOK map[int]bool
+
+	// callCount (F-0548) counts the calls and `@mod`s parsed so far: `@mod`
+	// copies its divisor, which must hold neither.
+	callCount int
 }
 
 func (p *zigParser) addError(msg string) {
@@ -1869,7 +1873,7 @@ func (p *zigParser) parsePrimary() Expression {
 
 func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression {
 	// @divTrunc(a, b) -> a / b
-	// @mod(a, b) -> a % b
+	// @mod(a, b) -> ((a % b) + b) % b
 	// F-0548: every builtin not listed here is refused. @truncate drops high
 	// bits and @shlExact / @shrExact trap on lost bits; the script would do
 	// neither.
@@ -1878,16 +1882,20 @@ func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression
 		p.expect(zigTokLParen)
 		left := p.parseExpression()
 		p.expect(zigTokComma)
+		callsBefore := p.callCount
 		right := p.parseExpression()
 		p.expect(zigTokRParen)
-		var op string
-		switch name {
-		case "divTrunc":
-			op = "/"
-		case "mod":
-			op = "%"
+		if name == "divTrunc" {
+			return BinaryExpr{Op: "/", Left: left, Right: right}
 		}
-		return BinaryExpr{Op: op, Left: left, Right: right}
+		// F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of the
+		// dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+		if p.callCount != callsBefore {
+			p.addError(fmt.Sprintf("line %d: the divisor of @mod must not contain a call or another @mod: assign it to a const first", tokLine))
+		}
+		p.callCount++
+		sum := BinaryExpr{Op: "+", Left: BinaryExpr{Op: "%", Left: left, Right: right}, Right: right}
+		return BinaryExpr{Op: "%", Left: sum, Right: right}
 
 	case "intCast":
 		p.expect(zigTokLParen)
@@ -1993,6 +2001,7 @@ func (p *zigParser) parsePostfixChain(expr Expression) Expression {
 				}
 				args = kept
 			}
+			p.callCount++
 			expr = CallExpr{Callee: expr, Args: args}
 			continue
 		}

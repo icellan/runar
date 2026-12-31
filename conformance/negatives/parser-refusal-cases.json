@@ -1339,6 +1339,27 @@
       "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @rem(a, 3); runar.assert(b == self.k); }\n};\n"
     },
     {
+      "item": "F-0548",
+      "name": "zig @mod with a helper call in the divisor",
+      "file": "C.runar.zig",
+      "want": "the divisor of @mod must not contain a call or another @mod: assign it to a const first",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    fn half(self: *const C, x: i64) i64 { return x - self.k; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@mod(a, self.half(a)) == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @mod with a builtin call in the divisor",
+      "file": "C.runar.zig",
+      "want": "the divisor of @mod must not contain a call or another @mod: assign it to a const first",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    fn half(self: *const C, x: i64) i64 { return x - self.k; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@mod(a, 1 + runar.abs(a)) == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @mod with @mod in the divisor",
+      "file": "C.runar.zig",
+      "want": "the divisor of @mod must not contain a call or another @mod: assign it to a const first",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    fn half(self: *const C, x: i64) i64 { return x - self.k; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@mod(a, @mod(a, 7) + 1) == self.k); }\n};\n"
+    },
+    {
       "item": "F-0775",
       "name": "py lowercase true",
       "file": "C.runar.py",
@@ -2163,8 +2184,15 @@
       "item": "F-0548",
       "name": "zig @divTrunc, @mod, @intCast and @as",
       "file": "C.runar.zig",
-      "hex": "7653967c539793009c",
+      "hex": "7653967c53975393539793009c",
       "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b = @divTrunc(a, 3) + @mod(a, 3); const c: i64 = @intCast(b); runar.assert(@as(i64, c) == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @mod with a call in the dividend and a const divisor",
+      "file": "C.runar.zig",
+      "hex": "76907c0094789778937c97009c",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    fn half(self: *const C, x: i64) i64 { return x - self.k; }\n    pub fn unlock(self: *const C, a: i64) void { const b = runar.abs(a); runar.assert(@mod(self.half(a), b) == self.k); }\n};\n"
     },
     {
       "item": "F-0775",

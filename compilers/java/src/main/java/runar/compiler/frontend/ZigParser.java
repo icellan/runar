@@ -461,6 +461,8 @@ public final class ZigParser {
         final List<String> errors = new ArrayList<>();
         /** N-448: token indexes of string literals whose bare use is legal. */
         final Set<Integer> bareLiteralOk = new HashSet<>();
+        /** F-0548: calls and {@code @mod}s parsed so far; {@code @mod} copies its divisor, which must hold neither. */
+        int callCount = 0;
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
         /** N-344: the declarations read as {@code const} (the AST keeps no mutability). */
@@ -1595,11 +1597,20 @@ public final class ZigParser {
                     expect(Kind.LPAREN, "(");
                     Expression left = parseExpression();
                     expect(Kind.COMMA, ",");
+                    int callsBefore = callCount;
                     Expression right = parseExpression();
                     expect(Kind.RPAREN, ")");
-                    Expression.BinaryOp op = "divTrunc".equals(builtinName)
-                        ? Expression.BinaryOp.DIV : Expression.BinaryOp.MOD;
-                    return new BinaryExpr(op, left, right);
+                    if ("divTrunc".equals(builtinName)) return new BinaryExpr(Expression.BinaryOp.DIV, left, right);
+                    // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of
+                    // the dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+                    if (callCount != callsBefore) {
+                        errors.add(file + ":" + tok.line + ":" + tok.col
+                            + ": the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                    }
+                    callCount++;
+                    Expression sum = new BinaryExpr(Expression.BinaryOp.ADD,
+                        new BinaryExpr(Expression.BinaryOp.MOD, left, right), right);
+                    return new BinaryExpr(Expression.BinaryOp.MOD, sum, right);
                 }
                 if ("intCast".equals(builtinName) || "as".equals(builtinName)) {
                     expect(Kind.LPAREN, "(");
@@ -1736,6 +1747,7 @@ public final class ZigParser {
                         }
                         args = kept;
                     }
+                    callCount++;
                     expr = new CallExpr(expr, args);
                     continue;
                 }

@@ -17,7 +17,7 @@
 #   - `runar.builtin(...)` -> strip `runar.` prefix
 #   - Zig types: `i8`-`i128`, `u8`-`u128` -> bigint; `bool` -> boolean
 #   - While loops, if/else, compound assignment (`+=`, `-=`, etc.)
-#   - `@divTrunc(a, b)` -> `a / b`, `@mod(a, b)` -> `a % b`
+#   - `@divTrunc(a, b)` -> `a / b`, `@mod(a, b)` -> `((a % b) + b) % b`
 #   - `@intCast(x)` -> just `x`; any other `@builtin` is refused (F-0548)
 
 require "set"
@@ -467,6 +467,9 @@ module RunarCompiler
         @pos = 0
         @errors = []
         @bare_literal_ok = Set.new # N-448: token indexes of legal bare literals
+        # F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+        # which must hold neither.
+        @call_count = 0
         @contract_name = "UnnamedContract"
         @parent_class = "SmartContract"
         @properties = []
@@ -1644,7 +1647,7 @@ module RunarCompiler
           builtin_name = builtin_tok.value
 
           # @divTrunc(a, b) -> a / b
-          # @mod(a, b) -> a % b
+          # @mod(a, b) -> ((a % b) + b) % b
           # F-0548: every builtin not listed here is refused. @truncate drops
           # high bits and @shlExact / @shrExact trap on lost bits; the script
           # would do neither.
@@ -1652,13 +1655,19 @@ module RunarCompiler
             expect(TOK_LPAREN)
             left = parse_expression
             expect(TOK_COMMA)
+            calls_before = @call_count
             right = parse_expression
             expect(TOK_RPAREN)
-            op = case builtin_name
-                 when "divTrunc" then "/"
-                 when "mod" then "%"
-                 end
-            return BinaryExpr.new(op: op, left: left, right: right)
+            return BinaryExpr.new(op: "/", left: left, right: right) if builtin_name == "divTrunc"
+
+            # F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of
+            # the dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+            add_error("the divisor of @mod must not contain a call or another @mod: assign it to a const first") if @call_count != calls_before
+            @call_count += 1
+            copy = -> { Marshal.load(Marshal.dump(right)) }
+            inner = BinaryExpr.new(op: "%", left: left, right: copy.call)
+            sum = BinaryExpr.new(op: "+", left: inner, right: copy.call)
+            return BinaryExpr.new(op: "%", left: sum, right: right)
           end
 
           # @intCast -- return inner expression
@@ -1806,6 +1815,7 @@ module RunarCompiler
                !%w[txPreimage getStateScript addOutput addRawOutput addDataOutput].include?(expr.property)
               args = args.reject { |a| a.is_a?(Identifier) && @stateful_context_names.include?(a.name) }
             end
+            @call_count += 1
             expr = CallExpr.new(callee: expr, args: args)
 
           elsif check(TOK_DOT)

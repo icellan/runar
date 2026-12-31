@@ -36,7 +36,7 @@
 //! - `runar.builtin(...)` — strips `runar.` prefix
 //! - `==`/`!=` -> StrictEq/StrictNe
 //! - `and`/`or` -> And/Or
-//! - `@divTrunc(a,b)` -> `/`, `@mod(a,b)` -> `%`
+//! - `@divTrunc(a,b)` -> `/`, `@mod(a,b)` -> `((a % b) + b) % b`
 //! - `@intCast(e)`, `@as(T, e)` -> inner expression
 //! - any other `@builtin` is refused (F-0548)
 //! - `while (cond) : (update) { body }` -> ForStatement
@@ -533,6 +533,9 @@ struct ZigParser<'a> {
     /// N-448: token indexes of string literals whose bare use is legal (the
     /// argument of `runar.hexToBytes`, the body of `runar.asm`).
     bare_literal_ok: HashSet<usize>,
+    /// F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+    /// which must hold neither.
+    call_count: usize,
 }
 
 impl<'a> ZigParser<'a> {
@@ -555,6 +558,7 @@ impl<'a> ZigParser<'a> {
             stateful_context_names: HashSet::new(),
             nest: NestingCounter::new(),
             bare_literal_ok: HashSet::new(),
+            call_count: 0,
         }
     }
 
@@ -2311,19 +2315,28 @@ impl<'a> ZigParser<'a> {
                 self.expect(&Token::LParen);
                 let left = self.parse_expression();
                 self.expect(&Token::Comma);
+                let calls_before = self.call_count;
                 let right = self.parse_expression();
                 self.expect(&Token::RParen);
-                let op = match name {
-                    "divTrunc" => BinaryOp::Div,
-                    _ => BinaryOp::Mod,
-                };
-                Expression::BinaryExpr {
+                let binary = |op, left, right| Expression::BinaryExpr {
                     operand_type: Default::default(),
                     op,
                     left: Box::new(left),
                     right: Box::new(right),
                     source_location: None,
+                };
+                if name == "divTrunc" {
+                    return binary(BinaryOp::Div, left, right);
                 }
+                // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that
+                // of the dividend. ((a % b) + b) % b is @mod(a, b) for either
+                // sign of b.
+                if self.call_count != calls_before {
+                    self.errors.push("the divisor of @mod must not contain a call or another @mod: assign it to a const first".to_string());
+                }
+                self.call_count += 1;
+                let sum = binary(BinaryOp::Add, binary(BinaryOp::Mod, left, right.clone()), right.clone());
+                binary(BinaryOp::Mod, sum, right)
             }
             // Cast builtins: return inner expression
             "intCast" => {
@@ -2463,6 +2476,7 @@ impl<'a> ZigParser<'a> {
                     }
                     let arg_refs: Vec<&Expression> = args.iter().collect();
                     if !self.grow(&mut dt, &expr, &arg_refs) { break; }
+                    self.call_count += 1;
                     expr = Expression::CallExpr {
                         callee: Box::new(expr),
                         args,

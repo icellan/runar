@@ -123,6 +123,14 @@ test "F-0199: a contract panics where the script fails" {
     }
 }
 
+// The script's values: conformance/negatives/f0548-zig-floored-mod-execution-parity.test.ts.
+test "F-0548: @mod takes the sign of the divisor" {
+    for ([_][3]i64{
+        .{ 7, 3, 1 },   .{ -7, 3, 2 },   .{ 6, 3, 0 },  .{ -6, 3, 0 },  .{ -1, 3, 2 },
+        .{ 7, -3, -2 }, .{ -7, -3, -1 }, .{ 6, -3, 0 }, .{ -6, -3, 0 }, .{ 1, -3, -2 },
+    }) |row| try std.testing.expectEqual(row[2], ScriptOps.floored(row[0], row[1]));
+}
+
 test "F-0199: literals and assignments" {
     try std.testing.expectEqual([3]i64{ -122, -3, 5 }, ScriptOps.moreLiterals());
     // ff00 -> fe00 -> 7f00 -> 3f80; 3f80 | 0001 = 3f81 = -0x13f; + 2 - 1.

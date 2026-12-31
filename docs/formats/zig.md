@@ -146,8 +146,9 @@ Of Zig's own `@` builtins, `@divTrunc`, `@mod`, `@intCast` and `@as` are accepte
 `@intCast` and `@as` give their operand unchanged: the script does not check that the value fits the target type.
 
 As in Zig, every statement ends with `;` and there are no `/* */` comments.
-`@mod` compiles to `OP_MOD`, which takes the sign of the dividend, so it differs from Zig's `@mod` when an operand is
-negative.
+`@mod(a, b)` is Zig's floored modulus, so the result has the sign of `b`: `@mod(-7, 3)` is `2`. It compiles to
+`((a % b) + b) % b`. `b` must not contain a call or another `@mod`: assign it to a `const` first. The `%` operator
+compiles to `OP_MOD`, which takes the sign of the dividend: `-7 % 3` is `-1`.
 
 ### Control Flow
 

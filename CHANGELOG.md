@@ -610,6 +610,13 @@ keeps the script it was created with. This list is not complete.
   kept the high bits it should drop, and the `Exact` shifts lost their check for dropped bits. Use `<<`, `>>` or `%`.
   The Zig compiler no longer accepts `@divFloor` and `@rem` either; the other six already refused them.
 
+### Compilers (`.runar.zig`): `@mod` is floored (F-0548)
+
+- **`@mod(a, b)` compiles to a different script.** It is now `((a % b) + b) % b`, so the result has the sign of `b`, as in
+  Zig. It was `OP_MOD`, which gives the sign of `a`: `@mod(-7, 3)` was `-1` and is `2`. A contract that uses `@mod` gets
+  a new script hash. Use `%` to keep the old script. In a contract's native Zig tests `@mod` gives the same values.
+- **BREAKING: a call or another `@mod` in the divisor of `@mod` is a compile error.** Assign it to a `const` first.
+
 ### Compilers (`.runar.py`): lowercase `true` and `false` are refused (F-0775)
 
 - **BREAKING: `true` or `false` as a value in `.runar.py` is a compile error;** write `True` or `False`. The Go, Python,

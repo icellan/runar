@@ -320,9 +320,13 @@ interface ParsedType {
 /** The `ctx.<member>` intrinsics a StatefulContext handle exposes. */
 const STATEFUL_CONTEXT_MEMBERS = new Set(['txPreimage', 'getStateScript', 'addOutput', 'addRawOutput', 'addDataOutput']);
 
+const ZIG_MOD_DIVISOR = 'the divisor of @mod must not contain a call or another @mod: assign it to a const first';
+
 class ZigParser extends ParserCore<ZigToken> {
   /** N-448: string tokens whose bare use is legal (hexToBytes / asm bodies). */
   private bareLiteralOk = new WeakSet<ZigToken>();
+  /** F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor, which must hold neither. */
+  private callCount = 0;
 
   private contractName = 'UnnamedContract';
   private parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
@@ -1277,10 +1281,18 @@ class ZigParser extends ParserCore<ZigToken> {
         this.expect('(');
         const left = this.parseExpression();
         this.expect(',');
+        const callsBefore = this.callCount;
         const right = this.parseExpression();
         this.expect(')');
-        const op: BinaryOp = builtinName === 'divTrunc' ? '/' : '%';
-        return { kind: 'binary_expr', op, left, right };
+        if (builtinName === 'divTrunc') return { kind: 'binary_expr', op: '/', left, right };
+
+        // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of the
+        // dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+        if (this.callCount++ !== callsBefore) {
+          this.errors.push(makeDiagnostic(ZIG_MOD_DIVISOR, 'error', { file: this.file, line: token.line, column: token.column }));
+        }
+        const rem = (l: Expression): Expression => ({ kind: 'binary_expr', op: '%', left: l, right: structuredClone(right) });
+        return rem({ kind: 'binary_expr', op: '+', left: rem(left), right });
       }
 
       // @intCast, @as — parse and return the inner expression
@@ -1632,6 +1644,7 @@ class ZigParser extends ParserCore<ZigToken> {
         if (expr.kind === 'property_access' && !STATEFUL_CONTEXT_MEMBERS.has(expr.property)) {
           args = args.filter((a) => !(a.kind === 'identifier' && this.statefulContextNames.has(a.name)));
         }
+        this.callCount++;
         expr = { kind: 'call_expr', callee: expr, args };
       } else if (this.current().type === '.') {
         this.advance();

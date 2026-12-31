@@ -300,6 +300,9 @@ const Parser = struct {
     /// parse_ts.zig does (N-463). Both are only ever handed a list
     /// `parseArgList` just returned.
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+    /// which must hold neither.
+    call_count: usize = 0,
     /// F-0254: the method being parsed spells its receiver `this`.
     this_is_receiver: bool = false,
     file_name: []const u8,
@@ -521,6 +524,7 @@ const Parser = struct {
     }
 
     fn makeCall(self: *Parser, callee: []const u8, args: []Expression) ?Expression {
+        self.call_count += 1;
         const c = self.allocator.create(CallExpr) catch return null;
         const arg_locs: []const ?types.SourceLocation = if (self.last_arg_locs.len == args.len) self.last_arg_locs else &.{};
         c.* = .{ .callee = callee, .args = args, .arg_locs = arg_locs };
@@ -528,6 +532,7 @@ const Parser = struct {
     }
 
     fn makeMethodCall(self: *Parser, object: []const u8, method: []const u8, args: []Expression) ?Expression {
+        self.call_count += 1;
         const mc = self.allocator.create(MethodCall) catch return null;
         const arg_locs: []const ?types.SourceLocation = if (self.last_arg_locs.len == args.len) self.last_arg_locs else &.{};
         mc.* = .{ .object = object, .method = method, .args = args, .arg_locs = arg_locs };
@@ -1912,20 +1917,32 @@ const Parser = struct {
                 break :blk .{ .array_literal = elems };
             },
             .at_sign => blk: {
-                // Zig builtins: @divTrunc(a,b) → a/b, @mod(a,b) → a%b,
+                // Zig builtins: @divTrunc(a,b) → a/b, @mod(a,b) → ((a%b)+b)%b,
                 // @intCast(expr) → expr, @as(T, expr) → expr. F-0548: every other
                 // one is refused, also @divFloor (OP_DIV truncates) and @rem.
                 _ = self.bump();
                 if (self.current.kind != .ident) { self.addError("expected builtin name after '@'"); break :blk null; }
                 const builtin_name = self.bump().text;
                 _ = self.expect(.lparen) orelse break :blk null;
+                if (std.mem.eql(u8, builtin_name, "mod")) {
+                    const left = self.parseExpression() orelse break :blk null;
+                    _ = self.expect(.comma) orelse break :blk null;
+                    const calls_before = self.call_count;
+                    const right = self.parseExpression() orelse break :blk null;
+                    _ = self.expect(.rparen) orelse break :blk null;
+                    // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD
+                    // that of the dividend. ((a % b) + b) % b is @mod(a, b)
+                    // for either sign of b.
+                    if (self.call_count != calls_before) self.addError("the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                    self.call_count += 1;
+                    const inner = self.makeBinOp(.mod, left, right) orelse break :blk null;
+                    const sum = self.makeBinOp(.add, inner, right) orelse break :blk null;
+                    break :blk self.makeBinOp(.mod, sum, right);
+                }
                 const args = self.parseArgList();
                 if (std.mem.eql(u8, builtin_name, "divTrunc")) {
                     if (args.len != 2) { self.addError("@divTrunc expects 2 arguments"); break :blk null; }
                     break :blk self.makeBinOp(.div, args[0], args[1]);
-                } else if (std.mem.eql(u8, builtin_name, "mod")) {
-                    if (args.len != 2) { self.addError("@mod expects 2 arguments"); break :blk null; }
-                    break :blk self.makeBinOp(.mod, args[0], args[1]);
                 } else if (std.mem.eql(u8, builtin_name, "intCast")) {
                     if (args.len != 1) { self.addError("@intCast expects 1 argument"); break :blk null; }
                     break :blk args[0];

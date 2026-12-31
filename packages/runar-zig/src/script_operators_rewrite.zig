@@ -173,10 +173,11 @@ const Rewriter = struct {
         const token = self.ast.nodeMainToken(node);
         const name = self.ast.tokenSlice(token);
         const is = std.mem.eql;
-        // The .runar.zig parsers lower the first two to OP_DIV and the others to
-        // OP_MOD, whatever Zig's own rounding is.
+        // The .runar.zig parsers lower @divTrunc to OP_DIV, and @mod to its floored
+        // value (F-0548). They refuse @divFloor and @rem.
         if (is(u8, name, "@divTrunc") or is(u8, name, "@divFloor")) return self.replace(token, rt ++ "divTrunc");
-        if (is(u8, name, "@rem") or is(u8, name, "@mod")) return self.replace(token, rt ++ "rem");
+        if (is(u8, name, "@rem")) return self.replace(token, rt ++ "rem");
+        if (is(u8, name, "@mod")) return self.replace(token, rt ++ "mod");
         if (is(u8, name, "@intCast")) {
             var buf: [2]Ast.Node.Index = undefined;
             for (self.ast.builtinCallParams(&buf, node) orelse &.{}) |param| try self.wrap(param, rt ++ "argument(", .argument);
