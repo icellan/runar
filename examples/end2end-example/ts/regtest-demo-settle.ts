@@ -529,10 +529,8 @@ async function main(): Promise<void> {
   label('Address (regtest)', bobAddr);
 
   heading('Oracle (Rabin)');
-  console.log('  Generating two 1024-bit primes (p ≡ q ≡ 3 mod 4)...');
+  console.log('  Generating two 1024-bit primes (p ≡ q ≡ 3 mod 4); they are never printed.');
   const oracleKeys = generateRabinKeyPair();
-  label('p', oracleKeys.p.toString().slice(0, 30) + '...');
-  label('q', oracleKeys.q.toString().slice(0, 30) + '...');
   label('n = p × q', oracleKeys.n.toString().slice(0, 40) + '...');
   label('n bit length', `~${oracleKeys.n.toString(2).length} bits`);
   ok('Oracle Rabin keypair generated');

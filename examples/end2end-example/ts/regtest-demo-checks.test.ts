@@ -89,4 +89,7 @@ describe('F-0542: the demos use a real Rabin key', () => {
     expect(src).not.toMatch(/generatePrimeSync\(130\)/);
   });
 
+  it.each(DEMOS)('%s never prints the factors', (demo) => {
+    expect(read(demo)).not.toMatch(/oracleKeys\.(p|q)\b/);
+  });
 });
