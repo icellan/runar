@@ -5,6 +5,7 @@
  * offline (regtest-demo-helpers.test.ts); the demos themselves need a live
  * regtest node.
  */
+import { generatePrimeSync } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Price prompt (settle demo)
@@ -224,4 +225,23 @@ export function requireAttestation(computed: bigint, expected: bigint): void {
   if (computed !== expected) {
     throw new Error('Offline Rabin check failed: (sig^2 + padding) mod n does not match SHA256(msg)');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Oracle key
+// ---------------------------------------------------------------------------
+
+export interface RabinKeyPair {
+  p: bigint;
+  q: bigint;
+  n: bigint;
+}
+
+/** Two fresh 1024-bit Blum primes (3 mod 4): a 2048-bit modulus. Never print p or q. */
+export function generateRabinKeyPair(): RabinKeyPair {
+  const blum = () => generatePrimeSync(1024, { add: 4n, rem: 3n, bigint: true });
+  const p = blum();
+  let q = blum();
+  while (q === p) q = blum();
+  return { p, q, n: p * q };
 }

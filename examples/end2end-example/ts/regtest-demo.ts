@@ -34,6 +34,7 @@ import { LocalSigner } from 'runar-sdk';
 import {
   decodeRpcResponse,
   fundingOutputs,
+  generateRabinKeyPair,
   mineBlocks,
   requireConfirmed,
   requireOutputs,
@@ -456,12 +457,14 @@ async function main(): Promise<void> {
 
   banner(3, 'Compile PriceBet Contract');
   console.log('  Compiling with real public keys baked into the locking script.');
-  console.log('  Oracle key and strike price are arbitrary (we use the cancel path).\n');
+  console.log('  The oracle key is a fresh 2048-bit Rabin key; the strike is arbitrary (we cancel).\n');
 
   const __dirname = dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(join(__dirname, 'PriceBet.runar.ts'), 'utf8');
 
-  const ORACLE_PK = 12345n;
+  // A real key even though this demo only cancels: the settle method stays
+  // spendable, and against a small modulus anyone can forge the attestation.
+  const ORACLE_PK = generateRabinKeyPair().n;
   const STRIKE    = 50000n;
 
   const result = compile(source, {

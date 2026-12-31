@@ -71,3 +71,22 @@ describe('F-1845: a local oracle mismatch stops the settle demo', () => {
     expect(read('regtest-demo-settle.ts')).toMatch(/requireAttestation\(computed, hashInt\)/);
   });
 });
+
+describe('F-0542: the demos use a real Rabin key', () => {
+  it('generates a modulus of at least 2048 bits from two Blum primes', () => {
+    const { p, q, n } = h.generateRabinKeyPair();
+    expect(n.toString(2).length).toBeGreaterThanOrEqual(2047);
+    expect(p % 4n).toBe(3n);
+    expect(q % 4n).toBe(3n);
+    expect(p).not.toBe(q);
+    expect(n).toBe(p * q);
+  }, 60_000);
+
+  it.each(DEMOS)('%s generates its oracle key and hard-codes none', (demo) => {
+    const src = read(demo);
+    expect(src).toContain('generateRabinKeyPair()');
+    expect(src).not.toContain('12345n');
+    expect(src).not.toMatch(/generatePrimeSync\(130\)/);
+  });
+
+});

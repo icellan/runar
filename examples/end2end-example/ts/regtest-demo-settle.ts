@@ -32,19 +32,21 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-import { randomBytes, createHash, generatePrimeSync } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
 import {
   decodeRpcResponse,
   fundingOutputs,
+  generateRabinKeyPair,
   mineBlocks,
   readPrice,
   requireAttestation,
   requireConfirmed,
   requireOutputs,
   signExactPrice,
+  type RabinKeyPair,
 } from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -378,12 +380,6 @@ async function findUtxo(txid: string, expectedScript: string): Promise<FoundUtxo
 // Rabin signature oracle
 // ═══════════════════════════════════════════════════════════════════════════════
 
-interface RabinKeyPair {
-  p: bigint;
-  q: bigint;
-  n: bigint;
-}
-
 interface RabinSignature {
   sig: bigint;
   padding: bigint;
@@ -411,21 +407,6 @@ function crt(sp: bigint, sq: bigint, p: bigint, q: bigint): bigint {
   const { x: xp } = extGcd(p, q);
   const { x: xq } = extGcd(q, p);
   return (((sp * xq % n) * q % n + (sq * xp % n) * p % n) % n + n) % n;
-}
-
-function generateRabinKeyPair(): RabinKeyPair {
-  let p: bigint;
-  let q: bigint;
-
-  do {
-    p = BigInt('0x' + Buffer.from(generatePrimeSync(130)).toString('hex'));
-  } while (p % 4n !== 3n);
-
-  do {
-    q = BigInt('0x' + Buffer.from(generatePrimeSync(130)).toString('hex'));
-  } while (q % 4n !== 3n || q === p);
-
-  return { p, q, n: p * q };
 }
 
 function num2binLE(value: bigint, byteLen: number): Buffer {
@@ -548,7 +529,7 @@ async function main(): Promise<void> {
   label('Address (regtest)', bobAddr);
 
   heading('Oracle (Rabin)');
-  console.log('  Generating two 130-bit primes (p ≡ q ≡ 3 mod 4)...');
+  console.log('  Generating two 1024-bit primes (p ≡ q ≡ 3 mod 4)...');
   const oracleKeys = generateRabinKeyPair();
   label('p', oracleKeys.p.toString().slice(0, 30) + '...');
   label('q', oracleKeys.q.toString().slice(0, 30) + '...');
