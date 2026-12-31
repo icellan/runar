@@ -9,8 +9,8 @@ on:
   # is re-tested against the CURRENT base, which a green PR run never saw.
   merge_group:
   # Once a day: the only trigger, besides a manual dispatch, that runs the
-  # `conformance` job (see its `if:`). 01:37 UTC sits between the fuzzer
-  # (00:00) and Teranode (03:00) nightlies.
+  # `conformance` and `conformance-rejection` jobs (see their `if:`). 01:37 UTC
+  # sits between the fuzzer (00:00) and Teranode (03:00) nightlies.
   schedule:
     - cron: '37 1 * * *'
   workflow_dispatch:
@@ -946,8 +946,10 @@ jobs:
     name: Conformance Tests
     needs: [ts-compiler, go-compiler, rust-compiler, python-compiler, zig-compiler, ruby-compiler, java-compiler]
     # Nightly only (once a day on main, or by manual dispatch), not on pull
-    # requests, pushes or the merge queue: the job runs ~170 min, longer than
-    # is reasonable for a branch. The cost is that a cross-tier byte or
+    # requests, pushes or the merge queue: the job runs for hours, longer than
+    # is reasonable for a branch. Rejection parity is the separate
+    # `conformance-rejection` job below, because the two together passed
+    # GitHub's 6-hour limit for one job. The cost is that a cross-tier byte or
     # expected-output regression reaches main and surfaces in the next nightly
     # run. Before merging a codegen change, run this job on the branch by hand
     # (Actions -> CI -> Run workflow, or `gh workflow run ci.yml --ref <branch>`),
@@ -1144,15 +1146,6 @@ jobs:
           conformance/fuzz-regressions
           conformance/checkmultisigverify-golden-pin.test.ts
           conformance/ec-optimizer
-      - name: Cross-tier rejection parity (programs that must NOT compile)
-        # The parser-only step above proves every tier ACCEPTS what it should.
-        # Nothing proved they agree on what to REFUSE, and that gap let a Go
-        # statement-drop reach RC: malformed input was silently discarded and
-        # the tier emitted a locking script the other six rejected. This runs
-        # the negative corpus against every built tier.
-        env:
-          JAVA_JAR: ${{ steps.java-jar.outputs.path }}
-        run: cd conformance && npx vitest run negatives/
       - name: Go-only family parity (refuse, or match Go byte for byte)
         # R-037. Seven crypto families are scoped to the Go tier by policy, and
         # every fixture using them declares `"compilers": ["go"]` — so the other
@@ -1304,6 +1297,79 @@ jobs:
         # that covers every listed corpus. See
         # conformance/scripts/check-derived-artifacts.ts.
         run: npx tsx conformance/scripts/check-derived-artifacts.ts --check
+
+  conformance-rejection:
+    name: Conformance — cross-tier rejection parity
+    # Split out of `conformance`: in run 52956820915 this step alone took 4h27m,
+    # and the job was cancelled at GitHub's 6-hour limit with its last steps
+    # never run. Same `needs`, trigger and compiler artifacts as that job;
+    # tests/required-checks-manifest.test.ts pins that.
+    needs: [ts-compiler, go-compiler, rust-compiler, python-compiler, zig-compiler, ruby-compiler, java-compiler]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: runar-go
+      - uses: actions/download-artifact@v4
+        with:
+          name: runar-rust
+      - uses: actions/download-artifact@v4
+        with:
+          name: runar-zig
+      - uses: actions/download-artifact@v4
+        with:
+          name: runar-java
+          path: compilers/java/build/libs
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: chmod +x runar-go runar-compiler-rust runar-zig
+      - name: Locate Java compiler jar
+        id: java-jar
+        run: |
+          jar=$(ls compilers/java/build/libs/runar-java-compiler-*.jar | head -1)
+          echo "path=$jar" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: compilers/go/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Read-only restore of the turbo build-output cache written by the
+      # ts-compiler job; see the same step in `conformance` above.
+      - name: Restore turbo build outputs
+        uses: actions/cache/restore@v4
+        with:
+          path: .turbo/cache
+          key: turbo-dist-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', 'package.json') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-dist-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', 'package.json') }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      # Provides tsx for the TypeScript tier (see `conformance`).
+      - run: cd conformance && npm ci
+      - name: Cross-tier rejection parity (programs that must NOT compile)
+        # The parser-only step of `conformance` proves every tier ACCEPTS what it
+        # should.
+        # Nothing proved they agree on what to REFUSE, and that gap let a Go
+        # statement-drop reach RC: malformed input was silently discarded and
+        # the tier emitted a locking script the other six rejected. This runs
+        # the negative corpus against every built tier.
+        env:
+          JAVA_JAR: ${{ steps.java-jar.outputs.path }}
+        run: cd conformance && npx vitest run negatives/
 
   conformance-anf-parity:
     # Cross-interpreter parity for the ANF lenient interpreter shipped by

@@ -22,10 +22,10 @@ cd conformance && npm ci
 
 Every script in this directory resolves `tsx` from `conformance/node_modules`,
 so without that step they fail on startup instead of reporting a test result.
-CI runs the same command in three jobs (`ci.yml`). The largest of them, `conformance`
-("Conformance Tests", ~170 min), runs nightly only, not on pull requests; dispatch
-it on a branch with `gh workflow run ci.yml --ref <branch>`. Running the cross-tier
-matrix additionally requires each non-TS compiler to be BUILT, not just
+CI runs the same command in four jobs (`ci.yml`). The two largest, `conformance`
+("Conformance Tests") and `conformance-rejection` (the `negatives/` suite), run
+nightly only, not on pull requests; dispatch them on a branch with
+`gh workflow run ci.yml --ref <branch>`. Running the cross-tier matrix additionally requires each non-TS compiler to be BUILT, not just
 installed — the runner locates `compilers/go/runar-go`,
 `compilers/rust/target/release/runar-compiler-rust`,
 `compilers/zig/zig-out/bin/runar-zig` and `compilers/java/build/libs/*.jar`.
