@@ -31,4 +31,29 @@ describe('buildWitness', () => {
   it('concatenates multiple args in order', () => {
     expect(bytesToHex(buildWitness([3n, 7n]))).toBe('5357');
   });
+
+  // F-1754: consensus minimal push for a ByteString.
+  it('pushes a single byte 0x01..0x10 as OP_1..OP_16 and 0x81 as OP_1NEGATE', () => {
+    expect(bytesToHex(buildWitness([Uint8Array.of(0x01)]))).toBe('51');
+    expect(bytesToHex(buildWitness([Uint8Array.of(0x05)]))).toBe('55');
+    expect(bytesToHex(buildWitness([Uint8Array.of(0x10)]))).toBe('60');
+    expect(bytesToHex(buildWitness([Uint8Array.of(0x81)]))).toBe('4f');
+  });
+
+  it('keeps a data push for single bytes outside that set', () => {
+    expect(bytesToHex(buildWitness([Uint8Array.of(0x00)]))).toBe('0100');
+    expect(bytesToHex(buildWitness([Uint8Array.of(0x11)]))).toBe('0111');
+  });
+
+  it.each([
+    [75, '4b'],
+    [76, '4c4c'],
+    [255, '4cff'],
+    [256, '4d0001'],
+    [65535, '4dffff'],
+    [65536, '4e00000100'],
+  ])('prefixes a %i-byte payload with %s', (length, prefix) => {
+    const payload = new Uint8Array(length).fill(0xab);
+    expect(bytesToHex(buildWitness([payload]))).toBe(prefix + 'ab'.repeat(length));
+  });
 });
