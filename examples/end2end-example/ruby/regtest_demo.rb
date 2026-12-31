@@ -464,17 +464,16 @@ def chinese_remainder(a1, m1, a2, m2)
   (a1 * m2 * p1 + a2 * m1 * p2) % m
 end
 
-# DEMO ONLY -- DO NOT USE IN PRODUCTION.
-# These are 130-bit test primes (~65-bit security). For production, use
-# OpenSSL::BN.generate_prime(512, true) for each prime (512-bit primes give
-# roughly 128-bit security against factoring attacks).
+# A fresh 2048-bit Rabin key (two 1024-bit Blum primes, p = q = 3 mod 4) for
+# each run. A real deployment wants an oracle key it keeps, of at least
+# 3072 bits (1536-bit primes) for roughly 128-bit security against factoring.
 #
-# Uses deterministic test primes (same as the integration test suite) to keep
-# prime generation fast in the demo.
 # WARNING: Never log, display, or persist oracle_keys[:p] or oracle_keys[:q]
 def generate_demo_rabin_key_pair
-  p_val = 1361129467683753853853498429727072846227
-  q_val = 1361129467683753853853498429727082846007
+  blum = -> { OpenSSL::BN.generate_prime(1024, false, 4, 3).to_i }
+  p_val = blum.call
+  q_val = blum.call
+  q_val = blum.call while q_val == p_val
   { p: p_val, q: q_val, n: p_val * q_val }
 end
 
@@ -593,7 +592,7 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   label('Address (regtest)', bob_addr)
 
   heading('Oracle (Rabin)')
-  puts '  Using deterministic 130-bit test primes (p ≡ q ≡ 3 mod 4)...'
+  puts '  Generating two 1024-bit primes (p ≡ q ≡ 3 mod 4); they are never printed.'
   oracle_keys = generate_demo_rabin_key_pair
   # WARNING: Never log, display, or persist oracle_keys[:p] or oracle_keys[:q]
   label('n bit length', "~#{oracle_keys[:n].to_s(2).length} bits")

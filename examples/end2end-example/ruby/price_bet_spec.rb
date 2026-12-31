@@ -735,3 +735,20 @@ RSpec.describe 'regtest demo RPC transport (F-0697)' do
     end
   end
 end
+
+# F-0542: the demo deployed PriceBet with a 260-bit modulus whose primes are
+# committed in this repository, so anyone could attest any price. Proves the
+# size and freshness of the key the runner generates, nothing about the node.
+RSpec.describe 'regtest demo oracle key (F-0542)' do
+  before(:all) { require_relative 'regtest_demo' }
+
+  it 'is a fresh 2048-bit key from two Blum primes' do
+    first  = RegtestDemo.generate_demo_rabin_key_pair
+    second = RegtestDemo.generate_demo_rabin_key_pair
+
+    expect(first[:n].bit_length).to be >= 2047
+    expect([first[:p] % 4, first[:q] % 4]).to eq([3, 3])
+    expect(first[:n]).to eq(first[:p] * first[:q])
+    expect(second[:n]).not_to eq(first[:n])
+  end
+end
