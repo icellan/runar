@@ -62,7 +62,10 @@ pub fn assertScriptHexUnderLimit(
 /// in "...". It used to be replaced by an empty message.
 fn printTruncated(buf: []u8, comptime fmt: []const u8, args: anytype) []u8 {
     var w = @import("std").Io.Writer.fixed(buf);
-    w.print(fmt, args) catch @memcpy(buf[buf.len - 3 ..], "...");
+    w.print(fmt, args) catch {
+        w.end = @min(w.end, buf.len - 3);
+        w.writeAll("...") catch unreachable;
+    };
     return w.buffered();
 }
 

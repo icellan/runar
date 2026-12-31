@@ -3476,7 +3476,9 @@ test "computeNewState with update_prop inside an if" {
         try current_state.put("value", .{ .int = 0 });
         var args = std.StringHashMap(ANFValue).init(a);
         try args.put("c", .{ .boolean = c });
-        const new_state = try computeNewState(a, &anf, "set", current_state, args, &.{});
+        // Not the arena: a leak in computeNewState must fail the test.
+        var new_state = try computeNewState(std.testing.allocator, &anf, "set", current_state, args, &.{});
+        defer new_state.deinit();
         try std.testing.expectEqual(want, new_state.get("value").?.int);
     }
 }
