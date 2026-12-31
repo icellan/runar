@@ -1152,11 +1152,26 @@ inventory):
 | `runar.MockProvider` | [src/sdk_provider.zig](src/sdk_provider.zig) | In-memory UTXO store + fake-txid broadcaster. |
 | `runar.MockWalletClient` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | Deterministic BRC-100 wallet for `WalletProvider`/`WalletSigner` tests. |
 
-The state bytes of the native stateful runtime are a test format, not the
-on-chain encoding: `getStateScript`, the continuation scripts of `addOutput`,
-and so `hashOutputs`, use a tagged layout that starts with `rnrt`. Compare them
-only with values from the same runtime. For the bytes a deployed contract
-holds, use `RunarContract.getLockingScript`.
+The native stateful runtime (`runar.StatefulSmartContract`) writes its state in
+the on-chain encoding, the one `RunarContract` uses. Tell it the types of the
+mutable properties first, in declaration order: natively `PubKey` and
+`ByteString` are the same Zig type, but only a `ByteString` has a length in front
+on chain.
+
+```zig
+var runtime = runar.StatefulSmartContract.init(allocator);
+defer runtime.deinit();
+runtime.setStateTypes(&.{ "PubKey", "bigint" });
+try runtime.setContinuationEnvelope(code_part_and_op_return, "");
+```
+
+Then `getStateScript`, the continuation scripts of `addOutput` and `hashOutputs`
+have the bytes of a deployed contract, if the envelope holds its code part and
+the `0x6a` separator. Without `setStateTypes`, a state of only `bigint` and
+`boolean` values works too; for a byte value `addOutput` records the values but
+leaves the scripts empty, and `hashOutputs` returns `error.StateTypesNotSet`.
+Two things are not modelled: a `FixedArray` property, and the hidden
+`_spentOutpointHash` that the compiler adds to some contracts.
 
 Real hashes (`sha256`, `hash160`, `hash256`, `ripemd160`, `blake3Hash`)
 and post-quantum verifiers (`verifyRabinSig`, `verifyWOTS`,

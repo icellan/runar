@@ -248,8 +248,12 @@ keeps the script it was created with. This list is not complete.
   stateless method refuses the marker with `error.InvalidMethodArg` (F-0991).
 - Changed: `call` and `prepareCall` refuse a `.bytes` argument that is not even-length hex (`error.InvalidMethodArg`), and
   `finalizeCall` such a signature (`error.SignatureNotHex`). Before, only the broadcast failed (F-1743).
-- Fixed: `StatefulSmartContract.setTxPreimage` leaked the earlier preimage. The README now says that the native
-  runtime's state bytes are a test format, not the on-chain encoding (F-1742).
+- **BREAKING:** the native `StatefulSmartContract` writes its state in the on-chain encoding instead of a test format, so
+  `getStateScript`, `addOutput` continuations and `hashOutputs` can match a deployed contract. Call
+  `runtime.setStateTypes(&.{ "PubKey", "bigint" })` first if the state has a byte property; without it `addOutput` leaves
+  the scripts empty and `hashOutputs` returns `error.StateTypesNotSet`. `serializeTestStateValues` and
+  `wrapTestContinuationScript` take the types as a new argument before the values (F-1742).
+- Fixed: `StatefulSmartContract.setTxPreimage` leaked the earlier preimage (F-1742).
 - Fixed: two threads that sign at the same time no longer race on the counter `sdk_oppushtx.sign_count`. It counts the
   signatures of its own thread now (F-0568).
 - Fixed: `WhatsOnChainProvider.buildTxPath` returns the path that the provider requests, `/tx/{txid}/hex`. It returned

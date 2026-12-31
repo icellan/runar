@@ -25,15 +25,18 @@ fn expectBytes(value: runar.OutputValue, expected: []const u8) !void {
     }
 }
 
+// The types of the mutable properties, in declaration order.
+const STATE_TYPES = [_][]const u8{"PubKey"};
+
 fn expectContinuationOutput(
     output: runar.OutputSnapshot,
     prefix: []const u8,
     values: anytype,
     suffix: []const u8,
 ) !void {
-    const expected_state = try runar.serializeTestStateValues(std.testing.allocator, values);
+    const expected_state = try runar.serializeTestStateValues(std.testing.allocator, &STATE_TYPES, values);
     defer std.testing.allocator.free(expected_state);
-    const expected_continuation = try runar.wrapTestContinuationScript(std.testing.allocator, prefix, values, suffix);
+    const expected_continuation = try runar.wrapTestContinuationScript(std.testing.allocator, prefix, &STATE_TYPES, values, suffix);
     defer std.testing.allocator.free(expected_continuation);
 
     try std.testing.expectEqualSlices(u8, expected_state, output.stateScript);
@@ -43,6 +46,7 @@ fn expectContinuationOutput(
 test "nft transfer records a single new-owner output through the real contract" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
+    runtime.setStateTypes(&STATE_TYPES);
     try runtime.setContinuationEnvelope("nft:", ":script");
     var nft = NFTExample.init(runar.ALICE.pubKey, "token", "metadata");
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));

@@ -1,5 +1,7 @@
 const std = @import("std");
 const bsvz = @import("bsvz");
+const sdk_state = @import("sdk_state.zig");
+const sdk_types = @import("sdk_types.zig");
 
 pub const Int = i64;
 pub const Bigint = i64;
@@ -128,6 +130,10 @@ pub fn asm_(body: []const u8, in_arity: i64, out_arity: i64) void {
 
 pub const StatefulSmartContractError = error{
     UnsupportedOutputValue,
+    /// The state has a byte value, and `setStateTypes` was not called.
+    StateTypesNotSet,
+    /// The values do not fit the declared state types.
+    StateValueMismatch,
 };
 
 pub const StatefulRuntimeError = std.mem.Allocator.Error || StatefulSmartContractError;
@@ -139,6 +145,7 @@ pub const StatefulSmartContract = struct {
     _current_state_script: ByteString,
     _continuation_prefix: ByteString,
     _continuation_suffix: ByteString,
+    _state_types: ?[]const []const u8,
 
     pub fn init(allocator: std.mem.Allocator) StatefulSmartContract {
         return .{
@@ -148,7 +155,19 @@ pub const StatefulSmartContract = struct {
             ._current_state_script = &.{},
             ._continuation_prefix = &.{},
             ._continuation_suffix = &.{},
+            ._state_types = null,
         };
+    }
+
+    /// Declare the Rúnar type of every mutable property, in declaration order,
+    /// as `stateFields[].type` in the artifact has them: `"bigint"`,
+    /// `"boolean"`, `"PubKey"`, `"ByteString"`, ... Natively `PubKey` and
+    /// `ByteString` are the same Zig type, but the on-chain state holds a
+    /// `PubKey` as its raw bytes and a `ByteString` behind a length. So the
+    /// state bytes of a contract with a byte property need this call first.
+    /// The slice is not copied; it must live as long as the runtime.
+    pub fn setStateTypes(self: *StatefulSmartContract, state_types: []const []const u8) void {
+        self._state_types = state_types;
     }
 
     pub fn deinit(self: *StatefulSmartContract) void {
@@ -162,6 +181,9 @@ pub const StatefulSmartContract = struct {
     }
 
     pub fn hashOutputs(self: *const StatefulSmartContract) StatefulRuntimeError!Sha256 {
+        for (self._outputs.items) |output| {
+            if (lacksStateTypes(output.values, output.stateScript)) return error.StateTypesNotSet;
+        }
         const output_views = try buildBsvzOutputViews(self.allocator, self._outputs.items);
         defer self.allocator.free(output_views);
 
@@ -192,7 +214,9 @@ pub const StatefulSmartContract = struct {
     }
 
     pub fn setCurrentStateValues(self: *StatefulSmartContract, values: anytype) StatefulRuntimeError!void {
-        const serialized = try serializeTestStateValues(self.allocator, values);
+        const copied = try duplicateTupleValues(self.allocator, values);
+        defer freeOutputValues(self.allocator, copied);
+        const serialized = try serializeOutputValueSlice(self.allocator, self._state_types, copied);
         errdefer self.allocator.free(serialized);
         try self.setCurrentStateScript(serialized);
         self.allocator.free(serialized);
@@ -233,9 +257,14 @@ pub const StatefulSmartContract = struct {
     pub fn addOutput(self: *StatefulSmartContract, satoshis: Bigint, values: anytype) StatefulRuntimeError!void {
         const copied_values = try duplicateTupleValues(self.allocator, values);
         errdefer freeOutputValues(self.allocator, copied_values);
-        const state_script = try serializeOutputValueSlice(self.allocator, copied_values);
+        // Without the types the values are still recorded, for tests that look
+        // only at them. The scripts stay empty and `hashOutputs` refuses.
+        const state_script: []const u8 = serializeOutputValueSlice(self.allocator, self._state_types, copied_values) catch |err| switch (err) {
+            error.StateTypesNotSet => &.{},
+            else => |e| return e,
+        };
         errdefer self.allocator.free(state_script);
-        const continuation_script = try wrapContinuationScript(
+        const continuation_script: []const u8 = if (lacksStateTypes(copied_values, state_script)) &.{} else try wrapContinuationScript(
             self.allocator,
             self._continuation_prefix,
             state_script,
@@ -329,19 +358,25 @@ fn duplicateTupleValues(allocator: std.mem.Allocator, values: anytype) StatefulR
     return copied;
 }
 
-pub fn serializeTestStateValues(allocator: std.mem.Allocator, values: anytype) StatefulRuntimeError![]u8 {
+/// The on-chain state bytes of `values`. `state_types`: see `setStateTypes`.
+pub fn serializeTestStateValues(
+    allocator: std.mem.Allocator,
+    state_types: []const []const u8,
+    values: anytype,
+) StatefulRuntimeError![]u8 {
     const copied = try duplicateTupleValues(allocator, values);
     defer freeOutputValues(allocator, copied);
-    return serializeOutputValueSlice(allocator, copied);
+    return serializeOutputValueSlice(allocator, state_types, copied);
 }
 
 pub fn wrapTestContinuationScript(
     allocator: std.mem.Allocator,
     prefix: ByteString,
+    state_types: []const []const u8,
     values: anytype,
     suffix: ByteString,
 ) StatefulRuntimeError![]u8 {
-    const state_script = try serializeTestStateValues(allocator, values);
+    const state_script = try serializeTestStateValues(allocator, state_types, values);
     defer allocator.free(state_script);
     return wrapContinuationScript(allocator, prefix, state_script, suffix);
 }
@@ -377,36 +412,49 @@ fn freeOutputValues(allocator: std.mem.Allocator, values: []OutputValue) void {
     allocator.free(values);
 }
 
-// Not the on-chain state encoding; see README section 13a (F-1742).
-const test_state_magic = "rnrt";
+/// Every value takes at least one byte, so an empty script means that
+/// `addOutput` could not encode the state (`error.StateTypesNotSet`).
+fn lacksStateTypes(values: []const OutputValue, state_script: ByteString) bool {
+    return values.len != 0 and state_script.len == 0;
+}
 
-fn serializeOutputValueSlice(allocator: std.mem.Allocator, values: []const OutputValue) StatefulRuntimeError![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
+/// The bytes of the state section, from the codec that `RunarContract` uses.
+fn serializeOutputValueSlice(
+    allocator: std.mem.Allocator,
+    state_types: ?[]const []const u8,
+    values: []const OutputValue,
+) StatefulRuntimeError![]u8 {
+    if (state_types) |t| if (t.len != values.len) return error.StateValueMismatch;
 
-    try out.appendSlice(allocator, test_state_magic);
-    try appendU32(&out, allocator, @intCast(values.len));
-    for (values) |value| {
-        switch (value) {
-            .bigint => |bigint| {
-                try out.append(allocator, 0x01);
-                var encoded: [8]u8 = undefined;
-                std.mem.writeInt(i64, encoded[0..], bigint, .big);
-                try out.appendSlice(allocator, &encoded);
-            },
-            .boolean => |boolean| {
-                try out.append(allocator, 0x02);
-                try out.append(allocator, if (boolean) 1 else 0);
-            },
-            .bytes => |bytes| {
-                try out.append(allocator, 0x03);
-                try appendU32(&out, allocator, @intCast(bytes.len));
-                try out.appendSlice(allocator, bytes);
-            },
-        }
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fields = try a.alloc(sdk_types.StateField, values.len);
+    const state = try a.alloc(sdk_types.StateValue, values.len);
+    for (values, fields, state, 0..) |value, *field, *slot, i| {
+        const type_name = if (state_types) |t| t[i] else switch (value) {
+            .bigint => "bigint",
+            .boolean => "boolean",
+            .bytes => return error.StateTypesNotSet,
+        };
+        // The codec writes any type it does not know as a ByteString, and a
+        // number there as an empty one.
+        if (sdk_state.stateFieldByteWidth(type_name) == null and
+            !(std.mem.eql(u8, type_name, "ByteString") and value == .bytes)) return error.StateValueMismatch;
+        field.* = .{ .type_name = type_name, .index = @intCast(i) };
+        slot.* = switch (value) {
+            .bigint => |n| .{ .int = n },
+            .boolean => |b| .{ .boolean = b },
+            .bytes => |bytes| .{ .bytes = try sdk_state.bytesToHex(a, bytes) },
+        };
     }
-
-    return out.toOwnedSlice(allocator);
+    const hex = sdk_state.serializeState(a, fields, state) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.StateValueMismatch,
+    };
+    const out = try allocator.alloc(u8, hex.len / 2);
+    _ = std.fmt.hexToBytes(out, hex) catch unreachable;
+    return out;
 }
 
 fn wrapContinuationScript(
@@ -461,16 +509,11 @@ fn appendRecordedOutput(
     try out.appendSlice(allocator, output.continuationScript);
 }
 
-fn appendU32(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value: u32) !void {
-    var encoded: [4]u8 = undefined;
-    std.mem.writeInt(u32, encoded[0..], value, .big);
-    try out.appendSlice(allocator, &encoded);
-}
-
 test "stateful runtime records and resets outputs" {
     var runtime = StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
 
+    runtime.setStateTypes(&.{ "ByteString", "bigint", "boolean" });
     try runtime.addOutput(10, .{ "alice", @as(i64, 7), true });
     try runtime.addRawOutput(5, "raw-script");
     try std.testing.expectEqual(@as(usize, 2), runtime.outputs().len);
@@ -506,6 +549,7 @@ test "StatefulContext exposes txPreimage and mutating output helpers" {
     const ctx = try StatefulContext.init(&runtime, "preimage");
     try std.testing.expectEqualStrings("preimage", ctx.txPreimage);
 
+    runtime.setStateTypes(&.{ "ByteString", "bigint" });
     ctx.addOutput(21, .{ "alice", @as(i64, 7) });
     ctx.addRawOutput(22, "raw-script");
     try std.testing.expectEqual(@as(usize, 2), ctx.outputs().len);
@@ -543,11 +587,12 @@ test "stateful runtime supports explicit current-state and continuation envelope
     var runtime = StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
 
+    runtime.setStateTypes(&.{ "ByteString", "bigint", "boolean" });
     try runtime.setCurrentStateValues(.{ "owner", @as(i64, 25), false });
-    try std.testing.expect(runtime.getStateScript().len != 0);
+    try std.testing.expectEqualSlices(u8, "\x05owner" ++ "\x19" ++ "\x00" ** 7 ++ "\x00", runtime.getStateScript());
 
     try runtime.setContinuationEnvelope("code-prefix:", ":code-suffix");
-    try runtime.addOutput(1, .{ "bob", @as(i64, 30), @as(i64, 0) });
+    try runtime.addOutput(1, .{ "bob", @as(i64, 30), false });
 
     const output = runtime.outputs()[0];
     try std.testing.expect(output.stateScript.len != 0);
@@ -572,17 +617,16 @@ test "F-1742: setTxPreimage frees the preimage it replaces" {
     try std.testing.expectEqualStrings("sec", runtime.txPreimage);
 }
 
-test "serialize helpers produce explicit deterministic test state bytes" {
-    const serialized = try serializeTestStateValues(std.testing.allocator, .{ "bob", @as(i64, -2), true });
+test "serialize helpers produce the on-chain state bytes" {
+    const serialized = try serializeTestStateValues(std.testing.allocator, &.{ "ByteString", "bigint", "boolean" }, .{ "bob", @as(i64, -2), true });
     defer std.testing.allocator.free(serialized);
 
-    try std.testing.expect(std.mem.startsWith(u8, serialized, test_state_magic));
+    try std.testing.expectEqualSlices(u8, "\x03bob" ++ "\x02" ++ "\x00" ** 6 ++ "\x80" ++ "\x01", serialized);
 
-    const continuation = try wrapTestContinuationScript(std.testing.allocator, "prefix:", .{ "bob" }, ":suffix");
+    const continuation = try wrapTestContinuationScript(std.testing.allocator, "prefix:", &.{"ByteString"}, .{"bob"}, ":suffix");
     defer std.testing.allocator.free(continuation);
 
-    try std.testing.expect(std.mem.startsWith(u8, continuation, "prefix:"));
-    try std.testing.expect(std.mem.endsWith(u8, continuation, ":suffix"));
+    try std.testing.expectEqualStrings("prefix:\x03bob:suffix", continuation);
 }
 
 test "Sha256Digest aliases Sha256 and serializes through test state helpers" {
@@ -594,20 +638,12 @@ test "Sha256Digest aliases Sha256 and serializes through test state helpers" {
     const digest: Sha256Digest = &digest_bytes;
     try std.testing.expectEqual(@as(usize, 32), digest.len);
 
-    // Round-trip a Sha256Digest as a test state value and confirm the bytes
-    // are present in the serialized output (a Sha256Digest is a ByteString at
-    // runtime, so serialization is byte-identical).
-    const serialized = try serializeTestStateValues(allocator, .{digest});
+    // The state holds the 32 raw bytes, with no length in front.
+    const serialized = try serializeTestStateValues(allocator, &.{"Sha256"}, .{digest});
     defer allocator.free(serialized);
-    try std.testing.expect(std.mem.startsWith(u8, serialized, test_state_magic));
-    // The raw digest bytes should appear somewhere after the magic prefix.
-    try std.testing.expect(std.mem.indexOf(u8, serialized, &digest_bytes) != null);
+    try std.testing.expectEqualSlices(u8, &digest_bytes, serialized);
 
-    // Sha256Digest end-to-end through the stateful runtime: the continuation
-    // wrapper should include the digest bytes when passed as a state value.
-    const continuation = try wrapTestContinuationScript(allocator, "p:", .{digest}, ":s");
+    const continuation = try wrapTestContinuationScript(allocator, "p:", &.{"Sha256"}, .{digest}, ":s");
     defer allocator.free(continuation);
-    try std.testing.expect(std.mem.startsWith(u8, continuation, "p:"));
-    try std.testing.expect(std.mem.endsWith(u8, continuation, ":s"));
-    try std.testing.expect(std.mem.indexOf(u8, continuation, &digest_bytes) != null);
+    try std.testing.expectEqualSlices(u8, "p:" ++ digest_bytes ++ ":s", continuation);
 }

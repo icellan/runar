@@ -33,15 +33,18 @@ fn expectBigint(value: runar.OutputValue, expected: i64) !void {
     }
 }
 
+// The types of the mutable properties, in declaration order.
+const STATE_TYPES = [_][]const u8{ "PubKey", "bigint", "bigint" };
+
 fn expectContinuationOutput(
     output: runar.OutputSnapshot,
     prefix: []const u8,
     values: anytype,
     suffix: []const u8,
 ) !void {
-    const expected_state = try runar.serializeTestStateValues(std.testing.allocator, values);
+    const expected_state = try runar.serializeTestStateValues(std.testing.allocator, &STATE_TYPES, values);
     defer std.testing.allocator.free(expected_state);
-    const expected_continuation = try runar.wrapTestContinuationScript(std.testing.allocator, prefix, values, suffix);
+    const expected_continuation = try runar.wrapTestContinuationScript(std.testing.allocator, prefix, &STATE_TYPES, values, suffix);
     defer std.testing.allocator.free(expected_continuation);
 
     try std.testing.expectEqualSlices(u8, expected_state, output.stateScript);
@@ -51,6 +54,7 @@ fn expectContinuationOutput(
 test "fungible token transfer records recipient and change outputs" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
+    runtime.setStateTypes(&STATE_TYPES);
     try runtime.setContinuationEnvelope("ft:", ":script");
     var token = FungibleTokenExample.init(runar.ALICE.pubKey, 40, 10, "token");
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
@@ -72,6 +76,7 @@ test "fungible token transfer records recipient and change outputs" {
 test "fungible token send records a single full-balance output" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
+    runtime.setStateTypes(&STATE_TYPES);
     try runtime.setContinuationEnvelope("ft:", ":script");
     var token = FungibleTokenExample.init(runar.ALICE.pubKey, 25, 5, "token");
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
@@ -88,6 +93,7 @@ test "fungible token send records a single full-balance output" {
 test "fungible token merge preserves first-input ordering through the real contract" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
+    runtime.setStateTypes(&STATE_TYPES);
     try runtime.setContinuationEnvelope("ft:", ":script");
     var token = FungibleTokenExample.init(runar.ALICE.pubKey, 25, 5, "token");
     // A 255-byte companion locking script: 2-byte prologue, 204-byte code
@@ -163,6 +169,7 @@ fn expectPairMerge(
 ) !void {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
+    runtime.setStateTypes(&STATE_TYPES);
     try runtime.setContinuationEnvelope("ft:", ":script");
     var token = FungibleTokenExample.init(runar.ALICE.pubKey, me_primary, me_merge, "token");
     const p = pair.prepare(me_primary, me_merge, other_primary, other_merge, me_first, false);
