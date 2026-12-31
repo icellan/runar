@@ -86,6 +86,7 @@ fn call_rejects_oversized_current_utxo_script() {
         is_public: true,
         is_terminal: None, uses_code_part: None,
         sig_hash_type: None,
+        binding_variant: None,
     }]);
     let utxo = Utxo {
         txid: "a".repeat(64),

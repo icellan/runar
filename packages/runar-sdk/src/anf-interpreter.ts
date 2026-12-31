@@ -165,9 +165,9 @@ export interface ContinuationContext {
   inputAmount?: bigint;
   scriptCode?: string;
   /**
-   * D12 D2: the nLockTime, the spent input's nSequence, and the spent outpoint
+   * D12 D2: the nVersion, the nLockTime, the spent input's nSequence, and the spent outpoint
    * (32-byte txid in wire order, i.e. reversed display hex, || 4-byte LE vout)
-   * of the transaction being built — what `extractLocktime`,
+   * of the transaction being built — what `extractVersion`, `extractLocktime`,
    * `extractSequence` and `extractOutpoint` read on chain. `contract.ts`
    * always supplies them; a bare `computeNewState` probe without them keeps
    * the historical dummies.
@@ -175,6 +175,7 @@ export interface ContinuationContext {
   locktime?: bigint;
   sequence?: bigint;
   outpoint?: string;
+  version?: bigint;
 }
 
 /** Stand-in for `txPreimage` when the caller supplied the input amount and/or scriptCode. */
@@ -186,6 +187,7 @@ interface MockPreimageValue {
   readonly sequence?: bigint;
   readonly outpoint?: string;
   readonly sigHashType?: bigint;
+  readonly version?: bigint;
 }
 
 /** N-360: the source name of a param bound under its `<name>@local` slot, else undefined. */
@@ -521,7 +523,7 @@ function runMethod(
     sigHashType !== undefined ||
     ((continuation?.inputAmount !== undefined || continuation?.scriptCode !== undefined
       || continuation?.locktime !== undefined || continuation?.sequence !== undefined
-      || continuation?.outpoint !== undefined)
+      || continuation?.outpoint !== undefined || continuation?.version !== undefined)
     && method.params.some((p) => p.name === 'txPreimage'))
   ) {
     const mock: MockPreimageValue = {
@@ -532,6 +534,7 @@ function runMethod(
       sequence: continuation?.sequence,
       outpoint: continuation?.outpoint,
       sigHashType,
+      version: continuation?.version,
     };
     env['txPreimage'] = mock;
   }
@@ -1604,11 +1607,10 @@ function evalCall(
       // D12 D2: the real nLockTime of the tx being built when known.
       if (isMockPreimage(args[0]) && args[0].locktime !== undefined) return args[0].locktime;
       return 0n;
-    // Dummy nVersion. Peers (runar-py/rs/zig/rb/java) already return 1;
-    // runar-lang runtime does too. Without this arm `prepareCall` fails
-    // closed on PreimageExtractors.tick (NEW-006).
+    // The nVersion of the tx the SDK builds (`callTxVersion`). Without this
+    // arm `prepareCall` fails closed on PreimageExtractors.tick (NEW-006).
     case 'extractVersion':
-      return 1n;
+      return isMockPreimage(args[0]) && args[0].version !== undefined ? args[0].version : 1n;
     // W7: this arm was MISSING while all six peer SDK interpreters
     // (runar-rs `anf_interpreter.rs`, runar-py, runar-zig — whose comment
     // claims it is mirroring this file — and runar-rb) already returned

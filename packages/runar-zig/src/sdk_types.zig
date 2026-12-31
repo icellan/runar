@@ -736,6 +736,9 @@ pub const ABIMethod = struct {
     /// `@sighash` directive, issue #123), e.g. 0x43 for SINGLE|FORKID. Absent =
     /// default ALL|FORKID (0x41).
     sig_hash_type: ?i64 = null,
+    /// F-0901: the method verifies its preimage with the `@bindingVariant all`
+    /// construction (`"bindingVariant": "all"`), whose spends need nVersion 2.
+    binding_variant_all: bool = false,
 
     /// Whether a stateful method builds a state continuation. A `_changePKH`
     /// param implies one; N-038: a SIGHASH_SINGLE method continues the
@@ -774,6 +777,9 @@ pub const ABIMethod = struct {
         }
         if (obj.get("sigHashType")) |v| {
             if (v == .integer) method.sig_hash_type = v.integer;
+        }
+        if (obj.get("bindingVariant")) |v| {
+            method.binding_variant_all = v == .string and std.mem.eql(u8, v.string, "all");
         }
         if (obj.get("params")) |params_val| {
             if (params_val == .array) method.params = try parseAbiParams(allocator, params_val.array.items);

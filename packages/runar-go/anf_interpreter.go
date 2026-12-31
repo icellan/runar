@@ -581,6 +581,8 @@ type MockPreimageAmount struct {
 	Locktime *big.Int
 	Sequence *big.Int
 	Outpoint string
+	// Version is the call transaction's nVersion, for extractVersion (F-0901).
+	Version *big.Int
 }
 
 // renamedParamSource (N-360) returns the source name of a param bound under
@@ -1795,6 +1797,13 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		return strings.Repeat("00", 32)
 	case "extractOutputHash":
 		return strings.Repeat("00", 32)
+	case "extractVersion":
+		if len(args) > 0 {
+			if mp, ok := args[0].(MockPreimageAmount); ok && mp.Version != nil {
+				return new(big.Int).Set(mp.Version)
+			}
+		}
+		return big.NewInt(1)
 	// D2: the real fields of the transaction PrepareCall builds (its nLockTime,
 	// input 0's nSequence and outpoint), supplied through MockPreimageAmount.
 	// A bare ComputeNewState with no such fields keeps the historical nil for

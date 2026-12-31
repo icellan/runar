@@ -1,12 +1,22 @@
 """Transaction construction for method invocation."""
 
 from __future__ import annotations
-from runar.sdk.types import Utxo
+from runar.sdk.types import RunarArtifact, Utxo
 from runar.sdk.deployment import (
     fee_for_size,
     _to_le32, _to_le64, _encode_varint, _reverse_hex,
     _varint_byte_size, build_p2pkh_script,
 )
+
+
+def call_tx_version(artifact: RunarArtifact, method_name: str) -> int:
+    """The nVersion a call to ``method_name`` needs. A method with
+    ``bindingVariant`` "all" derives a signature that nodes accept only above
+    version 1 (F-0901); every other spend stays at version 1."""
+    for m in artifact.abi.methods:
+        if m.is_public and m.name == method_name:
+            return 2 if m.binding_variant == 'all' else 1
+    return 1
 
 
 def build_call_transaction(
@@ -23,6 +33,7 @@ def build_call_transaction(
     data_outputs: list[dict] | None = None,
     locktime: int | None = None,
     sequence: int | None = None,
+    version: int = 1,
 ) -> tuple[str, int, int]:
     """Build a raw transaction that spends a contract UTXO.
 
@@ -39,6 +50,7 @@ def build_call_transaction(
     sequence: override the nSequence written onto every input (issue #131).
         None → 0xfffffffe when a non-zero locktime is set (so nLockTime is
         consensus-enforced), else 0xffffffff (final, legacy).
+    version: nVersion of the call tx, from ``call_tx_version``.
 
     Returns (tx_hex, input_count, change_amount).
     """
@@ -122,7 +134,7 @@ def build_call_transaction(
 
     # Build raw transaction
     tx = ''
-    tx += _to_le32(1)  # version
+    tx += _to_le32(version)
     tx += _encode_varint(len(all_utxos))
 
     # Input 0: contract UTXO with unlocking script

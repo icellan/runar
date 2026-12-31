@@ -403,6 +403,7 @@ test {
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
     _ = @import("sdk_f0262_preimage_params_test.zig");
     _ = @import("sdk_f0204_script_code_params_test.zig");
+    _ = @import("sdk_f0901_binding_variant_spend_test.zig");
     _ = @import("sdk_f0451_input_validation_test.zig");
     _ = @import("sdk_f0463_merge_null_args_test.zig");
     _ = @import("sdk_f0448_outputs_then_call_test.zig");

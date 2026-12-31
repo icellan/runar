@@ -18,8 +18,7 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING (bytes):** the binding block is 422 bytes by default. Every script that calls `checkPreimage` changed, more
   than once: 760 bytes, then 428, then 422. A new `/** @bindingVariant all */` marker on a public `.runar.ts` method
   picks a 376-byte block that needs a spending transaction with `nVersion` greater than 1. See `@bindingVariant` in
-  `docs/language-reference.md`. Every Rúnar SDK builds `nVersion` 1 transactions, so an output of an `all` method
-  cannot be spent through them.
+  `docs/language-reference.md`. The SDKs build that transaction (F-0901, below).
 - **Security, BREAKING (BUG-101):** `blake3Compress` and `blake3Hash` computed a non-standard BLAKE3: both read words
   big-endian, and `blake3Hash` also used a fixed `block_len` of 64. Both are little-endian now. `blake3Hash` uses the
   real message length, so it gives the standard digest for messages of 0 to 64 bytes. `blake3Compress` still uses
@@ -44,6 +43,21 @@ keeps the script it was created with. This list is not complete.
   reached the chain. It is now a compile error.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
+
+### All SDKs: spends of `@bindingVariant all` methods use nVersion 2 (F-0901)
+
+- Fixed: every SDK built an `nVersion` 1 transaction for a call to an `@bindingVariant all` method. Nodes do not relay
+  about half of those spends and refuse about half as invalid, so an output of such a method could not be spent through
+  an SDK in most cases. The SDKs now build version 2 for these methods, and a state derived from `extractVersion` uses
+  that version. Every other transaction stays at version 1, with the same bytes.
+- Added: all seven compilers write `bindingVariant: "all"` to `abi.methods[]` for a method that uses this construction.
+  No other artifact changes. An older artifact does not have the field, and the SDKs still build version 1 for it:
+  compile the contract again. That also works for an output already on chain, if the script is still the same.
+- Changed: `buildContractUnlock` and `assembleMultiContractCall` in the TypeScript SDK. The first refuses an `all`
+  input in a transaction at version 1 or lower. The second builds version 2 when an input needs it.
+- Fixed: the Go SDK could not call a method that stores `extractVersion` in its state. It panicked.
+- **BREAKING (Rust source):** the public structs `AbiMethod` (`binding_variant`), `CallTxOptions` (`version`) and
+  `TxFields` (`version`) have a new field, so a struct literal that lists every field must add it.
 
 ### All compilers: source map positions after a raw byte span (F-0197)
 

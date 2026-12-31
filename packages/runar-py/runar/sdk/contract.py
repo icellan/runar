@@ -22,7 +22,7 @@ from runar.sdk.deployment import (
     _to_le32, _to_le64, _encode_varint, _reverse_hex,
 )
 from runar.sdk.calling import (
-    build_call_transaction, insert_unlocking_script, resolve_input_sequence,
+    build_call_transaction, call_tx_version, insert_unlocking_script, resolve_input_sequence,
     terminal_fee_bound, TERMINAL_FEE_FLOOR_SATS,
 )
 from runar.sdk.script_utils import is_deployed_from_artifact, is_hex_bytes, restore_constructor_args
@@ -1274,6 +1274,7 @@ class RunarContract:
                 # the transaction this call builds, instead of the historical
                 # dummies (0 / 0xfffffffe / 36 zero bytes) that made a state
                 # field derived from them diverge from the script.
+                intent.mock_preimage['version'] = call_tx_version(self.artifact, method_name)
                 intent.mock_preimage['locktime'] = opts.locktime if opts.locktime is not None else 0
                 intent.mock_preimage['sequence'] = resolve_input_sequence(opts.locktime, opts.sequence)
                 intent.mock_preimage_bytes['outpoint'] = (
@@ -1637,6 +1638,7 @@ class RunarContract:
             # Thread CallOptions.sequence (issue #131): a non-zero locktime
             # needs non-final input sequences or consensus ignores nLockTime.
             sequence=opts.sequence,
+            version=call_tx_version(self.artifact, method_name),
         )
 
         # Sign P2PKH funding inputs (after contract inputs). Funding inputs are
@@ -1729,6 +1731,7 @@ class RunarContract:
                 # Same for sequence — the second-pass preimage must see the
                 # final input sequences (issue #131).
                 sequence=opts.sequence,
+                version=call_tx_version(self.artifact, method_name),
             )
             signed_tx = tx_hex
             if is_terminal_method and change_amount <= 0 and not resolved_data_outputs:
@@ -1863,6 +1866,7 @@ class RunarContract:
                     data_outputs=resolved_data_outputs or None,
                     locktime=opts.locktime,
                     sequence=opts.sequence,
+                    version=call_tx_version(self.artifact, method_name),
                 )
                 signed_tx = tx_hex
 
@@ -2507,7 +2511,7 @@ class RunarContract:
         def build_terminal_tx(unlock: str) -> str:
             num_inputs = 1 + (1 if fee_utxo else 0) + len(funding_utxos)
             tx = ''
-            tx += _to_le32(1)  # version
+            tx += _to_le32(call_tx_version(self.artifact, method_name))
             tx += _encode_varint(num_inputs)
             # Input 0: contract UTXO
             tx += _reverse_hex(contract_utxo.txid)

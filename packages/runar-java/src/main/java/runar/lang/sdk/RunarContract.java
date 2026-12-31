@@ -1155,6 +1155,7 @@ public final class RunarContract {
                     AnfInterpreter.WitnessContext scriptCodeWitness = new AnfInterpreter.WitnessContext()
                         .setMockPreimageBytes("scriptCode", ScriptUtils.hexToBytes(scriptCodeHex))
                         .setMockPreimageBytes("outpoint", outpoint)
+                        .setMockPreimage("version", java.math.BigInteger.valueOf(m.callTxVersion()))
                         .setMockPreimage("locktime", java.math.BigInteger.valueOf(optLt != null ? optLt : 0))
                         .setMockPreimage("sequence", java.math.BigInteger.valueOf(resolveInputSequence(optLt, optSeq)));
                     AnfInterpreter.ExecutionResult execResult = AnfInterpreter.computeNewStateAndDataOutputs(
@@ -1344,7 +1345,7 @@ public final class RunarContract {
      * stay valid when input 0's unlock is rebuilt with its real signatures.
      */
     private RawTx layoutStateless(
-        String unlockHex, Provider provider, Signer signer, CallOptions options
+        RunarArtifact.ABIMethod m, String unlockHex, Provider provider, Signer signer, CallOptions options
     ) {
         // N-418: the stateless path honours the same CallOptions as TS's shared
         // non-terminal build: change goes to options.changeAddress (default the
@@ -1385,6 +1386,7 @@ public final class RunarContract {
         // Before any BIP-143 digest: hashSequence and the signed input's own
         // nSequence both feed it (issue #131).
         tx.setAllSequences(resolveInputSequence(optLocktime, optSequence));
+        tx.version = m.callTxVersion();
         for (int i = 0; i < funding.size(); i++) {
             UTXO u = funding.get(i);
             byte[] fundSighash = tx.sighashBIP143(
@@ -1417,7 +1419,7 @@ public final class RunarContract {
         String unlockHex = buildUnlockingScript(m, resolved, intentWitnessHex);
 
         // N-417: P2PKH funding input + change, as every other tier (see layoutStateless).
-        RawTx tx = layoutStateless(unlockHex, provider, signer, options);
+        RawTx tx = layoutStateless(m, unlockHex, provider, signer, options);
 
         if (!sigIndices.isEmpty()) {
             // D25: user Sigs sign the ALL|FORKID digest (USER_SIG_HASH).
@@ -2004,6 +2006,7 @@ public final class RunarContract {
         // preimage / BIP-143 sighashes are computed so they cover the final
         // sequences.
         tx.setAllSequences(resolveInputSequence(optLocktime, optSequence));
+        tx.version = m.callTxVersion();
 
         // Compute the OP_PUSH_TX (k=1, d=1) signature + the preimage now
         // that the tx layout is settled. The on-chain script re-derives
@@ -2231,6 +2234,7 @@ public final class RunarContract {
         // issue #131 (non-final when a non-zero locktime is enforced).
         java.util.function.Supplier<RawTx> buildTx = () -> {
             RawTx t = new RawTx();
+            t.version = m.callTxVersion();
             // Terminal calls (auction close/claim/withdraw) typically assert
             // extractLocktime(preimage) >= deadline. Default 0 preserves legacy
             // behavior for contracts that don't check locktime.
@@ -3225,7 +3229,7 @@ public final class RunarContract {
                     + "(N-417). Only the method's own Sig slots are left for external signers."
             );
         }
-        String txHex = layoutStateless(unlockHex, provider, signer, options).toHex();
+        String txHex = layoutStateless(m, unlockHex, provider, signer, options).toHex();
 
         // BIP-143 is invariant under scriptSig contents (it hashes the
         // subscript — i.e. the locking script — not the unlocking
@@ -3460,6 +3464,7 @@ public final class RunarContract {
         int terminalLocktime = options.locktime != null ? options.locktime : 0;
         java.util.function.Supplier<RawTx> buildTx = () -> {
             RawTx t = new RawTx();
+            t.version = m.callTxVersion();
             t.locktime = terminalLocktime;
             t.addInput(currentUtxo.txid(), currentUtxo.outputIndex(), "");
             for (UTXO fu : effectiveFunding) {

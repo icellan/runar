@@ -674,7 +674,8 @@ pub fn compute_new_state_and_data_outputs_with_script_code(
 
 /// D2: the fields of the transaction `prepare_call` builds, read by the
 /// preimage extractors during lenient state derivation: the contract's own
-/// scriptCode (R67, `extractScriptCode`), the tx's nLockTime
+/// scriptCode (R67, `extractScriptCode`), the tx's nVersion
+/// (`extractVersion`) and nLockTime
 /// (`extractLocktime`), input 0's nSequence (`extractSequence`) and outpoint,
 /// txid little-endian || vout u32 LE, as hex (`extractOutpoint`). A `None`
 /// field keeps the historical dummy.
@@ -684,6 +685,7 @@ pub struct TxFields {
     pub locktime: Option<i64>,
     pub sequence: Option<i64>,
     pub outpoint: Option<String>,
+    pub version: Option<i64>,
 }
 
 /// Like [`compute_new_state_and_data_outputs_with_script_code`], with every
@@ -3085,6 +3087,7 @@ fn eval_call(
         "extractVersion" => Val::Int(
             witness
                 .and_then(|w| w.mock_preimage.get("version").copied())
+                .or_else(|| script_code.and_then(|t| t.version))
                 .unwrap_or(1),
         ),
         "extractSequence" => Val::Int(

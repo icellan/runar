@@ -91,15 +91,15 @@ export type { BindingVariant } from '../ir/anf-ir.js';
  *
  *  - `'lowS'` (default, 422 B): s = lowS((z + 1) mod n). Canonical s ≤ n/2, so
  *    the sig passes the LOW_S and minimal-number rules that apply when the
- *    spending tx has nVersion = 1 — the version every Rúnar SDK builds. A
+ *    spending tx has nVersion = 1, the version the SDKs build for it. A
  *    genuine spend fails only at z = n − 1 (s = 0): probability 2⁻²⁵⁶.
  *  - `'all'` (opt-in via `@bindingVariant all`, 376 B): s = z + 1 as-is, no
  *    mod-n and no low-S. s is high about half the time and `00 cat` leaves a
  *    non-minimal number about half the time, so the blob is REJECTED at
  *    nVersion = 1. It is only spendable when the spending tx has nVersion > 1,
  *    where @bsv/sdk relaxes those rules. The compiler cannot see the spend's
- *    nVersion; the author owns that guarantee, and no Rúnar SDK builds such a
- *    transaction. Otherwise a genuine spend fails only when z + 1 ≥ n:
+ *    nVersion; it records the variant in the ABI, and the SDKs build version 2
+ *    for it. Otherwise a genuine spend fails only when z + 1 ≥ n:
  *    probability (2²⁵⁶ − n + 1)/2²⁵⁶ ≈ 2⁻¹²⁸.
  *
  * Only the exact value `'all'` selects the compact form; anything else emits

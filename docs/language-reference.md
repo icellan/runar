@@ -1322,11 +1322,20 @@ has probability 2⁻²⁵⁶.
 signature canonical. In exchange, no spend of an `all` output is accepted at
 nVersion 1. About half of spends carry a non-minimally encoded number, which is
 non-standard (nodes will not relay it), and about half carry a high-S signature,
-which is consensus-invalid. **Every Rúnar SDK builds nVersion 1 transactions**
-and none lets you override it, so an `all` output cannot be spent through the
-SDKs. Use it only when you build the spending transaction yourself with nVersion
-greater than 1. The compiler cannot see the spending transaction and does not
-check this for you.
+which is consensus-invalid. The compiler records the choice in the artifact
+(`abi.methods[].bindingVariant`), and **`call()`, `prepareCall()` and their peers
+in all seven SDKs build the spend of an `all` method with nVersion 2**. Every
+other spend stays at nVersion 1. The TypeScript SDK's `assembleMultiContractCall`
+builds version 2 as soon as one input needs it, and `buildContractUnlock` refuses
+an `all` input in a transaction at version 1.
+
+Two cases are left to you. An artifact from an older compiler does not have the
+field, so the SDK still builds nVersion 1 for it. Compile the contract again, and
+check that the script is still that of any output you want to spend. And if you build the spending transaction
+yourself, or with `buildCallTransaction` directly, set the version yourself.
+The relaxed rules that accept a version 2 spend also drop the push-only,
+clean-stack, low-S and minimal-number checks, so a third party can change its
+unlocking scripts, and with them its txid, before it is mined.
 
 Rules:
 
@@ -1342,8 +1351,8 @@ Rules:
 - **Independent of `@sighash`.** A method may carry both; the sighash flag
   is part of the binding in either variant.
 
-The ABI does not record the choice; the difference is visible only in the
-script bytes. The conformance fixture
+The ABI records only `all`; a method without `bindingVariant` uses the default.
+The conformance fixture
 [`conformance/preimage-binding/StatefulBindingAll.runar.ts`](../conformance/preimage-binding/StatefulBindingAll.runar.ts)
 pins the `all` block across all seven compilers, next to `StatefulBinding.runar.ts`
 for the default.

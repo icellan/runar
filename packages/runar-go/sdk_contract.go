@@ -1484,6 +1484,7 @@ func (c *RunarContract) prepareCallInner(
 		}
 		mockPreimage := MockPreimageAmount{
 			ScriptCode: writeVarIntHex(len(scriptCodeBody)/2) + scriptCodeBody,
+			Version:    big.NewInt(int64(callTxVersion(c.Artifact, methodName))),
 		}
 		// D2: extractLocktime / extractSequence / extractOutpoint read the
 		// fields of the transaction this call builds: the same locktime and
@@ -1900,7 +1901,7 @@ func (c *RunarContract) prepareCallInner(
 	}
 
 	// Build the BuildCallOptions
-	buildOpts := &BuildCallOptions{}
+	buildOpts := &BuildCallOptions{Version: callTxVersion(c.Artifact, methodName)}
 	if len(contractOutputs) > 0 {
 		buildOpts.ContractOutputs = contractOutputs
 	}
@@ -2071,7 +2072,7 @@ func (c *RunarContract) prepareCallInner(
 		}
 
 		// Rebuild TX with real unlocking scripts (sizes may differ from placeholders)
-		rebuildOpts := &BuildCallOptions{}
+		rebuildOpts := &BuildCallOptions{Version: callTxVersion(c.Artifact, methodName)}
 		if len(contractOutputs) > 0 {
 			rebuildOpts.ContractOutputs = contractOutputs
 		}
@@ -2249,7 +2250,7 @@ func (c *RunarContract) prepareCallInner(
 			// undersized estimate — otherwise the broadcast tx pays less than
 			// the fee floor even though its real byte size is larger than what
 			// fee/change were computed for.
-			rebuildOpts := &BuildCallOptions{}
+			rebuildOpts := &BuildCallOptions{Version: callTxVersion(c.Artifact, methodName)}
 			if len(contractOutputs) > 0 {
 				rebuildOpts.ContractOutputs = contractOutputs
 			}
@@ -3836,6 +3837,7 @@ func (c *RunarContract) prepareCallTerminal(
 	// Build terminal transaction using go-sdk Transaction
 	buildTerminalTx := func(unlock string) *transaction.Transaction {
 		ttx := transaction.NewTransaction()
+		ttx.Version = callTxVersion(c.Artifact, methodName)
 		ttx.LockTime = terminalLocktime
 		unlockLS, _ := sdkscript.NewFromHex(unlock)
 		ttx.AddInput(&transaction.TransactionInput{

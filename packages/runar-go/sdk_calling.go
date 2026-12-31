@@ -31,6 +31,22 @@ type BuildCallOptions struct {
 	// nil → 0xfffffffe when a non-zero locktime is set (so nLockTime is
 	// consensus-enforced), else 0xffffffff (final, legacy).
 	Sequence *uint32
+
+	// Version is the call tx's nVersion, 2 for a method with BindingVariant
+	// "all" (F-0901). 0 → 1.
+	Version uint32
+}
+
+// callTxVersion returns the nVersion a call to methodName needs. A method with
+// BindingVariant "all" derives a signature that nodes accept only above version
+// 1 (F-0901); every other spend stays at version 1.
+func callTxVersion(artifact *RunarArtifact, methodName string) uint32 {
+	for _, m := range artifact.ABI.Methods {
+		if m.IsPublic && m.Name == methodName && m.BindingVariant == "all" {
+			return 2
+		}
+	}
+	return 1
 }
 
 // resolveInputSequence resolves the nSequence for a call tx's inputs (issue
@@ -189,6 +205,9 @@ func BuildCallTransaction(
 
 	// Build Transaction object
 	tx = transaction.NewTransaction()
+	if len(opts) > 0 && opts[0] != nil && opts[0].Version != 0 {
+		tx.Version = opts[0].Version
+	}
 
 	// Locktime: default 0 (legacy); overridable via BuildCallOptions.Locktime
 	// for contracts asserting extractLocktime(preimage) >= deadline.

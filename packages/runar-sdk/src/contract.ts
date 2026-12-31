@@ -11,7 +11,7 @@ import type { Signer } from './signers/signer.js';
 import type { TransactionData, UTXO, DeployOptions, CallOptions, PreparedCall, CallResult, CallContinuation } from './types.js';
 import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
-import { buildCallTransaction, resolveInputSequence, terminalFeeBound, TERMINAL_FEE_FLOOR_SATS } from './calling.js';
+import { buildCallTransaction, callTxVersion, resolveInputSequence, terminalFeeBound, TERMINAL_FEE_FLOOR_SATS } from './calling.js';
 import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
 import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
@@ -1395,6 +1395,7 @@ export class RunarContract {
 
       const buildTerminalTx = (unlock: string): BsvTransaction => {
         const ttx = new BsvTransaction();
+        ttx.version = callTxVersion(this.artifact, methodName);
         // Terminal calls (auction close/claim/withdraw) typically assert
         // `extractLocktime(preimage) >= deadline`. Default 0 preserves legacy
         // behavior for contracts that don't check locktime.
@@ -1714,6 +1715,7 @@ export class RunarContract {
             locktime: BigInt(options?.locktime ?? 0),
             sequence: BigInt(resolveInputSequence(options?.locktime, options?.sequence)),
             outpoint: wireOutpointHex(contractUtxo.txid, contractUtxo.outputIndex),
+            version: BigInt(callTxVersion(this.artifact, methodName)),
           },
         );
         autoComputedState = computed;
@@ -2101,6 +2103,7 @@ export class RunarContract {
         // Thread CallOptions.sequence (issue #131): a non-zero locktime needs
         // non-final input sequences or consensus ignores nLockTime.
         sequence: options?.sequence,
+        version: callTxVersion(this.artifact, methodName),
       },
     );
 
@@ -2221,6 +2224,7 @@ export class RunarContract {
           // Same for sequence — the second-pass preimage must see the final
           // input sequences (issue #131).
           sequence: options?.sequence,
+          version: callTxVersion(this.artifact, methodName),
         },
       ));
       if (isTerminalMethod && !(changeAmount > 0) && resolvedDataOutputs.length === 0) {
@@ -2366,6 +2370,7 @@ export class RunarContract {
             dataOutputs: resolvedDataOutputs.length > 0 ? resolvedDataOutputs : undefined,
             locktime: options?.locktime,
             sequence: options?.sequence,
+            version: callTxVersion(this.artifact, methodName),
           },
         ));
         // buildCallTransaction above returned a FRESH Transaction whose P2PKH

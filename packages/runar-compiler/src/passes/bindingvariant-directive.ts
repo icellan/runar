@@ -10,8 +10,8 @@
  *     every tx nVersion, including 1. Absent directive ⇒ this construction.
  *   - `all`: s = z + 1 as-is (no mod-n, no low-S), 46 bytes smaller. REJECTED
  *     at nVersion = 1 (LOW_S and minimal-number rules); ONLY spendable when the
- *     spending tx has nVersion > 1. The compiler cannot check that; the
- *     author owns it, and no Rúnar SDK builds such a transaction.
+ *     spending tx has nVersion > 1. The compiler cannot check that; it
+ *     records the variant in the ABI, and the SDKs build version 2 for it.
  *
  * Same marker rules as `@sighash` (F-039 / N-039): every occurrence of the
  * marker is a directive, more than one on a method is an error, and anything

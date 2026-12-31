@@ -66,7 +66,7 @@ export { ScriptSizeExceededError, InvalidConstructorArgError, MalformedScriptErr
 
 // Transaction building
 export { buildDeployTransaction, selectUtxos, estimateDeployFee } from './deployment.js';
-export { buildCallTransaction, estimateCallFee, estimateFeeForArtifact } from './calling.js';
+export { buildCallTransaction, callTxVersion, estimateCallFee, estimateFeeForArtifact } from './calling.js';
 export type { EstimateFeeForArtifactOpts } from './calling.js';
 
 // State management

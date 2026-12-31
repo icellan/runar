@@ -385,6 +385,9 @@ type ABIMethod struct {
 	// under (from a @sighash directive, issue #123), e.g. 0x43 for
 	// SINGLE|FORKID. Absent = default ALL|FORKID (0x41).
 	SigHashType *int `json:"sigHashType,omitempty"`
+	// BindingVariant: "all" when the method verifies its preimage with the
+	// @bindingVariant all construction, whose spends need nVersion 2 (F-0901).
+	BindingVariant string `json:"bindingVariant,omitempty"`
 }
 
 // ABIFixedArray describes the fixed-array shape of a grouped ABI

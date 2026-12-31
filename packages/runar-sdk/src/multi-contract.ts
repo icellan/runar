@@ -45,6 +45,7 @@ import { encodeArg, encodePushData, encodeScriptNumber, typedArgProblem } from '
 import { assertFixedWidthValue } from './state.js';
 import type { Signer } from './signers/index.js';
 import type { UTXO } from './types.js';
+import { callTxVersion } from './calling.js';
 import { isAutoInjectedWitnessParam, isSdkSuppliedParam } from './sdk-params.js';
 
 // ---------------------------------------------------------------------------
@@ -155,6 +156,8 @@ export async function assembleMultiContractCall(
   // instance serializes stale bytes.
   const build = (unlockHexes: string[]): BsvTransaction => {
     const tx = new BsvTransaction();
+    // One version for all inputs: the default construction accepts version 2 as well.
+    tx.version = Math.max(...inputs.map((inp) => callTxVersion(inp.contract.artifact, inp.method)));
     tx.lockTime = lockTime;
     for (let i = 0; i < inputs.length; i++) {
       tx.addInput({
@@ -374,6 +377,14 @@ async function unlockForInput(
     publicMethods, methodIndex, userParams,
     methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   } = resolveUnlockMethod(inp, label);
+
+  // nVersion is a signed 32-bit field.
+  if (callTxVersion(inp.contract.artifact, inp.method) > 1 && (skeleton.version | 0) <= 1) {
+    throw new Error(
+      `${label}: method '${inp.method}' is compiled with @bindingVariant all, so the transaction needs ` +
+      `nVersion greater than 1, got ${skeleton.version | 0}`,
+    );
+  }
 
   let ambiguousZeroChange = false;
   if (methodNeedsChange) {

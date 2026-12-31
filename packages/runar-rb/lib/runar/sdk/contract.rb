@@ -619,6 +619,7 @@ module Runar
           }
           saved_mock_preimage = Thread.current[:runar_mock_preimage]
           Thread.current[:runar_mock_preimage] = {
+            'version' => SDK.call_tx_version(@artifact, method_name),
             'locktime' => (opts.locktime || 0).to_i,
             'sequence' => SDK.resolve_input_sequence(opts.locktime, opts.sequence)
           }
@@ -969,7 +970,7 @@ module Runar
         # funding coin-selection, so their byte sizes feed the funding fee
         # estimate — findings C2 / C15.)
 
-        call_options = {}
+        call_options = { version: SDK.call_tx_version(@artifact, method_name) }
         call_options[:contract_outputs] = contract_outputs if contract_outputs
         call_options[:data_outputs] = resolved_data_outputs if resolved_data_outputs.any?
         # Thread CallOptions#locktime so contracts asserting
@@ -1906,7 +1907,7 @@ module Runar
         # exact outputs, no change.
         build_terminal_tx = lambda do |unlock|
           tx = +''
-          tx << SDK.to_le32(1)
+          tx << SDK.to_le32(SDK.call_tx_version(@artifact, method_name))
           tx << SDK.encode_varint(fee_utxo ? 2 : 1)
           tx << SDK.reverse_hex(contract_utxo.txid)
           tx << SDK.to_le32(contract_utxo.output_index)
@@ -2463,7 +2464,7 @@ module Runar
             end
             extra_real_unlocks = extra_contract_utxos.each_index.map { |i| build_extra_unlock.call(signed_tx, i) }
 
-            rebuild_options = {}
+            rebuild_options = { version: SDK.call_tx_version(@artifact, method_name) }
             rebuild_options[:contract_outputs] = contract_outputs if contract_outputs
             rebuild_options[:data_outputs] = data_outputs if data_outputs && !data_outputs.empty?
             rebuild_options[:locktime] = locktime unless locktime.nil?
@@ -2536,7 +2537,7 @@ module Runar
         pub_key     = fund_signer.get_public_key
         p2pkh_start = 1 + extra_contract_utxos.length
 
-        call_opts = {}
+        call_opts = { version: SDK.call_tx_version(@artifact, method_name) }
         call_opts[:contract_outputs] = contract_outputs if contract_outputs
         call_opts[:data_outputs] = data_outputs if data_outputs && !data_outputs.empty?
         # Rebuild path must honor the override too: a preimage computed on a

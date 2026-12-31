@@ -9,6 +9,14 @@ module Runar
   module SDK
     module_function
 
+    # The nVersion a call to +method_name+ needs. A method with +bindingVariant+
+    # "all" derives a signature that nodes accept only above version 1 (F-0901);
+    # every other spend stays at version 1.
+    def call_tx_version(artifact, method_name)
+      method = artifact.abi.methods.find { |m| m.is_public && m.name == method_name }
+      method&.binding_variant == 'all' ? 2 : 1
+    end
+
     # Build a raw (partially-signed) transaction that spends a contract UTXO.
     #
     # Input 0 is the contract's current UTXO, carrying the provided
@@ -40,6 +48,8 @@ module Runar
     #   - +:locktime+ [Integer, nil] override the call tx's nLockTime. nil →
     #     defaults to 0 (legacy). Set for contracts that assert
     #     +extractLocktime(preimage) >= deadline+ (e.g. auction close/claim).
+    #   - +:version+ [Integer, nil] nVersion of the call tx, from
+    #     +call_tx_version+. nil → 1.
     # @return [Array(String, Integer, Integer)] [tx_hex, input_count, change_amount]
     def build_call_transaction(
       current_utxo,
@@ -132,7 +142,7 @@ module Runar
       tx = +''
 
       # Version
-      tx << to_le32(1)
+      tx << to_le32(opts[:version] || 1)
 
       # Input count
       tx << encode_varint(all_utxos.length)

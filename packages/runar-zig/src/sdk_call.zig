@@ -35,6 +35,8 @@ pub const CallBuildOptions = struct {
     /// 0xffffffff (final, legacy). Set explicitly only for RBF or custom
     /// relative-locktime scenarios.
     sequence: ?u32 = null,
+    /// nVersion of the call tx: 2 for a method with bindingVariant "all" (F-0901).
+    version: i32 = 1,
 };
 
 /// Resolve the nSequence written onto every call-tx input (issue #131). An
@@ -167,6 +169,7 @@ pub fn buildCallTransaction(
         seq_override = o.sequence;
     }
     builder.lock_time = lock_time;
+    if (opts) |o| builder.version = o.version;
     // nSequence for every input (issue #131): non-final (0xfffffffe) when a
     // non-zero locktime is set so consensus enforces nLockTime, else final
     // (0xffffffff); an explicit override always wins.

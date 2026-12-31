@@ -1963,11 +1963,12 @@ pub const RunarContract = struct {
                 // extractLocktime(preimage) can succeed. null → 0 (legacy).
                 .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+                .version = self.callTxVersion(method_name),
             };
             const stateless_change_address: ?[]const u8 =
                 if (is_terminal_call) null else change_address;
             const stateless_build_opts_ptr: ?*const call_mod.CallBuildOptions =
-                if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &stateless_build_opts else null;
+                if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &stateless_build_opts else null;
 
             var call_result = call_mod.buildCallTransaction(
                 self.allocator,
@@ -2142,9 +2143,10 @@ pub const RunarContract = struct {
             // path so the preimage's locktime matches the final on-chain tx.
             .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+            .version = self.callTxVersion(method_name),
         };
         const build_opts_ptr: ?*const call_mod.CallBuildOptions =
-            if (is_terminal_call or has_multi_output or has_raw_ordered or data_outputs_hex.items.len > 0 or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &build_opts else null;
+            if (is_terminal_call or has_multi_output or has_raw_ordered or data_outputs_hex.items.len > 0 or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &build_opts else null;
 
         var call_result = call_mod.buildCallTransaction(
             self.allocator,
@@ -2691,11 +2693,12 @@ pub const RunarContract = struct {
             // extractLocktime(preimage) can succeed. null → 0 (legacy).
             .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+            .version = self.callTxVersion(method_name),
         };
         const stateless_change_address: ?[]const u8 =
             if (is_terminal_call) null else change_address;
         const stateless_build_opts_ptr: ?*const call_mod.CallBuildOptions =
-            if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &stateless_build_opts else null;
+            if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &stateless_build_opts else null;
 
         var call_result = call_mod.buildCallTransaction(
             self.allocator,
@@ -3136,9 +3139,10 @@ pub const RunarContract = struct {
             // rebuild paths so the preimage matches the final on-chain tx.
             .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+            .version = self.callTxVersion(method_name),
         };
         const stateful_build_opts_ptr: ?*const call_mod.CallBuildOptions =
-            if (is_terminal_call or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &stateful_build_opts else null;
+            if (is_terminal_call or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &stateful_build_opts else null;
 
         // Issue #133: coin-select funding instead of sweeping the wallet. The
         // continuation output value (stateful_new_satoshis) is the only output
@@ -4404,6 +4408,7 @@ pub const RunarContract = struct {
         // the transaction this call builds, instead of the historical dummies
         // (0 / 0xfffffffe / none) that made a state field derived from them
         // diverge from the script.
+        mock_env.version = self.callTxVersion(method_name);
         mock_env.locktime = spend.locktime;
         mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
@@ -4601,6 +4606,7 @@ pub const RunarContract = struct {
         var mock_env = anf_interp.MockEnv.init(work);
         defer mock_env.deinit();
         mock_env.script_code_hex = script_code_hex;
+        mock_env.version = self.callTxVersion(method_name);
         mock_env.locktime = spend.locktime;
         mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         // D12 D2 / D25: the real spent outpoint, so an add_output's hidden
@@ -4913,6 +4919,16 @@ pub const RunarContract = struct {
             }
         }
         return 0x41;
+    }
+
+    /// The nVersion a call to the method needs. bindingVariant "all" derives a
+    /// signature that nodes accept only above version 1 (F-0901); every other
+    /// spend stays at version 1.
+    fn callTxVersion(self: *const RunarContract, method_name: []const u8) i32 {
+        for (self.artifact.abi.methods) |m| {
+            if (m.is_public and std.mem.eql(u8, m.name, method_name)) return if (m.binding_variant_all) 2 else 1;
+        }
+        return 1;
     }
 
     /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
