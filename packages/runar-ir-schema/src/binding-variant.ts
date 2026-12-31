@@ -11,8 +11,9 @@ export function abiBindingVariant(anf: ANFProgram, method: ANFMethod): 'all' | u
   const seen = new Set<string>();
   // N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
   const pending: ANFBinding[][] = [method.body];
-  for (let body = pending.pop(); body !== undefined; body = pending.pop()) {
-    for (const { value: v } of body) {
+  while (pending.length > 0) {
+    // An absent `if` arm must not end the scan: a missed check is the unsafe answer.
+    for (const { value: v } of pending.pop() ?? []) {
       if (v.kind === 'check_preimage' && v.bindingVariant === 'all') return 'all';
       if (v.kind === 'if') pending.push(v.then, v.else);
       if (v.kind === 'loop') pending.push(v.body);

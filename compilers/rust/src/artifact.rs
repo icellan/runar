@@ -285,22 +285,28 @@ pub struct LeanCertificate {
 
 /// Whether a check_preimage in `body`, or in a private helper it calls, has the
 /// `@bindingVariant all` construction (F-0901).
-fn uses_all_variant<'a>(program: &'a ANFProgram, body: &'a [ANFBinding], seen: &mut Vec<&'a str>) -> bool {
-    body.iter().any(|b| match &b.value {
-        ANFValue::CheckPreimage { binding_variant, .. } => binding_variant.as_deref() == Some("all"),
-        ANFValue::If { then, else_branch, .. } => {
-            uses_all_variant(program, then, seen) || uses_all_variant(program, else_branch, seen)
+fn uses_all_variant(program: &ANFProgram, body: &[ANFBinding]) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    // N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+    let mut pending: Vec<&[ANFBinding]> = vec![body];
+    while let Some(body) = pending.pop() {
+        for b in body {
+            match &b.value {
+                ANFValue::CheckPreimage { binding_variant, .. } if binding_variant.as_deref() == Some("all") => {
+                    return true;
+                }
+                ANFValue::If { then, else_branch, .. } => pending.extend([then.as_slice(), else_branch.as_slice()]),
+                ANFValue::Loop { body, .. } => pending.push(body),
+                ANFValue::MethodCall { method, .. } if !seen.contains(&method.as_str()) => {
+                    seen.push(method);
+                    let helpers = program.methods.iter().filter(|m| m.name == *method && !m.is_public);
+                    pending.extend(helpers.map(|m| m.body.as_slice()));
+                }
+                _ => {}
+            }
         }
-        ANFValue::Loop { body, .. } => uses_all_variant(program, body, seen),
-        ANFValue::MethodCall { method, .. } if !seen.contains(&method.as_str()) => {
-            seen.push(method);
-            program
-                .methods
-                .iter()
-                .any(|m| m.name == *method && !m.is_public && uses_all_variant(program, &m.body, seen))
-        }
-        _ => false,
-    })
+    }
+    false
 }
 
 const SCHEMA_VERSION: &str = "runar-v1.0.0-rc.1";
@@ -470,7 +476,7 @@ pub fn assemble_artifact(
                 is_terminal,
                 uses_code_part,
                 sig_hash_type,
-                binding_variant: (m.is_public && uses_all_variant(program, &m.body, &mut Vec::new()))
+                binding_variant: (m.is_public && uses_all_variant(program, &m.body))
                     .then(|| "all".to_string()),
             }
         })

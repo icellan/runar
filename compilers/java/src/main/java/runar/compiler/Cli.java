@@ -681,7 +681,7 @@ public final class Cli {
                 }
                 // F-0901: only a transaction with nVersion > 1 can satisfy the
                 // `all` construction, so the SDK builds version 2 for it.
-                if (m.isPublic() && usesAllVariant(anf, m.body(), new HashSet<>())) {
+                if (m.isPublic() && usesAllVariant(anf, m.body())) {
                     mb.append(", \"bindingVariant\": \"all\"");
                 }
                 mb.append('}');
@@ -876,17 +876,23 @@ public final class Cli {
      * Whether a check_preimage in {@code body}, or in a private helper it calls,
      * has the {@code @bindingVariant all} construction (F-0901).
      */
-    private static boolean usesAllVariant(AnfProgram anf, List<AnfBinding> body, Set<String> seen) {
-        for (AnfBinding b : body) {
-            AnfValue v = b.value();
-            if (v instanceof CheckPreimage cp && "all".equals(cp.bindingVariant())) return true;
-            if (v instanceof If i && (usesAllVariant(anf, i.thenBranch(), seen) || usesAllVariant(anf, i.elseBranch(), seen))) {
-                return true;
-            }
-            if (v instanceof Loop l && usesAllVariant(anf, l.body(), seen)) return true;
-            if (v instanceof MethodCall call && seen.add(call.method())) {
-                for (AnfMethod h : anf.methods()) {
-                    if (h.name().equals(call.method()) && !h.isPublic() && usesAllVariant(anf, h.body(), seen)) return true;
+    private static boolean usesAllVariant(AnfProgram anf, List<AnfBinding> body) {
+        Set<String> seen = new HashSet<>();
+        // N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+        List<List<AnfBinding>> pending = new ArrayList<>(List.of(body));
+        while (!pending.isEmpty()) {
+            for (AnfBinding b : pending.remove(pending.size() - 1)) {
+                AnfValue v = b.value();
+                if (v instanceof CheckPreimage cp && "all".equals(cp.bindingVariant())) return true;
+                if (v instanceof If i) {
+                    pending.add(i.thenBranch());
+                    pending.add(i.elseBranch());
+                }
+                if (v instanceof Loop l) pending.add(l.body());
+                if (v instanceof MethodCall call && seen.add(call.method())) {
+                    for (AnfMethod h : anf.methods()) {
+                        if (h.name().equals(call.method()) && !h.isPublic()) pending.add(h.body());
+                    }
                 }
             }
         }

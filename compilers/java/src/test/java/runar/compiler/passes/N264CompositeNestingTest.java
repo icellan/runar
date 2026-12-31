@@ -84,4 +84,18 @@ class N264CompositeNestingTest {
         assertEquals("47f47568d2ce2d7968d9c8feafb76d25a6cd6771f8fec1b9b697201197c7f827",
             sha256(compileHex(dir, 127)));
     }
+
+    /** {@code --hex} skips the artifact, whose bindingVariant scan (F-0901) follows helpers too. */
+    @Test
+    void writesTheArtifactAtD127x120(@TempDir Path dir) throws Exception {
+        Path src = dir.resolve("comp127k120.runar.ts");
+        Files.writeString(src, comp(127, 120));
+        Path artifact = dir.resolve("out.json");
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int rc = new Cli(new PrintStream(new ByteArrayOutputStream()),
+            new PrintStream(err, true, StandardCharsets.UTF_8))
+            .run(new String[] {"--source", src.toString(), "--emit-artifact", artifact.toString()});
+        assertEquals(0, rc, () -> err.toString(StandardCharsets.UTF_8));
+        assertTrue(Files.readString(artifact).contains("\"abi\""));
+    }
 }
