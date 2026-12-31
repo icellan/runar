@@ -492,6 +492,23 @@ test "buildCallTransaction keeps exact-cover (change == 0) as an omit (issue #11
         try std.testing.expectEqual(@as(usize, 1), tx.outputs.len);
         try std.testing.expectEqual(@as(i64, 1000), tx.outputs[0].satoshis);
     }
+
+    // At 100 sat/KB the same 62 bytes cost 6.2, which rounds up to 7.
+    for ([_]i64{ 0, 1 }) |surplus| {
+        var result = try buildCallTransaction(
+            allocator,
+            .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 1007 + surplus, .script = "5100" },
+            "51",
+            "51",
+            1000,
+            null,
+            &.{},
+            100,
+            null,
+        );
+        defer result.deinit(allocator);
+        try std.testing.expectEqual(surplus, result.change_amount);
+    }
 }
 
 fn parseTxHex(allocator: std.mem.Allocator, tx_hex: []const u8) !bsvz.transaction.Transaction {
