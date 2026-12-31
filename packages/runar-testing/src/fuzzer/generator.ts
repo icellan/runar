@@ -1649,7 +1649,9 @@ function arbAddOutputStmt(
  * contract with several methods can draw the same name twice. The compiler
  * refuses a re-declared method, and the host languages do not agree on what a
  * duplicate means (Ruby keeps the last definition, Java overloads on parameter
- * lists), so such a draw is a generator artifact, not a compiler bug.
+ * lists), so such a draw is a generator artifact, not a compiler bug. (Seed
+ * 987654 at `--num 200` hit it: {ts,go,rust,python} vs {java,ruby}, 2 bytes
+ * apart.)
  *
  * Uniquify with the same `X`-suffix convention the property and parameter draws
  * already use.
