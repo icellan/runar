@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–101) |
+| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–104) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -283,9 +283,29 @@ interface (0 compiler/codegen axioms):
     explicit cryptographic assumption that no distinct output byte vector collides
     with `hash256(serializeOutputs expectedOutputs)` when exporting exact `tx.outputs`
     and per-output `tx.outputs[i].satoshis` equalities.
-  - `hP2InWF` (`MultiTxProtocolInvariants.lean` / `ShippedContractInvariants.lean`) —
-    explicit 253-byte companion parent-tx `scriptSig` bound matching
-    `FungibleTokenExample.merge`'s 1-byte varint parent-transaction parser.
+  - `hP2InWF` (`MultiTxProtocolInvariants.lean` / `ShippedContractInvariants.lean`, Wave 103) —
+    explicit `< 65536`-byte companion parent-tx `scriptSig` bound and `vout ∈ {0, 1}` bound matching
+    shipped `FungibleTokenExample.merge`'s F-0229 1-byte / `0xfd` multi-byte varint parent-transaction
+    parser (`parseCompanionParentTxOutput_serializeSpendingTx`,
+    `parseCompanionParentTxOutput1_serializeSpendingTx`, `companionParentOutput_derives_otherBalance`;
+    supports real ~6.8 KB stateful `send`/`transfer`/`merge` parent spends AND split-transfer
+    remainder UTXOs at `vout = 1`).
+* **Zero unproved large-script shortcuts in `runarVerify` & `frontendVerify` (Wave 102, `Stack/CompSim/LargeScriptCheckers.lean`):**
+  All 7 O(N)-time, O(1)-stack tail-recursive checkers used across scripts of any size (`10 B` to
+  `2+ MB`) — `checkMinimalDataBytesTR`, `codePrefixCleanForOpReturnTR`, `parseScriptTR`,
+  `checkCleanStackBytesTR`, `parseScriptWithOffsetsTR`, `checkPathStaticSpannedOpsTR`, and
+  `checkPathStaticDeployedForIrTR` — are proved identically equal to the kernel reference definitions
+  (`*_eq`, all `#audit_axioms OK`, `native_decide in TCB: false`). `--verify-deployed` runs
+  `checkPathStaticDeployedForIrTR` unconditionally (removing the prior `> 50 KB` skip) and gates
+  `ok` on `staticBsvAligned != some false`, and `frontendVerify` certifies template contracts via
+  universal `ParametricCtor` / `ParametricCtorComplete` (`0 canonical-ctor`).
+* **External black-box `bsv-script-lean` (`bsvs`) PR CI gate (Wave 104, `.github/workflows/ci.yml`):**
+  `runar-verification-cross-tier` builds/caches `bsvs` from pinned public commit
+  `c349e9d9bd2319fc37cfd80bcb99da42731bc8e4` (`Calhooon/bsv-script-lean`) into `/tmp` / `~/.cache/bsvs/`
+  (zero Open BSV License v5 source in MIT `runar`) and gates every PR with
+  `RUNAR_REQUIRE_BSVS_ORACLE=1 ./scripts/verify-vm-differential.sh` (196/196 v2 + 21/21 strict v1)
+  and `RUNAR_REQUIRE_BSVS_ORACLE=1 ./scripts/verify-bsvs-concrete-spends.sh` (44/44 compiled Rúnar
+  spend transactions under both `--config sv` and `--config teranode`).
 
 ### Real Compiler Bugs & Drifts Discovered by the Verification Campaign
 
