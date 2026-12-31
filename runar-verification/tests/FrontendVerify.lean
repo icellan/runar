@@ -36,6 +36,10 @@ import RunarVerification.Stack.CompSim.ConsensusHardening
 import RunarVerification.Stack.CompSim.CleanStackParsed
 import RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified
 import RunarVerification.Stack.CompSim.StatefulConsensusHardening
+import RunarVerification.Stack.CompSim.ParametricCtor
+import RunarVerification.Stack.CompSim.ParametricCtorStateful
+import RunarVerification.Stack.CompSim.ParametricCtorComplete
+import RunarVerification.Stack.CompSim.LargeScriptCheckers
 
 open RunarVerification
 open RunarVerification.ANF
@@ -64,6 +68,26 @@ private theorem frontendTheoremExistenceChecks : True := by
   let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_ecOpt_stateful_acceptAgrees_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified.pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified.pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_nestedCall_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_dispatch_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_dispatch_nestedCall_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_wotsTail_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_stateful_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_stateful_nestedCall_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_cf_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_cf_nestedCall_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_wotsTail_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_dispatch_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_dispatch_nestedCall_splice_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_stateful_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_stateful_nestedCall_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_statefulDispatch_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_foldOn_statefulDispatch_nestedCall_splice_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkMinimalDataBytesTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkCleanStackBytesTR_eq
   trivial
 
 /-- Wave 86: Explicit, narrow allowlist of contracts intentionally excluded from strict
@@ -229,6 +253,50 @@ private def checkStatefulProgramCleanStack (p : ANFProgram) : Bool :=
             (Stack.Lower.lowerMethod p.methods p.properties m).ops))
           m.params.length
 
+/-- Wave 102 (Remaining Gap 1): Universal parametric constructor-template certification
+for Pass-3 ASTs with unbound readonly constructor properties (upgrading `FrontendVerify`
+from `canonical-ctor` to universal `parametric-ctor` across both Fold-OFF and Fold-ON). -/
+private def matchParametricCtorAstTheorem (stateful fold isDispatch ecChanged : Bool)
+    (target : ANFProgram) : Option String :=
+  if ecChanged then none
+  else if stateful then
+    if isDispatch then
+      if CompSim.ParametricCtorStateful.parametricCtorStatefulDispatchLowSVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_statefulDispatch_splice_acceptAgrees_lowS"
+              else "parametricCtor_statefulDispatch_splice_acceptAgrees_lowS")
+      else if CompSim.ParametricCtorStateful.parametricCtorStatefulDispatchLowSFuelVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_statefulDispatch_nestedCall_splice_acceptAgrees_lowS"
+              else "parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS")
+      else none
+    else
+      if CompSim.ParametricCtorStateful.parametricCtorStatefulLowSVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_stateful_splice_acceptAgrees_lowS"
+              else "parametricCtor_stateful_splice_acceptAgrees_lowS")
+      else if CompSim.ParametricCtorStateful.parametricCtorStatefulLowSFuelVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_stateful_nestedCall_splice_acceptAgrees_lowS"
+              else "parametricCtor_stateful_nestedCall_splice_acceptAgrees_lowS")
+      else none
+  else
+    if isDispatch then
+      if CompSim.ParametricCtor.parametricCtorDispatchVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_dispatch_splice_acceptAgrees"
+              else "parametricCtor_dispatch_splice_acceptAgrees")
+      else if CompSim.ParametricCtor.parametricCtorDispatchFuelVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_dispatch_nestedCall_splice_acceptAgrees"
+              else "parametricCtor_dispatch_nestedCall_splice_acceptAgrees")
+      else none
+    else
+      if CompSim.ParametricCtor.parametricCtorCFVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_cf_splice_acceptAgrees"
+              else "parametricCtor_cf_splice_acceptAgrees")
+      else if CompSim.ParametricCtor.parametricCtorCFFuelVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_cf_nestedCall_splice_acceptAgrees"
+              else "parametricCtor_cf_nestedCall_splice_acceptAgrees")
+      else if CompSim.ParametricCtorComplete.parametricCtorWotsTailVerifiedB target then
+        some (if fold then "parametricCtor_foldOn_wotsTail_splice_acceptAgrees"
+              else "parametricCtor_wotsTail_splice_acceptAgrees")
+      else none
+
 private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedHex? : Option String) : IO UInt32 := do
   let raw ← IO.FS.readFile jsonPath
   if stateful then
@@ -249,6 +317,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
           IO.eprintln s!"FAIL [{c.contractName}]: checkEcOptSafeB = false"
           return 1
         let target := ANF.EcOptimize.optimizeEcProgram folded
+        let ecChanged := !(ANF.EcOptimize.optimizeEcTrace folded).isEmpty
         let pubCount := (target.methods.filter (·.isPublic)).length
         let isDispatch : Bool := decide (pubCount ≥ 2)
         let certDirect :=
@@ -256,22 +325,25 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             compSimStatefulDispatchVerifiedB target || compSimStatefulDispatchFuelVerifiedB target
           else
             compSimStatefulLowSVerifiedB target || compSimStatefulLowSFuelVerifiedB target
-        let (cert, deployMode, certTarget) :=
-          if certDirect then (true, "direct", target)
+        let (cert, deployMode, certTarget, paramThm?) :=
+          if certDirect then (true, "direct", target, none)
           else
-            let cDep := bindCanonicalCtorPropsSAST c
-            let anfDep := lowerStatefulContract cDep
-            let foldedDep := if fold then foldConstantsAndPrune anfDep else anfDep
-            let targetDep := ANF.EcOptimize.optimizeEcProgram foldedDep
-            let okDep :=
-              checkSContractASTWF cDep &&
-              (!fold || checkFoldPruneSafeB anfDep) &&
-              ANF.EcOptimize.checkEcOptSafeB foldedDep &&
-              (if isDispatch then
-                compSimStatefulDispatchVerifiedB targetDep || compSimStatefulDispatchFuelVerifiedB targetDep
-              else
-                compSimStatefulLowSVerifiedB targetDep || compSimStatefulLowSFuelVerifiedB targetDep)
-            (okDep, "canonical-ctor", targetDep)
+            match matchParametricCtorAstTheorem true fold isDispatch ecChanged target with
+            | some pThm => (true, "parametric-ctor", target, some pThm)
+            | none =>
+                let cDep := bindCanonicalCtorPropsSAST c
+                let anfDep := lowerStatefulContract cDep
+                let foldedDep := if fold then foldConstantsAndPrune anfDep else anfDep
+                let targetDep := ANF.EcOptimize.optimizeEcProgram foldedDep
+                let okDep :=
+                  checkSContractASTWF cDep &&
+                  (!fold || checkFoldPruneSafeB anfDep) &&
+                  ANF.EcOptimize.checkEcOptSafeB foldedDep &&
+                  (if isDispatch then
+                    compSimStatefulDispatchVerifiedB targetDep || compSimStatefulDispatchFuelVerifiedB targetDep
+                  else
+                    compSimStatefulLowSVerifiedB targetDep || compSimStatefulLowSFuelVerifiedB targetDep)
+                (okDep, "canonical-ctor", targetDep, none)
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateful CompSim certification = false (pubCount={pubCount})"
           return 1
@@ -282,7 +354,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
         | .ok gotHex =>
             let minOk :=
               match ANF.parseHex? gotHex with
-              | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
+              | some bs => CompSim.LargeScriptCheckers.checkMinimalDataBytesTR bs
               | none => false
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
@@ -291,22 +363,29 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !pass3Ok && !pass3AllowedToFail c.contractName then
               IO.eprintln s!"FAIL [{c.contractName}]: stateful Pass-3 strict typecheck failed (pass3=false)"
               return 1
-            let cleanOk := checkStatefulProgramCleanStack certTarget
+            let cleanOk :=
+              if deployMode == "parametric-ctor" then
+                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome ||
+                checkStatefulProgramCleanStack (CompSim.bindCanonicalCtorProps target)
+              else
+                checkStatefulProgramCleanStack certTarget
             if !cleanOk then
               IO.eprintln s!"FAIL [{c.contractName}]: stateful CLEANSTACK check failed"
               return 1
             let nBytes := gotHex.length / 2
-            let ecChanged := !(ANF.EcOptimize.optimizeEcTrace folded).isEmpty
             let theoremName :=
-              match fold, ecChanged, isDispatch with
-              | false, false, false => "ast_to_script_stateful_acceptAgrees_lowS"
-              | false, true,  false => "ast_to_script_ecOpt_stateful_acceptAgrees_lowS"
-              | true,  false, false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
-              | true,  true,  false => "pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS"
-              | false, false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
-              | false, true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
-              | true,  false, true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
-              | true,  true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
+              match paramThm? with
+              | some pt => pt
+              | none =>
+                  match fold, ecChanged, isDispatch with
+                  | false, false, false => "ast_to_script_stateful_acceptAgrees_lowS"
+                  | false, true,  false => "ast_to_script_ecOpt_stateful_acceptAgrees_lowS"
+                  | true,  false, false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
+                  | true,  true,  false => "pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS"
+                  | false, false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
+                  | false, true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
+                  | true,  false, true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
+                  | true,  true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then
@@ -335,6 +414,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
           IO.eprintln s!"FAIL [{c.contractName}]: checkEcOptSafeB = false"
           return 1
         let target := ANF.EcOptimize.optimizeEcProgram folded
+        let ecChanged := !(ANF.EcOptimize.optimizeEcTrace folded).isEmpty
         let pubCount := (target.methods.filter (·.isPublic)).length
         let isDispatch : Bool := decide (pubCount ≥ 2)
         let certDirect :=
@@ -342,22 +422,25 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             compSimDispatchVerifiedB target || compSimDispatchFuelVerifiedB target
           else
             compSimCFVerifiedB target || compSimCFFuelVerifiedB target || compSimWotsTailVerifiedB target || compSimRawScriptVerifiedB target
-        let (cert, deployMode, certTarget) :=
-          if certDirect then (true, "direct", target)
+        let (cert, deployMode, certTarget, paramThm?) :=
+          if certDirect then (true, "direct", target, none)
           else
-            let cDep := bindCanonicalCtorPropsAST c
-            let anfDep := lowerContract cDep
-            let foldedDep := if fold then foldConstantsAndPrune anfDep else anfDep
-            let targetDep := ANF.EcOptimize.optimizeEcProgram foldedDep
-            let okDep :=
-              checkContractASTWF cDep &&
-              (!fold || checkFoldPruneSafeB anfDep) &&
-              ANF.EcOptimize.checkEcOptSafeB foldedDep &&
-              (if isDispatch then
-                compSimDispatchVerifiedB targetDep || compSimDispatchFuelVerifiedB targetDep
-              else
-                compSimCFVerifiedB targetDep || compSimCFFuelVerifiedB targetDep || compSimWotsTailVerifiedB targetDep || compSimRawScriptVerifiedB targetDep)
-            (okDep, "canonical-ctor", targetDep)
+            match matchParametricCtorAstTheorem false fold isDispatch ecChanged target with
+            | some pThm => (true, "parametric-ctor", target, some pThm)
+            | none =>
+                let cDep := bindCanonicalCtorPropsAST c
+                let anfDep := lowerContract cDep
+                let foldedDep := if fold then foldConstantsAndPrune anfDep else anfDep
+                let targetDep := ANF.EcOptimize.optimizeEcProgram foldedDep
+                let okDep :=
+                  checkContractASTWF cDep &&
+                  (!fold || checkFoldPruneSafeB anfDep) &&
+                  ANF.EcOptimize.checkEcOptSafeB foldedDep &&
+                  (if isDispatch then
+                    compSimDispatchVerifiedB targetDep || compSimDispatchFuelVerifiedB targetDep
+                  else
+                    compSimCFVerifiedB targetDep || compSimCFFuelVerifiedB targetDep || compSimWotsTailVerifiedB targetDep || compSimRawScriptVerifiedB targetDep)
+                (okDep, "canonical-ctor", targetDep, none)
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateless CompSim certification = false (pubCount={pubCount})"
           return 1
@@ -368,7 +451,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
         | .ok gotHex =>
             let minOk :=
               match ANF.parseHex? gotHex with
-              | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
+              | some bs => CompSim.LargeScriptCheckers.checkMinimalDataBytesTR bs
               | none => false
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
@@ -377,25 +460,32 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !pass3Ok && !pass3AllowedToFail c.contractName then
               IO.eprintln s!"FAIL [{c.contractName}]: stateless Pass-3 strict typecheck failed (pass3=false)"
               return 1
-            let cleanOk := checkStatelessProgramCleanStack certTarget ||
+            let cleanOk :=
+              (if deployMode == "parametric-ctor" then
+                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome ||
+                checkStatelessProgramCleanStack (CompSim.bindCanonicalCtorProps target)
+              else
+                checkStatelessProgramCleanStack certTarget) ||
               (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
-               | [m], some bs => CompSim.CleanStackParsed.checkCleanStackBytes bs m.params.length
+               | [m], some bs => CompSim.LargeScriptCheckers.checkCleanStackBytesTR bs m.params.length
                | _, _ => false)
             if !cleanOk then
               IO.eprintln s!"FAIL [{c.contractName}]: stateless CLEANSTACK check failed"
               return 1
             let nBytes := gotHex.length / 2
-            let ecChanged := !(ANF.EcOptimize.optimizeEcTrace folded).isEmpty
             let theoremName :=
-              match fold, ecChanged, isDispatch with
-              | false, false, false => "ast_to_script_cf_acceptAgrees"
-              | false, true,  false => "ast_to_script_ecOpt_cf_acceptAgrees"
-              | true,  false, false => "ast_to_script_foldOn_cf_acceptAgrees"
-              | true,  true,  false => "ast_to_script_foldOn_ecOpt_cf_acceptAgrees"
-              | false, false, true  => "ast_to_script_dispatch_acceptAgrees"
-              | false, true,  true  => "ast_to_script_ecOpt_dispatch_acceptAgrees"
-              | true,  false, true  => "ast_to_script_foldOn_dispatch_acceptAgrees"
-              | true,  true,  true  => "ast_to_script_foldOn_ecOpt_dispatch_acceptAgrees"
+              match paramThm? with
+              | some pt => pt
+              | none =>
+                  match fold, ecChanged, isDispatch with
+                  | false, false, false => "ast_to_script_cf_acceptAgrees"
+                  | false, true,  false => "ast_to_script_ecOpt_cf_acceptAgrees"
+                  | true,  false, false => "ast_to_script_foldOn_cf_acceptAgrees"
+                  | true,  true,  false => "ast_to_script_foldOn_ecOpt_cf_acceptAgrees"
+                  | false, false, true  => "ast_to_script_dispatch_acceptAgrees"
+                  | false, true,  true  => "ast_to_script_ecOpt_dispatch_acceptAgrees"
+                  | true,  false, true  => "ast_to_script_foldOn_dispatch_acceptAgrees"
+                  | true,  true,  true  => "ast_to_script_foldOn_ecOpt_dispatch_acceptAgrees"
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then
