@@ -3164,6 +3164,29 @@ export class RunarContract {
   }
 
   /**
+   * The script the preimage param `param` of `methodName` carries: the code part
+   * and `tail`, from after the OP_CODESEPARATOR the method checks it at. Throws
+   * when the artifact does not say which one that is. The lookup by method index
+   * is for artifacts without `scriptCodeParams`. It can name the wrong separator
+   * when there are more than one per method (stateful) or one in all (stateless).
+   *
+   * @internal
+   */
+  preimageScript(methodName: string, param: string, tail: string): string {
+    const { abi, scriptCodeParams, codeSeparatorIndices, parentClass, stateFields } = this.artifact;
+    const methods = abi.methods.filter((m) => m.isPublic);
+    const index = methods.findIndex((m) => m.name === methodName);
+    if (index < 0) throw new Error(`the artifact has no public method '${methodName}'`);
+    const slots = [methods[index]!.params.findIndex((p) => p.name === param)];
+    const stateful = parentClass !== undefined ? parentClass === 'StatefulSmartContract' : !!stateFields?.length;
+    if (this.recordedSeparator(index, 'SigHashPreimage', slots) === undefined
+        && (scriptCodeParams?.length || (codeSeparatorIndices?.length ?? 0) > (stateful ? methods.length : 1))) {
+      throw new Error(`the artifact does not record which part of the script '${methodName}' checks '${param}' against`);
+    }
+    return this.covenantSubscript(this.getCodePartHex() + tail, index, slots);
+  }
+
+  /**
    * F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
    * params of `type` share, or undefined when the artifact records none.
    * When they do not share one, throws if a single digest cannot cover them:

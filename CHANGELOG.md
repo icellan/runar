@@ -233,11 +233,14 @@ keeps the script it was created with. This list is not complete.
   other constructor args, such as the spend of another owner's output, was accepted. Pass the compiled artifact in the
   context (TypeScript and Zig `artifact`, Go `Artifact`, Rust and Java `with_artifact` / `withArtifact`, Python and Ruby
   `artifact` argument). Without it, a method that calls `checkPreimage` is refused. Methods that do not call it, such as
-  P2PKH, need no artifact. A preimage that is no argument of the method is refused too. In Rust,
+  P2PKH, need no artifact. A preimage that is no `SigHashPreimage` argument of the method is refused too,
+  and so is one where the artifact does not say which part of the script the method checks it against. In Rust,
   `OnChainCryptoContext` has a new public field, so a struct literal needs `artifact: None`.
 - Fixed: `checkSig` and `checkMultiSig` accepted a signature whose sighash byte differs from the sighash type of the
   preimage. A node refuses that spend; the mode now aborts. In a method without a preimage argument, such as P2PKH, the
   type is unknown and the byte is still not checked.
+- Fixed: a readonly property took its value from the given state when it was there, so an assert or `checkSig` could pass
+  with a value the script does not have. In this mode the initial value or constructor argument wins.
 - The shared vectors in `conformance/sdk-preimage/` come from transactions that `@bsv/sdk` `Spend` accepts.
 
 ### Java SDK (F-0598 and others)

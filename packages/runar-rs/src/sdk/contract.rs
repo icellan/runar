@@ -3674,15 +3674,36 @@ impl RunarContract {
         prefix
     }
 
-    /// The script the preimage of `method_name` carries: the code part and
-    /// `tail`, from after the OP_CODESEPARATOR the method checks the param
-    /// `preimage_param` at.
-    pub(crate) fn preimage_script(&self, method_name: &str, preimage_param: &str, tail: &str) -> Result<String, String> {
-        let (index, method) = (self.artifact.abi.methods.iter().filter(|m| m.is_public).enumerate())
-            .find(|(_, m)| m.name == method_name)
+    /// The script the preimage param `param` of `method_name` carries: the code
+    /// part and `tail`, from after the OP_CODESEPARATOR the method checks it at.
+    /// `Err` when the artifact does not say which one that is. The lookup by
+    /// method index is for artifacts without `script_code_params`. It can name the
+    /// wrong separator when there are more than one per method (stateful) or one
+    /// in all (stateless).
+    pub(crate) fn preimage_script(&self, method_name: &str, param: &str, tail: &str) -> Result<String, String> {
+        let artifact = &self.artifact;
+        let methods: Vec<&AbiMethod> = artifact.abi.methods.iter().filter(|m| m.is_public).collect();
+        let index = (methods.iter().position(|m| m.name == method_name))
             .ok_or_else(|| format!("the artifact has no public method '{method_name}'"))?;
-        let slot = method.params.iter().position(|p| p.name == preimage_param).map(|i| [i]);
-        let separator = self.get_code_sep_index(index, slot.as_ref().map(|s| &s[..]));
+        let slots: Vec<usize> = methods[index].params.iter().position(|p| p.name == param).into_iter().collect();
+        let separator = match self.recorded_separator(index, "SigHashPreimage", Some(&slots))? {
+            Some(position) => self.separator_offset(position)?,
+            None => {
+                let stateful = match artifact.parent_class.as_deref() {
+                    Some(class) => class == "StatefulSmartContract",
+                    None => artifact.state_fields.as_ref().is_some_and(|f| !f.is_empty()),
+                };
+                let limit = if stateful { methods.len() } else { 1 };
+                if artifact.script_code_params.as_ref().is_some_and(|p| !p.is_empty())
+                    || artifact.code_separator_indices.as_ref().is_some_and(|i| i.len() > limit)
+                {
+                    return Err(format!(
+                        "the artifact does not record which part of the script '{method_name}' checks '{param}' against"
+                    ));
+                }
+                self.get_code_sep_index(index, Some(&slots))
+            }
+        };
         Ok((self.get_code_part_hex() + tail).split_off((separator + 1) as usize * 2))
     }
 

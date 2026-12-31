@@ -62,6 +62,8 @@ func TestF0227_OnChainPreimageVectors(t *testing.T) {
 			Args    map[string]interface{} `json:"args"`
 			Sighash string                 `json:"sighash"`
 			Refused *string                `json:"refused"`
+			// Replaces the field of the artifact.
+			ScriptCodeParams *[]ScriptCodeParam `json:"scriptCodeParams"`
 		} `json:"cases"`
 	}
 	var vectors struct {
@@ -79,7 +81,7 @@ func TestF0227_OnChainPreimageVectors(t *testing.T) {
 			want := map[string]string{
 				"assert": "assert failed", "abort": "abort",
 				"state": "does not carry the state", "continuation": "cannot be rebuilt off-chain",
-				"script": "is not the script of this contract", "argument": "is not an argument of the method",
+				"script": "is not the script of this contract", "build": "script cannot be built", "argument": "is not a SigHashPreimage argument of the method",
 			}
 			for _, c := range f.Cases {
 				t.Run(c.Method+"/"+c.Name, func(t *testing.T) {
@@ -87,7 +89,11 @@ func TestF0227_OnChainPreimageVectors(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					ctx.Artifact = &f.Artifact
+					artifact := f.Artifact
+					if c.ScriptCodeParams != nil {
+						artifact.ScriptCodeParams = *c.ScriptCodeParams
+					}
+					ctx.Artifact = &artifact
 					state := f0227Revive(c.State).(map[string]interface{})
 					args := f0227Revive(c.Args).(map[string]interface{})
 					ctorArgs := f0227Revive(f.ConstructorArgs).([]interface{})

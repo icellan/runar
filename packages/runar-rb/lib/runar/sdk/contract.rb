@@ -3110,6 +3110,30 @@ module Runar
         SDK.find_codesep_offsets(script_hex)
       end
 
+      # The script the preimage param +param+ of +method_name+ carries: the code part
+      # and +tail+, from after the OP_CODESEPARATOR the method checks it at. Raises
+      # when the artifact does not say which one that is. The lookup by method index
+      # is for artifacts without +script_code_params+. It can name the wrong
+      # separator when there are more than one per method (stateful) or one in all
+      # (stateless).
+      def preimage_script(method_name, param, tail)
+        methods = get_public_methods
+        index = methods.index { |m| m.name == method_name }
+        raise ArgumentError, "the artifact has no public method '#{method_name}'" if index.nil?
+
+        slots = [methods[index].params.index { |p| p.name == param }].compact
+        if recorded_separator(method_name, 'SigHashPreimage', slots).nil?
+          parent = @artifact.parent_class.to_s
+          stateful = parent.empty? ? !@artifact.state_fields.empty? : parent == 'StatefulSmartContract'
+          if !@artifact.script_code_params.to_a.empty? ||
+             @artifact.code_separator_indices.to_a.length > (stateful ? methods.length : 1)
+            raise ArgumentError,
+                  "the artifact does not record which part of the script '#{method_name}' checks '#{param}' against"
+          end
+        end
+        (get_code_part_hex + tail)[((get_code_sep_index(index, slots) + 1) * 2)..]
+      end
+
       def has_code_separator?
         !@artifact.code_separator_index.nil? || !@artifact.code_separator_indices.to_a.empty?
       end

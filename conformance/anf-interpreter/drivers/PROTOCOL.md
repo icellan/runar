@@ -165,11 +165,15 @@ non-zero with a stderr message.
     `checkSig` channels, with `OP_CHECKMULTISIG aborts` in the message (Rust:
     an `AssertionFailureError` at the `checkMultiSig` call binding). Pinned by
     `../checkmultisig-onchain.test.ts` over `../checkmultisig-onchain/vectors.json`.
+    Where a preimage is bound (below), a non-empty signature whose last byte is
+    not its sighash type aborts `checkSig` and `checkMultiSig`.
+  - A readonly property takes its initial value or constructor arg, not the
+    value in `currentState`.
   - `checkPreimage(preimage)` → `hash256(preimage) == sighash`
     byte-equal.
   - A hex `txPreimage` arg is bound, every `extract*` builtin reads it, and the
-    auto-injected continuation check is refused (F-0227). An argument whose
-    hash256 is the sighash must carry `currentState` and the script of the
+    auto-injected continuation check is refused (F-0227). Each
+    `SigHashPreimage` argument whose hash256 is the sighash must carry `currentState` and the script of the
     compiled artifact with the constructor args. The drivers take no artifact, so
     they refuse a method that calls `checkPreimage`. Each SDK's own tests replay
     `../../sdk-preimage/vectors.json`; the drivers do not.

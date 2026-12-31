@@ -468,7 +468,11 @@ function runMethod(
     .filter((p: { initialValue?: unknown }) => p.initialValue === undefined)
     .map((p: { name: string }) => p.name);
   for (const prop of anf.properties) {
-    if (prop.name in currentState) {
+    // A readonly property is part of the script, so on chain the state cannot
+    // set it: its initial value or constructor arg wins.
+    const fixed = strict?.realCrypto && prop.readonly
+      && (prop.initialValue !== undefined || ctorParamNames.indexOf(prop.name) < constructorArgs.length);
+    if (prop.name in currentState && !fixed) {
       env[prop.name] = currentState[prop.name];
     } else if (prop.initialValue !== undefined) {
       // F-0290: an integer is written as `"<n>n"`, as in `load_const` below.
@@ -2344,28 +2348,32 @@ function checkBoundPreimage(
   if (!verifyPreimage(preimage, realCrypto.sighash)) return false;
   if (!realCrypto.preimage) {
     throw new OnChainUnverifiableError(
-      methodName, bindingName, 'the preimage is not an argument of the method, so its scriptCode was not checked',
+      methodName, bindingName, 'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
     );
   }
   return true;
 }
 
 /**
- * Find the argument whose hash256 is the sighash and refuse unless its
- * scriptCode is this contract's: the state of the call, and the code
- * `artifact` and `constructorArgs` give.
+ * Refuse unless the scriptCode of every SigHashPreimage argument whose hash256
+ * is the sighash is this contract's: the state of the call, and the code
+ * `artifact` and `constructorArgs` give, from where the method checks that
+ * argument.
  */
 function bindPreimage(
   realCrypto: RealCrypto, method: ANFProgram['methods'][number], anf: ANFProgram,
   env: Record<string, unknown>, constructorArgs: unknown[],
 ): RealCrypto {
-  const param = method.params.find((p) => verifyPreimage(env[p.name], realCrypto.sighash));
-  if (!param) return realCrypto;
-  const state = anf.properties.some((p) => !p.readonly)
-    ? checkPreimageState(env[param.name], anf, env, method.name, param.name)
-    : null;
-  checkPreimageScript(env[param.name], state, realCrypto.artifact, constructorArgs, method.name, param.name);
-  return { ...realCrypto, preimage: toByteArray(env[param.name])! };
+  let preimage: number[] | undefined;
+  for (const param of method.params) {
+    if (param.type !== 'SigHashPreimage' || !verifyPreimage(env[param.name], realCrypto.sighash)) continue;
+    const state = anf.properties.some((p) => !p.readonly)
+      ? checkPreimageState(env[param.name], anf, env, method.name, param.name)
+      : null;
+    checkPreimageScript(env[param.name], state, realCrypto.artifact, constructorArgs, method.name, param.name);
+    preimage = toByteArray(env[param.name])!;
+  }
+  return { ...realCrypto, preimage };
 }
 
 /**
@@ -2473,12 +2481,7 @@ function checkPreimageScript(
     const contract = new RunarContract(artifact, constructorArgs);
     const inscription = parseInscriptionEnvelope(script ?? '');
     if (inscription) contract.withInscription(inscription);
-    const methods = artifact.abi.methods.filter((m) => m.isPublic);
-    const index = methods.findIndex((m) => m.name === methodName);
-    if (index < 0) throw new Error(`the artifact has no public method '${methodName}'`);
-    const slot = methods[index]!.params.findIndex((p) => p.name === bindingName);
-    const full = contract.getCodePartHex() + (state === null ? '' : `6a${state}`);
-    expected = contract.covenantSubscript(full, index, slot < 0 ? undefined : [slot]).toLowerCase();
+    expected = contract.preimageScript(methodName, bindingName, state === null ? '' : `6a${state}`).toLowerCase();
   } catch (e) {
     return refuse(`the contract's script cannot be built: ${(e as Error).message}`);
   }

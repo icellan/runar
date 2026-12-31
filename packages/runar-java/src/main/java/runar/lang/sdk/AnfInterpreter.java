@@ -555,7 +555,11 @@ public final class AnfInterpreter {
         Map<String, Object> env = new LinkedHashMap<>();
         for (Map<String, Object> p : properties) {
             String pname = (String) p.get("name");
-            if (currentState.containsKey(pname)) {
+            // A readonly property is part of the script, so on chain the state cannot
+            // set it: its initial value or constructor arg wins.
+            boolean fixed = onChain != null && Boolean.TRUE.equals(p.get("readonly"))
+                && (p.get("initialValue") != null || ctorIdx.get(pname) < constructorArgs.size());
+            if (currentState.containsKey(pname) && !fixed) {
                 env.put(pname, currentState.get(pname));
             } else if (p.get("initialValue") != null) {
                 env.put(pname, p.get("initialValue"));
@@ -2414,26 +2418,28 @@ public final class AnfInterpreter {
     }
 
     /**
-     * Find the argument whose hash256 is the sighash and refuse unless its
-     * scriptCode is this contract's: the state of the call, and the code the
-     * artifact and {@code constructorArgs} give. Returns that argument, or null.
+     * Refuse unless the scriptCode of every SigHashPreimage argument whose
+     * hash256 is the sighash is this contract's: the state of the call, and the
+     * code the artifact and {@code constructorArgs} give, from where the method
+     * checks that argument. Returns the preimage, or null.
      */
     private static byte[] bindPreimage(
         OnChainCryptoContext ctx, List<Map<String, Object>> params, Map<String, Object> anf,
         Map<String, Object> env, List<Object> constructorArgs, String methodName
     ) {
+        byte[] bound = null;
         for (Map<String, Object> param : params) {
             String name = (String) param.get("name");
             Object preimage = env.get(name);
-            if (!verifyPreimageReal(preimage, ctx.sighash())) continue;
+            if (!"SigHashPreimage".equals(param.get("type")) || !verifyPreimageReal(preimage, ctx.sighash())) continue;
             String script = scriptCodeScript(preimageField("extractScriptCode", preimage));
             boolean stateful = listOfObjects(anf.get("properties")).stream()
                 .anyMatch(p -> !Boolean.TRUE.equals(p.get("readonly")));
             String tail = stateful ? "6a" + checkPreimageState(script, anf, env, methodName, name) : "";
             checkPreimageScript(script, tail, constructorArgs, ctx.artifact(), methodName, name);
-            return toBytes(preimage);
+            bound = toBytes(preimage);
         }
-        return null;
+        return bound;
     }
 
     /**
@@ -2497,7 +2503,7 @@ public final class AnfInterpreter {
         if (!verifyPreimageReal(preimage, realCrypto.sighash())) return false;
         if (realCrypto.preimage() == null) {
             throw new OnChainUnverifiableException(methodName, bindingName,
-                "the preimage is not an argument of the method, so its scriptCode was not checked");
+                "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked");
         }
         return true;
     }

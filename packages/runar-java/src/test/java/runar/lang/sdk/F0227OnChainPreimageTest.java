@@ -62,13 +62,15 @@ class F0227OnChainPreimageTest {
     @SuppressWarnings("unchecked")
     private static List<DynamicTest> replay(Map<String, Object> doc) {
         Map<String, Object> anf = map(doc.get("anf"));
-        RunarArtifact artifact = RunarArtifact.fromJson(JsonWriter.write(doc.get("artifact")));
         List<Object> ctorArgs = (List<Object>) revive(doc.get("constructorArgs"));
         List<DynamicTest> tests = new ArrayList<>();
         for (Object o : (List<Object>) doc.get("cases")) {
             Map<String, Object> c = map(o);
             String method = (String) c.get("method");
             String refused = (String) c.get("refused");
+            Map<String, Object> artifactJson = new LinkedHashMap<>(map(doc.get("artifact")));
+            if (c.containsKey("scriptCodeParams")) artifactJson.put("scriptCodeParams", c.get("scriptCodeParams"));
+            RunarArtifact artifact = RunarArtifact.fromJson(JsonWriter.write(artifactJson));
             tests.add(DynamicTest.dynamicTest(method + ": " + c.get("name") + " -> " + refused, () -> {
                 Map<String, Object> state = map(revive(c.get("state")));
                 Map<String, Object> args = map(revive(c.get("args")));
@@ -96,7 +98,8 @@ class F0227OnChainPreimageTest {
                     case "state" -> "does not carry the state";
                     case "continuation" -> "cannot be rebuilt off-chain";
                     case "script" -> "is not the script of this contract";
-                    case "argument" -> "is not an argument of the method";
+                    case "build" -> "script cannot be built";
+                    case "argument" -> "is not a SigHashPreimage argument of the method";
                     default -> throw new IllegalStateException("unknown verdict " + refused);
                 };
                 assertTrue(e.getMessage().contains(want), e.toString());

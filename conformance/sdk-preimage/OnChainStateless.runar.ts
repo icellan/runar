@@ -35,4 +35,19 @@ export class OnChainStateless extends SmartContract {
     assert(this.limit === 5n);
     assert(checkMultiSig([sig1, sig2], [this.owner, this.owner]));
   }
+
+  // The note is not checked, so it may be a copy of the preimage.
+  public labelled(note: ByteString, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(this.limit === 5n);
+    assert(note !== '00');
+  }
+
+  // No transaction satisfies both checks: each covers another part of the script.
+  public checkedTwice(preimage: SigHashPreimage, again: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(this.limit === 5n);
+    assert(checkPreimage(again));
+    assert(this.owner !== '00');
+  }
 }

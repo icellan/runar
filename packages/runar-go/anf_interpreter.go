@@ -661,7 +661,11 @@ func runMethod(
 		}
 	}
 	for _, prop := range anf.Properties {
-		if v, ok := currentState[prop.Name]; ok {
+		// A readonly property is part of the script, so on chain the state cannot
+		// set it: its initial value or constructor arg wins.
+		fixed := strict != nil && strict.realCrypto != nil && prop.Readonly &&
+			(prop.InitialValue != nil || ctorIdx[prop.Name] < len(constructorArgs))
+		if v, ok := currentState[prop.Name]; ok && !fixed {
 			env[prop.Name] = v
 		} else if prop.InitialValue != nil {
 			env[prop.Name] = reviveJSONValue(prop.InitialValue, prop.Type)
@@ -2241,13 +2245,14 @@ func anfScriptCodeScript(scriptCode []byte) (string, bool) {
 	return hex.EncodeToString(code), true
 }
 
-// anfBindPreimage finds the argument whose hash256 is the sighash and refuses
-// unless its scriptCode is this contract's: the state of the call, and the code
-// that the artifact and constructorArgs give.
+// anfBindPreimage refuses unless the scriptCode of every SigHashPreimage argument
+// whose hash256 is the sighash is this contract's: the state of the call, and
+// the code that the artifact and constructorArgs give, from where the method
+// checks that argument.
 func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env map[string]interface{}, constructorArgs []interface{}) {
 	for _, param := range method.Params {
 		preimage := env[param.Name]
-		if !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
+		if param.Type != "SigHashPreimage" || !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
 			continue
 		}
 		script, ok := anfScriptCodeScript(anfPreimageField("extractScriptCode", preimage))
@@ -2260,7 +2265,6 @@ func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env 
 		}
 		anfCheckPreimageScript(script, tail, constructorArgs, strict, param.Name)
 		strict.preimage = anfToHexBytes(preimage)
-		return
 	}
 }
 
@@ -2289,20 +2293,7 @@ func anfCheckPreimageScript(script, tail string, constructorArgs []interface{}, 
 				return "", err
 			}
 		}
-		for index, m := range contract.getPublicMethods() {
-			if m.Name != strict.methodName {
-				continue
-			}
-			var slots []int
-			for i, p := range m.Params {
-				if p.Name == bindingName {
-					slots = []int{i}
-				}
-			}
-			full := contract.getCodePartHex() + tail
-			return full[(contract.codeSepIndexFor(index, slots)+1)*2:], nil
-		}
-		return "", fmt.Errorf("the artifact has no public method '%s'", strict.methodName)
+		return contract.preimageScript(strict.methodName, bindingName, tail)
 	}()
 	if err != nil {
 		refuse(fmt.Sprintf("the contract's script cannot be built: %v", err))
@@ -2342,7 +2333,7 @@ func anfCheckBoundPreimage(preimage interface{}, strict *strictCtx, bindingName 
 	}
 	if strict.preimage == nil {
 		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName,
-			Reason: "the preimage is not an argument of the method, so its scriptCode was not checked"})
+			Reason: "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked"})
 	}
 	return true
 }

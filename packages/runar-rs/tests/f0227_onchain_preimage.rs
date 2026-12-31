@@ -46,6 +46,10 @@ fn replay(doc: &Value) {
         let name = format!("{}: {}", case["method"].as_str().unwrap(), case["name"].as_str().unwrap());
         let state = revive_map(&case["state"]);
         let ctx = OnChainCryptoContext::from_hex(case["sighash"].as_str().unwrap()).unwrap();
+        let mut artifact = artifact.clone();
+        if let Some(params) = case.get("scriptCodeParams") {
+            artifact.script_code_params = Some(serde_json::from_value(params.clone()).unwrap());
+        }
         let run = |ctx: &OnChainCryptoContext| {
             let args = revive_map(&case["args"]);
             execute_on_chain_authoritative(&anf, case["method"].as_str().unwrap(), &state, &args, &ctor_args, ctx)
@@ -69,7 +73,8 @@ fn replay(doc: &Value) {
             Some("state") => "does not carry the state",
             Some("continuation") => "cannot be rebuilt off-chain",
             Some("script") => "is not the script of this contract",
-            Some("argument") => "is not an argument of the method",
+            Some("build") => "script cannot be built",
+            Some("argument") => "is not a SigHashPreimage argument of the method",
             Some(other) => panic!("unknown verdict {other}"),
         };
         match got {

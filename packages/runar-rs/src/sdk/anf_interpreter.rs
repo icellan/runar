@@ -998,7 +998,12 @@ fn run_method(
         map
     };
     for prop in &anf.properties {
-        if let Some(sv) = current_state.get(&prop.name) {
+        // A readonly property is part of the script, so on chain the state cannot
+        // set it: its initial value or constructor arg wins.
+        let fixed = strict.is_some_and(|c| c.real_crypto.is_some())
+            && prop.readonly
+            && (prop.initial_value.is_some() || ctor_idx.get(&prop.name).is_some_and(|i| *i < constructor_args.len()));
+        if let Some(sv) = current_state.get(&prop.name).filter(|_| !fixed) {
             env.insert(prop.name.clone(), Val::from_sdk(sv));
         } else if let Some(ref init) = prop.initial_value {
             env.insert(prop.name.clone(), json_to_val(init));
@@ -1974,9 +1979,10 @@ fn script_code_script(script_code: &[u8]) -> Option<String> {
     Some(bytes_to_hex(script))
 }
 
-/// Find the argument whose hash256 is the sighash and refuse unless its
-/// scriptCode is this contract's: the state of the call, and the code the
-/// artifact and `constructor_args` give. Returns that argument.
+/// Refuse unless the scriptCode of every SigHashPreimage argument whose hash256
+/// is the sighash is this contract's: the state of the call, and the code the
+/// artifact and `constructor_args` give, from where the method checks that
+/// argument. Returns the preimage.
 fn bind_preimage(
     strict: &StrictCtx,
     method: &ANFMethod,
@@ -1985,25 +1991,22 @@ fn bind_preimage(
     constructor_args: &[SdkValue],
 ) -> Result<Option<Vec<u8>>, AssertionFailureError> {
     let Some(rc) = strict.real_crypto.as_ref() else { return Ok(None) };
-    let Some((name, preimage)) = method
-        .params
-        .iter()
-        .filter_map(|p| env.get(&p.name).map(|v| (&p.name, v)))
-        .find(|(_, v)| verify_preimage_real(v, &rc.sighash))
-    else {
-        return Ok(None);
-    };
-    let check = || -> Result<(), String> {
-        let script = script_code_script(&split_preimage("extractScriptCode", Some(preimage))?);
-        let tail = if anf.properties.iter().any(|p| !p.readonly) {
-            format!("6a{}", check_preimage_state(script.as_deref(), anf, env)?)
-        } else {
-            String::new()
+    let mut bound = None;
+    for param in method.params.iter().filter(|p| p.param_type == "SigHashPreimage") {
+        let Some(preimage) = env.get(&param.name).filter(|v| verify_preimage_real(v, &rc.sighash)) else { continue };
+        let check = || -> Result<(), String> {
+            let script = script_code_script(&split_preimage("extractScriptCode", Some(preimage))?);
+            let tail = if anf.properties.iter().any(|p| !p.readonly) {
+                format!("6a{}", check_preimage_state(script.as_deref(), anf, env)?)
+            } else {
+                String::new()
+            };
+            check_preimage_script(script.as_deref(), &tail, rc, constructor_args, &strict.method_name, &param.name)
         };
-        check_preimage_script(script.as_deref(), &tail, rc, constructor_args, &strict.method_name, name)
-    };
-    check().map_err(|r| on_chain_refusal(Some(strict), name, r))?;
-    Ok(val_to_bytes(preimage))
+        check().map_err(|r| on_chain_refusal(Some(strict), &param.name, r))?;
+        bound = val_to_bytes(preimage);
+    }
+    Ok(bound)
 }
 
 /// Refuse unless `script` is the script of the artifact with `constructor_args`
@@ -2068,7 +2071,7 @@ fn check_bound_preimage(
         return Ok(Val::Bool(false));
     }
     if !strict.is_some_and(|c| c.preimage.is_some()) {
-        let reason = "the preimage is not an argument of the method, so its scriptCode was not checked";
+        let reason = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
         return Err(on_chain_refusal(strict, binding_name, reason.to_string()));
     }
     Ok(Val::Bool(true))

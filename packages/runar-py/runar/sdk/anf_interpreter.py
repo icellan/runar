@@ -272,12 +272,8 @@ def _check_preimage_script(preimage_val: Any, state: Optional[bytes], constructo
         inscription = parse_inscription_envelope((script or b'').hex())
         if inscription is not None:
             contract.with_inscription(inscription)
-        methods = [m for m in artifact.abi.methods if m.is_public]
-        index = [m.name for m in methods].index(strict.method_name)
-        names = [p.name for p in methods[index].params]
-        full = contract._get_code_part_hex() + ('' if state is None else '6a' + state.hex())
-        at = contract._get_code_sep_index(index, [names.index(binding_name)] if binding_name in names else None)
-        expected = bytes.fromhex(full[(at + 1) * 2:])
+        tail = '' if state is None else '6a' + state.hex()
+        expected = bytes.fromhex(contract._preimage_script(strict.method_name, binding_name, tail))
     except Exception as exc:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name, f"the contract's script cannot be built: {exc}",
@@ -290,18 +286,18 @@ def _check_preimage_script(preimage_val: Any, state: Optional[bytes], constructo
 
 def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str, Any],
                    constructor_args: list) -> None:
-    """Find the argument whose hash256 is the sighash and refuse unless its
-    scriptCode is this contract's: the state of the call, and the code the
-    artifact and ``constructor_args`` give."""
+    """Refuse unless the scriptCode of every SigHashPreimage argument whose
+    hash256 is the sighash is this contract's: the state of the call, and the
+    code the artifact and ``constructor_args`` give, from where the method checks
+    that argument."""
     for param in method.get('params', []):
         name = param['name']
-        if not _verify_preimage(env.get(name), strict.real_crypto.sighash):
+        if param.get('type') != 'SigHashPreimage' or not _verify_preimage(env.get(name), strict.real_crypto.sighash):
             continue
         has_state = any(not p.get('readonly', False) for p in anf.get('properties', []))
         state = _check_preimage_state(env[name], anf, env, strict, name) if has_state else None
         _check_preimage_script(env[name], state, constructor_args, strict, name)
         strict.preimage = _to_byte_array(env[name])
-        return
 
 
 def _check_signature_types(func: str, sigs: Any, preimage: Optional[bytes]) -> None:
@@ -329,7 +325,7 @@ def _check_bound_preimage(preimage_val: Any, strict: '_StrictCtx', binding_name:
     if strict.preimage is None:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name,
-            'the preimage is not an argument of the method, so its scriptCode was not checked',
+            'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
         )
     return True
 
@@ -880,7 +876,13 @@ def _run_method(
             ci += 1
     for prop in anf.get('properties', []):
         name = prop['name']
-        if name in current_state:
+        # A readonly property is part of the script, so on chain the state cannot
+        # set it: its initial value or constructor arg wins.
+        fixed = (
+            strict is not None and strict.real_crypto is not None and prop.get('readonly', False)
+            and (prop.get('initialValue') is not None or ctor_idx.get(name, 0) < len(constructor_args))
+        )
+        if name in current_state and not fixed:
             env[name] = current_state[name]
         elif prop.get('initialValue') is not None:
             # F-0290: an integer is written as "<n>n", as in load_const below.

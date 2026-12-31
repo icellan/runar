@@ -2866,6 +2866,31 @@ class RunarContract:
             return self._adjust_code_sep_offset(self.artifact.code_separator_index)
         return -1
 
+    def _preimage_script(self, method_name: str, param: str, tail: str) -> str:
+        """The script the preimage param ``param`` of ``method_name`` carries: the
+        code part and ``tail``, from after the OP_CODESEPARATOR the method checks it
+        at. Raises when the artifact does not say which one that is. The lookup by
+        method index is for artifacts without ``script_code_params``. It can name
+        the wrong separator when there are more than one per method (stateful) or
+        one in all (stateless)."""
+        artifact = self.artifact
+        methods = self._get_public_methods()
+        index = next((i for i, m in enumerate(methods) if m.name == method_name), None)
+        if index is None:
+            raise ValueError(f"the artifact has no public method '{method_name}'")
+        slots = [i for i, p in enumerate(methods[index].params) if p.name == param]
+        stateful = (
+            artifact.parent_class == 'StatefulSmartContract' if artifact.parent_class else bool(artifact.state_fields)
+        )
+        if self._recorded_separator(index, 'SigHashPreimage', slots) is None and (
+            artifact.script_code_params
+            or len(artifact.code_separator_indices or []) > (len(methods) if stateful else 1)
+        ):
+            raise ValueError(
+                f"the artifact does not record which part of the script '{method_name}' checks '{param}' against"
+            )
+        return (self._get_code_part_hex() + tail)[(self._get_code_sep_index(index, slots) + 1) * 2:]
+
     def _has_code_separator(self) -> bool:
         return self.artifact.code_separator_index is not None or bool(self.artifact.code_separator_indices)
 

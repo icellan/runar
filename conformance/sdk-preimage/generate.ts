@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { Hash, PrivateKey, Utils } from '@bsv/sdk';
 import { compile } from '../../packages/runar-compiler/src/index.js';
 import type { RunarArtifact } from '../../packages/runar-ir-schema/src/index.js';
-import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
+import { RunarContract, findCodesepOffsets as separatorOffsets } from '../../packages/runar-sdk/src/contract.js';
 import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
 import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
 import { buildP2PKHScript } from '../../packages/runar-sdk/src/script-utils.js';
@@ -43,7 +43,9 @@ interface Case {
   args: Record<string, Value>;
   sighash: string;
   /** null: accepted, and the state is unchanged. */
-  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument';
+  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument' | 'build';
+  /** Replaces the field of `artifact`. */
+  scriptCodeParams?: { method: string; param: string; separator: number }[];
 }
 
 const hash256 = (hex: string): string => Utils.toHex(Hash.hash256(Utils.toArray(hex, 'hex')));
@@ -70,9 +72,9 @@ const withScript = (preimage: string, script: string): string =>
 const scriptOf = (preimage: string): string =>
   preimage.slice(208 + (preimage.slice(208, 210) === 'fd' ? 6 : 2), -104);
 
-/** The signature by PRIV over the preimage, with the type byte of the sighash (0x41) after the DER. */
-const sign = (preimage: string): string =>
-  `${PrivateKey.fromHex(PRIV).sign(Hash.sha256(Utils.toArray(preimage, 'hex'))).toDER('hex') as string}41`;
+/** The signature by `key` over the preimage, with the type byte of the sighash (0x41) after the DER. */
+const sign = (preimage: string, key = PRIV): string =>
+  `${PrivateKey.fromHex(key).sign(Hash.sha256(Utils.toArray(preimage, 'hex'))).toDER('hex') as string}41`;
 /** The same signature with another type byte. */
 const withType = (sig: string, type: string): string => sig.slice(0, -2) + type;
 
@@ -90,7 +92,7 @@ const compileFile = (file: string) => {
 async function buildStateless(signer: LocalSigner, other: string): Promise<Record<string, unknown>> {
   const { artifact, anf } = compileFile(STATELESS_SOURCE);
   const constructorArgs = [await signer.getPublicKey(), 5n];
-  const spend = async (method: string, args: (bigint | null)[], inscribed = false, built = constructorArgs, signed = 0) => {
+  const spend = async (method: string, args: (bigint | string | null)[], inscribed = false, built = constructorArgs, signed = 0) => {
     const contract = new RunarContract(artifact, built);
     if (inscribed) contract.withInscription({ contentType: 'text/plain', data: '6869' });
     const script = contract.getLockingScript();
@@ -116,6 +118,20 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
   const otherOwner = await spend('first', [5n, null], false, [other, 5n]);
   if (scriptOf(first.preimage) === scriptOf(second.preimage)) throw new Error('both methods have one scriptCode');
   const code = scriptOf(first.preimage);
+  // The preimage does not depend on the arguments, so the note can repeat it.
+  const labelled = await spend('labelled', ['01', null]);
+  const copied = await spend('labelled', [labelled.preimage, null]);
+  if (copied.preimage !== labelled.preimage) throw new Error('labelled: the preimage depends on the note');
+  // The two scriptCodes of checkedTwice, by the separators at which the parts of the full script start.
+  const checked = (artifact.scriptCodeParams ?? []).filter((e) => e.method === 'checkedTwice').map((e) => e.separator);
+  const parts = checked.map((at) => first.script.slice((separatorOffsets(first.script)[at]! + 1) * 2));
+  if (parts.length !== 2 || parts[0] === parts[1]) throw new Error('checkedTwice does not check two parts');
+  const both = (name: string, part: string): Case => {
+    const preimage = withScript(first.preimage, part);
+    return {
+      name, method: 'checkedTwice', state: {}, refused: 'script', args: { preimage, again: preimage }, sighash: hash256(preimage),
+    };
+  };
   const twice = await spend('signedTwice', [null, null, null], false, constructorArgs, 2);
   const signedTwice = (name: string, type1: string, type2: string, refused: Case['refused']): Case => {
     const sig = sign(twice.preimage);
@@ -137,6 +153,20 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
       make('the script of an instance with another owner', 'first', 5n, otherOwner.preimage, 'script'),
       make('an empty scriptCode', 'first', 5n, withScript(first.preimage, ''), 'script'),
       make('one byte after the script', 'first', 5n, withScript(first.preimage, `${code}61`), 'script'),
+      { ...make('another argument is a copy of the preimage', 'labelled', 0n, copied.preimage, null),
+        args: { note: copied.preimage, preimage: copied.preimage } },
+      both('two preimage arguments, both with the script of the first check', parts[0]!),
+      both('two preimage arguments, both with the script of the second check', parts[1]!),
+      { ...make('the state holds another value of a readonly property', 'first', 5n, first.preimage, null), state: { limit: 6n } },
+      { ...make('the state holds a readonly property that only that value satisfies', 'first', 6n, first.preimage, 'assert'),
+        state: { limit: 6n } },
+      { ...make('the artifact names an OP_CODESEPARATOR the script does not have', 'first', 5n, first.preimage, 'build'),
+        scriptCodeParams: [{ method: 'first', param: 'preimage', separator: 99 }] },
+      { ...make('the artifact names no single part of the script', 'first', 5n, first.preimage, 'build'),
+        scriptCodeParams: [{ method: 'first', param: 'preimage', separator: -2 }] },
+      { ...make('the artifact records the part for another method only', 'first', 5n, first.preimage, 'build'),
+        scriptCodeParams: [{ method: 'second', param: 'preimage', separator: 1 }] },
+      { ...make('the artifact records no part, and the script has several', 'first', 5n, first.preimage, 'build'), scriptCodeParams: [] },
       signedTwice('both signatures have the sighash type of the preimage', '41', '41', null),
       signedTwice('the first signature has sighash type NONE|FORKID', '42', '41', 'abort'),
       signedTwice('the last signature has sighash type ALL|FORKID|ANYONECANPAY', '41', 'c1', 'abort'),
@@ -259,6 +289,10 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
       ['ALL without FORKID', '01'], ['SINGLE|FORKID', '43'], ['ALL|FORKID|ANYONECANPAY', 'c1'], ['0', '00'],
     ] as const).map(([name, type]) =>
       but(rightSigned, `the signature has sighash type ${name}`, 'abort', { args: { sig: withType(signed.signature, type) } })),
+    but(rightSigned, 'the state holds another value of the readonly owner', null, { state: { owner: otherKey } }),
+    but(rightSigned, 'the state holds another owner, who signed', 'abort', {
+      state: { owner: otherKey }, args: { sig: sign(signed.preimage, `${'00'.repeat(31)}02`) },
+    }),
     but(rightHelper, 'a private helper reads another amount', 'assert', { preimage: patch(helper.preimage, -52, le(SATS - 1, 8)) }),
     ...([
       ['version', 0, '02000000'], ['hashPrevouts', 4, '44'], ['hashSequence', 36, '44'], ['outpoint', 68, '44'],
@@ -295,7 +329,9 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
       'call must succeed and return `state` unchanged. Otherwise it must be refused: `assert` = a failed assertion; ' +
       '`abort` = an operation the script aborts on; `state` = the preimage does not carry the state of the caller; ' +
       '`script` = the preimage carries another script than the one `artifact` and `constructorArgs` give; ' +
-      '`argument` = the checked preimage is no argument of the method, so its script was not compared; ' +
+      '`argument` = the checked preimage is no SigHashPreimage argument of the method, so its script was not compared; ' +
+      '`build` = the part of the script the method checks cannot be derived from the artifact. A case with ' +
+      '`scriptCodeParams` runs with that field of `artifact` replaced; ' +
       '`continuation` = the method creates a continuation, whose outputs the interpreter cannot rebuild, so it cannot ' +
       'check hashOutputs. `spends` are the transactions behind the accepted cases. ' +
       '`stateless` holds the same for a contract without state. Generated by conformance/sdk-preimage/generate.ts.',

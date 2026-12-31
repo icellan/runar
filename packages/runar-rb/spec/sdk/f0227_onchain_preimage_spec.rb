@@ -27,11 +27,11 @@ RSpec.describe 'F-0227: execute_on_chain_authoritative over a compiled stateful 
 
   [doc, doc['stateless']].each do |program|
     ctor_args = revive.call(program['constructorArgs'])
-    artifact = Runar::SDK::RunarArtifact.from_hash(program['artifact'])
 
     program['cases'].each do |c|
       it "#{c['method']}: #{c['name']}: #{c['refused'] ? "refused (#{c['refused']})" : 'accepted'}" do
         state = revive.call(c['state'])
+        artifact = Runar::SDK::RunarArtifact.from_hash(program['artifact'].merge(c.slice('scriptCodeParams')))
         run = lambda do |with = artifact|
           Runar::SDK::ANFInterpreter.execute_on_chain_authoritative(
             program['anf'], c['method'], state, revive.call(c['args']), ctor_args,
@@ -48,7 +48,8 @@ RSpec.describe 'F-0227: execute_on_chain_authoritative over a compiled stateful 
         when 'state' then expect { run.call }.to raise_error(unverifiable, /does not carry the state/)
         when 'continuation' then expect { run.call }.to raise_error(unverifiable, /cannot be rebuilt off-chain/)
         when 'script' then expect { run.call }.to raise_error(unverifiable, /is not the script of this contract/)
-        when 'argument' then expect { run.call }.to raise_error(unverifiable, /is not an argument of the method/)
+        when 'build' then expect { run.call }.to raise_error(unverifiable, /script cannot be built/)
+        when 'argument' then expect { run.call }.to raise_error(unverifiable, /is not a SigHashPreimage argument of the method/)
         else raise "unknown verdict #{c['refused']}"
         end
       end

@@ -43,7 +43,6 @@ test "F-0227: on-chain mode accepts exactly the preimage of the contract's scrip
 }
 
 fn replay(a: std.mem.Allocator, doc: std.json.ObjectMap) !void {
-    var artifact = try RunarArtifact.fromJson(a, try std.json.Stringify.valueAlloc(a, doc.get("artifact").?, .{}));
     const anf = try interp.parseANFFromJson(a, try std.json.Stringify.valueAlloc(a, doc.get("anf").?, .{}));
     var ctor: std.ArrayList(ANFValue) = .empty;
     for (doc.get("constructorArgs").?.array.items) |v| try ctor.append(a, try revive(v));
@@ -54,6 +53,9 @@ fn replay(a: std.mem.Allocator, doc: std.json.ObjectMap) !void {
     for (cases) |c| {
         const case = c.object;
         const method = case.get("method").?.string;
+        var fields = try doc.get("artifact").?.object.clone(a);
+        if (case.get("scriptCodeParams")) |params| try fields.put(a, "scriptCodeParams", params);
+        var artifact = try RunarArtifact.fromJson(a, try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = fields }, .{}));
         const name = case.get("name").?.string;
         const state = try reviveMap(a, case.get("state").?);
         var sighash: [32]u8 = undefined;
@@ -110,8 +112,10 @@ fn replay(a: std.mem.Allocator, doc: std.json.ObjectMap) !void {
                 "the continuation outputs cannot be rebuilt off-chain, so their hash cannot be checked against the preimage hashOutputs"
             else if (std.mem.eql(u8, refused, "script"))
                 "the preimage's scriptCode is not the script of this contract"
+            else if (std.mem.eql(u8, refused, "build"))
+                "the contract's script cannot be built"
             else if (std.mem.eql(u8, refused, "argument"))
-                "the preimage is not an argument of the method, so its scriptCode was not checked"
+                "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked"
             else
                 break :ok false;
             break :ok err == error.AssertionFailure and std.mem.eql(u8, info.reason, reason);

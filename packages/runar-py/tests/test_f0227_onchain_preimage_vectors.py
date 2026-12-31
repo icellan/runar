@@ -44,7 +44,10 @@ def _revive(v):
 )
 def test_vector(program, case):
     state = _revive(case['state'])
-    artifact = RunarArtifact.from_dict(program['artifact'])
+    artifact = RunarArtifact.from_dict({
+        **program['artifact'],
+        **({'scriptCodeParams': case['scriptCodeParams']} if 'scriptCodeParams' in case else {}),
+    })
 
     def run(artifact=artifact):
         return execute_on_chain_authoritative(
@@ -64,7 +67,8 @@ def test_vector(program, case):
         'state': (OnChainUnverifiableError, 'does not carry the state'),
         'continuation': (OnChainUnverifiableError, 'cannot be rebuilt off-chain'),
         'script': (OnChainUnverifiableError, 'is not the script of this contract'),
-        'argument': (OnChainUnverifiableError, 'is not an argument of the method'),
+        'build': (OnChainUnverifiableError, 'script cannot be built'),
+        'argument': (OnChainUnverifiableError, 'is not a SigHashPreimage argument of the method'),
     }[refused]
     with pytest.raises(expected[0], match=expected[1]):
         run()

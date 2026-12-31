@@ -5067,9 +5067,12 @@ pub const RunarContract = struct {
         return null;
     }
 
-    /// The script the preimage of `method_name` carries: the code part and `tail`,
-    /// from after the OP_CODESEPARATOR the method checks the param
-    /// `preimage_param` at. Caller owns the result.
+    /// The script the preimage param `preimage_param` of `method_name` carries: the
+    /// code part and `tail`, from after the OP_CODESEPARATOR the method checks it
+    /// at. Caller owns the result. An error when the artifact does not say which
+    /// one that is. The lookup by method index is for artifacts without
+    /// `scriptCodeParams`. It can name the wrong separator when there are more than
+    /// one per method (stateful) or one in all (stateless).
     pub fn preimageScript(
         self: *const RunarContract,
         method_name: []const u8,
@@ -5086,7 +5089,16 @@ pub const RunarContract = struct {
             if (std.mem.eql(u8, p.name, preimage_param)) break i;
         } else null;
         const recorded = if (slot) |i| try self.recordedSeparator(method, "SigHashPreimage", &.{i}) else null;
-        const separator = if (recorded) |position| try self.separatorOffset(position) else try self.getCodeSepIndex(index);
+        const separator = if (recorded) |position| try self.separatorOffset(position) else legacy: {
+            var limit: usize = 1;
+            if (self.artifact.parentStateful()) {
+                limit = 0;
+                for (self.artifact.abi.methods) |m| limit += @intFromBool(m.is_public);
+            }
+            const entries = if (self.artifact.script_code_params) |p| p.len else 0;
+            if (entries > 0 or self.artifact.code_separator_indices.len > limit) return ContractError.NoSingleScriptCode;
+            break :legacy try self.getCodeSepIndex(index);
+        };
         const code = try self.getCodePartHex();
         defer self.allocator.free(code);
         const full = try std.mem.concat(self.allocator, u8, &.{ code, tail });

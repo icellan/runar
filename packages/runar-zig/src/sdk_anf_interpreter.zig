@@ -708,7 +708,11 @@ fn runMethod(
     }
 
     for (anf.properties) |prop| {
-        if (current_state.get(prop.name)) |val| {
+        // A readonly property is part of the script, so on chain the state cannot
+        // set it: its initial value or constructor arg wins.
+        const fixed = real_crypto != null and prop.readonly and
+            (prop.initial_value != null or ctor_idx.get(prop.name).? < constructor_args.len);
+        if (if (fixed) null else current_state.get(prop.name)) |val| {
             try env.put(prop.name, val);
         } else if (prop.initial_value) |iv| {
             try env.put(prop.name, iv);
@@ -2854,9 +2858,10 @@ fn scriptCodeScript(script_code: []const u8) ?[]const u8 {
     return if (length == script.len / 2) script else null;
 }
 
-/// Find the argument whose hash256 is the sighash and refuse unless its
-/// scriptCode is this contract's: the state of the call, and the code the
-/// artifact and `constructor_args` give.
+/// Refuse unless the scriptCode of every SigHashPreimage argument whose hash256 is
+/// the sighash is this contract's: the state of the call, and the code the
+/// artifact and `constructor_args` give, from where the method checks that
+/// argument.
 fn bindPreimage(
     allocator: std.mem.Allocator,
     ctx: *StrictCtx,
@@ -2867,6 +2872,7 @@ fn bindPreimage(
     constructor_args: []const ANFValue,
 ) error{ OutOfMemory, ScriptNumberError, AssertionFailure }!void {
     for (method.params) |param| {
+        if (!std.mem.eql(u8, param.type_name, "SigHashPreimage")) continue;
         const preimage = env.get(param.name) orelse continue;
         if (!verifyPreimageReal(allocator, preimage, rc.sighash)) continue;
         ctx.last_binding_name = param.name;
@@ -2891,7 +2897,6 @@ fn bindPreimage(
         if (script == null or !std.ascii.eqlIgnoreCase(script.?, expected)) return error.AssertionFailure;
         ctx.refusal = "";
         ctx.preimage = preimage.bytes;
-        return;
     }
 }
 
@@ -2940,7 +2945,7 @@ fn signatureTypesMatch(sigs: ANFValue, preimage: ?[]const u8) bool {
 fn checkBoundPreimage(allocator: std.mem.Allocator, ctx: *StrictCtx, preimage: ANFValue) error{AssertionFailure}!ANFValue {
     if (!verifyPreimageReal(allocator, preimage, ctx.real_crypto.?.sighash)) return .{ .boolean = false };
     if (ctx.preimage == null) {
-        ctx.refusal = "the preimage is not an argument of the method, so its scriptCode was not checked";
+        ctx.refusal = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
         return error.AssertionFailure;
     }
     return .{ .boolean = true };
@@ -4522,7 +4527,7 @@ fn buildPreimageGuardAnf() ANFProgram {
     };
     const params = struct {
         var p = [_]ANFParam{
-            .{ .name = "preimage", .type_name = "bytes" },
+            .{ .name = "preimage", .type_name = "SigHashPreimage" },
         };
     };
     const call_args = struct {

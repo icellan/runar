@@ -3562,6 +3562,49 @@ func findCodesepOffsets(scriptHex string) []int {
 	return out
 }
 
+// preimageScript returns the script the preimage param of methodName carries: the
+// code part and tail, from after the OP_CODESEPARATOR the method checks it at. It
+// fails when the artifact does not say which one that is. The lookup by method
+// index is for artifacts without ScriptCodeParams. It can name the wrong separator
+// when there are more than one per method (stateful) or one in all (stateless).
+func (c *RunarContract) preimageScript(methodName, param, tail string) (string, error) {
+	methods := c.getPublicMethods()
+	index := c.findMethodIndex(methodName)
+	if index >= len(methods) || methods[index].Name != methodName {
+		return "", fmt.Errorf("the artifact has no public method '%s'", methodName)
+	}
+	slots := []int{}
+	for i, p := range methods[index].Params {
+		if p.Name == param {
+			slots = append(slots, i)
+		}
+	}
+	position, recorded, err := c.recordedSeparator(index, "SigHashPreimage", slots)
+	if err != nil {
+		return "", err
+	}
+	var separator int
+	if recorded {
+		if separator, err = c.separatorOffset(position); err != nil {
+			return "", err
+		}
+	} else {
+		stateful := len(c.Artifact.StateFields) > 0
+		if c.Artifact.ParentClass != "" {
+			stateful = c.Artifact.ParentClass == "StatefulSmartContract"
+		}
+		limit := 1
+		if stateful {
+			limit = len(methods)
+		}
+		if len(c.Artifact.ScriptCodeParams) > 0 || len(c.Artifact.CodeSeparatorIndices) > limit {
+			return "", fmt.Errorf("the artifact does not record which part of the script '%s' checks '%s' against", methodName, param)
+		}
+		separator = c.codeSepIndexFor(index, slots)
+	}
+	return (c.getCodePartHex() + tail)[(separator+1)*2:], nil
+}
+
 // hasCodeSeparator returns true if the artifact has OP_CODESEPARATOR support.
 func (c *RunarContract) hasCodeSeparator() bool {
 	return c.Artifact.CodeSeparatorIndex != nil || len(c.Artifact.CodeSeparatorIndices) > 0

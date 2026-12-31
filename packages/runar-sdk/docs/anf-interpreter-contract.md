@@ -152,13 +152,21 @@ locking script, only the on-chain VM catches it.
     checks the preimage at. Otherwise the preimage of another output, with other
     code or another owner, would pass. An inscription in the script is taken over
     from the preimage: it is data, not code. Without the artifact there is
-    nothing to compare with, so the call is refused;
+    nothing to compare with, so the call is refused. So is a call where the
+    artifact does not say which separator the method checks the preimage at;
+  - every `SigHashPreimage` argument with that hash is compared, each from the
+    separator the method checks it at. An argument of another type with the same
+    bytes is not;
+  - a readonly property takes its initial value or its constructor argument.
+    `currentState` cannot set it, because it is part of the script. It is read
+    from there only when `constructorArgs` does not reach it;
   - a non-empty signature whose last byte is not the sighash type of the preimage
     aborts `checkSig` and `checkMultiSig`. ECDSA alone does not see that byte. In
     a method without a preimage argument, such as P2PKH, the type of the digest is
     unknown and the byte is not checked;
-  - a `checkPreimage` of a preimage that is no argument of the method, such as one
-    built in the method body, is refused: only arguments are compared;
+  - a `checkPreimage` of a preimage that is no `SigHashPreimage` argument of the
+    method, such as one built in the method body, is refused: only those
+    arguments are compared;
   - a method that creates a continuation is refused at the compiler's final
     hashOutputs check. The interpreter cannot rebuild the continuation scripts,
     and it does not skip the check. Terminal methods run to the end.

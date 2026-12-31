@@ -2638,22 +2638,33 @@ public final class RunarContract {
     }
 
     /**
-     * The script the preimage of {@code methodName} carries for a contract that
-     * is not deployed: the code part and {@code tail}, from after the
-     * OP_CODESEPARATOR the method checks the param {@code preimageParam} at.
+     * The script the preimage param {@code param} of {@code methodName} carries
+     * for a contract that is not deployed: the code part and {@code tail}, from
+     * after the OP_CODESEPARATOR the method checks it at. Throws when the artifact
+     * does not say which one that is. The lookup by method index is for artifacts
+     * without {@code scriptCodeParams}. It can name the wrong separator when there
+     * are more than one per method (stateful) or one in all (stateless).
      */
-    String preimageScript(String methodName, String preimageParam, String tail) {
+    String preimageScript(String methodName, String param, String tail) {
         int index = findPublicMethodIndex(methodName);
         if (index < 0) {
             throw new IllegalArgumentException("the artifact has no public method '" + methodName + "'");
         }
-        RunarArtifact.ABIMethod method = artifact.abi().methods().stream()
-            .filter(RunarArtifact.ABIMethod::isPublic).toList().get(index);
-        List<Integer> slot = null;
+        List<RunarArtifact.ABIMethod> methods =
+            artifact.abi().methods().stream().filter(RunarArtifact.ABIMethod::isPublic).toList();
+        RunarArtifact.ABIMethod method = methods.get(index);
+        List<Integer> slots = new ArrayList<>();
         for (int i = 0; i < method.params().size(); i++) {
-            if (method.params().get(i).name().equals(preimageParam)) slot = List.of(i);
+            if (method.params().get(i).name().equals(param)) slots.add(i);
         }
-        Integer recorded = recordedSeparator(method, "SigHashPreimage", slot);
+        Integer recorded = recordedSeparator(method, "SigHashPreimage", slots);
+        int limit = artifact.parentStateful() ? methods.size() : 1;
+        if (recorded == null
+            && ((artifact.scriptCodeParams() != null && !artifact.scriptCodeParams().isEmpty())
+                || (artifact.codeSeparatorIndices() != null && artifact.codeSeparatorIndices().size() > limit))) {
+            throw new IllegalArgumentException("the artifact does not record which part of the script '"
+                + methodName + "' checks '" + param + "' against");
+        }
         int separator = recorded != null ? separatorOffset(recorded) : getCodeSepIndex(index);
         return (ContractScript.renderCodePart(artifact, constructorArgs, inscription) + tail)
             .substring((separator + 1) * 2);

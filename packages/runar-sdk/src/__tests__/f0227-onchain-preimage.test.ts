@@ -24,7 +24,8 @@ interface VectorCase {
   state: Record<string, Json>;
   args: Record<string, Json>;
   sighash: string;
-  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument';
+  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument' | 'build';
+  scriptCodeParams?: Json;
 }
 interface Program {
   constructorArgs: Json[];
@@ -55,10 +56,14 @@ const run = (program: Program, c: VectorCase, bytes = false, withArtifact = true
       if (name in args) args[name] = Uint8Array.from(Buffer.from(args[name] as string, 'hex'));
     }
   }
+  const artifact = {
+    ...(revive(program.artifact) as object),
+    ...(c.scriptCodeParams ? { scriptCodeParams: revive(c.scriptCodeParams) } : {}),
+  } as RunarArtifact;
   return executeOnChainAuthoritative(
     program.anf, c.method, revive(c.state) as Record<string, unknown>, args,
     revive(program.constructorArgs) as unknown[],
-    { sighash: c.sighash, ...(withArtifact ? { artifact: revive(program.artifact) as unknown as RunarArtifact } : {}) },
+    { sighash: c.sighash, ...(withArtifact ? { artifact } : {}) },
   );
 };
 
@@ -96,11 +101,12 @@ for (const [title, program] of [['stateful', vectors], ['stateless', vectors.sta
         try { run(program, c); } catch (e) { err = e; }
         expect(err).toBeInstanceOf(Error);
         expect(err instanceof AssertionFailureError).toBe(c.refused !== 'abort');
-        expect(err instanceof OnChainUnverifiableError).toBe(['state', 'continuation', 'script', 'argument'].includes(c.refused));
+        expect(err instanceof OnChainUnverifiableError).toBe(['state', 'continuation', 'script', 'argument', 'build'].includes(c.refused));
         expect((err as Error).message).toMatch({
           assert: /assert failed/, abort: /abort/, state: /does not carry the state/,
           continuation: /cannot be rebuilt off-chain/, script: /is not the script of this contract/,
-          argument: /is not an argument of the method/,
+          argument: /is not a SigHashPreimage argument of the method/,
+          build: /script cannot be built/,
         }[c.refused]);
       });
     }

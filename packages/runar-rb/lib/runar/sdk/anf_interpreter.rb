@@ -391,7 +391,11 @@ module Runar
         env = {}
         Array(anf['properties']).each do |prop|
           name = prop['name']
-          if current_state.key?(name)
+          # A readonly property is part of the script, so on chain the state cannot
+          # set it: its initial value or constructor arg wins.
+          fixed = real_crypto_ctx && prop['readonly'] &&
+                  (!prop['initialValue'].nil? || ctor_idx[name] < constructor_args.length)
+          if current_state.key?(name) && !fixed
             env[name] = current_state[name]
           elsif !prop['initialValue'].nil?
             # F-0290: an integer is written as "<n>n", as in load_const below.
@@ -1783,18 +1787,23 @@ module Runar
         length * 2 == script.length ? script : nil
       end
 
-      # Find the argument whose hash256 is the sighash and refuse unless its
-      # scriptCode is this contract's: the state of the call, and the code the
-      # artifact and +constructor_args+ give. Returns that argument, or nil.
+      # Refuse unless the scriptCode of every SigHashPreimage argument whose hash256
+      # is the sighash is this contract's: the state of the call, and the code the
+      # artifact and +constructor_args+ give, from where the method checks that
+      # argument. Returns the preimage, or nil.
       def bind_preimage(method, anf, env, constructor_args, ctx)
-        name = Array(method['params']).map { |p| p['name'] }.find { |n| verify_preimage_real(env[n], ctx.sighash) }
-        return nil if name.nil?
-
-        script = script_code_script(preimage_field('extractScriptCode', env[name]))
         stateful = Array(anf['properties']).any? { |p| !p['readonly'] }
-        tail = stateful ? "6a#{check_preimage_state(script, anf, env, method['name'], name)}" : ''
-        check_preimage_script(script, tail, constructor_args, ctx, method['name'], name)
-        to_hex_arg(env[name])
+        bound = nil
+        Array(method['params']).each do |param|
+          name = param['name']
+          next unless param['type'] == 'SigHashPreimage' && verify_preimage_real(env[name], ctx.sighash)
+
+          script = script_code_script(preimage_field('extractScriptCode', env[name]))
+          tail = stateful ? "6a#{check_preimage_state(script, anf, env, method['name'], name)}" : ''
+          check_preimage_script(script, tail, constructor_args, ctx, method['name'], name)
+          bound = to_hex_arg(env[name])
+        end
+        bound
       end
 
       # Refuse unless +script+ is the script of the artifact with
@@ -1810,13 +1819,7 @@ module Runar
           contract = RunarContract.new(ctx.artifact, constructor_args)
           inscription = Ordinals.parse_inscription_envelope(script || '')
           contract.with_inscription(inscription) if inscription
-          methods = ctx.artifact.abi.methods.select(&:is_public)
-          index = methods.index { |m| m.name == method_name }
-          raise ArgumentError, "the artifact has no public method '#{method_name}'" if index.nil?
-
-          slot = methods[index].params.index { |p| p.name == binding_name }
-          separator = contract.send(:get_code_sep_index, index, slot && [slot])
-          expected = (contract.send(:get_code_part_hex) + tail)[((separator + 1) * 2)..]
+          expected = contract.send(:preimage_script, method_name, binding_name, tail)
         rescue StandardError => e
           refuse.call("the contract's script cannot be built: #{e.message}")
         end
@@ -1849,7 +1852,7 @@ module Runar
 
         raise Runar::SDK::OnChainUnverifiableError.new(
           Thread.current[:runar_strict_method], binding_name,
-          'the preimage is not an argument of the method, so its scriptCode was not checked'
+          'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked'
         )
       end
 
