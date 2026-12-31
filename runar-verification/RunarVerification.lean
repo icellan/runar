@@ -128,6 +128,7 @@ import RunarVerification.Stack.CompSim.ParametricCtor
 import RunarVerification.Stack.CompSim.ParametricCtorStateful
 import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.Stack.CompSim.BindingVariantAllProof
+import RunarVerification.Stack.CompSim.WireUnlockConverse
 import RunarVerification.AxiomAuditCmd
 
 /-!

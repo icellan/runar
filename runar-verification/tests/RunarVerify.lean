@@ -19,6 +19,7 @@ import RunarVerification.Stack.CompSim.ParametricCtor
 import RunarVerification.Stack.CompSim.ParametricCtorStateful
 import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.Stack.CompSim.BindingVariantAllProof
+import RunarVerification.Stack.CompSim.WireUnlockConverse
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -294,6 +295,10 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_wotsTail_acceptAgrees
   let _ := @RunarVerification.Stack.CompSim.BsvConsensusStatic.bsvConsensusBytesAligned_of_pathStatic_deployed
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_nonPushOnly_rejected
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_extraItems_rejected_of_pathStatic
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_dispatch_invalidSelector_rejected
   trivial
 
 /-- Certify `pEff` directly (`"direct"`), or (unless `requireDirect = true`) universally over
