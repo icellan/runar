@@ -5,6 +5,8 @@
 package main
 
 import (
+	"embed"
+	"io/fs"
 	"net"
 	"context"
 	"encoding/json"
@@ -169,7 +171,17 @@ func main() {
 	log.Fatal(srv.ListenAndServe())
 }
 
+// staticFiles is the UI, built into the binary so it does not depend on the
+// working directory (F-0861).
+//
+//go:embed static
+var staticFiles embed.FS
+
 func newServer(port string) *http.Server {
+	staticDir, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		panic(err) // the directory is embedded above
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/init", handleInit)
@@ -181,13 +193,13 @@ func newServer(port string) *http.Server {
 	mux.HandleFunc("/api/lang", handleLang)
 	mux.HandleFunc("/api/template", handleTemplate)
 
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticDir))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		http.ServeFile(w, r, "static/index.html")
+		http.ServeFileFS(w, r, staticFiles, "static/index.html")
 	})
 
 	return &http.Server{
