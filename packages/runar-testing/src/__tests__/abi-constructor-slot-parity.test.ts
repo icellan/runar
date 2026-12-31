@@ -80,7 +80,7 @@ import { existsSync, mkdtempSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
-import { RunarContract, MockProvider, LocalSigner } from 'runar-sdk';
+import { extractStateFromScript, RunarContract, MockProvider, LocalSigner } from 'runar-sdk';
 import { PrivateKey } from '@bsv/sdk';
 import { ScriptVM } from '../index.js';
 import { describeNative } from './helpers/native-compilers.js';
@@ -359,7 +359,9 @@ async function deployState(src: string, fileName: string, args: unknown[]): Prom
   const c = new RunarContract(r.artifact as never, args);
   c.connect(provider, signer);
   await c.deploy({ satoshis: 1000 });
-  return c.state as Record<string, unknown>;
+  // F-1545: decoded from the deployed bytes. `c.state` is the SDK's own
+  // bookkeeping and would not notice a deploy that splices something else.
+  return extractStateFromScript(r.artifact as never, c.getLockingScript())!;
 }
 
 // ---------------------------------------------------------------------------
