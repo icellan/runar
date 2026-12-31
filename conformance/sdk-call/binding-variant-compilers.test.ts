@@ -5,13 +5,16 @@
  * all` construction carries `"bindingVariant": "all"`, no other method carries
  * the field, and each compiler built on this machine writes the same ABI and
  * the same script. The SDKs read the field to choose the transaction version.
+ * Every tier also writes the ABI and the script recorded in
+ * `binding-variant-spend.json`, whose spends @bsv/sdk Spend accepts.
  * Does not prove: anything about a tier that is not built (CI requires all seven).
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { compile } from '../../packages/runar-compiler/src/index.js';
 import { validateArtifact } from '../../packages/runar-ir-schema/src/validators.js';
 import { isCiEnv } from '../env.js';
@@ -142,6 +145,25 @@ describe('F-0901: abi.methods[].bindingVariant in all seven compilers', () => {
         expect(got.script).toBe(ts.artifact!.script);
         expect(variants(got)).toEqual(shape.expected);
         expect(keyed(got)).toEqual(all);
+      }, 180_000);
+    }
+  }
+
+  const here = dirname(fileURLToPath(import.meta.url));
+  const recorded: Record<string, { artifact: Compiled }> =
+    JSON.parse(readFileSync(join(here, 'binding-variant-spend.json'), 'utf8')).contracts;
+  for (const [name, { artifact }] of Object.entries(recorded)) {
+    const src = join(here, `${name}.runar.ts`);
+    it(`ts: ${name} is the recorded artifact`, () => {
+      const got = compile(readFileSync(src, 'utf8'), { fileName: src }).artifact!;
+      expect(got.script).toBe(artifact.script);
+      expect(got.abi).toEqual(artifact.abi);
+    });
+    for (const tier of TIERS.filter((t) => t.cmd !== null)) {
+      it(`${tier.id}: ${name} has the recorded ABI and script`, () => {
+        const got = compileArtifact(tier, src);
+        expect(got.script).toBe(artifact.script);
+        expect(got.abi).toEqual(artifact.abi);
       }, 180_000);
     }
   }

@@ -276,7 +276,7 @@ const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
 ];
 
 const TIERS = buildSourceTiers();
-const each = (f: (t: Tier) => string): Record<string, string> => Object.fromEntries(TIERS.map((t) => [t.id, f(t)]));
+const each = <T>(f: (t: Tier) => T): Record<string, T> => Object.fromEntries(TIERS.map((t) => [t.id, f(t)]));
 
 let dir = '';
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'f0717-comparison-')); });

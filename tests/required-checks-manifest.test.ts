@@ -213,6 +213,21 @@ describe('R-104 required-checks manifest', () => {
     expect(ciJob('conformance-rejection')).not.toMatch(/continue-on-error/);
   });
 
+  // The job has an `if:` of its own (above). One on the step would let the job
+  // report success without running the suite.
+  it('the rejection parity step has no `if:`', () => {
+    const run = 'run: cd conformance && npx vitest run negatives/';
+    const step = (job: string) =>
+      job.replace(/^\s*#.*\n/gm, '').split(/^ {6}- /m).slice(1).filter((s) => s.includes(run));
+    const hasIf = (s: string) => /^(?: {8})?if\s*:/m.test(s);
+    const job = ciJob('conformance-rejection');
+    expect(step(job)).toHaveLength(1);
+    expect(step(job).filter(hasIf)).toEqual([]);
+    // The pattern finds an `if:` as a later key of the step and as its first.
+    expect(step(job.replace(run, `if: false\n        ${run}`)).filter(hasIf)).toHaveLength(1);
+    expect(hasIf(`if: always()\n        ${run}`)).toBe(true);
+  });
+
   it('the workflow and the checker it runs both exist and are wired together', () => {
     expect(existsSync(SCRIPT_PATH)).toBe(true);
     expect(existsSync(WORKFLOW_PATH)).toBe(true);

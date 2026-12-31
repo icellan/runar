@@ -431,6 +431,10 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   // Cross-SDK vector for a changeAddress given as a pubkey hash (F-0392). CONTENT
   // SENSITIVE and limited to the Zig call builder, see PIN_PATH_SCOPE.
   'conformance/sdk-call/change-pkh.json',
+  // Cross-SDK vector for the nVersion of a call (F-0901), and the ABI field the
+  // compilers write for it. CONTENT SENSITIVE and limited to the files that build
+  // or read those bytes, see PIN_PATH_SCOPE.
+  'conformance/sdk-call/binding-variant-spend.json',
   // Compiler vector for the PubKey width gate in contracts with asm() (F-0408):
   // the script all seven compilers emit, run on @bsv/sdk Spend by the test
   // beside it. CONTENT SENSITIVE and limited to the seven stack lowerers, see
@@ -464,6 +468,7 @@ export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/sdk-call/array-outputs-then-call.json',
   'conformance/sdk-call/script-code-params.json',
   'conformance/sdk-call/change-pkh.json',
+  'conformance/sdk-call/binding-variant-spend.json',
   'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   'conformance/negatives/f0987-raw-script-multi-output.json',
   'conformance/negatives/f0529-public-constructor.json',
@@ -585,6 +590,7 @@ const OUTPUTS_THEN_CALL_VECTOR = 'conformance/sdk-call/outputs-then-call.json';
 const ARRAY_OUTPUTS_VECTOR = 'conformance/sdk-call/array-outputs-then-call.json';
 const SCRIPT_CODE_PARAMS_VECTOR = 'conformance/sdk-call/script-code-params.json';
 const CHANGE_PKH_VECTOR = 'conformance/sdk-call/change-pkh.json';
+const BINDING_VARIANT_VECTOR = 'conformance/sdk-call/binding-variant-spend.json';
 const ASM_KEY_GATE_VECTOR = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
 const RAW_MULTI_OUTPUT_VECTOR = 'conformance/negatives/f0987-raw-script-multi-output.json';
 const PUBLIC_CONSTRUCTOR_VECTOR = 'conformance/negatives/f0529-public-constructor.json';
@@ -625,6 +631,15 @@ const STACK_LOWER_FILES = [
  * through RunarContract.call and prepareCall, which build the whole transaction
  * with buildCallTransaction; the contract files are not what it was added for.
  *
+ * The binding-variant vector records the nVersion of a call and the artifact
+ * field that decides it, so it evidences code of five families: the seven
+ * contract files and the Zig call builder that write the version, the six SDK
+ * readers of the field, multi-contract.ts (binding-variant-spend.test.ts
+ * assembles the recorded transactions with it), and the compiler files that
+ * write the field (binding-variant-compilers.test.ts compares the ABI of every
+ * tier with the recorded one). In the five other compilers the ABI is written
+ * outside the emit file of this family.
+ *
  * The asm key gate, raw_script multi-output and public constructor vectors are
  * compiled by all seven compilers. Their contracts have no transaction outputs, so they do not evidence
  * the framing in anf-lower.
@@ -641,6 +656,22 @@ export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [ARRAY_OUTPUTS_VECTOR]: SDK_CONTRACT_FILES,
   [SCRIPT_CODE_PARAMS_VECTOR]: SDK_CONTRACT_FILES,
   [CHANGE_PKH_VECTOR]: ['packages/runar-zig/src/sdk_call.zig'],
+  [BINDING_VARIANT_VECTOR]: [
+    ...SDK_CONTRACT_FILES,
+    'packages/runar-go/sdk_types.go',
+    'packages/runar-rs/src/sdk/types.rs',
+    'packages/runar-py/runar/sdk/types.py',
+    'packages/runar-zig/src/sdk_types.zig',
+    'packages/runar-rb/lib/runar/sdk/types.rb',
+    'packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java',
+    'packages/runar-zig/src/sdk_call.zig',
+    'packages/runar-sdk/src/multi-contract.ts',
+    'packages/runar-compiler/src/artifact/assembler.ts',
+    'packages/runar-compiler/src/ir/artifact.ts',
+    'packages/runar-ir-schema/src/artifact.ts',
+    'packages/runar-ir-schema/src/schemas/artifact.schema.json',
+    'compilers/zig/src/codegen/emit.zig',
+  ],
   [ASM_KEY_GATE_VECTOR]: STACK_LOWER_FILES,
   [RAW_MULTI_OUTPUT_VECTOR]: STACK_LOWER_FILES,
   [PUBLIC_CONSTRUCTOR_VECTOR]: STACK_LOWER_FILES,
@@ -672,7 +703,7 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   ],
   // Splicing happens at deploy time in the SDK: sdk-vertical is the C3 pin for
   // it, sdk-output is the spliced locking script, a stateful witness deploys
-  // through RunarContract. Six sdk-call vectors count for the seven SDK
+  // through RunarContract. Seven sdk-call vectors count for the seven SDK
   // contract files of this family only (PIN_PATH_SCOPE).
   'constructor-slot-splicing': [
     ...SDK_OUTPUT_PINS,
@@ -684,24 +715,29 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
     OUTPUTS_THEN_CALL_VECTOR,
     ARRAY_OUTPUTS_VECTOR,
     SCRIPT_CODE_PARAMS_VECTOR,
+    BINDING_VARIANT_VECTOR,
   ],
   // Emit moves the compiler goldens; sdk-vertical is the C4 pin (codesep
   // indices vs the real opcode walk, plus the compiled artifacts); sdk-output
   // embeds compiled artifacts and splices at their constructorSlots; a stateful
-  // witness signs across the real OP_CODESEPARATOR on the real engine.
+  // witness signs across the real OP_CODESEPARATOR on the real engine. The
+  // binding-variant vector records the ABI that every compiler writes.
   'codeseparator-emit-and-artifact': [
     ...COMPILER_GOLDEN_PINS,
     ...SDK_VERTICAL_PINS,
     ...SDK_OUTPUT_PINS,
     ...REAL_CRYPTO_WITNESS_PINS,
     ARTIFACT_BIG_INT_VECTOR,
+    BINDING_VARIANT_VECTOR,
   ],
   // Every SDK driver in sdk-output and sdk-vertical parses the artifact before
   // it can produce a locking script or a readback verdict. Compiler goldens do
   // NOT count (no compiler output moves because an SDK reader changed), and
   // neither do the witnesses: they run the TS SDK, which reads the artifact
-  // through runar-ir-schema, not through any file of this family.
-  'sdk-artifact-readers': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS],
+  // through runar-ir-schema, not through any file of this family. The
+  // binding-variant vector is replayed by all six from the recorded artifact,
+  // and its version 2 transactions need the field these files read.
+  'sdk-artifact-readers': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS, BINDING_VARIANT_VECTOR],
   // The OP_PUSH_TX scriptCode is checked by sdk-vertical D5/X1/X2 (baked index,
   // TS getSubscriptForSigning, a real reseal spend) and by every stateful
   // witness (real checkPreimage). The BIP-143 fixture IS included, on purpose:
@@ -754,15 +790,18 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // builds the inputs, the continuation, the change output and the fee of each
   // recorded tx. Limit: neither case has a data output, a second contract input,
   // a locktime or terminal outputs, yet an edit to those lines is covered too.
+  // The binding-variant vector is replayed the same way and pins the version.
   // The other pins do NOT count: sdk-output and sdk-vertical only deploy, and
   // the witnesses run the TS SDK.
-  'sdk-transaction-assembly': [CHANGE_PKH_VECTOR],
+  'sdk-transaction-assembly': [CHANGE_PKH_VECTOR, BINDING_VARIANT_VECTOR],
   // TS-only module (no peer SDK implements it), so the oracle is the script
   // engine: the vector's expected bytes are reassembled by
   // assembleMultiContractCall and every input is run on @bsv/sdk Spend.
   // sdk-output / sdk-vertical / the witnesses do NOT count: RunarContract.call
-  // never imports multi-contract.ts.
-  'sdk-multi-contract-assembly': [...MULTI_CONTRACT_VECTOR_PINS],
+  // never imports multi-contract.ts. The binding-variant vector counts because
+  // its test rebuilds the recorded stateless transactions, which the other six
+  // SDKs build with call(), with assembleMultiContractCall.
+  'sdk-multi-contract-assembly': [...MULTI_CONTRACT_VECTOR_PINS, BINDING_VARIANT_VECTOR],
 };
 
 export interface WitnessKindRequirement {
@@ -963,6 +1002,11 @@ const SCRIPT_CODE_PARAMS_CASES = [
   'armsFirst', 'armsSecond', 'armBeforeSupplied', 'otherArmBeforeSupplied', 'unknownPaths', 'onePartOnly',
 ];
 
+const BINDING_VARIANT_CASES = [
+  'statelessTerminal', 'statelessFunded', 'statelessSigned', 'statelessSignedFunded', 'statelessStandard',
+  'statelessStandardFunded', 'stateful', 'statefulStandard', 'statefulTerminal',
+];
+
 /** The recorded bytes of each vector that also carries sources or artifacts. */
 const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
   [TERMINAL_CALL_VECTOR]: (v) => [v.funded, v.unfunded].flatMap(callTxs),
@@ -975,6 +1019,10 @@ const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
   [SCRIPT_CODE_PARAMS_VECTOR]: (v) =>
     SCRIPT_CODE_PARAMS_CASES.flatMap((n) => [v.cases[n].preparedTxHex, v.cases[n].broadcastTxHex]),
   [CHANGE_PKH_VECTOR]: (v) => [v.stateful, v.stateless].flatMap(callTxs),
+  [BINDING_VARIANT_VECTOR]: (v) => [
+    ...BINDING_VARIANT_CASES.flatMap((n) => [v.cases[n].preparedTxHex, v.cases[n].broadcastTxHex]),
+    ...[v.contracts.VariantStateless, v.contracts.VariantStateful].map((c: any) => JSON.stringify(c.artifact.abi)),
+  ],
   [ASM_KEY_GATE_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
   [RAW_MULTI_OUTPUT_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
   [PUBLIC_CONSTRUCTOR_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
@@ -1475,6 +1523,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-call/array-outputs-then-call.json (the same with array state; SDK contract files only)');
     lines.push('        conformance/sdk-call/script-code-params.json     (the script part a Sig covers; SDK contract files only)');
     lines.push('        conformance/sdk-call/change-pkh.json              (changeAddress as a pubkey hash; sdk_call.zig only)');
+    lines.push('        conformance/sdk-call/binding-variant-spend.json   (nVersion of a call + the ABI field for it; see PIN_PATH_SCOPE)');
     lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
     lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
     lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
@@ -1535,6 +1584,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-call/array-outputs-then-call.json    (the same with array state; SDK contract files only)');
   lines.push('        conformance/sdk-call/script-code-params.json         (the script part a Sig covers; SDK contract files only)');
   lines.push('        conformance/sdk-call/change-pkh.json                 (changeAddress as a pubkey hash; sdk_call.zig only)');
+  lines.push('        conformance/sdk-call/binding-variant-spend.json      (nVersion of a call + the ABI field for it; see PIN_PATH_SCOPE)');
   lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
   lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
   lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');

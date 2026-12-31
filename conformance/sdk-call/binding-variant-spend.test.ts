@@ -6,13 +6,15 @@
  * recorded txs have the version the variant needs; @bsv/sdk Spend accepts every
  * input, and refuses the `all` spends built with nVersion 1, which is what the
  * SDK builds for an artifact without the field; a multi-contract tx has version
- * 2 as soon as one input needs it, and an unlock for a tx of version 1 is refused.
+ * 2 as soon as one input needs it, and an unlock for a tx of version 1 is refused;
+ * the multi-contract assembler builds the recorded tx of every stateless case.
  * Does not prove: that the other six SDKs reproduce the vector (each has its
  * own replay test), nor acceptance by a node.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { LockingScript, Transaction } from '@bsv/sdk';
+import { compile } from '../../packages/runar-compiler/src/index.js';
 import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
 import { assembleMultiContractCall, buildContractUnlock } from '../../packages/runar-sdk/src/multi-contract.js';
 import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
@@ -107,6 +109,26 @@ describe('F-0901: the version of the call transaction', () => {
     expect(mixed.tx.version).toBe(2);
     expect(spendInput(mixed.tx, [at('VariantStateless'), at('VariantStateless', second)], 1)).toBe(true);
   });
+
+  // multi-contract.ts is TS-only. The recorded transactions tie its version to
+  // the one that all seven SDKs build with call(). In the funded cases the
+  // second input is a P2PKH contract that needs only version 1.
+  for (const [name, c] of Object.entries(vector.cases).filter(([, v]) => v.contract === 'VariantStateless')) {
+    it(`${name}: assembleMultiContractCall builds the recorded tx`, async () => {
+      const recorded = Transaction.fromHex(c.broadcastTxHex);
+      const signer = new LocalSigner(vector.privKeyHex);
+      const inputs = [{ contract: connected(c.contract), method: c.method, args: c.args, utxo: at(c.contract), signer }];
+      if (c.funded) {
+        const source = readFileSync(new URL('../sdk-multi-contract/P2PKH.runar.ts', import.meta.url), 'utf8');
+        const p2pkh = new RunarContract(compile(source, { fileName: 'P2PKH.runar.ts' }).artifact!, [vector.fundingUtxo.script.slice(6, 46)]);
+        expect(p2pkh.getLockingScript()).toBe(vector.fundingUtxo.script);
+        inputs.push({ contract: p2pkh, method: 'unlock', args: [null, await signer.getPublicKey()] as never, utxo: vector.fundingUtxo, signer });
+      }
+      const outputs = recorded.outputs.map((o) => ({ satoshis: o.satoshis!, script: o.lockingScript.toHex() }));
+      const { txHex } = await assembleMultiContractCall(inputs, outputs);
+      expect(txHex).toBe(c.broadcastTxHex);
+    });
+  }
 
   it('refuses an unlock for a tx whose version the method cannot be spent with', async () => {
     const rest = vector.cases.statelessTerminal!.broadcastTxHex.slice(8);

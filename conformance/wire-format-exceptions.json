@@ -8,6 +8,14 @@
       "expires": "2027-06-24",
       "sha256": "da2205d84d7c5f69c03acad60f526fe828b31fb7f6606d4d666238fe4d775c90",
       "reviewer": "fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)"
+    },
+    {
+      "path": "packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java",
+      "reason": "refuse-only (F-1693): buildDeployTransaction throws when the funding or the change address is a published test key and the provider does not report testnet or regtest. The default for the change address is computed a few lines earlier, with the same expression, so that the guard can read it. No line that selects coins, computes the fee or writes an input or output changed, so an accepted deploy has the same bytes. Evidenced by conformance/sdk-output, whose Java driver deploys every plain fixture through this method, and by the F1693 test class of packages/runar-java.",
+      "date": "2026-12-31",
+      "expires": "2027-06-29",
+      "sha256": "a6bf421ca3f58f67375e12302d391025b450c6f12f0bdc53c487c4de418dc2c6",
+      "reviewer": "fix-session: F-1693 published test keys (independent review: remediation/reviews/c49.md)"
     }
   ]
 }

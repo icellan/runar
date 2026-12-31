@@ -18,7 +18,9 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING (bytes):** the binding block is 422 bytes by default. Every script that calls `checkPreimage` changed, more
   than once: 760 bytes, then 428, then 422. A new `/** @bindingVariant all */` marker on a public `.runar.ts` method
   picks a 376-byte block that needs a spending transaction with `nVersion` greater than 1. See `@bindingVariant` in
-  `docs/language-reference.md`. The SDKs build that transaction (F-0901, below).
+  `docs/language-reference.md`. SDKs up to 1.0.0-rc.1 build `nVersion` 1 transactions, so in most cases an output of an
+  `all` method cannot be spent through them. The current SDKs build version 2 when the artifact has the
+  `bindingVariant` field (F-0901, below); compile an older artifact again to get it.
 - **Security, BREAKING (BUG-101):** `blake3Compress` and `blake3Hash` computed a non-standard BLAKE3: both read words
   big-endian, and `blake3Hash` also used a fixed `block_len` of 64. Both are little-endian now. `blake3Hash` uses the
   real message length, so it gives the standard digest for messages of 0 to 64 bytes. `blake3Compress` still uses
