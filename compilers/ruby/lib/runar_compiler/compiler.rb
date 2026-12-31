@@ -1243,22 +1243,27 @@ module RunarCompiler
   private_class_method :_pq_pub_key_params
 
   # Build the final output artifact from the compilation products.
-  def self._uses_all_variant?(program, body, seen = {})
-    (body || []).any? do |b|
-      v = b.value
-      case v.kind
-      when "check_preimage" then v.binding_variant == "all"
-      when "if" then _uses_all_variant?(program, v.then, seen) || _uses_all_variant?(program, v.else_, seen)
-      when "loop" then _uses_all_variant?(program, v.body, seen)
-      when "method_call"
-        next false if seen[v.method]
+  def self._uses_all_variant?(program, body)
+    seen = {}
+    # N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+    pending = [body]
+    until pending.empty?
+      (pending.pop || []).each do |b|
+        v = b.value
+        case v.kind
+        when "check_preimage" then return true if v.binding_variant == "all"
+        when "if" then pending.push(v.then, v.else_)
+        when "loop" then pending.push(v.body)
+        when "method_call"
+          next if seen[v.method]
 
-        seen[v.method] = true
-        helper = program.methods.find { |m| m.name == v.method && !m.is_public }
-        !helper.nil? && _uses_all_variant?(program, helper.body, seen)
-      else false
+          seen[v.method] = true
+          helper = program.methods.find { |m| m.name == v.method && !m.is_public }
+          pending.push(helper.body) unless helper.nil?
+        end
       end
     end
+    false
   end
 
   def self._assemble_artifact(

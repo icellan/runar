@@ -1090,25 +1090,25 @@ def _regroup_synthetic_runs(entries: list[dict]) -> list[dict]:
     raise RuntimeError("regroup_synthetic_runs: exceeded iteration cap")
 
 
-def _uses_all_variant(program: ANFProgram, body: list[Any] | None, seen: set[str]) -> bool:
+def _uses_all_variant(program: ANFProgram, body: list[Any] | None) -> bool:
     """Whether a check_preimage in ``body``, or in a private helper it calls,
     has the ``@bindingVariant all`` construction (F-0901)."""
-    for b in body or []:
-        v = b.value
-        if v.kind == "check_preimage":
-            if v.binding_variant == "all":
-                return True
-        elif v.kind == "if":
-            if _uses_all_variant(program, v.then, seen) or _uses_all_variant(program, v.else_, seen):
-                return True
-        elif v.kind == "loop":
-            if _uses_all_variant(program, v.body, seen):
-                return True
-        elif v.kind == "method_call" and v.method not in seen:
-            seen.add(v.method)
-            for h in program.methods:
-                if h.name == v.method and not h.is_public and _uses_all_variant(program, h.body, seen):
+    seen: set[str] = set()
+    # N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+    pending = [body]
+    while pending:
+        for b in pending.pop() or []:
+            v = b.value
+            if v.kind == "check_preimage":
+                if v.binding_variant == "all":
                     return True
+            elif v.kind == "if":
+                pending += [v.then, v.else_]
+            elif v.kind == "loop":
+                pending.append(v.body)
+            elif v.kind == "method_call" and v.method not in seen:
+                seen.add(v.method)
+                pending += [h.body for h in program.methods if h.name == v.method and not h.is_public]
     return False
 
 
@@ -1241,7 +1241,7 @@ def _assemble_artifact(
             is_terminal=is_terminal,
             uses_code_part=uses_code_part,
             sig_hash_type=sig_hash_type,
-            binding_variant="all" if method.is_public and _uses_all_variant(program, method.body, set()) else None,
+            binding_variant="all" if method.is_public and _uses_all_variant(program, method.body) else None,
         ))
 
     cs_index = code_separator_index if code_separator_index >= 0 else None

@@ -7,15 +7,20 @@ import type { ANFBinding, ANFMethod, ANFProgram } from './anf-ir.js';
  * variant. Such a check fails at nVersion 1, so the SDKs build version 2.
  */
 export function abiBindingVariant(anf: ANFProgram, method: ANFMethod): 'all' | undefined {
+  if (!method.isPublic) return undefined;
   const seen = new Set<string>();
-  const usesAll = (body: ANFBinding[]): boolean => body.some(({ value: v }) => {
-    if (v.kind === 'check_preimage') return v.bindingVariant === 'all';
-    if (v.kind === 'if') return usesAll(v.then) || usesAll(v.else);
-    if (v.kind === 'loop') return usesAll(v.body);
-    if (v.kind !== 'method_call' || seen.has(v.method)) return false;
-    seen.add(v.method);
-    const helper = anf.methods.find((m) => m.name === v.method && !m.isPublic);
-    return helper !== undefined && usesAll(helper.body);
-  });
-  return method.isPublic && usesAll(method.body) ? 'all' : undefined;
+  // N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+  const pending: ANFBinding[][] = [method.body];
+  for (let body = pending.pop(); body !== undefined; body = pending.pop()) {
+    for (const { value: v } of body) {
+      if (v.kind === 'check_preimage' && v.bindingVariant === 'all') return 'all';
+      if (v.kind === 'if') pending.push(v.then, v.else);
+      if (v.kind === 'loop') pending.push(v.body);
+      if (v.kind !== 'method_call' || seen.has(v.method)) continue;
+      seen.add(v.method);
+      const helper = anf.methods.find((m) => m.name === v.method && !m.isPublic);
+      if (helper !== undefined) pending.push(helper.body);
+    }
+  }
+  return undefined;
 }
