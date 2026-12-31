@@ -1009,7 +1009,9 @@ func (c *RunarContract) Call(
 		signatures[idx] = sig
 	}
 
-	return c.FinalizeCall(prepared, signatures, provider)
+	// Not FinalizeCall: that one checks signatures made outside the SDK, and
+	// MockSignerImpl returns a placeholder.
+	return c.finalizeCallAndCommit(prepared, signatures, nil, provider)
 }
 
 // PrepareCall builds the transaction for a method call without signing the
@@ -2401,6 +2403,8 @@ func (c *RunarContract) prepareCallInner(
 
 // FinalizeCall completes a prepared call by injecting external signatures and
 // broadcasting. The signatures map keys must be from prepared.SigIndices.
+// Each signature is hex: strict DER plus one sighash-type byte, or empty.
+// Anything else is refused before anything is consumed or broadcast.
 func (c *RunarContract) FinalizeCall(
 	prepared *PreparedCall,
 	signatures map[int]string,
@@ -2429,6 +2433,28 @@ func (c *RunarContract) FinalizeCallWithLateArgs(
 			return "", nil, err
 		}
 	}
+	if prepared != nil {
+		for _, idx := range prepared.SigIndices {
+			sig, given := signatures[idx]
+			if !given || isChecksigFormatOrEmpty(sig) {
+				continue // F-247 reports a missing one
+			}
+			return "", nil, fmt.Errorf(
+				"RunarContract.FinalizeCall: signature for argument %d of method '%s' is not strict DER followed by "+
+					"one sighash-type byte (an empty signature is allowed). OP_CHECKSIG aborts on it; nothing was broadcast",
+				idx, prepared.methodName)
+		}
+	}
+	return c.finalizeCallAndCommit(prepared, signatures, lateArgs, provider)
+}
+
+// finalizeCallAndCommit is FinalizeCallWithLateArgs without its input checks.
+func (c *RunarContract) finalizeCallAndCommit(
+	prepared *PreparedCall,
+	signatures map[int]string,
+	lateArgs map[int]string,
+	provider Provider,
+) (string, *TransactionData, error) {
 	// Only a PreparedCall that still spends the tracked UTXO owns the state: a
 	// repeat of one that was already committed must not touch it.
 	ownsState := prepared != nil && prepared.stateAfter != nil && c.currentUtxo != nil &&

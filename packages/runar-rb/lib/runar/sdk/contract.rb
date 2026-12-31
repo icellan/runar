@@ -380,7 +380,9 @@ module Runar
           )
         end
 
-        finalize_call(prepared, signatures, provider)
+        # Not finalize_call: that one checks signatures made outside the SDK, and
+        # MockSigner returns a placeholder.
+        finalize_call_and_commit(prepared, signatures, provider)
       end
 
       # Prepare a method call without signing the primary contract input's Sig
@@ -1049,7 +1051,9 @@ module Runar
       # Complete a prepared call by injecting external signatures and broadcasting.
       #
       # @param prepared   [PreparedCall]            result of +prepare_call+
-      # @param signatures [Hash<Integer, String>]   map from arg index to hex signature
+      # @param signatures [Hash<Integer, String>]   map from arg index to hex signature:
+      #   strict DER plus one sighash byte, or empty. Anything else is refused
+      #   (ArgumentError) before anything is broadcast.
       # @param provider   [Provider, nil]           overrides connected provider
       # @param late_args  [Hash<Integer, String>, nil] map from arg index to hex,
       #   for byte-string arguments whose value is only known after signing
@@ -1066,6 +1070,20 @@ module Runar
         # Refuse bad late arguments before anything else, so a mistake can be
         # corrected and finalize retried with the same PreparedCall.
         check_late_args(prepared, late_args) if late_args && !late_args.empty?
+        prepared.sig_indices.each do |idx|
+          next unless signatures.key?(idx) # F-247 reports a missing one
+          next if SDK.empty_sig?(signatures[idx]) || ECDSA.checksig_format_or_empty?(signatures[idx])
+
+          raise ArgumentError,
+                "RunarContract#finalize_call: signature for argument #{idx} of method '#{prepared.method_name}' " \
+                'is not strict DER followed by one sighash-type byte (an empty signature is allowed). ' \
+                'OP_CHECKSIG aborts on it; nothing was broadcast.'
+        end
+        finalize_call_and_commit(prepared, signatures, provider, late_args)
+      end
+
+      # +finalize_call+ without its input checks.
+      def finalize_call_and_commit(prepared, signatures, provider, late_args = nil)
         # Only a PreparedCall that still spends the tracked UTXO owns the
         # state: a repeat of one that was already committed must not touch it.
         spent      = prepared.contract_utxo
@@ -1169,7 +1187,7 @@ module Runar
         [txid, tx]
       end
       # rubocop:enable Metrics/MethodLength
-      private :finalize_call_once, :check_late_args
+      private :finalize_call_once, :finalize_call_and_commit, :check_late_args
       private :prepare_call_impl
 
       # Reconnect to an existing deployed contract by looking up the transaction

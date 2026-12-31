@@ -3547,16 +3547,17 @@ public final class RunarContract {
      * into the unlocking script and broadcasting. Mirrors the Go SDK's
      * {@code FinalizeCall}.
      *
-     * <p>{@code signatures} must contain one DER-encoded ECDSA
+     * <p>{@code signatures} must contain one strict-DER (BIP66) ECDSA
      * signature per entry in {@link PreparedCall#sigIndices()}, in the
-     * same order. The SDK appends the standard {@code SIGHASH_ALL |
+     * same order, or an empty array for a signature slot that must fail
+     * (pushed as an empty item). The SDK appends the standard {@code SIGHASH_ALL |
      * FORKID} flag byte before the signature lands in the unlocking
      * script.
      *
      * @throws IllegalArgumentException if {@code signatures.size()} does
      *         not match {@code prepared.sigIndices().size()} or any
-     *         signature is empty / malformed (does not start with
-     *         0x30 DER tag).
+     *         signature is neither empty nor strict DER; nothing is
+     *         broadcast then.
      */
     public CallOutcome finalizeCall(
         PreparedCall prepared,
@@ -3621,10 +3622,14 @@ public final class RunarContract {
                     + " signatures, got " + signatures.size()
             );
         }
-        for (byte[] sig : signatures) {
-            if (sig == null || sig.length < 2 || (sig[0] & 0xff) != 0x30) {
+        for (int i = 0; i < signatures.size(); i++) {
+            byte[] sig = signatures.get(i);
+            if (sig == null || (sig.length > 0 && !StrictDer.isStrictDerSignature(sig))) {
                 throw new IllegalArgumentException(
-                    "RunarContract.finalizeCall: signature is not a DER sequence (must start with 0x30)"
+                    "RunarContract.finalizeCall: signature for argument " + prepared.sigIndices().get(i)
+                        + " of method '" + prepared.methodName + "' is not strict DER without a sighash-type byte, "
+                        + "which the SDK appends (an empty signature is allowed). OP_CHECKSIG aborts on it; "
+                        + "nothing was broadcast."
                 );
             }
         }
@@ -3645,7 +3650,7 @@ public final class RunarContract {
         for (int i = 0; i < prepared.sigIndices().size(); i++) {
             int argIdx = prepared.sigIndices().get(i);
             byte[] der = signatures.get(i);
-            String sigHex = ScriptUtils.bytesToHex(der)
+            String sigHex = der.length == 0 ? "" : ScriptUtils.bytesToHex(der)
                 + String.format("%02x", USER_SIG_HASH);
             resolved.set(argIdx, sigHex);
         }

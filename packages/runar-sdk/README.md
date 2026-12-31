@@ -888,7 +888,7 @@ Multi-signer flow. See [9b](#9b-multi-signer-preparecall--finalizecall). Pass `n
 finalizeCall(prepared: PreparedCall, signatures: Record<number, string>): Promise<{ txid: string; tx: TransactionData }>
 ```
 
-Injects external signatures into the placeholders, broadcasts, and updates `currentUtxo`. `signatures` keys are arg indices (use `prepared.sigIndices`); values are DER signature hex strings with the sighash byte appended.
+Injects external signatures into the placeholders, broadcasts, and updates `currentUtxo`. `signatures` keys are arg indices (use `prepared.sigIndices`); values are hex strings: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`). Any other value is refused before the broadcast, and `prepared` can be finalized again.
 
 ##### `contract.state` (getter)
 

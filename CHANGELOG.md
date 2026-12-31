@@ -211,6 +211,26 @@ keeps the script it was created with. This list is not complete.
 - **`runar-lang` declares `exit`** (F-1638), a documented builtin that a contract could not import. `pack` and `unpack`
   stay internal to the compiler.
 
+### SDKs (TypeScript, Go, Rust, Python, Ruby, Java): `finalizeCall` refuses a malformed signature
+
+- **BREAKING:** `finalizeCall` takes strict DER (BIP66) plus one sighash byte, or an empty signature for a check that
+  must fail. It refuses anything else before the broadcast, and the prepared call can be finalized again. `OP_CHECKSIG`
+  aborts on such a signature, so it used to fail only at broadcast. The Java SDK takes the signature without the sighash
+  byte, as before, and now takes an empty one too.
+- `call()` does not check what the connected signer returns, so `MockSigner` placeholders still work there. The hash
+  type and a high S are not checked.
+- The verdicts are shared vectors in `conformance/sdk-der/finalize-vectors.json`.
+
+### SDKs: `executeOnChainAuthoritative` runs a compiled stateful method (F-0227)
+
+- Fixed (TypeScript, Go, Rust, Ruby, Java): it refused every compiled stateful method, even with the correct preimage.
+  Pass the BIP-143 preimage as the `txPreimage` argument. Its hash256 must be the given sighash, the state in its
+  scriptCode must be the current state, and every `extract*` builtin reads it. A method that creates a continuation is
+  still refused, with a reason: its output scripts cannot be rebuilt off chain.
+- Fixed (Python): the state check accepted a preimage whose state only ends with the given state, which can happen with
+  a variable-length field. The whole state section must match.
+- The shared vectors in `conformance/sdk-preimage/` come from transactions that `@bsv/sdk` `Spend` accepts.
+
 ### Java SDK (F-0598 and others)
 
 - **BREAKING:** `TransactionBuilder.buildCallTransaction` and its `CallResult` record are removed. With a new contract

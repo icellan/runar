@@ -466,6 +466,17 @@ fn state_field_seed(field: &StateField, arg_count: usize) -> Result<Option<usize
     }
 }
 
+/// Whether `finalize_call` takes `sig_hex`: an empty signature (what
+/// OP_CHECKSIG needs to push false under NULLFAIL), or strict DER followed by
+/// exactly one sighash-type byte. The type itself and a high S are not judged.
+fn is_checksig_format_or_empty(sig_hex: &str) -> bool {
+    if sig_hex.is_empty() {
+        return true;
+    }
+    super::anf_interpreter::hex_to_bytes_strict(sig_hex)
+        .is_some_and(|sig| super::anf_interpreter::is_strict_der_signature(&sig[..sig.len() - 1]))
+}
+
 impl RunarContract {
     /// Create a new RunarContract from an artifact and constructor arguments.
     pub fn new(artifact: RunarArtifact, constructor_args: Vec<SdkValue>) -> Self {
@@ -924,7 +935,9 @@ impl RunarContract {
             )?;
             signatures.insert(idx, sig);
         }
-        self.finalize_call(&prepared, &signatures, provider)
+        // Not finalize_call: that one checks signatures made outside the SDK,
+        // and MockSigner returns a placeholder.
+        self.finalize_call_and_commit(&prepared, &signatures, &HashMap::new(), provider)
     }
 
     // -----------------------------------------------------------------------
@@ -2334,7 +2347,9 @@ impl RunarContract {
     ///
     /// `prepared`   — The `PreparedCall` returned by `prepare_call()`.
     /// `signatures` — Map from arg index to DER signature hex (with sighash byte).
-    ///                Each key must be one of `prepared.sig_indices`.
+    ///                Each key must be one of `prepared.sig_indices`. Anything
+    ///                but strict DER plus one sighash byte, or an empty
+    ///                signature, is refused before anything is broadcast.
     pub fn finalize_call(
         &mut self,
         prepared: &PreparedCall,
@@ -2377,6 +2392,28 @@ impl RunarContract {
         provider: &mut dyn Provider,
     ) -> Result<(String, TransactionData), String> {
         self.check_late_args(prepared, late_args)?;
+        for idx in &prepared.sig_indices {
+            // F-247 reports a missing one.
+            if signatures.get(idx).is_some_and(|sig| !is_checksig_format_or_empty(sig)) {
+                return Err(format!(
+                    "RunarContract.finalize_call: signature for argument {} of method '{}' is not strict DER \
+                     followed by one sighash-type byte (an empty signature is allowed). OP_CHECKSIG aborts on \
+                     it; nothing was broadcast",
+                    idx, prepared.method_name
+                ));
+            }
+        }
+        self.finalize_call_and_commit(prepared, signatures, late_args, provider)
+    }
+
+    /// `finalize_call_with_late_args` without its input checks.
+    fn finalize_call_and_commit(
+        &mut self,
+        prepared: &PreparedCall,
+        signatures: &HashMap<usize, String>,
+        late_args: &HashMap<usize, String>,
+        provider: &mut dyn Provider,
+    ) -> Result<(String, TransactionData), String> {
         // Only a PreparedCall that still spends the tracked UTXO owns the
         // state: a repeat of one that was already committed must not touch it.
         let owns_state = self.current_utxo.as_ref().map_or(false, |u| {

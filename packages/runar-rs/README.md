@@ -582,6 +582,10 @@ signing are `sighash`, `preimage`, `tx_hex`, and `sig_indices`. There is no
 ON-CHAIN, so there is no spender-supplied signature to expose. The remaining
 fields are opaque — `finalize_call` consumes them.
 
+Each signature is hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`).
+`finalize_call` returns `Err` for any other value before the broadcast, and
+`prepared` can be finalized again.
+
 `prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest —
 `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's
 `Sig` argument(s) against; every `Sig` of the method signs this one value. It

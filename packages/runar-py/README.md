@@ -419,6 +419,8 @@ for idx in prepared.sig_indices:
 txid, tx = contract.finalize_call(prepared, signatures, provider=provider)
 ```
 
+Each signature is hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`). Any other value raises `ValueError` before the broadcast, and `prepared` can be finalized again.
+
 `PreparedCall` is fully serializable as JSON-friendly fields ([`runar/sdk/types.py:223`](runar/sdk/types.py)) — pass the public fields (`sighash`, `preimage`, `tx_hex`, `sig_indices`) to a remote signer over the wire and reconstruct on return.
 
 ### 9c. BRC-100 wallet signing

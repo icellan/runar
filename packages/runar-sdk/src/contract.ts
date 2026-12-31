@@ -22,6 +22,7 @@ import { buildInscriptionEnvelope, parseInscriptionEnvelope } from './ordinals/e
 import { Utils, Hash, Transaction as BsvTransaction, LockingScript, UnlockingScript, Spend } from '@bsv/sdk';
 import { WalletProvider } from './providers/wallet-provider.js';
 import { detachUnlockingScript } from './spend-safety.js';
+import { isChecksigFormatOrEmpty } from './der.js';
 import { assertUnsoundPrimitivesAcknowledged } from './unsound-primitives.js';
 import { isSdkSuppliedParam } from './sdk-params.js';
 
@@ -1062,7 +1063,9 @@ export class RunarContract {
         prepared._contractUtxo.satoshis,
       );
     }
-    return this.finalizeCall(prepared, signatures);
+    // Not finalizeCall: that one checks signatures made outside the SDK, and
+    // MockSigner returns a placeholder.
+    return this.finalizeCallOnce(prepared, signatures);
   }
 
   // -------------------------------------------------------------------------
@@ -2457,7 +2460,10 @@ export class RunarContract {
    *
    * @param prepared    — The `PreparedCall` returned by `prepareCall()`.
    * @param signatures  — Map from arg index to DER signature hex (with sighash byte).
-   *                      Each key must be one of `prepared.sigIndices`.
+   *                      Each key must be one of `prepared.sigIndices`. Anything
+   *                      but strict DER plus one sighash byte, or an empty
+   *                      signature, is refused before anything is consumed or
+   *                      broadcast.
    * @param lateArgs    — Optional map from arg index to hex, for byte-string
    *                      arguments whose value is only known after signing (for
    *                      example a WOTS+ signature over sha256 of the ECDSA
@@ -2482,6 +2488,15 @@ export class RunarContract {
     // with two outstanding PreparedCalls, the other one may already have
     // committed its state, and putting back this call's entry state would
     // clobber it.
+    for (const idx of prepared.sigIndices) {
+      const sig = signatures[idx];
+      if (sig === undefined || isEmptySig(sig) || isChecksigFormatOrEmpty(sig)) continue; // F-247 reports a missing one
+      throw new Error(
+        `RunarContract.finalizeCall: signature for argument ${idx} of method '${prepared._methodName}' is not ` +
+          'strict DER followed by one sighash-type byte (an empty signature is allowed). ' +
+          'OP_CHECKSIG aborts on it; nothing was broadcast.',
+      );
+    }
     return this.finalizeCallOnce(prepared, signatures, lateArgs);
   }
 

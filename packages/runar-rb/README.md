@@ -454,7 +454,7 @@ external_signatures = {
 txid, tx = contract.finalize_call(prepared, external_signatures, provider)
 ```
 
-The `signatures` hash maps user-arg index → hex DER-with-sighash signature.
+The `signatures` hash maps user-arg index → hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`). Any other value raises `ArgumentError` before the broadcast, and `prepared` can be finalized again.
 
 `Runar::SDK::PreparedCall` is the canonical multi-signer hand-off shape — mirrors the `PreparedCall` types in the Go, Rust, Python, and Java SDKs. Public fields (`sighash`, `preimage`, `tx_hex`, `sig_indices`) are stable across SDKs; the rest are internal to `finalize_call`. There is no `op_push_tx_sig` field: post-BUG-100 the OP_PUSH_TX signature is derived ON-CHAIN, so there is no spender-supplied signature to expose.
 

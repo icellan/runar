@@ -6,6 +6,7 @@ import hashlib
 import warnings
 from typing import Sequence
 from runar._ripemd160 import ripemd160_digest
+from runar.ecdsa import is_checksig_format_or_empty
 from runar.sdk.types import (
     RunarArtifact, Utxo, TransactionData, TxOutput,
     DeployOptions, CallOptions, OutputSpec, TerminalOutput, PreparedCall,
@@ -814,7 +815,9 @@ class RunarContract:
                 ),
                 prepared.contract_utxo.satoshis,
             )
-        return self.finalize_call(prepared, signatures, provider)
+        # Not finalize_call: that one checks signatures made outside the SDK, and
+        # MockSigner returns a placeholder.
+        return self._finalize_call_and_commit(prepared, signatures, provider)
 
     # -------------------------------------------------------------------
     # prepare_call / finalize_call -- multi-signer support
@@ -1958,7 +1961,10 @@ class RunarContract:
         Args:
             prepared:    The PreparedCall returned by prepare_call().
             signatures:  Map from arg index to DER signature hex (with sighash byte).
-                         Each key must be one of prepared.sig_indices.
+                         Each key must be one of prepared.sig_indices. Anything
+                         but strict DER plus one sighash byte, or an empty
+                         signature, is refused (ValueError) before anything is
+                         broadcast.
             provider:    Optional provider override.
             late_args:   Optional map from arg index to hex, for byte-string
                          arguments whose value is only known after signing
@@ -1976,6 +1982,24 @@ class RunarContract:
         # corrected and finalize retried with the same PreparedCall.
         if late_args:
             self._check_late_args(prepared, late_args)
+        for idx in prepared.sig_indices:
+            # F-247 reports a missing one.
+            if idx in signatures and not _is_finalize_signature(signatures[idx]):
+                raise ValueError(
+                    f"RunarContract.finalize_call: signature for argument {idx} of method "
+                    f"'{prepared.method_name}' is not strict DER followed by one sighash-type byte "
+                    '(an empty signature is allowed). OP_CHECKSIG aborts on it; nothing was broadcast.'
+                )
+        return self._finalize_call_and_commit(prepared, signatures, provider, late_args)
+
+    def _finalize_call_and_commit(
+        self,
+        prepared: PreparedCall,
+        signatures: dict[int, str],
+        provider: Provider | None = None,
+        late_args: dict[int, str] | None = None,
+    ) -> tuple[str, TransactionData]:
+        """finalize_call without its input checks."""
         # Only a PreparedCall that still spends the tracked UTXO owns the
         # state: a repeat of one that was already committed must not touch it.
         cur, spent = self._current_utxo, prepared.contract_utxo
@@ -3316,6 +3340,14 @@ def _normalize_witness_bytes(value) -> str:
     except ValueError as exc:
         raise ValueError("witness value: invalid hex characters") from exc
     return h.lower()
+
+
+def _is_finalize_signature(sig) -> bool:
+    if is_empty_sig(sig):
+        return True
+    if isinstance(sig, str) and is_hex_bytes(sig):
+        sig = bytes.fromhex(sig)
+    return isinstance(sig, bytes) and is_checksig_format_or_empty(sig)
 
 
 def _encode_arg(value) -> str:
