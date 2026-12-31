@@ -1112,7 +1112,9 @@ comment of [src/sdk_codegen.zig](src/sdk_codegen.zig) for the full list):
   parameters and the compiler-injected stateful parameters are not part of
   the wrapper signature;
 - `prepare<Method>` / `finalize<Method>` for every method with a `Sig`
-  parameter, forwarding to `prepareCall` / `finalizeCall` ([section 9b](#9b-multi-signer-preparecall--finalizecall));
+  parameter, forwarding to `prepareCall` / `finalizeCall` ([section 9b](#9b-multi-signer-preparecall--finalizecall)).
+  They take the same options struct, but a non-empty `outputs` returns
+  `error.PrepareCallExtraOutputsUnsupported`;
 - for stateful contracts, one accessor per state field that decodes it from
   the contract's current state.
 

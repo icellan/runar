@@ -182,6 +182,10 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
         try appendFmt(&out, allocator, "    change_address: ?[]const u8 = null,\n", .{});
         try appendFmt(&out, allocator, "    change_pub_key: ?[]const u8 = null,\n", .{});
         try appendFmt(&out, allocator, "    new_state: ?[]const sdk.StateValue = null,\n", .{});
+        // F-0991: the `prepare<Method>` wrappers share this struct, and
+        // `prepareCall` refuses a non-empty list.
+        try appendFmt(&out, allocator, "    /// For the call methods. A `prepare...` method refuses it with\n", .{});
+        try appendFmt(&out, allocator, "    /// `error.PrepareCallExtraOutputsUnsupported`.\n", .{});
         try appendFmt(&out, allocator, "    outputs: ?[]const OutputSpec = null,\n", .{});
         try appendFmt(&out, allocator, "}};\n\n", .{});
 
