@@ -20,6 +20,7 @@ any numeric read of it raises, as the script would fail.
 """
 
 import ast
+import copy
 import functools
 import linecache
 import operator
@@ -165,14 +166,23 @@ def power(a: Any, b: Any) -> Any:
 
 def index(obj: Any, key: Any) -> Any:
     """``data[i]`` on a ByteString is one unsigned byte. The script fails when
-    there is no byte at ``i``; ``data[-1]`` is not the last one (F-1420). Any
-    other object, a FixedArray included, keeps Python's element."""
+    there is no byte at ``i``; ``data[-1]`` is not the last one (F-1420). The
+    same holds for the elements of a FixedArray, a list here (F-0721)."""
     if isinstance(obj, bytes) and _is_number(key):
         i = _numeric(key)
         if not 0 <= i < len(obj):
             raise ValueError(f'index {i} is outside a ByteString of {len(obj)} bytes')
         return obj[i]
-    return obj[key]
+    return obj[slot(obj, key)]
+
+
+def slot(obj: Any, key: Any) -> Any:
+    """``key``, refused when ``obj`` is a FixedArray with no element there."""
+    if isinstance(obj, list) and _is_number(key):
+        key = _numeric(key)
+        if not 0 <= key < len(obj):
+            raise ValueError(f'index {key} is outside a FixedArray of {len(obj)} elements')
+    return key
 
 
 class Operand:
@@ -226,7 +236,10 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
         self.generic_visit(node)
-        if not isinstance(node.ctx, ast.Load) or isinstance(node.slice, (ast.Slice, ast.Tuple)):
+        if isinstance(node.slice, (ast.Slice, ast.Tuple)):
+            return node
+        if not isinstance(node.ctx, ast.Load):
+            node.slice = self._call(node.slice, 'slot', copy.deepcopy(node.value), node.slice)
             return node
         return self._call(node, 'index', node.value, node.slice)
 

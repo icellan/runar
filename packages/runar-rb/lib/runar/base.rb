@@ -15,8 +15,16 @@ module Runar
       # call `super(...)` at the beginning of their `initialize` method so
       # that defaults are set before any custom initialization logic runs.
       self.class.runar_defaults.each do |prop_name, default_value|
-        instance_variable_set(:"@#{prop_name}", default_value)
+        instance_variable_set(:"@#{prop_name}", own_copy(default_value))
       end
+    end
+
+    private
+
+    # A method writes a FixedArray property in place, which must not change the
+    # default or another instance.
+    def own_copy(value)
+      value.is_a?(Array) ? value.map { |v| own_copy(v) } : value
     end
   end
 

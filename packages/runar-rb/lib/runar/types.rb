@@ -32,5 +32,13 @@ module Runar
     # Boolean is the Runar boolean type. Ruby uses native true/false values;
     # this constant exists so `prop :active, Boolean` resolves at load time.
     Boolean      = :boolean
+
+    # `prop :board, FixedArray[Bigint, 9]`. A Ruby Array holds the value; the
+    # compiler reads the element type and the length from the source.
+    module FixedArray
+      def self.[](_element, _length)
+        Array
+      end
+    end
   end
 end

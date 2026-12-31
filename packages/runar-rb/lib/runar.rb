@@ -17,6 +17,7 @@ require_relative 'runar/wots'
 require_relative 'runar/wots_plus'
 require_relative 'runar/slh_dsa'
 require_relative 'runar/nist_ecdsa'
+require_relative 'runar/nist_point'
 require_relative 'runar/test_keys'
 require_relative 'runar/compile_check'
 
@@ -44,6 +45,7 @@ P256Point    = Runar::Types::P256Point
 P384Point    = Runar::Types::P384Point
 OpCodeType   = Runar::Types::OpCodeType
 Boolean      = Runar::Types::Boolean
+FixedArray   = Runar::Types::FixedArray
 
 # -- Top-level EC constants --------------------------------------------------
 
@@ -80,6 +82,13 @@ module Runar
     %i[ec_add ec_mul ec_mul_gen ec_negate ec_on_curve ec_mod_reduce
        ec_encode_compressed ec_make_point ec_point_x ec_point_y].each do |m|
       define_method(m) { |*args| Runar::EC.send(m, *args) }
+    end
+
+    # p256_add, p384_on_curve, ...
+    { p256: NistPoint::P256, p384: NistPoint::P384 }.each do |curve, ops|
+      %i[add mul mul_gen negate on_curve encode_compressed].each do |m|
+        define_method(:"#{curve}_#{m}") { |*args| ops.public_send(m, *args) }
+      end
     end
   end
 end

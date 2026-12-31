@@ -553,6 +553,12 @@ module Runar
       nil
     end
 
+    # The builtin's canonical spelling, which a contract may use: the PKH token
+    # does not survive the snake_case transform.
+    def requireOutputP2PKH(output_index, pubkey_hash, amount) # rubocop:disable Naming/MethodName
+      require_output_p2pkh(output_index, pubkey_hash, amount)
+    end
+
     # current_block_height: on-chain the compiler desugars to
     # extract_locktime(tx_preimage). Mock returns 0.
     def current_block_height
@@ -737,6 +743,17 @@ module Runar
       data[start * 2, length * 2]
     end
 
+    # The bytes of a hex string from `index` on. The language has no tuples, so
+    # `split` returns the right half only (OP_SPLIT OP_NIP). OP_SPLIT aborts when
+    # `index` is negative or past the end of `data`.
+    def split(data, index)
+      if index.negative? || index * 2 > data.length
+        raise ArgumentError, "split: index #{index} is outside a #{data.length / 2}-byte value"
+      end
+
+      data[(index * 2)..]
+    end
+
     # Left-most bytes of a hex string.
     # Script: OP_SPLIT OP_DROP -- the split index is `length`; OP_SPLIT aborts
     # when it is negative or past the end of `data` (F-274). `data[0, n]` on a
@@ -803,6 +820,11 @@ module Runar
       # Place sign bit in the MSB of the last byte
       result[-1] |= 0x80 if negative
       result.map { |b| format('%02x', b) }.join
+    end
+
+    # The `int2str` builtin: the same operation as num2bin.
+    def int2str(v, length)
+      num2bin(v, length)
     end
 
     # Convert a little-endian sign-magnitude hex string to an integer.

@@ -5,7 +5,7 @@ for writing and testing Runar smart contracts in Python.
 """
 
 from runar.types import (
-    Bigint, Int, ByteString, PubKey, Sig, Addr, Sha256, Ripemd160,
+    Bigint, Int, Bool, ByteString, PubKey, Sig, Addr, Sha256, Ripemd160,
     SigHashPreimage, RabinSig, RabinPubKey, Point, P256Point, P384Point,
     Readonly, EmbedAlways, FixedArray,
 )
@@ -89,7 +89,7 @@ def within(x: int, lo: int, hi: int) -> bool:
 
 __all__ = [
     # Types
-    'Bigint', 'Int', 'ByteString', 'PubKey', 'Sig', 'Addr', 'Sha256',
+    'Bigint', 'Int', 'Bool', 'ByteString', 'PubKey', 'Sig', 'Addr', 'Sha256',
     'Ripemd160', 'SigHashPreimage', 'RabinSig', 'RabinPubKey', 'Point',
     'P256Point', 'P384Point',
     'Readonly', 'EmbedAlways', 'FixedArray',

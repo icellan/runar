@@ -26,7 +26,7 @@ class R1K1Wallet(SmartContract):
     ):
         assert_(len_(r1_salt) == 32)
         assert_(hash160(cat(r1_pub_key, r1_salt)) == self.r1_salted_pub_key_hash)
-        assert_(substr(tx_preimage, len_(tx_preimage) - 4, 4) == '41000000')
+        assert_(substr(tx_preimage, len_(tx_preimage) - 4, 4) == b'\x41\x00\x00\x00')
         assert_(check_preimage(tx_preimage))
         assert_(verify_ecdsa_p256(sha256(tx_preimage), r1_sig, r1_pub_key))
 

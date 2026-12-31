@@ -79,6 +79,16 @@ keeps the script it was created with. This list is not complete.
   `extract_input_index`, `extract_outputs` and `extract_sig_hash_type`. A contract
   that used one of them failed at import under pytest. The `bn254G1*` builtins stay
   Go only.
+- **F-0721 (Python, Ruby): every example contract loads and runs natively.**
+  Python gains `Bool`. Ruby gains `FixedArray`, `split`, `int2str`,
+  `requireOutputP2PKH` and the `p256_*` / `p384_*` point builtins, and an array
+  initializer is copied for each instance: a write used to change the default of
+  the class. In both, an index outside a FixedArray now raises, as the script
+  fails; `-1` used to select the last element. The Python `R1K1Wallet` example
+  compared bytes with a `str`, which is never equal; it uses a bytes literal now
+  and compiles to the same script. A load test in `examples/python` and
+  `examples/ruby` covers every example. Not covered: the Ruby runtime still has no
+  `bb_ext4_*` (Baby Bear extension field, a Go-tier family).
 
 ### Examples and preimage-binding suite (F-0851, F-0950)
 
