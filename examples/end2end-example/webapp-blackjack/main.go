@@ -119,7 +119,7 @@ type GameState struct {
 	Log       []LogEntry  `json:"log"`
 	LastAudit *AuditData  `json:"-"`
 	// AuditStatus says whether the round's audit reached the chain: empty
-	// before settlement, then "published" or "failed" (F-0512).
+	// before settlement, then "published", "failed" or "unknown" (F-0512).
 	AuditStatus string `json:"auditStatus"`
 }
 
@@ -243,8 +243,8 @@ func stateResponse(game *GameState) map[string]any {
 }
 
 // publishAudit records the round's audit and broadcasts it as an OP_RETURN. The
-// outcome is put in the game state and, on failure, in the log: the round stays
-// settled either way (F-0512).
+// outcome is put in the game state and, unless published, in the log: the round
+// stays settled either way (F-0512).
 func publishAudit(game *GameState) {
 	game.LastAudit = buildAuditData(game)
 	game.AuditStatus = "failed"
@@ -252,17 +252,25 @@ func publishAudit(game *GameState) {
 	err := errors.New("the house has no spendable output")
 	var auditTxid, auditTxHex string
 	var auditInput *UTXO
+	sent := false
 	if len(game.HouseUTXOs) > 0 {
 		auditJSON, _ := json.Marshal(game.LastAudit)
 		auditInput, _ = takeFundingUTXO(game.HouseUTXOs, 0)
 		auditTxHex, err = buildOpReturnTx(game.House, auditInput, auditJSON)
 		if err == nil {
+			sent = true
 			auditTxid, err = broadcastTx(auditTxHex)
 		}
 	}
 	if err != nil {
+		outcome := "was NOT published on-chain"
+		var refused *rpcError
+		if sent && !errors.As(err, &refused) {
+			game.AuditStatus = "unknown"
+			outcome = "publication outcome unknown, the node may hold it"
+		}
 		game.Log = append(game.Log, LogEntry{
-			Message: fmt.Sprintf("Round %d: audit data was NOT published on-chain: %v", game.Round, err),
+			Message: fmt.Sprintf("Round %d: audit data %s: %v", game.Round, outcome, err),
 			Type:    "error",
 		})
 		return
