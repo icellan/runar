@@ -1362,4 +1362,26 @@ export class Neg extends SmartContract {
 }
 `,
   },
+  {
+    // F-0717: only on the surfaces whose own compiler refuses it.
+    target: 'a condition used as a statement checks nothing',
+    name: 'unused-condition',
+    fileName: 'Unused.runar.zig',
+    source: `const runar = @import("runar");
+
+pub const Unused = struct {
+    pub const Contract = runar.SmartContract;
+    k: i64,
+
+    pub fn init(k: i64) Unused {
+        return .{ .k = k };
+    }
+
+    pub fn unlock(self: *const Unused, a: i64) void {
+        a == self.k;
+        runar.assert(a > 0);
+    }
+};
+`,
+  },
 ];

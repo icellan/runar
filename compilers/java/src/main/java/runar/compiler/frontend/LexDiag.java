@@ -414,6 +414,29 @@ final class LexDiag {
         "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py";
 
     /**
+     * F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed
+     * one hid the rest of the file.
+     */
+    static final String ZIG_BLOCK_COMMENT =
+        "Zig has no block comments: use // on each line";
+
+    /**
+     * F-0717: a token that continues an expression at the start of a line in
+     * .runar.go. Go ends the statement at the line break, so `b := a` with `+
+     * 1` below is not `a + 1`. The four tiers without automatic semicolons
+     * read it as one statement.
+     */
+    static final String GO_LINE_BREAK =
+        "Go ends the statement at the line break before this token: put the operator at the end of the line above";
+
+    /**
+     * F-0717: two statements on one line of .runar.go without a `;` between
+     * them.
+     */
+    static final String GO_GLUED_STATEMENTS =
+        "expected ';' or a line break between statements";
+
+    /**
      * X-0014: {@code None} used as a value in .runar.py ({@code fee = None},
      * {@code f(None)}, {@code return None}, {@code x == None}, a property
      * {@code = None}) is refused. Rúnar has no null value; mapping {@code None}

@@ -273,6 +273,7 @@ module RunarCompiler
             i += 1
           end
           unless found_end
+            lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, c_line, c_col)
             # Reached end without finding */
             i += 1 if i < n
           end

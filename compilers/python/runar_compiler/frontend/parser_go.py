@@ -27,6 +27,8 @@ from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_li
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    GO_GLUED_STATEMENTS,
+    GO_LINE_BREAK,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     go_bare_string_literal_message,
@@ -998,6 +1000,13 @@ class _GoParser:
     def parse_file(self) -> ContractNode | None:
         """Parse a complete Go source file and extract the contract."""
         self._check_package_scope_predeclared()
+        # F-0717: a statement that starts, after a line break, with a token that
+        # could continue the line above.
+        for before, tok in zip(self.tokens, self.tokens[1:]):
+            if before.inserted and tok.kind in (
+                TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_AMP, TOK_CARET, TOK_LPAREN, TOK_LBRACKET,
+            ):
+                self.errors.append(lex_error(GO_LINE_BREAK, self.file_name, tok.line, tok.col))
         self.skip_semicolons()
 
         # Skip 'package' declaration
@@ -1800,6 +1809,14 @@ class _GoParser:
         always does). Any other ``;`` -- at the start of a block, after another
         ``;``, or on a later line than the token before it -- is an EMPTY
         statement, which the TS reference and the Go tier refuse."""
+        before = self.tokens[self.pos - 1] if self.pos > 0 else None
+        if (
+            before is not None
+            and before.line == self.peek().line
+            and before.kind not in (TOK_LBRACE, TOK_RBRACE, TOK_SEMICOLON)
+            and self.peek().kind not in (TOK_RBRACE, TOK_SEMICOLON, TOK_EOF)
+        ):
+            self.errors.append(lex_error(GO_GLUED_STATEMENTS, self.file_name, self.peek().line, self.peek().col))
         while self.check(TOK_SEMICOLON):
             prev = self.tokens[self.pos - 1] if self.pos > 0 else None
             separates = (

@@ -1033,7 +1033,7 @@ class RustParser extends ParserCore<RustToken> {
         type: paramType,
       });
 
-      if (this.current().type === ',') this.advance();
+      if (this.current().type !== ')') this.expect(',');
     }
     this.expect(')');
 
@@ -1405,7 +1405,7 @@ class RustParser extends ParserCore<RustToken> {
             if (this.current().type === 'mut') this.advance();
           }
           args.push(this.parseExpression());
-          if (this.current().type === ',') this.advance();
+          if (this.current().type !== ')') this.expect(',');
         }
         this.expect(')');
         expr = { kind: 'call_expr', callee: expr, args, sourceLocation: at };
@@ -1525,7 +1525,7 @@ class RustParser extends ParserCore<RustToken> {
       const elements: Expression[] = [];
       while (this.current().type !== ']' && this.current().type !== 'eof') {
         elements.push(this.parseExpression());
-        if (this.current().type === ',') this.advance();
+        if (this.current().type !== ']') this.expect(',');
       }
       this.expect(']');
       return { kind: 'array_literal', elements };

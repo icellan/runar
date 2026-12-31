@@ -1585,6 +1585,17 @@ public final class Validate {
             } else if (s instanceof ForStatement f) {
                 validateForStatement(f);
             } else if (s instanceof ExpressionStatement e) {
+                // F-0717: Go, Java and Zig refuse `a == b;` themselves.
+                boolean condition = e.expression() instanceof BinaryExpr b
+                    ? switch (b.op()) {
+                        case EQ, NEQ, LT, LE, GT, GE, AND, OR -> true;
+                        default -> false;
+                    }
+                    : e.expression() instanceof UnaryExpr u && u.op() == Expression.UnaryOp.NOT;
+                String file = e.sourceLocation() == null ? "" : e.sourceLocation().file().toLowerCase(java.util.Locale.ROOT);
+                if (condition && (file.endsWith(".runar.go") || file.endsWith(".runar.java") || file.endsWith(".runar.zig"))) {
+                    error("a condition used as a statement checks nothing: assert it or remove it", e.sourceLocation());
+                }
                 validateExpression(e.expression());
             } else if (s instanceof ReturnStatement r) {
                 if (r.value() != null) {

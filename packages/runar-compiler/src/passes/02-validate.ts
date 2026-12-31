@@ -1177,6 +1177,14 @@ function validateAsmUsage(method: MethodNode, ctx: ValidationContext): void {
 // Statement validation
 // ---------------------------------------------------------------------------
 
+const UNUSED_CONDITION = 'a condition used as a statement checks nothing: assert it or remove it';
+
+/** A comparison, `&&`, `||` or `!` (F-0717). */
+function isCondition(e: Expression): boolean {
+  return (e.kind === 'binary_expr' && ['===', '!==', '<', '<=', '>', '>=', '&&', '||'].includes(e.op))
+    || (e.kind === 'unary_expr' && e.op === '!');
+}
+
 function validateStatement(stmt: Statement, ctx: ValidationContext): void {
   switch (stmt.kind) {
     case 'variable_decl':
@@ -1202,6 +1210,10 @@ function validateStatement(stmt: Statement, ctx: ValidationContext): void {
       break;
 
     case 'expression_statement':
+      // F-0717: Go, Java and Zig refuse `a == b;` themselves.
+      if (/\.runar\.(go|java|zig)$/i.test(stmt.sourceLocation.file) && isCondition(stmt.expression)) {
+        ctx.errors.push(makeDiagnostic(UNUSED_CONDITION, 'error', stmt.sourceLocation));
+      }
       validateExpression(stmt.expression, ctx);
       break;
 

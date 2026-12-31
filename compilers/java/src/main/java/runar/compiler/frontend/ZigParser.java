@@ -292,8 +292,9 @@ public final class ZigParser {
                 }
                 continue;
             }
-            // Block comment
+            // F-0717: Zig has no block comments. Skipped after the error.
             if (ch == '/' && pos + 1 < n && source.charAt(pos + 1) == '*') {
+                lex.add(LexDiag.at(filename, line, col, LexDiag.ZIG_BLOCK_COMMENT));
                 pos += 2;
                 col += 2;
                 while (pos < n - 1) {
@@ -1116,7 +1117,7 @@ public final class ZigParser {
                 if (current().kind != Kind.SEMICOLON) {
                     value = parseExpression();
                 }
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 return new ReturnStatement(value, l);
             }
             if (current().kind == Kind.IF) {
@@ -1135,7 +1136,7 @@ public final class ZigParser {
                 advance(); // _
                 advance(); // =
                 Expression discarded = parseExpression();
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 if (discarded instanceof Identifier) {
                     return null;
                 }
@@ -1156,19 +1157,19 @@ public final class ZigParser {
             if (current().kind == Kind.ASSIGN) {
                 advance();
                 Expression value = parseExpression();
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 return new AssignmentStatement(target, value, l);
             }
             Expression.BinaryOp compound = parseCompoundAssignmentOperator();
             if (compound != null) {
                 Expression rhs = parseExpression();
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 return new AssignmentStatement(
                     target,
                     new BinaryExpr(compound, target, rhs),
                     l);
             }
-            match(Kind.SEMICOLON);
+            expect(Kind.SEMICOLON, ";");
             return new ExpressionStatement(target, l);
         }
 
@@ -1188,7 +1189,7 @@ public final class ZigParser {
 
             expect(Kind.ASSIGN, "=");
             Expression init = parseExpression();
-            match(Kind.SEMICOLON);
+            expect(Kind.SEMICOLON, ";");
 
             VariableDeclStatement decl = new VariableDeclStatement(name, typeNode, init, l);
             if (isConst) constDecls.add(decl);

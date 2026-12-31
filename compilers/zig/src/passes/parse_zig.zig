@@ -92,7 +92,7 @@ pub fn parseZig(allocator: Allocator, source: []const u8, file_name: []const u8)
     while (guard <= source.len) : (guard += 1) {
         if (t.next().kind == .eof) break;
     }
-    const lex_errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.ZIG_BLOCK_COMMENT, t.block_comment), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     // N-344: a `const` local cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
     return .{ .contract = r.contract, .errors = errs };
@@ -138,6 +138,8 @@ const Tokenizer = struct {
     unterminated: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// F-0717: the first `/*`. Zig has no block comments.
+    block_comment: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -173,6 +175,7 @@ const Tokenizer = struct {
             } else if (c == '/' and self.peekAt(1) == '/') {
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
+                if (self.block_comment == null) self.block_comment = .{ .line = self.line, .col = self.col };
                 _ = self.advance(); _ = self.advance();
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') { _ = self.advance(); _ = self.advance(); break; }

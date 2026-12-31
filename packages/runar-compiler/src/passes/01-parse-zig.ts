@@ -30,7 +30,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
+import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_BLOCK_COMMENT, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
@@ -123,6 +123,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Z
     }
 
     if (ch === '/' && peekN(1) === '*') {
+      errors.push(makeDiagnostic(ZIG_BLOCK_COMMENT, 'error', { file, line: tokenLine, column: tokenColumn }));
       advance();
       advance();
       while (pos < source.length - 1) {
@@ -875,7 +876,7 @@ class ZigParser extends ParserCore<ZigToken> {
       if (this.current().type !== ';') {
         value = this.parseExpression();
       }
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       return { kind: 'return_statement', value, sourceLocation };
     }
 
@@ -897,7 +898,7 @@ class ZigParser extends ParserCore<ZigToken> {
       this.advance();
       this.advance();
       const expression = this.parseExpression();
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       if (expression.kind === 'identifier') return null;
       return { kind: 'expression_statement', expression, sourceLocation };
     }
@@ -921,14 +922,14 @@ class ZigParser extends ParserCore<ZigToken> {
     if (this.current().type === '=') {
       this.advance();
       const value = this.parseExpression();
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       return { kind: 'assignment', target, value, sourceLocation };
     }
 
     const compoundOp = this.parseCompoundAssignmentOperator();
     if (compoundOp) {
       const rhs = this.parseExpression();
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       return {
         kind: 'assignment',
         target,
@@ -937,7 +938,7 @@ class ZigParser extends ParserCore<ZigToken> {
       };
     }
 
-    if (this.current().type === ';') this.advance();
+    this.expect(';');
     return { kind: 'expression_statement', expression: target, sourceLocation };
   }
 
@@ -955,7 +956,7 @@ class ZigParser extends ParserCore<ZigToken> {
 
     this.expect('=');
     const init = this.parseExpression();
-    if (this.current().type === ';') this.advance();
+    this.expect(';');
 
     return {
       kind: 'variable_decl',

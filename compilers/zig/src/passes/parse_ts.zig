@@ -110,7 +110,7 @@ pub fn parseTs(allocator: Allocator, source: []const u8, file_name: []const u8) 
         if (t.next().kind == .eof) break;
     }
     // N-121: likewise the first `?.`.
-    const oc_errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.OPTIONAL_CHAINING, t.optional_chain);
+    const oc_errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, t.unexpected), file_name, lex_diag.OPTIONAL_CHAINING, t.optional_chain);
     const lex_errs = lex_diag.prepend(allocator, oc_errs, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     // N-342: `const` locals cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
@@ -200,6 +200,8 @@ const Tokenizer = struct {
     unterminated: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// F-0717: the first `/*` with no `*/`.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-121: the first `?.` (optional chaining), if any.
     optional_chain: ?lex_diag.Pos = null,
     pos: usize,
@@ -243,16 +245,22 @@ const Tokenizer = struct {
                 // Single-line comment
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Multi-line comment
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }

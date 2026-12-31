@@ -246,8 +246,9 @@ module RunarCompiler
           next
         end
 
-        # Multi-line comment /* ... */
+        # F-0717: Zig has no block comments. Skipped after the error.
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          lex << Frontend.lex_error(ZIG_BLOCK_COMMENT, file_name, line, col)
           i += 2
           col += 2
           found_end = false
@@ -1124,7 +1125,7 @@ module RunarCompiler
           unless check(TOK_SEMICOLON)
             value = parse_expression
           end
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return ReturnStmt.new(value: value, source_location: source_location)
         end
 
@@ -1149,7 +1150,7 @@ module RunarCompiler
           advance
           advance
           expr = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return nil if expr.is_a?(Identifier)
           return ExpressionStmt.new(expr: expr, source_location: source_location)
         end
@@ -1173,7 +1174,7 @@ module RunarCompiler
         if check(TOK_ASSIGN)
           advance
           value = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return AssignmentStmt.new(target: target, value: value, source_location: source_location)
         end
 
@@ -1181,7 +1182,7 @@ module RunarCompiler
         compound_op = parse_compound_assignment_op
         if compound_op
           rhs = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return AssignmentStmt.new(
             target: target,
             value: BinaryExpr.new(op: compound_op, left: target, right: rhs),
@@ -1189,7 +1190,7 @@ module RunarCompiler
           )
         end
 
-        match_tok(TOK_SEMICOLON)
+        expect(TOK_SEMICOLON)
         ExpressionStmt.new(expr: target, source_location: source_location)
       end
 
@@ -1207,7 +1208,7 @@ module RunarCompiler
 
         expect(TOK_ASSIGN)
         init = parse_expression
-        match_tok(TOK_SEMICOLON)
+        expect(TOK_SEMICOLON)
 
         VariableDeclStmt.new(
           name: name_tok.value,

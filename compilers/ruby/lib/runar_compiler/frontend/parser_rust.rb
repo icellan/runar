@@ -1233,7 +1233,7 @@ module RunarCompiler
             type: param_type
           )
 
-          match_tok(TOK_COMMA)
+          expect(TOK_COMMA) unless check(TOK_RPAREN)
         end
         expect(TOK_RPAREN)
 

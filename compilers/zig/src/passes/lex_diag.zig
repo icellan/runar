@@ -200,6 +200,20 @@ pub const MOVE_NO_VECTOR = "vector<T> is not supported in .runar.move: use ByteS
 /// one Bigint.
 pub const PY_NO_TYPE_ARGS = "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py";
 
+/// F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed one
+/// hid the rest of the file.
+pub const ZIG_BLOCK_COMMENT = "Zig has no block comments: use // on each line";
+
+/// F-0717: a token that continues an expression at the start of a line in
+/// .runar.go. Go ends the statement at the line break, so `b := a` with `+ 1`
+/// below is not `a + 1`. The four tiers without automatic semicolons read it
+/// as one statement.
+pub const GO_LINE_BREAK = "Go ends the statement at the line break before this token: put the operator at the end of the line above";
+
+/// F-0717: two statements on one line of .runar.go without a `;` between
+/// them.
+pub const GO_GLUED_STATEMENTS = "expected ';' or a line break between statements";
+
 /// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
 /// TypeScript and Go tiers made the contract stateful for it.
 pub const MOVE_MUT_PARAM = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";

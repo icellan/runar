@@ -1444,6 +1444,27 @@ func isAssertCall(expr Expression) bool {
 // Statement validation
 // ---------------------------------------------------------------------------
 
+// isCondition reports a comparison, `&&`, `||` or `!` (F-0717).
+func isCondition(e Expression) bool {
+	switch x := e.(type) {
+	case BinaryExpr:
+		switch x.Op {
+		case "===", "!==", "<", "<=", ">", ">=", "&&", "||":
+			return true
+		}
+	case UnaryExpr:
+		return x.Op == "!"
+	}
+	return false
+}
+
+// hostRefusesUnusedValue reports a surface whose own compiler refuses an
+// expression statement that only computes a value (F-0717).
+func hostRefusesUnusedValue(file string) bool {
+	file = strings.ToLower(file)
+	return strings.HasSuffix(file, ".runar.go") || strings.HasSuffix(file, ".runar.java") || strings.HasSuffix(file, ".runar.zig")
+}
+
 func (ctx *validationContext) validateStatement(stmt Statement) {
 	switch s := stmt.(type) {
 	case VariableDeclStmt:
@@ -1471,6 +1492,10 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 	case ForStmt:
 		ctx.validateForStatement(s)
 	case ExpressionStmt:
+		// F-0717: Go, Java and Zig refuse `a == b;` themselves.
+		if hostRefusesUnusedValue(s.SourceLocation.File) && isCondition(s.Expr) {
+			ctx.addErrorWithLoc("a condition used as a statement checks nothing: assert it or remove it", &s.SourceLocation)
+		}
 		ctx.validateExpression(s.Expr)
 	case ReturnStmt:
 		if s.Value != nil {

@@ -1226,7 +1226,9 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 		} else {
 			p.advance()
 		}
-		p.match(rustTokComma)
+		if p.current().kind != rustTokRParen {
+			p.expect(rustTokComma)
+		}
 	}
 	p.expect(rustTokRParen)
 
@@ -1760,7 +1762,9 @@ func (p *rustMacroParser) parsePostfix() Expression {
 			var args []Expression
 			for p.current().kind != rustTokRParen && p.current().kind != rustTokEOF {
 				args = append(args, p.parseExpression())
-				p.match(rustTokComma)
+				if p.current().kind != rustTokRParen {
+					p.expect(rustTokComma)
+				}
 			}
 			p.expect(rustTokRParen)
 			// `.clone()` is a Rust borrow-checker artifact — in Rúnar, values

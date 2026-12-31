@@ -1158,7 +1158,7 @@ pub const P2PKH = struct {
         assert result.contract is not None
         assert result.contract.name == "P2PKH"
 
-    def test_block_comment_skipped(self):
+    def test_block_comment_refused(self):
         source = """\
 const runar = @import("runar");
 
@@ -1178,8 +1178,8 @@ pub const P2PKH = struct {
 };
 """
         result = parse_source(source, "P2PKH.runar.zig")
-        assert len(result.errors) == 0
-        assert result.contract is not None
+        # F-0717: Zig has no block comments.
+        assert "Zig has no block comments: use // on each line" in [e.message for e in result.errors]
 
 
 # ---------------------------------------------------------------------------

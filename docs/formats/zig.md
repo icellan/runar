@@ -144,6 +144,8 @@ The parser strips the namespace and lowers these to the standard builtin names u
 
 Of Zig's own `@` builtins, `@divTrunc`, `@mod`, `@intCast` and `@as` are accepted. Any other one is a compile error.
 `@intCast` and `@as` give their operand unchanged: the script does not check that the value fits the target type.
+
+As in Zig, every statement ends with `;` and there are no `/* */` comments.
 `@mod` compiles to `OP_MOD`, which takes the sign of the dividend, so it differs from Zig's `@mod` when an operand is
 negative.
 

@@ -1386,7 +1386,7 @@ const Parser = struct {
             } else {
                 _ = self.bump();
             }
-            _ = self.match(.comma);
+            if (self.current.kind != .rparen) _ = self.expect(.comma);
         }
         _ = self.expect(.rparen);
 

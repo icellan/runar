@@ -198,6 +198,8 @@ module RunarCompiler
 
           # Multi-line comment /* ... */
           if ch == "/" && i + 1 < n && source[i + 1] == "*"
+            c_line = line
+            c_col = col
             i += 2
             col += 2
             found_end = false
@@ -217,6 +219,7 @@ module RunarCompiler
               i += 1
             end
             unless found_end
+              lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, c_line, c_col)
               i += 1 if i < n
             end
             next

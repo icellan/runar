@@ -27,6 +27,7 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     OPTIONAL_CHAINING,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     reject_unknown_return_type,
@@ -266,6 +267,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
         # Multi-line comment /* ... */
         if ch == "/" and i + 1 < n and source[i + 1] == "*":
             _comment_start = i
+            _comment_line, _comment_col = line, col
             i += 2
             col += 2
             while i + 1 < n:
@@ -280,6 +282,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                     col += 1
                 i += 1
             else:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, _comment_line, _comment_col))
                 if i < n:
                     i += 1
             if collecting:

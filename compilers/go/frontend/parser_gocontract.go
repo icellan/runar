@@ -49,7 +49,35 @@ func ParseGoContract(source []byte, fileName string) *ParseResult {
 	if diags := checkGoNonASCIITokens(source, fileName); len(diags) > 0 {
 		return &ParseResult{Errors: diags}
 	}
+	if diags := checkGoLineBreaks(source, fileName); len(diags) > 0 {
+		return &ParseResult{Errors: diags}
+	}
 	return withNestingLimit(func() *ParseResult { return parseGoContractSurface(source, fileName) })
+}
+
+// checkGoLineBreaks refuses a statement that starts, after a line break, with a
+// token that could continue the line above (GoLineBreakMsg, F-0717). go/parser
+// refuses the operators that are only binary; `- 1` parses as a statement, and
+// so does `* c`, which this parser refuses.
+func checkGoLineBreaks(source []byte, fileName string) []Diagnostic {
+	var diags []Diagnostic
+	var s scanner.Scanner
+	fset := token.NewFileSet()
+	s.Init(fset.AddFile("", fset.Base(), len(source)), source, func(token.Position, string) {}, 0)
+	broke := false
+	for {
+		pos, tok, lit := s.Scan()
+		switch tok {
+		case token.EOF:
+			return diags
+		case token.SUB, token.ADD, token.XOR, token.AND, token.LPAREN, token.LBRACK:
+			if broke {
+				at := fset.Position(pos)
+				diags = append(diags, lexDiag(GoLineBreakMsg, fileName, at.Line, at.Column-1))
+			}
+		}
+		broke = tok == token.SEMICOLON && lit == "\n"
+	}
 }
 
 // goParseErrorText renders go/parser's error with 0-based columns. go/scanner

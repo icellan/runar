@@ -468,6 +468,18 @@ keeps the script it was created with. This list is not complete.
   `Bigint<T>` in `.runar.java`, `u64<T>` in `.runar.move` and `Vec<u8>` in `.runar.rs` compiled in some compilers as the
   type without its arguments, so an array became one scalar.
 
+### Compilers: syntax the host language refuses is refused (F-0717)
+
+- **BREAKING (`.runar.go`, `.runar.java`, `.runar.zig`): a condition used as a statement is a compile error:** `a == b;`,
+  `a > 0;`, `!ok;`, `a && b;`. The compilers dropped the result, so a forgotten assertion compiled without the check.
+- **BREAKING (`.runar.go`): a line cannot start with an operator, `(`, `[` or `.` that continues the line above.** Go
+  ends the statement at the line break. For `b := a` with `- 1` below it, TypeScript, Rust, Ruby and Zig compiled `a - 1`
+  and Go, Python and Java compiled `a`. Two statements on one line need a `;`, and `~a` is refused (Go spells it `^a`).
+- **BREAKING (`.runar.zig`): `/* */` comments and a missing `;` are refused.** Zig has neither.
+- `.runar.sol` and `.runar.move` need the `;` after a declaration, an assignment and an assertion. `.runar.sol`,
+  `.runar.move` and `.runar.rs` need the `,` between arguments, parameters and array elements.
+- An unterminated `/*` is refused in every format. `?:` in `.runar.move` and `===` in `.runar.sol` are refused.
+
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 
 - **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that

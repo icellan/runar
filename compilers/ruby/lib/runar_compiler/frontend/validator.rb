@@ -1556,6 +1556,13 @@ module RunarCompiler
         when ForStmt
           validate_for_statement(stmt)
         when ExpressionStmt
+          # F-0717: Go, Java and Zig refuse `a == b;` themselves.
+          e = stmt.expr
+          if stmt.source_location&.file.to_s.downcase.end_with?(".runar.go", ".runar.java", ".runar.zig") &&
+             ((e.is_a?(BinaryExpr) && %w[=== !== < <= > >= && ||].include?(e.op)) ||
+              (e.is_a?(UnaryExpr) && e.op == "!"))
+            add_error("a condition used as a statement checks nothing: assert it or remove it", loc: stmt.source_location)
+          end
           validate_expression(stmt.expr)
         when ReturnStmt
           validate_expression(stmt.value) unless stmt.value.nil?

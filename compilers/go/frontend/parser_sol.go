@@ -165,12 +165,14 @@ func (p *solParser) tokenize(source string) []solToken {
 
 		// Multi-line comment
 		if i+1 < len(source) && ch == '/' && source[i+1] == '*' {
+			openLine, openCol, closed := line, col, false
 			i += 2
 			col += 2
 			for i+1 < len(source) {
 				if source[i] == '*' && source[i+1] == '/' {
 					i += 2
 					col += 2
+					closed = true
 					break
 				}
 				if source[i] == '\n' {
@@ -180,6 +182,9 @@ func (p *solParser) tokenize(source string) []solToken {
 					col++
 				}
 				i++
+			}
+			if !closed {
+				p.errors = append(p.errors, lexDiag(UnterminatedBlockCommentMsg, p.fileName, openLine, openCol))
 			}
 			continue
 		}

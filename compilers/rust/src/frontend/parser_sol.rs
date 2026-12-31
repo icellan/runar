@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -125,8 +125,6 @@ enum Token {
     Percent,
     EqEq,       // == (maps to ===)
     NotEq,      // != (maps to !==)
-    EqEqEq,     // ===
-    NotEqEq,    // !==
     Lt,
     Le,
     Gt,
@@ -206,27 +204,22 @@ fn tokenize(
 
         // Block comments
         if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
+            let open = i;
             i += 2;
             while i + 1 < len && !(chars[i] == '*' && chars[i + 1] == '/') {
                 i += 1;
             }
             if i + 1 < len {
                 i += 2;
+            } else {
+                // F-0717: never closed.
+                errors.push(lex_error_at_index(UNTERMINATED_BLOCK_COMMENT, file, &chars, open));
+                i = len;
             }
             continue;
         }
 
         // Multi-character operators (order matters: longest match first)
-        if ch == '=' && i + 2 < len && chars[i + 1] == '=' && chars[i + 2] == '=' {
-            tokens.push(Token::EqEqEq);
-            i += 3;
-            continue;
-        }
-        if ch == '!' && i + 2 < len && chars[i + 1] == '=' && chars[i + 2] == '=' {
-            tokens.push(Token::NotEqEq);
-            i += 3;
-            continue;
-        }
         if ch == '=' && i + 1 < len && chars[i + 1] == '=' {
             tokens.push(Token::EqEq);
             i += 2;
@@ -1608,7 +1601,7 @@ impl<'a> SolParser<'a> {
         let mut dt = DepthTracker::new();
         loop {
             match self.peek() {
-                Token::EqEq | Token::EqEqEq => {
+                Token::EqEq => {
                     self.advance();
                     let right = self.parse_comparison();
                     if !self.grow(&mut dt, &left, &[&right]) { break; }
@@ -1620,7 +1613,7 @@ impl<'a> SolParser<'a> {
                         source_location: Some(start.clone()),
                     };
                 }
-                Token::NotEq | Token::NotEqEq => {
+                Token::NotEq => {
                     self.advance();
                     let right = self.parse_comparison();
                     if !self.grow(&mut dt, &left, &[&right]) { break; }

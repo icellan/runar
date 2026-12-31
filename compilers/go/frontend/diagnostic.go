@@ -282,6 +282,19 @@ const MoveNoVectorMsg = "vector<T> is not supported in .runar.move: use ByteStri
 // one Bigint.
 const PyNoTypeArgsMsg = "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py"
 
+// F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed one
+// hid the rest of the file.
+const ZigBlockCommentMsg = "Zig has no block comments: use // on each line"
+
+// F-0717: a token that continues an expression at the start of a line in
+// .runar.go. Go ends the statement at the line break, so `b := a` with `+ 1`
+// below is not `a + 1`. The four tiers without automatic semicolons read it
+// as one statement.
+const GoLineBreakMsg = "Go ends the statement at the line break before this token: put the operator at the end of the line above"
+
+// F-0717: two statements on one line of .runar.go without a `;` between them.
+const GoGluedStatementsMsg = "expected ';' or a line break between statements"
+
 // PyNoneValueMsg is X-0014's refusal of `None` used as a value in .runar.py
 // (`fee = None`, `f(None)`, `return None`, `x == None`, a property `= None`).
 // Rúnar has no null value; mapping `None` to 0 turned

@@ -1508,6 +1508,11 @@ const Parser = struct {
         while (self.current.kind == .semicolon) _ = self.bump();
     }
 
+    fn expectSemicolon(self: *Parser) void {
+        _ = self.expect(.semicolon);
+        self.skipSemicolons();
+    }
+
     // ---- Statements ----
 
     fn parseStatement(self: *Parser) ?Statement {
@@ -1575,7 +1580,7 @@ const Parser = struct {
             val = Expression{ .literal_int = 0 };
         }
 
-        self.skipSemicolons();
+        self.expectSemicolon();
 
         if (mutable) {
             return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = val, .source_loc = loc, .type_name = spelled } };
@@ -1601,7 +1606,7 @@ const Parser = struct {
                 _ = self.parseExpression() orelse return null;
             }
             if (self.expect(.rparen) == null) return null;
-            self.skipSemicolons();
+            self.expectSemicolon();
 
             // Build assert(left === right)
             const eq_expr = self.makeBinaryExpr(.eq, left, right) orelse return null;
@@ -1615,7 +1620,7 @@ const Parser = struct {
         // Skip optional error code
         self.parseAssertCode();
         if (self.expect(.rparen) == null) return null;
-        self.skipSemicolons();
+        self.expectSemicolon();
 
         // Build assert(expr)
         const call = self.allocator.create(CallExpr) catch return null;
@@ -1866,7 +1871,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            self.skipSemicolons();
+            self.expectSemicolon();
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1875,7 +1880,7 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            self.skipSemicolons();
+            self.expectSemicolon();
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -1967,6 +1972,8 @@ const Parser = struct {
     fn parseTernary(self: *Parser) ?Expression {
         var expr = self.parseLogicalOr() orelse return null;
         if (self.current.kind == .question) {
+            // F-0717: Move has no `?:`.
+            self.addError("Unexpected token '?'");
             _ = self.bump();
             const consequent = self.nestedParse(Expression, Parser.parseTernary) orelse return null;
             if (self.expect(.colon) == null) return null;

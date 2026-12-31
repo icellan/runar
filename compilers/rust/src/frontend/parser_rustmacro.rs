@@ -1027,7 +1027,7 @@ impl RustDslParser {
             } else {
                 self.advance_clone();
             }
-            if matches!(self.current().typ, TokenType::Comma) { self.advance_clone(); }
+            if !matches!(self.current().typ, TokenType::RParen) { self.expect(&TokenType::Comma); }
         }
         self.expect(&TokenType::RParen);
 
@@ -1566,7 +1566,7 @@ impl RustDslParser {
                 let mut args = Vec::new();
                 while !matches!(self.current().typ, TokenType::RParen | TokenType::Eof) {
                     args.push(self.parse_expression());
-                    if matches!(self.current().typ, TokenType::Comma) { self.advance_clone(); }
+                    if !matches!(self.current().typ, TokenType::RParen) { self.expect(&TokenType::Comma); }
                 }
                 self.expect(&TokenType::RParen);
                 // `.clone()` is a Rust borrow-checker artifact — in Rúnar,

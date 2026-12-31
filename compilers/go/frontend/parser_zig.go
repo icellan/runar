@@ -248,8 +248,9 @@ func (p *zigParser) tokenize(source string) []zigToken {
 			continue
 		}
 
-		// Block comment: /* ... */
+		// F-0717: Zig has no block comments. Skipped after the error.
 		if ch == '/' && peekN(1) == '*' {
+			p.errors = append(p.errors, lexDiag(ZigBlockCommentMsg, p.fileName, tokenLine, tokenCol))
 			advance()
 			advance()
 			for pos < len(source)-1 {
@@ -1280,7 +1281,7 @@ func (p *zigParser) parseStatementInner() Statement {
 		if !p.check(zigTokSemicolon) {
 			value = p.parseExpression()
 		}
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		return ReturnStmt{Value: value, SourceLocation: loc}
 	}
 
@@ -1303,7 +1304,7 @@ func (p *zigParser) parseStatementInner() Statement {
 		p.advance() // '_'
 		p.advance() // '='
 		expr := p.parseExpression()
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		if _, ok := expr.(Identifier); ok {
 			return nil
 		}
@@ -1328,7 +1329,7 @@ func (p *zigParser) parseStatementInner() Statement {
 	// Simple assignment: target = value
 	if p.match(zigTokAssign) {
 		value := p.parseExpression()
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 	}
 
@@ -1336,7 +1337,7 @@ func (p *zigParser) parseStatementInner() Statement {
 	compoundOp := p.parseCompoundAssignmentOp()
 	if compoundOp != "" {
 		rhs := p.parseExpression()
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		return AssignmentStmt{
 			Target: target,
 			Value:  BinaryExpr{Op: compoundOp, Left: target, Right: rhs},
@@ -1344,7 +1345,7 @@ func (p *zigParser) parseStatementInner() Statement {
 		}
 	}
 
-	p.match(zigTokSemicolon)
+	p.expect(zigTokSemicolon)
 	return ExpressionStmt{Expr: target, SourceLocation: loc}
 }
 
@@ -1361,7 +1362,7 @@ func (p *zigParser) parseVariableDecl(loc SourceLocation) Statement {
 
 	p.expect(zigTokAssign)
 	init := p.parseExpression()
-	p.match(zigTokSemicolon)
+	p.expect(zigTokSemicolon)
 
 	return VariableDeclStmt{
 		Name:           name,

@@ -104,7 +104,7 @@ pub fn parseSol(allocator: Allocator, source: []const u8, file_name: []const u8)
         const e1 = lex_diag.prepend(allocator, r.errors, file_name, quoted_msg, t.quoted);
         break :blk lex_diag.prepend(allocator, e1, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     };
-    return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, errs, file_name, t.unexpected) };
+    return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, t.unexpected) };
 }
 
 
@@ -179,6 +179,8 @@ const Tokenizer = struct {
     unterminated: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// F-0717: the first `/*` with no `*/`.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-019: the first TERMINATED quoted literal (this surface has none) and
     /// the quote character that opened it.
     quoted: ?lex_diag.Pos = null,
@@ -224,16 +226,22 @@ const Tokenizer = struct {
                 // Single-line comment
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Multi-line comment
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }
@@ -730,7 +738,7 @@ const Parser = struct {
             initializer = self.parseExpression();
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // F-0629: readonly is the `immutable` keyword, verbatim, for every base
         // class. A SmartContract property without `immutable` is refused by
@@ -1524,7 +1532,7 @@ const Parser = struct {
             _ = self.parseExpression();
         }
         _ = self.expect(.rparen);
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .assert_stmt = .{ .condition = cond, .source_loc = loc } };
     }
 
@@ -1534,7 +1542,7 @@ const Parser = struct {
         if (self.expect(.lparen) == null) return null;
         const cond = self.parseExpression() orelse return null;
         _ = self.expect(.rparen);
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .assert_stmt = .{ .condition = cond, .source_loc = loc } };
     }
 
@@ -1670,7 +1678,7 @@ const Parser = struct {
             // Skip non-standard initializer
             while (self.current.kind != .semicolon and self.current.kind != .eof) _ = self.bump();
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // Condition: i < N
         if (self.current.kind != .semicolon) {
@@ -1706,7 +1714,7 @@ const Parser = struct {
                 }
             }
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // Update: `i++`, `i--`, … N-061: the clause used to be parsed and
         // discarded, so anything the unrolled loop model cannot represent was
@@ -1745,7 +1753,7 @@ const Parser = struct {
         }
 
         const expr = self.parseExpression();
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
     }
 
@@ -1772,7 +1780,7 @@ const Parser = struct {
             val = .{ .literal_int = 0 };
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // Solidity variables are mutable (let_decl)
         const ti = resolveSolType(type_name);
@@ -1790,7 +1798,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon);
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1799,13 +1807,13 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon);
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 

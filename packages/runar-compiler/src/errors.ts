@@ -321,6 +321,25 @@ export const PY_LOWERCASE_BOOL = 'true and false are not Python names: write Tru
 export const MOVE_NO_VECTOR = 'vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array';
 
 /**
+ * F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed one
+ * hid the rest of the file.
+ */
+export const ZIG_BLOCK_COMMENT = 'Zig has no block comments: use // on each line';
+
+/**
+ * F-0717: a token that continues an expression at the start of a line in
+ * .runar.go. Go ends the statement at the line break, so `b := a` with `+ 1`
+ * below is not `a + 1`. The four tiers without automatic semicolons read it
+ * as one statement.
+ */
+export const GO_LINE_BREAK = 'Go ends the statement at the line break before this token: put the operator at the end of the line above';
+
+/**
+ * F-0717: two statements on one line of .runar.go without a `;` between them.
+ */
+export const GO_GLUED_STATEMENTS = 'expected \';\' or a line break between statements';
+
+/**
  * X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
  * `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
  * null value, and mapping `None` to 0 turned `fee = None; assert(paid >= fee)`

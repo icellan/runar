@@ -33,7 +33,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, GO_GLUED_STATEMENTS, GO_LINE_BREAK, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { identifierCollisionMessage } from './snake-to-camel.js';
 import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
@@ -692,8 +692,28 @@ class GoParser extends ParserCore<GoToken> {
     }
   }
 
+  /** F-0717: refuse a line that starts by continuing the line above (GO_LINE_BREAK). */
+  private checkLineBreaks(): void {
+    const ends = ['ident', 'number', 'hexstring', 'string', 'true', 'false', ')', ']', '}'];
+    const goesOn = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '!=', '<', '<=', '>', '>=', '.', ',', '(', '[', '{', '=', ':=', '+=', '-=', '*=', '/=', '%='];
+    let depth = 0;
+    const calls: boolean[] = []; // per open `(` or `[`: is it a call's, whose missing `,` parseArguments refuses
+    for (let i = 0; i < this.tokens.length; i++) {
+      const t = this.tokens[i]!;
+      const prev = this.tokens[i - 1];
+      if (t.type === '(' || t.type === '[') calls.push(t.type === '(' && prev?.type === 'ident');
+      const closes = (t.type === ')' || t.type === ']') && calls.pop() !== true && depth > 0;
+      if (prev !== undefined && t.line > prev.line && ends.includes(prev.type) && (goesOn.includes(t.type) || closes)) {
+        this.errors.push(makeDiagnostic(GO_LINE_BREAK, 'error', { file: this.file, line: t.line, column: t.column }));
+      }
+      if (t.type === '{') depth++;
+      else if (t.type === '}') depth--;
+    }
+  }
+
   parse(): ParseResult {
     this.checkPackageScopePredeclared();
+    this.checkLineBreaks();
     // Skip `package contract`
     if (this.current().type === 'package') {
       this.advance();
@@ -1348,6 +1368,12 @@ class GoParser extends ParserCore<GoToken> {
    * statements of a block, never in a `for` header.
    */
   private skipStatementSeparators(): void {
+    const before = this.tokens[this.pos - 1];
+    const next = this.current();
+    if (before !== undefined && before.line === next.line && !['{', '}', ';'].includes(before.type)
+      && !['}', ';', 'eof'].includes(next.type)) {
+      this.errors.push(makeDiagnostic(GO_GLUED_STATEMENTS, 'error', this.loc()));
+    }
     while (this.current().type === ';') {
       const prev = this.tokens[this.pos - 1];
       const separates = prev !== undefined && prev.type !== '{' && prev.type !== ';' && prev.line === this.current().line;
@@ -1755,10 +1781,6 @@ class GoParser extends ParserCore<GoToken> {
     if (this.current().type === '-') {
       this.advance();
       return { kind: 'unary_expr', op: '-', operand: this.nest.nested(this.loc(), () => this.parseUnary()), sourceLocation: at };
-    }
-    if (this.current().type === '~') {
-      this.advance();
-      return { kind: 'unary_expr', op: '~', operand: this.nest.nested(this.loc(), () => this.parseUnary()), sourceLocation: at };
     }
     if (this.current().type === '^') {
       // Go uses ^ as bitwise NOT (complement) when used as unary prefix

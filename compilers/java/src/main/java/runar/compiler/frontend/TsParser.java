@@ -351,8 +351,9 @@ public final class TsParser {
                     }
                     i++;
                 }
-                if (!closed && i < n) {
-                    i++;
+                if (!closed) {
+                    lex.add(LexDiag.at(filename, commentLine, commentCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
+                    if (i < n) i++;
                 }
                 comments.add(new CommentInfo(commentLine, commentCol, source.substring(commentStart, Math.min(i, n)),
                     commentStart, Math.min(i, n)));

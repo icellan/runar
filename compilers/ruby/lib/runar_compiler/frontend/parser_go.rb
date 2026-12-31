@@ -933,8 +933,41 @@ module RunarCompiler
         end
       end
 
+      # F-0717: refuse a line that starts by continuing the line above
+      # (GO_LINE_BREAK).
+      def check_line_breaks
+        ends = [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE]
+        goes_on = [
+          TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_PERCENT, TOK_AMP,
+          TOK_PIPE, TOK_CARET, TOK_LSHIFT, TOK_RSHIFT, TOK_AMPAMP, TOK_PIPEPIPE,
+          TOK_EQEQ, TOK_NOTEQ, TOK_LT, TOK_LTEQ, TOK_GT, TOK_GTEQ,
+          TOK_DOT, TOK_COMMA, TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE, TOK_ASSIGN,
+          TOK_COLONEQ, TOK_PLUSEQ, TOK_MINUSEQ, TOK_STAREQ, TOK_SLASHEQ, TOK_PERCENTEQ
+        ]
+        depth = 0
+        prev = nil
+        # Every keyword but `return`, `break`, `continue` and `fallthrough`
+        # leaves its statement open.
+        open_words = %w[case chan const default defer else for func go goto if import interface map package range
+                        select struct switch type var]
+        name = ->(tok) { tok&.kind == TOK_IDENT && !open_words.include?(tok.value) }
+        calls = [] # per open `(` or `[`: is it a call's, whose missing `,` the argument parser refuses
+        @tokens.each do |t|
+          calls.push(t.kind == TOK_LPAREN && name.call(prev)) if [TOK_LPAREN, TOK_LBRACKET].include?(t.kind)
+          closes = [TOK_RPAREN, TOK_RBRACKET].include?(t.kind) && !calls.pop && depth.positive?
+          if prev && t.line > prev.line && ends.include?(prev.kind) && (prev.kind != TOK_IDENT || name.call(prev)) &&
+             (goes_on.include?(t.kind) || closes)
+            @errors << Frontend.lex_error(GO_LINE_BREAK, @file_name, t.line, t.col)
+          end
+          depth += 1 if t.kind == TOK_LBRACE
+          depth -= 1 if t.kind == TOK_RBRACE
+          prev = t
+        end
+      end
+
       def parse_contract
         check_package_scope_predeclared
+        check_line_breaks
         # Skip `package contract`
         if check_ident("package")
           advance
@@ -1572,6 +1605,11 @@ module RunarCompiler
       # reference's diagnostic. Called before every statement of a block
       # (so a `;` right after `{` is refused too), never in a `for` header.
       def skip_statement_separators
+        before = @pos.positive? ? @tokens[@pos - 1] : nil
+        if before && before.line == peek.line && ![TOK_LBRACE, TOK_RBRACE, TOK_SEMICOLON].include?(before.kind) &&
+           ![TOK_RBRACE, TOK_SEMICOLON, TOK_EOF].include?(peek.kind)
+          @errors << Frontend.lex_error(GO_GLUED_STATEMENTS, @file_name, peek.line, peek.col)
+        end
         while check(TOK_SEMICOLON)
           prev = @pos.positive? ? @tokens[@pos - 1] : nil
           separates = !prev.nil? &&
@@ -2019,9 +2057,6 @@ module RunarCompiler
         end
         if match_tok(TOK_MINUS)
           return UnaryExpr.new(op: "-", operand: nested { parse_unary }, source_location: op_loc)
-        end
-        if match_tok(TOK_TILDE)
-          return UnaryExpr.new(op: "~", operand: nested { parse_unary }, source_location: op_loc)
         end
         # Go uses ^ as bitwise NOT (complement) when used as unary prefix
         if match_tok(TOK_CARET)

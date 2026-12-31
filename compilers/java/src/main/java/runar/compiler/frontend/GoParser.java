@@ -1147,6 +1147,17 @@ public final class GoParser {
 
         ContractNode parseFile() {
             checkPackageScopePredeclared();
+            // F-0717: a statement that starts, after a line break, with a
+            // token that could continue the line above.
+            for (int i = 1; i < tokens.size(); i++) {
+                Token tok = tokens.get(i);
+                if (!tokens.get(i - 1).inserted) continue;
+                switch (tok.kind) {
+                    case PLUS, MINUS, STAR, AMP, CARET, LPAREN, LBRACKET ->
+                        addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.GO_LINE_BREAK));
+                    default -> { }
+                }
+            }
             skipSemicolons();
             if (matchIdent("package")) {
                 expect(Tok.IDENT);
@@ -2002,6 +2013,12 @@ public final class GoParser {
          * Go tier refuse.
          */
         void skipStatementSeparators() {
+            Token before = pos > 0 ? tokens.get(pos - 1) : null;
+            if (before != null && before.line == peek().line
+                && before.kind != Tok.LBRACE && before.kind != Tok.RBRACE && before.kind != Tok.SEMICOLON
+                && !check(Tok.RBRACE) && !check(Tok.SEMICOLON) && !check(Tok.EOF)) {
+                errors.add(LexDiag.at(fileName, peek().line, peek().col, LexDiag.GO_GLUED_STATEMENTS));
+            }
             while (check(Tok.SEMICOLON)) {
                 Token prev = pos > 0 ? tokens.get(pos - 1) : null;
                 boolean separates = prev != null

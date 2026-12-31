@@ -1268,6 +1268,14 @@ class _ValidationContext:
         elif isinstance(stmt, ForStmt):
             self._validate_for_statement(stmt)
         elif isinstance(stmt, ExpressionStmt):
+            # F-0717: Go, Java and Zig refuse `a == b;` themselves.
+            e = stmt.expr
+            if stmt.source_location.file.lower().endswith((".runar.go", ".runar.java", ".runar.zig")) and (
+                (isinstance(e, BinaryExpr) and e.op in ("===", "!==", "<", "<=", ">", ">=", "&&", "||"))
+                or (isinstance(e, UnaryExpr) and e.op == "!")
+            ):
+                self._add_error("a condition used as a statement checks nothing: assert it or remove it",
+                                loc=stmt.source_location)
             self._validate_expression(stmt.expr)
         elif isinstance(stmt, ReturnStmt):
             if stmt.value is not None:

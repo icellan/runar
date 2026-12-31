@@ -18,7 +18,7 @@ import type {
   BinaryOp,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -98,10 +98,12 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     // Block comments
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
+      let closed = false;
       while (pos < source.length - 1) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
+        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); closed = true; break; }
         advance();
       }
+      if (!closed) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 
@@ -455,7 +457,7 @@ class SolParser {
       // Param names in Solidity can start with _
       const pName = this.expect('ident').value.replace(/^_/, '');
       params.push({ kind: 'param', name: pName, type: pType });
-      if (this.current().type === ',') this.advance();
+      if (this.current().type !== ')') this.expect(',');
     }
     this.expect(')');
     this.expect('{');
@@ -518,7 +520,7 @@ class SolParser {
       const pType = this.parseType();
       const pName = this.expect('ident').value;
       params.push({ kind: 'param', name: pName, type: pType });
-      if (this.current().type === ',') this.advance();
+      if (this.current().type !== ')') this.expect(',');
     }
     this.expect(')');
 
@@ -1001,7 +1003,7 @@ class SolParser {
         const args: Expression[] = [];
         while (this.current().type !== ')' && this.current().type !== 'eof') {
           args.push(this.parseExpression());
-          if (this.current().type === ',') this.advance();
+          if (this.current().type !== ')') this.expect(',');
         }
         this.expect(')');
         expr = { kind: 'call_expr', callee: expr, args };
@@ -1056,7 +1058,7 @@ class SolParser {
       const elements: Expression[] = [];
       while (this.current().type !== ']' && this.current().type !== 'eof') {
         elements.push(this.parseExpression());
-        if (this.current().type === ',') this.advance();
+        if (this.current().type !== ']') this.expect(',');
       }
       this.expect(']');
       return { kind: 'array_literal', elements };

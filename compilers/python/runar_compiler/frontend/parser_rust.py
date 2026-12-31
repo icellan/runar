@@ -1173,7 +1173,8 @@ class _RustParser:
                 ))
             else:
                 self.advance()
-            self.match_tok(TOK_COMMA)
+            if not self.check(TOK_RPAREN):
+                self.expect(TOK_COMMA)
 
         self.expect(TOK_RPAREN)
 
@@ -1646,8 +1647,8 @@ class _RustParser:
                 args: list[Expression] = []
                 while not self.check(TOK_RPAREN) and not self.check(TOK_EOF):
                     args.append(self.parse_expression())
-                    if self.check(TOK_COMMA):
-                        self.advance()
+                    if not self.check(TOK_RPAREN):
+                        self.expect(TOK_COMMA)
                 self.expect(TOK_RPAREN)
                 # `.clone()` is a Rust borrow-checker artifact — in Runar,
                 # values are copied by default, so strip it and keep the

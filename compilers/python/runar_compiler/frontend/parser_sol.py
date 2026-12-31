@@ -27,6 +27,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     SOL_REQUIRE_ARGS,
     SOL_SECOND_VISIBILITY,
     JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     with_lex_errors,
@@ -184,6 +185,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
 
         # Multi-line comment /* ... */
         if i + 1 < n and ch == "/" and source[i + 1] == "*":
+            open_line, open_col = line, col
             i += 2
             col += 2
             while i + 1 < n:
@@ -197,6 +199,8 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 else:
                     col += 1
                 i += 1
+            else:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
             continue
 
         start_col = col

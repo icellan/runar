@@ -41,6 +41,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     host_precedence_message,
     OUTSIDE_CONTRACT,
     ZIG_MISSING_CONTRACT_MARKER,
+    ZIG_BLOCK_COMMENT,
     ZIG_LIST_COMMA,
     ZIG_STRUCT_INIT_DOT,
     JAVA_CHAR_LITERAL,
@@ -269,8 +270,9 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 pos += 1
             continue
 
-        # Block comment: /* ... */
+        # F-0717: Zig has no block comments. Skipped after the error.
         if ch == "/" and pos + 1 < length and source[pos + 1] == "*":
+            lex.append(lex_error(ZIG_BLOCK_COMMENT, file_name, line, col))
             pos += 2
             col += 2
             while pos < length - 1:
@@ -1151,7 +1153,7 @@ class _ZigParser:
             value: Expression | None = None
             if self._current().kind != TOK_SEMICOLON:
                 value = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             return ReturnStmt(value=value, source_location=loc)
 
         # if (cond) { ... } [else { ... }]
@@ -1173,7 +1175,7 @@ class _ZigParser:
             self._advance()  # '_'
             self._advance()  # '='
             expr = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             if isinstance(expr, Identifier):
                 return None
             return ExpressionStmt(expr=expr, source_location=loc)
@@ -1198,21 +1200,21 @@ class _ZigParser:
         if self._current().kind == TOK_ASSIGN:
             self._advance()
             value_expr = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             return AssignmentStmt(target=target, value=value_expr, source_location=loc)
 
         # Compound assignment: expr += value, etc.
         compound_op = self._parse_compound_assignment_operator()
         if compound_op is not None:
             rhs = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             return AssignmentStmt(
                 target=target,
                 value=BinaryExpr(op=compound_op, left=target, right=rhs),
                 source_location=loc,
             )
 
-        self._match(TOK_SEMICOLON)
+        self._expect(TOK_SEMICOLON, ";")
         return ExpressionStmt(expr=target, source_location=loc)
 
     def _parse_variable_decl(self) -> Statement:
@@ -1228,7 +1230,7 @@ class _ZigParser:
 
         self._expect(TOK_ASSIGN, "=")
         init = self._parse_expression()
-        self._match(TOK_SEMICOLON)
+        self._expect(TOK_SEMICOLON, ";")
 
         return VariableDeclStmt(
             name=name,

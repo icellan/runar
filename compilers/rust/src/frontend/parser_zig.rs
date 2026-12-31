@@ -49,7 +49,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, host_precedence_message, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
+use super::diagnostic::{char_index_positions, host_precedence_message, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_BLOCK_COMMENT, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
@@ -340,8 +340,9 @@ fn tokenize(
             continue;
         }
 
-        // Block comment: /* ... */
+        // F-0717: Zig has no block comments. Skipped after the error.
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
+            errors.push(lex_error_at_index(ZIG_BLOCK_COMMENT, file, &chars, pos));
             pos += 2;
             while pos + 1 < chars.len() {
                 if chars[pos] == '*' && chars[pos + 1] == '/' {
@@ -1457,7 +1458,7 @@ impl<'a> ZigParser<'a> {
             self.advance(); // _
             self.advance(); // =
             let expression = self.parse_expression();
-            self.match_tok(&Token::Semicolon);
+            self.expect(&Token::Semicolon);
             if matches!(expression, Expression::Identifier { .. }) {
                 return None;
             }
@@ -1488,7 +1489,7 @@ impl<'a> ZigParser<'a> {
         if *self.peek() == Token::Eq {
             self.advance();
             let value = self.parse_expression();
-            self.match_tok(&Token::Semicolon);
+            self.expect(&Token::Semicolon);
             return Some(Statement::Assignment {
                 target,
                 value,
@@ -1499,7 +1500,7 @@ impl<'a> ZigParser<'a> {
         // Compound assignment: +=, -=, *=, /=, %=
         if let Some(bin_op) = self.parse_compound_op() {
             let rhs = self.parse_expression();
-            self.match_tok(&Token::Semicolon);
+            self.expect(&Token::Semicolon);
             return Some(Statement::Assignment {
                 target: target.clone(),
                 value: Expression::BinaryExpr {
@@ -1513,7 +1514,7 @@ impl<'a> ZigParser<'a> {
             });
         }
 
-        self.match_tok(&Token::Semicolon);
+        self.expect(&Token::Semicolon);
         Some(Statement::ExpressionStatement {
             expression: target,
             source_location: self.loc(),
@@ -1530,7 +1531,7 @@ impl<'a> ZigParser<'a> {
         } else {
             None
         };
-        self.match_tok(&Token::Semicolon);
+        self.expect(&Token::Semicolon);
         Statement::ReturnStatement {
             value,
             source_location: self.loc(),
@@ -1589,7 +1590,7 @@ impl<'a> ZigParser<'a> {
 
         self.expect(&Token::Eq);
         let init = self.parse_expression();
-        self.match_tok(&Token::Semicolon);
+        self.expect(&Token::Semicolon);
 
         Statement::VariableDecl {
             name,

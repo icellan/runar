@@ -757,7 +757,25 @@ fn walkStatementForHex(
     errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
 ) !void {
     switch (stmt) {
-        .expr_stmt => |e| try walkExprForHex(allocator, e.expr, errors),
+        .expr_stmt => |e| {
+            // F-0717: Go, Java and Zig refuse `a == b;` themselves.
+            const condition = switch (e.expr) {
+                .binary_op => |b| switch (b.op) {
+                    .eq, .neq, .lt, .gt, .lte, .gte, .and_op, .or_op => true,
+                    else => false,
+                },
+                .unary_op => |u| u.op == .not,
+                else => false,
+            };
+            const host_refuses = if (e.source_loc) |l| std.ascii.endsWithIgnoreCase(l.file, ".runar.go") or
+                std.ascii.endsWithIgnoreCase(l.file, ".runar.java") or std.ascii.endsWithIgnoreCase(l.file, ".runar.zig") else false;
+            if (condition and host_refuses) try errors.append(allocator, .{
+                .message = "a condition used as a statement checks nothing: assert it or remove it",
+                .location = e.source_loc,
+                .severity = .@"error",
+            });
+            try walkExprForHex(allocator, e.expr, errors);
+        },
         .const_decl => |cd| try walkExprForHex(allocator, cd.value, errors),
         .let_decl => |ld| {
             if (ld.value) |v| try walkExprForHex(allocator, v, errors);

@@ -1364,7 +1364,7 @@ public final class RustParser {
             } else {
                 s.advance();
             }
-            s.matchTok(TOK_COMMA);
+            if (!s.check(TOK_RPAREN)) s.expect(TOK_COMMA);
         }
 
         s.expect(TOK_RPAREN);
@@ -1851,7 +1851,7 @@ public final class RustParser {
                 List<Expression> args = new ArrayList<>();
                 while (!s.check(TOK_RPAREN) && !s.check(TOK_EOF)) {
                     args.add(parseExpression(s));
-                    if (s.check(TOK_COMMA)) s.advance();
+                    if (!s.check(TOK_RPAREN)) s.expect(TOK_COMMA);
                 }
                 s.expect(TOK_RPAREN);
                 // .clone() — strip Rust borrow-checker artifact.

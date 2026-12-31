@@ -278,12 +278,16 @@ public final class SolParser {
 
             // Multi-line comment /* ... */
             if (i + 1 < n && ch == '/' && source.charAt(i + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
+                boolean closed = false;
                 i += 2;
                 col += 2;
                 while (i + 1 < n) {
                     if (source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
                         i += 2;
                         col += 2;
+                        closed = true;
                         break;
                     }
                     if (source.charAt(i) == '\n') {
@@ -293,6 +297,9 @@ public final class SolParser {
                         col++;
                     }
                     i++;
+                }
+                if (!closed) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
                 continue;
             }

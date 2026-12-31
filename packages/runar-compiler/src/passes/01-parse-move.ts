@@ -671,7 +671,7 @@ class MoveParser {
         });
       }
 
-      if (this.current().type === ',') this.advance();
+      if (this.current().type !== ')') this.expect(',');
     }
     this.expect(')');
 
@@ -754,7 +754,7 @@ class MoveParser {
         }
       }
       this.expect(')');
-      this.match(';');
+      this.expect(';');
       return {
         kind: 'expression_statement',
         expression: {
@@ -779,7 +779,7 @@ class MoveParser {
         this.parseExpression();
       }
       this.expect(')');
-      this.match(';');
+      this.expect(';');
       return {
         kind: 'expression_statement',
         expression: {
@@ -812,7 +812,7 @@ class MoveParser {
       }
       this.expect('=');
       const init = this.parseExpression();
-      this.match(';');
+      this.expect(';');
       return { kind: 'variable_decl', name: varName, type: varType, mutable, init, sourceLocation: location };
     }
 
@@ -846,7 +846,7 @@ class MoveParser {
     if (this.current().type === '=') {
       this.advance();
       const value = this.parseExpression();
-      this.match(';');
+      this.expect(';');
       return { kind: 'assignment', target: this.convertMoveExpr(expr), value, sourceLocation: location };
     }
 
@@ -854,14 +854,14 @@ class MoveParser {
     if (this.current().type === '+=') {
       this.advance();
       const rhs = this.parseExpression();
-      this.match(';');
+      this.expect(';');
       const target = this.convertMoveExpr(expr);
       return { kind: 'assignment', target, value: { kind: 'binary_expr', op: '+', left: target, right: rhs }, sourceLocation: location };
     }
     if (this.current().type === '-=') {
       this.advance();
       const rhs = this.parseExpression();
-      this.match(';');
+      this.expect(';');
       const target = this.convertMoveExpr(expr);
       return { kind: 'assignment', target, value: { kind: 'binary_expr', op: '-', left: target, right: rhs }, sourceLocation: location };
     }
@@ -1098,7 +1098,7 @@ class MoveParser {
         const args: Expression[] = [];
         while (this.current().type !== ')' && this.current().type !== 'eof') {
           args.push(this.parseExpression());
-          if (this.current().type === ',') this.advance();
+          if (this.current().type !== ')') this.expect(',');
         }
         this.expect(')');
         // Free helper functions in Move take `contract: &Self` as the first
@@ -1157,7 +1157,7 @@ class MoveParser {
       const elements: Expression[] = [];
       while (this.current().type !== ']' && this.current().type !== 'eof') {
         elements.push(this.parseExpression());
-        if (this.current().type === ',') this.advance();
+        if (this.current().type !== ']') this.expect(',');
       }
       this.expect(']');
       return { kind: 'array_literal', elements };

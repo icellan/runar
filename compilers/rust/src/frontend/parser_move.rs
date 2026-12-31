@@ -1745,6 +1745,8 @@ impl<'a> MoveParser<'a> {
     fn parse_ternary(&mut self) -> Expression {
         let cond = self.parse_or();
         if *self.peek() == Token::Question {
+            // F-0717: Move has no `?:`.
+            self.errors.push(Diagnostic::error("Unexpected token '?'", Some(self.loc())));
             self.advance();
             // F-213: the arms recurse into the ternary parser directly (+1 each).
             let cons = self.nested(zero(), |p| p.parse_ternary());
