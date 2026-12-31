@@ -131,6 +131,12 @@ test "F-1730: a refusal text that does not fit its buffer is cut, not dropped" {
         try std.testing.expect(std.mem.startsWith(u8, c.got, c.start));
         try std.testing.expect(std.mem.endsWith(u8, c.got, "9..."));
     }
+    // Whichever piece is the one that overflows, a number included.
+    for (200..512) |n| {
+        errors_mod.recordPqPubKeyRefusal(long[0..n], "WOTS+", 104, 1234567890);
+        const got = errors_mod.lastPqPubKeyMessage();
+        try std.testing.expect(std.mem.endsWith(u8, got, "...") or std.mem.endsWith(u8, got, "(PQ-F1)"));
+    }
 }
 
 test "N-426: call refuses change_address for another key without change_pub_key" {
