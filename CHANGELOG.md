@@ -177,6 +177,9 @@ keeps the script it was created with. This list is not complete.
   empty witness list, and `TestContract.call` results carry `notModelled` (F-0995).
 - `TestContract` and the Rabin, ECDSA and mock-preimage helpers refuse invalid hex. They used to read a bad pair as
   `0x00` and drop an odd nibble (F-0656).
+- **BREAKING:** `TestContract` rejects a call that would commit a state number of magnitude 2^63 or more, which the
+  contract's 8-byte state word cannot hold. An `interpreterOnly` call used to succeed. A call that runs the script
+  now reports the same rejection through `ScriptNotExecutedError` (F-1683).
 
 ### End-to-end examples: PriceBet and Blackjack apps and demos
 

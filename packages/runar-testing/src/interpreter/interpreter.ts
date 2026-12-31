@@ -546,6 +546,7 @@ export class RunarInterpreter {
     try {
       const returnValue = this.executeStatements(method.body, env, contract.methods);
       for (const [name, value] of this.props) this.props.set(name, committed(value));
+      if (!this._ignoreAsserts) this.assertStateFits(contract);
       this._attempted = { props: this.props, outputs: this._outputs };
       return { success: true, returnValue: returnValue ?? { kind: 'void' } };
     } catch (e) {
@@ -560,6 +561,29 @@ export class RunarInterpreter {
         return { success: false, error: e.message };
       }
       return { success: false, error: String(e) };
+    }
+  }
+
+  /**
+   * F-1683: the continuation stores a numeric state field as `OP_NUM2BIN 8`,
+   * which aborts on a magnitude of 2^63 or more.
+   */
+  private assertStateFits(contract: ContractNode): void {
+    if (contract.parentClass !== 'StatefulSmartContract') return;
+    const states = [Object.fromEntries(this.props), ...this._outputs.map((o) => o.stateValues)];
+    for (const prop of contract.properties) {
+      if (prop.readonly || prop.type.kind !== 'primitive_type') continue;
+      if (STATE_FIELD_WIDTHS[prop.type.name]?.encoding !== 'num2bin-le8') continue;
+      for (const state of states) {
+        const v = state[prop.name];
+        if (v?.kind !== 'bigint') continue;
+        if (v.value >= 1n << 63n || v.value <= -(1n << 63n)) {
+          throw new Error(
+            `state field '${prop.name}' = ${v.value} does not fit the fixed 8-byte ` +
+              'sign-magnitude state word (magnitude must be < 2^63)',
+          );
+        }
+      }
     }
   }
 
