@@ -4791,6 +4791,33 @@
       "reviewer": "fix-session: merge of #325; author report: remediation/reports/merge-325.md; independent review: remediation/reviews/merge-325.md (Fable)",
       "date": "2026-12-30",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/binding-variant-spend.json",
+      "sha256": "de7fba3263f3757130df6ffa83f7f9b4e033142dd8de7b7cebb10edced352630",
+      "verified-against": "second-implementation",
+      "reason": "NEW cross-SDK vector (F-0901, user decision 2026-12-31): @bindingVariant all spends use nVersion 2. Written by the TypeScript SDK; the other six SDKs rebuild the same bytes. The review ran the nine spends on plain @bsv/sdk Spend and the go-sdk interpreter and recomputed all nine BIP-143 preimages independently; Spend refuses the same spends at nVersion 1.",
+      "reviewer": "fix-session: F-0901 / on-chain mode batch; author report: remediation/reports/sdk-variant.md; independent review: remediation/reviews/sdk-variant.md (Fable)",
+      "date": "2026-12-31",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/param-named-like-state.json",
+      "sha256": "870e4c9833dee3ed3657e6b2a46b84377c37c71f6e73d3856d9294b9800ad84d",
+      "verified-against": "differential-oracle",
+      "reason": "NEW cross-interpreter vector: a public parameter named like a state property no longer overwrites it. Written by hand: (10+3+3)*10+3 = 163. The compiled script accepts a continuation of 163 on @bsv/sdk Spend and refuses 164, 6, 13, 133 and 160.",
+      "reviewer": "fix-session: F-0901 / on-chain mode batch; author report: remediation/reports/sdk-variant.md; independent review: remediation/reviews/sdk-variant.md (Fable)",
+      "date": "2026-12-31",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/param-named-like-state.json",
+      "sha256": "870e4c9833dee3ed3657e6b2a46b84377c37c71f6e73d3856d9294b9800ad84d",
+      "verified-against": "differential-oracle",
+      "reason": "NEW cross-interpreter vector: a public parameter named like a state property no longer overwrites it. Written by hand: (10+3+3)*10+3 = 163. The compiled script accepts a continuation of 163 on @bsv/sdk Spend and refuses 164, 6, 13, 133 and 160.",
+      "reviewer": "fix-session: F-0901 / on-chain mode batch; author report: remediation/reports/sdk-variant.md; independent review: remediation/reviews/sdk-variant.md (Fable)",
+      "date": "2026-12-31",
+      "review-status": "reviewed"
     }
   ]
 }
