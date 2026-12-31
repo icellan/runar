@@ -56,6 +56,9 @@ export function runFoldEquivalence(opts: FoldEqOptions): FoldEqResult {
   let foldOffHex = '';
   let foldOnHex = '';
 
+  // F-0995: nothing executed is not equivalence.
+  if (opts.witnesses.length === 0) throw new Error('runFoldEquivalence: no witnesses, so nothing would be compared');
+
   for (const args of opts.witnesses) {
     const common = {
       source: opts.source,
@@ -80,8 +83,11 @@ export function runFoldEquivalence(opts: FoldEqOptions): FoldEqResult {
     const offAgrees = off.vmAccepted === off.interpreterAccepted;
     const onAgrees = on.vmAccepted === on.interpreterAccepted;
 
-    if (!foldParity || !offAgrees || !onAgrees) {
+    const inconclusive = off.inconclusive ?? on.inconclusive;
+
+    if (!foldParity || !offAgrees || !onAgrees || inconclusive !== undefined) {
       const reasons: string[] = [];
+      if (inconclusive !== undefined) reasons.push(`inconclusive: ${inconclusive}`);
       if (!foldParity) {
         reasons.push(`fold-OFF vm=${off.vmAccepted} != fold-ON vm=${on.vmAccepted}`);
       }

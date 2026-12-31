@@ -73,6 +73,11 @@ export interface InterpreterResult {
   success: boolean;
   error?: string;
   returnValue?: RunarValue;
+  /**
+   * F-0995: the failure is the interpreter's own (a construct or a witness it
+   * cannot run), so it says nothing about whether the contract accepts.
+   */
+  notModelled?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +111,14 @@ function assertBBFieldElement(funcName: string, v: bigint, argIndex: number): bi
     );
   }
   return v;
+}
+
+/** F-0995: the interpreter cannot run this case. Not a contract verdict. */
+class NotModelledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotModelledError';
+  }
 }
 
 class AssertionError extends Error {
@@ -144,7 +157,7 @@ class Environment {
 
   popScope(): void {
     if (this.scopes.length <= 1) {
-      throw new Error('Cannot pop the root scope');
+      throw new NotModelledError('Cannot pop the root scope');
     }
     this.scopes.pop();
   }
@@ -156,7 +169,7 @@ class Environment {
         return scope.get(name)!;
       }
     }
-    throw new Error(`Undefined variable: ${name}`);
+    throw new NotModelledError(`Undefined variable: ${name}`);
   }
 
   set(name: string, value: RunarValue): void {
@@ -463,7 +476,7 @@ export class RunarInterpreter {
       (m) => m.name === methodName && m.visibility === 'public',
     );
     if (!method) {
-      return { success: false, error: `Method not found: ${methodName}` };
+      return { success: false, error: `Method not found: ${methodName}`, notModelled: true };
     }
 
     // Build the initial environment with method parameters.
@@ -474,6 +487,7 @@ export class RunarInterpreter {
         return {
           success: false,
           error: `Missing argument: ${param.name}`,
+          notModelled: true,
         };
       }
       // W3 / BoolBamboozle mirror (F-0149): the compiled script gates every
@@ -538,8 +552,9 @@ export class RunarInterpreter {
       this._attempted = { props: this.props, outputs: this._outputs };
       this.props = propsBefore;
       this._outputs = outputsBefore;
-      if (e instanceof AssertionError) {
-        return { success: false, error: e.message };
+      // A TypeError or a ReferenceError is a defect in this interpreter.
+      if (e instanceof NotModelledError || e instanceof TypeError || e instanceof ReferenceError) {
+        return { success: false, error: e.message, notModelled: true };
       }
       if (e instanceof Error) {
         return { success: false, error: e.message };
@@ -589,7 +604,7 @@ export class RunarInterpreter {
         } else if (stmt.target.kind === 'property_access') {
           this.props.set(stmt.target.property, value);
         } else {
-          throw new Error(`Cannot assign to expression of kind: ${stmt.target.kind}`);
+          throw new NotModelledError(`Cannot assign to expression of kind: ${stmt.target.kind}`);
         }
         break;
       }
@@ -628,7 +643,7 @@ export class RunarInterpreter {
           let iterations = 0;
           while (this.toBool(this.evalExpr(stmt.condition, env, methods))) {
             if (iterations++ > MAX_ITERATIONS) {
-              throw new Error('Loop iteration limit exceeded');
+              throw new NotModelledError('Loop iteration limit exceeded');
             }
             env.pushScope();
             let forReturnVal: RunarValue | undefined;
@@ -662,7 +677,7 @@ export class RunarInterpreter {
 
       default: {
         const _exhaustive: never = stmt;
-        throw new Error(`Unknown statement kind: ${(_exhaustive as Statement).kind}`);
+        throw new NotModelledError(`Unknown statement kind: ${(_exhaustive as Statement).kind}`);
       }
     }
   }
@@ -696,7 +711,7 @@ export class RunarInterpreter {
         }
         const val = this.props.get(expr.property);
         if (val === undefined) {
-          throw new Error(`Undefined property: this.${expr.property}`);
+          throw new NotModelledError(`Undefined property: this.${expr.property}`);
         }
         return val;
       }
@@ -717,7 +732,7 @@ export class RunarInterpreter {
         if (obj.kind === 'bytes' && expr.property === 'length') {
           return { kind: 'bigint', value: BigInt(obj.value.length) };
         }
-        throw new Error(
+        throw new NotModelledError(
           `Cannot access property '${expr.property}' on ${obj.kind}`,
         );
       }
@@ -743,13 +758,13 @@ export class RunarInterpreter {
           }
           return { kind: 'bigint', value: BigInt(obj.value[i]!) };
         }
-        throw new Error(`Cannot index ${obj.kind} with ${idx.kind}`);
+        throw new NotModelledError(`Cannot index ${obj.kind} with ${idx.kind}`);
       }
 
       case 'increment_expr': {
         const operand = this.evalExpr(expr.operand, env, methods);
         if (operand.kind !== 'bigint') {
-          throw new Error('Increment requires bigint');
+          throw new NotModelledError('Increment requires bigint');
         }
         // Lowered to OP_ADD with 1: minimal encoding enforced (F-0149).
         assertMinimalNumericOperand(operand, '++');
@@ -761,7 +776,7 @@ export class RunarInterpreter {
       case 'decrement_expr': {
         const operand = this.evalExpr(expr.operand, env, methods);
         if (operand.kind !== 'bigint') {
-          throw new Error('Decrement requires bigint');
+          throw new NotModelledError('Decrement requires bigint');
         }
         // Lowered to OP_SUB with 1: minimal encoding enforced (F-0149).
         assertMinimalNumericOperand(operand, '--');
@@ -773,12 +788,12 @@ export class RunarInterpreter {
       case 'array_literal': {
         // Array literals are not supported at runtime — they exist for
         // compile-time constructs only. Throw if encountered during interpretation.
-        throw new Error('Array literals are not supported in the interpreter');
+        throw new NotModelledError('Array literals are not supported in the interpreter');
       }
 
       default: {
         const _exhaustive: never = expr;
-        throw new Error(`Unknown expression kind: ${(_exhaustive as Expression).kind}`);
+        throw new NotModelledError(`Unknown expression kind: ${(_exhaustive as Expression).kind}`);
       }
     }
   }
@@ -896,7 +911,7 @@ export class RunarInterpreter {
       }
     }
 
-    throw new Error(
+    throw new NotModelledError(
       `Unsupported binary operation: ${left.kind} ${op} ${right.kind}`,
     );
   }
@@ -919,7 +934,7 @@ export class RunarInterpreter {
       }
       case '-': {
         if (operand.kind !== 'bigint') {
-          throw new Error(`Cannot negate ${operand.kind}`);
+          throw new NotModelledError(`Cannot negate ${operand.kind}`);
         }
         // OP_NEGATE decodes its operand with minimal encoding enforced (F-0149).
         assertMinimalNumericOperand(operand, 'unary -');
@@ -927,7 +942,7 @@ export class RunarInterpreter {
       }
       case '~': {
         if (operand.kind !== 'bigint') {
-          throw new Error(`Cannot bitwise-not ${operand.kind}`);
+          throw new NotModelledError(`Cannot bitwise-not ${operand.kind}`);
         }
         // OP_INVERT flips the bits of the operand's stack bytes (length-
         // preserving), not the numeric two's-complement ~n. Thread the exact
@@ -1016,7 +1031,7 @@ export class RunarInterpreter {
       if (method) {
         return this.executePrivateMethod(method, evaluatedArgs, env, methods);
       }
-      throw new Error(`Unknown method: this.${methodName}`);
+      throw new NotModelledError(`Unknown method: this.${methodName}`);
     }
 
     // Determine function name.
@@ -1029,10 +1044,10 @@ export class RunarInterpreter {
       if (callee.object.kind === 'identifier' && callee.object.name === 'this') {
         funcName = callee.property;
       } else {
-        throw new Error('Only this.method() calls are supported');
+        throw new NotModelledError('Only this.method() calls are supported');
       }
     } else {
-      throw new Error(`Cannot call expression of kind: ${callee.kind}`);
+      throw new NotModelledError(`Cannot call expression of kind: ${callee.kind}`);
     }
 
     // `assert(cond, "message")`: the message is a plain string on the
@@ -1214,7 +1229,7 @@ export class RunarInterpreter {
         // not have (see the `array_literal` refusal above). Until it does, say
         // so: a caller who needs a real answer has ScriptVM, which runs the
         // compiled OP_CHECKMULTISIG against real secp256k1.
-        throw new Error(
+        throw new NotModelledError(
           'checkMultiSig is not implemented in the interpreter (it cannot verify a ' +
           'signature set without array values, and must not answer as though it had). ' +
           'Use ScriptVM — it executes the compiled OP_CHECKMULTISIG against real secp256k1.',
@@ -1559,7 +1574,7 @@ export class RunarInterpreter {
         const witnessName = `_prevOutScript_${idx.toString()}`;
         const witness = this._witnessBytes[witnessName];
         if (witness === undefined) {
-          throw new Error(
+          throw new NotModelledError(
             `extractPrevOutputScript(${idx}) requires witness bytes. ` +
             `Call TestContract.setPrevOutScript(${idx}n, bytes) before invoking the method.`,
           );
@@ -1592,7 +1607,7 @@ export class RunarInterpreter {
         const amount = this.toBigInt(args[2]!);
         const serialised = this._witnessBytes['_serialisedOutputs'];
         if (serialised === undefined) {
-          throw new Error(
+          throw new NotModelledError(
             'requireOutputP2PKH requires serialised-outputs witness bytes. ' +
             'Call TestContract.setSerialisedOutputs(bytes) before invoking the method.',
           );
@@ -1968,7 +1983,7 @@ export class RunarInterpreter {
         if (method) {
           return this.executePrivateMethod(method, args, env, methods);
         }
-        throw new Error(`Unknown function: ${funcName}`);
+        throw new NotModelledError(`Unknown function: ${funcName}`);
       }
     }
   }
@@ -1988,7 +2003,7 @@ export class RunarInterpreter {
       const param = method.params[j]!;
       const arg = args[j];
       if (arg === undefined) {
-        throw new Error(`Missing argument for ${param.name}`);
+        throw new NotModelledError(`Missing argument for ${param.name}`);
       }
       methodEnv.set(param.name, arg);
     }
@@ -2071,7 +2086,7 @@ export class RunarInterpreter {
     } else if (expr.kind === 'property_access') {
       this.props.set(expr.property, value);
     } else {
-      throw new Error(`Cannot assign to expression of kind: ${expr.kind}`);
+      throw new NotModelledError(`Cannot assign to expression of kind: ${expr.kind}`);
     }
   }
 }

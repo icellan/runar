@@ -59,7 +59,12 @@ export interface DiffExecOptions {
 export interface DiffExecResult {
   interpreterAccepted: boolean; // did the ANF interpreter accept (no failed assert)?
   vmAccepted: boolean; // did the compiled script verify on the BSV engine?
-  agrees: boolean; // interpreterAccepted === vmAccepted
+  agrees: boolean; // interpreterAccepted === vmAccepted, and both legs ran
+  /**
+   * F-0995: set when a leg could not run the case. `agrees` is then false: a
+   * harness failure on a leg is not that leg rejecting the spend.
+   */
+  inconclusive?: string;
   lockingHex: string;
   witnessHex: string;
   interpreterError?: string;
@@ -185,6 +190,7 @@ export function runDifferentialExecution(opts: DiffExecOptions): DiffExecResult 
   //    NOT throw); we also catch genuine interpreter errors defensively.
   let interpreterAccepted: boolean;
   let interpreterError: string | undefined;
+  let inconclusive: string | undefined;
   try {
     const tc = TestContract.fromSource(opts.source, ctor, opts.fileName);
     const named: Record<string, unknown> = {};
@@ -206,9 +212,11 @@ export function runDifferentialExecution(opts: DiffExecOptions): DiffExecResult 
     const res = tc.call(opts.method, named, { interpreterOnly: 'this is the interpreter leg; the script leg runs below' });
     interpreterAccepted = res.success;
     if (!res.success) interpreterError = res.error;
+    if (res.notModelled) inconclusive = `the interpreter could not run the case: ${res.error}`;
   } catch (e) {
     interpreterAccepted = false;
     interpreterError = e instanceof Error ? e.message : String(e);
+    inconclusive = `the interpreter could not run the case: ${interpreterError}`;
   }
 
   // 3. Script-semantics oracle: run the compiled script on the BSV engine.
@@ -235,12 +243,14 @@ export function runDifferentialExecution(opts: DiffExecOptions): DiffExecResult 
   } catch (e) {
     vmAccepted = false;
     vmError = e instanceof Error ? e.message : String(e);
+    inconclusive ??= `ScriptVM could not run the case: ${vmError}`;
   }
 
   return {
     interpreterAccepted,
     vmAccepted,
-    agrees: interpreterAccepted === vmAccepted,
+    agrees: inconclusive === undefined && interpreterAccepted === vmAccepted,
+    ...(inconclusive === undefined ? {} : { inconclusive }),
     lockingHex,
     witnessHex,
     interpreterError,

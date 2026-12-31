@@ -14,6 +14,8 @@ import type { CallOutput, ContractCallSpec, ScriptVerdict } from './oracle/contr
 export interface TestCallResult {
   success: boolean;
   error?: string;
+  /** The interpreter could not run the call: `success: false` is not a verdict. */
+  notModelled?: boolean;
   outputs: OutputSnapshot[];
   /** What the compiled script said. Absent only for an `interpreterOnly` call. */
   script?: ScriptVerdict;
@@ -342,6 +344,7 @@ export class TestContract {
     return {
       success: result.success,
       error: result.error,
+      ...(result.notModelled ? { notModelled: true } : {}),
       outputs,
       ...(script ? { script } : {}),
     };

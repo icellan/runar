@@ -111,6 +111,8 @@ const SHAPES: Record<string, [string, string, string, string]> = {
 describe('branch arm-shape sweep', () => {
   it('stateless K1/K2 sweep', () => {
     const keys = Object.keys(armVariants);
+    // F-0995: a sweep that only ever rejects proves nothing.
+    let accepted = 0;
     for (const ta of keys) for (const ea of keys) for (const flag of [true, false]) for (const fold of [true, false]) {
       for (const [label, body] of [
         [`K1 ${ta}/${ea}`, `    let m: bigint = abs(this.p13);\n    if (flag) { ${armVariants[ta]} } else { ${armVariants[ea]} }\n    assert(m < 3204n);\n    assert(y > -100000n);\n`],
@@ -119,11 +121,13 @@ describe('branch arm-shape sweep', () => {
       ] as Array<[string, string]>) {
         try {
           const r = runDifferentialExecution({ source: stateless(body), fileName: 'S.runar.ts', method: 'go', args: [flag, 7n], constructorArgs: { p13: 18025n }, disableConstantFolding: fold });
+          if (r.interpreterAccepted) accepted++;
           if (!r.agrees) findings.push(`DIVERGE ${label} flag=${flag} fold=${fold}: interp=${r.interpreterAccepted} vm=${r.vmAccepted}`);
         } catch (e) { findings.push(`ERR ${label} flag=${flag} fold=${fold}: ${(e as Error).message.slice(0,90)}`); }
       }
     }
     expect(findings.join('\n')).toBe('');
+    expect(accepted).toBeGreaterThan(0);
   });
 
   it('stateful shape sweep', async () => {

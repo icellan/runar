@@ -170,6 +170,12 @@ keeps the script it was created with. This list is not complete.
 - `result.script` holds the script's verdict. `call(name, args, { interpreterOnly: '<reason>' })` skips the script for one
   call.
 
+### `runar-testing`: oracle and input checks (C15, C16)
+
+- The differential, tri-modal and fold oracles no longer count a case that a leg could not run as agreement. The
+  result carries `inconclusive` and `agrees: false`, `runFoldEquivalence` reports it as a divergence and refuses an
+  empty witness list, and `TestContract.call` results carry `notModelled` (F-0995).
+
 ### End-to-end examples: PriceBet and Blackjack apps and demos
 
 - Both webapps now use a 2048-bit Rabin oracle key (F-0542), and so do the TypeScript and Ruby regtest demos.
