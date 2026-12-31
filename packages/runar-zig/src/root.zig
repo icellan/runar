@@ -408,5 +408,6 @@ test {
     _ = @import("sdk_f0448_array_outputs_test.zig");
     _ = @import("sdk_f0392_change_pkh_test.zig");
     _ = @import("sdk_f0991_prepare_call_parity_test.zig");
+    _ = @import("sdk_f1743_method_arg_hex_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }

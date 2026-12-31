@@ -785,7 +785,8 @@ defer allocator.free(txid);
 
 `signatures` must hold exactly one entry per element of
 `prepared.sig_indices`, in the same order; any other count fails with
-`error.SignatureCountMismatch`. `prepareCall` supports stateless contracts and
+`error.SignatureCountMismatch`, and an entry that is not hex with
+`error.SignatureNotHex`. `prepareCall` supports stateless contracts and
 stateful contracts whose public methods take `Sig` parameters. BIP-143 leaves
 the input scripts out of the sighash, so a real DER signature that is a byte or
 two shorter than the placeholder does not invalidate the signature; the

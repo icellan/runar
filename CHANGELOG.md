@@ -238,6 +238,8 @@ keeps the script it was created with. This list is not complete.
   `options.outputs`, for `options.data_outputs`, and, also with `options.new_state`, for a method that emits data
   outputs, raw outputs or a second continuation. It returns `error.InvalidMethodArg` for the `.{ .int = 0 }` marker of
   an `allPrevouts` argument. Each of these gave a transaction that the node rejects. Use `call` for them (F-0991).
+- Changed: `call` and `prepareCall` refuse a `.bytes` argument that is not even-length hex (`error.InvalidMethodArg`), and
+  `finalizeCall` such a signature (`error.SignatureNotHex`). Before, only the broadcast failed (F-1743).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

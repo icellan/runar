@@ -233,6 +233,7 @@ pub const ContractError = error{
     /// F-0162: a method arg for a numeric (bigint / int / RabinSig /
     /// RabinPubKey) or boolean param is not a native value (e.g. `.bytes`),
     /// so it would be pushed as hex bytes instead of the number asked for.
+    /// F-1743: or a `.bytes` arg is not an even-length hex string.
     InvalidMethodArg,
     NoProviderOrSigner,
     DeployFailed,
@@ -297,6 +298,8 @@ pub const ContractError = error{
     /// fee or funding coins, or set `options.allow_high_fee`. The numbers are in
     /// `sdk_errors.last_terminal_fee_error`.
     TerminalFeeTooHigh,
+    /// F-1743: a `finalizeCall` signature is not an even-length hex string.
+    SignatureNotHex,
     /// finalizeCallWithLateArgs: the index names no user-visible argument.
     LateArgIndexOutOfRange,
     /// finalizeCallWithLateArgs: the index names a Sig or SigHashPreimage
@@ -485,13 +488,25 @@ fn typedArgOk(v: types.StateValue, leaf: []const u8, fixed_array: bool) bool {
     };
 }
 
-/// F-0162: `typedArgOk` over every (param, arg) pair.
+/// F-1743: every `.bytes` in `v` is even-length hex. The arg encoder copies the
+/// text into the script, so anything else gives a transaction that is not hex.
+fn bytesAreHex(v: types.StateValue) bool {
+    return switch (v) {
+        .bytes => |b| script_utils.isHexBytes(b),
+        .array_value => |items| for (items) |i| {
+            if (!bytesAreHex(i)) break false;
+        } else true,
+        else => true,
+    };
+}
+
+/// F-0162, F-1743: `typedArgOk` and `bytesAreHex` over every (param, arg) pair.
 fn typedArgsOk(params: []const types.ABIParam, args: []const types.StateValue) bool {
     const n = @min(params.len, args.len);
     for (params[0..n], args[0..n]) |p, a| {
         const leaf = state_mod.unwrapFixedArrayLeaf(p.type_name);
         const fixed_array = std.mem.startsWith(u8, std.mem.trim(u8, p.type_name, " "), "FixedArray<");
-        if (!typedArgOk(a, leaf, fixed_array)) return false;
+        if (!typedArgOk(a, leaf, fixed_array) or !bytesAreHex(a)) return false;
     }
     return true;
 }
@@ -3517,8 +3532,11 @@ pub const RunarContract = struct {
         if (signatures.len != prepared.sig_indices.len) {
             return ContractError.SignatureCountMismatch;
         }
-        // Refuse bad late arguments before `prepared` is mutated, so a
-        // mistake can be corrected and finalize retried.
+        // Refuse bad signatures and late arguments before `prepared` is
+        // mutated, so a mistake can be corrected and finalize retried.
+        for (signatures) |sig_hex| {
+            if (!script_utils.isHexBytes(sig_hex)) return ContractError.SignatureNotHex;
+        }
         try self.checkLateArgs(prepared, late_args);
 
         // Splice each external signature into resolved_args at the
