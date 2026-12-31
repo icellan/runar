@@ -160,7 +160,7 @@ class TestPostQuantumWallet:
     def test_spend_valid_sig(self):
         """Deploy, then broadcast a spend carrying a valid ECDSA + WOTS+ pair.
 
-        The node executes the ~10 KB locking script and must accept. Proves the
+        The node executes the ~20 KB locking script and must accept. Proves the
         compiled verifyWOTS accepts an honest signature over the ECDSA
         signature bytes; the signer is this suite's own conftest helper, not an
         independent implementation.

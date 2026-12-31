@@ -153,7 +153,7 @@ describe('PostQuantumWallet', () => {
   });
 
   // The three tests below broadcast a real spending transaction, so the node
-  // executes the ~10 KB locking script. They prove the compiled verifyWOTS
+  // executes the ~20 KB locking script. They prove the compiled verifyWOTS
   // accepts an honest signature and refuses the two forgeries tried here.
   // They do not prove WOTS+ is unforgeable in general, and the signer is this
   // suite's own helpers/crypto.ts, not an independent implementation.

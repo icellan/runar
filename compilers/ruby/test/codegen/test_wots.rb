@@ -54,8 +54,7 @@ class TestWotsCodegen < Minitest::Test
     # WOTS+ verification is dominated by SHA-256 calls inside the chain.
     assert_includes asm, 'OP_SHA256'
 
-    # WOTS+ scripts are large — comments in `compilers/ruby/lib/runar_compiler/codegen`
-    # peg the verifyWOTS script at ~10 KB.
+    # WOTS+ scripts are large: the verifyWOTS goldens are ~20 KB.
     assert_operator artifact.script.length / 2, :>, 5_000,
                     'verifyWOTS should produce a ≥5 KB script'
   end

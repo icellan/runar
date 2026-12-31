@@ -73,7 +73,7 @@ class WotsTest {
     @Test
     void verifyWotsEmitsLargeScript() {
         List<StackOp> ops = captureFullVerifier();
-        // The verifier is roughly ~10 KB of script. Top-level op count is
+        // The verifier is roughly ~20 KB of script. Top-level op count is
         // dominated by 67 chains × 71 ops + verifier scaffolding.
         // Don't assert an exact count here — that's the conformance runner's
         // job — but assert it's clearly in the right ballpark (>4000 ops).
