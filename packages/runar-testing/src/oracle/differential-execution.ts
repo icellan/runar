@@ -229,7 +229,9 @@ export function runDifferentialExecution(opts: DiffExecOptions): DiffExecResult 
     // `isRelaxed: this.flags.strictEncoding !== true` to `@bsv/sdk`, so a bare
     // `new ScriptVM()` runs the script with `fromScriptNum`'s minimal-encoding
     // check DISABLED. This oracle's whole job is to compare source semantics
-    // against what a node does — and a node enforces minimal encoding.
+    // against what a node does — and a node enforces minimal encoding for the
+    // version-1 transactions spends use by default (version > 1 is exempt, see
+    // consensus-spend.ts).
     //
     // Left relaxed, the VM side silently accepts a non-minimal operand (e.g.
     // `1 >> 1` = [0x00] feeding a numeric op) that a real node ABORTS on, so

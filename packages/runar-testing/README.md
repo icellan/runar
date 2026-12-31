@@ -24,11 +24,12 @@ and throws when they disagree or when the script cannot be run
 > funding input. It does not cover the SDK's transaction building or a node's
 > relay policy.
 
-The paths that cover a whole transaction:
+The paths that execute the compiled script, and how much of a transaction each
+covers:
 
 | Path | What it proves | Where |
 |---|---|---|
-| `ScriptVM` | Compiled script bytes execute; **real** `OP_CHECKSIG` (real secp256k1, real BIP-143 sighash) | this package, `src/vm/script-vm.ts` |
+| `ScriptVM` | Compiled script bytes execute; **real** `OP_CHECKSIG` (real secp256k1, real BIP-143 sighash) against a synthetic one-input context, **not** a real transaction | this package, `src/vm/script-vm.ts` |
 | `runDifferentialExecution` | Interpreter and the `@bsv/sdk` engine agree — **on the verdict only** | `src/oracle/differential-execution.ts` |
 | `runStatefulSpend` / `runStatelessSigned` | Real deploy→call→`Spend` with real signatures, **plus** a hand-authored post-spend state pin | `src/oracle/real-crypto-execution.ts`, driven by `conformance/witnesses/real-crypto/*.json` |
 | `MockProvider` deploy/call | Whole-transaction acceptance through the real `Spend` engine | `runar-sdk` — **validation is ON by default** |

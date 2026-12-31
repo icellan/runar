@@ -14,8 +14,9 @@
  * Index 0 is the one sound case: offset 0 is a genuine output boundary, so
  * matching the 34 bytes there forces output 0 to BE that P2PKH.
  *
- * ORACLE. `@bsv/sdk`'s `Spend` — the production interpreter — over a real
- * BIP-143 context. Never `TestContract`: its interpreter clones the same
+ * ORACLE. The compiler's refusal, plus the output serialisation rule checked
+ * on the bytes. This file runs no spend: the contract no longer compiles.
+ * Never `TestContract`: its interpreter clones the same
  * `idx * 34` arithmetic (`interpreter.ts`, `offset = Number(idx * 34n)`), so it
  * would have agreed with the compiler and called the theft valid.
  */
@@ -163,10 +164,10 @@ describe('W2 — the 34-byte stride is not an output boundary', () => {
 });
 
 // ---------------------------------------------------------------------------
-// The spend itself, on the real engine.
+// The contract itself.
 // ---------------------------------------------------------------------------
 
-describe('W2 — PhantomBond.settle on @bsv/sdk Spend', () => {
+describe('W2 — PhantomBond.settle is refused at compile time', () => {
   const compiled = compile(PHANTOM_BOND_SRC, {
     fileName: 'PhantomBond.runar.ts',
     constructorArgs: { bondPKH: BOND_PKH, bondAmount: BigInt(BOND_AMOUNT), count: 0n },

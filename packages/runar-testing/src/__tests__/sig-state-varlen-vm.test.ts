@@ -18,9 +18,10 @@
  * is unspendable. Straight fund loss, and invisible to any test that only
  * round-trips the compiler against itself.
  *
- * These tests run the whole cycle on the real `@bsv/sdk` Script VM with
- * `MockProvider.enableBroadcastValidation()` — a wrong framing fails the spend
- * outright rather than failing an equality check. They are the executed
+ * These tests deploy and spend once on the real `@bsv/sdk` Script VM with
+ * `MockProvider.enableBroadcastValidation()`. The second spend is not executed:
+ * the framing of the continuation the first spend creates is checked on its
+ * bytes. They are the executed
  * companion to `packages/runar-compiler/src/__tests__/sig-state-varlen.test.ts`
  * (Stack-IR / hex assertions) and to the seven-tier byte-identity cases in
  * `packages/runar-compiler/src/__tests__/cross-compiler.test.ts`.
