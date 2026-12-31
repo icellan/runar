@@ -42,7 +42,7 @@ test "auction accepts a higher bid through the real contract" {
     try std.testing.expectEqual(@as(i64, 150), auction.highestBid);
 }
 
-test "auction closes at or after the deadline through the real contract" {
+test "auction closes at or after the close height through the real contract" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
     const auction = Auction.init(runar.ALICE.pubKey, runar.BOB.pubKey, 150, 500);
@@ -52,7 +52,7 @@ test "auction closes at or after the deadline through the real contract" {
 }
 
 // W7: there is no "bid too late" negative any more, and adding one back would
-// be vacuous. bid() reads no preimage field: nLockTime is a spender-chosen
+// be vacuous. bid() reads the input amount, not nLockTime, which is a spender-chosen
 // NOT-BEFORE, so no on-chain assert can prove the deadline has NOT passed.
 // The close() finality guard that replaced it cannot be exercised here either
 // — this tier's mock extractSequence returns a constant — so it is proved

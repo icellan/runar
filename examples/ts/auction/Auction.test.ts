@@ -25,7 +25,7 @@ describe('Auction', () => {
       highestBid,
       deadline: DEADLINE,
     });
-    // Set locktime before deadline (bidding is open)
+    // A locktime below the close height. bid reads the amount, never the locktime.
     auction.setMockPreimage({ locktime: DEADLINE - 1n, amount: POT });
     return auction;
   }

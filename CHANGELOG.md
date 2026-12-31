@@ -50,6 +50,11 @@ keeps the script it was created with. This list is not complete.
   odd number of digits. They returned a digest or number for other bytes. `sha256_finalize` in the Python runtime names its
   limit of 119 remaining bytes (F-0519).
 
+### Examples and preimage-binding suite (F-0851, F-0950)
+
+- Fixed: the Auction examples said that bidding ends at a block height. It does not: a bid is possible until the auctioneer
+  closes, and `deadline` is the first height at which `close` can confirm. Comments only, no script changes (F-0851).
+
 ### All SDKs: spends of `@bindingVariant all` methods use nVersion 2 (F-0901)
 
 - Fixed: every SDK built an `nVersion` 1 transaction for a call to an `@bindingVariant all` method. Nodes do not relay

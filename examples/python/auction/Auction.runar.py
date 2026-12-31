@@ -8,16 +8,16 @@ from runar import (
 class Auction(StatefulSmartContract):
     """On-chain English auction contract.
 
-    Bidders compete by submitting progressively higher bids until a block-height
-    deadline. After the deadline, only the auctioneer can close the auction.
+    Bidders compete by submitting progressively higher bids until the auctioneer
+    closes the auction, which is possible from block height `deadline` on.
 
     Lifecycle:
         1. The auctioneer deploys the contract with themselves as the initial
-           highest bidder, a highest bid of 0, and a block-height deadline.
+           highest bidder, a highest bid of 0, and the earliest close height.
         2. Anyone calls :meth:`bid` to outbid the current leader. Each successful
            bid creates a new UTXO carrying the updated state. Bidding stays open
            for as long as that UTXO is unspent -- see Time enforcement below.
-        3. Once the deadline has passed, the auctioneer calls :meth:`close` to
+        3. From block height `deadline` on, the auctioneer calls :meth:`close` to
            finalize the auction and spend the UTXO.
 
     Stateful mechanics:
@@ -52,7 +52,7 @@ class Auction(StatefulSmartContract):
     auctioneer: Readonly[PubKey]      # Auction creator's public key. Immutable — baked into script.
     highest_bidder: PubKey             # Current highest bidder. Mutable state across transactions.
     highest_bid: Bigint                # Current highest bid in satoshis. Mutable state.
-    deadline: Readonly[Bigint]         # Block height cutoff. Immutable.
+    deadline: Readonly[Bigint]         # First block height at which close can confirm. Immutable.
 
     def __init__(self, auctioneer: PubKey, highest_bidder: PubKey,
                  highest_bid: Bigint, deadline: Bigint):
@@ -94,7 +94,7 @@ class Auction(StatefulSmartContract):
 
     @public
     def close(self, sig: Sig):
-        """Close the auction after the deadline has passed.
+        """Close the auction, from block height `deadline` on.
 
         Non-mutating: the compiler auto-injects ``checkPreimage`` but does NOT
         append a state-continuation output, so the UTXO is fully spent (no
@@ -105,7 +105,7 @@ class Auction(StatefulSmartContract):
         """
         # Verify the caller is the auctioneer
         assert_(check_sig(sig, self.auctioneer))
-        # Enforce that the deadline has passed: nLockTime must be >= deadline
+        # Not before the close height: nLockTime must be >= deadline
         assert_(extract_locktime(self.tx_preimage) >= self.deadline)
         # ...and that the locktime is a block height: consensus reads an nLockTime of
         # 500000000 or more as a Unix timestamp, which passes the height gate above at once.

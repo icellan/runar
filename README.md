@@ -426,7 +426,7 @@ Selected example contracts demonstrate the major contract patterns implemented a
 | [R1K1Wallet](examples/ts/r1-k1-wallet/) | P-256 hardware key with K1 recovery | No | Yes (2 paths) |
 | [Escrow](examples/ts/escrow/) | Multi-party authorization | No | Yes (2 paths) |
 | [Counter](examples/ts/stateful-counter/) | Stateful state machine | Yes | Yes |
-| [Auction](examples/ts/auction/) | Bidding with deadline | Yes | Yes |
+| [Auction](examples/ts/auction/) | Bids until the auctioneer closes, from a set height on | Yes | Yes |
 | [CovenantVault](examples/ts/covenant-vault/) | Spending constraints | No | No |
 | [OraclePriceFeed](examples/ts/oracle-price/) | Rabin signature oracle | No | No |
 | [FungibleToken](examples/ts/token-ft/) | Token with split/merge | Yes | Yes (3 paths) |

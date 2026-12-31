@@ -319,7 +319,7 @@ The contract builds the expected output (8-byte amount followed by the P2PKH scr
 
 ## On-Chain Auction
 
-A stateful auction where bidders can submit increasing bids, and the auctioneer closes the auction after a deadline.
+A stateful auction where bidders can submit increasing bids, and the auctioneer closes it at or after a set block height (`deadline`).
 
 ```typescript
 import {
