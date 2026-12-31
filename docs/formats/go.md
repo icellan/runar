@@ -270,6 +270,8 @@ port of both (N-093).
 | `runar.RabinPubKey` | `RabinPubKey` |
 | `runar.Point` | `Point` |
 
+The script does not check that an `int64` parameter fits 64 bits: every integer is the unbounded signed `bigint`.
+
 Integer literals are plain Go integers (`0`, `42`, `50000`). The parser treats them as `bigint` values (no `n` suffix needed).
 
 ### ByteString literals

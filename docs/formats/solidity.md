@@ -481,6 +481,9 @@ port of both (N-093).
 | `RabinPubKey` | `RabinPubKey` |
 | `Point` | `Point` |
 
+Every integer type is the unbounded signed `bigint`: `uint`, `uint256` and the other widths are not checked. A spender can pass a
+negative or an oversized value for such a parameter, so assert the range you rely on, for example `require(a >= 0);`.
+
 Both Solidity-style names (`int256`, `bool`, `bytes`, `address`) and Rúnar-native names (`bigint`, `boolean`, `ByteString`, `Addr`) are accepted. The parser normalizes to Rúnar types.
 
 ### `Sha256Digest` is not a type name on this surface

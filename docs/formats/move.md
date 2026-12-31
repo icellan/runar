@@ -190,6 +190,11 @@ Unlike TypeScript Runar, Move syntax does not have `++` and `--` operators. Use 
 Rúnar-Move accepts unary `-` and unary `~` on integers, although Move itself has neither on its unsigned integer
 types. They compile to `OP_NEGATE` and `OP_INVERT`, as on the other surfaces.
 
+### Integer Range
+
+Every integer type is the unbounded signed `bigint`: `u64`, `u128`, `u256` and the other widths are not checked. A spender can pass a
+negative or an oversized value for such a parameter, so assert the range you rely on, for example `assert!(a >= 0, 0);`.
+
 ### Operator Precedence
 
 Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Move. `x & mask == 0` groups as

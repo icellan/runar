@@ -221,6 +221,9 @@ port of both (N-093).
 | `runar.Point` | `Point` |
 | `[N]runar.ByteString` | fixed-size array |
 
+Every integer type is the unbounded signed `bigint`: `u8`, `u64` and the other widths are not checked. A spender can pass a
+negative or an oversized value for such a parameter, so assert the range you rely on, for example `runar.assert(a >= 0);`.
+
 ---
 
 ## Conventions

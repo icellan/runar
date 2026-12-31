@@ -276,6 +276,9 @@ port of both (N-093).
 | `RabinPubKey` | `RabinPubKey` |
 | `Point` | `Point` |
 
+Every integer type is the unbounded signed `bigint`: `u64` and the other widths are not checked. A spender can pass a
+negative or an oversized value for such a parameter, so assert the range you rely on, for example `assert!(a >= 0);`.
+
 ### Integer width
 
 `Bigint` is `i64` in `packages/runar-rs`. A Bitcoin Script number is an
