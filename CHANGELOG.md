@@ -242,6 +242,8 @@ keeps the script it was created with. This list is not complete.
   `finalizeCall` such a signature (`error.SignatureNotHex`). Before, only the broadcast failed (F-1743).
 - Fixed: `StatefulSmartContract.setTxPreimage` leaked the earlier preimage. The README now says that the native
   runtime's state bytes are a test format, not the on-chain encoding (F-1742).
+- Fixed: two threads that sign at the same time no longer race on the counter `sdk_oppushtx.sign_count`. It counts the
+  signatures of its own thread now (F-0568).
 - Fixed: a refusal text in `sdk_errors` that is longer than its buffer is cut and ends in `...`. It was empty (F-1730).
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)

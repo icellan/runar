@@ -191,10 +191,11 @@ pub fn computeOpPushTxWithSigHash(
     return computeOpPushTxImpl(allocator, tx_hex, input_index, subscript_hex, satoshis, code_separator_index, sig_hash_type, true);
 }
 
-/// Number of k=1 OP_PUSH_TX ECDSA signatures computed by this process (N-253).
+/// Number of k=1 OP_PUSH_TX ECDSA signatures computed by this thread (N-253).
 /// A test observability hook: it lets a test assert that a code path which
-/// only needs the preimage does not sign. Tests run single-threaded.
-pub var sign_count: usize = 0;
+/// only needs the preimage does not sign. Thread-local, so that contracts used
+/// on two threads do not race on it (F-0568).
+pub threadlocal var sign_count: usize = 0;
 
 /// N-253: `computeOpPushTxWithSigHash` without the k=1 ECDSA signature -- same
 /// arguments, same validation, same preimage bytes. Post-BUG-100 the OP_PUSH_TX

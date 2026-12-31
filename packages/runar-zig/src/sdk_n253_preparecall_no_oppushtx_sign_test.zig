@@ -35,6 +35,15 @@ fn utxoOf(obj: std.json.ObjectMap) types.UTXO {
     };
 }
 
+/// Signs once and reports by how much this thread's counter moved.
+fn signOnce(tx_hex: []const u8, utxo: types.UTXO, counted: *usize) void {
+    const a = std.heap.page_allocator;
+    const before = oppushtx.sign_count;
+    var r = oppushtx.computeOpPushTxWithSigHash(a, tx_hex, 0, utxo.script, utxo.satoshis, -1, 0x41) catch return;
+    r.deinit(a);
+    counted.* = oppushtx.sign_count - before;
+}
+
 test "N-253: stateful prepareCall computes no OP_PUSH_TX signature" {
     const allocator = std.testing.allocator;
     const raw = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, VECTOR_PATH, allocator, .limited(8 * 1024 * 1024));
@@ -94,6 +103,15 @@ test "N-253: stateful prepareCall computes no OP_PUSH_TX signature" {
         try std.testing.expectEqual(b + 1, oppushtx.sign_count);
         try std.testing.expectEqualStrings(full.preimage_hex, only.preimage_hex);
     }
+    // F-0568: another thread's signature is not counted here. The one shared
+    // counter was a data race between two threads that sign.
+    const mine = oppushtx.sign_count;
+    var theirs: usize = 0;
+    const thread = try std.Thread.spawn(.{}, signOnce, .{ tx_hex, cu, &theirs });
+    thread.join();
+    try std.testing.expectEqual(@as(usize, 1), theirs);
+    try std.testing.expectEqual(mine, oppushtx.sign_count);
+
     try std.testing.expectError(
         error.EmptySubscript,
         oppushtx.computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "", 1, -1, 0x41),
