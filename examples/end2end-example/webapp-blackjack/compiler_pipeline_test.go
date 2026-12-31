@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/bsv-blockchain/go-sdk/script"
 	"math/big"
 	"strings"
 	"testing"
@@ -40,7 +41,11 @@ func TestBlackjackCompileRunsTheOptimizers(t *testing.T) {
 		t.Fatalf("odd hex length %d", len(hex))
 	}
 
-	if strings.Contains(hex, "7c7c") {
+	pairs, err := swapPairs(hex)
+	if err != nil {
+		t.Fatalf("decode script: %v", err)
+	}
+	if pairs != 0 {
 		t.Errorf("the emitted script contains OP_SWAP OP_SWAP (7c7c), a no-op pair "+
 			"the peephole pass removes. Its presence means this path went back to "+
 			"hand-rolled LowerToStack + Emit and skipped the optimizers — R-091.\n"+
@@ -48,12 +53,9 @@ func TestBlackjackCompileRunsTheOptimizers(t *testing.T) {
 	}
 }
 
-// A contract with a FixedArray property does not lower at all without pass 3b,
-// so this is the sharpest available check that the pass is in the path.
-func TestBlackjackPathExpandsFixedArrays(t *testing.T) {
-	// The blackjack contract itself has no FixedArray, so assert the property
-	// that would break if 3b were dropped again: compilation succeeds and the
-	// script is substantial rather than a truncated stub.
+// The blackjack contract has no FixedArray, so this says nothing about pass 3b
+// (the next test does); it only catches a truncated script.
+func TestBlackjackScriptIsNotTruncated(t *testing.T) {
 	hex, _, err := compileBlackjackBet(
 		"03"+strings.Repeat("11", 32),
 		"02"+strings.Repeat("22", 32),
@@ -121,5 +123,40 @@ func TestAppPathExpandsFixedArrayProperties(t *testing.T) {
 	}
 	if len(artifact.Script) < 40 {
 		t.Errorf("script is only %d hex chars; the index chain over three elements is larger", len(artifact.Script))
+	}
+}
+
+// swapPairs counts adjacent OP_SWAP instructions.
+func swapPairs(scriptHex string) (int, error) {
+	decoded, err := script.NewFromHex(scriptHex)
+	if err != nil {
+		return 0, err
+	}
+	chunks, err := decoded.Chunks()
+	if err != nil {
+		return 0, err
+	}
+	pairs := 0
+	for i := 1; i < len(chunks); i++ {
+		if chunks[i-1].Op == script.OpSWAP && chunks[i].Op == script.OpSWAP {
+			pairs++
+		}
+	}
+	return pairs, nil
+}
+
+// F-1314: the check above used to search the hex text for "7c7c", which also
+// matches push data and two halves of neighbouring bytes.
+func TestSwapPairsReadsInstructionsNotBytes(t *testing.T) {
+	for scriptHex, want := range map[string]int{
+		"027c7c":     0, // push of the two bytes 7c 7c
+		"017c7c":     0, // push of 7c, then one OP_SWAP
+		"7c7c":       1,
+		"027c7c7c7c": 1,
+	} {
+		got, err := swapPairs(scriptHex)
+		if err != nil || got != want {
+			t.Errorf("swapPairs(%s) = %d, %v; want %d", scriptHex, got, err, want)
+		}
 	}
 }
