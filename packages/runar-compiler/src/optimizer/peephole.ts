@@ -618,12 +618,6 @@ function applyOnePass(ops: StackOp[]): { ops: StackOp[]; changed: boolean } {
       continue;
     }
 
-    // Altstack round-trip elimination is disabled for now.
-    // The safety check (net stack effect = 0) is necessary but not sufficient:
-    // removing DUP+TOALTSTACK shifts items on the main stack, which invalidates
-    // PICK/ROLL depths in the middle ops. Enabling this requires full stack
-    // depth simulation which is future work.
-
     let matched = false;
 
     // Try rules from largest window to smallest
@@ -661,10 +655,3 @@ function applyOnePass(ops: StackOp[]): { ops: StackOp[]; changed: boolean } {
 
   return { ops: result, changed };
 }
-
-// ---------------------------------------------------------------------------
-// Altstack round-trip elimination — DISABLED pending full stack simulation.
-// See plan for details on implementing safe DUP TOALTSTACK <middle> FROMALTSTACK
-// elimination. Requires precise stack depth tracking to avoid corrupting
-// SLH-DSA and EC codegen patterns.
-// ---------------------------------------------------------------------------
