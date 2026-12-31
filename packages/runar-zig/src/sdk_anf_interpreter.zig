@@ -3459,38 +3459,26 @@ test "computeNewState with simple increment" {
     try std.testing.expectEqual(@as(i64, 6), count.int);
 }
 
-test "computeNewState with update_prop and if" {
-    const allocator = std.testing.allocator;
-
-    // Test that update_prop works correctly
-    var props = [_]ANFProperty{
-        .{ .name = "value", .type_name = "int", .readonly = false },
-    };
-    var bindings = [_]ANFBinding{
-        .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .int = 42 } } } },
-        .{ .name = "t1", .value = .{ .update_prop = .{ .name = "value", .value = "t0" } } },
-    };
-    var methods = [_]ANFMethod{
-        .{ .name = "set", .params = &.{}, .body = &bindings, .is_public = true },
-    };
-    const anf = ANFProgram{
-        .contract_name = "Test",
-        .properties = &props,
-        .methods = &methods,
-    };
-
-    var current_state = std.StringHashMap(ANFValue).init(allocator);
-    defer current_state.deinit();
-    try current_state.put("value", .{ .int = 0 });
-
-    var args = std.StringHashMap(ANFValue).init(allocator);
-    defer args.deinit();
-
-    var new_state = try computeNewState(allocator, &anf, "set", current_state, args, &.{});
-    defer new_state.deinit();
-
-    const val = new_state.get("value").?;
-    try std.testing.expectEqual(@as(i64, 42), val.int);
+test "computeNewState with update_prop inside an if" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const anf = try parseANFFromJson(a,
+        \\{"contractName":"Test","properties":[{"name":"value","type":"bigint","readonly":false}],"methods":[
+        \\{"name":"set","isPublic":true,"params":[{"name":"c","type":"boolean"}],"body":[
+        \\{"name":"t0","value":{"kind":"load_param","name":"c"}},
+        \\{"name":"t1","value":{"kind":"if","cond":"t0",
+        \\ "then":[{"name":"t2","value":{"kind":"load_const","value":"42n"}},{"name":"t3","value":{"kind":"update_prop","name":"value","value":"t2"}}],
+        \\ "else":[{"name":"t4","value":{"kind":"load_const","value":"7n"}},{"name":"t5","value":{"kind":"update_prop","name":"value","value":"t4"}}]}}]}]}
+    );
+    for ([_]bool{ true, false }, [_]i64{ 42, 7 }) |c, want| {
+        var current_state = std.StringHashMap(ANFValue).init(a);
+        try current_state.put("value", .{ .int = 0 });
+        var args = std.StringHashMap(ANFValue).init(a);
+        try args.put("c", .{ .boolean = c });
+        const new_state = try computeNewState(a, &anf, "set", current_state, args, &.{});
+        try std.testing.expectEqual(want, new_state.get("value").?.int);
+    }
 }
 
 test "computeNewState returns error for unknown method" {
@@ -3534,11 +3522,11 @@ test "bigint bitwise/shift use script-number byte semantics (truth table)" {
                 else => error.TestUnexpectedResult,
             };
         }
-        fn un(op: []const u8, a: i64) i64 {
+        fn un(op: []const u8, a: i64) !i64 {
             const r = evalUnaryOp(std.testing.allocator, op, .{ .int = a }, "int");
             return switch (r) {
                 .int => |v| v,
-                else => 0,
+                else => error.TestUnexpectedResult,
             };
         }
     };
@@ -3551,9 +3539,13 @@ test "bigint bitwise/shift use script-number byte semantics (truth table)" {
     try std.testing.expectEqual(@as(i64, -127), try H.bin(">>", 255, 1));
 
     // Bitwise NOT flips the operand's script-number bytes.
-    try std.testing.expectEqual(@as(i64, -122), H.un("~", 5)); // NOT -6
-    try std.testing.expectEqual(@as(i64, -32512), H.un("~", 255));
-    try std.testing.expectEqual(@as(i64, 0), H.un("~", 0)); // encode(0) is empty
+    try std.testing.expectEqual(@as(i64, -122), try H.un("~", 5)); // NOT -6
+    try std.testing.expectEqual(@as(i64, -32512), try H.un("~", 255));
+    try std.testing.expectEqual(@as(i64, 0), try H.un("~", 0)); // encode(0) is empty
+    // F-1630: the `0` row passes for an operator that does nothing. These do
+    // not: 300 is 2c 01, inverted d3 fe; -5 is 85, inverted 7a.
+    try std.testing.expectEqual(@as(i64, -32467), try H.un("~", 300));
+    try std.testing.expectEqual(@as(i64, 122), try H.un("~", -5));
 
     // AND/OR/XOR require equal-length operands.
     try std.testing.expectEqual(@as(i64, 1), try H.bin("&", 5, 3));
@@ -4576,6 +4568,40 @@ test "executeOnChainAuthoritative — checkPreimage fails with the wrong preimag
     try std.testing.expectError(StrictError.AssertionFailure, result);
 }
 
+// F-1630: the two tests above use `call(checkPreimage)`, which only a contract
+// that calls checkPreimage itself has. The compiler puts a `check_preimage` node
+// at the start of every stateful method.
+//
+// Proves: with real crypto that node does not accept a wrong preimage, and
+// without it the node is mocked. Does NOT prove that a right preimage is
+// accepted: the interpreter does not bind the caller's `txPreimage`, so it
+// refuses that one too.
+test "executeOnChainAuthoritative — the compiler's check_preimage node never accepts a wrong preimage" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const anf = try parseANFFromJson(a,
+        \\{"contractName":"C","properties":[{"name":"value","type":"bigint","readonly":false}],"methods":[
+        \\{"name":"m","isPublic":true,"params":[{"name":"txPreimage","type":"SigHashPreimage"}],"body":[
+        \\{"name":"t0","value":{"kind":"load_param","name":"txPreimage"}},
+        \\{"name":"t1","value":{"kind":"check_preimage","preimage":"t0"}},
+        \\{"name":"t2","value":{"kind":"assert","value":"t1"}},
+        \\{"name":"t3","value":{"kind":"load_const","value":"1n"}},
+        \\{"name":"t4","value":{"kind":"update_prop","name":"value","value":"t3"}}]}]}
+    );
+    try std.testing.expect(anf.methods[0].body[1].value == .check_preimage);
+    var state = std.StringHashMap(ANFValue).init(a);
+    try state.put("value", .{ .int = 0 });
+    var args = std.StringHashMap(ANFValue).init(a);
+    try args.put("txPreimage", .{ .bytes = "01020304" });
+    try std.testing.expectError(StrictError.AssertionFailure, executeOnChainAuthoritative(
+        a, &anf, "m", state, args, &.{},
+        .{ .sighash = deterministicSighash() },
+    ));
+    const mocked = try executeStrict(a, &anf, "m", state, args, &.{});
+    try std.testing.expectEqual(@as(i64, 1), mocked.state.get("value").?.int);
+}
+
 test "executeOnChainAuthoritative — lenient + strict modes still mock checkSig" {
     // Sanity check: lenient and strict (without real_crypto) MUST keep
     // mocking checkSig so the existing 35-test SDK test surface doesn't
@@ -4775,11 +4801,9 @@ test "executeOnChainAuthoritative — checkMultiSig 1-of-2 aborts (NULLFAIL) whe
     try std.testing.expectError(StrictError.ScriptNumberError, result);
 }
 
-test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects non-array sig arg" {
-    // Defensive: if a caller passes a `bytes` value where multisig expects
-    // an `array`, the helper must return false (closed) rather than
-    // mock-pass. Mirrors the TS reference at `verifyMultiSig` which also
-    // rejects non-Array sig/pk shapes.
+test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects an empty signature" {
+    // An empty signature is a well-formed "no": the check gives false, with no
+    // NULLFAIL abort. The non-array arms are tested below (F-1630).
     const allocator = std.testing.allocator;
     const anf = buildMultiSigGuardAnf();
     const sighash = deterministicSighash();
@@ -4792,10 +4816,6 @@ test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects non-arra
     const pk0_hex = try hexEncode(allocator, &pub0.bytes);
     defer allocator.free(pk0_hex);
 
-    // Bypass the array_literal binding by overriding `sigsArr` directly in
-    // the env after method-param load. The simplest way: pass empty bytes
-    // for sig0 so the array_literal still produces an ANFValue.array, but
-    // the inner verifyEcdsaReal call rejects an empty hex sig.
     var current_state = std.StringHashMap(ANFValue).init(allocator);
     defer current_state.deinit();
     try current_state.put("value", .{ .int = 0 });
@@ -4811,6 +4831,19 @@ test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects non-arra
         .{ .sighash = sighash },
     );
     try std.testing.expectError(StrictError.AssertionFailure, result);
+}
+
+test "F-1630: verifyMultiSigReal refuses a signature or key operand that is not an array" {
+    const allocator = std.testing.allocator;
+    const empty = [_]ANFValue{};
+    const list = ANFValue{ .array = &empty };
+    const bytes = ANFValue{ .bytes = "" };
+    const sighash = deterministicSighash();
+    try std.testing.expectEqual(@as(?bool, false), verifyMultiSigReal(allocator, bytes, list, sighash));
+    try std.testing.expectEqual(@as(?bool, false), verifyMultiSigReal(allocator, list, bytes, sighash));
+    try std.testing.expectEqual(@as(?bool, false), verifyMultiSigReal(allocator, anf_none, anf_none, sighash));
+    // Control: with two arrays, 0-of-0 is true, so the shape made the answers false.
+    try std.testing.expectEqual(@as(?bool, true), verifyMultiSigReal(allocator, list, list, sighash));
 }
 
 test "numeric consumers reject non-minimal threaded operands (fRequireMinimal)" {

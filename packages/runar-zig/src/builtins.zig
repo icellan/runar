@@ -3184,6 +3184,20 @@ fn expectSlhExactSigLength(
     try std.testing.expect(!verify_fn(message, sig[0 .. sig.len - 1], pk));
 }
 
+test "F-1630: SLH-DSA verify rejects a public key of the wrong length" {
+    const a = std.testing.allocator;
+    const pk = try decodeEmbeddedHexAlloc(a, @embedFile("fixtures/slh-sha2-128f-pk.hex"));
+    defer a.free(pk);
+    const sig = try decodeEmbeddedHexAlloc(a, @embedFile("fixtures/slh-sha2-128f-sig.hex"));
+    defer a.free(sig);
+    try std.testing.expect(verifySLHDSA_SHA2_128f("128f", sig, pk));
+    try std.testing.expect(!verifySLHDSA_SHA2_128f("128f", sig, pk[0 .. pk.len - 1]));
+    try std.testing.expect(!verifySLHDSA_SHA2_128f("128f", sig, ""));
+    const long = try std.mem.concat(a, u8, &.{ pk, &[_]u8{0} });
+    defer a.free(long);
+    try std.testing.expect(!verifySLHDSA_SHA2_128f("128f", sig, long));
+}
+
 test "F-232: SLH-DSA verify rejects trailing or truncated signatures (128s ACVP, 128f)" {
     const a = std.testing.allocator;
     {
@@ -3338,7 +3352,8 @@ test "checkSig refuses non-canonical DER INTEGERs shorter than 32 bytes (F-242)"
     try std.testing.expect(found_short > 0 and found_pad > 0);
 }
 
-test "non-SLH PQ stubs still fail closed" {
+// F-1630: neither function is a stub. These are real verifiers given junk.
+test "verifyRabinSig and verifyWOTS reject malformed input" {
     try std.testing.expect(!verifyRabinSig("msg", "sig", "pad", ""));
     try std.testing.expect(!verifyWOTS("msg", "sig", "pub"));
 }
