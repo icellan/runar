@@ -590,6 +590,8 @@ The message must be a string literal. The compiler refuses any other second argu
 
 `assert` compiles to `OP_VERIFY` (or the condition is left on the stack if it is the final statement).
 
+A comparison without `assert` checks nothing. The compiler refuses `a == b;` as a statement, in every format: `comparison has no effect; did you mean assert(a == b)?`.
+
 ### Return (private methods only)
 
 ```typescript

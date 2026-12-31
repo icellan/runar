@@ -175,7 +175,7 @@ const POSITIVE: Array<[string, string, string, string]> = [
   ['rb `42`', 'Disc.runar.rb', rb('42\n    assert true', RB_HELPER), '012a517777'],
   ['rb `true`', 'Disc.runar.rb', rb('true\n    assert true', RB_HELPER), '51517777'],
   ['py `(self._check(x))`', 'Disc.runar.py', py('(self._check(x))'), '76009d5177'],
-  ['py `not self._check(x) == x`', 'Disc.runar.py', py('not self._check(x) == x'), '7676009d7c9c915177'],
+  ['py `not within(x, 1, 5)`', 'Disc.runar.py', py('not within(x, 1, 5)'), '5155a5915177'],
   ['py `-x`', 'Disc.runar.py', py('-x'), '8f5177'],
   ['py `42`', 'Disc.runar.py', py('42'), '012a517777'],
   ['py `True`', 'Disc.runar.py', py('True'), '51517777'],

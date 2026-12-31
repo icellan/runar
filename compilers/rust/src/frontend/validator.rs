@@ -1838,6 +1838,18 @@ fn validate_index_assignment_target(
     }
 }
 
+/// A comparison whose result is lost when `e` is a statement, also under `!`
+/// or at the end of `&&` / `||` (F-0717).
+fn drops_comparison(e: &Expression) -> bool {
+    match e {
+        Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, right, .. } => drops_comparison(right),
+        Expression::BinaryExpr { op, .. } => matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe | BinaryOp::Lt
+            | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge),
+        Expression::UnaryExpr { op: UnaryOp::Not, operand, .. } => drops_comparison(operand),
+        _ => false,
+    }
+}
+
 fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
     match stmt {
         Statement::VariableDecl { name, var_type, init, .. } => {
@@ -1930,7 +1942,7 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             }
         }
         Statement::ExpressionStatement { expression, source_location } => {
-            // F-0717: Go, Java and Zig refuse `a == b;` themselves.
+            // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
             let condition = match expression {
                 Expression::BinaryExpr { op, .. } => matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe | BinaryOp::Lt
                     | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::And | BinaryOp::Or),
@@ -1939,7 +1951,9 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             };
             let file = source_location.file.to_ascii_lowercase();
             let host_refuses = [".runar.go", ".runar.java", ".runar.zig"].iter().any(|x| file.ends_with(x));
-            if condition && host_refuses {
+            if drops_comparison(expression) {
+                errors.push(Diagnostic::error("comparison has no effect; did you mean assert(a == b)?", Some(source_location.clone())));
+            } else if condition && host_refuses {
                 errors.push(Diagnostic::error("a condition used as a statement checks nothing: assert it or remove it", Some(source_location.clone())));
             }
             validate_expression(expression, errors);

@@ -748,6 +748,21 @@ fn utf16Len(s: []const u8) usize {
     return n;
 }
 
+/// A comparison whose result is lost when `expr` is a statement, also under `!`
+/// or at the end of `&&` / `||` (F-0717).
+fn dropsComparison(expr: Expression) bool {
+    return switch (expr) {
+        .binary_op => |b| switch (b.op) {
+            .eq, .neq, .lt, .gt, .lte, .gte => true,
+            .and_op, .or_op => dropsComparison(b.right),
+            else => false,
+        },
+        .unary_op => |u| u.op == .not and dropsComparison(u.operand),
+        else => false,
+    };
+}
+
+/// F-0717: refuses a condition used as a statement.
 /// N-429: hex-format check for every ByteString literal in a method body,
 /// mirroring the TS `validateExpression` walk. `asm(...)` calls are skipped:
 /// their body literal is validated by `checkAsmCall` under its own messages.
@@ -758,7 +773,7 @@ fn walkStatementForHex(
 ) !void {
     switch (stmt) {
         .expr_stmt => |e| {
-            // F-0717: Go, Java and Zig refuse `a == b;` themselves.
+            // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
             const condition = switch (e.expr) {
                 .binary_op => |b| switch (b.op) {
                     .eq, .neq, .lt, .gt, .lte, .gte, .and_op, .or_op => true,
@@ -769,7 +784,11 @@ fn walkStatementForHex(
             };
             const host_refuses = if (e.source_loc) |l| std.ascii.endsWithIgnoreCase(l.file, ".runar.go") or
                 std.ascii.endsWithIgnoreCase(l.file, ".runar.java") or std.ascii.endsWithIgnoreCase(l.file, ".runar.zig") else false;
-            if (condition and host_refuses) try errors.append(allocator, .{
+            if (dropsComparison(e.expr)) try errors.append(allocator, .{
+                .message = "comparison has no effect; did you mean assert(a == b)?",
+                .location = e.source_loc,
+                .severity = .@"error",
+            }) else if (condition and host_refuses) try errors.append(allocator, .{
                 .message = "a condition used as a statement checks nothing: assert it or remove it",
                 .location = e.source_loc,
                 .severity = .@"error",
@@ -976,7 +995,10 @@ fn validateConstructor(
     // As in the six other tiers. A loop header (`i < k--`) is judged only here:
     // `ForStmt` keeps its start and bound as integers, so the check below
     // cannot see a write in them.
-    for (ctor.body) |stmt| try validateStatement(allocator, contract, stmt, errors);
+    for (ctor.body) |stmt| {
+        try validateStatement(allocator, contract, stmt, errors);
+        try walkStatementForHex(allocator, stmt, errors);
+    }
 
     try validateConstructorSlotBijection(allocator, contract, errors);
     try checkIgnoredConstructorWrites(allocator, contract, errors);

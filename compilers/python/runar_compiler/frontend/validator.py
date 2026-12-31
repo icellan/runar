@@ -1268,9 +1268,11 @@ class _ValidationContext:
         elif isinstance(stmt, ForStmt):
             self._validate_for_statement(stmt)
         elif isinstance(stmt, ExpressionStmt):
-            # F-0717: Go, Java and Zig refuse `a == b;` themselves.
+            # F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
             e = stmt.expr
-            if stmt.source_location.file.lower().endswith((".runar.go", ".runar.java", ".runar.zig")) and (
+            if _drops_comparison(e):
+                self._add_error("comparison has no effect; did you mean assert(a == b)?", loc=stmt.source_location)
+            elif stmt.source_location.file.lower().endswith((".runar.go", ".runar.java", ".runar.zig")) and (
                 (isinstance(e, BinaryExpr) and e.op in ("===", "!==", "<", "<=", ">", ">=", "&&", "||"))
                 or (isinstance(e, UnaryExpr) and e.op == "!")
             ):
@@ -1761,6 +1763,18 @@ def _ends_with_assert(body: list[Statement]) -> bool:
         return then_ends and else_ends
 
     return False
+
+
+def _drops_comparison(e: Expression) -> bool:
+    """A comparison whose result is lost when ``e`` is a statement, also under
+    ``!`` or at the end of ``&&`` / ``||`` (F-0717)."""
+    if isinstance(e, UnaryExpr):
+        return e.op == "!" and _drops_comparison(e.operand)
+    if not isinstance(e, BinaryExpr):
+        return False
+    if e.op in ("&&", "||"):
+        return _drops_comparison(e.right)
+    return e.op in ("===", "!==", "<", "<=", ">", ">=")
 
 
 def _is_assert_call(expr: Expression | None) -> bool:

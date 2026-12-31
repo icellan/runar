@@ -626,8 +626,12 @@ keeps the script it was created with. This list is not complete.
 
 ### Compilers: syntax the host language refuses is refused (F-0717)
 
-- **BREAKING (`.runar.go`, `.runar.java`, `.runar.zig`): a condition used as a statement is a compile error:** `a == b;`,
-  `a > 0;`, `!ok;`, `a && b;`. The compilers dropped the result, so a forgotten assertion compiled without the check.
+- **BREAKING: a comparison used as a statement is a compile error in every format:** `a == b;`, `a < b;`, `!(a == b);`,
+  `ok && a == b;`. The error is `comparison has no effect; did you mean assert(a == b)?`. The compilers dropped the
+  result, so a forgotten assertion compiled without the check. The last expression of a Rust, Move or Ruby helper is its
+  return value and still compiles.
+- **BREAKING (`.runar.go`, `.runar.java`, `.runar.zig`): any other condition used as a statement is a compile error:**
+  `!ok;`, `a && b;`.
 - **BREAKING (`.runar.go`): a line cannot start with an operator, `(`, `[` or `.` that continues the line above.** Go
   ends the statement at the line break. For `b := a` with `- 1` below it, TypeScript, Rust, Ruby and Zig compiled `a - 1`
   and Go, Python and Java compiled `a`. Two statements on one line need a `;`, and `~a` is refused (Go spells it `^a`).

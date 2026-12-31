@@ -1363,6 +1363,23 @@ export class Neg extends SmartContract {
 `,
   },
   {
+    // F-0717: on every surface.
+    target: 'comparison has no effect; did you mean assert(a == b)?',
+    name: 'unused-comparison',
+    fileName: 'Unused.runar.ts',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+class Unused extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(a: bigint) {
+    a === this.k;
+    assert(a > 0n);
+  }
+}
+`,
+  },
+  {
     // F-0717: only on the surfaces whose own compiler refuses it.
     target: 'a condition used as a statement checks nothing',
     name: 'unused-condition',
@@ -1378,7 +1395,8 @@ pub const Unused = struct {
     }
 
     pub fn unlock(self: *const Unused, a: i64) void {
-        a == self.k;
+        const ok = a == self.k;
+        !ok;
         runar.assert(a > 0);
     }
 };

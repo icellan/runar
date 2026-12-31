@@ -1535,6 +1535,16 @@ module RunarCompiler
       # Statement validation (private)
       # -------------------------------------------------------------------
 
+      # A comparison whose result is lost when `e` is a statement, also under `!`
+      # or at the end of `&&` / `||` (F-0717).
+      def drops_comparison?(e)
+        return e.op == "!" && drops_comparison?(e.operand) if e.is_a?(UnaryExpr)
+        return false unless e.is_a?(BinaryExpr)
+        return drops_comparison?(e.right) if %w[&& ||].include?(e.op)
+
+        %w[=== !== < <= > >=].include?(e.op)
+      end
+
       def validate_statement(stmt)
         case stmt
         when VariableDeclStmt
@@ -1556,9 +1566,11 @@ module RunarCompiler
         when ForStmt
           validate_for_statement(stmt)
         when ExpressionStmt
-          # F-0717: Go, Java and Zig refuse `a == b;` themselves.
+          # F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
           e = stmt.expr
-          if stmt.source_location&.file.to_s.downcase.end_with?(".runar.go", ".runar.java", ".runar.zig") &&
+          if drops_comparison?(e)
+            add_error("comparison has no effect; did you mean assert(a == b)?", loc: stmt.source_location)
+          elsif stmt.source_location&.file.to_s.downcase.end_with?(".runar.go", ".runar.java", ".runar.zig") &&
              ((e.is_a?(BinaryExpr) && %w[=== !== < <= > >= && ||].include?(e.op)) ||
               (e.is_a?(UnaryExpr) && e.op == "!"))
             add_error("a condition used as a statement checks nothing: assert it or remove it", loc: stmt.source_location)

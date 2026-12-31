@@ -1558,6 +1558,17 @@ public final class Validate {
         // Statements
         // --------------------------------------------------------------
 
+        /** A comparison whose result is lost when {@code e} is a statement, also under {@code !}
+         * or at the end of {@code &&} / {@code ||} (F-0717). */
+        private static boolean dropsComparison(Expression e) {
+            if (e instanceof UnaryExpr u) return u.op() == Expression.UnaryOp.NOT && dropsComparison(u.operand());
+            return e instanceof BinaryExpr b && switch (b.op()) {
+                case EQ, NEQ, LT, LE, GT, GE -> true;
+                case AND, OR -> dropsComparison(b.right());
+                default -> false;
+            };
+        }
+
         private void validateStatement(Statement s) {
             if (s instanceof VariableDeclStatement v) {
                 if (v.type() instanceof FixedArrayType) {
@@ -1585,7 +1596,7 @@ public final class Validate {
             } else if (s instanceof ForStatement f) {
                 validateForStatement(f);
             } else if (s instanceof ExpressionStatement e) {
-                // F-0717: Go, Java and Zig refuse `a == b;` themselves.
+                // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
                 boolean condition = e.expression() instanceof BinaryExpr b
                     ? switch (b.op()) {
                         case EQ, NEQ, LT, LE, GT, GE, AND, OR -> true;
@@ -1593,7 +1604,9 @@ public final class Validate {
                     }
                     : e.expression() instanceof UnaryExpr u && u.op() == Expression.UnaryOp.NOT;
                 String file = e.sourceLocation() == null ? "" : e.sourceLocation().file().toLowerCase(java.util.Locale.ROOT);
-                if (condition && (file.endsWith(".runar.go") || file.endsWith(".runar.java") || file.endsWith(".runar.zig"))) {
+                if (dropsComparison(e.expression())) {
+                    error("comparison has no effect; did you mean assert(a == b)?", e.sourceLocation());
+                } else if (condition && (file.endsWith(".runar.go") || file.endsWith(".runar.java") || file.endsWith(".runar.zig"))) {
                     error("a condition used as a statement checks nothing: assert it or remove it", e.sourceLocation());
                 }
                 validateExpression(e.expression());

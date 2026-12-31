@@ -228,7 +228,7 @@ class Disc(SmartContract):
 describe('N-053 .runar.py statements are lowered or refused, never skipped', () => {
   const pyTwins: Array<[string, string]> = [
     ['(self._check(x))', '(this.check(x));'],
-    ['not self._check(x) == x', '!(this.check(x) === x);'],
+    ['not within(x, 1, 5)', '!within(x, 1n, 5n);'],
     ['-x', '-x;'],
     ['42', '42n;'],
     ['True', 'true;'],

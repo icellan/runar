@@ -1444,6 +1444,23 @@ func isAssertCall(expr Expression) bool {
 // Statement validation
 // ---------------------------------------------------------------------------
 
+// dropsComparison reports a comparison whose result is lost when e is a
+// statement, also under `!` or at the end of `&&` / `||` (F-0717).
+func dropsComparison(e Expression) bool {
+	switch x := e.(type) {
+	case BinaryExpr:
+		switch x.Op {
+		case "===", "!==", "<", "<=", ">", ">=":
+			return true
+		case "&&", "||":
+			return dropsComparison(x.Right)
+		}
+	case UnaryExpr:
+		return x.Op == "!" && dropsComparison(x.Operand)
+	}
+	return false
+}
+
 // isCondition reports a comparison, `&&`, `||` or `!` (F-0717).
 func isCondition(e Expression) bool {
 	switch x := e.(type) {
@@ -1492,8 +1509,10 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 	case ForStmt:
 		ctx.validateForStatement(s)
 	case ExpressionStmt:
-		// F-0717: Go, Java and Zig refuse `a == b;` themselves.
-		if hostRefusesUnusedValue(s.SourceLocation.File) && isCondition(s.Expr) {
+		// F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
+		if dropsComparison(s.Expr) {
+			ctx.addErrorWithLoc("comparison has no effect; did you mean assert(a == b)?", &s.SourceLocation)
+		} else if hostRefusesUnusedValue(s.SourceLocation.File) && isCondition(s.Expr) {
 			ctx.addErrorWithLoc("a condition used as a statement checks nothing: assert it or remove it", &s.SourceLocation)
 		}
 		ctx.validateExpression(s.Expr)

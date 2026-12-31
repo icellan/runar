@@ -1177,7 +1177,16 @@ function validateAsmUsage(method: MethodNode, ctx: ValidationContext): void {
 // Statement validation
 // ---------------------------------------------------------------------------
 
+const UNUSED_COMPARISON = 'comparison has no effect; did you mean assert(a == b)?';
 const UNUSED_CONDITION = 'a condition used as a statement checks nothing: assert it or remove it';
+
+/** A comparison whose result is lost when `e` is a statement, also under `!` or at the end of `&&` / `||` (F-0717). */
+function dropsComparison(e: Expression): boolean {
+  if (e.kind === 'unary_expr') return e.op === '!' && dropsComparison(e.operand);
+  if (e.kind !== 'binary_expr') return false;
+  if (e.op === '&&' || e.op === '||') return dropsComparison(e.right);
+  return ['===', '!==', '<', '<=', '>', '>='].includes(e.op);
+}
 
 /** A comparison, `&&`, `||` or `!` (F-0717). */
 function isCondition(e: Expression): boolean {
@@ -1210,8 +1219,10 @@ function validateStatement(stmt: Statement, ctx: ValidationContext): void {
       break;
 
     case 'expression_statement':
-      // F-0717: Go, Java and Zig refuse `a == b;` themselves.
-      if (/\.runar\.(go|java|zig)$/i.test(stmt.sourceLocation.file) && isCondition(stmt.expression)) {
+      // F-0717: Go, Java and Zig refuse `!ok;` and `p && q;` themselves.
+      if (dropsComparison(stmt.expression)) {
+        ctx.errors.push(makeDiagnostic(UNUSED_COMPARISON, 'error', stmt.sourceLocation));
+      } else if (/\.runar\.(go|java|zig)$/i.test(stmt.sourceLocation.file) && isCondition(stmt.expression)) {
         ctx.errors.push(makeDiagnostic(UNUSED_CONDITION, 'error', stmt.sourceLocation));
       }
       validateExpression(stmt.expression, ctx);
