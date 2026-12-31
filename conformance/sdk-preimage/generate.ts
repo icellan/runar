@@ -366,7 +366,7 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     but(right, 'one byte of the preimage changed', 'assert', { preimage: patch(p, 0, '02'), sighash: right.sighash }),
     but(right, 'the last byte of the preimage missing', 'assert', { preimage: p.slice(0, -2), sighash: right.sighash }),
     but(right, 'an integer instead of the preimage', 'assert', { args: { txPreimage: BigInt(SATS) } }),
-    { ...right, name: 'no preimage', args: noPreimage, refused: 'assert' },
+    { ...right, name: 'no preimage', args: noPreimage, refused: 'assert' as const },
     but(right, 'sighash type SINGLE|FORKID|ANYONECANPAY', 'assert', { preimage: patch(p, -4, 'c3000000') }),
     but(right, 'a state value of the caller differs', 'state', { state: { count: 6n } }),
     but(right, 'a boolean of the caller differs', 'state', { state: { flag: false } }),
@@ -413,7 +413,7 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     but(right, 'the whole locking script', 'script', { preimage: withScript(p, script) }),
     but(right, 'a byte between the code and the state', 'script', { preimage: withScript(p, `${code}61${tail}`) }),
     { ...signedFor(rightSigned, withScript(signed.preimage, scriptOf(signed.preimage).replaceAll(pubKey, otherKey))),
-      name: 'the script of another owner, signed by the owner of the call', refused: 'script' },
+      name: 'the script of another owner, signed by the owner of the call', refused: 'script' as const },
   ].map((c) => (c.name === 'a method with a continuation' ? { ...c, refused: 'continuation' as const } : c));
 
   return {

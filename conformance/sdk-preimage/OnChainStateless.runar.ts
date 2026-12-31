@@ -26,6 +26,7 @@ export class OnChainStateless extends SmartContract {
 
   // No argument is the preimage, so the interpreters cannot compare its script.
   public assembled(head: ByteString, tail: ByteString) {
+    // @ts-expect-error tsc wants a SigHashPreimage; Rúnar takes any ByteString
     assert(checkPreimage(cat(head, tail)));
     assert(this.limit === 5n);
   }
@@ -100,6 +101,7 @@ export class OnChainStateless extends SmartContract {
   public checkedAndAssembled(preimage: SigHashPreimage, head: ByteString, tail: ByteString) {
     assert(checkPreimage(preimage));
     assert(this.limit === 5n);
+    // @ts-expect-error tsc wants a SigHashPreimage; Rúnar takes any ByteString
     assert(checkPreimage(cat(head, tail)));
     assert(this.owner !== '00');
   }
