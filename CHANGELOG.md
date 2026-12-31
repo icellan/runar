@@ -44,6 +44,12 @@ keeps the script it was created with. This list is not complete.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
 
+### Native contract tests: the runtimes refuse more of what the script refuses
+
+- Fixed: the hash, `bin2num` and `reverse_bytes` builtins of the Ruby runtime refuse a String that is not hex or has an
+  odd number of digits. They returned a digest or number for other bytes. `sha256_finalize` in the Python runtime names its
+  limit of 119 remaining bytes (F-0519).
+
 ### All SDKs: spends of `@bindingVariant all` methods use nVersion 2 (F-0901)
 
 - Fixed: every SDK built an `nVersion` 1 transaction for a call to an `@bindingVariant all` method. Nodes do not relay

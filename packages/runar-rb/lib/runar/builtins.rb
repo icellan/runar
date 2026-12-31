@@ -168,8 +168,8 @@ module Runar
     # Use the SHA-256 IV as state for the first block:
     #   6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19
     def sha256_compress(state, block)
-      state_bytes = [state].pack('H*')
-      block_bytes = [block].pack('H*')
+      state_bytes = Builtins._decode_hex('sha256_compress: state', state)
+      block_bytes = Builtins._decode_hex('sha256_compress: block', block)
 
       raise ArgumentError, "state must be 32 bytes, got #{state_bytes.bytesize}" unless state_bytes.bytesize == 32
       raise ArgumentError, "block must be 64 bytes, got #{block_bytes.bytesize}" unless block_bytes.bytesize == 64
@@ -236,7 +236,7 @@ module Runar
     # unprocessed trailing message bytes (0-119 bytes). msg_bit_len is the
     # total message length in bits across all blocks. Returns a 32-byte hex string.
     def sha256_finalize(state, remaining, msg_bit_len)
-      remaining_bytes = [remaining].pack('H*')
+      remaining_bytes = Builtins._decode_hex('sha256_finalize: remaining', remaining)
       # The compiled script's two-block path pads to 120 bytes and aborts on a
       # longer tail; a truncated digest here would never match it (F-142).
       if remaining_bytes.bytesize > 119
@@ -370,9 +370,19 @@ module Runar
       out.pack('V8')
     end
 
+    # Decode a hex String. pack('H*') alone accepts an odd digit or any other
+    # character and returns bytes for it (F-0519), so the hex is checked first.
+    def self._decode_hex(name, hex)
+      unless hex.is_a?(String) && hex.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+        raise ArgumentError, "#{name}: expected an even number of hex digits, got #{hex.inspect[0, 80]}"
+      end
+
+      [hex].pack('H*')
+    end
+
     def self._hex_to_bytes(h)
       return h if h.is_a?(String) && h.encoding == Encoding::ASCII_8BIT
-      return [h].pack('H*') if h.is_a?(String)
+      return _decode_hex('blake3', h) if h.is_a?(String)
       h.to_s
     end
 
@@ -400,7 +410,7 @@ module Runar
 
     # SHA-256 hash. Input and output are hex-encoded strings.
     def sha256(data)
-      raw = [data].pack('H*')
+      raw = Builtins._decode_hex('sha256', data)
       Digest::SHA256.hexdigest(raw)
     end
 
@@ -413,7 +423,7 @@ module Runar
 
     # RIPEMD-160 hash. Input and output are hex-encoded strings.
     def ripemd160(data)
-      raw = [data].pack('H*')
+      raw = Builtins._decode_hex('ripemd160', data)
       Digest::RMD160.hexdigest(raw)
     end
 
@@ -749,7 +759,7 @@ module Runar
         raise ArgumentError, "reverseBytes: input of #{data.length / 2} bytes exceeds the 520-byte limit; the script aborts"
       end
 
-      [data].pack('H*').reverse.unpack1('H*')
+      Builtins._decode_hex('reverse_bytes', data).reverse.unpack1('H*')
     end
 
     # Convert an integer to a little-endian sign-magnitude hex string
@@ -789,7 +799,7 @@ module Runar
     def bin2num(data)
       return 0 if data.nil? || data.empty?
 
-      raw = [data].pack('H*')
+      raw = Builtins._decode_hex('bin2num', data)
       bytes = raw.bytes
       return 0 if bytes.empty?
 

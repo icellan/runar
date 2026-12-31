@@ -527,10 +527,15 @@ def sha256_finalize(state: bytes, remaining: bytes, msg_bit_len: int) -> bytes:
         Final 32-byte SHA-256 digest.
 
     Raises:
-        ValueError: if msg_bit_len is outside [0, 2^64) (GK-BUG-013) or is not
+        ValueError: if remaining is longer than 119 bytes (F-142), or if
+            msg_bit_len is outside [0, 2^64) (GK-BUG-013) or is not
             8 * len(remaining) plus a multiple of 512 (F-0389). The compiled
             script refuses both.
     """
+    # The compiled script's two-block path pads to 120 bytes and aborts on a
+    # longer tail (F-142).
+    if len(remaining) > 119:
+        raise ValueError(f"sha256Finalize: remaining must be 0-119 bytes, got {len(remaining)}")
     # GK-BUG-013: the compiled script requires the 9th byte of msgBitLen's
     # 9-byte OP_NUM2BIN form to be 0x00, i.e. 0 <= msg_bit_len < 2^64.
     if not 0 <= msg_bit_len < 1 << 64:
