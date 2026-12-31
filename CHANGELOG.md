@@ -180,6 +180,7 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING:** `TestContract` rejects a call that would commit a state number of magnitude 2^63 or more, which the
   contract's 8-byte state word cannot hold. An `interpreterOnly` call used to succeed. A call that runs the script
   now reports the same rejection through `ScriptNotExecutedError` (F-1683).
+- **Fuzzer renderers spell the same contract in every format.** Property initializers are no longer passed to `super(...)` or dropped (Go and Rust get a private `init()`, Python and Ruby property defaults), byte-string literals use the hex form each frontend accepts, leaf types come from their declarations in the Java and Zig renderers, and the Go, Rust and Zig renderers now throw on a ternary instead of emitting source their frontends cannot parse (F-1766).
 
 ### End-to-end examples: PriceBet and Blackjack apps and demos
 
