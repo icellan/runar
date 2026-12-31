@@ -119,7 +119,13 @@ type GameState struct {
 	LastAudit *AuditData  `json:"-"`
 }
 
-func main() {
+// maxBodyBytes caps every request body: they carry a few short fields.
+const maxBodyBytes = 1 << 16
+
+// newServer is the server main listens with: every route, with the body cap and
+// the connection deadlines the PriceBet webapp has (F-1744). The write deadline
+// is longer because one handler makes many node calls.
+func newServer(port string) *http.Server {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/new-game", handleNewGame)
@@ -143,12 +149,23 @@ func main() {
 		w.Write(data)
 	})
 
+	return &http.Server{
+		Addr:              ":" + port,
+		Handler:           http.MaxBytesHandler(mux, maxBodyBytes),
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 15 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       time.Minute,
+	}
+}
+
+func main() {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8081"
 	}
 
-	srv := &http.Server{Addr: ":" + port, Handler: mux}
+	srv := newServer(port)
 
 	go func() {
 		sigCh := make(chan os.Signal, 1)

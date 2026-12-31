@@ -211,6 +211,24 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// maxGameBodyBytes caps the bodies of the game endpoints, which carry a few
+// short strings (F-1744).
+const maxGameBodyBytes = 1 << 16
+
+func decodeCapped(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGameBodyBytes)).Decode(v)
+}
+
+// tooLarge answers 413 when err says the body cap was hit.
+func tooLarge(w http.ResponseWriter, err error) bool {
+	var maxErr *http.MaxBytesError
+	if !errors.As(err, &maxErr) {
+		return false
+	}
+	jsonError(w, fmt.Sprintf("request body exceeds %d bytes", maxErr.Limit), http.StatusRequestEntityTooLarge)
+	return true
+}
+
 func handleInit(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
@@ -229,7 +247,9 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Lang string `json:"lang"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if tooLarge(w, decodeCapped(w, r, &req)) {
+		return
+	}
 
 	game.mu.Lock()
 	defer game.mu.Unlock()
@@ -417,8 +437,10 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 		Player string `json:"player"`
 		Choice string `json:"choice"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "bad request", 400)
+	if err := decodeCapped(w, r, &req); err != nil {
+		if !tooLarge(w, err) {
+			jsonError(w, "bad request", 400)
+		}
 		return
 	}
 
@@ -881,7 +903,10 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Lang string `json:"lang"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeCapped(w, r, &req); err != nil {
+			if tooLarge(w, err) {
+				return
+			}
 			jsonError(w, "bad request", 400)
 			return
 		}
