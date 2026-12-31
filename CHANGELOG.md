@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDK (TypeScript): parameter checks exported from the package root (#243)
+
+- **`runar-sdk`:** `assertFixedWidthValue`, `isSdkSuppliedParam` and `isAutoInjectedWitnessParam` can now
+  be imported from `runar-sdk`. They are the functions `call()` and `buildContractUnlock()` use, so tools
+  that build arguments or state themselves no longer need their own copies. No behaviour change.
+
 ### SDK ANF interpreters (all seven tiers): `addOutput` no longer writes the property (#197)
 
 - **TS, Go, Rust, Python, Ruby, Zig, Java SDK ANF interpreters:** `this.addOutput(sats, ...values)` serialises

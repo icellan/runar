@@ -1220,6 +1220,32 @@ findLastOpReturn(scriptHex: string): number
 
 Returns the hex-char offset of the last `OP_RETURN` (0x6a) at a real opcode boundary, or -1 if none. Walks push data (direct push, OP_PUSHDATA1/2/4) so it won't false-match 0x6a bytes inside push payloads.
 
+#### `assertFixedWidthValue` ([src/state.ts](src/state.ts))
+
+```typescript
+assertFixedWidthValue(value: unknown, type: string, what: string): void
+```
+
+Throws unless `value` is hex of exactly the width `type` declares (`PubKey` 33 bytes, `Addr`/`Ripemd160` 20, `Sha256` 32, `Point`/`P256Point` 64, `P384Point` 96). Does nothing for any other type. `what` starts the error message. `call()`, `buildContractUnlock` and `serializeState` apply the same check.
+
+### Method parameters
+
+#### `isSdkSuppliedParam` ([src/sdk-params.ts](src/sdk-params.ts))
+
+```typescript
+isSdkSuppliedParam(p: { name: string; type: string }, isStateful: boolean): boolean
+```
+
+True when the SDK supplies the ABI parameter itself, so it is not part of the `args` array passed to `call()` or `buildContractUnlock`. `isStateful` is true when the artifact has a non-empty `stateFields`.
+
+#### `isAutoInjectedWitnessParam` ([src/sdk-params.ts](src/sdk-params.ts))
+
+```typescript
+isAutoInjectedWitnessParam(name: string): boolean
+```
+
+True for the witness parameters the compiler injects (`_prevOutScript_<i>`, `_serialisedOutputs`). `isSdkSuppliedParam` already covers them.
+
 ### OP_PUSH_TX
 
 #### `computeOpPushTx` ([src/oppushtx.ts](src/oppushtx.ts))
