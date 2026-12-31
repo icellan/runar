@@ -34,7 +34,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_NO_VECTOR, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -1027,8 +1027,17 @@ impl<'a> MoveParser<'a> {
             }
         }
 
+        let name_loc = self.loc();
         let name = self.expect_ident();
         let mapped = map_type_name(&name);
+
+        if name == "vector" && *self.peek() == Token::Lt {
+            self.errors.push(Diagnostic::error(MOVE_NO_VECTOR, Some(name_loc)));
+            self.advance();
+            self.nested(TypeNode::Custom("_error".to_string()), |p| p.parse_type());
+            self.consume_generic_close();
+            return TypeNode::Primitive(PrimitiveTypeName::ByteString);
+        }
 
         // Check for FixedArray<T, N>. The lexer eagerly forms `>>` as a
         // shift token, so we split it back into two `>` when closing a

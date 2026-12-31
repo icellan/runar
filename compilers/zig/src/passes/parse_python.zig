@@ -1361,8 +1361,8 @@ const Parser = struct {
             return .{ .custom_type = "unknown" };
         }
 
-        const name = self.current.text;
-        _ = self.bump();
+        const name_tok = self.bump();
+        const name = name_tok.text;
 
         // Readonly[T] — return inner type, readonly-ness handled at property level
         if (std.mem.eql(u8, name, "Readonly")) {
@@ -1389,8 +1389,9 @@ const Parser = struct {
             return .{ .custom_type = name };
         }
 
-        // Generic subscript: SomeType[...] — skip
+        // F-0723: no other type takes arguments. Skip them after the error.
         if (self.current.kind == .lbracket) {
+            self.addErrorAtLoc(self.tokenSourceLoc(name_tok), lex_diag.PY_NO_TYPE_ARGS);
             _ = self.bump();
             var bracket_depth: i32 = 1;
             while (bracket_depth > 0 and self.current.kind != .eof) {

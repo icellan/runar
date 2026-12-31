@@ -981,9 +981,9 @@ public final class PyParser {
                 return new CustomType(name);
             }
 
-            // Other generics: skip the bracketed parameter list, return the
-            // base type.
+            // F-0723: no other type takes arguments. Skip them after the error.
             if (check(TokKind.LBRACKET)) {
+                addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.PY_NO_TYPE_ARGS));
                 advance();
                 int depth = 1;
                 while (depth > 0 && !check(TokKind.EOF)) {

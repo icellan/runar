@@ -1455,12 +1455,14 @@ const Parser = struct {
                 elem_ptr.* = elem_node;
                 return .{ .fixed_array_type = .{ .element = elem_ptr, .length = length } };
             }
-            // Unsupported generic — skip args and treat as custom type.
+            // F-0723: `Bigint<Bigint>` used to be read as Bigint.
+            self.addErrorFmt("unsupported generic type {s}", .{name_text});
             self.skipTypeArgs();
         }
 
-        // Optional Java array brackets: `Type[]`, `Type[][]` — not in subset, skip.
+        // F-0723: `T[]` used to be read as T.
         while (self.current.kind == .lbracket) {
+            self.addError("bare array types (T[]) are not supported; use FixedArray<T, N>");
             _ = self.bump();
             _ = self.expect(.rbracket);
         }

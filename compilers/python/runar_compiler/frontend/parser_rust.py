@@ -738,8 +738,9 @@ class _RustParser:
                 self.expect(TOK_GT)
                 return FixedArrayType(element=elem_type, length=size)
 
-            # Skip generic parameters like Vec<u8>
+            # F-0723: no other type takes arguments. Skip them after the error.
             if self.check(TOK_LT):
+                self.add_error(f"type '{name}' takes no type arguments")
                 self.advance()
                 depth = 1
                 while depth > 0 and not self.check(TOK_EOF):

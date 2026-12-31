@@ -1043,7 +1043,7 @@ func (p *pyParser) parsePyTypeAnnotation() TypeNode {
 
 	// Generic subscript: SomeType[...]
 	if p.check(pyTokLBracket) {
-		// Skip subscript for unknown generic types
+		p.errors = append(p.errors, lexDiag(PyNoTypeArgsMsg, p.fileName, tok.line, tok.col))
 		p.advance()
 		depth := 1
 		for depth > 0 && !p.check(pyTokEOF) {

@@ -1358,6 +1358,104 @@
       "file": "C.runar.py",
       "want": "true and false are not Python names: write True or False",
       "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        b: bool = true\n        assert_(a == self.k and b)\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move vector<u64> parameter",
+      "file": "C.runar.move",
+      "want": "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array",
+      "src": "module C {\n    struct C { k: u64 }\n    public fun unlock(contract: &C, a: vector<u64>) { assert!(a == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move vector<u64> field",
+      "file": "C.runar.move",
+      "want": "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array",
+      "src": "module C {\n    struct C { k: vector<u64> }\n    public fun unlock(contract: &C, a: u64) { assert!(a == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move vector<u64> local",
+      "file": "C.runar.move",
+      "want": "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array",
+      "src": "module C {\n    struct C { k: u64 }\n    public fun unlock(contract: &C, a: u64) { let b: vector<u64> = a; assert!(b == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move vector<u8>",
+      "file": "C.runar.move",
+      "want": "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array",
+      "src": "module C {\n    struct C { k: vector<u8> }\n    public fun unlock(contract: &C, a: vector<u8>) { assert!(a == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "py Bigint[3] parameter",
+      "file": "C.runar.py",
+      "want": null,
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint[3]):\n        assert_(a == self.k)\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "py Bigint[3] field",
+      "file": "C.runar.py",
+      "want": null,
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint[3]\n    def __init__(self, k: Bigint[3]):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        assert_(a == self.k)\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "py List[Bigint] parameter",
+      "file": "C.runar.py",
+      "want": null,
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: List[Bigint]):\n        assert_(a == self.k)\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "java Bigint[] parameter",
+      "file": "C.runar.java",
+      "want": null,
+      "src": "package c;\nimport runar.lang.SmartContract;\nimport runar.lang.annotations.*;\nimport runar.lang.types.*;\nimport static runar.lang.Builtins.*;\nclass C extends SmartContract {\n    @Readonly Bigint k;\n    C(Bigint k) { super(k); this.k = k; }\n    @Public void unlock(Bigint[] a) { assertThat(a == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "java Bigint[] local",
+      "file": "C.runar.java",
+      "want": null,
+      "src": "package c;\nimport runar.lang.SmartContract;\nimport runar.lang.annotations.*;\nimport runar.lang.types.*;\nimport static runar.lang.Builtins.*;\nclass C extends SmartContract {\n    @Readonly Bigint k;\n    C(Bigint k) { super(k); this.k = k; }\n    @Public void unlock(Bigint a) { Bigint[] b = a; assertThat(b == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move type arguments on a scalar parameter",
+      "file": "C.runar.move",
+      "want": null,
+      "src": "module C {\n    struct C { k: u64 }\n    public fun unlock(contract: &C, a: u64<u8>) { assert!(a == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move type arguments on a scalar field",
+      "file": "C.runar.move",
+      "want": null,
+      "src": "module C {\n    struct C { k: u64<u8> }\n    public fun unlock(contract: &C, a: u64) { assert!(a == contract.k, 0); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "java type arguments on a scalar parameter",
+      "file": "C.runar.java",
+      "want": null,
+      "src": "package c;\nimport runar.lang.SmartContract;\nimport runar.lang.annotations.*;\nimport runar.lang.types.*;\nimport static runar.lang.Builtins.*;\nclass C extends SmartContract {\n    @Readonly Bigint k;\n    C(Bigint k) { super(k); this.k = k; }\n    @Public void unlock(Bigint<Bigint> a) { assertThat(a == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "rs type arguments on a scalar parameter",
+      "file": "C.runar.rs",
+      "want": null,
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: Bigint<u8>) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "rs Vec<u8> parameter",
+      "file": "C.runar.rs",
+      "want": null,
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] k: Vec<u8> }\nimpl C {\n    pub fn unlock(&self, a: Vec<u8>) { assert!(a == self.k); }\n}\n"
     }
   ],
   "accept": [
@@ -1731,6 +1829,13 @@
       "file": "C.runar.py",
       "hex": "007c009c9c916351670068",
       "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        assert_(False != (a == self.k) and True)\n"
+    },
+    {
+      "item": "F-0723",
+      "name": "move ByteString",
+      "file": "C.runar.move",
+      "hex": "0087",
+      "src": "module C {\n    struct C { k: ByteString }\n    public fun unlock(contract: &C, a: ByteString) { assert!(a == contract.k, 0); }\n}\n"
     }
   ]
 }

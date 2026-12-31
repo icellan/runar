@@ -796,6 +796,11 @@ public final class MoveParser {
                 name = nxt.value();
             }
 
+            if (!name.equals("FixedArray") && check(Kind.LT)) {
+                String msg = name.equals("vector") ? LexDiag.MOVE_NO_VECTOR : "type '" + name + "' takes no type arguments";
+                errors.add(LexDiag.at(filename, nameTok.line(), nameTok.column(), msg));
+            }
+
             if (match(Kind.LT)) {
                 int depth = 1;
                 while (depth > 0 && !check(Kind.EOF)) {
@@ -862,14 +867,17 @@ public final class MoveParser {
             }
 
             if (name.equals("vector") && check(Kind.LT)) {
+                errors.add(LexDiag.at(filename, nameTok.line(), nameTok.column(), LexDiag.MOVE_NO_VECTOR));
                 advance();
                 nest.nested(this::parseTypeNode);
                 consumeGenericClose();
                 return new PrimitiveType(PrimitiveTypeName.BYTE_STRING);
             }
 
-            // Other generic types: skip args
-            if (match(Kind.LT)) {
+            // F-0723: no other type takes arguments. Skip them after the error.
+            if (check(Kind.LT)) {
+                errors.add(LexDiag.at(filename, nameTok.line(), nameTok.column(), "type '" + name + "' takes no type arguments"));
+                advance();
                 int depth = 1;
                 while (depth > 0 && !check(Kind.EOF)) {
                     if (check(Kind.LT)) {

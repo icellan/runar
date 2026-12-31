@@ -207,6 +207,16 @@ def missing_initializer_message(name: str) -> str:
 # three left it undefined.
 PY_LOWERCASE_BOOL = "true and false are not Python names: write True or False"
 
+# F-0723: `vector<T>` in .runar.move. A script value has no dynamic length:
+# one tier read the type as T, five as ByteString for any T, and one refused
+# it.
+MOVE_NO_VECTOR = "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array"
+
+# F-0723: type arguments on a .runar.py type that takes none (`Bigint[3]`,
+# `List[Bigint]`). Four tiers skipped the brackets and read `Bigint[3]` as one
+# Bigint.
+PY_NO_TYPE_ARGS = "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py"
+
 # X-0014: ``None`` used as a value in .runar.py (``fee = None``, ``f(None)``,
 # ``return None``, ``x == None``, a property ``= None``) is refused. Rúnar has
 # no null value; mapping ``None`` to 0 turned ``fee = None; assert(paid >= fee)``

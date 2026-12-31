@@ -398,6 +398,22 @@ final class LexDiag {
         "true and false are not Python names: write True or False";
 
     /**
+     * F-0723: `vector<T>` in .runar.move. A script value has no dynamic
+     * length: one tier read the type as T, five as ByteString for any T, and
+     * one refused it.
+     */
+    static final String MOVE_NO_VECTOR =
+        "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array";
+
+    /**
+     * F-0723: type arguments on a .runar.py type that takes none
+     * (`Bigint[3]`, `List[Bigint]`). Four tiers skipped the brackets and read
+     * `Bigint[3]` as one Bigint.
+     */
+    static final String PY_NO_TYPE_ARGS =
+        "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py";
+
+    /**
      * X-0014: {@code None} used as a value in .runar.py ({@code fee = None},
      * {@code f(None)}, {@code return None}, {@code x == None}, a property
      * {@code = None}) is refused. Rúnar has no null value; mapping {@code None}

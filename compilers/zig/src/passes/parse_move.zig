@@ -7,7 +7,7 @@
 //!   - `use runar::smart_contract::SmartContract;` import (skipped)
 //!   - `resource struct Name { field: Type, ... }` for stateful, `struct Name { ... }` for stateless
 //!   - Properties: `field_name: Type` (snake_case, converted to camelCase in AST)
-//!   - Type mappings: `u64`/`u128`/`u256`/`Int` → bigint, `bool`/`Bool` → boolean, `vector<u8>` → ByteString
+//!   - Type mappings: `u64`/`u128`/`u256`/`Int` → bigint, `bool`/`Bool` → boolean, `vector` → ByteString
 //!   - Constructor: auto-generated from struct fields
 //!   - Methods: `public fun name(contract: &Name, ...) { ... }` or `fun name(...)` for private
 //!   - First param `contract: &ContractName` or `contract: &mut ContractName` is `self` — stripped
@@ -1150,10 +1150,10 @@ const Parser = struct {
             }
         }
 
-        // Handle generic types: vector<u8> etc.
+        // Handle generic types
         if (self.current.kind == .lt) {
-            // For "vector<u8>" → ByteString
             if (std.mem.eql(u8, name, "vector")) {
+                self.addErrorAtLoc(self.tokenSourceLoc(name_tok), lex_diag.MOVE_NO_VECTOR);
                 self.skipTypeArgs();
                 return .byte_string;
             }
@@ -1162,6 +1162,7 @@ const Parser = struct {
                 self.skipTypeArgs();
                 return .fixed_array;
             }
+            self.addErrorFmt("type '{s}' takes no type arguments", .{name});
             self.skipTypeArgs();
         }
 
@@ -1242,14 +1243,15 @@ const Parser = struct {
             return .{ .fixed_array_type = .{ .element = elem_ptr, .length = size } };
         }
 
-        // vector<T> → ByteString (legacy)
         if (std.mem.eql(u8, name, "vector") and self.current.kind == .lt) {
+            self.addErrorAtLoc(self.tokenSourceLoc(name_tok), lex_diag.MOVE_NO_VECTOR);
             self.skipTypeArgs();
             return .{ .primitive_type = .byte_string };
         }
 
-        // Other generics: skip args
+        // F-0723: no other type takes arguments. Skip them after the error.
         if (self.current.kind == .lt) {
+            self.addErrorFmt("type '{s}' takes no type arguments", .{name});
             self.skipTypeArgs();
         }
 

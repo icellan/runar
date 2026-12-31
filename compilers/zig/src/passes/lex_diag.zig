@@ -190,6 +190,16 @@ pub const MOVE_ASSERT_EQ_CODE = "assert_eq! takes two arguments, without an erro
 /// three left it undefined.
 pub const PY_LOWERCASE_BOOL = "true and false are not Python names: write True or False";
 
+/// F-0723: `vector<T>` in .runar.move. A script value has no dynamic length:
+/// one tier read the type as T, five as ByteString for any T, and one refused
+/// it.
+pub const MOVE_NO_VECTOR = "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array";
+
+/// F-0723: type arguments on a .runar.py type that takes none (`Bigint[3]`,
+/// `List[Bigint]`). Four tiers skipped the brackets and read `Bigint[3]` as
+/// one Bigint.
+pub const PY_NO_TYPE_ARGS = "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py";
+
 /// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
 /// TypeScript and Go tiers made the contract stateful for it.
 pub const MOVE_MUT_PARAM = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";

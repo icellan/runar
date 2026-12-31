@@ -107,7 +107,7 @@ public fun set00(contract: &mut Grid2x2, v: bigint) {
 }
 ```
 
-`FixedArray` is the only generic the Move-like frontend models. All other parameterised types are tolerated syntactically (the parser balances the angle brackets) but their type arguments are discarded — they degrade to a custom type or to `ByteString` (in the case of `vector<T>`).
+`FixedArray` is the only generic the Move-like frontend models. Type arguments on any other type, `vector<T>` included, are a compile error. Use `ByteString` for a run of bytes.
 
 **snake_case convention:** Move uses snake_case for identifiers. The parser automatically converts snake_case field names and function names to camelCase for the AST:
 

@@ -869,6 +869,14 @@ func (p *moveParser) parseMoveTypeName() string {
 		name = nextTok.value // use the final component
 	}
 
+	if name != "FixedArray" && p.check(moveTokLt) {
+		msg := fmt.Sprintf("type '%s' takes no type arguments", name)
+		if name == "vector" {
+			msg = MoveNoVectorMsg
+		}
+		p.errors = append(p.errors, lexDiag(msg, p.fileName, nameTok.line, nameTok.col))
+	}
+
 	// Handle generic types: Type<T>
 	if p.match(moveTokLt) {
 		depth := 1
@@ -938,17 +946,18 @@ func (p *moveParser) parseMoveTypeNode() TypeNode {
 		return FixedArrayType{Element: inner, Length: length}
 	}
 
-	// vector<T> => ByteString (legacy behaviour preserved)
 	if name == "vector" && p.check(moveTokLt) {
+		p.errors = append(p.errors, lexDiag(MoveNoVectorMsg, p.fileName, nameTok.line, nameTok.col))
 		p.advance() // <
-		// Skip the inner type entirely — we don't model dynamic-length vectors.
 		nested(&p.nest, p.loc(), p.parseMoveTypeNode)
 		p.consumeMoveGenericClose()
 		return PrimitiveType{Name: "ByteString"}
 	}
 
-	// Generic types we don't model: skip the arg list balancing nested generics.
-	if p.match(moveTokLt) {
+	// F-0723: no other type takes arguments. Skip them after the error.
+	if p.check(moveTokLt) {
+		p.errors = append(p.errors, lexDiag(fmt.Sprintf("type '%s' takes no type arguments", name), p.fileName, nameTok.line, nameTok.col))
+		p.advance()
 		depth := 1
 		for depth > 0 && !p.check(moveTokEOF) {
 			if p.check(moveTokLt) {

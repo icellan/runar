@@ -1175,8 +1175,9 @@ const Parser = struct {
 
         if (self.current.kind == .ident) {
             const name = self.bump().text;
-            // Skip generic type args: Type<...>
+            // F-0723: no type takes arguments here. Skip them after the error.
             if (self.current.kind == .lt) {
+                self.addErrorFmt("type '{s}' takes no type arguments", .{name});
                 self.skipTypeArgs();
             }
             return resolveRustTypeName(name);

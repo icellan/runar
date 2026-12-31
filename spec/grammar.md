@@ -273,7 +273,7 @@ beyond the static `N`.
 |----------------|-----------------------------------------------------|
 | TypeScript     | `board: FixedArray<bigint, 9> = [0n, 0n, ...];`     |
 | Solidity-like  | `bigint[9] board;`                                  |
-| Move-style     | `board: vector<bigint> /*size=9*/;`                 |
+| Move-style     | `board: FixedArray<bigint, 9>,`                     |
 | Go DSL         | `Board [9]runar.Bigint`                             |
 | Rust DSL       | `board: [Bigint; 9]`                                |
 | Python         | `board: FixedArray[Bigint, 9]`                      |

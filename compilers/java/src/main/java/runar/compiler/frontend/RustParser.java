@@ -870,8 +870,9 @@ public final class RustParser {
                 return new FixedArrayType(element, size);
             }
 
-            // Skip generic parameters (e.g., Vec<u8>)
+            // F-0723: no other type takes arguments. Skip them after the error.
             if (s.check(TOK_LT)) {
+                s.addError("type '" + name + "' takes no type arguments");
                 s.advance();
                 int depth = 1;
                 while (depth > 0 && !s.check(TOK_EOF)) {

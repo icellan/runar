@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
-from runar_compiler.frontend.diagnostic import PY_LOWERCASE_BOOL, PY_NONE_VALUE  # F-0775, X-0014
+from runar_compiler.frontend.diagnostic import PY_LOWERCASE_BOOL, PY_NO_TYPE_ARGS, PY_NONE_VALUE  # F-0775, F-0723, X-0014
 from runar_compiler.frontend.diagnostic import PY_IMPORT_ALIAS, py_import_alias_renames  # F-0427
 
 from runar_compiler.frontend.ast_nodes import (
@@ -808,6 +808,10 @@ class _PyParser:
             return CustomType(name=name)
 
         if self.check(TOK_LBRACKET):
+            self.errors.append(Diagnostic(
+                message=PY_NO_TYPE_ARGS, severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col),
+            ))
             self.advance()
             depth = 1
             while depth > 0 and not self.check(TOK_EOF):

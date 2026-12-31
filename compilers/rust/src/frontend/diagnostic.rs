@@ -85,6 +85,11 @@ pub fn missing_initializer_message(name: &str) -> String {
 /// three left it undefined.
 pub const PY_LOWERCASE_BOOL: &str = "true and false are not Python names: write True or False";
 
+/// F-0723: `vector<T>` in .runar.move. A script value has no dynamic length:
+/// one tier read the type as T, five as ByteString for any T, and one refused
+/// it.
+pub const MOVE_NO_VECTOR: &str = "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array";
+
 /// X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
 /// `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
 /// null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`

@@ -460,6 +460,14 @@ keeps the script it was created with. This list is not complete.
   Zig and Java compilers accepted them. TypeScript, Rust and Ruby failed later, with an error about the stack.
 - The Zig compiler no longer reads `nil` in `.runar.go` as `false`. It is an undefined name, as in the other six.
 
+### Compilers: type arguments that were dropped are refused (F-0723)
+
+- **BREAKING: `vector<T>` in `.runar.move` is a compile error in all seven compilers.** TypeScript read it as `T`, five
+  others as `ByteString` for any `T`, and Rust refused it. Use `ByteString`, or `FixedArray<T, N>` for an array.
+- **BREAKING: type arguments on a type that takes none are a compile error.** `Bigint[3]` in `.runar.py`, `Bigint[]` and
+  `Bigint<T>` in `.runar.java`, `u64<T>` in `.runar.move` and `Vec<u8>` in `.runar.rs` compiled in some compilers as the
+  type without its arguments, so an array became one scalar.
+
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 
 - **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that

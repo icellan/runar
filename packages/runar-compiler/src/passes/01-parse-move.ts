@@ -19,7 +19,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_NO_VECTOR, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { promoteTailReturns } from './tail-return.js';
 import { normalizeLoopCondition } from './loop-condition.js';
@@ -490,6 +490,7 @@ class MoveParser {
   }
 
   private parseMoveType(): TypeNode {
+    const nameLoc = this.loc();
     const name = this.expect('ident').value;
     const mapped = mapMoveType(name);
 
@@ -506,12 +507,12 @@ class MoveParser {
       return { kind: 'fixed_array_type', element: inner, length };
     }
 
-    // vector<T> => FixedArray<T, N> (we treat it as ByteString for now)
     if (name === 'vector' && this.current().type === '<') {
+      this.errors.push(makeDiagnostic(MOVE_NO_VECTOR, 'error', nameLoc));
       this.advance();
-      const innerType = this.nest.nested(this.loc(), () => this.parseMoveType());
+      this.nest.nested(this.loc(), () => this.parseMoveType());
       this.consumeGenericClose();
-      return innerType; // Simplify: vector<u8> -> ByteString
+      return { kind: 'primitive_type', name: 'ByteString' };
     }
 
     const primitives = new Set([

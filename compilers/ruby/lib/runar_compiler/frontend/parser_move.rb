@@ -752,8 +752,8 @@ module RunarCompiler
           return FixedArrayType.new(element: inner, length: size)
         end
 
-        # vector<T> => treat as ByteString
         if name == "vector" && check(TOK_LT)
+          @errors << Frontend.lex_error(MOVE_NO_VECTOR, @file_name, name_tok.line, name_tok.col)
           advance # <
           _inner = nested { parse_move_type }
           consume_generic_close

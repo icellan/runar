@@ -1456,7 +1456,8 @@ impl<'a> JavaParser<'a> {
                 };
             }
 
-            // Unknown generic — surface as custom.
+            // F-0723: no other type takes arguments.
+            self.error(format!("unsupported generic type {} in {}", name, self.file));
             return TypeNode::Custom(name);
         }
 
