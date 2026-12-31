@@ -4569,8 +4569,8 @@ test "executeOnChainAuthoritative — checkPreimage fails with the wrong preimag
 }
 
 // F-1630: the two tests above use `call(checkPreimage)`, which only a contract
-// that calls checkPreimage itself has. The compiler puts a `check_preimage` node
-// at the start of every stateful method.
+// that calls checkPreimage itself has. The compiler puts these eight
+// bindings, with a `check_preimage` node, at the start of every stateful method.
 //
 // Proves: with real crypto that node does not accept a wrong preimage, and
 // without it the node is mocked. Does NOT prove that a right preimage is
@@ -4586,10 +4586,15 @@ test "executeOnChainAuthoritative — the compiler's check_preimage node never a
         \\{"name":"t0","value":{"kind":"load_param","name":"txPreimage"}},
         \\{"name":"t1","value":{"kind":"check_preimage","preimage":"t0"}},
         \\{"name":"t2","value":{"kind":"assert","value":"t1"}},
-        \\{"name":"t3","value":{"kind":"load_const","value":"1n"}},
-        \\{"name":"t4","value":{"kind":"update_prop","name":"value","value":"t3"}}]}]}
+        \\{"name":"t3","value":{"kind":"load_param","name":"txPreimage"}},
+        \\{"name":"t4","value":{"kind":"call","func":"extractSigHashType","args":["t3"]}},
+        \\{"name":"t5","value":{"kind":"load_const","value":65}},
+        \\{"name":"t6","value":{"kind":"bin_op","op":"===","left":"t4","right":"t5"}},
+        \\{"name":"t7","value":{"kind":"assert","value":"t6"}},
+        \\{"name":"t8","value":{"kind":"load_const","value":"1n"}},
+        \\{"name":"t9","value":{"kind":"update_prop","name":"value","value":"t8"}}]}]}
     );
-    try std.testing.expect(anf.methods[0].body[1].value == .check_preimage);
+    try std.testing.expect(detectAutoInjectedPrologue(anf.methods[0].body));
     var state = std.StringHashMap(ANFValue).init(a);
     try state.put("value", .{ .int = 0 });
     var args = std.StringHashMap(ANFValue).init(a);
