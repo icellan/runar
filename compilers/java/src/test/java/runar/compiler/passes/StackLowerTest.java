@@ -1146,7 +1146,7 @@ class StackLowerTest {
             """;
         StackProgram p = compile(src, "W.runar.java");
         StackMethod m = findMethod(p, "spend");
-        // WOTS is ~10KB script — many ops.
+        // WOTS is ~20KB script — many ops.
         assertTrue(totalOps(m.ops()) > 100,
             "verifyWOTS dispatch must reach Wots.java and emit > 100 ops; got "
                 + totalOps(m.ops()));

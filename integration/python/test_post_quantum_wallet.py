@@ -27,7 +27,7 @@ Method: spend(wotsSig, wotsPubKey, sig, pubKey)
     - pubKey: 33-byte compressed ECDSA public key
 
 Script Size
-    ~10 KB -- dominated by the inline WOTS+ verification logic.
+    ~20 KB -- dominated by the inline WOTS+ verification logic.
 """
 
 import pytest
@@ -100,7 +100,7 @@ class TestPostQuantumWallet:
         assert len(artifact.script) > 0
 
     def test_script_size(self):
-        """Hybrid ECDSA+WOTS+ scripts should be approximately 10 KB."""
+        """Hybrid ECDSA+WOTS+ scripts should be approximately 20 KB."""
         artifact = compile_contract("examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts")
         script_bytes = len(artifact.script) // 2
         assert script_bytes > 5000
@@ -160,7 +160,7 @@ class TestPostQuantumWallet:
     def test_spend_valid_sig(self):
         """Deploy, then broadcast a spend carrying a valid ECDSA + WOTS+ pair.
 
-        The node executes the ~10 KB locking script and must accept. Proves the
+        The node executes the ~20 KB locking script and must accept. Proves the
         compiled verifyWOTS accepts an honest signature over the ECDSA
         signature bytes; the signer is this suite's own conftest helper, not an
         independent implementation.

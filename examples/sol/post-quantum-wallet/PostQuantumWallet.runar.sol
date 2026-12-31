@@ -30,7 +30,7 @@ pragma runar ^0.1.0;
 /// different message with the same keypair leaks enough of the secret to forge further signatures, so use a fresh WOTS+ key
 /// (new wotsPubKeyHash) for every UTXO. For many-time use see the SLH-DSA wallet (the sphincs-wallet example).
 ///
-/// Locking Script Layout (~10 KB)
+/// Locking Script Layout (~20 KB)
 ///
 ///   Unlocking: <wotsSig(2144B)> <wotsPubKey(64B)> <ecdsaSig(~72B)> <ecdsaPubKey(33B)>
 ///
@@ -42,7 +42,7 @@ pragma runar ^0.1.0;
 ///     OP_DUP OP_HASH160 <wotsPubKeyHash(20B)> OP_EQUALVERIFY
 ///     // --- WOTS+ verification ---
 ///     OP_FROMALTSTACK OP_ROT OP_ROT   // bring ecdsaSig back as WOTS message
-///     <verifyWOTS ~10KB inline>        // verify WOTS+(ecdsaSig, wotsSig, wotsPubKey)
+///     <verifyWOTS ~20KB inline>        // verify WOTS+(ecdsaSig, wotsSig, wotsPubKey)
 ///
 /// Stack Trace
 ///
