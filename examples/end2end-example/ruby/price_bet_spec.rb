@@ -205,6 +205,36 @@ RSpec.describe PriceBet do
         make_bet.settle(30_000, signed[:rabin_sig_hex], signed[:padding_hex], dummy_sig, BOB_SIG)
       end.not_to raise_error
     end
+
+    # F-1128: each case below breaks one guard and keeps every other input
+    # valid. CHARLIE's signature is well formed but by the wrong key.
+    [[60_000, :alice], [30_000, :bob], [STRIKE_PRICE, :bob]].each do |price, winner|
+      it "rejects a settlement at #{price} without a valid #{winner} signature" do
+        signed = sign_price(price, RABIN_KP)
+        wrong  = Runar::TestKeys::CHARLIE.test_sig
+        sigs   = winner == :alice ? [wrong, BOB_SIG] : [ALICE_SIG, wrong]
+
+        expect do
+          make_bet.settle(price, signed[:rabin_sig_hex], signed[:padding_hex], *sigs)
+        end.to raise_error(RuntimeError, 'runar: assertion failed')
+      end
+    end
+
+    it 'rejects a zero price that the oracle attested' do
+      signed = sign_price(0, RABIN_KP)
+
+      expect do
+        make_bet.settle(0, signed[:rabin_sig_hex], signed[:padding_hex], ALICE_SIG, BOB_SIG)
+      end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
+
+    it 'rejects an attestation of a different price' do
+      signed = sign_price(70_000, RABIN_KP)
+
+      expect do
+        make_bet.settle(60_000, signed[:rabin_sig_hex], signed[:padding_hex], ALICE_SIG, BOB_SIG)
+      end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
   end
 
   describe 'compile check' do
@@ -230,6 +260,14 @@ RSpec.describe PriceBet do
 
       expect do
         make_bet.cancel(wrong_sig, BOB_SIG)
+      end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
+
+    it 'fails when the bob signature is wrong' do
+      wrong_sig = Runar::TestKeys::CHARLIE.test_sig
+
+      expect do
+        make_bet.cancel(ALICE_SIG, wrong_sig)
       end.to raise_error(RuntimeError, 'runar: assertion failed')
     end
   end
