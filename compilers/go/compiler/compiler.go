@@ -67,6 +67,10 @@ type ABIMethod struct {
 	// SINGLE|FORKID. Absent = default ALL|FORKID (0x41); the SDK falls back to
 	// 0x41 so existing artifacts are unchanged.
 	SigHashType *int `json:"sigHashType,omitempty"`
+	// BindingVariant is "all" when the method checks its preimage with the
+	// `@bindingVariant all` construction, which only a transaction with nVersion
+	// > 1 can satisfy, so the SDK builds version 2 (F-0901). Empty = the default.
+	BindingVariant string `json:"bindingVariant,omitempty"`
 }
 
 // ABI describes the contract's public interface.
@@ -1211,6 +1215,9 @@ func BuildABIMethods(program *ir.ANFProgram, stackMethods []codegen.StackMethod,
 			v := *method.SigHashType
 			m.SigHashType = &v
 		}
+		if method.IsPublic && usesAllVariant(program, method.Body, map[string]bool{}) {
+			m.BindingVariant = "all"
+		}
 		// For stateful contracts, mark public methods without _changePKH as terminal
 		if isStateful && method.IsPublic {
 			hasChange := false
@@ -1244,6 +1251,40 @@ func BuildABIMethods(program *ir.ANFProgram, stackMethods []codegen.StackMethod,
 		methods = append(methods, m)
 	}
 	return methods
+}
+
+// usesAllVariant reports whether a check_preimage in body, or in a private
+// helper it calls, has the `@bindingVariant all` construction (F-0901).
+func usesAllVariant(program *ir.ANFProgram, body []ir.ANFBinding, seen map[string]bool) bool {
+	for _, b := range body {
+		v := b.Value
+		switch v.Kind {
+		case "check_preimage":
+			if v.BindingVariant == "all" {
+				return true
+			}
+		case "if":
+			if usesAllVariant(program, v.Then, seen) || usesAllVariant(program, v.Else, seen) {
+				return true
+			}
+		case "loop":
+			if usesAllVariant(program, v.Body, seen) {
+				return true
+			}
+		case "method_call":
+			if seen[v.Method] {
+				continue
+			}
+			seen[v.Method] = true
+			for i := range program.Methods {
+				h := &program.Methods[i]
+				if h.Name == v.Method && !h.IsPublic && usesAllVariant(program, h.Body, seen) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // ctorParamIndexOf (F-0182) is the abi.constructor.params position of the

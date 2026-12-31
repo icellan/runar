@@ -167,4 +167,5 @@ export {
   pqPubKeyParamMessage,
 } from './pq-pubkey.js';
 export type { PqPubKeyRequirement } from './pq-pubkey.js';
+export { abiBindingVariant } from './binding-variant.js';
 export { scriptCodeParams, SCRIPT_CODE_WHOLE, SCRIPT_CODE_UNDECIDED } from './script-code-params.js';

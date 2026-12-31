@@ -17,7 +17,7 @@ import type {
 } from '../ir/index.js';
 import { computeSideEffectSummary, continuationShape } from '../passes/side-effect-summary.js';
 import { SIGHASH_DEFAULT } from '../passes/sighash-directive.js';
-import { abiValueEncoding, annotateStateFieldLayout, pqPubKeyParams, scriptCodeParams, STATE_FIELD_WIDTHS } from 'runar-ir-schema';
+import { abiBindingVariant, abiValueEncoding, annotateStateFieldLayout, pqPubKeyParams, scriptCodeParams, STATE_FIELD_WIDTHS } from 'runar-ir-schema';
 
 // ---------------------------------------------------------------------------
 // Artifact types (mirroring runar-ir-schema/artifact.ts)
@@ -55,6 +55,12 @@ export interface ABIMethod {
    * for SINGLE|FORKID). Absent = default `ALL|FORKID` (0x41).
    */
   sigHashType?: number;
+  /**
+   * F-0901: `'all'` when the method checks its preimage with the `@bindingVariant
+   * all` construction, which only a transaction with nVersion > 1 can satisfy, so
+   * the SDK builds version 2. Absent = the default construction (any nVersion).
+   */
+  bindingVariant?: 'all';
 }
 
 export interface ABI {
@@ -1002,6 +1008,14 @@ export function assembleArtifact(
     const sm = stackProgram.methods.find(s => s.name === m.name);
     if (sm?.usesCodePart) {
       m.usesCodePart = true;
+    }
+  }
+  // F-0901: tell the SDK which methods need a spending transaction with
+  // nVersion > 1. Absent for every other method.
+  for (const m of abi.methods) {
+    const anfMethod = anfProgram.methods.find(a => a.name === m.name);
+    if (anfMethod && abiBindingVariant(anfProgram, anfMethod) === 'all') {
+      m.bindingVariant = 'all';
     }
   }
   // Annotate state fields with their byte layout (encoding/byteOffset/

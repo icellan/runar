@@ -135,6 +135,7 @@ Each method entry:
 | `isTerminal` | `boolean` (optional) | Set to `true` on a public method of a `StatefulSmartContract` that mutates no state and emits no state or data output, so it builds no continuation. Absent otherwise, and absent on stateless contracts |
 | `usesCodePart` | `boolean` (optional) | Set to `true` when the method's script reads `_codePart`, which the SDK must then supply in the unlocking script. Absent means it must not |
 | `sigHashType` | `number` (optional) | BIP-143 sighash byte the method's covenant commits to, set by `@sighash` (or by the `SIGHASH_SINGLE` default of mutate-only contracts, §7.4). The SDK builds the preimage under it. Absent means `ALL\|FORKID` (`0x41`) |
+| `bindingVariant` | `"all"` (optional) | The method, or a private helper it calls, checks its preimage with the `@bindingVariant all` construction. Only a spending transaction with nVersion greater than 1 can satisfy it, so an SDK must build version 2. Absent means the default construction, which is valid at every nVersion. An artifact from a compiler without this field does not say which one a stateless method uses |
 
 ### 4.3 Method Dispatch
 

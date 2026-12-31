@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::codegen::emit::{
     CodePartLenSlot, CodeSepIndexSlot, ConstructorSlot, RawScriptSpan, SourceMapping,
 };
-use crate::ir::{ANFProgram, ANFProperty, ANFSyntheticArrayLevel};
+use crate::ir::{ANFBinding, ANFProgram, ANFProperty, ANFSyntheticArrayLevel, ANFValue};
 use crate::script_code_params::{script_code_params, ScriptCodeParam, ScriptCodePath};
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,11 @@ pub struct ABIMethod {
     /// existing artifacts are unchanged and older SDKs keep working.
     #[serde(rename = "sigHashType", skip_serializing_if = "Option::is_none")]
     pub sig_hash_type: Option<i64>,
+    /// F-0901: `"all"` when the method checks its preimage with the
+    /// `@bindingVariant all` construction, which only a transaction with
+    /// nVersion > 1 can satisfy, so the SDK builds version 2. Absent = default.
+    #[serde(rename = "bindingVariant", skip_serializing_if = "Option::is_none")]
+    pub binding_variant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,6 +283,26 @@ pub struct LeanCertificate {
 // Assembly
 // ---------------------------------------------------------------------------
 
+/// Whether a check_preimage in `body`, or in a private helper it calls, has the
+/// `@bindingVariant all` construction (F-0901).
+fn uses_all_variant<'a>(program: &'a ANFProgram, body: &'a [ANFBinding], seen: &mut Vec<&'a str>) -> bool {
+    body.iter().any(|b| match &b.value {
+        ANFValue::CheckPreimage { binding_variant, .. } => binding_variant.as_deref() == Some("all"),
+        ANFValue::If { then, else_branch, .. } => {
+            uses_all_variant(program, then, seen) || uses_all_variant(program, else_branch, seen)
+        }
+        ANFValue::Loop { body, .. } => uses_all_variant(program, body, seen),
+        ANFValue::MethodCall { method, .. } if !seen.contains(&method.as_str()) => {
+            seen.push(method);
+            program
+                .methods
+                .iter()
+                .any(|m| m.name == *method && !m.is_public && uses_all_variant(program, &m.body, seen))
+        }
+        _ => false,
+    })
+}
+
 const SCHEMA_VERSION: &str = "runar-v1.0.0-rc.1";
 /// F-0182: the `abi.constructor.params` position of the argument that seeds
 /// the property at `index`: the deploy-time properties (no `initial_value`)
@@ -445,6 +470,8 @@ pub fn assemble_artifact(
                 is_terminal,
                 uses_code_part,
                 sig_hash_type,
+                binding_variant: (m.is_public && uses_all_variant(program, &m.body, &mut Vec::new()))
+                    .then(|| "all".to_string()),
             }
         })
         .collect();

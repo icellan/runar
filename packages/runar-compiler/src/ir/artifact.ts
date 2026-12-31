@@ -46,6 +46,12 @@ export interface ABIMethod {
    * existing artifacts are unchanged and older SDKs keep working.
    */
   sigHashType?: number;
+  /**
+   * F-0901: `'all'` when the method checks its preimage with the `@bindingVariant
+   * all` construction, which only a transaction with nVersion > 1 can satisfy, so
+   * the SDK builds version 2. Absent = the default construction (any nVersion).
+   */
+  bindingVariant?: 'all';
 }
 
 export interface ABI {

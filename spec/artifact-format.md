@@ -117,6 +117,7 @@ Method entries may carry these optional fields (full definitions in `abi.md` §4
 | `isTerminal` | `boolean` | Stateful method that builds no continuation. Absent means false |
 | `usesCodePart` | `boolean` | The unlocking script must supply `_codePart`. Absent means false |
 | `sigHashType` | `number` | Non-default BIP-143 sighash byte for the preimage. Absent means `0x41` |
+| `bindingVariant` | `"all"` | The spending transaction needs nVersion > 1. Absent means any nVersion |
 
 ### 3.5 `script`
 
@@ -492,4 +493,4 @@ The SDK SHOULD reject artifacts with a `version` major number it does not suppor
 | Version | Changes |
 |---|---|
 | `0.1.0` | Initial specification |
-| `1.0.0-rc.1` | Current. Adds `parentClass`, top-level `anf`, `templateDigest`, `codeSepIndexSlots`, `codeSeparatorIndex` / `codeSeparatorIndices`, `rawScriptSpans`, `unsoundPrimitives`, `scriptCodeParams`, `scriptCodePaths`, the ABI method fields `isTerminal`, `usesCodePart`, `sigHashType`, and the ANF `check_preimage` fields `sighashFlag`, `bindingVariant` |
+| `1.0.0-rc.1` | Current. Adds `parentClass`, top-level `anf`, `templateDigest`, `codeSepIndexSlots`, `codeSeparatorIndex` / `codeSeparatorIndices`, `rawScriptSpans`, `unsoundPrimitives`, `scriptCodeParams`, `scriptCodePaths`, the ABI method fields `isTerminal`, `usesCodePart`, `sigHashType`, `bindingVariant`, and the ANF `check_preimage` fields `sighashFlag`, `bindingVariant` |

@@ -57,6 +57,10 @@ class ABIMethod:
     # SINGLE|FORKID). ``None`` = default ALL|FORKID (0x41); the SDK falls back to
     # 0x41 so existing artifacts are unchanged and older SDKs keep working.
     sig_hash_type: int | None = None
+    # F-0901: "all" when the method checks its preimage with the
+    # ``@bindingVariant all`` construction, which only a transaction with
+    # nVersion > 1 can satisfy, so the SDK builds version 2. ``None`` = default.
+    binding_variant: str | None = None
 
 
 @dataclass
@@ -1086,6 +1090,28 @@ def _regroup_synthetic_runs(entries: list[dict]) -> list[dict]:
     raise RuntimeError("regroup_synthetic_runs: exceeded iteration cap")
 
 
+def _uses_all_variant(program: ANFProgram, body: list[Any] | None, seen: set[str]) -> bool:
+    """Whether a check_preimage in ``body``, or in a private helper it calls,
+    has the ``@bindingVariant all`` construction (F-0901)."""
+    for b in body or []:
+        v = b.value
+        if v.kind == "check_preimage":
+            if v.binding_variant == "all":
+                return True
+        elif v.kind == "if":
+            if _uses_all_variant(program, v.then, seen) or _uses_all_variant(program, v.else_, seen):
+                return True
+        elif v.kind == "loop":
+            if _uses_all_variant(program, v.body, seen):
+                return True
+        elif v.kind == "method_call" and v.method not in seen:
+            seen.add(v.method)
+            for h in program.methods:
+                if h.name == v.method and not h.is_public and _uses_all_variant(program, h.body, seen):
+                    return True
+    return False
+
+
 def _assemble_artifact(
     program: ANFProgram,
     script_hex: str,
@@ -1215,6 +1241,7 @@ def _assemble_artifact(
             is_terminal=is_terminal,
             uses_code_part=uses_code_part,
             sig_hash_type=sig_hash_type,
+            binding_variant="all" if method.is_public and _uses_all_variant(program, method.body, set()) else None,
         ))
 
     cs_index = code_separator_index if code_separator_index >= 0 else None
@@ -1307,6 +1334,7 @@ def artifact_to_json(artifact: Artifact) -> str:
                     **({"isTerminal": m.is_terminal} if m.is_terminal is not None else {}),
                     **({"usesCodePart": m.uses_code_part} if m.uses_code_part is not None else {}),
                     **({"sigHashType": m.sig_hash_type} if getattr(m, "sig_hash_type", None) is not None else {}),
+                    **({"bindingVariant": m.binding_variant} if m.binding_variant else {}),
                 }
                 for m in artifact.abi.methods
             ],

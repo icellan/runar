@@ -238,6 +238,10 @@
         "sigHashType": {
           "enum": [65, 66, 67, 193, 194, 195],
           "description": "Issue #123: the non-default BIP-143 sighash byte this public method's covenant commits to, so the SDK builds a matching preimage. ABSENT means the default ALL|FORKID (0x41). F-0546: only the six FORKID modes the `@sighash` grammar produces, the same enum as ANFMethod.sigHashType in anf-ir.schema.json."
+        },
+        "bindingVariant": {
+          "const": "all",
+          "description": "F-0901: this public method checks its preimage with the `@bindingVariant all` construction, which only a spending transaction with nVersion > 1 can satisfy, so the SDK builds version 2. ABSENT means the default construction, valid at every nVersion."
         }
       }
     },
