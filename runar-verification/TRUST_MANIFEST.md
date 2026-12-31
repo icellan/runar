@@ -4,6 +4,19 @@ This document is the authoritative inventory of the assumptions that the
 Runar Lean verification currently relies on. It intentionally separates
 proved facts, explicit assumptions, and executable defaults.
 
+> **Branch status, measured 2026-12-31: the Lean model lags this branch's script changes.**
+> `pipelineGolden` is **94/106 byte-exact** and fails its gate (`expectedByteExact` = 105).
+> `bn254-pairing` is deferred, and eleven other fixtures changed script on this branch
+> without a matching model change: `convergence-proof`,
+> `current-block-height-helper-ternary`, `ec-demo`, `ec-primitives`, `ec-unit`,
+> `function-patterns`, `math-demo`, `p256-encode-negate`, `p384-encode-negate`,
+> `schnorr-zkp`, `sha256-finalize`.
+> `runarVerify --self-test` fails fold-OFF on those eleven. Both it and `foldParity` also
+> fail `bytestring-index` certification in both fold modes. The stored crypto anchors of
+> `state-covenant` and `convergence-proof` are stale and need a live regeneration.
+> This note covers only the `pipelineGolden` count, the direct/parametric split and those
+> two anchors; it does not restate the other figures in this file.
+
 The drift gate in `scripts/check-tcb-drift.sh` enforces these headline
 counts:
 
@@ -95,8 +108,8 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `parametricCtor_statefulDispatch_splice_invalid_selector_rejects`, and all 11 Fold-ON
   `parametricCtor_foldOn_*` capstones
   (all `#audit_axioms`-gated with `native_decide in TCB: false`, 0 compiler axioms; achieves
-  **104/105 certification** (all but `bytestring-index`) = **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`**
-  in BOTH Fold-OFF and Fold-ON!).
+  **104/105 certification** (all but `bytestring-index`) = **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**,
+  split as measured by `pipelineConformance` in Fold-OFF).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
@@ -111,8 +124,8 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**104/105**
   of real conformance fixtures / **232/232 = 100%** of AST runs passing BOTH `cleanStack=true`
   and `minimalData=true` live, also certified live by `runarVerify --self-test` with **104/105**
-  certified split explicitly into **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`** in
-  BOTH Fold-OFF and Fold-ON, **104/104** `fullWrapper`,
+  certified split explicitly into **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`** (as
+  measured by `pipelineConformance` in Fold-OFF), **104/104** `fullWrapper`,
   and **104/104** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
   tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
@@ -136,11 +149,11 @@ inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
 replaced all 121 remaining legacy `native_decide` sample proofs with
 kernel-checked `decide` / `simp` proofs. **104/105** in-scope conformance
 fixtures (106 total; Go-only 9.45 MB `bn254-pairing` is deferred, `bytestring-index` has no certificate) are `VERIFIED`
-(explicitly split into **54 `direct` + 50 universal `parametric-ctor` + 0 `canonical-ctor`** in BOTH Fold-OFF and Fold-ON)
+(split into **53 `direct` + 51 universal `parametric-ctor` + 0 `canonical-ctor`**, as measured by `pipelineConformance` in Fold-OFF)
 by zero-axiom, zero-`native_decide` compositional simulation theorems
 in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
-**105/105** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated
-crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
+**94/106** fixtures are byte-exact in `tests/PipelineGolden.lean` (the model lags
+this branch's script changes; 22 crypto anchors, two of them stale, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
 hash-backend, and `Crypto/Spec` axioms were retired across Waves 4c–24 and
 removed from `AxiomAuditCmd.allowedSubstrings`.
 
@@ -247,7 +260,7 @@ interface (0 compiler/codegen axioms):
 * **Universal model↔real-compiler equivalence** — the Lean proofs target the
   Lean executable compiler model (`Frontend/Lower.lean`, `ANF/ConstantFold.lean`,
   `Pipeline/Defs.lean`), linked to the 7 real-tier compilers by per-fixture
-  102/102 byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
+  golden parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier
   conformance (`conformance/runner.ts`), and on-demand translation validation
   (`runarVerify` / `verify-with-lean.sh` / `verify-control-flow-suite.sh`).
 
@@ -426,7 +439,8 @@ accept/reject **if and only if** parsed-byte execution of the emitted Bitcoin
 Script accepts/rejects — kernel-checked with **0 `sorry`, 0 compiler axioms,
 and 0 `native_decide` repo-wide**, modulo only the 2 pure VM/crypto oracle
 axioms (`authBackend`, `preimageBackend`). Across the conformance corpus, all
-**102/102** in-scope fixtures are both zero-axiom `VERIFIED` and live byte-exact.
+**102/102** in-scope fixtures are zero-axiom `VERIFIED`; live byte-exactness is currently
+94/106.
 
 **Does not:** prove the 9 surface parsers/typecheckers; prove output-byte
 equivalence beyond consensus accept/reject; prove `bn254-pairing` (Go-only) or
@@ -2083,8 +2097,8 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   fallback have been discharged as zero-axiom Lean proofs (`Stack/CompSim/*`).
   The remaining empirical trust link is that the 7 real-tier compiler
   implementations emit the same Bitcoin Script bytes as the verified Lean
-  compiler model — checked per-fixture by 102/102 live byte-exact golden
-  parity (`tests/PipelineGolden.lean`), 7-tier cross-compiler parity
+  compiler model — checked per-fixture by golden
+  parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier cross-compiler parity
   (`conformance/runner/runner.ts`), 228/228 TS Pass-3 AST → Lean byte-exact
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
