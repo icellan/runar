@@ -169,7 +169,7 @@ for entry in "${FIXTURES[@]}"; do
   PASSED=$((PASSED + 1))
 done
 
-# Optional [7/7] Zig compiler when Zig 0.16 is available
+# [7/7] Zig 0.16 compiler (mandatory when RUNAR_REQUIRE_ZIG_COMPILER=1)
 if command -v zig >/dev/null 2>&1 && zig version 2>/dev/null | grep -q '^0\.16\.'; then
   echo "=== [7/7] Zig compiler (--verify-lean on .runar.zig) ==="
   (cd "${ROOT_DIR}/compilers/zig" && zig build)
@@ -178,10 +178,13 @@ if command -v zig >/dev/null 2>&1 && zig version 2>/dev/null | grep -q '^0\.16\.
     f="${entry%%:*}"; c="${entry##*:}"
     src="$(resolve_source "${f}" ".runar.zig")"
     out="${TMP_DIR}/zig-${f}.json"
-    "${ZIG_BIN}" --source "${src}" --output "${out}" --disable-constant-folding --verify-lean
+    "${ZIG_BIN}" --source "${src}" --disable-constant-folding --verify-lean > "${out}"
     check_artifact "zig" "${f}" "${out}"
     PASSED=$((PASSED + 1))
   done
+elif [[ "${RUNAR_REQUIRE_ZIG_COMPILER:-0}" == "1" ]]; then
+  echo "FAIL: RUNAR_REQUIRE_ZIG_COMPILER=1 but Zig 0.16 is not on PATH (found: $(zig version 2>/dev/null || echo none))" >&2
+  exit 1
 fi
 
 echo "PASS: Native compilers → Lean runarVerify bridge certified ${PASSED}/${PASSED} contracts byte-exact with universal direct/parametric-ctor certificates."

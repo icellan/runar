@@ -4402,6 +4402,106 @@ def checkPathStaticDeployedBytes (requireMinNum requireMinPush : Bool)
         checkPathStaticSpannedOps requireMinNum requireMinPush sops
           (initStack.map pathSlotOfValue) [] (some 0)
 
+/-! ## Part 4d (Wave 98): Deployed-Script IR-Guided Path-Sensitive Static BSV Applicability -/
+
+/-- Abstract `PathSlot` corresponding to a minimal-encoding SDK unlocking argument of type `ty`.
+Numeric/boolean arguments satisfy `valueIsMinimalNum = true` (`.minNum`); byte/key/sig/preimage
+arguments are represented conservatively as `.any`. -/
+def pathSlotOfAnfType (ty : ANFType) : PathSlot :=
+  match ty with
+  | .bigint | .bool => .minNum
+  | _ => .any
+
+/-- Initial abstract `PathSlot` stack for public method `m` at dispatch index `methodIdx`
+(`isDispatch = true` prepends the exact selector `.exactNat methodIdx` on top of the stack, and
+`methodUsesCodePart p.methods p.properties m = true` appends the bottom `_codePart` `.any` slot
+matching `statefulInitialTypes`). -/
+def methodInitPathSlots (p : ANFProgram) (isDispatch : Bool) (methodIdx : Nat) (m : ANFMethod) :
+    List PathSlot :=
+  let baseSlots := m.params.reverse.map (fun pr => pathSlotOfAnfType pr.type)
+  let withCode :=
+    if methodUsesCodePart p.methods p.properties m then baseSlots ++ [.any] else baseSlots
+  if isDispatch then .exactNat methodIdx :: withCode else withCode
+
+/-- Per-method result of `checkPathStaticDeployedForIr`. -/
+structure MethodStaticBsvResult where
+  methodName : String
+  okV1 : Bool
+  okV2 : Bool
+  requiredOk : Bool
+  sigOpCount : Nat
+  error : Option String
+  deriving Repr
+
+/-- **Wave 98 Deployed-Script Path-Sensitive Static BSV Checker (`checkPathStaticDeployedForIr`):**
+Given a deployed locking script `deployedBytes` and its contract IR `p`, splits off any
+post-Genesis `OP_RETURN` state tail, parses the code prefix with byte offsets, and checks
+EVERY public method arm with its exact selector slot (for multi-method dispatch) and typed
+parameter slots under strict v1 (`requireMinNum = true, requireMinPush = true`) and Chronicle v2
+(`requireMinNum = false, requireMinPush = true`). Normal v1 methods must pass `okV1`;
+`@bindingVariant all` methods must pass `okV2`. -/
+def checkPathStaticDeployedForIr (p : ANFProgram) (deployedBytes : ByteArray) :
+    Bool × List MethodStaticBsvResult :=
+  let (codeBytes, _) := splitTopLevelOpReturn deployedBytes
+  if !codePrefixCleanForOpReturn codeBytes.toList 0 then
+    (false, [{ methodName := "<codePrefix>", okV1 := false, okV2 := false, requiredOk := false,
+               sigOpCount := 0, error := some "code prefix failed codePrefixCleanForOpReturn" }])
+  else
+    match parseScriptWithOffsets codeBytes with
+    | .error e =>
+        (false, [{ methodName := "<parse>", okV1 := false, okV2 := false, requiredOk := false,
+                   sigOpCount := 0, error := some s!"parseScriptWithOffsets failed: {reprStr e}" }])
+    | .ok sops =>
+        let pubs := p.methods.filter (·.isPublic)
+        let isDispatch := pubs.length ≥ 2
+        let results := (List.range pubs.length).zip pubs |>.map fun (idx, m) =>
+          let initSlots := methodInitPathSlots p isDispatch idx m
+          let isAllBinding : Bool :=
+            match splitStatefulBody m.body with
+            | some sp => match sp.bv with | .all => true | _ => false
+            | none => false
+          let resV1 := checkPathStaticSpannedOps true true sops initSlots [] (some 0)
+          let resV2 := checkPathStaticSpannedOps false true sops initSlots [] (some 0)
+          let okV1 := resV1.isOk
+          let okV2 := resV2.isOk
+          let reqOk := if isAllBinding then okV2 else okV1
+          let sigCnt :=
+            match resV1 with
+            | .ok r => r.sigOps.length
+            | .error _ =>
+                match resV2 with
+                | .ok r => r.sigOps.length
+                | .error _ => 0
+          let err? :=
+            if reqOk then none
+            else if isAllBinding then
+              match resV2 with | .error e => some e | .ok _ => none
+            else
+              match resV1 with | .error e => some e | .ok _ => none
+          { methodName := m.name, okV1, okV2, requiredOk := reqOk, sigOpCount := sigCnt, error := err? }
+        (!results.isEmpty && results.all (·.requiredOk), results)
+
+/-- **Wave 98 Deployed Path-Sensitive Static BSV Alignment Soundness Theorem:**
+Whenever `checkPathStaticSpannedOps true true sops initSlots [] (some 0) = .ok res` succeeds on
+`parseScriptWithOffsets codeBytes = .ok sops`, EVERY concrete stack `s` satisfying
+`PathStackRel initSlots s.stack ∧ s.altstack = []` and pure-auth alignment
+`BsvAuthOnlySpannedTraceAligned` automatically satisfies full `BsvConsensusBytesAligned`! -/
+theorem bsvConsensusBytesAligned_of_pathStatic_deployed
+    (env : BsvConsensusEnv) (codeBytes : ByteArray) (sops : List SpannedOp)
+    (initSlots : List PathSlot) (res : PathStaticResult) (s : StackState)
+    (hNoMinIf : env.flags.requireMinimalIf = false)
+    (hParse : parseScriptWithOffsets codeBytes = .ok sops)
+    (hChk : checkPathStaticSpannedOps true true sops initSlots [] (some 0) = .ok res)
+    (hStk : PathStackRel initSlots s.stack)
+    (hAlt : s.altstack = [])
+    (hAuth : BsvAuthOnlySpannedTraceAligned { env with halted := false } sops s) :
+    BsvConsensusBytesAligned env codeBytes s := by
+  intro sops' hParse'
+  rw [hParse] at hParse'; cases hParse'
+  have hRel : PathStateRel initSlots [] s := ⟨hStk, by simp [hAlt, PathStackRel]⟩
+  exact (bsvConsensusSpannedTraceAligned_of_pathStatic { env with halted := false } sops
+    initSlots [] (some 0) res s rfl hNoMinIf hChk hRel hAuth).1
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms bsvAuthOnly_of_noSigOps
@@ -4421,6 +4521,7 @@ def checkPathStaticDeployedBytes (requireMinNum requireMinPush : Bool)
 #audit_axioms compileHexSafe_complete_cf_bsvConsensus_txBound_noNullFail_acceptAgreesClean
 #audit_axioms pathSlotOfValue_satisfies
 #audit_axioms bsvConsensusSpannedTraceAligned_of_pathStatic
+#audit_axioms bsvConsensusBytesAligned_of_pathStatic_deployed
 
 end BsvConsensusStatic
 end CompSim

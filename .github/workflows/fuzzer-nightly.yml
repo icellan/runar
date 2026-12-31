@@ -1044,8 +1044,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Wave 100: Nightly/push/dispatch-only (`pull_request` excluded).
+  # Running this job on `pull_request` in parallel with `ci.yml`'s `runar-verification`
+  # caused a cold 75-minute Lean rebuild whenever any Lean file changed (PR #331).
+  # All fixed-seed PR-gate Lean differential fuzz checks (`fuzz-vm-differential.sh`,
+  # `fuzz-ast-lean.sh`, `fuzz-verify-lean.sh`) now run inside `ci.yml`'s
+  # `runar-verification-cross-tier` job (`needs: [runar-verification]`), which
+  # restores the exact `lake-full-` cache in ~5s with zero Lean recompilation.
   lean-verify-fuzz:
     name: Lean translation-validator suite & differential fuzz
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
