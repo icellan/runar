@@ -20,10 +20,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const PKG = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const project = realpathSync(mkdtempSync(join(tmpdir(), 'runar-consumer-')));
 const modules = join(project, 'node_modules');
+// The assertions read the children's output as text, so it must not have colour codes in it.
+const env: NodeJS.ProcessEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^VITEST|^NODE_OPTIONS$|^FORCE_COLOR$/.test(k))),
+  NO_COLOR: '1',
+};
 
 function vitest(config: string): { status: number | null; output: string } {
   writeFileSync(join(project, 'vitest.config.mjs'), config);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^VITEST|^NODE_OPTIONS$/.test(k)));
   const r = spawnSync(process.execPath, [join(PKG, 'node_modules/vitest/vitest.mjs'), 'run'], {
     cwd: project, encoding: 'utf8', env,
   });
@@ -77,7 +81,7 @@ describe('F-0199: runar-lang as an installed package', () => {
       import { FungibleToken, NonFungibleToken } from 'runar-lang/tokens';
       const pk = '02' + '11'.repeat(32);
       console.log(new FungibleToken(pk, 5n, 0n, 'aa').balance, new NonFungibleToken(pk, 'aa', 'bb').owner === pk);
-    `], { cwd: project, encoding: 'utf8' });
+    `], { cwd: project, encoding: 'utf8', env });
     expect(out).toMatch(/^5n true\n/);
     expect(readFileSync(join(modules, 'runar-lang/dist/tokens/fungible.js'), 'utf8')).toContain('scriptOperators.binary("===", ');
   });
