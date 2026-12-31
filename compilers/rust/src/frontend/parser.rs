@@ -6,7 +6,7 @@
 use num_bigint::BigInt;
 use swc_common::comments::{Comments, SingleThreadedComments};
 use swc_common::sync::Lrc;
-use swc_common::{BytePos, FileName, SourceMap, Spanned};
+use swc_common::{BytePos, FileName, SourceMap, SourceMapper, Spanned};
 use swc_ecma_ast as swc;
 use swc_ecma_ast::{
     Accessibility, AssignExpr, MethodKind, AssignOp, AssignTarget, CallExpr, Callee, Class,
@@ -24,7 +24,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
+use super::diagnostic::{call_in_ignored_member_message, lex_error, method_without_body_message, unsupported_class_member_message, NON_IDENTIFIER_MEMBER_NAME, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, OPTIONAL_CHAINING};
 use super::int_literal::{invalid_integer_literal, parse_int_literal};
 use super::sighash_directive::lost_directive_message;
 
@@ -393,6 +393,8 @@ fn parse_ts_surface(source: &str, file: &str) -> ParseResult {
     // Extract methods
     let methods = parse_methods(class, file, &mut errors, &comments, &cm);
 
+    report_dropped_members(class, file, &mut errors, &cm);
+
     // N-199 (R75): a directive in the class body that no member reads.
     report_lost_directives(class, source, fm.start_pos, &comments, file, &mut errors);
 
@@ -471,7 +473,7 @@ fn parse_properties(
                     // F-0176: one sentence for a quoted, numeric or computed
                     // property name, shared by all seven tiers.
                     errors.push(Diagnostic::error(
-                        "a class member name must be an identifier: quoted, numeric and computed member names are not supported",
+                        NON_IDENTIFIER_MEMBER_NAME,
                         Some(real_loc(cm, file, prop.span().lo)),
                     ));
                     continue;
@@ -659,7 +661,7 @@ fn parse_methods(
             let name = match &method.key {
                 PropName::Ident(ident) => ident.sym.to_string(),
                 _ => {
-                    errors.push(Diagnostic::error("Method must have an identifier name", None));
+                    errors.push(Diagnostic::error(NON_IDENTIFIER_MEMBER_NAME, Some(real_loc(cm, file, method.span().lo))));
                     continue;
                 }
             };
@@ -729,6 +731,124 @@ fn parse_methods(
     }
 
     result
+}
+
+/// Whether an ignored get/set accessor holds no check: only the node kinds listed
+/// here and in the two functions below, none of which calls anything or throws.
+/// Any other kind may hold one. Types do not run and are not read.
+fn is_check_free_accessor(f: &swc::Function) -> bool {
+    f.params.iter().all(|p| p.decorators.is_empty() && matches!(p.pat, Pat::Ident(_)))
+        && f.body.as_ref().is_none_or(|b| b.stmts.iter().all(is_check_free_stmt))
+}
+
+fn is_check_free_vars(v: &VarDecl) -> bool {
+    v.decls.iter().all(|d| matches!(d.name, Pat::Ident(_)) && d.init.as_ref().is_none_or(|e| is_check_free(e)))
+}
+
+fn is_check_free_stmt(s: &Stmt) -> bool {
+    match s {
+        Stmt::Empty(_) => true,
+        Stmt::Block(b) => b.stmts.iter().all(is_check_free_stmt),
+        Stmt::Expr(e) => is_check_free(&e.expr),
+        Stmt::Return(r) => r.arg.as_ref().is_none_or(|e| is_check_free(e)),
+        Stmt::Decl(Decl::Var(v)) => is_check_free_vars(v),
+        Stmt::If(i) => {
+            is_check_free(&i.test) && is_check_free_stmt(&i.cons) && i.alt.as_ref().is_none_or(|a| is_check_free_stmt(a))
+        }
+        Stmt::For(f) => {
+            (match &f.init {
+                None => true,
+                Some(VarDeclOrExpr::VarDecl(v)) => is_check_free_vars(v),
+                Some(VarDeclOrExpr::Expr(e)) => is_check_free(e),
+            }) && f.test.as_ref().is_none_or(|e| is_check_free(e))
+                && f.update.as_ref().is_none_or(|e| is_check_free(e))
+                && is_check_free_stmt(&f.body)
+        }
+        _ => false,
+    }
+}
+
+fn is_check_free(e: &Expr) -> bool {
+    let member = |m: &SwcMemberExpr| {
+        is_check_free(&m.obj)
+            && match &m.prop {
+                MemberProp::Computed(c) => is_check_free(&c.expr),
+                _ => true,
+            }
+    };
+    match e {
+        Expr::This(_) | Expr::Ident(_) => true,
+        Expr::Lit(l) => !matches!(l, Lit::Regex(_) | Lit::JSXText(_)),
+        Expr::Paren(p) => is_check_free(&p.expr),
+        Expr::Unary(u) => is_check_free(&u.arg),
+        Expr::Update(u) => is_check_free(&u.arg),
+        Expr::Bin(b) => is_check_free(&b.left) && is_check_free(&b.right),
+        Expr::Cond(c) => is_check_free(&c.test) && is_check_free(&c.cons) && is_check_free(&c.alt),
+        Expr::Member(m) => member(m),
+        Expr::Assign(a) => {
+            is_check_free(&a.right)
+                && match &a.left {
+                    AssignTarget::Simple(SimpleAssignTarget::Ident(_)) => true,
+                    AssignTarget::Simple(SimpleAssignTarget::Member(m)) => member(m),
+                    _ => false,
+                }
+        }
+        Expr::Array(a) => a.elems.iter().flatten().all(|el| is_check_free(&el.expr)),
+        Expr::Object(o) => o.props.iter().all(|p| match p {
+            PropOrSpread::Prop(p) => match &**p {
+                Prop::Shorthand(_) => true,
+                Prop::KeyValue(kv) => !matches!(kv.key, PropName::Computed(_)) && is_check_free(&kv.value),
+                _ => false,
+            },
+            PropOrSpread::Spread(_) => false,
+        }),
+        Expr::Tpl(t) => t.exprs.iter().all(|e| is_check_free(e)),
+        Expr::TsAs(t) => is_check_free(&t.expr),
+        Expr::TsNonNull(t) => is_check_free(&t.expr),
+        _ => false,
+    }
+}
+
+/// Refuse every class member that `parse_properties`, `parse_constructor` and
+/// `parse_methods` leave out and that could hold a check or state.
+/// `#super(n) { assert(n > 5n); }` with a bare super(x) compiled without the
+/// assert. The match has no `_` arm, so a new swc member kind does not compile.
+fn report_dropped_members(
+    class: &Class,
+    file: &str,
+    errors: &mut Vec<Diagnostic>,
+    cm: &SourceMap,
+) {
+    for member in &class.body {
+        let message = match member {
+            ClassMember::Constructor(_) | ClassMember::Empty(_) => continue,
+            ClassMember::PrivateMethod(_) | ClassMember::PrivateProp(_) => NON_IDENTIFIER_MEMBER_NAME.to_string(),
+            ClassMember::StaticBlock(_) => unsupported_class_member_message("static initializer block"),
+            ClassMember::TsIndexSignature(_) => unsupported_class_member_message("index signature"),
+            ClassMember::AutoAccessor(_) => unsupported_class_member_message("accessor field"),
+            ClassMember::ClassProp(p) => match (&p.key, &p.value) {
+                (PropName::Ident(name), Some(v)) if p.is_static && !is_check_free(v) => {
+                    call_in_ignored_member_message(&format!("static property '{}'", name.sym))
+                }
+                _ => continue,
+            },
+            ClassMember::Method(m) => match &m.key {
+                PropName::Ident(name) if m.kind == MethodKind::Method => {
+                    if m.function.body.is_some() {
+                        continue;
+                    }
+                    method_without_body_message(&name.sym)
+                }
+                _ if m.kind == MethodKind::Method || m.accessibility == Some(Accessibility::Public) => continue,
+                PropName::Ident(name) if !is_check_free_accessor(&m.function) => {
+                    call_in_ignored_member_message(&format!("accessor '{}'", name.sym))
+                }
+                PropName::Ident(_) => continue,
+                _ => NON_IDENTIFIER_MEMBER_NAME.to_string(),
+            },
+        };
+        errors.push(Diagnostic::error(message, Some(real_loc(cm, file, member.span().lo))));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -936,15 +1056,17 @@ fn unsupported_directive_error(source: &str, s: &NonTsSurface) -> Option<String>
 /// `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
 /// `\n` only, so a lone CR after a comment hid the next statement (a
 /// `checkSig` assert vanished from the script) while an editor showed it on
-/// its own line; the seven tiers disagreed per format. `.runar.py` is absent
-/// (X-0006: a line break there) and so is `.runar.go` (N-439/N-440: discarded
-/// inside a backtick raw literal; open for a user decision). Same list and
-/// message in all seven tiers (TS reference: 01-parse.ts `LONE_CR_SURFACES`).
-const LONE_CR_SURFACES: [&str; 7] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"];
+/// its own line; the seven tiers disagreed per format. On `.runar.go` three
+/// tiers compiled the text behind the comment, a public method included; a lone
+/// CR inside a backtick raw literal, which Go discards, is refused there too
+/// (F-0263, user decision). `.runar.py` is absent (X-0006: a line break there).
+/// Same list and message in all seven tiers (TS reference: 01-parse.ts
+/// `LONE_CR_SURFACES`).
+const LONE_CR_SURFACES: [&str; 8] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go"];
 
 /// X-0008: the surfaces on which a lone CR is allowed but the separators are
 /// not.
-const LONE_CR_EXEMPT_SURFACES: [&str; 2] = [".runar.py", ".runar.go"];
+const LONE_CR_EXEMPT_SURFACES: [&str; 1] = [".runar.py"];
 
 /// The shared diagnostic for the first lone CR (X-0007) or line separator
 /// (X-0008, see [`line_break_guard_message`]) in `source`, or `None`.
@@ -953,7 +1075,7 @@ pub fn lone_carriage_return_message(source: &str) -> Option<String> {
 }
 
 /// One scan for the first refused character: a lone CR (`\r` not followed by
-/// `\n`; skipped when `lone_cr_allowed`, i.e. on .runar.py and .runar.go) or
+/// `\n`; skipped when `lone_cr_allowed`, i.e. on .runar.py) or
 /// one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029 (E2 80 A9). Editors
 /// may render these as line breaks while the surface tokenizers do not, which
 /// hid a statement after a comment (X-0007, X-0008). Line is 1 + the number of
@@ -988,9 +1110,8 @@ pub fn line_break_guard_message(source: &str, lone_cr_allowed: bool) -> Option<S
     })
 }
 
-/// X-0008 refusal for `parser_gocontract::parse_go_contract` and
-/// `parser_python::parse_python`: the separators only, a lone CR stays allowed
-/// there.
+/// X-0008 refusal for `parser_python::parse_python`: the separators only, a
+/// lone CR stays allowed there.
 pub(crate) fn separator_guard_result(source: &str) -> Option<ParseResult> {
     line_break_guard_message(source, true).map(directive_guard_result)
 }
@@ -999,7 +1120,7 @@ pub(crate) fn separator_guard_result(source: &str) -> Option<ParseResult> {
 /// `LONE_CR_SURFACES` (`parse`, `parser_sol::parse_solidity`,
 /// `parser_move::parse_move`, `parser_rustmacro::parse_rust_dsl`,
 /// `parser_ruby::parse_ruby`, `parser_zig::parse_zig`,
-/// `parser_java::parse_java`), which `parse_source` also guards: like the size
+/// `parser_java::parse_java`, `parser_gocontract::parse_go_contract`), which `parse_source` also guards: like the size
 /// guard (N-136), a direct call must not get around it.
 pub(crate) fn lone_cr_guard_result(source: &str) -> Option<ParseResult> {
     lone_carriage_return_message(source).map(directive_guard_result)
@@ -1879,9 +2000,10 @@ fn parse_expression(expr: &Expr, file: &str, errors: &mut Vec<Diagnostic>, cm: &
         Expr::Lit(Lit::Bool(b)) => Expression::BoolLiteral { value: b.value },
 
         Expr::Lit(Lit::Str(s)) => {
-            // String literals are hex-encoded ByteString values
+            // String literals are hex-encoded ByteString values. F-0426: an
+            // escape keeps its backslash, so the hex check refuses it.
             Expression::ByteStringLiteral {
-                value: str_value(s),
+                value: str_source_text(s),
                 source_location: Some(real_loc(cm, file, s.span.lo)),
             }
         }
@@ -2107,7 +2229,7 @@ fn parse_call_expression(
     if let Callee::Expr(callee_expr) = &call.callee {
         if let Expr::Ident(ident) = callee_expr.as_ref() {
             if ident.sym.as_ref() == "asm" {
-                return parse_asm_call(call, file, errors);
+                return parse_asm_call(call, file, errors, cm);
             }
         }
     }
@@ -2167,7 +2289,7 @@ fn parse_call_expression(
 ///
 /// On malformed input we still return a syntactically valid CallExpr so later
 /// passes can produce additional diagnostics without crashing.
-fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> Expression {
+fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>, cm: &SourceMap) -> Expression {
     let callee = Box::new(Expression::Identifier {
         name: "asm".to_string(),
         source_location: None,
@@ -2229,24 +2351,44 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
     let mut out_arity_expr: Option<Expression> = None;
 
     for prop in &obj.props {
-        let kv = match prop {
+        let entry_loc = real_loc(cm, file, prop.span().lo);
+        let plain = match prop {
             PropOrSpread::Prop(p) => match p.as_ref() {
-                Prop::KeyValue(kv) => kv,
-                _ => continue,
+                Prop::KeyValue(kv) => Ok(kv),
+                Prop::Shorthand(_) | Prop::Assign(_) => Err("ShorthandPropertyAssignment"),
+                Prop::Getter(_) => Err("GetAccessor"),
+                Prop::Setter(_) => Err("SetAccessor"),
+                Prop::Method(_) => Err("MethodDeclaration"),
             },
-            PropOrSpread::Spread(_) => continue,
+            PropOrSpread::Spread(_) => Err("SpreadAssignment"),
         };
+        let kv = match plain {
+            Ok(kv) => kv,
+            // F-0264: any other entry is refused, not skipped; a skipped
+            // arity fell back to its default.
+            Err(kind) => {
+                errors.push(Diagnostic::error(
+                    format!(
+                        "asm() object-literal entries must be plain property assignments (got '{}'). Shorthand, spread, and method shorthand are not supported.",
+                        kind
+                    ),
+                    Some(entry_loc),
+                ));
+                continue;
+            }
+        };
+        // F-0264: a quoted or computed key keeps its source spelling, which
+        // names no field.
         let key = match &kv.key {
             PropName::Ident(id) => id.sym.to_string(),
-            PropName::Str(s) => str_value(s),
-            _ => continue,
+            other => cm.span_to_snippet(other.span()).unwrap_or_default(),
         };
 
         match key.as_str() {
             "body" => match kv.value.as_ref() {
                 Expr::Lit(Lit::Str(s)) => {
                     body_expr = Some(Expression::ByteStringLiteral {
-                        value: str_value(s),
+                        value: str_source_text(s),
                         source_location: None,
                     });
                 }
@@ -2290,7 +2432,7 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
                         "asm() does not accept the '{}' field; valid fields are 'body', 'in_arity', 'out_arity'.",
                         other
                     ),
-                    None,
+                    Some(entry_loc),
                 ));
             }
         }
@@ -2522,7 +2664,7 @@ fn encode_asm_push_literal(expr: &Expr, errors: &mut Vec<Diagnostic>) -> Option<
             // OP_TRUE = 0x51, OP_FALSE = 0x00 (alias of OP_0)
             Some(if b.value { "51".to_string() } else { "00".to_string() })
         }
-        Expr::Lit(Lit::Str(s)) => encode_asm_push_hex(&str_value(s), errors),
+        Expr::Lit(Lit::Str(s)) => encode_asm_push_hex(&str_source_text(s), errors),
         Expr::Tpl(tpl) if tpl.exprs.is_empty() && tpl.quasis.len() == 1 => {
             encode_asm_push_hex(&tpl.quasis[0].raw, errors)
         }
@@ -2536,6 +2678,15 @@ fn encode_asm_push_literal(expr: &Expr, errors: &mut Vec<Diagnostic>) -> Option<
             ));
             None
         }
+    }
+}
+
+/// F-0264: a string literal's text between its quotes, escapes undecoded, as
+/// the TS reference reads an asm() hex string.
+fn str_source_text(s: &swc::Str) -> String {
+    match s.raw.as_deref() {
+        Some(raw) if raw.len() >= 2 => raw[1..raw.len() - 1].to_string(),
+        _ => str_value(s),
     }
 }
 
@@ -2794,6 +2945,12 @@ pub fn parse_source(source: &str, file_name: Option<&str>) -> ParseResult {
     // N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
     if let Some(contract) = result.contract.as_mut() {
         super::loop_condition::normalize_loop_conditions(contract);
+        // F-0284: later passes drop a method named `constructor` by name.
+        if result.errors.is_empty() {
+            for m in contract.methods.iter().filter(|m| m.name == "constructor") {
+                result.errors.push(Diagnostic::error(METHOD_NAMED_CONSTRUCTOR, Some(m.source_location.clone())));
+            }
+        }
     }
     result
 }
@@ -2825,10 +2982,10 @@ fn parse_source_dispatch(source: &str, file_name: Option<&str>) -> ParseResult {
     let lower = name.to_ascii_lowercase();
     // X-0007: a lone CR is refused before any tokenizer sees it (see
     // `lone_carriage_return_message`). Not on .runar.py (X-0006 reads it as a
-    // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    // line break).
     // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-    // every surface, .runar.py and .runar.go included (same scan, same
-    // position rule; the lone-CR part stays off there).
+    // every surface, .runar.py included (same scan, same position rule; the
+    // lone-CR part stays off there).
     let lone_cr_allowed = LONE_CR_EXEMPT_SURFACES.iter().any(|ext| lower.ends_with(ext));
     if lone_cr_allowed || LONE_CR_SURFACES.iter().any(|ext| lower.ends_with(ext)) {
         if let Some(msg) = line_break_guard_message(source, lone_cr_allowed) {

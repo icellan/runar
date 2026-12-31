@@ -75,8 +75,6 @@ RSpec.describe 'F-0140: LocalSigner keeps secret scalars out of the pure-Ruby EC
            '76a914bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb88ac' '00000000'
   subscript = '76a914bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb88ac'
 
-  before { stub_const('Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE', false) }
-
   describe 'structural: no secret reaches the variable-time pure-Ruby routines' do
     # Both pure-Ruby secp256k1 implementations are watched: Runar::ECPrimitives
     # (used by ECDSA) and Runar::EC (the contract-runtime ec* builtins, whose

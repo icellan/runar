@@ -275,8 +275,9 @@ func checkConstructorArgValue(name, typ string, v interface{}) (interface{}, str
 	case int64:
 		asInt = big.NewInt(n)
 	case float64:
-		// encoding/json's default number type; integral values only.
-		if n == math.Trunc(n) && !math.IsInf(n, 0) {
+		// encoding/json's default number type; integral values only, and only
+		// below 2^53, where a float64 stands for exactly one integer (F-1700).
+		if n == math.Trunc(n) && math.Abs(n) < 1<<53 {
 			asInt = big.NewInt(int64(n))
 		}
 	}

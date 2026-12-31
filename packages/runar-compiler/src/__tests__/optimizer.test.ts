@@ -1459,7 +1459,7 @@ describe('Optimizer: Peephole (Stack IR)', () => {
       expect(unreduced).toEqual(dup);
     });
 
-    it('PUSH(2) + opcode OP_ROLL executes identically to OP_ROT (typed roll{2}) -- covers the dead emitCheckPreimageBindingLegacy shape, unreachable from compile() but still checked for safety', () => {
+    it('PUSH(2) + opcode OP_ROLL executes identically to OP_ROT (typed roll{2})', () => {
       const witness: StackOp[] = [
         { op: 'push', value: 11n },
         { op: 'push', value: 22n },

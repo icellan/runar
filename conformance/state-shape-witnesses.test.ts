@@ -71,7 +71,9 @@ function loadFixtures(): Fixture[] {
     if (!result.artifact) {
       throw new Error(`${name}: the TS compiler produced no artifact: ${JSON.stringify(result.diagnostics)}`);
     }
-    const fields = result.artifact.stateFields ?? [];
+    // `_spentOutpointHash` is compiler-owned and always last: whether a contract
+    // carries it follows from its sighash modes, not from its declared state.
+    const fields = (result.artifact.stateFields ?? []).filter((f) => f.name !== '_spentOutpointHash');
     out.push({
       name,
       allowlisted: Array.isArray(cfg.compilers),

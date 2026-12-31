@@ -24,8 +24,8 @@ import (
 const powFoldExponentLimit = 32
 
 // gcdFoldIterations is the unroll count of the emitted gcd loop
-// (codegen/stack.go lowerGcd). Past it the script returns a partial value, so
-// the folder declines (N-029). log2 is exact for every n > 0 since N-103.
+// (codegen/stack.go lowerGcd). Past it the script aborts (F-0049), so the
+// folder declines (N-029). log2 is exact for every n > 0 since N-103.
 const gcdFoldIterations = 256
 
 type constKind int
@@ -376,8 +376,8 @@ func evalBuiltinCall(funcName string, args []*constValue) *constValue {
 			return nil
 		}
 		// The script runs at most gcdFoldIterations Euclid steps
-		// (codegen/stack.go lowerGcd); if that is not enough it returns a
-		// partial remainder, not the gcd. Decline there (N-029).
+		// (codegen/stack.go lowerGcd); if that is not enough it aborts
+		// (F-0049). Decline, so the abort survives (N-029).
 		a := new(big.Int).Abs(bigArgs[0])
 		b := new(big.Int).Abs(bigArgs[1])
 		for i := 0; i < gcdFoldIterations && b.Sign() != 0; i++ {
@@ -678,7 +678,11 @@ func FoldConstants(program *ir.ANFProgram) *ir.ANFProgram {
 // left exactly as it was. FoldConstants itself stays a pure rewrite.
 func FoldConstantsAndPrune(program *ir.ANFProgram) *ir.ANFProgram {
 	result := foldConstantsOnly(program)
+	positional := positionalMethods(program)
 	for i := range result.Methods {
+		if positional[result.Methods[i].Name] {
+			continue // F-0253
+		}
 		candidates := make(map[string]bool)
 		for j := range program.Methods[i].Body {
 			collectValueRefs(&program.Methods[i].Body[j].Value, candidates)
@@ -693,7 +697,14 @@ func FoldConstantsAndPrune(program *ir.ANFProgram) *ir.ANFProgram {
 func foldConstantsOnly(program *ir.ANFProgram) *ir.ANFProgram {
 	result := *program
 	result.Methods = make([]ir.ANFMethod, len(program.Methods))
+	// F-0253: a fold drops reads of its operands, which moves the slots that a
+	// positional asm() span pops. Those methods are not folded.
+	positional := positionalMethods(program)
 	for i, method := range program.Methods {
+		if positional[method.Name] {
+			result.Methods[i] = method
+			continue
+		}
 		result.Methods[i] = foldMethod(&method)
 	}
 	return &result

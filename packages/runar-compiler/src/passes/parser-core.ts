@@ -127,6 +127,13 @@ export abstract class ParserCore<T extends Token = Token> {
     return left;
   }
 
+  /**
+   * F-0296: called with the parser on the token after the operand of `&` that
+   * starts at token `start`. A surface whose host language groups these
+   * operators differently refuses the mix here.
+   */
+  protected checkBitwiseMix(_start: number): void {}
+
   private parseBitOr(): Expression {
     const start = this.loc();
     let left = this.parseBitXor();
@@ -149,7 +156,9 @@ export abstract class ParserCore<T extends Token = Token> {
 
   private parseBitAnd(): Expression {
     const start = this.loc();
+    const at = this.pos;
     let left = this.parseEquality();
+    this.checkBitwiseMix(at);
     while (this.current().type === '&' && this.tokens[this.pos + 1]?.type !== '&') {
       this.advance();
       left = { kind: 'binary_expr', op: '&', left, right: this.parseEquality(), sourceLocation: start };

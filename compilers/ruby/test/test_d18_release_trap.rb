@@ -89,11 +89,22 @@ class D18ReleaseTrapTest < Minitest::Test
     assert_includes diag, DROPPED['refuse'].find { |c| c['name'] == 'write-on-raw-branch-sibling-add-output' }['error']
   end
 
-  def test_d18_ir_path_accepts_terminal_branch_writes_nothing
-    ok, out, err = run_cli('--ir', File.expand_path('fixtures/d18_terminal_branch_writes_nothing.ir.json', __dir__), '--hex')
+  def test_f0163_ir_path_accepts_raw_output_beside_add_output
+    ok, out, err = run_cli('--ir', File.expand_path('fixtures/f0163_raw_and_add_output.ir.json', __dir__), '--hex')
     assert ok, err
     refute_empty out.strip
   end
+
+  # A program with no hidden spent-outpoint field, and a SIGHASH_SINGLE method.
+  { 'd18_terminal_branch_writes_nothing' => %w[refuse_unbound_output_explicit terminal-branch-writes-nothing],
+    'f0163_single_raw_output' => %w[refuse_unbound_output single-sighash-raw-output] }.each do |file, (key, name)|
+    define_method("test_f0163_ir_path_refuses_#{file}") do
+      ok, out, err = run_cli('--ir', File.expand_path("fixtures/#{file}.ir.json", __dir__), '--hex')
+      refute ok, "accepted #{file}: #{out[0, 120]}"
+      assert_includes "#{out}\n#{err}", DROPPED.fetch(key).find { |c| c['name'] == name }['error']
+    end
+  end
+
   # D27: a state write after the path's last addOutput is dead on chain.
   DROPPED['refuse_after_last'].each do |c|
     define_method("test_d27_refuses_#{c['name'].tr('-', '_')}") do
@@ -101,6 +112,24 @@ class D18ReleaseTrapTest < Minitest::Test
       refute ok, "accepted #{c['name']}: #{out[0, 120]}"
       assert_includes "#{out}\n#{err}", c['error']
     end
+  end
+
+  # F-0163: a path that declares a raw or data output and reaches no addOutput
+  # names no input, under every sighash mode.
+  %w[refuse_unbound_output refuse_unbound_output_explicit].flat_map { |k| DROPPED.fetch(k) }.each do |c|
+    define_method("test_f0163_refuses_#{c['name'].tr('-', '_')}") do
+      ok, out, err = cli(c['file'], c['src'])
+      refute ok, "accepted #{c['name']}: #{out[0, 120]}"
+      assert_includes "#{out}\n#{err}", c['error']
+    end
+  end
+
+  def test_f0163_ir_path_refuses_raw_arm_beside_add_output_arm
+    ok, out, err = run_cli('--ir', File.expand_path('fixtures/f0163_raw_arm_beside_add_output_arm.ir.json', __dir__), '--hex')
+    refute ok, "accepted the raw-arm IR: #{out[0, 120]}"
+    diag = "#{out}\n#{err}"
+    refute_match(/Traceback|\.rb:\d+:in /, diag)
+    assert_includes diag, DROPPED['refuse_unbound_output'].find { |c| c['name'] == 'raw-arm-beside-add-output-arm' }['error']
   end
 
   # D26: a lower-bound locktime gate must pin the locktime domain on its path.

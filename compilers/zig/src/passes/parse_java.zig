@@ -87,6 +87,28 @@ pub const ParseResult = struct {
     errors: [][]const u8,
 };
 
+/// Used only when the positioned message runs out of memory.
+var unicode_escape_fallback = [_][]const u8{"unicode escape (\\u) is not allowed in a .runar.java source file; write the character itself"};
+
+/// javac turns `\uXXXX` into its character before it looks for comments, strings
+/// or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+/// after `//` was code in the Java tier and a comment in the other six. Every tier
+/// refuses such an escape anywhere in the source, on the raw text. A backslash
+/// starts one only if an even number of backslashes stands directly before it.
+/// Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+/// the last `\n` and it.
+/// Returns the offset of the first one, or null.
+fn unicodeEscape(source: []const u8) ?usize {
+    var i: usize = 0;
+    while (i + 1 < source.len) : (i += 1) {
+        if (source[i] != '\\') continue;
+        if (source[i + 1] == '\\') {
+            i += 1;
+        } else if (source[i + 1] == 'u') return i;
+    }
+    return null;
+}
+
 pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8) ParseResult {
     // DoS-bound size guard, enforced at every exported parser entry,
     // not just runPipeline's Pass 0. N-136.
@@ -95,6 +117,14 @@ pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8
     }
     // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
     if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
+    if (unicodeEscape(source)) |i| {
+        const line = 1 + std.mem.count(u8, source[0..i], "\n");
+        const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..i], '\n')) |p| p + 1 else 0;
+        const text = std.fmt.allocPrint(allocator, "unicode escape (\\u) at line {d}, column {d} is not allowed in a .runar.java source file; write the character itself", .{ line, i - line_start + 1 }) catch return .{ .contract = null, .errors = unicode_escape_fallback[0..] };
+        const errs = allocator.alloc([]const u8, 1) catch return .{ .contract = null, .errors = unicode_escape_fallback[0..] };
+        errs[0] = text;
         return .{ .contract = null, .errors = errs };
     }
     var parser = Parser.init(allocator, source, file_name);
@@ -488,6 +518,9 @@ const Parser = struct {
     /// F-026: the text of the one number token a unary minus has just
     /// licensed to be its negation-only minimum (`2147483648`, `128i8`).
     neg_allowed: ?[]const u8 = null,
+    /// F-0426: the text of the one string token that may be read as hex, the
+    /// first argument of `X.fromHex(` or `asm(`.
+    hex_allowed: ?[]const u8 = null,
 
     fn init(allocator: Allocator, source: []const u8, file_name: []const u8) Parser {
         var tokenizer = Tokenizer.init(source);
@@ -880,6 +913,14 @@ const Parser = struct {
             w.scope.append(w.parser.allocator, name) catch {};
         }
 
+        /// F-1388: `count[0] = ...` writes through its root, so follow the
+        /// index chain.
+        fn checkTarget(w: *BareWalker, target: Expression, loc: ?types.SourceLocation) void {
+            var e = target;
+            while (e == .index_access) e = e.index_access.object;
+            if (e == .identifier) w.checkName(e.identifier, loc);
+        }
+
         fn checkName(w: *BareWalker, name: []const u8, loc: ?types.SourceLocation) void {
             if (!w.isProperty(name) or w.shadowed(name)) return;
             const p = w.parser;
@@ -915,7 +956,10 @@ const Parser = struct {
                 .assign => |a| {
                     const loc = a.source_loc orelse outer_loc;
                     if (!a.target_is_property and a.index_target == null) w.checkName(a.target, loc);
-                    if (a.index_target) |ia| w.expr(.{ .index_access = ia }, loc);
+                    if (a.index_target) |ia| {
+                        w.checkTarget(.{ .index_access = ia }, loc);
+                        w.expr(.{ .index_access = ia }, loc);
+                    }
                     w.expr(a.value, loc);
                 },
                 .if_stmt => |i| {
@@ -941,11 +985,11 @@ const Parser = struct {
         fn expr(w: *BareWalker, e: Expression, loc: ?types.SourceLocation) void {
             switch (e) {
                 .increment => |x| {
-                    if (x.operand == .identifier) w.checkName(x.operand.identifier, loc);
+                    w.checkTarget(x.operand, loc);
                     w.expr(x.operand, loc);
                 },
                 .decrement => |x| {
-                    if (x.operand == .identifier) w.checkName(x.operand.identifier, loc);
+                    w.checkTarget(x.operand, loc);
                     w.expr(x.operand, loc);
                 },
                 .binary_op => |x| {
@@ -1124,7 +1168,8 @@ const Parser = struct {
                 if (std.mem.eql(u8, simple_name, "EmbedAlways")) embed_always = ann_loc;
                 if (std.mem.eql(u8, simple_name, "Sighash")) {
                     if (sighash_loc == null) sighash_loc = ann_loc;
-                    const ok = arg_count == 1 and first_arg.?.kind == .string_literal;
+                    // An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+                    const ok = arg_count == 1 and first_arg.?.kind == .string_literal and std.mem.indexOfAny(u8, first_arg.?.text, "\\\t\n\r") == null;
                     sighash_specs.append(self.allocator, if (ok) first_arg.?.text else null) catch {};
                 }
                 // F-205: anything other than the names Rúnar recognizes at
@@ -1241,9 +1286,16 @@ const Parser = struct {
         const type_info = types.typeNodeToRunarType(type_node);
         var fixed_length: u32 = 0;
         var fixed_element: RunarType = .unknown;
+        var fixed_nested_length: u32 = 0;
+        var fixed_leaf: RunarType = .unknown;
         if (type_node == .fixed_array_type) {
             fixed_length = type_node.fixed_array_type.length;
-            fixed_element = types.typeNodeToRunarType(type_node.fixed_array_type.element.*);
+            const inner = type_node.fixed_array_type.element.*;
+            fixed_element = types.typeNodeToRunarType(inner);
+            if (inner == .fixed_array_type) {
+                fixed_nested_length = inner.fixed_array_type.length;
+                fixed_leaf = types.fixedArrayLeaf(inner);
+            }
         }
 
         properties.append(self.allocator, .{
@@ -1258,6 +1310,9 @@ const Parser = struct {
             .source_loc = self.tokenSourceLoc(name_tok),
             .fixed_array_length = fixed_length,
             .fixed_array_element = fixed_element,
+            .fixed_array_nested_length = fixed_nested_length,
+            .fixed_array_leaf = fixed_leaf,
+            .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, type_node),
             .fixed_array_depth = types.fixedArrayDepth(type_node),
         }) catch {};
     }
@@ -1452,6 +1507,15 @@ const Parser = struct {
         // N-053: an empty statement `;` is a no-op, as in the TS reference.
         if (self.current.kind == .semicolon) {
             _ = self.bump();
+            return null;
+        }
+        // F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        // (it used to parse as a call to the builtin `assert`). Refuse it and
+        // skip to the `;`.
+        if (self.checkIdent("assert")) {
+            self.addError(lex_diag.JAVA_ASSERT_STATEMENT);
+            while (self.current.kind != .semicolon and self.current.kind != .rbrace and self.current.kind != .eof) _ = self.bump();
+            if (self.current.kind == .semicolon) _ = self.bump();
             return null;
         }
         // if (cond) { ... } else { ... }
@@ -2185,6 +2249,15 @@ const Parser = struct {
         return self.parsePostfix();
     }
 
+    /// F-0426: `tok`, the first token of an argument list, was allowed as a hex
+    /// string. Refuse it when the call does not consume it: it is only a part of
+    /// the first argument (`"00" + b`), or there are more than `max` arguments.
+    fn refuseUnconsumedString(self: *Parser, tok: Token, args: []const Expression, max: usize) void {
+        if (tok.kind != .string_literal) return;
+        if (args.len >= 1 and args.len <= max and args[0] == .literal_bytes) return;
+        self.addErrorFmtAt(tok, "{s}", .{lex_diag.JAVA_BARE_STRING});
+    }
+
     fn parsePostfix(self: *Parser) ?Expression {
         // F-0363 (round 3): true while the expression so far is written with
         // identifiers and dots alone (no parentheses, call or index anywhere).
@@ -2204,7 +2277,11 @@ const Parser = struct {
                     const callee_is_name_chain = name_chain;
                     name_chain = false;
                     _ = self.bump();
+                    const hex_tok = self.current;
+                    const is_from_hex = std.mem.eql(u8, member, "fromHex");
+                    self.hex_allowed = if (is_from_hex) hex_tok.text else null;
                     const args = self.parseArgList();
+                    if (is_from_hex) self.refuseUnconsumedString(hex_tok, args, 1);
                     const arg_locs = self.last_arg_locs;
 
                     // xxx.fromHex("hex") → ByteStringLiteral
@@ -2417,12 +2494,17 @@ const Parser = struct {
                 ia.* = .{ .object = expr, .index = idx };
                 expr = .{ .index_access = ia };
             } else if (self.current.kind == .lparen) {
+                const bare_callee = name_chain;
                 name_chain = false;
                 // Direct call: f(args)
                 switch (expr) {
                     .identifier => |id| {
                         _ = self.bump();
+                        const hex_tok = self.current;
+                        const is_asm = bare_callee and std.mem.eql(u8, id, "asm");
+                        self.hex_allowed = if (is_asm) hex_tok.text else null;
                         const args = self.parseArgList();
+                        if (is_asm) self.refuseUnconsumedString(hex_tok, args, std.math.maxInt(usize));
                         const arg_locs = self.last_arg_locs;
                         // Java static-imported `assertThat(expr)` maps to assert.
                         if (std.mem.eql(u8, id, "assertThat") and args.len == 1) {
@@ -2466,9 +2548,12 @@ const Parser = struct {
             },
             .string_literal => blk: {
                 const tok = self.bump();
-                // Bare string literals are only meaningful in ByteString.fromHex("hex"),
-                // which is rewritten in parsePostfix. Keep the raw payload here so
-                // the postfix can reinterpret it as hex.
+                // A string literal is the argument of ByteString.fromHex("hex"),
+                // which parsePostfix rewrites, or the body of asm("hex", ...).
+                // F-0426: Java reads any other as text, never as hex bytes, so
+                // it is refused.
+                const ok = if (self.hex_allowed) |p| p.ptr == tok.text.ptr else false;
+                if (!ok) self.addErrorFmtAt(tok, "{s}", .{lex_diag.JAVA_BARE_STRING});
                 break :blk Expression{ .literal_bytes = .{ .value = tok.text, .location = self.tokenSourceLoc(tok) } };
             },
             .lparen => blk: {
@@ -2572,10 +2657,6 @@ const Parser = struct {
                     }
                 }
                 _ = self.expect(.rparen);
-                if (radix != null and radix.? == 10) {
-                    if (self.parseNumberExpr(str_tok.text)) |expr| return expr;
-                    return Expression{ .literal_int = 0 };
-                }
                 if (radix) |r| {
                     if (self.radixStringLiteral(str_tok.text, r)) |expr| return expr;
                 }
@@ -2660,6 +2741,7 @@ const Parser = struct {
         // `super(...)` call, so nothing is silently discarded.
         var body: std.ArrayListUnmanaged(Statement) = .empty;
         var super_loc: ?types.SourceLocation = null;
+        var super_first = false; // F-0776
 
         for (m.body) |stmt| {
             switch (stmt) {
@@ -2668,6 +2750,7 @@ const Parser = struct {
                         .call => |call| {
                             if (std.mem.eql(u8, call.callee, "super")) {
                                 super_loc = expr.source_loc;
+                                if (body.items.len == 0) super_first = true;
                                 for (call.args) |arg| super_args.append(self.allocator, arg) catch {};
                                 continue;
                             }
@@ -2689,6 +2772,7 @@ const Parser = struct {
             .super_args = super_args.items,
             .assignments = assignments.items,
             .super_loc = super_loc,
+            .super_not_first = !super_first,
             .body = body.items,
         };
     }
@@ -2723,43 +2807,10 @@ const Parser = struct {
         };
     }
 
-    /// Strip Java `_` separators + `L`/`l` long suffix from a numeric token,
-    /// then route to either `literal_int` (fits `i64`) or `literal_bigint`
-    /// (overflows). Used by parsePrimary's `.number` arm so the 256-bit
-    /// secp256k1 group order survives the Java surface parser intact.
-    fn parseNumberExpr(self: *Parser, text: []const u8) ?Expression {
-        // F-0190: the digits used to be copied into a fixed 128-byte buffer
-        // and the rest dropped, so `new BigInteger("<200 digits>")` folded to
-        // its first 128 digits. Nothing is cut now.
-        var buf: std.ArrayListUnmanaged(u8) = .empty;
-        for (text) |ch| {
-            if (ch == 'L' or ch == 'l') break;
-            if (ch != '_') buf.append(self.allocator, ch) catch {
-                self.addErrorFmt("invalid integer: '{s}'", .{text});
-                return null;
-            };
-        }
-        const stripped = buf.items;
-        if (std.fmt.parseInt(i64, stripped, 0)) |val| {
-            return Expression{ .literal_int = val };
-        } else |_| {
-            // N-134: an oversize literal in ANY radix. `0xFFFF...41n` -- the
-            // ordinary way to write secp256k1's group order, and accepted by the
-            // other six tiers -- used to fall into the `invalid integer` arm
-            // below, because this fallback only recognised decimal digits.
-            if (int_literal.oversizeToDecimal(self.allocator, stripped)) |decimal| {
-                return Expression{ .literal_bigint = decimal };
-            }
-            self.addErrorFmt("invalid integer: '{s}'", .{text});
-            return null;
-        }
-    }
-
-    /// F-0190: the value of `new BigInteger(digits, radix)` for a radix other
-    /// than 10, as `java.math.BigInteger` reads it: an optional `+` or `-`,
-    /// then one or more digits of `radix` (2..36, either case), with `_`
-    /// separators dropped as the other tiers drop them. Null (the caller
-    /// refuses) for any other string or radix. A value that fits an i64 is a
+    /// F-0190, F-0458: the value of `new BigInteger(digits, radix)`, as
+    /// `java.math.BigInteger` reads it: an optional `+` or `-`, then one or
+    /// more ASCII digits of `radix` (2..36, either case). Null (the caller
+    /// refuses) for any other string or radix, `_` and a `0x` prefix included. A value that fits an i64 is a
     /// `literal_int`; a larger one the canonical decimal `literal_bigint`.
     fn radixStringLiteral(self: *Parser, text: []const u8, radix: u8) ?Expression {
         if (radix < 2 or radix > 36) return null;
@@ -2769,16 +2820,11 @@ const Parser = struct {
             negative = digits[0] == '-';
             digits = digits[1..];
         }
-        var clean: std.ArrayListUnmanaged(u8) = .empty;
-        for (digits) |ch| {
-            if (ch == '_') continue;
-            _ = std.fmt.charToDigit(ch, radix) catch return null;
-            clean.append(self.allocator, ch) catch return null;
-        }
-        if (clean.items.len == 0) return null;
+        if (digits.len == 0) return null;
+        for (digits) |ch| _ = std.fmt.charToDigit(ch, radix) catch return null;
         var v = std.math.big.int.Managed.init(self.allocator) catch return null;
         defer v.deinit();
-        v.setString(radix, clean.items) catch return null;
+        v.setString(radix, digits) catch return null;
         if (negative) v.negate();
         if (v.toConst().toInt(i64)) |small| {
             return Expression{ .literal_int = small };
@@ -3169,6 +3215,39 @@ test "ByteString.fromHex literal (Java)" {
     }
 }
 
+test "F-0426: a string literal is hex only for the asm and fromHex intrinsics (Java)" {
+    const head =
+        \\class C extends SmartContract {
+        \\    private boolean asm(ByteString x) { return x.equals(x); }
+        \\    private ByteString fromHex(ByteString x) { return x; }
+        \\    @Public
+        \\    void check(ByteString b) {
+        \\
+    ;
+    const cases = [_]struct { stmt: []const u8, want: ?[]const u8 }{
+        .{ .stmt = "assertThat(b.equals(ByteString.fromHex(\"0000\")));", .want = null },
+        .{ .stmt = "asm(\"51\", 0, 1);", .want = null },
+        .{ .stmt = "assertThat(b.equals(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
+        .{ .stmt = "assertThat(this.asm(\"0000\"));", .want = lex_diag.JAVA_BARE_STRING },
+        .{ .stmt = "assertThat(b.equals(this.fromHex(\"0000\")));", .want = lex_diag.JAVA_FROM_HEX_RECEIVER },
+        .{ .stmt = "assertThat(b.equals((this).fromHex(\"0000\")));", .want = lex_diag.JAVA_FROM_HEX_RECEIVER },
+        .{ .stmt = "assertThat(b.equals(b.fromHex(\"0000\", b)));", .want = lex_diag.JAVA_BARE_STRING },
+        .{ .stmt = "assertThat(b.equals(b.fromHex(\"0000\" + b)));", .want = lex_diag.JAVA_BARE_STRING },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for (cases) |case| {
+        const source = try std.mem.concat(arena.allocator(), u8, &.{ head, case.stmt, "\n    }\n}\n" });
+        const r = parseJava(arena.allocator(), source, "C.runar.java");
+        if (case.want) |want| {
+            try std.testing.expectEqual(@as(usize, 1), r.errors.len);
+            try std.testing.expect(std.mem.indexOf(u8, r.errors[0], want) != null);
+        } else {
+            try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+        }
+    }
+}
+
 test "BigInteger.valueOf literal (Java)" {
     const source =
         \\class C extends SmartContract {
@@ -3341,6 +3420,49 @@ test "N-023: shadowed or explicit property assignment is accepted (Java)" {
     for (cases) |c| {
         const r = parseJava(a, try n023Source(a, c.body, c.params, "count", n023_default_ctor), "BareCounter.runar.java");
         for (r.errors) |err| std.debug.print("N-023 control '{s}': {s}\n", .{ c.body, err });
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// F-1388: the bare-property rule (N-023) looked only at an identifier target,
+// so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+// unshadowed property parsed without the diagnostic. Proves: the write target
+// is followed through its index chain, with the N-023 shadowing rules, and
+// bare indexed reads stay accepted. Does not prove: anything past the parser
+// (validation or stack lowering refused these writes before this rule did).
+test "F-1388: an indexed write through a bare property is refused (Java)" {
+    const refused = [_][]const u8{
+        "count[0] = Bigint.ONE;",
+        "count[0][1] = Bigint.ONE;",
+        "count[0] += Bigint.ONE;",
+        "count[0]++;",
+        "--count[0];",
+        "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+        "assertThat((count[0]++).gt(Bigint.ZERO));",
+    };
+    const Case = struct { body: []const u8, params: []const u8 };
+    const accepted = [_]Case{
+        .{ .body = "this.count[0] = Bigint.ONE;", .params = "" },
+        .{ .body = "this.count[0]++;", .params = "" },
+        .{ .body = "Bigint count = this.count;\n        count[0] = Bigint.ONE;", .params = "" },
+        .{ .body = "count[0] = Bigint.ONE;", .params = "Bigint count" },
+        .{ .body = "for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", .params = "" },
+        .{ .body = "this.count = count[0];", .params = "" },
+        .{ .body = "this.count[count] = Bigint.ONE;", .params = "" },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (refused) |body| {
+        const r = parseJava(a, try n023Source(a, body, "", "count", n023_default_ctor), "BareCounter.runar.java");
+        if (r.errors.len != 1 or !n023HasBareError(r.errors)) {
+            std.debug.print("F-1388: not refused once: {s}\n", .{body});
+            return error.BareIndexedWriteNotRefused;
+        }
+    }
+    for (accepted) |c| {
+        const r = parseJava(a, try n023Source(a, c.body, c.params, "count", n023_default_ctor), "BareCounter.runar.java");
+        for (r.errors) |err| std.debug.print("F-1388 control '{s}': {s}\n", .{ c.body, err });
         try std.testing.expectEqual(@as(usize, 0), r.errors.len);
     }
 }

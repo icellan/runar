@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from runar_compiler.frontend.ast_nodes import ContractNode
 
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity
+from runar_compiler.frontend.diagnostic import METHOD_NAMED_CONSTRUCTOR, Diagnostic, Severity
 from runar_compiler.frontend.binding_variant_directive import (
     BINDING_VARIANT_MARKER,
     binding_variant_unsupported_message,
@@ -81,15 +81,16 @@ def _unsupported_directive_error(
 # is refused. Most of their tokenizers ended a ``//`` / ``#`` comment at \n
 # only, so a lone CR after a comment hid the next statement (a checkSig assert
 # vanished from the script) while an editor showed it on its own line; the
-# seven tiers disagreed per format. ``.runar.py`` is absent (X-0006: a line
-# break there) and so is ``.runar.go`` (N-439/N-440: discarded inside a
-# backtick raw literal; open for a user decision). Same list and message in all
-# seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
-_LONE_CR_SURFACES = (".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java")
+# seven tiers disagreed per format. On ``.runar.go`` three tiers compiled the
+# text behind the comment, a public method included; a lone CR inside a backtick
+# raw literal, which Go discards, is refused there too (F-0263, user decision).
+# ``.runar.py`` is absent (X-0006: a line break there). Same list and message in
+# all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+_LONE_CR_SURFACES = (".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go")
 
 
 # X-0008: the surfaces on which a lone CR is allowed but the separators are not.
-_LONE_CR_EXEMPT_SURFACES = (".runar.py", ".runar.go")
+_LONE_CR_EXEMPT_SURFACES = (".runar.py",)
 
 # X-0008: VT, FF, NEL, U+2028 and U+2029 may be rendered as line breaks by an
 # editor (U+2028/U+2029 are ECMAScript line terminators) while the surface
@@ -102,7 +103,7 @@ _SEPARATOR = re.compile("[\x0b\x0c\x85\u2028\u2029]")
 def line_break_guard_message(source: str, lone_cr_allowed: bool = False) -> str | None:
     """The shared diagnostic for the first refused character in ``source``, or
     ``None``: a lone CR (X-0007; not when ``lone_cr_allowed``, i.e. on
-    .runar.py / .runar.go) or one of the X-0008 separators. Line is 1 + the
+    .runar.py) or one of the X-0008 separators. Line is 1 + the
     number of ``\\n`` before it; column is 1 + the UTF-8 bytes between the last
     ``\\n`` and it. One regex scan, no copy on a clean source."""
     m = (_SEPARATOR if lone_cr_allowed else _SEPARATOR_OR_LONE_CR).search(source)
@@ -128,7 +129,7 @@ def lone_carriage_return_message(source: str) -> str | None:
 def lone_cr_guard_result(source: str) -> "ParseResult | None":
     """X-0007 / X-0008 refusal for the per-format entries of the
     ``_LONE_CR_SURFACES`` (``parse_ts``, ``parse_sol``, ``parse_move``,
-    ``parse_rust``, ``parse_ruby``, ``parse_zig``, ``parse_java``), which
+    ``parse_rust``, ``parse_ruby``, ``parse_zig``, ``parse_java``, ``parse_go``), which
     ``parse_source`` also guards: like the size guard (N-136), a direct call
     must not get around it. ``None`` when there is nothing to refuse."""
     lone = lone_carriage_return_message(source)
@@ -138,8 +139,8 @@ def lone_cr_guard_result(source: str) -> "ParseResult | None":
 
 
 def separator_guard_result(source: str) -> "ParseResult | None":
-    """X-0008 refusal for ``parse_go`` and ``parse_python``: the separators
-    only, a lone CR stays allowed there."""
+    """X-0008 refusal for ``parse_python``: the separators only, a lone CR
+    stays allowed there."""
     msg = line_break_guard_message(source, lone_cr_allowed=True)
     if msg is None:
         return None
@@ -178,6 +179,13 @@ def parse_source(source: str, file_name: str | None) -> ParseResult:
     if result.contract is not None:
         from runar_compiler.frontend.loop_condition import normalize_loop_conditions
         normalize_loop_conditions(result.contract)
+        # F-0284: later passes drop a method named ``constructor`` by name.
+        if not result.errors:
+            result.errors.extend(
+                Diagnostic(message=METHOD_NAMED_CONSTRUCTOR, severity=Severity.ERROR, loc=m.source_location)
+                for m in result.contract.methods
+                if m.name == "constructor"
+            )
     return result
 
 
@@ -194,10 +202,10 @@ def _parse_source_dispatch(source: str, file_name: str) -> ParseResult:
 
     # X-0007: a lone CR is refused before any tokenizer sees it (see
     # lone_carriage_return_message). Not on .runar.py (X-0006 reads it as a
-    # line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    # line break).
     # X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-    # every surface, .runar.py and .runar.go included (same scan, same position
-    # rule; the lone-CR part stays off there).
+    # every surface, .runar.py included (same scan, same position rule; the
+    # lone-CR part stays off there).
     lone_cr_allowed = lower.endswith(_LONE_CR_EXEMPT_SURFACES)
     if lone_cr_allowed or lower.endswith(_LONE_CR_SURFACES):
         lone = line_break_guard_message(source, lone_cr_allowed)

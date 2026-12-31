@@ -326,8 +326,9 @@ describe('N-104 operand gate: cross-tier parity via --ir', () => {
     try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
-  it('the rewrite still elides the builtin: each TS script is under 1 KB', () => {
-    for (const rule of RULES) expect(tsHex[rule]!.length / 2, rule).toBeLessThan(1024);
+  it('the rewrite still elides the builtin: each TS script is under 2 KB', () => {
+    // The gate calls ecPointX, which checks both coordinates (F-0044, +307 B).
+    for (const rule of RULES) expect(tsHex[rule]!.length / 2, rule).toBeLessThan(2048);
   });
 
   for (const tier of TIERS) {

@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from runar.sdk.contract import RunarContract
 from runar.sdk.local_signer import LocalSigner
 from runar.sdk.provider import MockProvider
@@ -68,12 +70,20 @@ def _parse_tx(raw_hex: str) -> tuple[list[str], list[tuple[int, str]]]:
     return unlocks, outs
 
 
-def test_single_call_matches_the_cross_sdk_vector():
-    v = json.loads(VECTOR.read_text(encoding="utf-8"))
+# The mutate-only counter runs twice: with the compiler's hidden _spentOutpointHash
+# state field, and as an artifact compiled before that field existed.
+@pytest.mark.parametrize("name", [
+    "sighash-single-stateful",
+    "mutate-only-counter",
+    "mutate-only-counter-without-outpoint-field",
+])
+def test_single_call_matches_the_cross_sdk_vector(name):
+    v = json.loads(VECTOR.with_name(f"{name}.json").read_text(encoding="utf-8"))
     exp = v["expected"]
     artifact = RunarArtifact.from_dict(v["artifact"])
-    bump = next(m for m in artifact.abi.methods if m.name == "bump")
-    assert [p.name for p in bump.params] == exp["methodParams"] == ["txPreimage"]
+    bump = next(m for m in artifact.abi.methods if m.name == v["method"])
+    assert [p.name for p in bump.params] == exp["methodParams"]
+    assert "_changePKH" not in exp["methodParams"]
 
     signer = LocalSigner(v["privKeyHex"])
     assert signer.get_public_key() == v["pubKeyHex"]

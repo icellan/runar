@@ -9,6 +9,9 @@
 import type { Signer } from './signer.js';
 import { PrivateKey, TransactionSignature, Hash, Transaction, Script } from '@bsv/sdk';
 
+/** Order n of the secp256k1 group. */
+const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
 /** SIGHASH_ALL | SIGHASH_FORKID — the default BSV sighash type. */
 const SIGHASH_ALL_FORKID = 0x41;
 
@@ -73,6 +76,12 @@ export class LocalSigner implements Signer {
       throw new Error(
         'LocalSigner: expected a 64-char hex private key or a WIF-encoded key (starts with 5, K, or L)',
       );
+    }
+    // F-0451: @bsv/sdk takes any 32 bytes. 0 and n give no public key, and a
+    // larger value signs as itself mod n, a key other than the one supplied.
+    const d = BigInt(`0x${this.privateKeyHex}`);
+    if (d < 1n || d >= SECP256K1_N) {
+      throw new Error('LocalSigner: private key must be in [1, n-1] (n = the secp256k1 group order)');
     }
   }
 

@@ -12,13 +12,30 @@
  * disk. It is that these commands take a PATH, and a path arrives from a script,
  * a Makefile, or a CI job that fetched an artifact from somewhere. "JS heap out
  * of memory after ninety seconds" is a worse answer than "that file is 2 GB, the
- * limit is 16 MiB".
+ * limit is 256 MiB".
+ *
+ * F-1747: `compile`, `deploy`, `codegen` and `decompile` read through here too.
  *
  * The check is on the file's SIZE, before the read: reading two gigabytes in
  * order to discover it is too long defeats the purpose.
  */
 
 import { statSync, readFileSync } from 'node:fs';
+
+/**
+ * The largest artifact the CLI reads. An artifact holds the script twice (hex
+ * and asm) plus a source map entry per opcode, so it is far larger than the IR
+ * that `MAX_IR_BYTES` is for: `examples/ts/p384-wallet` compiles to 46 MB, the
+ * largest here. An artifact of this size parses in about 1 GB of memory, and
+ * Node cannot read a file of twice the size into a string.
+ */
+export const MAX_ARTIFACT_BYTES = 256 * 1024 * 1024;
+
+/**
+ * The largest hex text of a script the CLI reads, two characters per byte. The
+ * largest script here is `conformance/tests/bn254-pairing`, 9.4 MB of hex.
+ */
+export const MAX_SCRIPT_HEX_BYTES = 32 * 1024 * 1024;
 
 /** Thrown when a file is larger than the command will read. */
 export class InputTooLargeError extends Error {

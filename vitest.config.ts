@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitest/config';
 import { resolve } from 'node:path';
+import { scriptOperators } from './packages/runar-lang/src/vitest.js';
 
 export default defineConfig({
+  plugins: [scriptOperators()],
   resolve: {
     alias: {
       'runar-testing': resolve(__dirname, 'packages/runar-testing/src/index.ts'),
@@ -9,7 +11,9 @@ export default defineConfig({
       'runar-ir-schema/validators': resolve(__dirname, 'packages/runar-ir-schema/src/validators.ts'),
       'runar-ir-schema': resolve(__dirname, 'packages/runar-ir-schema/src/index.ts'),
       'runar-lang/runtime': resolve(__dirname, 'packages/runar-lang/src/runtime/index.ts'),
+      'runar-lang/script-operators': resolve(__dirname, 'packages/runar-lang/src/script-operators.ts'),
       'runar-lang': resolve(__dirname, 'packages/runar-lang/src/index.ts'),
+      'runar-sdk/codegen': resolve(__dirname, 'packages/runar-sdk/src/codegen/index.ts'),
       'runar-sdk': resolve(__dirname, 'packages/runar-sdk/src/index.ts'),
     },
   },

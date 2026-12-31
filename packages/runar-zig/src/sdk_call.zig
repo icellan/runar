@@ -84,6 +84,8 @@ pub fn buildCallTransaction(
     fee_rate_in: i64,
     opts: ?*const CallBuildOptions,
 ) !CallResult {
+    if (fee_rate_in < 0) return error.InvalidFeeRate;
+
     // Determine contract outputs
     var contract_outputs: std.ArrayListUnmanaged(types.ContractOutput) = .empty;
     defer contract_outputs.deinit(allocator);
@@ -136,9 +138,8 @@ pub fn buildCallTransaction(
         outputs_size += 34; // P2PKH change
     }
     const estimated_size: i64 = std.math.cast(i64, 10 + inputs_size + outputs_size) orelse return error.FeeOverflow;
-    const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
     // F-0639: a caller-supplied fee rate times the size overflowed i64.
-    const fee_numerator = std.math.mul(i64, estimated_size, rate) catch return error.FeeOverflow;
+    const fee_numerator = std.math.mul(i64, estimated_size, fee_rate_in) catch return error.FeeOverflow;
     const fee = @divTrunc(std.math.add(i64, fee_numerator, 999) catch return error.FeeOverflow, 1000);
 
     const change = std.math.sub(i64, std.math.sub(i64, total_input, contract_output_sats) catch return error.InvalidSatoshis, fee) catch return error.InvalidSatoshis;
@@ -264,7 +265,21 @@ pub fn buildCallTransaction(
     // Change output
     if (change > 0) {
         if (change_address) |addr| {
-            try builder.payToAddress(addr, change);
+            // F-0392: as in deploy, a bare 40-hex pubkey hash is an "address"
+            // here too, in every SDK's options.changeAddress, and
+            // payToAddress only takes Base58Check.
+            if (addr.len == 40 and deploy_mod.isHex(addr)) {
+                const change_script_hex = try deploy_mod.buildP2PKHScript(allocator, addr);
+                defer allocator.free(change_script_hex);
+                const change_script = try bsvz.primitives.hex.decode(allocator, change_script_hex);
+                defer allocator.free(change_script);
+                try builder.addOutput(.{
+                    .satoshis = change,
+                    .locking_script = bsvz.script.Script.init(change_script),
+                });
+            } else {
+                try builder.payToAddress(addr, change);
+            }
         }
     }
 
@@ -338,7 +353,8 @@ fn varIntByteSize(n: usize) usize {
 /// `estimateCallFee` semantics: accounts for the contract spending input
 /// (including its unlocking script), any P2PKH funding inputs (148 bytes each),
 /// each contract continuation output, and an optional P2PKH change output.
-/// `fee_rate_in` is satoshis per KB (0 defaults to 100).
+/// `fee_rate_in` is satoshis per KB; 0 is a valid rate, and a negative one counts
+/// as 100 (see `estimateDeployFee`).
 pub fn estimateCallFee(
     unlocking_script_byte_len: usize,
     continuation_script_byte_lens: []const usize,
@@ -355,12 +371,31 @@ pub fn estimateCallFee(
     }
     if (has_change) outputs_size += 34;
     const total: i64 = std.math.cast(i64, tx_overhead + input0_size + p2pkh_inputs_size + outputs_size) orelse return std.math.maxInt(i64);
-    const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
+    const rate: i64 = if (fee_rate_in >= 0) fee_rate_in else 100;
     // F-0639: an estimate that does not fit in i64 saturates rather than
     // panicking or wrapping; no funding set can cover maxInt(i64), so the
     // caller's selection then fails closed.
     const numerator = std.math.mul(i64, total, rate) catch return std.math.maxInt(i64);
     return @divTrunc(std.math.add(i64, numerator, 999) catch return std.math.maxInt(i64), 1000);
+}
+
+/// What a terminal call may always burn as fee (F-0071).
+pub const TERMINAL_FEE_FLOOR_SATS: i64 = 50_000;
+/// Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+const TERMINAL_FEE_MULTIPLE: i64 = 10;
+
+/// The highest fee a terminal call with `terminal_outputs` may pay without
+/// `CallOptions.allow_high_fee` (F-0071). Identical in all seven SDKs:
+///
+///   max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+///
+/// The estimate is the one the builders use (size times sat/KB). A provider rate
+/// below the 100 sat/KB default does not lower the bound, so a caller who pays
+/// the default rate for a large script is never refused.
+pub fn terminalFeeBound(tx_size_bytes: usize, fee_rate: i64) i64 {
+    const size = std.math.cast(i64, tx_size_bytes) orelse return std.math.maxInt(i64);
+    const estimate = @divTrunc(size *| @max(fee_rate, 100) +| 999, 1000);
+    return @max(TERMINAL_FEE_FLOOR_SATS, TERMINAL_FEE_MULTIPLE *| estimate);
 }
 
 // ---------------------------------------------------------------------------
@@ -429,33 +464,134 @@ test "buildCallTransaction keeps exact-cover (change == 0) as an omit (issue #11
     // exactly 0. Fee is deterministic here: one input with a 1-byte unlocking
     // script "51" → input0_size = 32+4+1+1+4 = 42; one 1-byte continuation
     // output "51" → 8+1+1 = 10; no change output (null address). estimated_size
-    // = 10 + 42 + 10 = 62; fee = (62*100 + 999) / 1000 = 7. With new_satoshis
-    // 1000 and a 1007-sat input, change = 1007 - 1000 - 7 = 0. The change < 0
+    // = 10 + 42 + 10 = 62; at 1000 sat/KB the fee is 62. With new_satoshis
+    // 1000 and a 1062-sat input, change = 1062 - 1000 - 62 = 0. The change < 0
     // guard MUST NOT fire on this path — it stays an omit (change_amount == 0),
     // matching the continuation covenant that hashes [continuation] only when
     // change is exactly 0.
+    //
+    // F-1196: `change_amount` reports a negative change as 0 too, so the case
+    // with one more satoshi is what pins the fee from above.
+    for ([_]i64{ 0, 1 }) |surplus| {
+        var result = try buildCallTransaction(
+            allocator,
+            .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 1062 + surplus, .script = "5100" },
+            "51", // 1-byte unlocking script
+            "51", // 1-byte continuation locking script
+            1000, // new_satoshis
+            null, // no change address → no change output
+            &.{},
+            1000,
+            null,
+        );
+        defer result.deinit(allocator);
+
+        try std.testing.expectEqual(surplus, result.change_amount);
+        var tx = try parseTxHex(allocator, result.tx_hex);
+        defer tx.deinit(allocator);
+        try std.testing.expectEqual(@as(usize, 1), tx.outputs.len);
+        try std.testing.expectEqual(@as(i64, 1000), tx.outputs[0].satoshis);
+    }
+
+    // At 100 sat/KB the same 62 bytes cost 6.2, which rounds up to 7.
+    for ([_]i64{ 0, 1 }) |surplus| {
+        var result = try buildCallTransaction(
+            allocator,
+            .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 1007 + surplus, .script = "5100" },
+            "51",
+            "51",
+            1000,
+            null,
+            &.{},
+            100,
+            null,
+        );
+        defer result.deinit(allocator);
+        try std.testing.expectEqual(surplus, result.change_amount);
+    }
+}
+
+fn parseTxHex(allocator: std.mem.Allocator, tx_hex: []const u8) !bsvz.transaction.Transaction {
+    const raw = try bsvz.primitives.hex.decode(allocator, tx_hex);
+    defer allocator.free(raw);
+    return bsvz.transaction.Transaction.parse(allocator, raw);
+}
+
+// F-1196: the full layout. The covenant hashes the outputs in this order, and
+// the extra contract input comes before the funding inputs.
+//
+// Proves: count, order, scripts and amounts of the inputs and outputs, and the
+// exact change. Does NOT prove: that the covenant accepts them.
+test "buildCallTransaction places data outputs, extra contract inputs and change (F-1196)" {
+    const allocator = std.testing.allocator;
+    const change_script = "76a914" ++ "cd" ** 20 ++ "88ac";
+    const opts = CallBuildOptions{
+        .data_outputs = &.{.{ .satoshis = 3, .script = "6a" }},
+        .additional_contract_inputs = &.{.{
+            .utxo = .{ .txid = "bb" ** 32, .output_index = 1, .satoshis = 2000, .script = "5100" },
+            .unlocking_script = "5151",
+        }},
+    };
+    var result = try buildCallTransaction(
+        allocator,
+        .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 1000, .script = "5100" },
+        "51",
+        "52",
+        2500,
+        "cd" ** 20,
+        &.{.{ .txid = "cc" ** 32, .output_index = 2, .satoshis = 5000, .script = change_script }},
+        1000,
+        &opts,
+    );
+    defer result.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), result.input_count);
+
+    var tx = try parseTxHex(allocator, result.tx_hex);
+    defer tx.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), tx.inputs.len);
+    for (tx.inputs, [_]u8{ 0xaa, 0xbb, 0xcc }, [_][]const u8{ "\x51", "\x51\x51", "" }, 0..) |in, txid_byte, unlock, i| {
+        try std.testing.expectEqual(txid_byte, in.previous_outpoint.txid.bytes[0]);
+        try std.testing.expectEqual(@as(u32, @intCast(i)), in.previous_outpoint.index);
+        try std.testing.expectEqualSlices(u8, unlock, in.unlocking_script.bytes);
+    }
+
+    // 10 + inputs (42 + 43 + 148) + outputs (10 + 10 + 34) = 297 bytes, so 297
+    // satoshis at 1000 sat/KB; 8000 - 2500 - 3 - 297 = 5200.
+    var p2pkh: [25]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&p2pkh, change_script);
+    try std.testing.expectEqual(@as(i64, 5200), result.change_amount);
+    try std.testing.expectEqual(@as(usize, 3), tx.outputs.len);
+    for (tx.outputs, [_]i64{ 2500, 3, 5200 }, [_][]const u8{ "\x52", "\x6a", &p2pkh }) |out, sats, script| {
+        try std.testing.expectEqual(sats, out.satoshis);
+        try std.testing.expectEqualSlices(u8, script, out.locking_script.bytes);
+    }
+}
+
+// F-0392: a pubkey hash given as the change address pays the same change
+// output as the Base58Check address of that hash (the secp256k1 generator's).
+// It used to fail with a Base58 error, so a call given such a change address
+// was refused whenever it had change to return.
+//
+// Does NOT prove: that the change is spendable (no script runs here), or
+// anything about call()'s own `_changePKH` argument.
+test "buildCallTransaction accepts a pubkey hash as the change address (F-0392)" {
+    const allocator = std.testing.allocator;
     const contract_utxo = types.UTXO{
         .txid = "aa" ** 32,
         .output_index = 0,
-        .satoshis = 1007,
+        .satoshis = 1000,
         .script = "5100",
     };
+    const pkh = "751e76e8199196d454941c45d1b3a323f1433bd6";
 
-    var result = try buildCallTransaction(
-        allocator,
-        contract_utxo,
-        "51", // 1-byte unlocking script
-        "51", // 1-byte continuation locking script
-        1000, // new_satoshis
-        null, // no change address → no change output
-        &.{},
-        100,
-        null,
-    );
-    defer result.deinit(allocator);
+    var from_pkh = try buildCallTransaction(allocator, contract_utxo, "51", "", 0, pkh, &.{}, 100, null);
+    defer from_pkh.deinit(allocator);
+    try std.testing.expect(from_pkh.change_amount > 0);
+    try std.testing.expect(std.mem.indexOf(u8, from_pkh.tx_hex, "76a914" ++ pkh ++ "88ac") != null);
 
-    try std.testing.expect(result.tx_hex.len > 0);
-    try std.testing.expectEqual(@as(i64, 0), result.change_amount);
+    var from_address = try buildCallTransaction(allocator, contract_utxo, "51", "", 0, "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH", &.{}, 100, null);
+    defer from_address.deinit(allocator);
+    try std.testing.expectEqualStrings(from_address.tx_hex, from_pkh.tx_hex);
 }
 
 test "buildCallTransaction locktime override appears in tx (issue #40)" {
@@ -586,9 +722,9 @@ test "estimateCallFee mirrors TS semantics" {
     const fee3 = estimateCallFee(1, &.{}, 0, true, 100);
     try std.testing.expect(fee3 > fee0);
 
-    // Default fee rate (0 → 100)
+    // Fee rate 0 is a rate of its own
     const fee4 = estimateCallFee(1, &.{}, 0, false, 0);
-    try std.testing.expectEqual(fee0, fee4);
+    try std.testing.expectEqual(@as(i64, 0), fee4);
 }
 
 // E2E: deploy → broadcast via MockProvider → consume deploy output in a call tx.

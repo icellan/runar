@@ -200,23 +200,16 @@ func TestCounter_WrongStateHash_Rejected(t *testing.T) {
 	}
 
 	// Call increment but claim count=99 instead of 1 — hashOutputs mismatch should cause rejection
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("increment", []interface{}{}, provider, signer, &runar.CallOptions{
-		NewState: map[string]interface{}{"count": int64(99)},
+	helpers.AssertOnlyChangeRejected(t, provider, int64(99), int64(1), func(count int64) error {
+		_, _, err := contract.Call("increment", []interface{}{}, provider, signer, &runar.CallOptions{
+			NewState: map[string]interface{}{"count": count},
+		})
+		return err
 	})
-	if err == nil {
-		t.Fatalf("expected call with wrong state to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
 }
 
 func TestCounter_DecrementFromZero_Rejected(t *testing.T) {
 	artifact := getCounterArtifact(t)
-
-	contract := runar.NewRunarContract(artifact, []interface{}{int64(0)})
 
 	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
@@ -232,21 +225,20 @@ func TestCounter_DecrementFromZero_Rejected(t *testing.T) {
 		t.Fatalf("signer: %v", err)
 	}
 
-	_, _, err = contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 5000})
-	if err != nil {
-		t.Fatalf("deploy: %v", err)
+	// The input is fixed at deploy, so each spend deploys its own contract.
+	deploy := func(value int64) *runar.RunarContract {
+		contract := runar.NewRunarContract(artifact, []interface{}{value})
+		if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 5000}); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		return contract
 	}
 
+	// The SDK claims the honest count - 1 as the next state in both spends, so
+	// the continuation is right and only the count guard differs.
 	// Decrement from 0 — assert(count > 0) in the contract should fail
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("decrement", []interface{}{}, provider, signer, &runar.CallOptions{
-		NewState: map[string]interface{}{"count": int64(-1)},
+	helpers.AssertOnlyChangeRejectedDeployed(t, provider, int64(0), int64(1), deploy, func(contract *runar.RunarContract) error {
+		_, _, err := contract.Call("decrement", []interface{}{}, provider, signer, nil)
+		return err
 	})
-	if err == nil {
-		t.Fatalf("expected decrement from zero to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
 }

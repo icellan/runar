@@ -487,4 +487,32 @@ class PyParserTest {
                 "expected the loop early-exit diagnostic for `" + stmt + "`; got: " + e.getMessage());
         }
     }
+
+    /** F-0216: an escaped quote never closes a triple-quoted string (CPython). */
+    @Test
+    void escapedQuoteDoesNotCloseDocstring() throws Exception {
+        String head = """
+            from runar import SmartContract, PubKey, Sig, public, assert_, check_sig
+
+            class T(SmartContract):
+                pk: PubKey
+
+                def __init__(self, pk: PubKey):
+                    super().__init__(pk)
+                    self.pk = pk
+
+                @public
+                def unlock(self, sig: Sig):
+            """;
+        String check = "        assert_(check_sig(sig, self.pk))\n";
+        for (String doc : new String[] {
+            "        \"\"\"a \\\"\"\" \"\"\"\n",
+            "        \"\"\"a\n        b \\\"\"\"\n        \"\"\"\n"}) {
+            var contract = PyParser.parse(head + doc + check + "        \"\"\"# end\"\"\"\n", "T.runar.py");
+            assertEquals(1, contract.methods().get(0).body().size(), doc);
+        }
+        PyParser.ParseException e = assertThrows(PyParser.ParseException.class,
+            () -> PyParser.parse(head + "        \"\"\"a \\\"\"\"\n" + check, "T.runar.py"));
+        assertTrue(e.getMessage().contains("unterminated string literal"), e.getMessage());
+    }
 }

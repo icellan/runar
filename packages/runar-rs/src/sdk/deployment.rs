@@ -1,5 +1,6 @@
 //! Transaction construction for contract deployment.
 
+use super::script_utils::is_hex_bytes;
 use super::types::Utxo;
 
 /// Estimated size of a P2PKH input (prevTxid + index + sig + pubkey + seq).
@@ -22,6 +23,10 @@ const TX_OVERHEAD: i64 = 10;
 /// over it. The error string matches the Go tier's
 /// `BuildDeployTransaction` verbatim so the two SDKs report the same
 /// condition the same way.
+///
+/// F-0613: so are an empty UTXO list, a negative fee rate, a script
+/// or txid that is not hex, and an empty `change_script` (an output with an
+/// empty locking script can be spent by anyone). `_change_address` is not used.
 pub fn build_deploy_transaction(
     locking_script: &str,
     utxos: &[Utxo],
@@ -31,7 +36,15 @@ pub fn build_deploy_transaction(
     fee_rate: Option<i64>,
 ) -> Result<(String, usize), String> {
     if utxos.is_empty() {
-        panic!("buildDeployTransaction: no UTXOs provided");
+        return Err("buildDeployTransaction: no UTXOs provided".to_string());
+    }
+    check_fee_rate("buildDeployTransaction", fee_rate)?;
+    if !is_hex_bytes(locking_script) {
+        return Err("buildDeployTransaction: the locking script is not an even-length hex string".to_string());
+    }
+    check_change_script("buildDeployTransaction", change_script)?;
+    if let Some(u) = utxos.iter().find(|u| u.txid.len() != 64 || !is_hex_bytes(&u.txid)) {
+        return Err(format!("buildDeployTransaction: UTXO txid {:?} is not 64 hex characters", u.txid));
     }
 
     let total_input: i64 = utxos.iter().map(|u| u.satoshis).sum();
@@ -89,10 +102,29 @@ pub fn build_deploy_transaction(
     Ok((tx, utxos.len()))
 }
 
+/// F-0613: `Err` for a negative fee rate; 0 is a valid rate. The fee estimators
+/// return a plain number and would replace a negative rate with the default.
+pub(crate) fn check_fee_rate(who: &str, fee_rate: Option<i64>) -> Result<(), String> {
+    match fee_rate {
+        Some(r) if r < 0 => Err(format!("{}: invalid fee rate {}: expected a non-negative number of sats/KB", who, r)),
+        _ => Ok(()),
+    }
+}
+
+/// F-0613: `Err` for a change script that is empty (anyone can spend it) or not hex.
+pub(crate) fn check_change_script(who: &str, script: &str) -> Result<(), String> {
+    if script.is_empty() || !is_hex_bytes(script) {
+        return Err(format!("{}: the change script must be a non-empty, even-length hex string, got {:?}", who, script));
+    }
+    Ok(())
+}
+
 /// Estimate the fee for a deploy transaction given the number of P2PKH
 /// inputs and the contract locking script byte length. Fee rate is in
-/// satoshis per KB (default 100, i.e. 0.1 sat/byte). Includes a P2PKH
-/// change output.
+/// satoshis per KB (`None` gives 100, i.e. 0.1 sat/byte; 0 is a valid rate).
+/// A negative rate counts as 100 here: this function returns a plain number,
+/// and the transaction builders refuse the rate. Includes a P2PKH change
+/// output.
 ///
 /// `extra_input_bytes` (finding C2) is the serialized byte size of any
 /// NON-P2PKH inputs this fee must also cover (e.g. a contract/covenant input
@@ -113,7 +145,7 @@ pub fn estimate_deploy_fee(
     extra_input_bytes: i64,
     extra_output_bytes: i64,
 ) -> i64 {
-    let rate = fee_rate.filter(|&r| r > 0).unwrap_or(100);
+    let rate = fee_rate.filter(|&r| r >= 0).unwrap_or(100);
     let inputs_size = num_inputs as i64 * P2PKH_INPUT_SIZE + extra_input_bytes;
     let contract_output_size =
         8 + varint_byte_size(locking_script_byte_len) + locking_script_byte_len as i64;
@@ -427,10 +459,13 @@ mod tests {
         assert_eq!(parsed.input_count, 3);
     }
 
+    /// F-0613: an `Err` value, not a panic. This test previously asserted
+    /// `#[should_panic(expected = "no UTXOs provided")]`.
     #[test]
-    #[should_panic(expected = "no UTXOs provided")]
-    fn throws_no_utxos() {
-        let _ = build_deploy_transaction("51", &[], 50_000, "addr", "51", None);
+    fn no_utxos_returns_err() {
+        let err = build_deploy_transaction("51", &[], 50_000, "addr", "51", None)
+            .expect_err("no UTXOs must be an Err, not a panic");
+        assert_eq!(err, "buildDeployTransaction: no UTXOs provided");
     }
 
     /// R-043: insufficient funds is an `Err` VALUE carrying both amounts, not

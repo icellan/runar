@@ -52,14 +52,17 @@ import runar.compiler.ir.ast.Visibility;
  *       mutate-only and reads nothing SINGLE zeroes or redefines. Those
  *       methods default to SIGHASH_SINGLE|FORKID (ALL|ANYONECANPAY|FORKID
  *       becomes SINGLE|ANYONECANPAY|FORKID); an explicit
- *       {@code @sighash ALL|FORKID} is refused.</li>
+ *       {@code @sighash ALL|FORKID} is refused. It also carries the hidden
+ *       field below: another contract can pay the same next-state script at
+ *       that index.</li>
  *   <li>{@code bind}: at least one auto-continuation method, but not
  *       {@code single}: a hidden last state field
  *       {@code _spentOutpointHash = sha256(extractOutpoint(txPreimage))} is
  *       written by every continuation.</li>
  *   <li>{@code explicit}: every continuation method sizes its own outputs:
  *       unchanged bytes, a warning on an unsigned
- *       {@code addOutput(extractAmount(...))}.</li>
+ *       {@code addOutput(extractAmount(...))}. With a SIGHASH_SINGLE
+ *       continuation it carries the hidden field.</li>
  *   <li>{@code none}: stateless, or no public method produces a
  *       continuation.</li>
  * </ul>
@@ -237,6 +240,19 @@ public final class ContinuationBinding {
             allSingleEligible ? ContinuationClass.SINGLE : ContinuationClass.BIND, continuationMethods);
     }
 
+    /**
+     * Whether the contract's continuations must carry the hidden spent-outpoint
+     * field: every 'bind' contract, and every contract with a SIGHASH_SINGLE
+     * continuation. SINGLE keeps two inputs of one contract apart, but another
+     * contract can pay exactly the next-state script at the same index and share
+     * that output.
+     */
+    private static boolean needsOutpointField(Classification c) {
+        if (c.cls() == ContinuationClass.SINGLE || c.cls() == ContinuationClass.BIND) return true;
+        return c.continuationMethods().stream().anyMatch(m -> m.sighashType() != null
+            && (m.sighashType() & SighashDirective.BASE_TYPE_MASK) == SighashDirective.BASE_SINGLE);
+    }
+
     /** The contract's D25 class (read by the injection pass and tests). */
     public static ContinuationClass continuationClass(ContractNode contract) {
         return classify(contract).cls();
@@ -247,7 +263,7 @@ public final class ContinuationBinding {
      * field checks (so they see the effective mode) and by {@link #apply}. In a
      * 'single' contract it sets each continuation method's {@code sighashType};
      * it refuses an explicit pure-ALL directive there; in an 'explicit'
-     * contract it warns about unsigned value-conserving addOutput methods.
+     * contract without the outpoint field it warns about unsigned value-conserving addOutput methods.
      * Idempotent.
      */
     public static Resolution resolve(ContractNode contract) {
@@ -277,7 +293,7 @@ public final class ContinuationBinding {
                 contract = new ContractNode(contract.name(), contract.parentClass(), contract.properties(),
                     contract.constructor(), methods, contract.sourceFile());
             }
-        } else if (c.cls() == ContinuationClass.EXPLICIT) {
+        } else if (c.cls() == ContinuationClass.EXPLICIT && !needsOutpointField(c)) {
             Map<String, MethodNode> privates = privatesOf(contract);
             for (MethodNode m : c.continuationMethods()) {
                 Integer mode = m.sighashType();
@@ -364,14 +380,14 @@ public final class ContinuationBinding {
 
     /**
      * D25 injection, run after typecheck (before fixed-array expansion): a
-     * 'bind' contract gains the hidden {@code _spentOutpointHash: Sha256 =
+     * contract that needs it ({@link #needsOutpointField}) gains the hidden {@code _spentOutpointHash: Sha256 =
      * 0x00..00} as its LAST property. ANF lowering then writes it in every
      * auto-continuation and appends it to every addOutput. The zero
-     * initializer keeps it out of the constructor ABI. Any other class is
+     * initializer keeps it out of the constructor ABI. Any other contract is
      * returned unchanged.
      */
     public static ContractNode inject(ContractNode contract) {
-        if (classify(contract).cls() != ContinuationClass.BIND) return contract;
+        if (!needsOutpointField(classify(contract))) return contract;
         for (PropertyNode p : contract.properties()) if (TWIN_BINDING_FIELD.equals(p.name())) return contract;
         PropertyNode field = new PropertyNode(
             TWIN_BINDING_FIELD,

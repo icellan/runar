@@ -141,7 +141,8 @@ fn d12_prepare_call_funding_signer_declines_leaves_state() {
     check_failed_prepare_leaves_state(
         |_| {
             let s: Arc<dyn Signer> = Arc::new(Declining(LocalSigner::new(&key()).unwrap()));
-            Some(CallOptions { funding_signer: Some(FundingSigner(s)), ..Default::default() })
+            let change_address = Some(s.get_address().unwrap());
+            Some(CallOptions { funding_signer: Some(FundingSigner(s)), change_address, ..Default::default() })
         },
         "funding signer",
     );

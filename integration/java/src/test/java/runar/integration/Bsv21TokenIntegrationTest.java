@@ -1,5 +1,6 @@
 package runar.integration;
 
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.DisplayName;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import runar.integration.helpers.ContractCompiler;
 import runar.integration.helpers.IntegrationBase;
 import runar.integration.helpers.IntegrationWallet;
+import runar.integration.helpers.NodeRejection;
 import runar.integration.helpers.RpcProvider;
 import runar.lang.sdk.RunarArtifact;
 import runar.lang.sdk.RunarContract;
@@ -38,6 +40,22 @@ class Bsv21TokenIntegrationTest extends IntegrationBase {
 
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 1L);
         assertNotNull(out.txid());
+    }
+
+    @Test
+    @DisplayName("unlock: the node rejects a stranger's signature and accepts the owner's")
+    void strangerRejected() {
+        RunarArtifact a = ContractCompiler.compileRelative(SOURCE);
+        RpcProvider provider = new RpcProvider(rpc);
+        IntegrationWallet owner = IntegrationWallet.createFunded(rpc, 1.0);
+        IntegrationWallet stranger = IntegrationWallet.createFunded(rpc, 1.0);
+
+        RunarContract contract = new RunarContract(a, List.of(owner.pubKeyHash()))
+            .withInscription(Bsv21.deployMint("21000000", "0", "RUNAR21", "RUNAR21 Token"));
+        contract.deploy(provider, owner.signer(), 5_000L);
+
+        NodeRejection.assertOnlyChangeRejected(provider, stranger, owner, w ->
+            contract.call("unlock", Arrays.asList(null, null), null, provider, w.signer()));
     }
 
     @Test

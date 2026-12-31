@@ -19,9 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 /**
  * End-to-end regtest deploy tests for {@code CovenantVault}. Spending
  * a covenant requires constructing outputs that exactly match the
- * contract's covenant assertion -- the SDK's generic {@code call()}
- * cannot produce those today, so the deploy path is the regression
- * surface this test pins.
+ * contract's covenant assertion -- the SDK's {@code call()}
+ * builds different ones unless {@code CallOptions.terminalOutputs} names
+ * them. This class covers only the deploy path.
  *
  * <p>Ported from {@code integration/python/test_covenant_vault.py}.
  */

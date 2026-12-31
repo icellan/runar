@@ -143,7 +143,7 @@ def test_counter_methods_are_single_and_take_no_change_params():
         m = _method(art, name)
         assert m.sig_hash_type == 0x43
         assert [p.name for p in m.params] == ["_newAmount", "txPreimage"]
-    assert [f.name for f in art.state_fields] == ["count"]
+    assert [f.name for f in art.state_fields] == ["count", "_spentOutpointHash"]
 
 
 def test_counter_honest_call_chain_validates_on_spend():

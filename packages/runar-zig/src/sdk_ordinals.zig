@@ -89,6 +89,10 @@ fn hexToUtf8(allocator: std.mem.Allocator, hex: []const u8) ![]u8 {
 /// @param content_type - MIME type (e.g. "image/png", "application/bsv-20")
 /// @param data - Hex-encoded inscription content
 /// @returns Hex string of the full envelope script fragment (caller owns).
+///
+/// A 1-byte field is pushed as `01 <byte>`, not as OP_1..OP_16 / OP_1NEGATE, in
+/// all seven SDKs (F-0060). The OP_IF branch is never executed, so the
+/// MINIMALDATA rule does not apply to it.
 pub fn buildInscriptionEnvelope(
     allocator: std.mem.Allocator,
     content_type: []const u8,
@@ -97,14 +101,10 @@ pub fn buildInscriptionEnvelope(
     const content_type_hex = try utf8ToHex(allocator, content_type);
     defer allocator.free(content_type_hex);
 
-    const ct_push = try state_mod.encodePushData(allocator, content_type_hex);
+    const ct_push = try state_mod.encodePushDataState(allocator, content_type_hex);
     defer allocator.free(ct_push);
 
-    // Data push: empty data => OP_0 (00)
-    const data_push = if (data.len == 0)
-        try allocator.dupe(u8, "00")
-    else
-        try state_mod.encodePushData(allocator, data);
+    const data_push = try state_mod.encodePushDataState(allocator, data);
     defer allocator.free(data_push);
 
     // OP_FALSE(00) OP_IF(63) PUSH3 "ord"(03 6f7264) OP_1(51)
@@ -155,8 +155,8 @@ fn readPushData(script_hex: []const u8, offset: usize) ?ReadPushDataResult {
         return .{ .data = script_hex[offset..offset], .bytes_read = 2 };
     } else if ((opcode >= 0x51 and opcode <= 0x60) or opcode == 0x4f) {
         // OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
-        // buildInscriptionEnvelope emits this MINIMALDATA form for those
-        // values (F-0060), so the reader must accept it. The value is not in
+        // The Go, Java and Zig builders used to write this MINIMALDATA form
+        // (F-0060), so the reader must accept it. The value is not in
         // the script, so the hex comes from a static table.
         const op_n_hex = "0102030405060708090a0b0c0d0e0f10";
         if (opcode == 0x4f) return .{ .data = "81", .bytes_read = 2 };
@@ -794,8 +794,8 @@ test "BSV-20 round-trip through envelope" {
 // Proves: empty data, empty content type, both empty, and data lengths at
 // each push-opcode boundary (1, 75, 76, 255, 256, 65535, 65536 bytes) are
 // found, parsed back and stripped, also embedded between other opcodes.
-// Does not prove: 1-byte payloads 0x01..0x10 / 0x81, which this tier builds
-// as OP_1..OP_16 / OP_1NEGATE (F-0060, a separate item); the 1-byte case here
+// Does not prove: 1-byte payloads 0x01..0x10 / 0x81 (F-0060, a separate
+// item); the 1-byte case here
 // uses 0xff / 0xab. Builder bytes are unchanged.
 fn f0059RoundTrip(allocator: std.mem.Allocator, content_type: []const u8, data: []const u8) !void {
     const envelope = try buildInscriptionEnvelope(allocator, content_type, data);
@@ -880,18 +880,17 @@ test "F-0059 non-hex push opcode does not parse" {
     }
 }
 
-// F-0060 (reader half): a 1-byte inscription field written as OP_1..OP_16 /
-// OP_1NEGATE must parse back. buildInscriptionEnvelope emits that MINIMALDATA
-// form for a 1-byte value in {0x01..0x10, 0x81} (TS, Rust, Python and Ruby
-// push the byte instead), and readPushData did not decode it, so this tier
-// could not find, parse or strip an envelope it had built itself.
+// F-0060: a 1-byte inscription field is built as `01 <byte>` in all seven SDKs
+// and read back in that form and as OP_1..OP_16 / OP_1NEGATE. This tier, Go and
+// Java used to build the opcode form, which stays readable.
 //
 // Proves: for each of the 17 values, an envelope whose data field or content
 // type field is the OP_N opcode parses to exactly what the direct-push form
 // parses to and is stripped cleanly; OP_RESERVED (0x50) and OP_NOP (0x61) are
 // still not pushes; every 1-byte value 0x00..0xff this tier builds
-// round-trips. Does not prove: which byte form the builder should emit (left
-// open; no builder bytes are asserted for these values). fromUtxo is not
+// round-trips; the builder writes the listed bytes for a 1-byte field and at
+// each change of push form. Does not prove: the other six SDKs (each asserts
+// the same bytes). fromUtxo is not
 // exercised here (it keeps the chain script verbatim and calls the same
 // parser; the TS and Go tests cover that path).
 const f0060_head = "0063036f726451"; // OP_FALSE OP_IF PUSH3 "ord" OP_1
@@ -911,6 +910,51 @@ fn f0060ExpectStripped(allocator: std.mem.Allocator, envelope: []const u8) !void
     const stripped = try stripInscriptionEnvelope(allocator, script);
     defer allocator.free(stripped);
     try std.testing.expectEqualStrings("5152", stripped);
+}
+
+test "F-0060 the builder pushes the byte" {
+    const allocator = std.testing.allocator;
+    var n: u8 = 1;
+    while (n <= 17) : (n += 1) {
+        const b = [1]u8{if (n == 17) 0x81 else n};
+        const b_hex = std.fmt.bytesToHex(b, .lower);
+
+        const want = try std.mem.concat(allocator, u8, &.{ f0060_head, f0060_ct, "00", "01", &b_hex, "68" });
+        defer allocator.free(want);
+        const got = try buildInscriptionEnvelope(allocator, "text/plain", &b_hex);
+        defer allocator.free(got);
+        try std.testing.expectEqualStrings(want, got);
+
+        const ct_want = try std.mem.concat(allocator, u8, &.{ f0060_head, "01", &b_hex, "00", f0060_data, "68" });
+        defer allocator.free(ct_want);
+        const ct_got = try buildInscriptionEnvelope(allocator, &b, "6869");
+        defer allocator.free(ct_got);
+        try std.testing.expectEqualStrings(ct_want, ct_got);
+    }
+}
+
+test "F-0060 the builder's push forms" {
+    const allocator = std.testing.allocator;
+    const Case = struct { len: usize, prefix: []const u8 };
+    for ([_]Case{
+        .{ .len = 0, .prefix = "00" },
+        .{ .len = 2, .prefix = "02" },
+        .{ .len = 75, .prefix = "4b" },
+        .{ .len = 76, .prefix = "4c4c" },
+        .{ .len = 255, .prefix = "4cff" },
+        .{ .len = 256, .prefix = "4d0001" },
+        .{ .len = 65535, .prefix = "4dffff" },
+        .{ .len = 65536, .prefix = "4e00000100" },
+    }) |c| {
+        const data = try allocator.alloc(u8, c.len * 2);
+        defer allocator.free(data);
+        @memset(data, 'a');
+        const want = try std.mem.concat(allocator, u8, &.{ f0060_head, f0060_ct, "00", c.prefix, data, "68" });
+        defer allocator.free(want);
+        const got = try buildInscriptionEnvelope(allocator, "text/plain", data);
+        defer allocator.free(got);
+        try std.testing.expectEqualStrings(want, got);
+    }
 }
 
 test "F-0060 OP_N in the data or content-type field reads as a 1-byte push" {

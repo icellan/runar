@@ -546,8 +546,10 @@ public final class SolParser {
                 match(TOK_SEMICOLON);
             }
 
-            // Skip import statements
+            // F-0424: an import is refused. The compilers do not read the file it names.
             while (checkIdent("import")) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
                 while (!check(TOK_SEMICOLON) && !check(TOK_EOF)) {
                     advance();
                 }
@@ -595,6 +597,7 @@ public final class SolParser {
                 if (checkIdent("function")) {
                     methods.add(parseFunction());
                 } else if (checkIdent("constructor")) {
+                    if (constructor != null) addError("duplicate constructor");
                     constructor = parseSolConstructor(properties);
                 } else {
                     PropertyNode prop = parseSolProperty();
@@ -605,6 +608,10 @@ public final class SolParser {
             }
 
             expect(TOK_RBRACE);
+            if (!check(TOK_EOF)) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
+            }
 
             if (constructor == null) {
                 // R-114: synthesise one from the declared properties, with
@@ -775,6 +782,8 @@ public final class SolParser {
 
             for (Statement stmt : body) {
                 Statement s = stmt;
+                // A local hides the property of the same name from its declaration on.
+                if (stmt instanceof VariableDeclStatement decl) propNames.remove(decl.name());
                 if (!renameMap.isEmpty()) {
                     s = renameInStmt(s, renameMap);
                 }
@@ -815,6 +824,7 @@ public final class SolParser {
             // spelling of the `@sighash` directive; FLAGS must be identifiers
             // separated by `|`, any other token makes the spelling malformed.
             Visibility visibility = Visibility.PRIVATE;
+            boolean sawVisibility = false;
             List<String> sighashSpecs = new ArrayList<>();
             TypeNode pendingRet = null;
             while (checkIdent("public") || checkIdent("private")
@@ -822,13 +832,21 @@ public final class SolParser {
                 || checkIdent("view") || checkIdent("pure")
                 || checkIdent("returns") || checkIdent("payable")
                 || (checkIdent("sighash") && peekAt(1).kind == TOK_LPAREN)) {
+                SourceLocation l = loc();
                 Token tok = advance();
                 if (tok.value.equals("sighash")) {
                     sighashSpecs.add(parseSighashFlagTokens());
                     continue;
                 }
-                if (tok.value.equals("public") || tok.value.equals("external")) {
-                    visibility = Visibility.PUBLIC;
+                if (tok.value.equals("public") || tok.value.equals("external")
+                    || tok.value.equals("private") || tok.value.equals("internal")) {
+                    if (sawVisibility) {
+                        addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.SOL_SECOND_VISIBILITY));
+                    }
+                    sawVisibility = true;
+                    if (tok.value.equals("public") || tok.value.equals("external")) {
+                        visibility = Visibility.PUBLIC;
+                    }
                 }
                 if (tok.value.equals("returns")) {
                     if (check(TOK_LPAREN)) {
@@ -1009,7 +1027,11 @@ public final class SolParser {
             expectIdent("require");
             expect(TOK_LPAREN);
             Expression expr = parseExpression();
-            if (match(TOK_COMMA)) {
+            if (check(TOK_COMMA)) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.SOL_REQUIRE_ARGS));
+            }
+            while (match(TOK_COMMA)) {
                 parseExpression();
             }
             expect(TOK_RPAREN);

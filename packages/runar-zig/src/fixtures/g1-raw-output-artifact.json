@@ -63,6 +63,7 @@
   ],
   "anf": {
     "contractName": "RawOutputTest",
+    "parentClass": "StatefulSmartContract",
     "properties": [
       {
         "name": "count",
@@ -350,7 +351,8 @@
               "satoshis": "t17",
               "stateValues": [
                 "t18"
-              ]
+              ],
+              "preimage": ""
             },
             "sourceLoc": {
               "file": "examples/zig/add-raw-output/RawOutputTest.runar.zig",
@@ -480,7 +482,8 @@
             "name": "t33",
             "value": {
               "kind": "assert",
-              "value": "t32"
+              "value": "t32",
+              "isAutoInjectedStateCheck": true
             }
           }
         ],

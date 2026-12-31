@@ -1,0 +1,46 @@
+"""F-0319 (CL-BUG-083, AG-BUG-078): `++` / `--` on a `const` local is refused inside
+an expression too. The const-reassignment pass (N-342) only looked at `s++;` as a
+whole statement, so `const s = x; let y = s++;` compiled and advanced a constant.
+
+What this proves, for this tier: a return value, a declaration initializer, a call
+argument, an if condition and an operand are each refused once, at the enclosing
+statement's line; the same program with `let` is accepted.
+What it does not prove: the other tiers and the remaining positions
+(conformance/negatives/f0319-const-nested-increment-parity.test.ts).
+"""
+
+from __future__ import annotations
+
+from runar_compiler.frontend.parser_dispatch import parse_source
+
+SRC = """\
+import { SmartContract, assert } from 'runar-lang';
+class P extends SmartContract {
+  readonly n: bigint;
+  constructor(n: bigint) { super(n); this.n = n; }
+  private h(v: bigint): bigint {
+    KW s: bigint = v;
+    return s++;
+  }
+  public u(x: bigint) {
+    KW s: bigint = x;
+    let y: bigint = s++;
+    y = this.h(--s);
+    if (-(s--) > 3n) {
+      assert(this.n === s++);
+    }
+    assert(y + s === this.n);
+  }
+}
+"""
+
+
+def refused_lines(kw: str) -> list[int]:
+    errors = parse_source(SRC.replace("KW", kw), "P.runar.ts").errors
+    assert all(e.message == "Cannot assign to 's' because it is a constant." for e in errors), errors
+    return sorted(e.loc.line for e in errors)
+
+
+def test_nested_increment_of_const_is_refused() -> None:
+    assert refused_lines("const") == [7, 11, 12, 13, 14]
+    assert refused_lines("let") == []

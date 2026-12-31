@@ -41,7 +41,7 @@ class Sha256Test {
     void compressOpCount() {
         List<StackOp> ops = new ArrayList<>();
         Sha256.emitSha256Compress(ops::add);
-        // Matches Python reference count: 21,292 ops.
+        // 21,292 ops of compression plus the 6-op operand guard.
         assertEquals(21298, ops.size(), "sha256Compress op count drift");
     }
 
@@ -50,7 +50,9 @@ class Sha256Test {
         List<StackOp> ops = new ArrayList<>();
         Sha256.emitSha256Finalize(ops::add);
         // GK-BUG-013: 63946 -> 63947 (the dropped 9th byte became <00> OP_EQUALVERIFY).
-        assertEquals(63947, ops.size(), "sha256Finalize op count drift");
+        // F-0389: 63947 -> 63966 (msgBitLen - 8*len(remaining) must be a non-negative
+        // multiple of 512, 19 ops).
+        assertEquals(63966, ops.size(), "sha256Finalize op count drift");
     }
 
     @Test
@@ -153,7 +155,10 @@ class Sha256Test {
         List<StackOp> ops = new ArrayList<>();
         Sha256.emitSha256Finalize(ops::add);
         String hex = Emit.run(new StackProgram("Test", List.of(new StackMethod("run", ops, 0L))));
-        assertEquals("5980587f010088547f", hex.substring(0, 18));
+        assertEquals("5980587f010088", hex.substring(0, 14));
+        // F-0389: DUP <00> CAT BIN2NUM <2> PICK SIZE NIP <8> MUL SUB, then the
+        // difference must be >= 0 and a multiple of 512, before <4> SPLIT.
+        assertEquals("7601007e81527982775895947600a269020002979169547f", hex.substring(14, 62));
     }
 
     @Test

@@ -223,15 +223,13 @@ impl TokenWallet {
         // N-076: the artifact script is the TEMPLATE; every slot (constructor
         // arg, codeSepIndex, code-part length) is a placeholder that
         // deployment replaces, so a raw prefix of it never matches a slotted
-        // deployment. With constructor slots, use the slot-aware
+        // deployment. With a slot of any kind (F-0451), use the slot-aware
         // `matches_artifact`; a template with none is deployed verbatim, so
         // its literal prefix is exact.
         let template = &self.artifact.script;
-        let slotted = self
-            .artifact
-            .constructor_slots
-            .as_ref()
-            .map_or(false, |s| !s.is_empty());
+        let slotted = self.artifact.constructor_slots.as_ref().map_or(false, |s| !s.is_empty())
+            || self.artifact.code_sep_index_slots.as_ref().map_or(false, |s| !s.is_empty())
+            || self.artifact.code_part_len_slots.as_ref().map_or(false, |s| !s.is_empty());
         let declares_state = self
             .artifact
             .state_fields
@@ -334,6 +332,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }

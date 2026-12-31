@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mirror of the `lint-no-silent-skips` CI job. Composite lint covering:
-#   1. Zig integration silent-skip patterns (catch + log + bare return).
+#   1. Zig silent-skip patterns (catch + log + bare return), all Zig sources.
 #   2. Active TODO/FIXME/XXX/todo!/unimplemented! markers in source code.
 #   3. Test-skip surface markers cross-checked against docs/test-skips.md
 #      (every test file that uses a skip surface MUST be enumerated there).
@@ -14,19 +14,36 @@ fail=0
 
 # ---------------------------------------------------------------------------
 # 1. Zig silent-skip patterns
+#
+# Zig tests live beside the code they test, so every .zig file under these
+# roots is scanned, not only *_test.zig (F-0292). `zig-pkg` is the fetch cache
+# of third-party packages.
 # ---------------------------------------------------------------------------
-if grep -rn "skipping test\|skipping," integration/zig/src/*_test.zig 2>/dev/null; then
-  echo "::error::silent-skip pattern reintroduced (catch + log + bare return reports as PASS)"
-  fail=1
-fi
-if grep -rn "Could not compile.*{any}" integration/zig/src/*_test.zig 2>/dev/null; then
-  echo "::error::silent compile-failure log reintroduced -- use 'try compile.compileContract(...)' instead"
-  fail=1
-fi
-if grep -rn "unexpectedly succeeded" integration/zig/src/*_test.zig 2>/dev/null; then
-  echo "::error::silent-pass-on-unexpected-success reintroduced -- use 'return error.TestUnexpectedResult'"
-  fail=1
-fi
+zig_roots=( compilers packages integration examples conformance )
+
+# Prints the matching lines. A missing root is an error to grep, so the caller
+# tests the output, not the exit status.
+zig_hits() {
+  grep -rn --include='*.zig' \
+    --exclude-dir=zig-pkg --exclude-dir=.zig-cache --exclude-dir=.zig-global-cache \
+    --exclude-dir=.zig-local-cache --exclude-dir=zig-out --exclude-dir=node_modules \
+    -e "$1" "${zig_roots[@]}" 2>/dev/null || true
+}
+check_zig() {
+  local hits
+  hits=$(zig_hits "$1")
+  if [ -n "$hits" ]; then
+    echo "$hits"
+    echo "::error::$2"
+    fail=1
+  fi
+}
+check_zig 'skipping test\|skipping,' \
+  "silent-skip pattern reintroduced (catch + log + bare return reports as PASS)"
+check_zig 'Could not compile.*{any}' \
+  "silent compile-failure log reintroduced -- use 'try compile.compileContract(...)' instead"
+check_zig 'unexpectedly succeeded' \
+  "silent-pass-on-unexpected-success reintroduced -- use 'return error.TestUnexpectedResult'"
 
 # ---------------------------------------------------------------------------
 # 2. Active TODO/FIXME/XXX/todo!/unimplemented! markers (source AND docs)
@@ -96,7 +113,11 @@ fi
 # blanket "no TODO markers in Markdown" rule does not apply to those docs.
 # Code/config under runar-verification/ (.sh, .yml, .lean is not even in
 # include_re) is still checked.
-marker_self_re='(scripts/lint-no-silent-skips\.sh|\.github/workflows/ci\.yml:.*TODO|\.github/workflows/ci\.yml:.*FIXME|^runar-verification/.*\.(md|markdown):)'
+#
+# ci.yml is checked too, except for the `name:` line of the job that runs this
+# lint: branch protection matches that string, so it cannot be reworded here.
+# The exemption is the whole line, so anything added to it fires (F-0292).
+marker_self_re='(scripts/lint-no-silent-skips\.sh|^\.github/workflows/ci\.yml:[0-9]+:    name: Lint — no silent test skips, no active TODO markers$|^runar-verification/.*\.(md|markdown):)'
 
 # Discover both directory roots and explicit file roots.
 candidate_paths=$(for r in "${roots[@]}"; do

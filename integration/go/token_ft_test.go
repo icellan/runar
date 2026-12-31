@@ -173,7 +173,7 @@ func TestFungibleToken_WrongOwner_Rejected(t *testing.T) {
 	defer provider.MineAll()
 
 	// Deploy with owner's key
-	contract, _, _ := deployFungibleToken(t, owner, initialBalance, provider)
+	contract, _, ownerSigner := deployFungibleToken(t, owner, initialBalance, provider)
 
 	// Fund the attacker wallet and create a signer from it
 	helpers.RPCCall("importaddress", attacker.Address, "", false)
@@ -188,20 +188,15 @@ func TestFungibleToken_WrongOwner_Rejected(t *testing.T) {
 
 	// Call send with attacker's signer -- checkSig should fail because
 	// the attacker's key doesn't match the contract owner
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("send",
-		[]interface{}{nil, receiver.PubKeyHex(), outputSatoshis},
-		provider, attackerSigner,
-		&runar.CallOptions{
-			NewState: map[string]interface{}{"owner": receiver.PubKeyHex(), "balance": initialBalance, "mergeBalance": int64(0)},
-		})
-	if err == nil {
-		t.Fatalf("expected send with wrong owner to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("send correctly rejected with wrong owner: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, attackerSigner, ownerSigner, func(signer runar.Signer) error {
+		_, _, err := contract.Call("send",
+			[]interface{}{nil, receiver.PubKeyHex(), outputSatoshis},
+			provider, signer,
+			&runar.CallOptions{
+				NewState: map[string]interface{}{"owner": receiver.PubKeyHex(), "balance": initialBalance, "mergeBalance": int64(0)},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_Transfer(t *testing.T) {
@@ -274,9 +269,12 @@ func TestFungibleToken_Merge(t *testing.T) {
 }
 
 func TestFungibleToken_MergeInflatedOtherBalance(t *testing.T) {
-	// Attacker lies about otherBalance. With TWO token inputs, each writes its
-	// own verified balance to a position-dependent slot and hashOutputs forces
-	// them to agree, so lying causes a mismatch. That is not a one-input check.
+	// Attacker lies about otherBalance: 1600 and 1400 instead of the honest 600
+	// and 400.
+	// The claimed output agrees with input 0's args, so hashOutputs matches there.
+	// Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+	// on both inputs, and hashOutputs on input 1, which builds a different output.
+	// Neither can be isolated with two token inputs.
 	alice := helpers.NewWallet()
 	balance1 := int64(400)
 	balance2 := int64(600)
@@ -290,31 +288,30 @@ func TestFungibleToken_MergeInflatedOtherBalance(t *testing.T) {
 
 	parent1, parent2, utxo2 := mergeParents(t, provider, contract1, contract2)
 
-	before := provider.BroadcastAttempts
-	_, _, err := contract1.Call("merge",
-		[]interface{}{nil, int64(1600), nil, parent2, outputSatoshis},
-		provider, aliceSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": balance1, "mergeBalance": int64(1600)}},
-			},
-			AdditionalContractInputs: []*runar.UTXO{
-				{Txid: utxo2.Txid, OutputIndex: utxo2.OutputIndex, Satoshis: utxo2.Satoshis, Script: utxo2.Script},
-			},
-			AdditionalContractInputArgs: [][]interface{}{
-				{nil, int64(1400), nil, parent1, outputSatoshis},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected merge with inflated otherBalance to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("merge correctly rejected with inflated otherBalance: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(1600), balance2, func(claimed int64) error {
+		_, _, err := contract1.Call("merge",
+			[]interface{}{nil, claimed, nil, parent2, outputSatoshis},
+			provider, aliceSigner, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": balance1, "mergeBalance": claimed}},
+				},
+				AdditionalContractInputs: []*runar.UTXO{
+					{Txid: utxo2.Txid, OutputIndex: utxo2.OutputIndex, Satoshis: utxo2.Satoshis, Script: utxo2.Script},
+				},
+				AdditionalContractInputArgs: [][]interface{}{
+					{nil, claimed - 200, nil, parent1, outputSatoshis},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_MergeNegativeOtherBalance(t *testing.T) {
-	// Negative otherBalance fails assert(otherBalance >= 0)
+	// Input 0 claims 100 (honest: 600) and input 1 claims -100 (honest: 400).
+	// Three checks refuse the lie, and none can be isolated with two token inputs:
+	// assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+	// input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+	// is decoded as unsigned, so a negative claim always fails the first check too.
 	alice := helpers.NewWallet()
 	balance1 := int64(400)
 	balance2 := int64(600)
@@ -328,27 +325,22 @@ func TestFungibleToken_MergeNegativeOtherBalance(t *testing.T) {
 
 	parent1, parent2, utxo2 := mergeParents(t, provider, contract1, contract2)
 
-	before := provider.BroadcastAttempts
-	_, _, err := contract1.Call("merge",
-		[]interface{}{nil, int64(100), nil, parent2, outputSatoshis},
-		provider, aliceSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": balance1, "mergeBalance": int64(100)}},
-			},
-			AdditionalContractInputs: []*runar.UTXO{
-				{Txid: utxo2.Txid, OutputIndex: utxo2.OutputIndex, Satoshis: utxo2.Satoshis, Script: utxo2.Script},
-			},
-			AdditionalContractInputArgs: [][]interface{}{
-				{nil, int64(-1), nil, parent1, outputSatoshis},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected merge with negative otherBalance to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("merge correctly rejected with negative otherBalance: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(100), balance2, func(claimed int64) error {
+		_, _, err := contract1.Call("merge",
+			[]interface{}{nil, claimed, nil, parent2, outputSatoshis},
+			provider, aliceSigner, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": balance1, "mergeBalance": claimed}},
+				},
+				AdditionalContractInputs: []*runar.UTXO{
+					{Txid: utxo2.Txid, OutputIndex: utxo2.OutputIndex, Satoshis: utxo2.Satoshis, Script: utxo2.Script},
+				},
+				AdditionalContractInputArgs: [][]interface{}{
+					{nil, claimed - 200, nil, parent1, outputSatoshis},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_MergeZeroBalance(t *testing.T) {
@@ -396,7 +388,7 @@ func TestFungibleToken_MergeWrongSigner(t *testing.T) {
 	provider := helpers.NewBatchRPCProvider()
 	defer provider.MineAll()
 
-	contract1, _, _ := deployFungibleToken(t, alice, balance1, provider)
+	contract1, _, aliceSigner := deployFungibleToken(t, alice, balance1, provider)
 	contract2, _, _ := deployFungibleToken(t, alice, balance2, provider)
 
 	parent1, parent2, utxo2 := mergeParents(t, provider, contract1, contract2)
@@ -412,27 +404,22 @@ func TestFungibleToken_MergeWrongSigner(t *testing.T) {
 		t.Fatalf("attacker signer: %v", err)
 	}
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract1.Call("merge",
-		[]interface{}{nil, balance2, nil, parent2, outputSatoshis},
-		provider, attackerSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": balance1, "mergeBalance": balance2}},
-			},
-			AdditionalContractInputs: []*runar.UTXO{
-				{Txid: utxo2.Txid, OutputIndex: utxo2.OutputIndex, Satoshis: utxo2.Satoshis, Script: utxo2.Script},
-			},
-			AdditionalContractInputArgs: [][]interface{}{
-				{nil, balance1, nil, parent1, outputSatoshis},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected merge with wrong signer to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("merge correctly rejected with wrong signer: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, attackerSigner, aliceSigner, func(signer runar.Signer) error {
+		_, _, err := contract1.Call("merge",
+			[]interface{}{nil, balance2, nil, parent2, outputSatoshis},
+			provider, signer, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": balance1, "mergeBalance": balance2}},
+				},
+				AdditionalContractInputs: []*runar.UTXO{
+					{Txid: utxo2.Txid, OutputIndex: utxo2.OutputIndex, Satoshis: utxo2.Satoshis, Script: utxo2.Script},
+				},
+				AdditionalContractInputArgs: [][]interface{}{
+					{nil, balance1, nil, parent1, outputSatoshis},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_TransferExactBalance(t *testing.T) {
@@ -474,22 +461,17 @@ func TestFungibleToken_TransferInflatedBalance(t *testing.T) {
 	contract, _, aliceSigner := deployFungibleToken(t, alice, initialBalance, provider)
 
 	// Attacker claims bob gets 800 and alice keeps 500 = 1300 total (inflated from 1000)
-	before := provider.BroadcastAttempts
-	_, _, err := contract.Call("transfer",
-		[]interface{}{nil, bob.PubKeyHex(), int64(800), outputSatoshis},
-		provider, aliceSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": int64(800), "mergeBalance": int64(0)}},
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": int64(500), "mergeBalance": int64(0)}},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected transfer with inflated balance to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("transfer correctly rejected inflated balance: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(500), int64(200), func(aliceKeeps int64) error {
+		_, _, err := contract.Call("transfer",
+			[]interface{}{nil, bob.PubKeyHex(), int64(800), outputSatoshis},
+			provider, aliceSigner, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": int64(800), "mergeBalance": int64(0)}},
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": aliceKeeps, "mergeBalance": int64(0)}},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_TransferDeflatedBalance(t *testing.T) {
@@ -507,22 +489,17 @@ func TestFungibleToken_TransferDeflatedBalance(t *testing.T) {
 	contract, _, aliceSigner := deployFungibleToken(t, alice, initialBalance, provider)
 
 	// Attacker claims bob gets 300 and alice keeps 200 = 500 total (deflated from 1000)
-	before := provider.BroadcastAttempts
-	_, _, err := contract.Call("transfer",
-		[]interface{}{nil, bob.PubKeyHex(), int64(300), outputSatoshis},
-		provider, aliceSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": int64(300), "mergeBalance": int64(0)}},
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": int64(200), "mergeBalance": int64(0)}},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected transfer with deflated balance to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("transfer correctly rejected deflated balance: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(200), int64(700), func(aliceKeeps int64) error {
+		_, _, err := contract.Call("transfer",
+			[]interface{}{nil, bob.PubKeyHex(), int64(300), outputSatoshis},
+			provider, aliceSigner, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": int64(300), "mergeBalance": int64(0)}},
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": aliceKeeps, "mergeBalance": int64(0)}},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_TransferZeroAmountRejected(t *testing.T) {
@@ -537,22 +514,17 @@ func TestFungibleToken_TransferZeroAmountRejected(t *testing.T) {
 
 	contract, _, aliceSigner := deployFungibleToken(t, alice, initialBalance, provider)
 
-	before := provider.BroadcastAttempts
-	_, _, err := contract.Call("transfer",
-		[]interface{}{nil, bob.PubKeyHex(), int64(0), outputSatoshis},
-		provider, aliceSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": int64(0), "mergeBalance": int64(0)}},
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": initialBalance, "mergeBalance": int64(0)}},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected transfer of zero amount to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("transfer correctly rejected zero amount: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(0), int64(1), func(amount int64) error {
+		_, _, err := contract.Call("transfer",
+			[]interface{}{nil, bob.PubKeyHex(), amount, outputSatoshis},
+			provider, aliceSigner, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": amount, "mergeBalance": int64(0)}},
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": initialBalance - amount, "mergeBalance": int64(0)}},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_TransferExceedsBalanceRejected(t *testing.T) {
@@ -567,21 +539,16 @@ func TestFungibleToken_TransferExceedsBalanceRejected(t *testing.T) {
 
 	contract, _, aliceSigner := deployFungibleToken(t, alice, initialBalance, provider)
 
-	before := provider.BroadcastAttempts
-	_, _, err := contract.Call("transfer",
-		[]interface{}{nil, bob.PubKeyHex(), int64(2000), outputSatoshis},
-		provider, aliceSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": int64(2000), "mergeBalance": int64(0)}},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected transfer exceeding balance to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("transfer correctly rejected amount exceeding balance: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, initialBalance+1, initialBalance, func(amount int64) error {
+		_, _, err := contract.Call("transfer",
+			[]interface{}{nil, bob.PubKeyHex(), amount, outputSatoshis},
+			provider, aliceSigner, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": amount, "mergeBalance": int64(0)}},
+				},
+			})
+		return err
+	})
 }
 
 func TestFungibleToken_TransferWrongSigner(t *testing.T) {
@@ -597,7 +564,7 @@ func TestFungibleToken_TransferWrongSigner(t *testing.T) {
 	provider := helpers.NewBatchRPCProvider()
 	defer provider.MineAll()
 
-	contract, _, _ := deployFungibleToken(t, alice, initialBalance, provider)
+	contract, _, aliceSigner := deployFungibleToken(t, alice, initialBalance, provider)
 
 	// Fund attacker wallet and create attacker signer
 	helpers.RPCCall("importaddress", attacker.Address, "", false)
@@ -610,20 +577,15 @@ func TestFungibleToken_TransferWrongSigner(t *testing.T) {
 		t.Fatalf("attacker signer: %v", err)
 	}
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("transfer",
-		[]interface{}{nil, bob.PubKeyHex(), amount, outputSatoshis},
-		provider, attackerSigner, &runar.CallOptions{
-			Outputs: []runar.OutputSpec{
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": amount, "mergeBalance": int64(0)}},
-				{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": remainder, "mergeBalance": int64(0)}},
-			},
-		})
-	if err == nil {
-		t.Fatalf("expected transfer with wrong signer to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("transfer correctly rejected with wrong signer: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, attackerSigner, aliceSigner, func(signer runar.Signer) error {
+		_, _, err := contract.Call("transfer",
+			[]interface{}{nil, bob.PubKeyHex(), amount, outputSatoshis},
+			provider, signer, &runar.CallOptions{
+				Outputs: []runar.OutputSpec{
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": bob.PubKeyHex(), "balance": amount, "mergeBalance": int64(0)}},
+					{Satoshis: outputSatoshis, State: map[string]interface{}{"owner": alice.PubKeyHex(), "balance": remainder, "mergeBalance": int64(0)}},
+				},
+			})
+		return err
+	})
 }

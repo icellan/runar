@@ -11,14 +11,22 @@ import (
 )
 
 func compileBlackjackBet(playerPubKeyHex, housePubKeyHex string, oraclePubKey *big.Int, oracleThreshold int64, betAmount int64) (scriptHex string, scriptAsm string, err error) {
+	artifact, err := compileBlackjackArtifact(playerPubKeyHex, housePubKeyHex, oraclePubKey, oracleThreshold, betAmount)
+	if err != nil {
+		return "", "", err
+	}
+	return artifact.Script, artifact.ASM, nil
+}
+
+func compileBlackjackArtifact(playerPubKeyHex, housePubKeyHex string, oraclePubKey *big.Int, oracleThreshold int64, betAmount int64) (*gocompiler.Artifact, error) {
 	source, err := readContractSource()
 	if err != nil {
-		return "", "", fmt.Errorf("read contract: %w", err)
+		return nil, fmt.Errorf("read contract: %w", err)
 	}
 
 	// The demo bakes these seven values in; that patch is the one deliberate
 	// difference from a plain CLI compile and it stays.
-	artifact, err := compileThroughAppPath(source, "BlackjackBet.runar.ts", func(program *ir.ANFProgram) {
+	return compileThroughAppPath(source, "BlackjackBet.runar.ts", func(program *ir.ANFProgram) {
 		for i := range program.Properties {
 			switch program.Properties[i].Name {
 			case "playerPubKey":
@@ -38,11 +46,6 @@ func compileBlackjackBet(playerPubKeyHex, housePubKeyHex string, oraclePubKey *b
 			}
 		}
 	})
-	if err != nil {
-		return "", "", err
-	}
-
-	return artifact.Script, artifact.ASM, nil
 }
 
 // compileThroughAppPath is the demo's compile pipeline: parse, validate,

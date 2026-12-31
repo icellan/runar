@@ -1049,7 +1049,8 @@ fn c_build_jacobian_add_or_double_inline(
 ///
 /// `c_emit_canonicity_guard` above is the FLAG form, for the on-curve
 /// predicates. This is the abort form, called only from `emit_pNNN_add` /
-/// `emit_pNNN_mul` / `emit_pNNN_negate` — never from `c_emit_verify_ecdsa`'s
+/// `emit_pNNN_mul` / `emit_pNNN_negate` and the encoders (F-0044) —
+/// never from `c_emit_verify_ecdsa`'s
 /// path, where `decompress_pub_key` and `c_emit_sig_range_gate` have already
 /// decided that attacker-chosen bytes must make a total boolean builtin return
 /// false rather than abort the script.
@@ -1068,6 +1069,18 @@ fn c_emit_coord_canon_verify(t: &mut ECTracker, x_name: &str, y_name: &str, c: &
         e(StackOp::Opcode("OP_BOOLAND".into()));
         e(StackOp::Opcode("OP_VERIFY".into()));
     });
+}
+
+/// F-0044 — gate the point on TOS, aborting form: right width, x < p and y < p.
+/// Checks a copy, so the point stays in place for the caller. The a = -3 twin
+/// of `emit_point_canon_verify` in ec.rs; see that doc comment.
+fn c_emit_point_canon_verify(emit: &mut dyn FnMut(StackOp), c: &NistCurveParams) {
+    let mut t = ECTracker::new(&["_pt"], emit);
+    t.copy_to_top("_pt", "_pcv");
+    c_decompose_point(&mut t, "_pcv", "_pcv_x", "_pcv_y", c);
+    c_emit_coord_canon_verify(&mut t, "_pcv_x", "_pcv_y", c);
+    t.drop();
+    t.drop();
 }
 
 /// R-157 -- the a = -3 twin of `emit_point_gate` in ec.rs; see that doc comment
@@ -1774,7 +1787,8 @@ pub fn emit_p256_encode_compressed(emit: &mut dyn FnMut(StackOp)) {
     // appended byte flipped the sign of the compressed encoding. Width is now
     // verified AND the parity byte is read from a fixed offset. See
     // emit_ec_encode_compressed in ec.rs for the full argument.
-    emit_point_len_verify(emit, 64);
+    // F-0044: the coordinates are verified too, by the same gate.
+    c_emit_point_canon_verify(emit, &P256_CURVE);
     // Split at 32: [x_bytes, y_bytes]
     emit(StackOp::Push(PushValue::Int(BigInt::from(32))));
     emit(StackOp::Opcode("OP_SPLIT".into()));
@@ -1895,7 +1909,8 @@ pub fn emit_p384_encode_compressed(emit: &mut dyn FnMut(StackOp)) {
     // appended byte flipped the sign of the compressed encoding. Width is now
     // verified AND the parity byte is read from a fixed offset. See
     // emit_ec_encode_compressed in ec.rs for the full argument.
-    emit_point_len_verify(emit, 96);
+    // F-0044: the coordinates are verified too, by the same gate.
+    c_emit_point_canon_verify(emit, &P384_CURVE);
     // Split at 48: [x_bytes, y_bytes]
     emit(StackOp::Push(PushValue::Int(BigInt::from(48))));
     emit(StackOp::Opcode("OP_SPLIT".into()));

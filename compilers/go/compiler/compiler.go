@@ -91,6 +91,14 @@ type StateField struct {
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
+// MarshalJSON writes the initial value as ir.InitialValueToJSON does (F-0290).
+func (f StateField) MarshalJSON() ([]byte, error) {
+	type stateFieldAlias StateField
+	a := stateFieldAlias(f)
+	a.InitialValue = ir.InitialValueToJSON(a.InitialValue)
+	return json.Marshal(a)
+}
+
 // ConstructorSlot records a constructor parameter placeholder in the compiled script.
 type ConstructorSlot = codegen.ConstructorSlot
 
@@ -158,7 +166,9 @@ type Artifact struct {
 	CodeSeparatorIndex   *int               `json:"codeSeparatorIndex,omitempty"`
 	CodeSeparatorIndices []int              `json:"codeSeparatorIndices,omitempty"`
 	RawScriptSpans       []RawScriptSpan    `json:"rawScriptSpans,omitempty"`
-	PqPubKeyParams       []PqPubKeyParam    `json:"pqPubKeyParams,omitempty"` // PQ-F1
+	PqPubKeyParams       []PqPubKeyParam    `json:"pqPubKeyParams,omitempty"`   // PQ-F1
+	ScriptCodeParams     []ScriptCodeParam  `json:"scriptCodeParams,omitempty"` // F-0204
+	ScriptCodePaths      []ScriptCodePath   `json:"scriptCodePaths,omitempty"`  // F-0204
 	BuildTimestamp       string             `json:"buildTimestamp"`
 	ANF                  *ir.ANFProgram     `json:"anf,omitempty"`
 	SourceMapData        *SourceMap         `json:"sourceMap,omitempty"`
@@ -214,7 +224,7 @@ func CompileFromIR(irPath string, opts ...CompileOptions) (*Artifact, error) {
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return compileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, true, disableFoldForIRInput(opts)...)
 }
 
 // CompileFromIRBytes compiles from raw ANF IR JSON bytes.
@@ -224,7 +234,7 @@ func CompileFromIRBytes(data []byte, opts ...CompileOptions) (*Artifact, error) 
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return compileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, true, disableFoldForIRInput(opts)...)
 }
 
 // disableFoldForIRInput forces the ANF constant-folding pass off when the
@@ -276,7 +286,7 @@ func buildLowerOptions(o CompileOptions) (codegen.LowerToStackOptions, error) {
 
 // typeCheckOptions builds the frontend TypeCheckOptions for o. R2-MSM-UNBOUND:
 // the typecheck refuses a method calling assertGroth16WitnessAssistedWithMSM()
-// whose statement nothing binds, and a slot pinned in the vk.json binds it, so
+// whose statement is not bound, and slots pinned in the vk.json help bind it, so
 // the vk.json is read here (and again by buildLowerOptions for codegen).
 func typeCheckOptions(o CompileOptions) (frontend.TypeCheckOptions, error) {
 	var tco frontend.TypeCheckOptions
@@ -285,7 +295,7 @@ func typeCheckOptions(o CompileOptions) (frontend.TypeCheckOptions, error) {
 		if err != nil {
 			return tco, fmt.Errorf("loading Groth16WAVKey %q: %w", o.Groth16WAVKey, err)
 		}
-		tco.Groth16WAStatementPinned = cfg.HasPinnedPublicInputs()
+		tco.Groth16WAPinnedSlots = cfg.PinnedSlots()
 	}
 	return tco, nil
 }
@@ -308,7 +318,7 @@ func CompileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	if err := ir.ValidateProgram(program); err != nil {
 		return nil, err
 	}
-	return compileFromProgram(program, opts...)
+	return compileFromProgram(program, true, opts...)
 }
 
 // checkProgramRules is the ANF-level refusal gate every entry point that
@@ -388,7 +398,9 @@ func checkIRNoBn254Pairing(program *ir.ANFProgram) error {
 	return nil
 }
 
-func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
+// compileFromProgram runs passes 4.25 to 6. irInput: the program did not come
+// from this tier's frontend, so the --ir rule that needs the lowered ANF applies.
+func compileFromProgram(program *ir.ANFProgram, irInput bool, opts ...CompileOptions) (*Artifact, error) {
 	o := mergeOptions(opts)
 
 	// F-223: applyConstructorArgs below mutates Properties slice elements in
@@ -434,6 +446,23 @@ func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	stackMethods, err := codegen.LowerToStack(program, lowerOpts)
 	if err != nil {
 		return nil, fmt.Errorf("stack lowering: %w", err)
+	}
+	// F-0408: no PubKey parameter is copied while its width gate is left out.
+	if irInput {
+		if err := codegen.CheckIRPubKeyWidthGates(program); err != nil {
+			return nil, err
+		}
+		// F-0987: no local stands in for a property.
+		if err := ir.AssertIRLocalNames(program); err != nil {
+			return nil, err
+		}
+		if err := ir.AssertIRMethodCallObjects(program); err != nil {
+			return nil, err
+		}
+		// S5: no property write is missing from its if's results.
+		if err := ir.AssertIRIfResults(program); err != nil {
+			return nil, err
+		}
 	}
 
 	// Peephole optimization — runs on Stack IR before emission.
@@ -581,6 +610,7 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 		ctorNames[i] = p.Name
 	}
 	artifact.PqPubKeyParams = pqPubKeyParams(program, ctorNames)
+	artifact.ScriptCodeParams, artifact.ScriptCodePaths = scriptCodeParams(program, len(codeSeparatorIndices))
 
 	// Always include ANF IR for stateful contracts — the SDK uses it
 	// to auto-compute state transitions without requiring manual newState.
@@ -664,7 +694,7 @@ func CompileFromSourceCollectingWarnings(sourcePath string, opts ...CompileOptio
 	// see only scalar properties and direct-access / dispatch-chain
 	// expressions, so no further FixedArray plumbing is required in
 	// ANF, stack, or emit.
-	// D25: a 'bind' contract gains its hidden spent-outpoint state field here
+	// D25: a bound contract gains its hidden spent-outpoint state field here
 	// (after typecheck, so user-facing arity rules never see it).
 	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parseResult.Contract))
 	if len(expandResult.Errors) > 0 {
@@ -687,7 +717,7 @@ func CompileFromSourceCollectingWarnings(sourcePath string, opts ...CompileOptio
 	// purpose is collecting warnings emitted none of these.
 	warnings = append(warnings, frontend.CollectEmbedAlwaysDCEWarnings(expandedContract, program)...)
 
-	artifact, err := compileFromProgram(program, o)
+	artifact, err := compileFromProgram(program, false, o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -827,7 +857,7 @@ func CompileSourceToIRCollectingWarnings(sourcePath string, opts ...CompileOptio
 		return nil, nil, fmt.Errorf("type check errors:\n  %s", strings.Join(tcResult.ErrorStrings(), "\n  "))
 	}
 
-	// D25: a 'bind' contract gains its hidden spent-outpoint state field here
+	// D25: a bound contract gains its hidden spent-outpoint state field here
 	// (after typecheck, so user-facing arity rules never see it).
 	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parseResult.Contract))
 	if len(expandResult.Errors) > 0 {
@@ -1003,7 +1033,7 @@ func CompileFromSourceStrWithResult(source string, fileName string, opts ...Comp
 	}
 
 	// Pass 3b: Expand FixedArray properties.
-	// D25: inject the hidden spent-outpoint field of a 'bind' contract.
+	// D25: inject the hidden spent-outpoint field of a bound contract.
 	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(result.Contract))
 	result.Diagnostics = append(result.Diagnostics, expandResult.Errors...)
 	if hasErrors(result.Diagnostics) {

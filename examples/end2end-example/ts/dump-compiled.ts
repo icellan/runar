@@ -313,10 +313,11 @@ It doesn't move money — it only says YES or NO.
 The spending transaction chooses where the money goes (outputs).
 The script just gates whether that transaction is valid.
 
-NO TRUSTED THIRD PARTY: The oracle only signs the price.
-It cannot steal funds or choose a winner. The script logic
-is immutable once deployed. The oracle's Rabin signature is
-verified on-chain — if it's invalid, the script fails.
+THE ORACLE IS TRUSTED: it is trusted for price accuracy.
+The attested price decides which participant can authorize settlement,
+so an oracle that signs a false price picks the winner. It cannot spend
+the funds itself, because settlement also needs that participant's
+signature. The script checks the Rabin signature, not the price.
 `);
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -531,7 +531,18 @@ module RunarCompiler
 
       # -- Top-level parsing -----------------------------------------------
 
+      def skip_use_decl
+        advance until check(TOK_SEMICOLON) || check(TOK_EOF)
+        match_tok(TOK_SEMICOLON)
+      end
+
       def parse_contract
+        # F-0424: `use` lines go inside the module.
+        while check_ident("use")
+          @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
+          skip_use_decl
+        end
+
         # `unsafe module Name { ... }` marks an UnsafeSmartContract -- the
         # asm-escape-hatch base class. Plain `module Name { ... }` infers
         # SmartContract / StatefulSmartContract structurally as before.
@@ -549,18 +560,10 @@ module RunarCompiler
         contract_name = name_tok.value
         expect(TOK_LBRACE)
 
-        # Skip use declarations
-        while check_ident("use")
-          advance
-          while !check(TOK_SEMICOLON) && !check(TOK_EOF)
-            advance
-          end
-          match_tok(TOK_SEMICOLON)
-        end
-
         parent_class = is_unsafe ? "UnsafeSmartContract" : "SmartContract"
         properties = []
         methods = []
+        unknown_end = nil # where the last run of unknown tokens ended
 
         while !check(TOK_RBRACE) && !check(TOK_EOF)
           # N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -582,6 +585,8 @@ module RunarCompiler
             unless saw_struct
               saw_struct = true
               ctor_loc = kind_loc
+            else
+              @errors << Frontend.lex_error(MOVE_SECOND_STRUCT, @file_name, kind_loc.line, kind_loc.column)
             end
 
             # Struct name (skip, should match module name)
@@ -589,11 +594,13 @@ module RunarCompiler
               advance
             end
 
-            # Optional "has key, store" abilities
+            # Optional "has key, store" abilities. `StatefulSmartContract`
+            # among them names the base class (F-0455).
+            names_stateful = false
             if check_ident("has")
               advance
               while !check(TOK_LBRACE) && !check(TOK_EOF)
-                advance
+                names_stateful = true if advance.value == "StatefulSmartContract"
               end
             end
 
@@ -649,16 +656,24 @@ module RunarCompiler
             end
             expect(TOK_RBRACE)
 
-            parent_class = "StatefulSmartContract" if (is_resource || has_mutable) && !is_unsafe
+            parent_class = "StatefulSmartContract" if (is_resource || has_mutable || names_stateful) && !is_unsafe
           elsif check_ident("public") || check_ident("fun")
             method, has_mut_recv = parse_function_with_mut(attrs)
             parent_class = "StatefulSmartContract" if has_mut_recv && !is_unsafe
             methods << method
+          elsif check_ident("use")
+            skip_use_decl
           else
-            advance # skip unknown
+            # F-0424: one error for a run of unknown tokens.
+            if @pos != unknown_end
+              @errors << Frontend.lex_error(MOVE_UNKNOWN_ITEM, @file_name, peek.line, peek.col)
+            end
+            advance
+            unknown_end = @pos
           end
         end
         expect(TOK_RBRACE)
+        @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col) unless check(TOK_EOF)
 
         # Determine parent class from property mutability (skipped for the
         # explicit `unsafe module` spelling, which is authoritative).
@@ -842,11 +857,6 @@ module RunarCompiler
           visibility = "public"
         end
 
-        # Optional "entry" or "friend"
-        if check(TOK_IDENT) && (peek.value == "entry" || peek.value == "friend")
-          advance
-        end
-
         expect_ident("fun")
         raw_name = expect(TOK_IDENT).value
         name = declare(raw_name)
@@ -855,13 +865,15 @@ module RunarCompiler
         params = []
         while !check(TOK_RPAREN) && !check(TOK_EOF)
           # Skip &self, &mut self, self: &ContractName
+          is_mut = false
           if check(TOK_AMP)
             advance
             if check_ident("mut")
               advance
-              has_mut_receiver = true
+              is_mut = true
             end
             if check_ident("self")
+              has_mut_receiver = true if is_mut
               advance
               match_tok(TOK_COMMA)
               next
@@ -873,6 +885,7 @@ module RunarCompiler
             next
           end
 
+          p_loc = loc
           p_name_raw = expect(TOK_IDENT).value
 
           # Check if this is "contract: &Type" pattern (skip it)
@@ -883,17 +896,19 @@ module RunarCompiler
               advance
               if check_ident("mut")
                 advance
-                # If this is the contract/self param, it indicates statefulness
-                has_mut_receiver = true if p_name_raw == "contract" || p_name_raw == "self"
+                is_mut = true
               end
             end
             p_type = parse_move_type
 
             # If param name is 'contract' or 'self', skip it
             if p_name_raw == "contract" || p_name_raw == "self"
+              has_mut_receiver = true if is_mut
               match_tok(TOK_COMMA)
               next
             end
+
+            @errors << Frontend.lex_error(MOVE_MUT_PARAM, @file_name, p_loc.line, p_loc.column) if is_mut
 
             params << ParamNode.new(
               name: declare(p_name_raw),
@@ -982,7 +997,10 @@ module RunarCompiler
           expr = parse_expression
           # Skip optional error code
           if match_tok(TOK_COMMA)
-            parse_expression # skip error code
+            code_loc = loc
+            unless parse_expression.is_a?(BigIntLiteral)
+              @errors << Frontend.lex_error(MOVE_ASSERT_CODE, @file_name, code_loc.line, code_loc.column)
+            end
           end
           expect(TOK_RPAREN)
           match_tok(TOK_SEMICOLON)
@@ -1002,6 +1020,10 @@ module RunarCompiler
           left_expr = parse_expression
           expect(TOK_COMMA)
           right_expr = parse_expression
+          if match_tok(TOK_COMMA)
+            @errors << Frontend.lex_error(MOVE_ASSERT_EQ_CODE, @file_name, peek.line, peek.col)
+            parse_expression
+          end
           expect(TOK_RPAREN)
           match_tok(TOK_SEMICOLON)
           return ExpressionStmt.new(

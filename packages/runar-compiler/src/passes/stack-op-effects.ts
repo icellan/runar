@@ -137,7 +137,6 @@ function singleOpDelta(op: StackOp): number {
     case 'push':
     case 'placeholder':
     case 'push_codesep_index':
-    case 'raw_bytes':
     case 'dup':
     case 'over':
     case 'tuck':
@@ -155,8 +154,11 @@ function singleOpDelta(op: StackOp): number {
       return -1;
     case 'pick':
       return 0;
+    // OP_DUP <len> OP_BIN2NUM OP_NUMEQUAL OP_VERIFY
     case 'verify_code_part_len':
-      return -1;
+      return 0;
+    case 'raw_bytes':
+      return op.out_arity - op.in_arity;
     case 'if': {
       const node = op as unknown as { then?: StackOp[]; else?: StackOp[] };
       const thenDelta = stackDelta(node.then ?? []);

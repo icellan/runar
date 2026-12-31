@@ -20,7 +20,7 @@
 # with a trailing `# comment` or whitespace, multi-line) still compile and
 # keep the check_sig (`7600ad827700a0`).
 # What it does NOT prove: anything about the other tiers (their own f0185
-# tests), nor escaped quotes inside triple-quoted strings (F-0216).
+# tests).
 
 require 'open3'
 require 'tmpdir'
@@ -91,6 +91,9 @@ class F0185PyCodeAfterDocstringTest < Minitest::Test
     ["''' docstring + trailing spaces", claim("        '''Verify.'''   \n        #{CHECK}\n")],
     ['two-line docstring + comment', claim("        \"\"\"Verify\n        more.\"\"\"  # c\n        #{CHECK}\n")],
     ['two-line docstring alone', claim("        \"\"\"Verify\n        more.\"\"\"\n        #{CHECK}\n")],
+    # F-0216: an escaped quote does not close the string.
+    ['escaped quotes, one line', claim("        \"\"\"a \\\"\"\" \"\"\"\n        #{CHECK}\n        \"\"\"# end\"\"\"\n")],
+    ['escaped quotes, later line', claim("        \"\"\"a\n        b \\\"\"\"\n        \"\"\"\n        #{CHECK}\n        \"\"\"# end\"\"\"\n")],
   ].freeze
 
   def run_cli(source)

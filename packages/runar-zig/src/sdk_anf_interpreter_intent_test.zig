@@ -14,7 +14,7 @@
 //! that lowered form, mirroring the 10 TS tests one-for-one:
 //!   - intent-prev-output-script:    1 success + 2 failure (wrong hash, empty witness)
 //!   - intent-output-p2pkh:          1 success + 2 failure (wrong PKH bytes, wrong hashOutputs)
-//!   - intent-current-block-height:  1 success + 1 failure (locktime > deadline)
+//!   - intent-current-block-height:  1 success + 1 failure (locktime < deadline)
 //!   - branched-readonly-len:        1 then-branch + 1 else-branch
 //!
 //! Each test builds an ANF body that mirrors what the compiler produces
@@ -516,15 +516,18 @@ test "intent-output-p2pkh — failure: hashOutputs mismatch → outer AssertionF
 //
 // Source method body:
 //   const h = currentBlockHeight();
-//   assert(h <= this.deadline);
+//   assert(h >= this.deadline);
 //   this.count = this.count + 1n;
+//
+// The shipped contract also asserts that nSequence is not final. This
+// hand-built program leaves that out: it tests the locktime mock only.
 //
 // ANF lowering:
 //   t_preimage = load_param txPreimage
 //   t_height   = call extractLocktime(t_preimage)
 //   t_deadline = load_prop deadline
-//   t_le       = bin_op <= t_height t_deadline
-//   _          = assert t_le
+//   t_ge       = bin_op >= t_height t_deadline
+//   _          = assert t_ge
 //   t_count    = load_prop count
 //   t_one      = load_const 1
 //   t_newCount = bin_op + t_count t_one
@@ -551,8 +554,8 @@ fn buildIntentCurrentBlockHeightAnf() ANFProgram {
             .{ .name = "t_preimage", .value = .{ .load_param = .{ .name = "txPreimage" } } },
             .{ .name = "t_height", .value = .{ .call = .{ .func = "extractLocktime", .args = &lock_args.a } } },
             .{ .name = "t_deadline", .value = .{ .load_prop = .{ .name = "deadline" } } },
-            .{ .name = "t_le", .value = .{ .bin_op = .{ .op = "<=", .left = "t_height", .right = "t_deadline", .result_type = "bool" } } },
-            .{ .name = "assertLe", .value = .{ .assert_node = .{ .value = "t_le" } } },
+            .{ .name = "t_ge", .value = .{ .bin_op = .{ .op = ">=", .left = "t_height", .right = "t_deadline", .result_type = "bool" } } },
+            .{ .name = "assertGe", .value = .{ .assert_node = .{ .value = "t_ge" } } },
             .{ .name = "t_count", .value = .{ .load_prop = .{ .name = "count" } } },
             .{ .name = "t_one", .value = .{ .load_const = .{ .value = .{ .int = 1 } } } },
             .{ .name = "t_newCount", .value = .{ .bin_op = .{ .op = "+", .left = "t_count", .right = "t_one", .result_type = "int" } } },
@@ -571,31 +574,7 @@ fn buildIntentCurrentBlockHeightAnf() ANFProgram {
     };
 }
 
-test "intent-current-block-height — success: locktime <= deadline → count increments" {
-    const allocator = std.testing.allocator;
-    const anf = buildIntentCurrentBlockHeightAnf();
-
-    var current_state = std.StringHashMap(ANFValue).init(allocator);
-    defer current_state.deinit();
-    try current_state.put("deadline", .{ .int = 1_000_000 });
-    try current_state.put("count", .{ .int = 0 });
-
-    var args = std.StringHashMap(ANFValue).init(allocator);
-    defer args.deinit();
-
-    var mock = MockEnv.init(allocator);
-    defer mock.deinit();
-    mock.setMockPreimage(.{ .locktime = 500_000 });
-
-    var result = try interp.executeStrictWithMockEnv(
-        allocator, &anf, "spend", current_state, args, &.{}, &mock,
-    );
-    defer freeResult(allocator, &result);
-
-    try std.testing.expectEqual(@as(i64, 1), result.state.get("count").?.int);
-}
-
-test "intent-current-block-height — failure: locktime > deadline → AssertionFailure" {
+test "intent-current-block-height — success: locktime >= deadline → count increments" {
     const allocator = std.testing.allocator;
     const anf = buildIntentCurrentBlockHeightAnf();
 
@@ -610,6 +589,30 @@ test "intent-current-block-height — failure: locktime > deadline → Assertion
     var mock = MockEnv.init(allocator);
     defer mock.deinit();
     mock.setMockPreimage(.{ .locktime = 999_999 });
+
+    var result = try interp.executeStrictWithMockEnv(
+        allocator, &anf, "spend", current_state, args, &.{}, &mock,
+    );
+    defer freeResult(allocator, &result);
+
+    try std.testing.expectEqual(@as(i64, 1), result.state.get("count").?.int);
+}
+
+test "intent-current-block-height — failure: locktime < deadline → AssertionFailure" {
+    const allocator = std.testing.allocator;
+    const anf = buildIntentCurrentBlockHeightAnf();
+
+    var current_state = std.StringHashMap(ANFValue).init(allocator);
+    defer current_state.deinit();
+    try current_state.put("deadline", .{ .int = 1_000_000 });
+    try current_state.put("count", .{ .int = 0 });
+
+    var args = std.StringHashMap(ANFValue).init(allocator);
+    defer args.deinit();
+
+    var mock = MockEnv.init(allocator);
+    defer mock.deinit();
+    mock.setMockPreimage(.{ .locktime = 500_000 });
 
     const result = interp.executeStrictWithMockEnv(
         allocator, &anf, "spend", current_state, args, &.{}, &mock,

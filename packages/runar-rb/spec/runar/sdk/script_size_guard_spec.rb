@@ -22,12 +22,12 @@ RSpec.describe 'Item 8 — ScriptSizeExceededError at SDK entry points' do
     )
   end
 
-  def small_artifact_with_method
+  def small_artifact_with_method(script: '51')
     Runar::SDK::RunarArtifact.from_hash(
       'version' => 'runar-v0.1.0',
       'compilerVersion' => '0.1.0',
       'contractName' => 'OversizedContract',
-      'script' => '51',
+      'script' => script,
       'asm' => '',
       'abi' => {
         'constructor' => { 'params' => [] },
@@ -82,12 +82,13 @@ RSpec.describe 'Item 8 — ScriptSizeExceededError at SDK entry points' do
   describe 'RunarContract#call' do
     it 'rejects oversized current_utxo.script with ScriptSizeExceededError' do
       # Use from_utxo to simulate a reconnect with a poisoned (oversized) script.
+      # The artifact has the same script, else from_utxo refuses it (F-0308).
       poisoned_utxo = Runar::SDK::Utxo.new(
         txid: 'aa' * 32, output_index: 0, satoshis: 50_000,
         script: oversized_script
       )
       contract = Runar::SDK::RunarContract.from_utxo(
-        small_artifact_with_method, poisoned_utxo
+        small_artifact_with_method(script: oversized_script), poisoned_utxo
       )
       provider = funded_provider
       signer = mock_signer

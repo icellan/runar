@@ -2943,9 +2943,8 @@ class SplitTest extends SmartContract {
 }
 "#;
     // D12 FE-F1: this used to read `parts[0] === this.expected`. `split`
-    // returns a ByteString and indexing one has no resolvable type, so that
-    // `===` is now refused ("Cannot resolve the operand types of '==='") in
-    // every tier instead of being lowered on a guess. The test is about
+    // returns a ByteString and indexing one gives a byte, a bigint (F-1420),
+    // so that `===` is refused in every tier. The test is about
     // `split` being an accepted builtin, so it compares the result directly.
     let result = compile_ts(source);
     assert!(

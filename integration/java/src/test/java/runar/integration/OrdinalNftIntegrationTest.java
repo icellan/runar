@@ -71,15 +71,19 @@ class OrdinalNftIntegrationTest extends IntegrationBase {
         RunarContract contract = new RunarContract(a, List.of(owner.pubKeyHash()));
         contract.deploy(provider, owner.signer(), 5_000L);
 
+        // With the other signer's own pubkey the hash160 guard refuses first; the accepted
+        // control below is the owner's signature and pubkey over the same spend.
+        NodeRejection.assertNodeRejected(provider, () ->
+            contract.call("unlock", java.util.Arrays.asList(null, attacker.pubKeyHex()), null, provider, attacker.signer()),
+            NodeRejection.SCRIPT_VERIFY_FAILED);
+
         ArrayList<Object> args = new ArrayList<>();
         args.add(null);
-        args.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("unlock", args, null, provider, attacker.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        // Both spends push the owner's pubkey, so the hash160 guard passes and
+        // only checkSig can refuse the other signer.
+        args.add(owner.pubKeyHex());
+        NodeRejection.assertOnlyChangeRejected(provider, attacker, owner, signer ->
+            contract.call("unlock", args, null, provider, signer.signer()));
     }
 
     @Test

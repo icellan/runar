@@ -1,5 +1,7 @@
-#[path = "BSV21Token.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "BSV21Token.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

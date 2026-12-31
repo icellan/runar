@@ -362,8 +362,15 @@ txid, _ = contract.call(
 | `additional_contract_inputs` | `list[Utxo \| dict] \| None` | Additional contract UTXOs to merge in this call |
 | `additional_contract_input_args` | `list[list] \| None` | Per-input args for additional contract inputs |
 | `terminal_outputs` | `list[TerminalOutput \| dict] \| None` | Exact outputs for a terminal method (no continuation, no change) |
-| `funding_utxos` | `list[Utxo] \| None` | Explicit funding UTXOs for terminal methods |
+| `funding_utxos` | `list[Utxo] \| None` | Explicit funding UTXOs for terminal methods. Their value above the outputs is fee |
+| `fee_utxo` | `Utxo \| None` | One P2PKH coin that pays the fee of a call with `terminal_outputs`. All of it is fee |
+| `allow_high_fee` | `bool` | Allow a fee above 50,000 sats and above 10 times the estimate |
+| `funding_signer` | `Signer \| None` | Another signer whose coins pay for the call. Needs `change_address` |
 | `data_outputs` | `list[dict] \| None` | Override `this.addDataOutput(...)` resolution |
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK raises `ValueError` without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK raises `ValueError` when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee=True` to pay the fee on purpose.
 
 If a method's parameter list contains `Sig`, `PubKey`, `SigHashPreimage`, or `ByteString` (for prevouts) and you pass `None` at that position, the SDK auto-resolves them: `PubKey` from the signer, `Sig` via signing, `SigHashPreimage` via BIP-143 computation, `ByteString` (prevouts) from the built tx.
 
@@ -383,11 +390,24 @@ prepared = contract.prepare_call(
 # external signer must sign (every Sig of the method signs this one value):
 # sha256(sha256(BIP-143 preimage)), ECDSA-signed DIRECTLY with no further
 # hashing (the same message the on-chain OP_CHECKSIG verifies). It equals
-# hash256(prepared.preimage) only when the covenant preimage is ALL|FORKID; a
+# hash256(prepared.preimage) only when the covenant preimage is ALL|FORKID and the
+# Sig is checked against the same part of the locking script. A stateless method
+# that calls check_sig before check_preimage checks it against the whole script:
+# the compiler records the part in the artifact's `scriptCodeParams` and the SDK
+# signs that part. A call is refused before anything is built when every path
+# through the method checks two SDK-signed Sigs against different parts. When only
+# some paths do (signatures in different branches, some of them passed by the
+# caller), call signs each Sig over its own part, and `sighash` covers the part
+# that the remaining paths need. When those need different parts, it is the digest
+# over the part after the OP_CODESEPARATOR, because one value cannot serve both
+# and the SDK does not know the branch. When the part depends on which branch
+# runs, the compiler records nothing for the method, and the SDK behaves as it does
+# for an artifact without the field. An artifact without the field (compiled before
+# it existed) behaves as before, so recompile it if a spend is rejected. A
 # stateless Sig method without checkPreimage has an empty preimage but still
 # gets a sighash. It is empty when there is no covenant preimage and the method
 # has no Sig, or when it executes an OP_CODESEPARATOR with no covenant
-# preimage (the SDK cannot determine the post-separator subscript there, so it
+# preimage and the artifact has no `scriptCodeParams` (the SDK cannot determine the post-separator subscript there, so it
 # hands out no digest).
 # `prepared.tx_hex` is the built transaction (P2PKH funding inputs already signed).
 # `prepared.sig_indices` lists which arg positions need external Sig values.
@@ -769,6 +789,12 @@ def load_contract(file_name: str):
     return mod
 ```
 
+The operators `<< >> & | ^ ~ // % **` in a contract's methods follow Script, not Python: `5 & 256` raises, `~5` is `-122` and
+`-7 // 2` is `-3`. The base class re-reads the source of each method to do this, so a contract class defined from
+text with no source available raises. A contract that reads the result of `1 >> 1` as a number raises too, because the
+script's result is not a minimal number. Test code outside the contract keeps Python's operators. See
+[Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
 ### 13b. Integration testing against a regtest node
 
 Live integration tests use `RPCProvider` against a local BSV regtest node and `LocalSigner` (or `ExternalSigner`-wrapped `LocalSigner`) for real BIP-143 ECDSA signing.
@@ -831,6 +857,10 @@ provider = RPCProvider("http://localhost:18332", "rpc_user", "rpc_pass", network
 # Convenience constructor for regtest with auto-mining after every broadcast:
 provider = RPCProvider.regtest("http://localhost:18332", "bitcoin", "bitcoin")
 ```
+
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed. The refusal is a `ValueError`.
 
 Source: [runar/sdk/rpc_provider.py](runar/sdk/rpc_provider.py).
 
@@ -976,9 +1006,9 @@ Extract coordinate as integer.
 
 secp256k1 generator (64-byte Point), curve order, and field prime.
 
-#### `ecdsa_sign(priv_key: int, msg_hash: bytes) -> bytes` / `ecdsa_verify(sig_bytes: bytes, pk_bytes: bytes, msg_hash: bytes, sighash_byte: bool = True) -> bool`
+#### `ecdsa_sign(priv_key: int, msg_hash: bytes) -> bytes` / `ecdsa_verify(sig_bytes: bytes, pk_bytes: bytes, msg_hash: bytes, sighash_byte: bool = True, low_s: bool = True) -> bool`
 
-Pure-Python secp256k1 ECDSA (RFC 6979 deterministic `k`; `ecdsa_sign` returns a DER signature). Used by the bundled fallback in `LocalSigner`.
+Pure-Python secp256k1 ECDSA (RFC 6979 deterministic `k`; `ecdsa_sign` returns a DER signature). Used by the bundled fallback in `LocalSigner`. `ecdsa_verify` refuses a high S unless `low_s=False`.
 
 #### `extract_amount(preimage: bytes) -> int` / `extract_locktime` / `extract_output_hash` / `extract_version` / `extract_sequence` / `extract_hash_prevouts` / `extract_outpoint`
 
@@ -986,7 +1016,7 @@ BIP-143 preimage field extractors — pull individual fields out of a `SigHashPr
 
 #### `gcd(a: int, b: int) -> int`
 
-Greatest common divisor.
+Greatest common divisor. Raises `ValueError` when the operands need more than 256 Euclid rounds, where the compiled script aborts.
 
 #### `hash160(data: bytes) -> bytes` / `hash256` / `sha256` / `ripemd160`
 
@@ -1876,6 +1906,13 @@ it before signing. Reaching for the language's own JSON encoder instead is the
 mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
+
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `canonical_json` and `sign_envelope` raise `ValueError`
+for one, and `verify_envelope` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay

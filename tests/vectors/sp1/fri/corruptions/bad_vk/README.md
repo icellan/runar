@@ -48,10 +48,10 @@ directory.
    `docs/sp1-fri-verifier.md` §3. Before R-057 this was dead code:
    `sp1FriPrePushedFieldNames` never allocated the `_obs_sp1_vk_hash` slot
    that `emitTranscriptInit` Step 2b looks up by name, so asking for 32
-   panicked the compiler and NO parameter set bound the key. Proven by
-   `compilers/go/compiler.TestSp1FriVerifier_VerifyingKeyBindsTheProgram`:
-   the same proof is accepted under one verifying key and rejected under
-   another. Only item 1 is still outstanding.
+   panicked the compiler and NO parameter set bound the key.
+   v1 refuses `verifySP1FRI` (F-007) and the body is fail-closed, so no
+   verifying key is accepted today. `compilers/go/compiler.TestSp1FriVerifier_VkBindingIsReachableFromParams`
+   shows only that the absorb emits code. Item 1 is still outstanding.
 
 Until both exist, the closest runnable coverage is `../wrong_program/`, which
 binds the minimal-guest proof to a different program's public values — the

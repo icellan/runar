@@ -15,7 +15,7 @@
  * Per-fixture coverage:
  *   - intent-prev-output-script:    1 success + 2 failure (wrong hash, empty witness)
  *   - intent-output-p2pkh:          1 success + 2 failure (wrong PKH bytes, wrong hashOutputs)
- *   - intent-current-block-height:  1 success + 1 failure (locktime > deadline)
+ *   - intent-current-block-height:  1 success + 1 failure (locktime < deadline)
  *   - branched-readonly-len:        1 then-branch + 1 else-branch (no failure path: both arms succeed)
  *
  * Tier-portability note: the witness-injection API and intrinsic
@@ -208,12 +208,12 @@ describe('intent-intrinsics interpreter — intent-output-p2pkh', () => {
 // ---------------------------------------------------------------------------
 
 describe('intent-intrinsics interpreter — intent-current-block-height', () => {
-  it('success: locktime <= deadline → assertion holds', () => {
+  it('success: locktime >= deadline → assertion holds', () => {
     const c = TestContract.fromSource(SRC_BLOCK, {
-      deadline: 1_000_000n,
+      deadline: 100n,
       count: 0n,
     });
-    c.setMockPreimage({ locktime: 500_000n });
+    c.setMockPreimage({ locktime: 999_999n });
 
     const r = c.call('spend');
     expect(r.success).toBe(true);
@@ -221,12 +221,12 @@ describe('intent-intrinsics interpreter — intent-current-block-height', () => 
     expect(c.state.count).toBe(1n);
   });
 
-  it('failure: locktime > deadline → assertion failure', () => {
+  it('failure: locktime < deadline → assertion failure', () => {
     const c = TestContract.fromSource(SRC_BLOCK, {
-      deadline: 100n,
+      deadline: 1_000_000n,
       count: 0n,
     });
-    c.setMockPreimage({ locktime: 999_999n });
+    c.setMockPreimage({ locktime: 500_000n });
 
     const r = c.call('spend');
     expect(r.success).toBe(false);

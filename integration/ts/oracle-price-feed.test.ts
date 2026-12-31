@@ -36,7 +36,7 @@ import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
 import { generateRabinKeyPair, rabinSign } from './helpers/crypto.js';
 import { createHash } from 'crypto';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 /**
  * Encode a number as little-endian bytes (num2bin format).
@@ -155,20 +155,18 @@ describe('OraclePriceFeed', () => {
     ]);
     await contract.deploy(provider, receiverWallet.signer, {});
 
-    // Oracle signs a price BELOW the 50,000 threshold
-    const price = 49999n;
-    const msgBytes = num2binLE(price, 8);
-    const { sig: rabinSig, padding } = rabinSign(msgBytes, rabinKP);
-
-    // settle(price, rabinSig, padding, sig) — Rabin sig is valid but price < 50000
-    await expectNodeRejected(provider, () =>
-      contract.call(
+    // The oracle genuinely signs each price, so only assert(price > 50000) can
+    // refuse the bad one; 50000 and 50001 are the two sides of it.
+    // settle(price, rabinSig, padding, sig)
+    await expectOnlyChangeRejected(provider, { bad: 50000n, good: 50001n }, (price) => {
+      const { sig: rabinSig, padding } = rabinSign(num2binLE(price, 8), rabinKP);
+      return contract.call(
         'settle',
         [price, rabinSig, padding, null],
         provider,
         receiverWallet.signer,
-      ),
-    );
+      );
+    });
   });
 
   it('should reject settle with wrong receiver signature', async () => {
@@ -194,12 +192,12 @@ describe('OraclePriceFeed', () => {
     // Call settle with walletB — ECDSA checkSig will fail
     const walletB = await createFundedWallet(provider);
 
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: walletB.signer, good: walletA.signer }, (signer) =>
       contract.call(
         'settle',
         [price, rabinSig, padding, null],
         provider,
-        walletB.signer,
+        signer,
       ),
     );
   });

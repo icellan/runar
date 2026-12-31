@@ -45,7 +45,7 @@ const P2PKH_JSON =
     \\  "asm": "OP_DUP OP_HASH160 OP_0 OP_SWAP OP_SWAP OP_NUMEQUAL OP_VERIFY OP_0 OP_SWAP OP_SWAP OP_CHECKSIG",
     \\  "buildTimestamp": "2026-04-26T00:00:00Z",
     \\  "stateFields": [],
-    \\  "constructorSlots": [{ "paramIndex": 0, "byteOffset": 3 }]
+    \\  "constructorSlots": [{ "paramIndex": 0, "byteOffset": 2 }]
     \\}
 ;
 
@@ -192,7 +192,7 @@ const INSCRIBED_JSON =
     \\  "asm": "OP_DUP OP_HASH160 OP_0 OP_SWAP OP_SWAP OP_NUMEQUAL OP_VERIFY OP_0 OP_SWAP OP_SWAP OP_CHECKSIG",
     \\  "buildTimestamp": "2026-04-26T00:00:00Z",
     \\  "stateFields": [],
-    \\  "constructorSlots": [{ "paramIndex": 0, "byteOffset": 3 }]
+    \\  "constructorSlots": [{ "paramIndex": 0, "byteOffset": 2 }]
     \\}
 ;
 

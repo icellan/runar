@@ -30,7 +30,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_STRUCT_INIT_DOT } from '../errors.js';
+import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
@@ -164,7 +164,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Z
       // line break (escaped or not) or end of file is unterminated.
       while (pos < source.length && peek() !== '"' && peek() !== '\n') {
         if (peek() === '\\') {
-          advance();
+          value += advance(); // F-0426: an escape keeps its backslash (never read as a hex digit)
           if (peek() === '\n' || peek() === '') break;
           value += advance();
         } else {
@@ -341,15 +341,20 @@ class ZigParser extends ParserCore<ZigToken> {
   parse(): ParseResult {
     this.skipRunarImport();
 
+    // F-0424: the import, one contract struct, and nothing else.
+    let outside: SourceLocation | null = null;
     while (this.current().type !== 'eof') {
       if (this.current().type === 'pub' &&
           this.tokens[this.pos + 1]?.type === 'const' &&
           this.tokens[this.pos + 3]?.type === '=') {
         const maybeContract = this.tryParseContractDecl();
         if (maybeContract) {
+          if (this.current().type !== 'eof') outside ??= this.loc();
+          if (outside) this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', outside));
           return { contract: maybeContract, errors: this.errors };
         }
       }
+      outside ??= this.loc();
       this.advance();
     }
 
@@ -428,6 +433,7 @@ class ZigParser extends ParserCore<ZigToken> {
     const structToken = this.expect('struct');
     this.ctorLoc = { file: this.file, line: structToken.line, column: structToken.column };
     this.expect('{');
+    let sawMarker = false;
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       if (this.current().type === 'pub' &&
@@ -435,6 +441,7 @@ class ZigParser extends ParserCore<ZigToken> {
           this.tokens[this.pos + 2]?.type === 'ident' &&
           this.tokens[this.pos + 2]?.value === 'Contract') {
         this.parseContractMarker();
+        sawMarker = true;
         continue;
       }
 
@@ -467,6 +474,7 @@ class ZigParser extends ParserCore<ZigToken> {
 
     this.expect('}');
     if (this.current().type === ';') this.advance();
+    if (!sawMarker) this.errors.push(makeDiagnostic(ZIG_MISSING_CONTRACT_MARKER, 'error', this.ctorLoc));
 
     // The initializer of a property the constructor assigns is no longer
     // stripped here. `04-anf-lower.ts` now applies that rule to EVERY surface
@@ -616,6 +624,7 @@ class ZigParser extends ParserCore<ZigToken> {
       if (sighashSpecs.length > 0) {
         this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', sourceLocation));
       }
+      if (this.constructorNode) this.errors.push(makeDiagnostic('duplicate constructor', 'error', sourceLocation));
       this.constructorNode = this.parseConstructor(sourceLocation, params);
       this.selfNames = previousSelfNames;
       this.statefulContextNames = previousStatefulContextNames;
@@ -1123,6 +1132,19 @@ class ZigParser extends ParserCore<ZigToken> {
         continue;
       }
       this.advance();
+    }
+  }
+
+  /**
+   * F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an operator
+   * that binds tighter here groups differently after one that binds looser.
+   */
+  protected override checkBitwiseMix(start: number): void {
+    const before = this.tokens[start - 1]?.type;
+    const op = this.current().type;
+    if ((op === '^' && before === '|') || (op === '&' && (before === '|' || before === '^'))) {
+      this.errors.push(makeDiagnostic(
+        hostPrecedenceMessage('.runar.zig', 'Zig', `a ${before} b ${op} c`), 'error', this.loc()));
     }
   }
 

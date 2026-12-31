@@ -66,8 +66,10 @@ describe('R-195: every TypeScript-only example is documented as one', () => {
     // every tier's test) and left in CK17-FU2, which added
     // `examples/zig/token-wallet-naive-INSECURE/WalletToken.runar.zig` — a
     // real port, not an empty directory — so it is no longer TS-only.
+    //
+    // `companion-verifier` left in F-1527, which ported both of its contracts
+    // to `examples/zig/`.
     expect(tsOnlyExamples()).toEqual([
-      'companion-verifier',
       'nested-if-multi-reassign',
     ]);
   });

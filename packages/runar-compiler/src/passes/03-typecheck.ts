@@ -20,7 +20,8 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { continuationVerdict } from './continuation-rules.js';
-import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate } from './locktime-domain.js';
+import { isBuiltinName } from '../ir/builtin-arity.js';
+import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate, lowersAsIntrinsic } from './locktime-domain.js';
 import type { MethodEffects, SideEffectSummary } from './side-effect-summary.js';
 
 // ---------------------------------------------------------------------------
@@ -808,24 +809,50 @@ function flattenAddOutputArgs(args: Expression[]): Expression[] {
 // Type environment
 // ---------------------------------------------------------------------------
 
+// A pass types the locals assigned so far, so only a copy that comes before
+// the assignment costs another. The cap keeps checking linear in source size.
+const MAX_TYPING_PASSES = 16;
+
 class TypeEnv {
   private scopes: Map<string, TType>[] = [];
+  /** Per scope: each empty-array local's declaration ordinal. */
+  private ordinals: Map<string, number>[] = [];
+  private nextOrdinal = 0;
 
-  constructor() {
+  /** `learned` maps an ordinal to the element type a later assignment gave. */
+  constructor(private readonly learned: Map<number, TType> = new Map()) {
     this.pushScope();
+  }
+
+  /**
+   * A declaration with no annotation. An empty array takes the type an earlier
+   * pass saw assigned to it. Every declaration takes an ordinal, so that what
+   * one initializer types as does not renumber the others.
+   */
+  declare(name: string, initType: TType): void {
+    const ordinal = this.nextOrdinal++;
+    if (initType !== '<unknown>[]') {
+      this.define(name, initType);
+      return;
+    }
+    this.define(name, this.learned.get(ordinal) ?? initType);
+    this.ordinals[this.ordinals.length - 1]!.set(name, ordinal);
   }
 
   pushScope(): void {
     this.scopes.push(new Map());
+    this.ordinals.push(new Map());
   }
 
   popScope(): void {
     this.scopes.pop();
+    this.ordinals.pop();
   }
 
   define(name: string, type: TType): void {
     const top = this.scopes[this.scopes.length - 1]!;
     top.set(name, type);
+    this.ordinals[this.ordinals.length - 1]!.delete(name);
   }
 
   lookup(name: string): TType | undefined {
@@ -834,6 +861,14 @@ class TypeEnv {
       if (t !== undefined) return t;
     }
     return undefined;
+  }
+
+  /** Retype `name` in the scope that binds it. */
+  update(name: string, type: TType): void {
+    const i = this.scopeIndexOf(name);
+    this.scopes[i]?.set(name, type);
+    const ordinal = this.ordinals[i]?.get(name);
+    if (ordinal !== undefined) this.learned.set(ordinal, type);
   }
 
   /** Index of the innermost scope that binds `name`, or -1 if none does. */
@@ -1072,21 +1107,47 @@ class TypeChecker {
     this.checkStatements(ctor.body, env, ctor.sourceLocation);
   }
 
-  checkMethod(method: MethodNode): void {
-    const env = new TypeEnv();
-    this.currentMethod = method;
+  // `let p = []` takes its element type from a later assignment. A use may
+  // come before that assignment in the text and after it at run time (a loop),
+  // so the body is checked again with the types the pass learned, until it
+  // learns none. Loops are not re-checked on their own: that is exponential
+  // in their nesting depth.
+  private checkMethodBody(method: MethodNode): void {
+    const learned = new Map<number, TType>();
+    const errorCount = this.errors.length;
+    const sinkCount = this.returnTypeSink?.length ?? 0;
+    for (let pass = 1; ; pass++) {
+      const known = learned.size;
+      const env = new TypeEnv(learned);
 
-    // Reset affine tracking for this method
-    this.consumedValues = new Set();
-    this.affineAliases = new Map();
+      // Reset affine tracking for this method
+      this.consumedValues = new Set();
+      this.affineAliases = new Map();
 
-    // Add method params to env
-    for (const param of method.params) {
-      env.define(param.name, typeNodeToTType(param.type));
+      // Add method params to env
+      for (const param of method.params) {
+        env.define(param.name, typeNodeToTType(param.type));
+      }
+
+      this.currentReturnTypes = [];
+      this.checkStatements(method.body, env, method.sourceLocation);
+      if (learned.size === known) return;
+      if (pass === MAX_TYPING_PASSES) {
+        this.errors.push(makeDiagnostic(
+          `Method '${method.name}': too many empty arrays are copied before they are assigned; assign each before it is copied`,
+          'error',
+          method.sourceLocation,
+        ));
+        return;
+      }
+      this.errors.length = errorCount;
+      if (this.returnTypeSink) this.returnTypeSink.length = sinkCount;
     }
+  }
 
-    this.currentReturnTypes = [];
-    this.checkStatements(method.body, env, method.sourceLocation);
+  checkMethod(method: MethodNode): void {
+    this.currentMethod = method;
+    this.checkMethodBody(method);
 
     // D12 FE-F4: an undeclared private return type is inferred by unifying the
     // returned values. Values that do not unify used to be typed by the FIRST
@@ -1241,6 +1302,20 @@ class TypeChecker {
           method.sourceLocation,
         ));
       }
+      // F-0163: an output that names no input (see continuation-rules.ts). Same
+      // text as unboundOutputMessage, spelled out here for the extractor.
+      if (continuation === 'unbound-output') {
+        this.errors.push(makeDiagnostic(
+          `method '${method.name}' declares a raw or data output on a path that reaches no addOutput(): such an output does ` +
+            `not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied ` +
+            `by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under ` +
+            `every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. ` +
+            `Calling addOutput() on the path fixes it only in a ` +
+            `contract that also has a method with a compiler-made continuation`,
+          'error',
+          method.sourceLocation,
+        ));
+      }
     }
 
     // D26: a lower-bound locktime gate needs an asserted domain pin on its path
@@ -1259,6 +1334,18 @@ class TypeChecker {
           `consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime ` +
           `passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < ` +
           `500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate`,
+        'error',
+        method.sourceLocation,
+      ));
+    }
+
+    // A bare super(...) is the base-constructor call in every lowerer, so a
+    // method of that name never ran and its assert was dropped. Refused here and
+    // not in pass 2, so that D26 above is still reported with it.
+    if (method.name === 'super') {
+      this.errors.push(makeDiagnostic(
+        "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " +
+          'the method, so the checks in it would be dropped. Rename the method',
         'error',
         method.sourceLocation,
       ));
@@ -1351,19 +1438,19 @@ class TypeChecker {
    * An index chain is an element only while it stays inside the root
    * property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
    * `arr` indexes a bigint, which is not an lvalue, and was lowered as a read
-   * the same way. Refused here when the root is a FixedArray property; any
-   * other index root keeps the validator's N-002 diagnostic.
+   * the same way. A byte `b[i]` of a ByteString is not an lvalue either
+   * (F-1420). For `=` and `op=` the validator refuses every root that is not a
+   * FixedArray property first (N-002); `++` and `--` are refused here.
    */
   private refuseNonLvalueWrite(target: Expression, loc: SourceLocation | undefined): void {
     if (target.kind === 'index_access') {
       let depth = 0;
       let root: Expression = target;
       while (root.kind === 'index_access') { depth++; root = root.object; }
-      if (root.kind !== 'property_access') return;
-      let type = this.propTypes.get(root.property) ?? '';
+      let type = root.kind === 'property_access' ? this.propTypes.get(root.property) ?? '' : '';
       let nesting = 0;
       while (type.endsWith('[]')) { nesting++; type = type.slice(0, -2); }
-      if (nesting === 0 || depth <= nesting) return;
+      if (nesting > 0 && depth <= nesting) return;
       this.errors.push(makeDiagnostic(INVALID_ASSIGNMENT_TARGET, 'error', loc));
       return;
     }
@@ -1388,7 +1475,7 @@ class TypeChecker {
           }
           env.define(stmt.name, declaredType);
         } else {
-          env.define(stmt.name, initType);
+          env.declare(stmt.name, initType);
         }
         // Record affine alias: when the new local is affine-typed
         // and its initializer is itself an affine origin (param or
@@ -1427,6 +1514,11 @@ class TypeChecker {
             'error',
             stmt.sourceLocation,
           ));
+        }
+        // `let p = []` has no element type until an array is assigned to it.
+        if (stmt.target.kind === 'identifier' && targetType === '<unknown>[]'
+            && valueType !== '<unknown>[]' && valueType.endsWith('[]')) {
+          env.update(stmt.target.name, valueType);
         }
         break;
       }
@@ -1693,6 +1785,18 @@ class TypeChecker {
           return objType.slice(0, -2);
         }
 
+        // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+        if (isByteFamily(objType)) return BIGINT;
+
+        // Only a ByteString and a FixedArray have elements: `n[0n]` split the
+        // bytes of a number, and `this[0]` those of an empty placeholder.
+        if (objType !== '<unknown>') {
+          this.errors.push(makeDiagnostic(
+            `Cannot index a value of type '${objType}'`,
+            'error',
+            expr.sourceLocation ?? this.currentStmtLoc,
+          ));
+        }
         return '<unknown>';
       }
 
@@ -1941,6 +2045,14 @@ class TypeChecker {
 
     // super() call in constructor
     if (callee.kind === 'identifier' && callee.name === 'super') {
+      if (this.currentMethod) {
+        this.errors.push(makeDiagnostic(
+          `super() is only valid in a constructor; method '${this.currentMethod.name}' calls it. In a method its arguments ` +
+            'would be evaluated and dropped. Remove the call',
+          'error',
+          this.currentStmtLoc,
+        ));
+      }
       // super() calls don't need type checking of args vs a signature;
       // the validator checks that super() passes all properties.
       for (const arg of args) {
@@ -1965,6 +2077,22 @@ class TypeChecker {
           return expr.asmReturnType;
         }
         return VOID;
+      }
+
+      // F-0029: a bare call that lowering would hand to a private method named
+      // exactly like a built-in (same argument count, not an intrinsic
+      // lowering takes first) would replace the built-in, so refuse it. A count
+      // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+      // own method and stays legal.
+      if (
+        this.contract.methods.some(m => m.visibility === 'private' && m.name === callee.name && m.params.length === args.length) &&
+        isBuiltinName(callee.name) && !lowersAsIntrinsic(callee.name, args)
+      ) {
+        this.errors.push(makeDiagnostic(
+          `Private method '${callee.name}' is named like a built-in function, so the call to '${callee.name}' is ambiguous; rename the method.`,
+          'error',
+          expr.sourceLocation ?? this.currentStmtLoc,
+        ));
       }
 
       const sig = BUILTIN_FUNCTIONS.get(callee.name);
@@ -2540,6 +2668,10 @@ class TypeChecker {
       }
       if (args.length >= 2) {
         this.inferExprType(args[1]!, env);
+        // F-0484: the message is not compiled, so a check written here would be lost.
+        if (args[1]!.kind !== 'bytestring_literal') {
+          this.errors.push(makeDiagnostic('assert() message must be a string literal', 'error', args[1]!.sourceLocation));
+        }
       }
       return sig.returnType;
     }
@@ -2936,6 +3068,8 @@ class TypeChecker {
    * undefined (meaning "no traceable affine origin").
    */
   private affineOriginOfExpr(expr: Expression): string | undefined {
+    const bare = bareThisProperty(expr);
+    if (bare !== undefined) return `prop:${bare}`;
     if (expr.kind === 'identifier') {
       // Reached only for an identifier with no recorded alias (F-0129:
       // aliased identifiers resolve through affineOriginsOfExpr first).
@@ -2971,6 +3105,11 @@ class TypeChecker {
    * Anything else carries none.
    */
   private affineOriginsOfExpr(expr: Expression, env: TypeEnv): string[] {
+    const bare = bareThisProperty(expr);
+    if (bare !== undefined) {
+      const t = this.propTypes.get(bare);
+      return t && AFFINE_TYPES.has(t) ? [`prop:${bare}`] : [];
+    }
     switch (expr.kind) {
       case 'identifier': {
         // A copy: callers (the ternary case) append to the result.
@@ -3009,6 +3148,18 @@ class TypeChecker {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * F-0254: the property a member read of the name `this` denotes. On surfaces
+ * whose receiver is spelled differently, a scalar `this.x` is a `member_expr`,
+ * not a `property_access`, yet lowering reads the same property, so the affine
+ * rule must see one origin for both spellings.
+ */
+function bareThisProperty(expr: Expression): string | undefined {
+  return expr.kind === 'member_expr' && expr.object.kind === 'identifier' && expr.object.name === 'this'
+    ? expr.property
+    : undefined;
+}
 
 /**
  * F-110: whether a for-statement may execute its body two or more times.

@@ -429,7 +429,18 @@ public final class RunarContract {
         if (utxo.scriptHex() == null || !ScriptUtils.isHexBytes(utxo.scriptHex())) {
             throw new IllegalArgumentException("RunarContract.fromUtxo: script is not an even-length hex string");
         }
-        return new RunarContract(artifact, utxo);
+        RunarContract contract = new RunarContract(artifact, utxo);
+        // F-0308: a script of another contract would put foreign code into the
+        // next continuation.
+        if (!ScriptUtils.isDeployedFromArtifact(artifact, utxo.scriptHex())) {
+            throw new IllegalArgumentException(
+                "RunarContract.fromUtxo: the script was not produced from the artifact " + artifact.contractName());
+        }
+        // F-1710: the code part only; state bytes are data, not script.
+        String codePart = artifact.isStateful()
+            ? ContractScript.extractCodePart(utxo.scriptHex()) : utxo.scriptHex();
+        contract.inscription = Inscription.parseEnvelope(codePart.toLowerCase(java.util.Locale.ROOT));
+        return contract;
     }
 
     /**
@@ -708,16 +719,14 @@ public final class RunarContract {
      * {@code deploy(provider, signer, options)}: {@link DeployOptions#satoshis}
      * (default 1) and {@link DeployOptions#changeAddress} (default the deploy
      * signer's address) configure the contract output + change, while
-     * {@link DeployOptions#fundingSigner} (issue #134) signs the P2PKH funding
-     * inputs when they are owned by a different key than the deploy signer.
-     * When {@code fundingSigner} is unset the deploy signer signs them (zero
-     * behaviour change vs the positional overloads).
+     * {@link DeployOptions#fundingSigner} (issue #134) names another key whose
+     * coins pay for the deploy; {@code changeAddress} is then required (F-0072).
+     * When {@code fundingSigner} is unset the deploy signer funds it.
      */
     public DeployOutcome deploy(Provider provider, Signer signer, DeployOptions options) {
         long satoshis = (options != null && options.satoshis != null) ? options.satoshis : 1L;
         String changeAddress = options != null ? options.changeAddress : null;
-        Signer fundingSigner = (options != null && options.fundingSigner != null)
-            ? options.fundingSigner : signer;
+        Signer fundingSigner = options != null ? options.fundingSigner : null;
 
         String lockingScript = lockingScript();
         // DoS-bound: reject pathological scripts BEFORE any signing / broadcast.
@@ -861,6 +870,30 @@ public final class RunarContract {
         }
     }
 
+    /**
+     * Applies {@code update} to the tracked state, FixedArray fields in grouped
+     * form only (F-0448). The scalar names of a field ({@code grid__0}) win over
+     * its grouped value in StateSerializer.serialize and at the interpreter
+     * boundary, so a scalar kept from an earlier call would hide a grouped value
+     * written later. Scalars in {@code update} still win: they are folded into
+     * the grouped value.
+     */
+    private void mergeState(Map<String, Object> update) {
+        Map<String, Object> merged = new HashMap<>(state);
+        merged.putAll(update);
+        for (StateField f : artifact.stateFields()) {
+            if (f.fixedArray() == null) continue;
+            List<String> names = f.fixedArray().syntheticNames();
+            if (names.stream().noneMatch(merged::containsKey)) continue;
+            List<StateField> one = List.of(f);
+            // flattenFixedArrayState refuses a grouped value of the wrong shape.
+            Map<String, Object> flat = StateSerializer.flattenFixedArrayState(one, merged);
+            merged.put(f.name(), StateSerializer.regroupFixedArrayState(one, flat).get(f.name()));
+            names.forEach(merged::remove);
+        }
+        restoreState(merged);
+    }
+
     private void restoreState(Map<String, Object> snapshot) {
         state.clear();
         state.putAll(snapshot);
@@ -890,7 +923,7 @@ public final class RunarContract {
             return callTerminal(
                 plan.m(), methodName, plan.resolved(), plan.sigIndices(),
                 plan.methodNeedsChange(), plan.methodNeedsNewAmount(),
-                plan.isStateful(), plan.parentStateful(), terminalOutputs, fundingUtxos, provider, signer,
+                plan.needsOpPushTx(), plan.isStateful(), plan.parentStateful(), terminalOutputs, fundingUtxos, provider, signer,
                 terminalLocktime, options
             );
         }
@@ -915,6 +948,31 @@ public final class RunarContract {
             plan.isStateful(), plan.parentStateful(), plan.dataOutputs(), plan.orderedOutputs(),
             provider, signer, pushTxLocktime, options
         );
+    }
+
+    /**
+     * F-1345: a terminal stateful method has no continuation output. Without
+     * {@code terminalOutputs} the contract value goes back to the caller as
+     * change; re-creating the contract would report e.g. a burn that never
+     * happened. An artifact without the flag keeps the continuation: absent
+     * also means "not terminal".
+     */
+    private static boolean isTerminalMethod(RunarArtifact.ABIMethod m, boolean isStateful) {
+        return isStateful && Boolean.TRUE.equals(m.isTerminal());
+    }
+
+    /** Refuses the options that describe a continuation output (F-1345). */
+    private static void refuseContinuationOptions(String api, String methodName, CallOptions options) {
+        if (options == null) return;
+        List<String> unusable = new ArrayList<>();
+        if (options.outputs != null && !options.outputs.isEmpty()) unusable.add("CallOptions.outputs");
+        if (options.newState != null && !options.newState.isEmpty()) unusable.add("CallOptions.newState");
+        if (options.satoshis != null) unusable.add("CallOptions.satoshis");
+        if (unusable.isEmpty()) return;
+        throw new IllegalArgumentException(
+            "RunarContract." + api + ": method '" + methodName + "' is terminal and has no continuation "
+                + "output, so " + String.join(", ", unusable) + " cannot be used. Pass terminalOutputs to "
+                + "choose the outputs, or omit it to return the contract value as change.");
     }
 
     /**
@@ -975,6 +1033,8 @@ public final class RunarContract {
         // OP_CODESEPARATOR and must sign the trimmed subscript. parentClass is
         // the authoritative signal; falls back to isStateful for older artifacts.
         boolean parentStateful = artifact.parentStateful();
+
+        if (isTerminalMethod(m, isStateful)) refuseContinuationOptions(api, methodName, options);
 
         // Identify the "user" params — every formal param except those the
         // compiler injects implicitly for stateful contracts. The args list
@@ -1108,7 +1168,7 @@ public final class RunarContract {
                     // and only StateSerializer's synthetic-key preference keeps
                     // the continuation bytes honest.
                     if (stateUpdates == null) {
-                        state.putAll(StateSerializer.regroupFixedArrayState(
+                        mergeState(StateSerializer.regroupFixedArrayState(
                             artifact.stateFields(), execResult.newState));
                     }
                     for (AnfInterpreter.DataOutput d : execResult.dataOutputs) {
@@ -1138,10 +1198,23 @@ public final class RunarContract {
                     );
                 }
             }
+            // F-0456: without CallOptions.outputs the layout below carries one
+            // continuation, but the covenant commits to every addOutput. (A
+            // method that also emits raw outputs gets its own refusal there.)
+            if ((options == null || options.outputs == null || options.outputs.isEmpty())
+                    && orderedOutputs.size() >= 2
+                    && orderedOutputs.stream().allMatch(o -> "state".equals(o.kind()))) {
+                throw new IllegalStateException(
+                    "RunarContract." + api + "('" + methodName + "'): the method emits "
+                        + orderedOutputs.size() + " state continuations, but without "
+                        + "CallOptions.outputs the SDK builds only one and the covenant would "
+                        + "reject the spend. Pass CallOptions.outputs with one entry per "
+                        + "addOutput, in source order.");
+            }
             // Explicit state always applies, including when there is no ANF to
             // interpret or the interpreter could not run the body.
             if (stateUpdates != null) {
-                state.putAll(withOutpointBinding(stateUpdates));
+                mergeState(withOutpointBinding(stateUpdates));
             }
         }
 
@@ -1219,7 +1292,8 @@ public final class RunarContract {
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into
         // the OP_PUSH_TX / codesep-aware path so its user checkSig signs the
         // trimmed subscript (issue #44). stateful+ txPreimage covers the rest.
-        boolean needsOpPushTx = parentStateful || isStateful || hasParam(m, "txPreimage");
+        boolean needsOpPushTx = parentStateful || isStateful || takesAutoPreimage(m, args);
+        refuseUnsignable(m, sigIndices, needsOpPushTx);
 
         // Only the OP_PUSH_TX path below can bind an extra contract input to its
         // own preimage. The terminal and legacy-stateless builders lay out a
@@ -1233,7 +1307,7 @@ public final class RunarContract {
                     + (terminalOutputs != null
                         ? "Terminal calls spend the contract into a caller-supplied output set "
                           + "and take a single contract input."
-                        : "This method has no txPreimage parameter, so each extra input has no "
+                        : "This method has no auto-computed SigHashPreimage parameter, so each extra input has no "
                           + "covenant to bind it."));
         }
 
@@ -1275,14 +1349,18 @@ public final class RunarContract {
         // N-418: the stateless path honours the same CallOptions as TS's shared
         // non-terminal build: change goes to options.changeAddress (default the
         // signer), funding inputs are signed by options.fundingSigner (default the
-        // signer; the coins are still listed at the signer's address), locktime /
-        // sequence set nLockTime and every nSequence, maxFundingInputs caps the
-        // funding input count.
-        String funderAddress = signer.address();
-        String changeAddress = (options != null && options.changeAddress != null)
-            ? options.changeAddress : funderAddress;
+        // signer), locktime / sequence set nLockTime and every nSequence,
+        // maxFundingInputs caps the funding input count.
+        // F-0072: the coins that pay are the funding signer's, so look them up at
+        // its address and never guess who gets the change.
+        if (options != null) {
+            ScriptUtils.requireChangeAddress("RunarContract.call", options.fundingSigner, options.changeAddress);
+        }
         Signer fundingSigner = (options != null && options.fundingSigner != null)
             ? options.fundingSigner : signer;
+        String funderAddress = fundingSigner.address();
+        String changeAddress = (options != null && options.changeAddress != null)
+            ? options.changeAddress : funderAddress;
         Integer optLocktime = options != null ? options.locktime : null;
         Integer optSequence = options != null ? options.sequence : null;
         Integer maxFundingInputs = options != null ? options.maxFundingInputs : null;
@@ -1343,12 +1421,13 @@ public final class RunarContract {
 
         if (!sigIndices.isEmpty()) {
             // D25: user Sigs sign the ALL|FORKID digest (USER_SIG_HASH).
-            byte[] sighash = computeContractSighash(tx.toHex(), 0, USER_SIG_HASH);
-            for (int idx : sigIndices) {
-                byte[] der = signer.sign(sighash, null);
+            List<byte[]> sighashes = userSighashes(
+                tx, 0, m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex(), currentUtxo.satoshis());
+            for (int i = 0; i < sigIndices.size(); i++) {
+                byte[] der = signer.sign(sighashes.get(i), null);
                 String sigHex = ScriptUtils.bytesToHex(der)
                     + String.format("%02x", USER_SIG_HASH);
-                resolved.set(idx, sigHex);
+                resolved.set(sigIndices.get(i), sigHex);
             }
             unlockHex = buildUnlockingScript(m, resolved, intentWitnessHex);
             // BIP-143 commits to no scriptSig, so the funding signatures stay valid.
@@ -1399,9 +1478,9 @@ public final class RunarContract {
         // Sign Sig placeholders against the same code-separator-aware
         // sighash the contract input enforces (D25: user Sigs are ALL|FORKID, USER_SIG_HASH).
         List<Object> signedArgs = new ArrayList<>(lay.resolved());
-        for (int idx : sigIndices) {
-            byte[] der = signer.sign(lay.userSighash(), null);
-            signedArgs.set(idx, ScriptUtils.bytesToHex(der)
+        for (int i = 0; i < sigIndices.size(); i++) {
+            byte[] der = signer.sign(lay.userSighashes().get(i), null);
+            signedArgs.set(sigIndices.get(i), ScriptUtils.bytesToHex(der)
                 + String.format("%02x", USER_SIG_HASH));
         }
         return finishPushTx(m, methodName, lay.tx(), lay, signedArgs, provider, true);
@@ -1418,7 +1497,7 @@ public final class RunarContract {
     record PushTxLayout(
         RawTx tx,
         List<Object> resolved,
-        byte[] userSighash,
+        List<byte[]> userSighashes,
         int methodSigHash,
         String preimageHex,
         String changePkhHex,
@@ -1491,8 +1570,12 @@ public final class RunarContract {
     ) {
         // Funding inputs are signed by fundingSigner when set (issue #134): the
         // method signer may not own the funding coins. Defaults to the connected
-        // signer (zero behaviour change). The method's own Sig args keep the
-        // connected signer.
+        // signer. The method's own Sig args keep the connected signer.
+        // F-0072: the coins that pay are the funding signer's, so look them up at
+        // its address and never guess who gets the change.
+        if (options != null) {
+            ScriptUtils.requireChangeAddress("RunarContract.call", options.fundingSigner, options.changeAddress);
+        }
         Signer fundingSigner = (options != null && options.fundingSigner != null)
             ? options.fundingSigner : signer;
         Integer optSequence = options != null ? options.sequence : null;
@@ -1508,7 +1591,8 @@ public final class RunarContract {
         // Continuation output (stateful contracts).
         String newLockingScript = null;
         long newSats = 0;
-        if (isStateful) {
+        boolean terminalMethod = isTerminalMethod(m, isStateful);
+        if (isStateful && !terminalMethod) {
             String codePart = ContractScript.extractCodePart(currentUtxo.scriptHex());
             String stateHex = StateSerializer.serialize(artifact.stateFields(), state);
             newLockingScript = codePart + "6a" + stateHex;
@@ -1612,6 +1696,9 @@ public final class RunarContract {
                     spec.satoshis().longValueExact(),
                     specCodePart + "6a" + StateSerializer.serialize(artifact.stateFields(), withOutpointBinding(spec.state()))));
             }
+            // F-0448: outputs[0] is the tracked continuation, so its state is
+            // the next state.
+            mergeState(withOutpointBinding(outputSpecs.get(0).state()));
             newSats = currentUtxo.satoshis();
             newLockingScript = orderedContractOutputs.get(0).scriptHex();
             continuationIndex = 0;
@@ -1629,7 +1716,7 @@ public final class RunarContract {
         // Stateless OP_PUSH_TX contracts also need a fee source because
         // the contract input typically forwards all sats to a continuation
         // or back to a P2PKH output.
-        String funderAddress = signer.address();
+        String funderAddress = fundingSigner.address();
         List<UTXO> all = provider.listUtxos(funderAddress);
         List<UTXO> additional = new ArrayList<>();
         // Never fund with an outpoint this tx already spends as a contract
@@ -1654,7 +1741,11 @@ public final class RunarContract {
         String changeAddress = (options != null && options.changeAddress != null)
             ? options.changeAddress : funderAddress;
         String changePkhHex = null;
-        if (methodNeedsChange) {
+        if (methodNeedsChange && options != null && options.fundingSigner != null && options.changePubKey == null) {
+            // F-0072: the caller named who gets the change, and the covenant pays it to
+            // that pubkey hash: 76a914<pkh>88ac.
+            changePkhHex = ScriptUtils.buildP2PKHScript(changeAddress).substring(6, 46);
+        } else if (methodNeedsChange) {
             byte[] changePubKey = (options != null && options.changePubKey != null)
                 ? ScriptUtils.hexToBytes(options.changePubKey) : signer.pubKey();
             byte[] pkhBytes = Hash160.hash160(changePubKey);
@@ -1745,6 +1836,8 @@ public final class RunarContract {
                     r.set(j, "00".repeat(72));
                 } else if ("PubKey".equals(p.type()) && r.get(j) == null) {
                     r.set(j, ScriptUtils.bytesToHex(signer.pubKey()));
+                } else if (!isStateful && "SigHashPreimage".equals(p.type()) && r.get(j) == null) {
+                    r.set(j, "00".repeat(181)); // buildPushTxUnlock overwrites it
                 } else if (isAutoPrevoutsParam(p, r.get(j))) {
                     r.set(j, "00".repeat(36 * (1 + extraContractUtxos.size() + 1)));
                 } else {
@@ -1879,6 +1972,13 @@ public final class RunarContract {
             );
         long finalChangeAmount = secondPass.changeAmount();
         RawTx tx = secondPass.tx();
+        if (terminalMethod && finalChangeAmount <= 0 && dataOutputs.isEmpty()) {
+            // F-1345: with no change the tx would have no output at all.
+            throw new IllegalStateException(
+                "RunarContract.call(" + methodName + "): insufficient funds: the inputs of this terminal "
+                    + "method do not cover the fee, so nothing would be returned. Fund the signer "
+                    + "address (or pass fundingSigner) and call again.");
+        }
 
         // Funding inputs actually placed on the tx (issue #133): the builder
         // coin-selects the smallest largest-first set that covers outputs + fee,
@@ -1936,11 +2036,10 @@ public final class RunarContract {
         // N-253: no OP_PUSH_TX signature is computed -- buildPushTxUnlock pushes
         // none (BUG-100), so the preimage is all the covenant input needs.
 
-        // The digest the primary input's Sig slots are signed over (by the
-        // caller: call() signs it in-process, prepareCall publishes it).
-        byte[] userSighash = sigIndices.isEmpty()
-            ? new byte[0]
-            : tx.sighashBIP143(0, sighashSubscript, currentUtxo.satoshis(), USER_SIG_HASH);
+        // The digests the primary input's Sig slots are signed over (by the
+        // caller: call() signs them in-process, prepareCall publishes them).
+        List<byte[]> userSighashes = userSighashes(
+            tx, 0, m, sigIndices, fullScriptHex, sighashSubscript, currentUtxo.satoshis());
 
         // Placeholder-Sig unlock; the final one is spliced in by finishPushTx.
         String finalUnlock = buildPushTxUnlock(
@@ -1967,11 +2066,11 @@ public final class RunarContract {
             List<Object> r = extraResolved.get(i);
             List<Integer> sigs = extraSigIndices.get(i);
             if (!sigs.isEmpty()) {
-                byte[] extraSighash = tx.sighashBIP143(
-                    inputIdx, subscript, u.satoshis(), USER_SIG_HASH);
-                for (int idx : sigs) {
-                    byte[] der = signer.sign(extraSighash, null);
-                    r.set(idx, ScriptUtils.bytesToHex(der)
+                List<byte[]> extraSighashes =
+                    userSighashes(tx, inputIdx, m, sigs, u.scriptHex(), subscript, u.satoshis());
+                for (int k = 0; k < sigs.size(); k++) {
+                    byte[] der = signer.sign(extraSighashes.get(k), null);
+                    r.set(sigs.get(k), ScriptUtils.bytesToHex(der)
                         + String.format("%02x", USER_SIG_HASH));
                 }
             }
@@ -2008,12 +2107,32 @@ public final class RunarContract {
         // keeps index 0 / newSats unchanged.
         int contIdx = orderedContractOutputs != null ? continuationIndex : 0;
         return new PushTxLayout(
-            tx, resolved, userSighash, methodSigHash,
+            tx, resolved, userSighashes, methodSigHash,
             ScriptUtils.bytesToHex(preimage),
             methodNeedsChange ? changePkhHex : null,
             finalChangeAmount, methodNeedsNewAmount, newSats,
             newLockingScript, contIdx, continuationSats, intentWitnessHex, isStateful
         );
+    }
+
+    /**
+     * F-0071: terminalOutputs leave no change, so the rest of the inputs is
+     * miner fee. Refuse a fee far above the estimate before a funding input is
+     * signed.
+     */
+    private static void refuseHighTerminalFee(
+        String methodName, RawTx tx, int fundingInputs, long fee, CallOptions options, Provider provider
+    ) {
+        if (fee <= FeeEstimator.TERMINAL_FEE_FLOOR_SATS || (options != null && options.allowHighFee)) return;
+        // The fee and funding inputs are still unsigned: 41 of their 148 bytes are in the tx.
+        int sizeBytes = tx.toHex().length() / 2 + fundingInputs * (FeeEstimator.P2PKH_INPUT_SIZE - 41);
+        long bound = FeeEstimator.terminalFeeBound(sizeBytes, provider.getFeeRate());
+        if (fee <= bound) return;
+        throw new IllegalArgumentException(
+            "RunarContract.call(" + methodName + "): refusing to pay " + fee + " sats as miner fee; the limit "
+                + "for this " + sizeBytes + "-byte transaction is " + bound + " sats. A call with terminalOutputs "
+                + "has no change output, so all input value above the outputs is fee. Add an output for the "
+                + "surplus, use smaller fee or funding coins, or set allowHighFee to pay it.");
     }
 
     /**
@@ -2037,6 +2156,7 @@ public final class RunarContract {
         List<Integer> sigIndices,
         boolean methodNeedsChange,
         boolean methodNeedsNewAmount,
+        boolean needsOpPushTx,
         boolean isStateful,
         boolean parentStateful,
         List<CallOptions.TerminalOutput> terminalOutputs,
@@ -2076,7 +2196,7 @@ public final class RunarContract {
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into
         // the OP_PUSH_TX / codesep-aware path so the terminal user checkSig
         // signs the trimmed subscript (issue #44).
-        boolean needsOpPushTx = parentStateful || isStateful || hasParam(m, "txPreimage");
+        // (needsOpPushTx comes from planCall, which saw the caller's null args.)
         long contractSats = currentUtxo.satoshis();
 
         // Resolve user-facing outputs into hex-encoded scripts. Throws if
@@ -2162,14 +2282,13 @@ public final class RunarContract {
             // Sign Sig placeholders against the same code-separator-aware
             // sighash the contract input enforces (D25: user Sigs are ALL|FORKID, USER_SIG_HASH).
             if (!sigIndices.isEmpty()) {
-                byte[] userSighash = tx.sighashBIP143(
-                    0, sighashSubscript, contractSats, USER_SIG_HASH
-                );
-                for (int idx : sigIndices) {
-                    byte[] der = signer.sign(userSighash, null);
+                List<byte[]> userSighashes =
+                    userSighashes(tx, 0, m, sigIndices, fullScriptHex, sighashSubscript, contractSats);
+                for (int i = 0; i < sigIndices.size(); i++) {
+                    byte[] der = signer.sign(userSighashes.get(i), null);
                     String sigHex = ScriptUtils.bytesToHex(der)
                         + String.format("%02x", USER_SIG_HASH);
-                    resolved.set(idx, sigHex);
+                    resolved.set(sigIndices.get(i), sigHex);
                 }
             }
 
@@ -2187,14 +2306,13 @@ public final class RunarContract {
             RawTx tx = buildTx.get();
             tx.setUnlockingScript(0, placeholderUnlock);
             if (!sigIndices.isEmpty()) {
-                byte[] sighash = tx.sighashBIP143(
-                    0, currentUtxo.scriptHex(), contractSats, USER_SIG_HASH
-                );
-                for (int idx : sigIndices) {
-                    byte[] der = signer.sign(sighash, null);
+                List<byte[]> userSighashes = userSighashes(
+                    tx, 0, m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex(), contractSats);
+                for (int i = 0; i < sigIndices.size(); i++) {
+                    byte[] der = signer.sign(userSighashes.get(i), null);
                     String sigHex = ScriptUtils.bytesToHex(der)
                         + String.format("%02x", USER_SIG_HASH);
-                    resolved.set(idx, sigHex);
+                    resolved.set(sigIndices.get(i), sigHex);
                 }
             }
             contractUnlock = buildUnlockingScript(m, resolved, intentWitnessHex);
@@ -2202,6 +2320,9 @@ public final class RunarContract {
 
         RawTx finalTx = buildTx.get();
         finalTx.setUnlockingScript(0, contractUnlock);
+
+        refuseHighTerminalFee(methodName, finalTx, effectiveFunding.size(),
+            contractSats + fundingSats - termOutSats, options, provider);
 
         // Sign each funding input (feeUtxo first, at index 1 — issue #118),
         // signed by fundingSigner (issue #134). Each P2PKH BIP-143 sighash
@@ -2372,8 +2493,102 @@ public final class RunarContract {
     }
 
     /**
-     * Returns the byte offset of an {@code OP_CODESEPARATOR} for the given
-     * method index, or -1 if none is present.
+     * F-0204 / F-0250: the {@code scriptCodeParams} separator that all of the
+     * method's params of {@code paramType} share, or {@code null} when the
+     * artifact records none. When they do not share one: throws if a single
+     * digest cannot cover them, which for Sigs means that every path in {@code
+     * scriptCodePaths} checks two parts. Otherwise a spend takes one of the
+     * other paths: the result is the part they share, or {@code null} when it
+     * depends on the branch, which the SDK cannot see.
+     * {@code slots}, when not null, limits this to the params at these arg
+     * indices (the params the SDK supplies itself come after the user's, so an
+     * arg index is a param index).
+     */
+    private Integer recordedSeparator(RunarArtifact.ABIMethod m, String paramType, List<Integer> slots) {
+        if (artifact.scriptCodeParams() == null) return null;
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (int i = 0; i < m.params().size(); i++) {
+            RunarArtifact.ABIParam p = m.params().get(i);
+            if (paramType.equals(p.type()) && (slots == null || slots.contains(i))) names.add(p.name());
+        }
+        Map<String, Integer> parts = new java.util.HashMap<>();
+        for (RunarArtifact.ScriptCodeParam e : artifact.scriptCodeParams()) {
+            if (e.method().equals(m.name()) && names.contains(e.param())) parts.put(e.param(), e.separator());
+        }
+        java.util.Set<Integer> separators = new java.util.HashSet<>(parts.values());
+        if (separators.isEmpty()) return null;
+        if (separators.size() > 1 || separators.contains(-2)) {
+            if ("Sig".equals(paramType) && !separators.contains(-2) && artifact.scriptCodePaths() != null) {
+                List<List<Integer>> single = artifact.scriptCodePaths().stream()
+                    .filter(path -> path.method().equals(m.name()))
+                    .map(path -> path.params().stream().filter(parts::containsKey).map(parts::get).distinct().toList())
+                    .filter(needed -> needed.size() <= 1)
+                    .distinct().toList();
+                if (!single.isEmpty()) {
+                    return single.size() == 1 && !single.get(0).isEmpty() ? single.get(0).get(0) : null;
+                }
+            }
+            throw new IllegalArgumentException(
+                "RunarContract: method '" + m.name() + "' checks its " + paramType + " params against more than one "
+                    + "part of the locking script (before and after an OP_CODESEPARATOR), so no single digest covers "
+                    + "them; refusing to build the call (F-0204)");
+        }
+        return separators.iterator().next();
+    }
+
+    /** Refuses a call no single digest covers, before anything is built (F-0204). */
+    private void refuseUnsignable(RunarArtifact.ABIMethod m, List<Integer> sigIndices, boolean needsOpPushTx) {
+        if (!sigIndices.isEmpty()) recordedSeparator(m, "Sig", sigIndices);
+        if (needsOpPushTx) recordedSeparator(m, "SigHashPreimage", null);
+    }
+
+    /**
+     * Byte offset, in the live script, of the separator at this position in
+     * {@code codeSeparatorIndices}.
+     */
+    private int separatorOffset(int position) {
+        if (currentUtxo != null && currentUtxo.scriptHex() != null) {
+            List<Integer> realOffsets = findCodesepOffsets(codeScriptForCodesepScan());
+            if (position >= 0 && position < realOffsets.size()) return realOffsets.get(position);
+        } else if (artifact.codeSeparatorIndices() != null
+            && position >= 0 && position < artifact.codeSeparatorIndices().size()) {
+            return adjustCodeSepOffset(artifact.codeSeparatorIndices().get(position));
+        }
+        throw new IllegalArgumentException(
+            "RunarContract: scriptCodeParams names OP_CODESEPARATOR " + position
+                + ", which the script does not have (F-0204)");
+    }
+
+    /**
+     * The digest (ALL|FORKID, D25) of input {@code inputIdx} for each user Sig in
+     * {@code sigIndices}, over the part of {@code scriptHex} it covers: the one
+     * the compiler recorded for it, else the one recorded for the others, else
+     * {@code legacySubscript} (an artifact without {@code scriptCodeParams}).
+     */
+    private List<byte[]> userSighashes(
+        RawTx tx, int inputIdx, RunarArtifact.ABIMethod m, List<Integer> sigIndices,
+        String scriptHex, String legacySubscript, long satoshis
+    ) {
+        List<byte[]> out = new ArrayList<>(sigIndices.size());
+        for (int idx : sigIndices) {
+            Integer common = recordedSeparator(m, "Sig", sigIndices);
+            Integer own = recordedSeparator(m, "Sig", List.of(idx));
+            Integer position = own != null ? own : common;
+            String part = position == null ? legacySubscript
+                : position == -1 ? scriptHex : subscriptAfterCodeSep(scriptHex, separatorOffset(position));
+            out.add(tx.sighashBIP143(inputIdx, part, satoshis, USER_SIG_HASH));
+        }
+        return out;
+    }
+
+    /**
+     * Returns the byte offset of the {@code OP_CODESEPARATOR} the method's
+     * covenant preimage starts after, or -1 if none is present.
+     *
+     * <p>F-0250: the artifact's {@code scriptCodeParams} names it. The lookup by
+     * method index below is for artifacts without that field:
+     * {@code codeSeparatorIndices} has one entry per emitted separator, not one
+     * per method.
      *
      * <p>When the contract has a live on-chain script ({@code currentUtxo} set),
      * walk the actual script and return the true on-chain byte position. This is
@@ -2390,6 +2605,13 @@ public final class RunarContract {
     // Package-private (not private) so the #132 regression test can assert the
     // byte-walk behaviour directly. See RunarContractSdkFixesTest.
     int getCodeSepIndex(int methodIndex) {
+        int publicIndex = 0;
+        for (RunarArtifact.ABIMethod m : artifact.abi().methods()) {
+            if (!m.isPublic() || publicIndex++ != methodIndex) continue;
+            Integer recorded = recordedSeparator(m, "SigHashPreimage", null);
+            if (recorded != null) return separatorOffset(recorded);
+            break;
+        }
         if (currentUtxo != null && currentUtxo.scriptHex() != null) {
             java.util.List<Integer> realOffsets =
                 findCodesepOffsets(codeScriptForCodesepScan());
@@ -2750,6 +2972,45 @@ public final class RunarContract {
         );
     }
 
+    /**
+     * Whether the SDK computes a stateless method's preimage. A null
+     * {@code SigHashPreimage} arg asks for it, whatever the param's name
+     * (F-0486), as in the other six SDKs. A param named {@code txPreimage} is
+     * always computed, also over an explicit value.
+     */
+    private static boolean takesAutoPreimage(RunarArtifact.ABIMethod m, List<Object> args) {
+        if (hasParam(m, "txPreimage")) return true;
+        if (args == null) return false;
+        for (int i = 0; i < m.params().size() && i < args.size(); i++) {
+            if ("SigHashPreimage".equals(m.params().get(i).type()) && args.get(i) == null) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The arg checks {@link #planCall} makes, for the prepare paths that do not
+     * go through it. Run after the null slots are resolved.
+     */
+    private static void checkPreparedArgs(String methodName, RunarArtifact.ABIMethod m, List<Object> resolved) {
+        // F-0162: numeric / boolean args take native values, and no null is
+        // left (it would be encoded as the text "null").
+        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
+            String problem = typedArgProblem(m.params().get(i).type(), resolved.get(i), true);
+            if (problem != null) {
+                throw new IllegalArgumentException("RunarContract.prepareCall: method '" + methodName
+                    + "' arg '" + m.params().get(i).name() + "' (" + m.params().get(i).type() + ") " + problem);
+            }
+        }
+
+        // N-045 (defence in depth): a fixed-width method arg must have its
+        // declared width — a covenant may copy it straight into its state.
+        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
+            StateSerializer.checkFixedWidthValue(resolved.get(i), m.params().get(i).type(),
+                "RunarContract.prepareCall: method '" + methodName + "' arg '" + m.params().get(i).name()
+                    + "' (index " + i + ")");
+        }
+    }
+
     private static boolean hasParam(RunarArtifact.ABIMethod m, String name) {
         for (RunarArtifact.ABIParam p : m.params()) {
             if (name.equals(p.name())) return true;
@@ -2829,7 +3090,7 @@ public final class RunarContract {
      * </ul>
      *
      * @param signer signer used to fill in auto-compute PubKey slots. For an
-     *               OP_PUSH_TX method (stateful, or taking {@code txPreimage})
+     *               OP_PUSH_TX method (stateful, or taking an auto-computed preimage)
      *               it is REQUIRED: it funds the tx, receives the change and
      *               signs the funding inputs exactly as {@link #call} does, so
      *               the prepared tx is the one {@code call()} would build
@@ -2852,7 +3113,7 @@ public final class RunarContract {
 
     /**
      * Non-terminal prepare. An OP_PUSH_TX method (stateful, or a stateless
-     * method taking {@code txPreimage}) goes through the same
+     * method with an auto-computed preimage) goes through the same
      * {@link #planCall} + {@link #layoutPushTx} {@code call()} uses (N-145),
      * so the ANF interpreter runs and {@code options.satoshis} / explicit
      * {@code addOutput} amounts are honoured; every other method keeps the
@@ -2866,7 +3127,7 @@ public final class RunarContract {
         Signer signer
     ) {
         RunarArtifact.ABIMethod pm = findMethod(methodName);
-        if (pm != null && (artifact.parentStateful() || artifact.isStateful() || hasParam(pm, "txPreimage"))) {
+        if (pm != null && (artifact.parentStateful() || artifact.isStateful() || takesAutoPreimage(pm, args))) {
             return preparePushTxCall(methodName, args, options, provider, signer);
         }
         Map<String, Object> stateUpdates = options == null ? null : options.newState;
@@ -2895,7 +3156,7 @@ public final class RunarContract {
         // Snapshot state + apply pending updates so the prepared tx
         // reflects the continuation the caller expects.
         if (artifact.isStateful() && stateUpdates != null) {
-            state.putAll(stateUpdates);
+            mergeState(stateUpdates);
         }
 
         // Pre-resolve intent-intrinsic witness hex (throws
@@ -2917,22 +3178,8 @@ public final class RunarContract {
                 "RunarContract.prepareCall", m.params().get(i), i, resolved.get(i));
         }
 
-        // F-0162: numeric / boolean args take native values.
-        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
-            String problem = typedArgProblem(m.params().get(i).type(), resolved.get(i), false);
-            if (problem != null) {
-                throw new IllegalArgumentException("RunarContract.prepareCall: method '" + methodName
-                    + "' arg '" + m.params().get(i).name() + "' (" + m.params().get(i).type() + ") " + problem);
-            }
-        }
-
-        // N-045 (defence in depth): a fixed-width method arg must have its
-        // declared width — a covenant may copy it straight into its state.
-        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
-            StateSerializer.checkFixedWidthValue(resolved.get(i), m.params().get(i).type(),
-                "RunarContract.prepareCall: method '" + methodName + "' arg '" + m.params().get(i).name()
-                    + "' (index " + i + ")");
-        }
+        checkPreparedArgs(methodName, m, resolved);
+        refuseUnsignable(m, sigIndices, false);
 
         String unlockHex = buildUnlockingScript(m, resolved, intentWitnessHex);
         Map<String, Object> continuation = artifact.isStateful() ? new java.util.LinkedHashMap<>(state) : null;
@@ -2949,18 +3196,11 @@ public final class RunarContract {
 
         // BIP-143 is invariant under scriptSig contents (it hashes the
         // subscript — i.e. the locking script — not the unlocking
-        // script of the input being signed). Since every Sig
-        // placeholder is the same 72 bytes and sits in the same input,
-        // each signer gets the *same* sighash to sign. That mirrors the
-        // BSV stateless-contract multisig pattern used by the other
-        // SDKs.
-        byte[] sighash = new byte[0];
-        if (!sigIndices.isEmpty()) {
-            // D25: user Sigs sign the ALL|FORKID digest (USER_SIG_HASH).
-            sighash = computeContractSighash(txHex, 0, USER_SIG_HASH);
-        }
-        List<byte[]> sighashes = new ArrayList<>(sigIndices.size());
-        for (int i = 0; i < sigIndices.size(); i++) sighashes.add(sighash);
+        // script of the input being signed). The sighashes differ only
+        // when the Sigs cover different parts of the script (F-0204).
+        List<byte[]> sighashes = userSighashes(
+            RawTxParser.parse(txHex), 0, m, sigIndices,
+            currentUtxo.scriptHex(), currentUtxo.scriptHex(), currentUtxo.satoshis());
 
         return new PreparedCall(
             txHex,
@@ -3021,8 +3261,7 @@ public final class RunarContract {
             restoreState(stateBefore);
             throw e;
         }
-        List<byte[]> sighashes = new ArrayList<>(plan.sigIndices().size());
-        for (int i = 0; i < plan.sigIndices().size(); i++) sighashes.add(lay.userSighash());
+        List<byte[]> sighashes = lay.userSighashes();
         // D12 SDK-F1/F2: prepareCall never leaves the tracked state changed.
         // The post-call state travels in the PreparedCall (`continuation`) and
         // finalizeCall commits it only after a successful broadcast, so an
@@ -3113,12 +3352,13 @@ public final class RunarContract {
         // F-0593: the user-arg arity planCall enforces for call().
         requireUserArgCount("prepareCall", methodName, m, args);
         boolean isStateful = artifact.isStateful();
+        if (isTerminalMethod(m, isStateful)) refuseContinuationOptions("prepareCall", methodName, options);
         boolean methodNeedsChange = hasParam(m, "_changePKH");
         boolean methodNeedsNewAmount = hasParam(m, "_newAmount");
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into
         // the OP_PUSH_TX / codesep-aware path so the prepared terminal sighash
         // is computed over the trimmed subscript (issue #44).
-        boolean needsOpPushTx = artifact.parentStateful() || isStateful || hasParam(m, "txPreimage");
+        boolean needsOpPushTx = artifact.parentStateful() || isStateful || takesAutoPreimage(m, args);
 
         // Pre-resolve intent-intrinsic witness hex (throws
         // WitnessValueMissingError if any auto-injected param wasn't set).
@@ -3143,6 +3383,8 @@ public final class RunarContract {
             rejectUnresolvableNullArg(
                 "RunarContract.prepareTerminalCall", m.params().get(i), i, resolved.get(i));
         }
+        checkPreparedArgs(methodName, m, resolved);
+        refuseUnsignable(m, sigIndices, needsOpPushTx);
 
         // Build the same tx layout as callTerminal: contract input +
         // funding inputs + caller-supplied outputs. No continuation, no
@@ -3231,15 +3473,8 @@ public final class RunarContract {
             // N-253: no OP_PUSH_TX signature is computed (none is pushed, BUG-100).
             String preimageHex = ScriptUtils.bytesToHex(preimage);
 
-            // Sighashes the external signer must produce (same digest for
-            // every Sig in the contract input — see prepareCall comment).
-            byte[] userSighash = sigIndices.isEmpty()
-                ? new byte[0]
-                : tx.sighashBIP143(
-                    0, sighashSubscript, contractSats, USER_SIG_HASH
-                );
-            sighashes = new ArrayList<>(sigIndices.size());
-            for (int i = 0; i < sigIndices.size(); i++) sighashes.add(userSighash.clone());
+            // Sighashes the external signer must sign, one per Sig.
+            sighashes = userSighashes(tx, 0, m, sigIndices, fullScriptHex, sighashSubscript, contractSats);
 
             contractUnlock = buildPushTxUnlock(
                 m, methodName, resolved, /*opPushTxSigHex*/ "",
@@ -3251,7 +3486,7 @@ public final class RunarContract {
             // exactly this unlock with the real Sigs spliced in. Terminal: no
             // continuation (newLockingScript null clears the tracked UTXO).
             pushTxLayout = new PushTxLayout(
-                tx, resolved, userSighash, methodSigHash, preimageHex,
+                tx, resolved, sighashes, methodSigHash, preimageHex,
                 /*changePkhHex*/ null, /*changeAmount*/ 0L, methodNeedsNewAmount,
                 /*newSats*/ 0L, /*newLockingScript*/ null,
                 /*continuationIndex*/ 0, /*continuationSats*/ 0L,
@@ -3263,13 +3498,8 @@ public final class RunarContract {
             String placeholderUnlock = buildUnlockingScript(m, resolved, intentWitnessHex);
             RawTx tx = buildTx.get();
             tx.setUnlockingScript(0, placeholderUnlock);
-            byte[] sh = sigIndices.isEmpty()
-                ? new byte[0]
-                : tx.sighashBIP143(
-                    0, currentUtxo.scriptHex(), contractSats, USER_SIG_HASH
-                );
-            sighashes = new ArrayList<>(sigIndices.size());
-            for (int i = 0; i < sigIndices.size(); i++) sighashes.add(sh.clone());
+            sighashes = userSighashes(
+                tx, 0, m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex(), contractSats);
             // placeholderUnlock already includes intent witness suffix; reuse
             // it as the final contract unlock for stateless terminal.
             contractUnlock = placeholderUnlock;
@@ -3277,6 +3507,9 @@ public final class RunarContract {
 
         RawTx finalTx = buildTx.get();
         finalTx.setUnlockingScript(0, contractUnlock);
+
+        refuseHighTerminalFee(methodName, finalTx, effectiveFunding.size(),
+            contractSats + fundingSats - termOutSats, options, provider);
 
         // Sign every funding input now (feeUtxo first, at index 1 — issue #118),
         // with fundingSigner (issue #134) — only the contract-input Sig values
@@ -3536,18 +3769,6 @@ public final class RunarContract {
             ));
         }
         return sb.toString();
-    }
-
-    /** Computes the BIP-143 sighash over the first input of a rendered tx. */
-    private byte[] computeContractSighash(String txHex, int inputIndex) {
-        return computeContractSighash(txHex, inputIndex, RawTx.SIGHASH_ALL_FORKID);
-    }
-
-    /** Issue #123: BIP-143 sighash over the first input under a declared mode. */
-    private byte[] computeContractSighash(String txHex, int inputIndex, int sigHashType) {
-        RawTx parsed = RawTxParser.parse(txHex);
-        return parsed.sighashBIP143(inputIndex, currentUtxo.scriptHex(), currentUtxo.satoshis(),
-            sigHashType);
     }
 
     /**

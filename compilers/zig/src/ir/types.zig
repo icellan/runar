@@ -44,11 +44,31 @@ pub const CompilerDiagnostic = struct {
 // Layer 1: AST Types (output of Pass 1: Parse) — maps to runar-ast.ts
 // ============================================================================
 
-pub const RunarType = enum {
+pub const RunarType = enum(u8) {
     bigint, boolean, byte_string, pub_key, sig, addr, sha256, ripemd160,
     sig_hash_type, sig_hash_preimage, rabin_sig, rabin_pub_key, point,
     p256_point, p384_point,
     op_code_type, fixed_array, void, unknown,
+    /// The type of a bare `this`, which nothing accepts.
+    this_ref,
+    /// `T[]`, the type of an array literal: the element's value plus
+    /// `array_step` per level. It has no tag name; use `arrayOf` / `elementOf`.
+    _,
+
+    const array_step = 32;
+    const max_array_depth = 7;
+
+    /// `elem[]`. Past `max_array_depth` levels the type is left as it is.
+    pub fn arrayOf(elem: RunarType) RunarType {
+        const v = @intFromEnum(elem);
+        if (v >= array_step * max_array_depth) return elem;
+        return @enumFromInt(v + array_step);
+    }
+
+    pub fn elementOf(self: RunarType) ?RunarType {
+        const v = @intFromEnum(self);
+        return if (v >= array_step) @enumFromInt(v - array_step) else null;
+    }
 };
 
 pub const PrimitiveTypeName = enum {
@@ -181,9 +201,14 @@ pub const PropertyNode = struct {
     /// Nested element length for `FixedArray<FixedArray<T, M>, N>`. Zero for flat arrays.
     fixed_array_nested_length: u32 = 0,
     /// D12 FE-F1: the leaf type `T` of a nested `FixedArray<FixedArray<T, M>, N>`,
-    /// so the type checker can type `this.grid[a][b]` as the TS reference does.
-    /// `.unknown` for flat arrays and for deeper nesting.
+    /// at any depth, so the type checker can type `this.grid[a][b]` as the TS
+    /// reference does. `.unknown` for flat arrays.
     fixed_array_leaf: RunarType = .unknown,
+    /// F-0210: the lengths of the levels below the second, outermost first
+    /// (`{4, 5}` for `FixedArray<FixedArray<FixedArray<FixedArray<T, 5>, 4>, M>, N>`).
+    /// Empty for one or two levels. expand_fixed_arrays refuses a property whose
+    /// `fixed_array_depth` says it has more levels than are recorded here.
+    fixed_array_deeper_lengths: []const u32 = &.{},
     /// F-0034: how many `FixedArray` levels the declared type nests (1 for
     /// `FixedArray<T, N>`, 2 for a grid, and so on, at any depth); 0 when the
     /// property is not a FixedArray. Populated by every surface parser. The
@@ -217,6 +242,9 @@ pub const ConstructorNode = struct {
     /// keyword the TS parsers use (N-490; the column is 1-based here, like
     /// every Zig-tier location).
     super_loc: ?SourceLocation = null,
+    /// F-0776: the author wrote this constructor (`.runar.{ts,py,rb,java}`) and
+    /// `super(...)` is missing or is not its first statement.
+    super_not_first: bool = false,
     /// R-040: the constructor's FULL statement body, in source order, minus
     /// the `super(...)` call (ANF lowering emits that from `super_args`,
     /// because several surfaces have no `super` for the author to write).
@@ -270,8 +298,9 @@ pub const MethodNode = struct {
 /// D12 FE-F4: the declared return type a method keeps, or null when the
 /// declaration names no usable Rúnar type (an unknown name, refused by the
 /// parser's N-331 check, or the `unknown` missing-annotation placeholder).
-/// A FixedArray return type is not kept either: this tier's RunarType drops
-/// the element type and length, so it cannot be enforced faithfully.
+/// A FixedArray return type is not kept either: a parser that calls this has
+/// only the `RunarType`, which for a FixedArray carries no element type. See
+/// `declaredReturnTypeNode`.
 pub fn declaredReturnType(t: RunarType) ?RunarType {
     return if (t == .unknown or t == .fixed_array) null else t;
 }
@@ -288,12 +317,48 @@ pub fn fixedArrayDepth(tn: TypeNode) u32 {
     return depth;
 }
 
+/// F-0210: the innermost element type of a FixedArray type.
+pub fn fixedArrayLeaf(tn: TypeNode) RunarType {
+    var node = tn;
+    while (node == .fixed_array_type) node = node.fixed_array_type.element.*;
+    return typeNodeToRunarType(node);
+}
+
+/// F-0210: see `PropertyNode.fixed_array_deeper_lengths`. Allocates only for
+/// three or more levels. An allocation failure gives an empty list, which
+/// expand_fixed_arrays refuses against the recorded depth.
+pub fn fixedArrayDeeperLengths(allocator: std.mem.Allocator, tn: TypeNode) []const u32 {
+    const depth = fixedArrayDepth(tn);
+    if (depth <= 2) return &.{};
+    const lengths = allocator.alloc(u32, depth - 2) catch return &.{};
+    var node = tn.fixed_array_type.element.fixed_array_type.element.*;
+    for (lengths) |*len| {
+        len.* = node.fixed_array_type.length;
+        node = node.fixed_array_type.element.*;
+    }
+    return lengths;
+}
+
+/// F-0210: the same list for a parser that has no TypeNode (Go, Ruby), built
+/// from the element array's own nested length and deeper lengths.
+pub fn prependDeeperLength(allocator: std.mem.Allocator, element_nested: u32, element_deeper: []const u32) []const u32 {
+    const lengths = allocator.alloc(u32, element_deeper.len + 1) catch return &.{};
+    lengths[0] = element_nested;
+    @memcpy(lengths[1..], element_deeper);
+    return lengths;
+}
+
 /// D12 FE-F4: as `declaredReturnType`, for a parser that has the TypeNode, so
-/// a FixedArray return type is kept (the TS reference types it `T[]`; see
-/// `declaredReturnTypeName` for its spelling).
+/// a FixedArray return type is kept, as `T[]` like the TS reference: the
+/// element type is checked against every `return`.
 pub fn declaredReturnTypeNode(tn: TypeNode) ?RunarType {
-    if (tn == .fixed_array_type) return .fixed_array;
+    if (tn == .fixed_array_type) return arrayTypeOfNode(tn);
     return declaredReturnType(typeNodeToRunarType(tn));
+}
+
+fn arrayTypeOfNode(tn: TypeNode) RunarType {
+    if (tn != .fixed_array_type) return typeNodeToRunarType(tn);
+    return RunarType.arrayOf(arrayTypeOfNode(tn.fixed_array_type.element.*));
 }
 
 /// D12 FE-F4: the TS reference's name for a FixedArray declared return type
@@ -314,11 +379,33 @@ pub const ParamNode = struct { name: []const u8, type_info: RunarType = .unknown
 pub fn spelledIfUnknown(ti: RunarType, spelled: []const u8) []const u8 {
     return if (ti == .unknown) spelled else "";
 }
+
+/// F-0036: whether `p` was written with no type annotation (or the word
+/// "unknown"). The validator refuses every such method parameter.
+pub fn isUntypedParam(p: ParamNode) bool {
+    return p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"));
+}
+
+/// Whether a method declares `this` as a parameter with no type annotation.
+/// The validator then refuses the method with the F-0036 sentence, which the
+/// other six tiers report alone: they apply the F-0254 rule only after
+/// validation. This tier applies it in the .py and .rb parsers, so those skip
+/// it for such a method. Never use this for a constructor: the validator does
+/// not check that its parameters are annotated.
+pub fn hasUntypedThisParam(params: []const ParamNode) bool {
+    for (params) |p| {
+        if (std.mem.eql(u8, p.name, "this") and isUntypedParam(p)) return true;
+    }
+    return false;
+}
 pub const ANFParam = ParamNode;
 pub const AssignmentNode = struct { target: []const u8, value: Expression };
 
 /// F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
 pub const INVALID_ASSIGNMENT_TARGET = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
+
+/// F-0254: `this.arr[i]` where `this` is not the surface's receiver spelling.
+pub const BARE_THIS_INDEX = "'this' is not the contract receiver in this format, so an element of its property cannot be read or written; use the format's own receiver.";
 
 /// F-0034: whether `target` can be written (`=`, `op=`, `++`, `--`): a local
 /// or parameter, a contract property, or an index chain over one of those.
@@ -360,6 +447,15 @@ pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayLi
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
     const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
     const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, msg }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
+/// F-0254: record BARE_THIS_INDEX at `loc`; an allocation failure is a hard
+/// stop, see `appendUnwritableTarget`.
+pub fn appendBareThisIndex(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, BARE_THIS_INDEX }) catch @panic("out of memory");
     errors.append(allocator, f) catch @panic("out of memory");
 }
 
@@ -500,6 +596,32 @@ pub fn refuseLoopVarProperties(allocator: std.mem.Allocator, errors: *std.ArrayL
 /// into `paid >= 0`. The `-> None` return annotation is not a value and stays
 /// legal.
 pub const py_none_value = "None is not supported: Rúnar has no null value; initialise with an explicit value";
+
+/// F-0427: `as` on a .runar.py import line is refused unless both names mean
+/// the same built-in (pyImportAliasRenames). Import lines are otherwise not
+/// read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+/// OP_HASH160 while Python calls sha256.
+pub const py_import_alias = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+/// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+/// The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
+pub fn pyImportAliasRenames(name: []const u8, alias: []const u8) bool {
+    if (std.mem.eql(u8, name, "bool_cast") and std.mem.eql(u8, alias, "bool")) return false;
+    var i: usize = 0;
+    var j: usize = 0;
+    var first = true;
+    while (true) {
+        while (i < name.len and name[i] == '_') i += 1;
+        while (j < alias.len and alias[j] == '_') j += 1;
+        if (i == name.len or j == alias.len) return i != name.len or j != alias.len;
+        if (first and name[i] != alias[j]) return true;
+        first = false;
+        if (std.ascii.toLower(name[i]) != std.ascii.toLower(alias[j])) return true;
+        i += 1;
+        j += 1;
+    }
+}
 
 pub fn refusePyNoneValue(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
@@ -661,7 +783,9 @@ pub const MAX_LOOP_COUNT: i64 = 10_000;
 /// false, since this tier's `bound` is an i64): the refusal the validator
 /// prints instead of the compile-time-constant sentence, naming the loop
 /// count or the endpoint's range.
-pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null };
+/// `var_declared_const` (F-0387): the header declares the iterator with
+/// `const`. Set by the .runar.ts parser only; const_reassign.zig reads it.
+pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null, var_declared_const: bool = false };
 pub const AssertStmt = struct { condition: Expression, message: ?[]const u8 = null, source_loc: ?SourceLocation = null };
 
 pub const Expression = union(enum) {
@@ -1160,8 +1284,30 @@ pub fn runarTypeToString(t: RunarType) []const u8 {
         .p256_point => "P256Point", .p384_point => "P384Point",
         .op_code_type => "OpCodeType",
         .fixed_array => "FixedArray", .void => "void", .unknown => "unknown",
+        .this_ref => "<this>",
+        _ => array_type_names[@intFromEnum(t)],
     };
 }
+
+/// The spelling of every array type, as the TypeScript tier writes it.
+const array_type_names = blk: {
+    @setEvalBranchQuota(20000);
+    var names: [256][]const u8 = @splat("");
+    var v: usize = RunarType.array_step;
+    while (v < names.len) : (v += 1) {
+        const elem = v - RunarType.array_step;
+        const base = v % RunarType.array_step;
+        if (base > @intFromEnum(RunarType.this_ref)) continue;
+        const inner = if (elem >= RunarType.array_step)
+            names[elem]
+        else if (elem == @intFromEnum(RunarType.unknown))
+            "<unknown>"
+        else
+            runarTypeToString(@enumFromInt(elem));
+        names[v] = inner ++ "[]";
+    }
+    break :blk names;
+};
 
 // ============================================================================
 // Tests

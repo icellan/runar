@@ -125,9 +125,10 @@ RSpec.describe 'TicTacToe' do # rubocop:disable RSpec/DescribeClass
     contract.call('join', [player_o[:pub_key_hex], nil], provider, player_o[:signer],
                   Runar::SDK::CallOptions.new(satoshis: 10_000)) # N-027: pays the 5000 bet
 
-    # Player O tries to move when it's X's turn
-    expect_node_rejected(provider) do
-      contract.call('move', [4, player_o[:pub_key_hex], nil], provider, player_o[:signer])
+    # Each player passes their own pubkey and signs with it, so checkSig holds
+    # and only assertCorrectPlayer (turn == 1 expects X) can refuse O.
+    expect_only_change_rejected(provider, bad: player_o, good: player_x) do |player|
+      contract.call('move', [4, player[:pub_key_hex], nil], provider, player[:signer])
     end
   end
 
@@ -138,17 +139,28 @@ RSpec.describe 'TicTacToe' do # rubocop:disable RSpec/DescribeClass
     player_x = create_funded_wallet(provider)
     player_o = create_funded_wallet(provider)
 
-    contract = Runar::SDK::RunarContract.new(artifact, [player_x[:pub_key_hex], 5000])
-    contract.deploy(provider, player_x[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
-
-    contract.call('join', [player_o[:pub_key_hex], nil], provider, player_o[:signer],
-                  Runar::SDK::CallOptions.new(satoshis: 10_000)) # N-027: pays the 5000 bet
-
     another = create_funded_wallet(provider)
-    expect_node_rejected(provider) do
-      # Paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet).
+
+    # The one input is whether player O has joined before the intruder does.
+    # status == 0 is the guard that fires, but it cannot be isolated on chain: a
+    # joined game holds at least 2 * bet (the continuation never drops below its
+    # input), so assert(input == bet) (F-0097) refuses the second join as well.
+    # The control shows the join is otherwise valid.
+    deploy = lambda do |already_joined|
+      contract = Runar::SDK::RunarContract.new(artifact, [player_x[:pub_key_hex], 5000])
+      contract.deploy(provider, player_x[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+      pot = 5000
+      if already_joined
+        pot += 5000 # N-027: the join pays the 5000 bet
+        contract.call('join', [player_o[:pub_key_hex], nil], provider, player_o[:signer],
+                      Runar::SDK::CallOptions.new(satoshis: pot))
+      end
+      [contract, pot]
+    end
+
+    expect_only_change_rejected(provider, bad: true, good: false, deploy: deploy) do |_already_joined, (contract, pot)|
       contract.call('join', [another[:pub_key_hex], nil], provider, another[:signer],
-                    Runar::SDK::CallOptions.new(satoshis: 15_000))
+                    Runar::SDK::CallOptions.new(satoshis: pot + 5000))
     end
   end
 end

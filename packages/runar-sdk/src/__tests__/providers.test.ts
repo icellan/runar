@@ -415,13 +415,13 @@ describe('RPCProvider: getUtxos (row 416)', () => {
         txid: 'aa'.repeat(32),
         vout: 0,
         amount: 0.0005,
-        scriptPubKey: '76a914aabbccdd88ac',
+        scriptPubKey: '76a914' + 'aa'.repeat(20) + '88ac',
       },
       {
         txid: 'bb'.repeat(32),
         vout: 2,
         amount: 0.001,
-        scriptPubKey: '76a914bbccddee88ac',
+        scriptPubKey: '76a914' + 'bb'.repeat(20) + '88ac',
       },
     ];
 

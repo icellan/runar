@@ -69,7 +69,7 @@ contract F200Silent is StatefulSmartContract {
 `,
     // PR B (#180/#213): re-pinned, +7 B (entry width gate on `_changePKH`; 692 -> 699 B).
     // D25: re-pinned (mutate-only contract -> SIGHASH_SINGLE).
-    sha256: '329bf55d7e561725b56f607ca0310a249fd1b6708f488cb26011d3a54888d47d',
+    sha256: '19e0d0f899415d34590f9d57e32d0b7879cc0a863643e50697ab36ed36d6c24e',
   },
   'F200Inter.runar.sol': {
     src: `pragma runar ^0.1.0;
@@ -88,7 +88,7 @@ contract F200Inter is StatefulSmartContract {
 }
 `,
     // PR B (#180/#213): re-pinned, +7 B (entry width gate on `_changePKH`; 696 -> 703 B).
-    sha256: 'ebeabdca9b7e3f2b465cd255dcb68534b6a613317e49226a8ed68ccdb5063ad6',
+    sha256: 'e4040f75e7c19698f5d9bd2d8925427668b10975255183720648a5201773dd62',
   },
 };
 

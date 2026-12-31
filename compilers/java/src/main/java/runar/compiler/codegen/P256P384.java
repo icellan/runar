@@ -862,7 +862,8 @@ public final class P256P384 {
      *
      * <p>{@code cEmitCanonicityGuard} above is the FLAG form, for the on-curve
      * predicates. This is the abort form, called only from
-     * {@code emitPNNNAdd} / {@code emitPNNNMul} / {@code emitPNNNNegate} —
+     * {@code emitPNNNAdd} / {@code emitPNNNMul} / {@code emitPNNNNegate}
+     * and the encoders (F-0044) —
      * never from {@code cEmitVerifyECDSA}'s path, where
      * {@code cDecompressPubKey} and {@code cEmitSigRangeGate} have already
      * decided that attacker-chosen bytes must make a total boolean builtin
@@ -881,6 +882,21 @@ public final class P256P384 {
             e.accept(new OpcodeOp("OP_BOOLAND"));
             e.accept(new OpcodeOp("OP_VERIFY"));
         });
+    }
+
+    /**
+     * F-0044 — gate the point on TOS, aborting form: right width, {@code x < p}
+     * and {@code y < p}. Checks a copy, so the point stays in place for the
+     * caller. The a = -3 twin of {@code Ec.emitPointCanonVerify}; see that javadoc.
+     */
+    private static void cEmitPointCanonVerify(Consumer<StackOp> emit, BigInteger fieldP,
+                                              int coordBytes, ReverseBytesFn revFn) {
+        ECTracker t = new ECTracker(List.of("_pt"), emit);
+        t.copyToTop("_pt", "_pcv");
+        cDecomposePoint(t, "_pcv", "_pcv_x", "_pcv_y", coordBytes, revFn);
+        cEmitCoordCanonVerify(t, "_pcv_x", "_pcv_y", fieldP);
+        t.drop();
+        t.drop();
     }
 
     /**
@@ -1564,7 +1580,8 @@ public final class P256P384 {
         // appended byte flipped the sign of the compressed encoding. Width is now
         // verified AND the parity byte is read from a fixed offset. See
         // Ec.emitEcEncodeCompressed for the full argument.
-        Ec.emitPointLenVerify(emit, 64);
+        // F-0044: the coordinates are verified too, by the same gate.
+        cEmitPointCanonVerify(emit, P256_P, 32, REV32);
         // Split at 32: [x_bytes, y_bytes]
         emit.accept(new PushOp(PushValue.of(32)));
         emit.accept(new OpcodeOp("OP_SPLIT"));
@@ -1671,7 +1688,8 @@ public final class P256P384 {
         // appended byte flipped the sign of the compressed encoding. Width is now
         // verified AND the parity byte is read from a fixed offset. See
         // Ec.emitEcEncodeCompressed for the full argument.
-        Ec.emitPointLenVerify(emit, 96);
+        // F-0044: the coordinates are verified too, by the same gate.
+        cEmitPointCanonVerify(emit, P384_P, 48, REV48);
         emit.accept(new PushOp(PushValue.of(48)));
         emit.accept(new OpcodeOp("OP_SPLIT"));
         // Take y[47] at a FIXED offset: [x_bytes, y_head, y_last]

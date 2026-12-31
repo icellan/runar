@@ -47,14 +47,20 @@
       }
     ]
   },
-  "script": "61ab76009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686854798252947b7c7f82599d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758258947f7781768b7778820134947f77587f758153797ca269588078537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686854798252947b7c7f82599d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758258947f77817600a069768c7778820134947f77587f758153797ca269588078537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877768",
-  "asm": "OP_NOP OP_CODESEPARATOR OP_DUP OP_0 OP_NUMEQUAL OP_IF OP_DROP OP_DUP <raw 422 bytes> OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <34> OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_4 OP_PICK OP_SIZE OP_2 OP_SUB OP_ROT OP_SWAP OP_SPLIT OP_SIZE OP_9 OP_NUMEQUALVERIFY OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY <61ab> OP_SWAP OP_CAT OP_EQUALVERIFY OP_VERIFY OP_DUP OP_SIZE OP_4 OP_SUB OP_SPLIT OP_NIP <00> OP_CAT OP_BIN2NUM <43> OP_NUMEQUALVERIFY OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <2c> OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_NIP OP_BIN2NUM OP_DUP OP_1ADD OP_NIP OP_OVER OP_SIZE <34> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_3 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY OP_8 OP_NUM2BIN OP_OVER OP_3 OP_ROLL OP_SWAP OP_DROP OP_8 OP_NUM2BIN OP_TOALTSTACK OP_2 OP_PICK <6a> OP_CAT OP_SWAP OP_CAT OP_SIZE OP_DUP <fd00> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP OP_ELSE OP_DUP <000001> OP_LESSTHAN OP_IF OP_3 OP_NUM2BIN OP_2 OP_SPLIT OP_DROP <fd> OP_SWAP OP_CAT OP_ELSE OP_DUP <0000000001> OP_LESSTHAN OP_IF OP_5 OP_NUM2BIN OP_4 OP_SPLIT OP_DROP <fe> OP_SWAP OP_CAT OP_ELSE OP_9 OP_NUM2BIN OP_8 OP_SPLIT OP_DROP <ff> OP_SWAP OP_CAT OP_ENDIF OP_ENDIF OP_ENDIF OP_SWAP OP_CAT OP_FROMALTSTACK OP_SWAP OP_CAT OP_HASH256 OP_SWAP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP <20> OP_SPLIT OP_DROP OP_EQUAL OP_NIP OP_ELSE OP_1 OP_NUMEQUALVERIFY OP_DUP <raw 422 bytes> OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <34> OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_4 OP_PICK OP_SIZE OP_2 OP_SUB OP_ROT OP_SWAP OP_SPLIT OP_SIZE OP_9 OP_NUMEQUALVERIFY OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY <61ab> OP_SWAP OP_CAT OP_EQUALVERIFY OP_VERIFY OP_DUP OP_SIZE OP_4 OP_SUB OP_SPLIT OP_NIP <00> OP_CAT OP_BIN2NUM <43> OP_NUMEQUALVERIFY OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <2c> OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_NIP OP_BIN2NUM OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY OP_DUP OP_1SUB OP_NIP OP_OVER OP_SIZE <34> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_3 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY OP_8 OP_NUM2BIN OP_OVER OP_3 OP_ROLL OP_SWAP OP_DROP OP_8 OP_NUM2BIN OP_TOALTSTACK OP_2 OP_PICK <6a> OP_CAT OP_SWAP OP_CAT OP_SIZE OP_DUP <fd00> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP OP_ELSE OP_DUP <000001> OP_LESSTHAN OP_IF OP_3 OP_NUM2BIN OP_2 OP_SPLIT OP_DROP <fd> OP_SWAP OP_CAT OP_ELSE OP_DUP <0000000001> OP_LESSTHAN OP_IF OP_5 OP_NUM2BIN OP_4 OP_SPLIT OP_DROP <fe> OP_SWAP OP_CAT OP_ELSE OP_9 OP_NUM2BIN OP_8 OP_SPLIT OP_DROP <ff> OP_SWAP OP_CAT OP_ENDIF OP_ENDIF OP_ENDIF OP_SWAP OP_CAT OP_FROMALTSTACK OP_SWAP OP_CAT OP_HASH256 OP_SWAP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP <20> OP_SPLIT OP_DROP OP_EQUAL OP_NIP OP_ENDIF",
+  "script": "61ab76009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686854798252947b7c7f8201299d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820128947f77587f7c817c788b7b755279820134947f77587f758154797ca269527901447f7701247f75a87b757c58807c8201209d7e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686854798252947b7c7f8201299d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820128947f77587f7c817c7800a069788c7b755279820134947f77587f758154797ca269527901447f7701247f75a87b757c58807c8201209d7e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877768",
+  "asm": "OP_NOP OP_CODESEPARATOR OP_DUP OP_0 OP_NUMEQUAL OP_IF OP_DROP OP_DUP <raw 422 bytes> OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <34> OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_4 OP_PICK OP_SIZE OP_2 OP_SUB OP_ROT OP_SWAP OP_SPLIT OP_SIZE <29> OP_NUMEQUALVERIFY OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY <61ab> OP_SWAP OP_CAT OP_EQUALVERIFY OP_VERIFY OP_DUP OP_SIZE OP_4 OP_SUB OP_SPLIT OP_NIP <00> OP_CAT OP_BIN2NUM <43> OP_NUMEQUALVERIFY OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <2c> OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_DROP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_SWAP OP_BIN2NUM OP_SWAP OP_OVER OP_1ADD OP_ROT OP_DROP OP_2 OP_PICK OP_SIZE <34> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_4 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_PICK <44> OP_SPLIT OP_NIP <24> OP_SPLIT OP_DROP OP_SHA256 OP_ROT OP_DROP OP_SWAP OP_8 OP_NUM2BIN OP_SWAP OP_SIZE <20> OP_NUMEQUALVERIFY OP_CAT OP_OVER OP_3 OP_ROLL OP_SWAP OP_DROP OP_8 OP_NUM2BIN OP_TOALTSTACK OP_2 OP_PICK <6a> OP_CAT OP_SWAP OP_CAT OP_SIZE OP_DUP <fd00> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP OP_ELSE OP_DUP <000001> OP_LESSTHAN OP_IF OP_3 OP_NUM2BIN OP_2 OP_SPLIT OP_DROP <fd> OP_SWAP OP_CAT OP_ELSE OP_DUP <0000000001> OP_LESSTHAN OP_IF OP_5 OP_NUM2BIN OP_4 OP_SPLIT OP_DROP <fe> OP_SWAP OP_CAT OP_ELSE OP_9 OP_NUM2BIN OP_8 OP_SPLIT OP_DROP <ff> OP_SWAP OP_CAT OP_ENDIF OP_ENDIF OP_ENDIF OP_SWAP OP_CAT OP_FROMALTSTACK OP_SWAP OP_CAT OP_HASH256 OP_SWAP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP <20> OP_SPLIT OP_DROP OP_EQUAL OP_NIP OP_ELSE OP_1 OP_NUMEQUALVERIFY OP_DUP <raw 422 bytes> OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <34> OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_4 OP_PICK OP_SIZE OP_2 OP_SUB OP_ROT OP_SWAP OP_SPLIT OP_SIZE <29> OP_NUMEQUALVERIFY OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY <61ab> OP_SWAP OP_CAT OP_EQUALVERIFY OP_VERIFY OP_DUP OP_SIZE OP_4 OP_SUB OP_SPLIT OP_NIP <00> OP_CAT OP_BIN2NUM <43> OP_NUMEQUALVERIFY OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <2c> OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_DROP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_SWAP OP_BIN2NUM OP_SWAP OP_OVER OP_0 OP_GREATERTHAN OP_VERIFY OP_OVER OP_1SUB OP_ROT OP_DROP OP_2 OP_PICK OP_SIZE <34> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_4 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_PICK <44> OP_SPLIT OP_NIP <24> OP_SPLIT OP_DROP OP_SHA256 OP_ROT OP_DROP OP_SWAP OP_8 OP_NUM2BIN OP_SWAP OP_SIZE <20> OP_NUMEQUALVERIFY OP_CAT OP_OVER OP_3 OP_ROLL OP_SWAP OP_DROP OP_8 OP_NUM2BIN OP_TOALTSTACK OP_2 OP_PICK <6a> OP_CAT OP_SWAP OP_CAT OP_SIZE OP_DUP <fd00> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP OP_ELSE OP_DUP <000001> OP_LESSTHAN OP_IF OP_3 OP_NUM2BIN OP_2 OP_SPLIT OP_DROP <fd> OP_SWAP OP_CAT OP_ELSE OP_DUP <0000000001> OP_LESSTHAN OP_IF OP_5 OP_NUM2BIN OP_4 OP_SPLIT OP_DROP <fe> OP_SWAP OP_CAT OP_ELSE OP_9 OP_NUM2BIN OP_8 OP_SPLIT OP_DROP <ff> OP_SWAP OP_CAT OP_ENDIF OP_ENDIF OP_ENDIF OP_SWAP OP_CAT OP_FROMALTSTACK OP_SWAP OP_CAT OP_HASH256 OP_SWAP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP <20> OP_SPLIT OP_DROP OP_EQUAL OP_NIP OP_ENDIF",
   "stateFields": [
     {
       "name": "count",
       "type": "bigint",
       "index": 0,
       "ctorParamIndex": 0
+    },
+    {
+      "name": "_spentOutpointHash",
+      "type": "Sha256",
+      "index": 1,
+      "initialValue": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
   "codeSeparatorIndex": 1,
@@ -69,7 +75,7 @@
       "outArity": 1
     },
     {
-      "offset": 664,
+      "offset": 692,
       "length": 422,
       "inArity": 1,
       "outArity": 1
@@ -78,68 +84,80 @@
   "sourceMap": {
     "mappings": [
       {
-        "opcodeIndex": 107,
+        "opcodeIndex": 428,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 108,
+        "opcodeIndex": 429,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 109,
+        "opcodeIndex": 430,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 42,
         "column": 8
       },
       {
-        "opcodeIndex": 309,
+        "opcodeIndex": 431,
+        "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
+        "line": 42,
+        "column": 8
+      },
+      {
+        "opcodeIndex": 970,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 310,
+        "opcodeIndex": 971,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 311,
+        "opcodeIndex": 972,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 312,
+        "opcodeIndex": 973,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 51,
         "column": 8
       },
       {
-        "opcodeIndex": 313,
+        "opcodeIndex": 974,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8
       },
       {
-        "opcodeIndex": 314,
+        "opcodeIndex": 975,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8
       },
       {
-        "opcodeIndex": 315,
+        "opcodeIndex": 976,
+        "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
+        "line": 52,
+        "column": 8
+      },
+      {
+        "opcodeIndex": 977,
         "sourceFile": "examples/java/src/main/java/runar/examples/stateful-counter/Counter.runar.java",
         "line": 52,
         "column": 8
       }
     ]
   },
-  "buildTimestamp": "2026-11-19T12:30:28Z",
+  "buildTimestamp": "2026-12-28T21:33:08Z",
   "anf": {
     "contractName": "Counter",
     "methods": [
@@ -379,43 +397,42 @@
           {
             "name": "t19",
             "value": {
-              "kind": "get_state_script"
-            }
-          },
-          {
-            "name": "t20",
-            "value": {
               "kind": "load_param",
               "name": "txPreimage"
             }
           },
           {
+            "name": "t20",
+            "value": {
+              "args": [
+                "t19"
+              ],
+              "func": "extractOutpoint",
+              "kind": "call"
+            }
+          },
+          {
             "name": "t21",
             "value": {
-              "kind": "load_param",
-              "name": "_newAmount"
+              "args": [
+                "t20"
+              ],
+              "func": "sha256",
+              "kind": "call"
             }
           },
           {
             "name": "t22",
             "value": {
-              "args": [
-                "t20",
-                "t19",
-                "t21"
-              ],
-              "func": "computeStateOutput",
-              "kind": "call"
+              "kind": "update_prop",
+              "name": "_spentOutpointHash",
+              "value": "t21"
             }
           },
           {
             "name": "t23",
             "value": {
-              "args": [
-                "t22"
-              ],
-              "func": "hash256",
-              "kind": "call"
+              "kind": "get_state_script"
             }
           },
           {
@@ -428,29 +445,65 @@
           {
             "name": "t25",
             "value": {
+              "kind": "load_param",
+              "name": "_newAmount"
+            }
+          },
+          {
+            "name": "t26",
+            "value": {
               "args": [
-                "t24"
+                "t24",
+                "t23",
+                "t25"
+              ],
+              "func": "computeStateOutput",
+              "kind": "call"
+            }
+          },
+          {
+            "name": "t27",
+            "value": {
+              "args": [
+                "t26"
+              ],
+              "func": "hash256",
+              "kind": "call"
+            }
+          },
+          {
+            "name": "t28",
+            "value": {
+              "kind": "load_param",
+              "name": "txPreimage"
+            }
+          },
+          {
+            "name": "t29",
+            "value": {
+              "args": [
+                "t28"
               ],
               "func": "extractOutputHash",
               "kind": "call"
             }
           },
           {
-            "name": "t26",
+            "name": "t30",
             "value": {
               "kind": "bin_op",
-              "left": "t23",
+              "left": "t27",
               "op": "===",
               "result_type": "bytes",
-              "right": "t25"
+              "right": "t29"
             }
           },
           {
-            "name": "t27",
+            "name": "t31",
             "value": {
               "isAutoInjectedStateCheck": true,
               "kind": "assert",
-              "value": "t26"
+              "value": "t30"
             }
           }
         ],
@@ -690,43 +743,42 @@
           {
             "name": "t23",
             "value": {
-              "kind": "get_state_script"
-            }
-          },
-          {
-            "name": "t24",
-            "value": {
               "kind": "load_param",
               "name": "txPreimage"
             }
           },
           {
+            "name": "t24",
+            "value": {
+              "args": [
+                "t23"
+              ],
+              "func": "extractOutpoint",
+              "kind": "call"
+            }
+          },
+          {
             "name": "t25",
             "value": {
-              "kind": "load_param",
-              "name": "_newAmount"
+              "args": [
+                "t24"
+              ],
+              "func": "sha256",
+              "kind": "call"
             }
           },
           {
             "name": "t26",
             "value": {
-              "args": [
-                "t24",
-                "t23",
-                "t25"
-              ],
-              "func": "computeStateOutput",
-              "kind": "call"
+              "kind": "update_prop",
+              "name": "_spentOutpointHash",
+              "value": "t25"
             }
           },
           {
             "name": "t27",
             "value": {
-              "args": [
-                "t26"
-              ],
-              "func": "hash256",
-              "kind": "call"
+              "kind": "get_state_script"
             }
           },
           {
@@ -739,29 +791,65 @@
           {
             "name": "t29",
             "value": {
+              "kind": "load_param",
+              "name": "_newAmount"
+            }
+          },
+          {
+            "name": "t30",
+            "value": {
               "args": [
-                "t28"
+                "t28",
+                "t27",
+                "t29"
+              ],
+              "func": "computeStateOutput",
+              "kind": "call"
+            }
+          },
+          {
+            "name": "t31",
+            "value": {
+              "args": [
+                "t30"
+              ],
+              "func": "hash256",
+              "kind": "call"
+            }
+          },
+          {
+            "name": "t32",
+            "value": {
+              "kind": "load_param",
+              "name": "txPreimage"
+            }
+          },
+          {
+            "name": "t33",
+            "value": {
+              "args": [
+                "t32"
               ],
               "func": "extractOutputHash",
               "kind": "call"
             }
           },
           {
-            "name": "t30",
+            "name": "t34",
             "value": {
               "kind": "bin_op",
-              "left": "t27",
+              "left": "t31",
               "op": "===",
               "result_type": "bytes",
-              "right": "t29"
+              "right": "t33"
             }
           },
           {
-            "name": "t31",
+            "name": "t35",
             "value": {
               "isAutoInjectedStateCheck": true,
               "kind": "assert",
-              "value": "t30"
+              "value": "t34"
             }
           }
         ],
@@ -786,6 +874,12 @@
         "name": "count",
         "readonly": false,
         "type": "bigint"
+      },
+      {
+        "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+        "name": "_spentOutpointHash",
+        "readonly": false,
+        "type": "Sha256"
       }
     ]
   }

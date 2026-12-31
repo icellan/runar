@@ -544,6 +544,29 @@ public final class Sha256 {
         // let -L and 2^64 + L alias L. Require it to be 0x00 (a 1-byte push, not OP_0).
         em.pushB(new byte[]{0x00});
         em.oc("OP_EQUALVERIFY"); em.depth -= 2;
+        // F-0389: a state exists only on a 64-byte block boundary, so the length of a
+        // message that ends in `remaining` is 512*k + 8*len(remaining), k >= 0. Abort on
+        // any other msgBitLen: it names a message this state and tail cannot belong to.
+        // The number is rebuilt from the checked bytes, so a non-minimal msgBitLen is
+        // still accepted.
+        em.dup();
+        em.pushB(new byte[]{0x00});
+        em.binOp("OP_CAT");
+        em.uniOp("OP_BIN2NUM"); // [state, remaining, le8, bitLen]
+        em.pick(2);
+        em.oc("OP_SIZE"); em.depth += 1;
+        em.binOp("OP_NIP");
+        em.pushI(8);
+        em.binOp("OP_MUL");
+        em.binOp("OP_SUB"); // [state, remaining, le8, bitLen - 8*len]
+        em.dup();
+        em.pushI(0);
+        em.binOp("OP_GREATERTHANOREQUAL");
+        em.oc("OP_VERIFY"); em.depth -= 1;
+        em.pushI(512);
+        em.binOp("OP_MOD");
+        em.uniOp("OP_NOT");
+        em.oc("OP_VERIFY"); em.depth -= 1; // [state, remaining, le8]
         em.pushI(4); em.split();
         em.reverseBytes4();
         em.swap();

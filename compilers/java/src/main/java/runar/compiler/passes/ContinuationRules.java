@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import runar.compiler.ir.anf.AddDataOutput;
 import runar.compiler.ir.anf.AddOutput;
 import runar.compiler.ir.anf.AddRawOutput;
 import runar.compiler.ir.anf.AnfBinding;
@@ -78,8 +79,18 @@ public final class ContinuationRules {
             + "refuses. Pass the new value to addOutput(...) instead, or remove the write";
     }
 
-    /** D18 / D27 verdict of a method's exit states: D18 wins when both apply. */
-    enum Verdict { NONE, DROPPED, DEAD_WRITE }
+    /** F-0163: the shared error text. */
+    public static String unboundOutputMessage(String method) {
+        return "method '" + method + "' declares a raw or data output on a path that reaches no addOutput(): such an output does "
+            + "not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied "
+            + "by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under "
+            + "every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. "
+            + "Calling addOutput() on the path fixes it only in a "
+            + "contract that also has a method with a compiler-made continuation";
+    }
+
+    /** D18 / D27 / F-0163 verdict of a method, in that order of precedence. */
+    enum Verdict { NONE, DROPPED, DEAD_WRITE, UNBOUND_OUTPUT }
 
     static Verdict verdict(int states) {
         if (dropped(states)) return Verdict.DROPPED;
@@ -91,13 +102,19 @@ public final class ContinuationRules {
      * D18 + D27, per path, in a method that declares a state output somewhere
      * (any addOutput / addRawOutput, so it gets no auto-continuation): DROPPED
      * when some path writes state without reaching an addOutput, else
-     * DEAD_WRITE when some path writes state after its last addOutput.
+     * DEAD_WRITE when some path writes state after its last addOutput; else
+     * (F-0163) UNBOUND_OUTPUT when some path declares a raw or data output and
+     * reaches no addOutput.
      */
     static Verdict continuationVerdict(MethodNode m, ContractNode contract) {
         if (!AnfLower.methodHasAddOutput(m, contract)) return Verdict.NONE;
-        SourcePaths p = new SourcePaths(contract);
+        SourcePaths p = new SourcePaths(contract, false);
         p.prepare(m.body());
-        return verdict(p.exits(m.body()));
+        Verdict v = verdict(p.exits(m.body()));
+        if (v != Verdict.NONE) return v;
+        SourcePaths u = new SourcePaths(contract, true);
+        u.prepare(m.body());
+        return dropped(u.exits(m.body())) ? Verdict.UNBOUND_OUTPUT : Verdict.NONE;
     }
 
     // ------------------------------------------------------------------
@@ -165,13 +182,19 @@ public final class ContinuationRules {
         private record Flow(int live, int returned) {}
 
         private final ContractNode contract;
+        /**
+         * F-0163: W marks a raw or data output instead of a state write, so
+         * {@code dropped} reads "such an output, and no addOutput".
+         */
+        private final boolean unbound;
         private final Set<String> mutable = new HashSet<>();
         private final Map<String, Integer> exits = new HashMap<>();
         /** Non-null while collecting the helpers a body calls whose exits are unknown. */
         private List<MethodNode> missing;
 
-        SourcePaths(ContractNode contract) {
+        SourcePaths(ContractNode contract, boolean unbound) {
             this.contract = contract;
+            this.unbound = unbound;
             for (PropertyNode p : contract.properties()) if (!p.readonly()) mutable.add(p.name());
         }
 
@@ -266,6 +289,7 @@ public final class ContinuationRules {
         }
 
         private boolean writesMutable(Expression target) {
+            if (unbound) return false;
             Expression t = target;
             while (t instanceof IndexAccessExpr ia) t = ia.object();
             return t instanceof PropertyAccessExpr pa && mutable.contains(pa.property());
@@ -286,7 +310,9 @@ public final class ContinuationRules {
                 int s = states;
                 if (call.callee() != null && !(call.callee() instanceof Identifier)) s = expr(call.callee(), s);
                 for (Expression a : call.args()) s = expr(a, s);
-                if (isAddOutputCallee(call.callee())) return addOutput(s);
+                if (isOutputCallee(call.callee(), "addOutput")) return addOutput(s);
+                if (unbound && (isOutputCallee(call.callee(), "addRawOutput")
+                        || isOutputCallee(call.callee(), "addDataOutput"))) return write(s);
                 MethodNode helper = AnfLower.lookupPrivateMethod(contract, calleeName(call.callee()));
                 if (helper == null) return s;
                 Integer ex = exits.get(helper.name());
@@ -312,13 +338,13 @@ public final class ContinuationRules {
             return states;
         }
 
-        /** {@code AnfLower.exprHasAddOutput}'s callee forms, addOutput only. */
-        private static boolean isAddOutputCallee(Expression callee) {
-            if (callee instanceof PropertyAccessExpr pa && pa.property().equals("addOutput")) return true;
+        /** {@code AnfLower.exprHasAddOutput}'s callee forms, for one intrinsic. */
+        private static boolean isOutputCallee(Expression callee, String intrinsic) {
+            if (callee instanceof PropertyAccessExpr pa && pa.property().equals(intrinsic)) return true;
             return callee instanceof MemberExpr me
                 && me.object() instanceof Identifier id
                 && "this".equals(id.name())
-                && me.property().equals("addOutput");
+                && me.property().equals(intrinsic);
         }
     }
 
@@ -445,7 +471,7 @@ public final class ContinuationRules {
         return out;
     }
 
-    private static List<Expression> childExpressions(Expression expr) {
+    static List<Expression> childExpressions(Expression expr) {
         List<Expression> out = new ArrayList<>();
         if (expr instanceof CallExpr c) {
             out.addAll(c.args());
@@ -484,8 +510,8 @@ public final class ContinuationRules {
      * a public method that declares an output (add_output / add_raw_output, at
      * any depth and through method_calls to private methods) and has a path
      * that reaches an update_prop but no add_output is refused with the source
-     * path's text. Called for StatefulSmartContract programs after the N-101
-     * scaffolding check.
+     * path's text. F-0163 is a second walk. Called for StatefulSmartContract programs after the
+     * N-101 scaffolding check.
      */
     static void checkIr(List<AnfMethod> methods) {
         Map<String, AnfMethod> privates = new HashMap<>();
@@ -501,13 +527,21 @@ public final class ContinuationRules {
             if (v == Verdict.DEAD_WRITE) {
                 throw new RuntimeException("IR validation: " + deadStateWriteMessage(m.name()));
             }
+            if (v == Verdict.UNBOUND_OUTPUT) {
+                throw new RuntimeException("IR validation: " + unboundOutputMessage(m.name()));
+            }
         }
     }
 
     private static Verdict irContinuationVerdict(AnfMethod method, Map<String, AnfMethod> privates) {
         if (!irDeclaresOutput(method, privates)) return Verdict.NONE;
-        Map<String, Integer> exits = irHelperExits(method, privates);
-        return verdict(irRun(method.body(), ZERO, privates, exits));
+        Verdict v = verdict(irExits(method, privates, false));
+        if (v != Verdict.NONE) return v;
+        return dropped(irExits(method, privates, true)) ? Verdict.UNBOUND_OUTPUT : Verdict.NONE;
+    }
+
+    private static int irExits(AnfMethod method, Map<String, AnfMethod> privates, boolean unbound) {
+        return irRun(method.body(), ZERO, privates, irHelperExits(method, privates, unbound), unbound);
     }
 
     /** Any add_output / add_raw_output at any depth, through method_calls (explicit work list). */
@@ -559,7 +593,8 @@ public final class ContinuationRules {
      * helper chains). A helper on the open path (a cycle) stays unresolved and
      * contributes {0}.
      */
-    private static Map<String, Integer> irHelperExits(AnfMethod method, Map<String, AnfMethod> privates) {
+    private static Map<String, Integer> irHelperExits(
+            AnfMethod method, Map<String, AnfMethod> privates, boolean unbound) {
         record Frame(AnfMethod helper, List<AnfMethod> todo) {}
         Map<String, Integer> exits = new HashMap<>();
         Set<String> open = new HashSet<>();
@@ -580,7 +615,7 @@ public final class ContinuationRules {
             } else {
                 stack.pop();
                 if (top.helper() != null) {
-                    exits.put(top.helper().name(), irRun(top.helper().body(), ZERO, privates, exits));
+                    exits.put(top.helper().name(), irRun(top.helper().body(), ZERO, privates, exits, unbound));
                     open.remove(top.helper().name());
                 }
             }
@@ -589,21 +624,23 @@ public final class ContinuationRules {
     }
 
     private static int irRun(
-            List<AnfBinding> bindings, int states, Map<String, AnfMethod> privates, Map<String, Integer> exits) {
+            List<AnfBinding> bindings, int states, Map<String, AnfMethod> privates, Map<String, Integer> exits,
+            boolean unbound) {
         int s = states;
         if (bindings == null) return s;
         for (AnfBinding b : bindings) {
             Object v = b.value();
-            if (v instanceof UpdateProp) s = write(s);
+            if (v instanceof UpdateProp) s = unbound ? s : write(s);
+            else if (v instanceof AddRawOutput || v instanceof AddDataOutput) s = unbound ? write(s) : s;
             else if (v instanceof AddOutput) s = addOutput(s);
             else if (v instanceof MethodCall mc) {
                 if (privates.containsKey(mc.method())) s = compose(s, exits.getOrDefault(mc.method(), ZERO));
             } else if (v instanceof If iff) {
-                int t = iff.thenBranch() != null ? irRun(iff.thenBranch(), s, privates, exits) : s;
-                int e = iff.elseBranch() != null ? irRun(iff.elseBranch(), s, privates, exits) : s;
+                int t = iff.thenBranch() != null ? irRun(iff.thenBranch(), s, privates, exits, unbound) : s;
+                int e = iff.elseBranch() != null ? irRun(iff.elseBranch(), s, privates, exits, unbound) : s;
                 s = t | e;
             } else if (v instanceof Loop lp) {
-                if (lp.body() != null) s |= irRun(lp.body(), s, privates, exits);
+                if (lp.body() != null) s |= irRun(lp.body(), s, privates, exits, unbound);
             }
         }
         return s;

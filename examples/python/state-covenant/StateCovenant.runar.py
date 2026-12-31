@@ -16,10 +16,17 @@ State fields (persisted across UTXO spends via OP_PUSH_TX):
 Readonly property (baked into locking script at compile time):
   - verifying_key_hash: commitment to the proof system's verifying key;
     also used as the expected Merkle root for commitment verification
+
+Only the owner can advance the state: advance_state needs a signature by the owner key. The proof elements and
+the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+vouches for it.
+
+THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+put in another state root.
 """
 
 from runar import (
-    StatefulSmartContract, Bigint, ByteString, Readonly,
+    StatefulSmartContract, PubKey, Sig, check_sig, Bigint, ByteString, Readonly,
     public, assert_,
     bb_field_mul, merkle_root_sha256, hash256, cat,
 )
@@ -31,17 +38,20 @@ class StateCovenant(StatefulSmartContract):
     state_root: ByteString
     block_number: Bigint
     verifying_key_hash: Readonly[ByteString]
+    owner: Readonly[PubKey]
 
     def __init__(self, state_root: ByteString, block_number: Bigint,
-                 verifying_key_hash: ByteString):
-        super().__init__(state_root, block_number, verifying_key_hash)
+                 verifying_key_hash: ByteString, owner: PubKey):
+        super().__init__(state_root, block_number, verifying_key_hash, owner)
         self.state_root = state_root
         self.block_number = block_number
         self.verifying_key_hash = verifying_key_hash
+        self.owner = owner
 
     @public
     def advance_state(
         self,
+        sig: Sig,
         new_state_root: ByteString,
         new_block_number: Bigint,
         batch_data_hash: ByteString,
@@ -55,6 +65,9 @@ class StateCovenant(StatefulSmartContract):
     ):
         """Advance the covenant state. Verifies proof data and updates state
         root and block number."""
+        # Only the owner can advance the state.
+        assert_(check_sig(sig, self.owner))
+
         # 1. Block number must strictly increase
         assert_(new_block_number > self.block_number)
 

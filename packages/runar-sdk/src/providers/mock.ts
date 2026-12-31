@@ -11,6 +11,7 @@ import type { TransactionData, UTXO } from '../types.js';
 import { InputLimits } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit } from '../errors.js';
 import { buildP2PKHScript } from '../script-utils.js';
+import { assertFeeRate } from '../deployment.js';
 
 /**
  * Deep-review finding C8 (part 2): offline validation of a transaction's
@@ -35,8 +36,12 @@ import { buildP2PKHScript } from '../script-utils.js';
  * assembly and issue #107's broadcaster-injection tests use) — an input that
  * carries neither can never match a known outpoint. */
 function inputOutpointKey(input: Transaction['inputs'][number]): string {
-  const txid = input.sourceTXID ?? input.sourceTransaction?.id('hex');
-  return `${txid}:${input.sourceOutputIndex}`;
+  return `${inputTxid(input)}:${input.sourceOutputIndex}`;
+}
+
+/** The txid an input spends: its `sourceTXID`, or its `sourceTransaction`'s. */
+function inputTxid(input: Transaction['inputs'][number]): string | undefined {
+  return input.sourceTXID ?? input.sourceTransaction?.id('hex');
 }
 
 function validateBroadcastTx(
@@ -86,7 +91,7 @@ function validateBroadcastTx(
     try {
       // F-0148: plus NULLFAIL, which plain `Spend` skips (see nullfail-spend.ts).
       const spend = new NullFailSpend({
-        sourceTXID: input.sourceTXID!,
+        sourceTXID: inputTxid(input)!,
         sourceOutputIndex: input.sourceOutputIndex,
         sourceSatoshis: known.satoshis,
         lockingScript: LockingScript.fromHex(known.script),
@@ -202,7 +207,11 @@ function validateBroadcastTx(
           skipped,
         };
       }
-    } else if (totalOut > totalKnownIn) {
+    }
+
+    // Conservation, whatever the fee floor decided: a bad `feeRate` must not
+    // switch it off (F-0460).
+    if (totalOut > totalKnownIn) {
       return {
         valid: false,
         error: `underfunded: outputs (${totalOut} sats) exceed known inputs (${totalKnownIn} sats)`,
@@ -591,6 +600,7 @@ export class MockProvider implements Provider {
 
   /** Set the fee rate returned by getFeeRate() (for testing). */
   setFeeRate(rate: number): void {
+    assertFeeRate(rate);
     this.feeRate = rate;
   }
 }

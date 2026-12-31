@@ -7,18 +7,18 @@ import type { SignedEnvelope } from '../envelope.js';
 // ---------------------------------------------------------------------------
 // GK-BUG-009: the payload's own nonce / expiresAt must be a JSON INTEGER TOKEN
 // (optional '-', then 0 or a non-zero digit and digits; no '.', no exponent,
-// inside the signed 64-bit range, not a boolean). Anything else is
+// not a boolean), and since F-0056 no larger than 2^53-1. Anything else is
 // envelope-mismatch in all seven tiers.
 //
 // JSON.parse erases the token spelling (1.0, 1e0 and 1 all become the number
 // 1), so TS decides this on the payload TEXT, the way R-115 / R-260 do. The
 // cross-tier vectors live in conformance/sdk-envelope/fixtures.json
 // (rejection_vectors it1..it8); this file pins the scanner's own edge cases:
-// key escapes, duplicate keys, whitespace, nesting, and the i64 boundary.
+// key escapes, duplicate keys, whitespace, nesting, and the size limit.
 //
 // Test proves: verifyEnvelope's step 4 reads the same top-level member
 // JSON.parse reads and rejects every non-integer spelling of it, and accepts
-// an integer token at the i64 boundary. Every envelope is validly signed for
+// an integer token at the limit. Every envelope is validly signed for
 // its exact payload text, so a wrong accept shows as ok:true, not bad-sig.
 // Test does not prove: the other six tiers (fixture replay in each tier's
 // interop test does that).
@@ -59,8 +59,8 @@ describe('GK-BUG-009: inner nonce/expiresAt must be a JSON integer token', () =>
     expect(r.ok, `reason=${r.reason}`).toBe(true);
   });
 
-  it('accepts the i64 maximum as an integer token (boundary control)', () => {
-    const tok = '9223372036854775807';
+  it('accepts 2^53-1 as an integer token (boundary control)', () => {
+    const tok = '9007199254740991';
     const r = verifyEnvelope({
       envelope: signed(`{"expiresAt":${EXP},"nonce":${tok}}`, Number(tok), EXP),
       nowMs: NOW,
@@ -68,11 +68,11 @@ describe('GK-BUG-009: inner nonce/expiresAt must be a JSON integer token', () =>
     expect(r.ok, `reason=${r.reason}`).toBe(true);
   });
 
-  it('rejects an integer token one past the i64 maximum', () => {
-    // JSON.parse rounds both 2^63-1 and 2^63 to the same double, so only the
-    // token range check can tell them apart.
+  it.each(['9007199254740992', '9223372036854775807', '9223372036854775808'])('rejects the integer token %s', (tok) => {
+    // The outer value equals what JSON.parse reads, so only the check on the
+    // token text refuses it.
     const r = verifyEnvelope({
-      envelope: signed(`{"expiresAt":${EXP},"nonce":9223372036854775808}`, Number('9223372036854775807'), EXP),
+      envelope: signed(`{"expiresAt":${EXP},"nonce":${tok}}`, Number(tok), EXP),
       nowMs: NOW,
     });
     expect(r.ok).toBe(false);

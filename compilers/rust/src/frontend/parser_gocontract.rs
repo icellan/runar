@@ -63,9 +63,8 @@ pub fn parse_go_contract(source: &str, file_name: Option<&str>) -> ParseResult {
             source_size_err: Some(sse),
         };
     }
-    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-    // allowed on this surface).
-    if let Some(r) = super::parser::separator_guard_result(source) {
+    // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+    if let Some(r) = super::parser::lone_cr_guard_result(source) {
         return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
@@ -124,6 +123,41 @@ pub(crate) fn go_receiver_shadow_message(name: &str, receiver: &str) -> String {
     )
 }
 
+/// F-0271 / F-0278 / F-0280 — the type of an array composite literal is
+/// checked against its elements, then dropped (`ArrayLiteral` holds the
+/// elements only). Every tier's .runar.go parser emits these verbatim (TS
+/// reference: goArrayLiteral*Message in 01-parse-go.ts).
+fn go_array_literal_count_message(declared: &BigInt, listed: usize) -> String {
+    format!(
+        "array literal type declares length {} but the literal lists {}; \
+         list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)",
+        declared, listed
+    )
+}
+
+const GO_ARRAY_LITERAL_NESTING_MESSAGE: &str =
+    "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal";
+
+fn go_array_literal_element_type_message(spelled: &str) -> String {
+    format!("unsupported array literal element type '{}' in .runar.go source", spelled)
+}
+
+/// The first mismatch between a composite literal's elements and the lengths
+/// its type declares, outermost first (`None`: `[]T` gives no length).
+fn go_array_literal_mismatch(elements: &[Expression], dims: &[Option<BigInt>]) -> Option<String> {
+    if let Some(declared) = &dims[0] {
+        if *declared != BigInt::from(elements.len()) {
+            return Some(go_array_literal_count_message(declared, elements.len()));
+        }
+    }
+    elements.iter().find_map(|el| match el {
+        Expression::ArrayLiteral { elements: inner } if dims.len() > 1 => go_array_literal_mismatch(inner, &dims[1..]),
+        Expression::ArrayLiteral { .. } => Some(GO_ARRAY_LITERAL_NESTING_MESSAGE.to_string()),
+        _ if dims.len() > 1 => Some(GO_ARRAY_LITERAL_NESTING_MESSAGE.to_string()),
+        _ => None,
+    })
+}
+
 /// F-0743 — every tier's .runar.go parser emits this verbatim (TS reference:
 /// goElseNewlineMessage in 01-parse-go.ts).
 pub(crate) fn go_else_newline_message() -> String {
@@ -140,6 +174,17 @@ pub(crate) fn go_second_base_message(first: &str, second: &str) -> String {
         "a second Rúnar base embedding 'runar.{}' (after 'runar.{}'); \
          a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract",
         second, first
+    )
+}
+
+/// F-0273 — every tier's .runar.go parser emits this verbatim.
+const GO_EMBEDDED_FIELD: &str = "embedded field in a contract struct is not supported in .runar.go source; embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar";
+
+/// F-0273 — every tier's .runar.go parser emits this verbatim at a pointer
+/// embedding of a base (TS reference: goPointerBaseMessage in 01-parse-go.ts).
+pub(crate) fn go_pointer_base_message(base: &str) -> String {
+    format!(
+        "pointer embedding '*runar.{base}' is not supported in .runar.go source; embed the base by value: runar.{base}"
     )
 }
 
@@ -374,30 +419,25 @@ struct Token {
     /// N-435: double-quoted `StringLit` only -- the Go string's bytes (literal
     /// text UTF-8 encoded, a `\xNN` escape the single byte NN).
     raw: Option<Vec<u8>>,
+    /// Whether a `StringLit` was written in double quotes, not backquotes.
+    quoted: bool,
 }
 
 // ---------------------------------------------------------------------------
 // Tokenizer
 // ---------------------------------------------------------------------------
 
-/// N-093: the comma-separated options of a struct tag's `runar` key (the
-/// first match of `(?:^|\s)runar:"([^"]*)"`), trimmed; empty when there is no
-/// such key. Mirrors the TS reference (01-parse-go.ts).
-fn runar_tag_options(tag: &str) -> Vec<String> {
-    let key = "runar:\"";
-    let mut from = 0;
-    while let Some(rel) = tag[from..].find(key) {
-        let at = from + rel;
-        let boundary = at == 0 || tag[..at].chars().next_back().is_some_and(char::is_whitespace);
-        if boundary {
-            let rest = &tag[at + key.len()..];
-            if let Some(end) = rest.find('"') {
-                return rest[..end].split(',').map(|o| o.trim().to_string()).collect();
-            }
-        }
-        from = at + 1;
+/// F-0425: the options of a contract field's struct tag (N-093), or `None` when
+/// the tag is anything but one `runar:"..."` key with known options. A
+/// misspelled key or option used to be dropped, which made the field mutable
+/// state. Mirrors the TS reference (01-parse-go.ts).
+fn runar_tag_options(tag: &str) -> Option<Vec<&str>> {
+    let value = tag.trim().strip_prefix("runar:\"")?.strip_suffix('"')?;
+    if value.trim().is_empty() {
+        return Some(Vec::new()); // `runar:""` spells a mutable field
     }
-    Vec::new()
+    let options: Vec<&str> = value.split(',').map(str::trim).collect();
+    options.iter().all(|o| matches!(*o, "readonly" | "embedAlways")).then_some(options)
 }
 
 /// N-093: a Go DSL directive comment `//runar:<name> <args>` (Go's own `//go:`
@@ -601,7 +641,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
             // the CR-free text too.
             let val = val.replace('\r', "");
             let raw = Some(val.clone().into_bytes());
-            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw });
+            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw, quoted: false });
             continue;
         }
 
@@ -638,7 +678,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
             if let Some(msg) = esc_err {
                 errors.push(lex_error(&msg, file, l, c - 1));
             }
-            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw: Some(raw) });
+            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw: Some(raw), quoted: true });
             continue;
         }
 
@@ -651,7 +691,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 _ => None,
             };
             if let Some(t) = tok {
-                tokens.push(Token { typ: t, line: l, col: c, raw: None });
+                tokens.push(Token { typ: t, line: l, col: c, raw: None, quoted: false });
                 pos += 3;
                 col += 3;
                 continue;
@@ -684,7 +724,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 _ => None,
             };
             if let Some(t) = tok {
-                tokens.push(Token { typ: t, line: l, col: c, raw: None });
+                tokens.push(Token { typ: t, line: l, col: c, raw: None, quoted: false });
                 pos += 2;
                 col += 2;
                 continue;
@@ -719,7 +759,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
             _ => None,
         };
         if let Some(t) = single {
-            tokens.push(Token { typ: t, line: l, col: c, raw: None });
+            tokens.push(Token { typ: t, line: l, col: c, raw: None, quoted: false });
             pos += 1;
             col += 1;
             continue;
@@ -739,7 +779,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                     BigInt::from(0)
                 }
             };
-            tokens.push(Token { typ: TokenType::Number(n), line: l, col: c, raw: None });
+            tokens.push(Token { typ: TokenType::Number(n), line: l, col: c, raw: None, quoted: false });
             continue;
         }
 
@@ -769,7 +809,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 "false" => TokenType::False,
                 _ => TokenType::Ident(val),
             };
-            tokens.push(Token { typ: tok, line: l, col: c, raw: None });
+            tokens.push(Token { typ: tok, line: l, col: c, raw: None, quoted: false });
             continue;
         }
 
@@ -780,7 +820,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
         col += 1;
     }
 
-    tokens.push(Token { typ: TokenType::Eof, line, col, raw: None });
+    tokens.push(Token { typ: TokenType::Eof, line, col, raw: None, quoted: false });
     tokens
 }
 
@@ -1274,19 +1314,15 @@ impl<'a> GoParser<'a> {
                                 continue;
                             }
                         }
-                        // Not a Rúnar contract struct, restore position
-                        self.pos = saved_pos;
-                        self.advance(); // skip 'type'
-                    } else {
-                        self.pos = saved_pos;
-                        self.advance();
                     }
-                } else {
-                    self.pos = saved_pos;
-                    self.advance();
                 }
-            } else {
-                self.advance();
+                // Not a Rúnar contract struct: ignore the whole declaration.
+                self.pos = saved_pos;
+                self.skip_ignored_decl();
+            } else if matches!(self.current().typ, TokenType::Const | TokenType::Var) {
+                self.skip_ignored_decl();
+            } else if !matches!(self.current().typ, TokenType::Eof) {
+                self.refuse_non_declaration();
             }
         }
 
@@ -1310,6 +1346,12 @@ impl<'a> GoParser<'a> {
                         None,
                     ));
                 }
+                _ if method.name == "init" && go_name != "init" && method.params.is_empty() => {
+                    self.errors.push(Diagnostic::error(
+                        super::constructor_writes::INIT_EXPORTED_MESSAGE,
+                        Some(method.source_location.clone()),
+                    ));
+                }
                 _ => raw_methods.push(method),
             }
         }
@@ -1322,14 +1364,16 @@ impl<'a> GoParser<'a> {
                 for stmt in &m.body {
                     if let Statement::Assignment { target, value, .. } = stmt {
                         if let Expression::PropertyAccess { property, .. } = target {
-                            for prop in properties.iter_mut() {
-                                if &prop.name == property {
-                                    prop.initializer = Some(value.clone());
-                                    break;
-                                }
+                            if let Some(prop) = properties.iter_mut().find(|p| &p.name == property) {
+                                prop.initializer = Some(value.clone());
+                                continue;
                             }
                         }
                     }
+                    self.errors.push(Diagnostic::error(
+                        super::constructor_writes::INIT_STATEMENT_MESSAGE,
+                        Some(stmt.source_location().clone()),
+                    ));
                 }
             } else {
                 final_methods.push(m);
@@ -1391,6 +1435,108 @@ impl<'a> GoParser<'a> {
         })
     }
 
+    /// F-0256: consume one package-scope `const` / `var` / non-contract `type`
+    /// declaration, up to a `;` or a line break where Go inserts one. A
+    /// declaration that starts inside it means that it is unfinished: that is
+    /// refused, or the declaration would vanish with it.
+    fn skip_ignored_decl(&mut self) {
+        let first = self.advance(); // const / var / type
+        let mut prev = first.clone();
+        let mut depth = 0usize;
+        loop {
+            let tok = self.current().clone();
+            let complete = matches!(prev.typ,
+                TokenType::Ident(_) | TokenType::Number(_) | TokenType::StringLit(_) | TokenType::True | TokenType::False
+                | TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
+            if depth == 0 && complete && tok.line > prev.line {
+                return;
+            }
+            let closes = matches!(tok.typ, TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
+            if matches!(tok.typ, TokenType::Eof) || (depth == 0 && (closes || matches!(tok.typ, TokenType::Semi))) {
+                if depth > 0 || !complete {
+                    self.refuse_unfinished_decl(&first);
+                }
+                return;
+            }
+            if self.starts_func_decl()
+                || (depth == 0
+                    && matches!(tok.typ, TokenType::Type | TokenType::Const | TokenType::Var | TokenType::Import | TokenType::Package))
+            {
+                self.refuse_unfinished_decl(&first);
+                return;
+            }
+            match tok.typ {
+                TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+                _ if closes => depth -= 1,
+                _ => {}
+            }
+            prev = self.advance();
+        }
+    }
+
+    /// F-0256: at `func Name` or `func (...) Name(`, which only a declaration
+    /// has.
+    fn starts_func_decl(&self) -> bool {
+        if !matches!(self.current().typ, TokenType::Func) {
+            return false;
+        }
+        let typ = |i: usize| self.tokens.get(i).map(|t| &t.typ);
+        let mut i = self.pos + 1;
+        if !matches!(typ(i), Some(TokenType::LParen)) {
+            return matches!(typ(i), Some(TokenType::Ident(_)));
+        }
+        let mut depth = 0usize;
+        loop {
+            match typ(i) {
+                None | Some(TokenType::Eof) => return false,
+                Some(TokenType::LParen) => depth += 1,
+                Some(TokenType::RParen) => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                return matches!(typ(i), Some(TokenType::Ident(_))) && matches!(typ(i + 1), Some(TokenType::LParen));
+            }
+        }
+    }
+
+    fn refuse_unfinished_decl(&mut self, first: &Token) {
+        let msg = format!(
+            "unexpected {} in the {} declaration at line {}",
+            self.current_text(),
+            format!("{:?}", first.typ).to_lowercase(),
+            first.line
+        );
+        let loc = self.loc();
+        self.errors.push(Diagnostic::error(msg, Some(loc)));
+    }
+
+    /// The current token as diagnostics name it.
+    fn current_text(&self) -> String {
+        match &self.current().typ {
+            TokenType::Ident(name) => name.clone(),
+            other => format!("{:?}", other),
+        }
+    }
+
+    /// F-0256: the current token begins no top-level declaration. Report it,
+    /// as go/parser does, and resume at the next declaration keyword. It used
+    /// to be skipped silently, so a stray `}` ended a method early and the
+    /// statements after it, a signature check included, vanished.
+    fn refuse_non_declaration(&mut self) {
+        let found = self.current_text();
+        self.errors.push(Diagnostic::error(
+            format!("expected declaration, found {}", found),
+            Some(self.loc()),
+        ));
+        while !matches!(
+            self.current().typ,
+            TokenType::Func | TokenType::Type | TokenType::Const | TokenType::Var | TokenType::Eof
+        ) {
+            self.advance();
+        }
+    }
+
     // ---------------------------------------------------------------------------
     // Import skipping
     // ---------------------------------------------------------------------------
@@ -1436,10 +1582,102 @@ impl<'a> GoParser<'a> {
     // Struct body parsing
     // ---------------------------------------------------------------------------
 
+    /// F-0273: the base at `*runar.<base>`, or None.
+    fn pointer_base(&self) -> Option<String> {
+        let typ = |i: usize| self.tokens.get(self.pos + i).map(|t| &t.typ);
+        match (typ(0), typ(1), typ(2), typ(3)) {
+            (Some(TokenType::Star), Some(TokenType::Ident(pkg)), Some(TokenType::Dot), Some(TokenType::Ident(base)))
+                if pkg == "runar" && matches!(base.as_str(), "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract") =>
+            {
+                Some(base.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// F-0273: refuse every embedded field of a contract struct that is not
+    /// exactly `runar.<Base>` by value. A stateful base under a second import
+    /// name compiled as a stateless contract. The parser is at the first token
+    /// of the body and does not move. A struct without a base is left alone: it
+    /// is not the contract (F-010).
+    fn refuse_other_embeds(&mut self) {
+        use TokenType as T;
+        let toks = &self.tokens;
+        let typ = |i: usize| toks.get(i).map_or(&T::Eof, |t| &t.typ);
+        // A field ends where Go puts a `;`: at the line break after such a token.
+        let breaks = |i: usize| {
+            i < toks.len()
+                && toks[i].line > toks[i - 1].line
+                && matches!(typ(i - 1), T::Ident(_) | T::Number(_) | T::StringLit(_) | T::True | T::False | T::RParen | T::RBracket | T::RBrace)
+        };
+        let ends = |i: usize| matches!(typ(i), T::Eof | T::Semi | T::RBrace | T::StringLit(_)) || breaks(i);
+        let is_base = |i: usize| {
+            matches!(typ(i), T::Ident(p) if p == "runar")
+                && matches!(typ(i + 1), T::Dot)
+                && matches!(typ(i + 2), T::Ident(b) if matches!(b.as_str(), "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract"))
+        };
+        let mut refused: Vec<(usize, usize)> = Vec::new();
+        let mut has_base = false;
+        let mut i = self.pos;
+        while !matches!(typ(i), T::RBrace | T::Eof) {
+            let embedded = match typ(i) {
+                T::Semi => {
+                    i += 1;
+                    continue;
+                }
+                T::StringLit(_) => false, // the tag of an embedded base
+                T::Star if is_base(i + 1) => {
+                    has_base = true;
+                    false // go_pointer_base_message
+                }
+                T::Ident(_) if matches!(typ(i + 1), T::Dot) => {
+                    has_base |= is_base(i);
+                    !is_base(i) || !ends(i + 3)
+                }
+                T::Ident(_) => {
+                    // `Name[int]` is embedded, `Name [2]int` is not.
+                    let mut end = i + 1;
+                    if matches!(typ(end), T::LBracket) && !breaks(end) {
+                        while !matches!(typ(end), T::RBracket | T::RBrace | T::Eof) {
+                            end += 1;
+                        }
+                        if matches!(typ(end), T::RBracket) {
+                            end += 1;
+                        }
+                    }
+                    ends(end)
+                }
+                _ => true, // no field at all
+            };
+            if embedded {
+                refused.push((toks[i].line, toks[i].col));
+            }
+            let mut depth = 0i64;
+            while !matches!(typ(i), T::Eof) {
+                has_base |= embedded && is_base(i); // `(runar.<Base>)`
+                match typ(i) {
+                    T::LParen | T::LBracket | T::LBrace => depth += 1,
+                    T::RParen | T::RBracket | T::RBrace => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+                if depth <= 0 && (matches!(typ(i), T::Semi | T::RBrace | T::Eof) || breaks(i)) {
+                    break;
+                }
+            }
+        }
+        if has_base {
+            for (line, column) in refused {
+                self.errors.push(Diagnostic::error(GO_EMBEDDED_FIELD, Some(SourceLocation { file: self.file.clone(), line, column })));
+            }
+        }
+    }
+
     /// Parse `{ ... }` struct body. Returns (Option<parentClass>, Vec<PropertyNode>).
     /// Returns (None, _) if no runar.SmartContract embed is found.
     fn parse_struct_body(&mut self) -> (Option<String>, Vec<PropertyNode>) {
         self.expect_tok(&TokenType::LBrace);
+        self.refuse_other_embeds();
 
         let mut parent_class: Option<String> = None;
         let mut properties: Vec<PropertyNode> = Vec::new();
@@ -1460,6 +1698,19 @@ impl<'a> GoParser<'a> {
 
             let line = self.current().line;
             let col_start = self.current().col;
+
+            // F-0273: a pointer embedding of a base is refused, not read as the
+            // base with its `*` skipped. It counts as the base from here on, so
+            // the refusal is the only diagnostic for it.
+            if let Some(base) = self.pointer_base() {
+                self.errors.push(Diagnostic::error(
+                    go_pointer_base_message(&base),
+                    Some(SourceLocation { file: self.file.clone(), line, column: col_start }),
+                ));
+                self.pos += 4;
+                parent_class = Some(base);
+                continue;
+            }
 
             // Try to read the first identifier
             let first_name = if let TokenType::Ident(n) = self.current().typ.clone() {
@@ -1535,10 +1786,24 @@ impl<'a> GoParser<'a> {
             let mut readonly = false;
             let mut embed_always = false;
             if let TokenType::StringLit(tag) = self.current().typ.clone() {
+                let loc = SourceLocation { file: self.file.clone(), line: self.current().line, column: self.current().col };
+                let quoted = self.current().quoted;
                 self.advance();
-                let options = runar_tag_options(&tag);
-                readonly = options.iter().any(|o| o == "readonly");
-                embed_always = options.iter().any(|o| o == "embedAlways");
+                match runar_tag_options(&tag) {
+                    // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                    _ if quoted => self.errors.push(Diagnostic::error(
+                        "unsupported struct tag: a contract field's tag must be written in backquotes",
+                        Some(loc),
+                    )),
+                    Some(options) => {
+                        readonly = options.contains(&"readonly");
+                        embed_always = options.contains(&"embedAlways");
+                    }
+                    None => self.errors.push(Diagnostic::error(
+                        format!("unsupported struct tag `{tag}` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)"),
+                        Some(loc),
+                    )),
+                }
             }
 
             let loc = SourceLocation { file: self.file.clone(), line, column: col_start };
@@ -2160,12 +2425,22 @@ impl<'a> GoParser<'a> {
 
     fn parse_ident_statement(&mut self, loc: SourceLocation) -> Option<Statement> {
         let lhs_tok = self.current().typ.clone();
+        let lhs_pos = self.pos;
         // Parse the left-hand side expression
         let lhs = self.parse_expr()?;
 
         match self.current().typ.clone() {
             TokenType::ColonEq => {
                 // name := expr
+                // F-0718: only a name may stand on the left. `c.Count := x`
+                // became a declaration with an empty name, dropping the state
+                // write.
+                if self.pos != lhs_pos + 1 {
+                    self.errors.push(Diagnostic::error(
+                        "the left side of := must be an identifier",
+                        Some(loc.clone()),
+                    ));
+                }
                 self.advance();
                 let rhs = self.parse_expr()?;
                 let name = if let Expression::Identifier { name, .. } = &lhs {
@@ -2805,38 +3080,41 @@ impl<'a> GoParser<'a> {
                 //      from the brace body so all 7 tiers lower to identical
                 //      Stack IR.
                 let saved = self.pos;
+                let lit_loc = self.loc();
                 self.advance(); // consume '['
                 // Try to detect composite literal: `[ <number>? ] <type>+ {`.
                 let known_miss = matches!(self.composite_miss, Some((start, end)) if saved >= start && saved < end);
                 if !known_miss && matches!(self.current().typ, TokenType::Number(_) | TokenType::RBracket) {
-                    if matches!(self.current().typ, TokenType::Number(_)) {
-                        self.advance();
-                    }
+                    let mut dims = vec![self.take_go_array_dim()];
                     if matches!(self.current().typ, TokenType::RBracket) {
                         self.advance(); // consume ']'
                         // Consume any additional `[N]` dims for multi-dim arrays.
                         while matches!(self.current().typ, TokenType::LBracket) {
                             let dim_saved = self.pos;
                             self.advance();
-                            if matches!(self.current().typ, TokenType::Number(_)) {
-                                self.advance();
-                            }
+                            let dim = self.take_go_array_dim();
                             if !matches!(self.current().typ, TokenType::RBracket) {
                                 self.pos = dim_saved;
                                 break;
                             }
                             self.advance();
+                            dims.push(dim);
                         }
                         let dims_end = self.pos;
                         // Consume the element type: `runar.Foo`, `Foo`, or `*Foo`.
+                        let mut spelled = String::new();
                         if matches!(self.current().typ, TokenType::Star) {
+                            spelled.push('*');
                             self.advance();
                         }
-                        if matches!(self.current().typ, TokenType::Ident(_)) {
+                        if let TokenType::Ident(name) = self.current().typ.clone() {
+                            spelled.push_str(&name);
                             self.advance();
                             while matches!(self.current().typ, TokenType::Dot) {
+                                spelled.push('.');
                                 self.advance();
-                                if matches!(self.current().typ, TokenType::Ident(_)) {
+                                if let TokenType::Ident(name) = self.current().typ.clone() {
+                                    spelled.push_str(&name);
                                     self.advance();
                                 } else {
                                     break;
@@ -2844,7 +3122,22 @@ impl<'a> GoParser<'a> {
                             }
                         }
                         if matches!(self.current().typ, TokenType::LBrace) {
-                            return Some(self.parse_go_brace_literal());
+                            let lit = self.parse_go_brace_literal();
+                            let elem = map_go_type(spelled.strip_prefix("runar.").unwrap_or(&spelled));
+                            // `int64` and `bool` are Go's own; the runar package has neither.
+                            let problem = if !matches!(elem, TypeNode::Primitive(_))
+                                || matches!(spelled.as_str(), "runar.int64" | "runar.bool")
+                            {
+                                Some(go_array_literal_element_type_message(&spelled))
+                            } else if let Expression::ArrayLiteral { elements } = &lit {
+                                go_array_literal_mismatch(elements, &dims)
+                            } else {
+                                None
+                            };
+                            if let Some(msg) = problem {
+                                self.errors.push(Diagnostic::error(msg, Some(lit_loc)));
+                            }
+                            return Some(lit);
                         }
                         self.composite_miss = Some((saved, dims_end));
                     }
@@ -3055,6 +3348,13 @@ impl<'a> GoParser<'a> {
 
             _ => None,
         }
+    }
+
+    /// The length in a composite literal's `[N]`, consumed; `None` for `[]`.
+    fn take_go_array_dim(&mut self) -> Option<BigInt> {
+        let TokenType::Number(n) = self.current().typ.clone() else { return None };
+        self.advance();
+        Some(n)
     }
 
     /// Parse a Go composite-literal body `{e, e, …}`. Each element may

@@ -36,7 +36,7 @@ pub const Value = union(enum) {
 // canonicalJson
 // ---------------------------------------------------------------------------
 
-pub const CanonicalError = error{ NonFiniteNumber, OutOfMemory, LoneSurrogate, InvalidUtf8, DuplicateObjectKey, NestingTooDeep, StringTooLarge, OutputTooLarge };
+pub const CanonicalError = error{ NonFiniteNumber, OutOfMemory, LoneSurrogate, InvalidUtf8, DuplicateObjectKey, NestingTooDeep, StringTooLarge, OutputTooLarge, UnsafeInteger };
 
 /// Bounds the nesting `canonicalJson` will EMIT: the number of containers
 /// enclosing a value, 1-based, outermost = 1. 100 is accepted, 101 is rejected.
@@ -55,13 +55,50 @@ pub const CanonicalError = error{ NonFiniteNumber, OutOfMemory, LoneSurrogate, I
 pub const MAX_WIRE_NESTING: usize = 100;
 
 /// Serialize `value` to RFC 8785 / JCS canonical JSON. Caller owns result.
+/// An integer outside -(2^53-1)..2^53-1 is error.UnsafeInteger: pass a larger
+/// value as a string (F-0056).
 pub fn canonicalJson(allocator: std.mem.Allocator, value: Value) ![]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(allocator);
     try canonicalAppend(allocator, &buf, value, 1);
     // G3: total output guard, on the finished buffer.
     if (buf.items.len > MAX_ENVELOPE_PAYLOAD_BYTES) return error.OutputTooLarge;
+    if (hasUnsafeIntegerToken(buf.items)) return error.UnsafeInteger;
     return buf.toOwnedSlice(allocator);
+}
+
+/// Does JSON text hold an integer token outside -(2^53-1)..2^53-1 (I-JSON, RFC
+/// 7493 section 2.2)? An integer token is an optional '-' and digits, with no
+/// fraction and no exponent; digits inside a string do not count. The text must
+/// be valid JSON. F-0056.
+fn hasUnsafeIntegerToken(text: []const u8) bool {
+    const max_safe = "9007199254740991";
+    var i: usize = 0;
+    while (i < text.len) {
+        switch (text[i]) {
+            '"' => {
+                i += 1;
+                while (i < text.len and text[i] != '"') {
+                    i += if (text[i] == '\\') 2 else 1;
+                }
+                i += 1;
+            },
+            '-', '0'...'9' => {
+                if (text[i] == '-') i += 1;
+                const start = i;
+                while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+                const end = i;
+                while (i < text.len and std.mem.indexOfScalar(u8, "0123456789+-.eE", text[i]) != null) i += 1;
+                // A fraction or an exponent: not an integer token.
+                if (i > end) continue;
+                const digits = text[start..end];
+                if (digits.len > max_safe.len) return true;
+                if (digits.len == max_safe.len and std.mem.order(u8, digits, max_safe) == .gt) return true;
+            },
+            else => i += 1,
+        }
+    }
+    return false;
 }
 
 /// `depth` is the 1-based nesting level of the container being written
@@ -502,7 +539,7 @@ pub const MAX_ENVELOPE_FIELD_BYTES: usize = 4 * 1024 * 1024;
 ///
 /// 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
 /// so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-/// also far above what the wire needs: the deepest of the 211 checked-in
+/// also far above what the wire needs: the deepest of the 213 checked-in
 /// conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
 /// tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
 /// bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -630,11 +667,13 @@ pub fn verifyEnvelope(allocator: std.mem.Allocator, opts: VerifyEnvelopeOpts) !V
         },
     }
 
-    // 4. Inner nonce / expiresAt must match outer fields.
+    // 4. Inner nonce / expiresAt must match outer fields. F-0056: no integer
+    // anywhere in the payload may lie outside -(2^53-1)..2^53-1, where
+    // TypeScript reads a rounded value and the other tiers the exact one.
     const obj = parsed.value.object;
     const inner_nonce = readI64(obj.get("nonce"));
     const inner_expires = readI64(obj.get("expiresAt"));
-    if (inner_nonce == null or inner_expires == null
+    if (hasUnsafeIntegerToken(env.payload) or inner_nonce == null or inner_expires == null
         or inner_nonce.? != env.nonce or inner_expires.? != env.expiresAt)
     {
         return .{ .ok = false, .reason = .envelope_mismatch, .parsed = parsed };
@@ -675,8 +714,7 @@ pub fn verifyEnvelope(allocator: std.mem.Allocator, opts: VerifyEnvelopeOpts) !V
     return .{ .ok = true, .parsed = parsed };
 }
 
-/// GK-BUG-009: the inner nonce / expiresAt must be a JSON INTEGER TOKEN in
-/// i64 range. std.json gives `.integer` for exactly that, `.float` for any
+/// GK-BUG-009: the inner nonce / expiresAt must be a JSON INTEGER TOKEN. std.json gives `.integer` for exactly that, `.float` for any
 /// '.' / exponent token and `.number_string` past i64 — so only `.integer`
 /// qualifies. The old `.float => @intFromFloat(f)` arm accepted 1.0 / 1.5 as 1
 /// and, for a float outside i64 (1e20), PANICKED (UB in ReleaseFast) on an

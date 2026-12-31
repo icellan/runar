@@ -23,7 +23,7 @@ module Runar
     # @param satoshis [Integer] value to lock in the contract output
     # @param change_address [String] Base58Check address or 40-char hex pubkey hash for change
     # @param change_script [String] pre-built change script hex (overrides change_address when present)
-    # @param fee_rate [Integer] satoshis per kilobyte (minimum 1)
+    # @param fee_rate [Integer] satoshis per kilobyte (0 is valid, negative raises)
     # @return [Array(String, Integer)] [tx_hex, input_count]
     def build_deploy_transaction(locking_script, utxos, satoshis, change_address,
                                  change_script = '', fee_rate: 100)
@@ -123,7 +123,7 @@ module Runar
     #
     # @param num_inputs [Integer] number of inputs
     # @param locking_script_byte_len [Integer] byte length of the locking script
-    # @param fee_rate [Integer] satoshis per kilobyte (minimum 1)
+    # @param fee_rate [Integer] satoshis per kilobyte (0 is valid, negative raises)
     # @param extra_input_bytes [Integer] serialized byte size of any NON-P2PKH
     #   inputs this fee must also cover (e.g. a contract/covenant input spent in
     #   the same tx). Defaults to 0 — pure-deploy and funding-only selection are
@@ -139,12 +139,25 @@ module Runar
     # @return [Integer] estimated fee in satoshis
     def estimate_deploy_fee(num_inputs, locking_script_byte_len, fee_rate = 100,
                             extra_input_bytes: 0, extra_output_bytes: 0)
-      rate               = [1, fee_rate].max
       inputs_size        = num_inputs * P2PKH_INPUT_SIZE + extra_input_bytes
       contract_out_size  = 8 + varint_byte_size(locking_script_byte_len) + locking_script_byte_len
       change_output_size = P2PKH_OUTPUT_SIZE
       tx_size            = TX_OVERHEAD + inputs_size + contract_out_size + extra_output_bytes + change_output_size
-      (tx_size * rate + 999) / 1000
+      fee_for_size(tx_size, fee_rate)
+    end
+
+    # +ceil(tx_size * fee_rate / 1000)+.
+    #
+    # @param tx_size [Integer] transaction size in bytes
+    # @param fee_rate [Numeric] satoshis per kilobyte; 0 is a valid rate
+    # @return [Integer] fee in satoshis
+    # @raise [ArgumentError] if the rate is negative, NaN or infinite
+    def fee_for_size(tx_size, fee_rate)
+      unless fee_rate.finite? && fee_rate >= 0
+        raise ArgumentError, "invalid fee rate #{fee_rate}: expected a finite non-negative number of sats/KB"
+      end
+
+      (tx_size * fee_rate / 1000r).ceil
     end
 
     # Build a standard P2PKH locking script.

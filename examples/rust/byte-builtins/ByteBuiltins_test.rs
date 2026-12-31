@@ -15,8 +15,10 @@
 //! it can be checked — by spending the compiled lock, in
 //! `packages/runar-rs/tests/mock_script_agreement.rs`.
 
-#[path = "ByteBuiltins.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "ByteBuiltins.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

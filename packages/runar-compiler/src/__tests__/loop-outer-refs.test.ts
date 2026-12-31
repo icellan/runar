@@ -294,4 +294,45 @@ describe('stack lowering: outer refs across unrolled loops', () => {
     expect(result.success).toBe(true);
     expect(result.scriptHex).toBe(NESTED_PLAIN_ACCUMULATOR_HEX);
   });
+
+  // F-0032: a local the body assigns WITHOUT reading it first. The body's last read
+  // consumed the live value, so the next lap and the code after the loop read an
+  // older one. Executed on @bsv/sdk Spend in all seven tiers by
+  // conformance/negatives/f0032-loop-local-value-execution-parity.test.ts.
+  it('a local assigned without being read first keeps its value', () => {
+    const source = `import { SmartContract, assert } from 'runar-lang';
+
+class LoopLocalKept extends SmartContract {
+  constructor() {
+    super();
+  }
+
+  public verify(step: bigint, eAcc: bigint, eSum: bigint) {
+    let acc = 0n;
+    let sum = 0n;
+    for (let i = 0n; i < 2n; i++) {
+      acc = step + i;
+      sum = sum + acc;
+    }
+    for (let i = 0n; i < 2n; i++) {
+      if (step > 0n) {
+        for (let j = 0n; j < 2n; j++) {
+          acc = step + j + 5n;
+        }
+      }
+      sum = sum + acc;
+    }
+    assert(acc === eAcc);
+    assert(sum === eSum);
+  }
+}
+`;
+    for (const disableConstantFolding of [true, false]) {
+      const result = compile(source, { fileName: 'LoopLocalKept.runar.ts', disableConstantFolding });
+      expect(result.success).toBe(true);
+      expect(result.scriptHex).toBe(
+        '00000055797c937b757c78935155797c937b757c789300557900a0630056797c9355935157797c9355936752797668547a75537a7893537a7551567900a0630057797c93559351587a7c93559367567a7552797668547a75547a75537a7893537a75547a7b7c9d7b9c77',
+      );
+    }
+  });
 });

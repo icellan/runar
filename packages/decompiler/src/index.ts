@@ -60,8 +60,13 @@ export interface DecompileOptions {
    * `OP_0` at those offsets as `load_prop` references (synthesized as
    * `this.prop<paramIndex>`) instead of literal `0n` pushes — the recovered
    * source then declares the matching `public readonly` properties and the
-   * re-compiled bytes line up at the same offsets. Without this, scripts
-   * that use constructor placeholders silently fall through to raw_script.
+   * re-compiled bytes line up at the same offsets.
+   *
+   * Without this the decompiler cannot tell a placeholder from a literal
+   * zero: both are the byte 0x00, so `value > this.threshold` is recovered as
+   * `value > 0n` and still re-compiles to the same bytes. The result then
+   * lists those opcodes in `ambiguousPlaceholderOffsets`. Pass `[]` when the
+   * script is known to have no placeholders.
    */
   constructorSlots?: Array<{ paramIndex: number; byteOffset: number }>;
   /**
@@ -145,9 +150,19 @@ export function decompile(target: Uint8Array | string, opts: DecompileOptions = 
     // For compile-error or refinement exhaustion, fall through.
   }
 
+  // F-0480: with no slot information, an OP_0 recovered as a literal zero may
+  // be a constructor placeholder. The bytes cannot tell, so say so.
+  const split = splitMethods(ops);
+  const zeroOffsets = split.methods.flatMap(m => m.ops.filter(op => op.byte === 0x00).map(op => op.offset));
+  const ambiguity: Pick<DecompileResult, 'ambiguousPlaceholderOffsets'> =
+    opts.constructorSlots === undefined && zeroOffsets.length > 0
+      ? { ambiguousPlaceholderOffsets: zeroOffsets }
+      : {};
+  const slotOffsets = new Set((opts.constructorSlots ?? []).map(slot => slot.byteOffset));
+  const hasPlaceholder = zeroOffsets.some(offset => slotOffsets.has(offset));
+
   // Layer 2 — symbolic recognizer for simple assert-only bodies. Falls back
   // to the raw_script path when the recognizer can't model the span.
-  const split = splitMethods(ops);
   const liftedMethods = split.methods.map(m => {
     const annotated = matchFingerprints(m.ops, { db });
     const ssa = runSymbolic(annotated, m.index);
@@ -156,14 +171,16 @@ export function decompile(target: Uint8Array | string, opts: DecompileOptions = 
 
   // If every method's body is a recognized terminal-assert shape, emit
   // the assert-based source. Otherwise fall through to raw_script — the
-  // only path that gives an honest byte-identity guarantee.
-  const allRecognized = liftedMethods.every(m =>
+  // only path that gives an honest byte-identity guarantee. The recognizer
+  // reads every OP_0 as `false`, so it must not claim a script in which one is
+  // a placeholder; Layer 3 recovers that as a property.
+  const allRecognized = !hasPlaceholder && liftedMethods.every(m =>
     m.bindings.every(b => b.kind === 'assert_const' || b.kind === 'assert_chain'),
   );
   if (allRecognized) {
     const source = emitTs(liftedMethods, { className: opts.className });
     const result = verifyDecompilation(bytes, source);
-    if (result.ok) return { ok: true, source, attempts: 1, recoveryPath: 'assert-recognizer' };
+    if (result.ok) return { ok: true, source, attempts: 1, recoveryPath: 'assert-recognizer', ...ambiguity };
     if (result.kind === 'byte-diff') {
       // Recognizer was wrong about the shape; refinement strategies don't
       // structurally apply here (no LiftResult), so the loop terminates
@@ -176,7 +193,7 @@ export function decompile(target: Uint8Array | string, opts: DecompileOptions = 
         verify: src => verifyDecompilation(bytes, src),
       });
       if (refined.source !== null) {
-        return { ok: true, source: refined.source, attempts: refined.attempts, recoveryPath: 'assert-recognizer' };
+        return { ok: true, source: refined.source, attempts: refined.attempts, recoveryPath: 'assert-recognizer', ...ambiguity };
       }
     }
   }
@@ -238,7 +255,7 @@ export function decompile(target: Uint8Array | string, opts: DecompileOptions = 
     if (verifyAnf.ok) {
       const verifySrc = verifyDecompilation(bytes, source);
       if (verifySrc.ok) {
-        return { ok: true, source, attempts: 1, recoveryPath: 'symexec' };
+        return { ok: true, source, attempts: 1, recoveryPath: 'symexec', ...ambiguity };
       }
       if (verifySrc.kind === 'byte-diff') {
         // Surface round-trip diverged but ANF round-trip already matches —
@@ -258,6 +275,7 @@ export function decompile(target: Uint8Array | string, opts: DecompileOptions = 
             source: refined.source,
             attempts: refined.attempts,
             recoveryPath: 'symexec',
+            ...ambiguity,
           };
         }
       }

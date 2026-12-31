@@ -12,8 +12,10 @@ require_relative "sighash_validate"
 require_relative "reserved_names"
 require_relative "input_limits"
 require_relative "continuation_rules"
+require_relative "multisig_repeated_key"
 require_relative "continuation_binding"
 require_relative "loop_var_write"
+require_relative "constructor_writes"
 require_relative "typecheck"
 
 module RunarCompiler
@@ -143,6 +145,11 @@ module RunarCompiler
       # see continuation_rules.rb).
       release_trap = ContinuationRules.release_trap_warning(contract)
       ctx.warnings << release_trap if release_trap
+
+      # F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+      MultiSigRepeatedKey.warnings(contract).each do |text|
+        ctx.warnings << Diagnostic.new(message: text, severity: Severity::WARNING)
+      end
 
       ValidationResult.new(errors: ctx.errors, warnings: ctx.warnings)
     end
@@ -319,6 +326,10 @@ module RunarCompiler
         ctor.body.each { |stmt| validate_statement(stmt) }
 
         validate_constructor_slot_bijection
+
+        ConstructorWrites.find(@contract).each do |message, loc|
+          add_error(message, loc: loc)
+        end
       end
 
       # Enforce the NEW-002 invariant: every constructor parameter initialises
@@ -812,8 +823,8 @@ module RunarCompiler
       #     into a receiver call before this pass, so the call cannot be told
       #     apart here. Refuse the private method at its declaration.
       #
-      # .runar.ts is not covered: a private method named exactly like a
-      # built-in there is F-0029.
+      # .runar.ts is not covered here: names are exact there, and the type
+      # checker refuses the bare call a private method would capture (F-0029).
       #
       # The comparison ignores case and underscores: the snake_case surfaces
       # spell builtins differently (safe_div, verify_wots) and the tiers do

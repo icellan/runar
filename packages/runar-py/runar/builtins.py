@@ -14,6 +14,7 @@ from runar.rabin_sig import rabin_verify as _rabin_verify_real
 from runar.wots import wots_verify as _wots_verify_real
 from runar.wots_plus import wots_plus_verify as _wots_plus_verify_real
 from runar.slh_dsa import slh_verify as _slh_verify_repo
+from runar.script_ops import RawNumber
 
 
 # -- Assertion ---------------------------------------------------------------
@@ -526,13 +527,21 @@ def sha256_finalize(state: bytes, remaining: bytes, msg_bit_len: int) -> bytes:
         Final 32-byte SHA-256 digest.
 
     Raises:
-        ValueError: if msg_bit_len is outside [0, 2^64), which the compiled
-            script refuses (GK-BUG-013).
+        ValueError: if msg_bit_len is outside [0, 2^64) (GK-BUG-013) or is not
+            8 * len(remaining) plus a multiple of 512 (F-0389). The compiled
+            script refuses both.
     """
     # GK-BUG-013: the compiled script requires the 9th byte of msgBitLen's
     # 9-byte OP_NUM2BIN form to be 0x00, i.e. 0 <= msg_bit_len < 2^64.
     if not 0 <= msg_bit_len < 1 << 64:
         raise ValueError(f"sha256Finalize: msgBitLen must be in [0, 2^64), got {msg_bit_len}")
+    # F-0389: the state sits on a 64-byte block boundary, so the total length is
+    # 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+    excess = msg_bit_len - 8 * len(remaining)
+    if excess < 0 or excess % 512 != 0:
+        raise ValueError(
+            f"sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got {msg_bit_len}"
+        )
 
     # Append the 0x80 byte
     padded = remaining + b'\x80'
@@ -761,13 +770,15 @@ def sqrt(n: int) -> int:
     return x
 
 def gcd(a: int, b: int) -> int:
-    # The script unrolls exactly 256 Euclid steps and returns the partial
-    # remainder when they are not enough (N-030).
+    # The script unrolls exactly 256 Euclid steps and aborts when they do not
+    # reach a zero remainder (N-030, F-0049).
     a, b = abs(a), abs(b)
     for _ in range(256):
         if not b:
             break
         a, b = b, a % b
+    if b:
+        raise ValueError('gcd: operands need more than 256 Euclid rounds')
     return a
 
 def divmod_(a: int, b: int) -> int:
@@ -788,7 +799,16 @@ def bool_cast(n: int) -> bool:
 # -- Binary Utilities --------------------------------------------------------
 
 def num2bin(v: int, length: int) -> bytes:
-    """Convert integer to little-endian sign-magnitude byte string."""
+    """Convert integer to little-endian sign-magnitude byte string.
+
+    A negative size, or one too small for the number, raises: OP_NUM2BIN fails
+    there, it does not truncate (F-0199). OP_NUM2BIN also takes a number that
+    is not minimally encoded, such as the byte ``1 >> 1`` leaves.
+    """
+    if isinstance(v, RawNumber):
+        v = bin2num(v.script_bytes)
+    if length < 0:
+        raise ValueError(f'num2bin: size {length} is negative')
     if v == 0:
         return b'\x00' * length
     negative = v < 0
@@ -802,6 +822,11 @@ def num2bin(v: int, length: int) -> bytes:
         result.append(0x80 if negative else 0x00)
     elif negative:
         result[-1] |= 0x80
+    if len(result) > length:
+        raise ValueError(
+            f'num2bin: {v} needs {len(result)} bytes, not {length}: '
+            'OP_NUM2BIN fails on a size too small for the number'
+        )
     # Pad to requested length, keeping sign bit on the last byte
     if len(result) < length:
         sign_byte = result[-1] & 0x80
@@ -809,7 +834,7 @@ def num2bin(v: int, length: int) -> bytes:
         while len(result) < length:
             result.append(0)
         result[-1] |= sign_byte  # set sign on actual last byte
-    return bytes(result[:length])
+    return bytes(result)
 
 def int_to_str(v: int, length: int) -> bytes:
     """Convert an integer to its fixed-width byte-string representation.
@@ -840,6 +865,8 @@ def pack(v: int) -> bytes:
     for an unlocking argument the spender padded. Use :func:`num2bin` for a
     fixed width.
     """
+    if isinstance(v, RawNumber):
+        v = bin2num(v.script_bytes)
     # Magnitude bits plus the sign bit, rounded up to whole bytes.
     return b'' if v == 0 else num2bin(v, abs(v).bit_length() // 8 + 1)
 

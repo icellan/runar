@@ -35,7 +35,7 @@ non-negotiable:
 
 ## Build & Test
 
-Set up the repo (Node >= 20, pnpm 9.15+; plus Go 1.26+, Rust 1.75+, Python
+Set up the repo (Node >= 22.12, pnpm 9.15+; plus Go 1.26+, Rust 1.75+, Python
 3.10+, and the Zig/Ruby/Java toolchains for those tiers):
 
 ```bash
@@ -47,7 +47,7 @@ Layered test entry points (see the table in [`README.md`](README.md)):
 | Command | Scope |
 |---|---|
 | `pnpm test` | TS unit suites only (fast inner loop). |
-| `pnpm test:all` | `test` + conformance + examples + e2e + wallet-client. Excludes the live regtest node. |
+| `pnpm test:all` | `test` + root tests + conformance + examples + e2e + wallet-client. Needs the mock wallet (`integration/mock-wallet/mock-wallet.sh start`, `RUNAR_WALLET_ENDPOINT=http://127.0.0.1:18480`) and a regtest node (`pnpm integration:svnode:start`, for `wallet-client:ruby`). |
 | `pnpm test:ci` | `test:all` + integration suite (requires `pnpm integration:svnode:start` first) + `test:ci-local` (45 `ci-local:*` steps, ~45–60 min). Mirrors CI except the merge-base lint gates, the network-setup step (`bundle install`) and the cross-target Zig build — see `tests/n283-test-ci-mirrors-ci-contract.test.ts` for the measured, categorized gap. |
 
 **`pnpm test:all` must be green before you open a PR.** If your change touches a
@@ -74,19 +74,21 @@ seven-tier invariant. A new language feature needs a fixture under
 - **Author the contract in all nine surface formats** —
   `.runar.{ts,sol,move,go,rs,py,zig,rb,java}`. The runner asserts every fixture
   ships all nine source files; the per-fixture `compilers` allowlist scopes
-  Stack-IR/hex parity *only* — the parser layer is universal (all 7 tiers parse
+  ANF-IR/hex parity *only* — the parser layer is universal (all 7 tiers parse
   all 9 formats). A single-format parser carve-out requires a `parserSkip` +
   `parserSkipReason` in `source.json`, and is reserved for genuinely blocked
   ports.
 - **Stamp goldens from the TypeScript reference compiler.** `expected-ir.json`
-  is canonical JSON (RFC 8785); `expected-script.hex` is the compiled script.
+  is the ANF IR as JSON (the runner sorts the keys and drops `sourceLoc` before
+  it compares); `expected-script.hex` is the compiled script.
   Use `runar compile … --ir` / `runar compile …`, or
   `cd conformance && pnpm run update-golden`.
 - **Goldens are stamped fold-OFF.** CI runs the suite **twice**: once with
   `--disable-constant-folding` (matches the checked-in goldens *and* enforces
   cross-tier parity) and once with `RUNAR_DISABLE_CONSTANT_FOLDING=0` (folding
-  ON), which enforces cross-tier hex + ANF parity across all 7 tiers but skips
-  the golden comparison. A fold-ON-only divergence must be fixed, or
+  ON), which enforces cross-tier hex + ANF parity but skips the golden
+  comparison. Both runs use all 7 tiers, or the tiers of the fixture's
+  `compilers` allowlist when it has one. A fold-ON-only divergence must be fixed, or
   allowlisted with a `reason` in `conformance/fold-on-allowlist.json` (currently
   empty — no exemptions).
 - **New `compilers` allowlists are gated.** Opting a fixture out of a tier

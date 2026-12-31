@@ -110,6 +110,7 @@ fn build_call_args(
     let (leaf, proof) = tree.get_proof(SC_LEAF_IDX);
 
     vec![
+        SdkValue::Auto, // sig: computed by the SDK
         SdkValue::Bytes(new_state_root),
         SdkValue::Int(new_block_number),
         SdkValue::Bytes(batch_data_hash),
@@ -127,14 +128,15 @@ fn deploy_state_covenant() -> (RunarContract, Box<dyn runar_lang::sdk::Signer>, 
     let artifact = compile_contract("examples/ts/state-covenant/StateCovenant.runar.ts");
     let tree = build_test_tree();
 
+    let mut provider = create_provider();
+    let (signer, wallet) = create_funded_wallet(&mut provider);
+
     let mut contract = RunarContract::new(artifact, vec![
         SdkValue::Bytes(hex_zeros32()),
         SdkValue::Int(0),
         SdkValue::Bytes(tree.root.clone()),
+        SdkValue::Bytes(wallet.pub_key_hex.clone()), // owner
     ]);
-
-    let mut provider = create_provider();
-    let (signer, wallet) = create_funded_wallet(&mut provider);
 
     let (deploy_txid, _tx) = contract
         .deploy(
@@ -202,14 +204,15 @@ fn test_state_covenant_wrong_pre_state_root_rejected() {
     let mut provider = create_provider();
     let tree = build_test_tree();
 
-    let mut args = build_call_args(&tree, &hex_zeros32(), 1);
-    // Replace preStateRoot (index 3) with a wrong value
+    // build_call_args hashes the given pre-state root into batchDataHash, so the
+    // batch-hash guard holds for the wrong root too and only
+    // assert(preStateRoot === this.stateRoot) can refuse it.
     let wrong_root = format!("ff{}", &hex_zeros32()[2..]);
-    args[3] = SdkValue::Bytes(wrong_root);
 
-    let probe = provider.rejection_probe();
-    let result = contract.call("advanceState", &args, &mut provider, &*signer, None);
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, wrong_root, hex_zeros32(), |provider, pre_state_root: String| {
+        let args = build_call_args(&tree, &pre_state_root, 1);
+        contract.call("advanceState", &args, provider, &*signer, None)
+    });
 }
 
 #[test]
@@ -226,14 +229,12 @@ fn test_state_covenant_invalid_block_number_rejected() {
         .call("advanceState", &args1, &mut provider, &*signer, None)
         .expect("first advance");
 
-    // Try to advance to block 0 (not increasing)
-    let pre = hex_state_root(1);
-    let mut args2 = build_call_args(&tree, &pre, 0);
-    args2[1] = SdkValue::Int(0); // force block number 0
+    // Staying on block 1 is not an increase; block 2 is.
 
-    let probe = provider.rejection_probe();
-    let result = contract.call("advanceState", &args2, &mut provider, &*signer, None);
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 1, 2, |provider, block_number| {
+        let args2 = build_call_args(&tree, &hex_state_root(1), block_number);
+        contract.call("advanceState", &args2, provider, &*signer, None)
+    });
 }
 
 #[test]
@@ -244,12 +245,11 @@ fn test_state_covenant_invalid_babybear_proof_rejected() {
     let mut provider = create_provider();
     let tree = build_test_tree();
 
-    let mut args = build_call_args(&tree, &hex_zeros32(), 1);
-    args[6] = SdkValue::Int(99999); // wrong proofFieldC
-
-    let probe = provider.rejection_probe();
-    let result = contract.call("advanceState", &args, &mut provider, &*signer, None);
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 99999, bb_mul_field(1000000, 2000000), |provider, proof_field_c| {
+        let mut args = build_call_args(&tree, &hex_zeros32(), 1);
+        args[7] = SdkValue::Int(proof_field_c);
+        contract.call("advanceState", &args, provider, &*signer, None)
+    });
 }
 
 #[test]
@@ -260,12 +260,12 @@ fn test_state_covenant_invalid_merkle_proof_rejected() {
     let mut provider = create_provider();
     let tree = build_test_tree();
 
-    let mut args = build_call_args(&tree, &hex_zeros32(), 1);
-    // wrong merkleLeaf
     let wrong_leaf = format!("aa{}", &hex_zeros32()[2..]);
-    args[7] = SdkValue::Bytes(wrong_leaf);
+    let (right_leaf, _) = tree.get_proof(SC_LEAF_IDX);
 
-    let probe = provider.rejection_probe();
-    let result = contract.call("advanceState", &args, &mut provider, &*signer, None);
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, wrong_leaf, right_leaf, |provider, merkle_leaf| {
+        let mut args = build_call_args(&tree, &hex_zeros32(), 1);
+        args[8] = SdkValue::Bytes(merkle_leaf);
+        contract.call("advanceState", &args, provider, &*signer, None)
+    });
 }

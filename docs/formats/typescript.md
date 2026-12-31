@@ -83,7 +83,7 @@ export class GameBoard extends StatefulSmartContract {
 }
 ```
 
-- Initializers must be literals: `BigIntLiteral` (`0n`), `BoolLiteral` (`true`/`false`), or `ByteStringLiteral` (`'0xdeadbeef'`).
+- Initializers must be literals: `BigIntLiteral` (`0n`), `BoolLiteral` (`true`/`false`), or `ByteStringLiteral` (`'deadbeef'`, hex with no `0x` prefix).
 - Initialized properties are excluded from the constructor parameter list — only un-initialized properties are passed in.
 - The AST `PropertyNode` carries an optional `initializer`; the ANF lowering populates `initialValue` from it.
 
@@ -133,10 +133,12 @@ There is no `revert`, no `throw`, no `require`. Other format frontends accept `r
 ## Property Access
 
 ```typescript
-this.pubKeyHash    // required — bare identifier is rejected
+this.pubKeyHash    // always write the this. prefix
 ```
 
-Unlike the Solidity-like and Move-like surfaces (which allow bare property names), TypeScript Rúnar requires the explicit `this.` prefix. The validator rejects bare property identifiers inside method bodies.
+Unlike the Solidity-like and Move-like surfaces (which allow bare property names), TypeScript Rúnar requires the explicit `this.` prefix. A bare **write** to a property name (`count = 1n`, `count++`) is refused by the compiler. A bare read is currently accepted and resolves to the property, so do not rely on the compiler to catch a missing `this.` when reading.
+
+> **Warning: never name a private method after a built-in.** In `.runar.ts` the compiler refuses the bare call: `checkSig(sig, pk)` in a class with a private `checkSig` does not compile (`Private method 'checkSig' is named like a built-in function, ...`). `this.checkSig(...)` is not refused: it runs your method, so no signature is checked unless the method checks one. A few built-ins (`assert`, `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`, `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal) stay the built-in on a bare call, so your method of that name is silently skipped. The other surfaces have their own refusal rules; see [the grammar](../../spec/grammar.md).
 
 ---
 
@@ -164,7 +166,7 @@ this.addRawOutput(satoshis, scriptBytes);
 ```
 
 - `this.addOutput(satoshis, ...values)` — multi-output intrinsic. The first argument is the output amount in satoshis; subsequent arguments are values matching the contract's mutable properties in declaration order. The compiler synthesises an output whose locking script is the contract's own `codePart` parameterised with those values.
-- `this.addRawOutput(satoshis, scriptBytes)` — emits an output with caller-supplied locking script bytes (not a stateful continuation). Use this when the next-state output is an unrelated script (P2PKH, OP_RETURN, etc.).
+- `this.addRawOutput(satoshis, scriptBytes)` — emits an output with caller-supplied locking script bytes (not a stateful continuation). Use this when the next-state output is an unrelated script (P2PKH, OP_RETURN, etc.). A path that calls it must reach an `addOutput` too (F-0163, `docs/language-reference.md`).
 
 ---
 
@@ -406,7 +408,7 @@ export class CovenantVault extends SmartContract {
     assert(checkSig(sig, this.owner));
     assert(checkPreimage(txPreimage));
 
-    const p2pkhScript: ByteString = cat(cat('0x1976a914', this.recipient), '0x88ac');
+    const p2pkhScript: ByteString = cat(cat('1976a914', this.recipient), '88ac');
     const expectedOutput: ByteString = cat(num2bin(this.minAmount, 8n), p2pkhScript);
     assert(hash256(expectedOutput) === extractOutputHash(txPreimage));
   }
@@ -441,7 +443,7 @@ describe('Counter', () => {
 });
 ```
 
-`TestContract` runs the contract through the reference AST interpreter (not the BSV Script VM). `checkPreimage` is stubbed to `true`; `checkSig` is real ECDSA over a fixed test message (`signTestMessage`), not a transaction sighash; `checkMultiSig` refuses rather than answer. It tests business logic, not signature flows. For real-crypto coverage use `ScriptVM`, the cross-tier ANF parity suite (`--mode=on-chain`, `conformance/anf-interpreter/cross-interpreter-real-crypto.test.ts`) or `RunarContract` end-to-end.
+`TestContract` runs each call through the reference AST interpreter and as a spend of the compiled script, and throws when they disagree. In the interpreter, `checkPreimage` is stubbed to `true`; `checkSig` is real ECDSA over a fixed test message (`signTestMessage`), not a transaction sighash; `checkMultiSig` refuses rather than answer. The spend is synthetic (one input, no fee). For a whole transaction use `ScriptVM`, the cross-tier ANF parity suite (`--mode=on-chain`, `conformance/anf-interpreter/cross-interpreter-real-crypto.test.ts`) or `RunarContract` end-to-end.
 
 ---
 

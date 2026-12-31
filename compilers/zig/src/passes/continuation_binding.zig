@@ -17,13 +17,15 @@
 //!             SINGLE zeroes or redefines: those methods default to
 //!             SIGHASH_SINGLE|FORKID (ALL|ANYONECANPAY|FORKID becomes
 //!             SINGLE|ANYONECANPAY|FORKID); an explicit `@sighash ALL|FORKID`
-//!             is refused.
+//!             is refused. It also carries the hidden field below: another
+//!             contract can pay the same next-state script at that index.
 //!   bind      at least one auto-continuation method, but not `single`: a
 //!             hidden last state field `_spentOutpointHash =
 //!             sha256(extractOutpoint(txPreimage))` is written by every
 //!             continuation (anf_lower.zig).
 //!   explicit  every continuation method sizes its own outputs: unchanged
 //!             bytes, a warning on an unsigned `addOutput(extractAmount(...))`.
+//!             With a SIGHASH_SINGLE continuation it carries the hidden field.
 //!   none      stateless, or no public method produces a continuation.
 
 const std = @import("std");
@@ -319,12 +321,28 @@ pub fn continuationClass(a: Allocator, contract: ContractNode) Allocator.Error!C
     return if (all_single_eligible) .single else .bind;
 }
 
+/// Whether the contract's continuations must carry the hidden spent-outpoint
+/// field: every `bind` contract, and every contract with a SIGHASH_SINGLE
+/// continuation. SINGLE keeps two inputs of one contract apart, but another
+/// contract can pay exactly the next-state script at the same index and share
+/// that output.
+fn needsOutpointField(contract: ContractNode, cls: ContinuationClass) bool {
+    return switch (cls) {
+        .none => false,
+        .single, .bind => true,
+        .explicit => for (contract.methods) |m| {
+            const mode = m.sighash_type orelse continue;
+            if ((mode & BASE_TYPE_MASK) == BASE_SINGLE and m.is_public and effectsOf(m, contract).needs_change) break true;
+        } else false,
+    };
+}
+
 /// D25 resolution, run by validate.zig right before the `@sighash` field
 /// checks so every later pass (sighash validation, typecheck guards, ANF
 /// lowering, the ABI) sees the effective mode. In a `single` contract it sets
 /// each continuation method's `sighash_type` (written through
 /// `contract.methods`); it refuses an explicit pure-ALL directive there; in an
-/// `explicit` contract it warns about unsigned value-conserving addOutput
+/// `explicit` contract without the outpoint field it warns about unsigned value-conserving addOutput
 /// methods. Idempotent. Messages are allocator-owned (`owned_message`).
 pub fn resolve(a: Allocator, contract: ContractNode, out: *std.ArrayListUnmanaged(CompilerDiagnostic)) !void {
     const cls = try continuationClass(a, contract);
@@ -344,7 +362,7 @@ pub fn resolve(a: Allocator, contract: ContractNode, out: *std.ArrayListUnmanage
                 m.sighash_type = SIGHASH_SINGLE_FORKID;
             }
         },
-        .explicit => for (contract.methods) |m| {
+        .explicit => if (!needsOutpointField(contract, cls)) for (contract.methods) |m| {
             if (!m.is_public or !effectsOf(m, contract).needs_change) continue;
             if (m.sighash_type) |mode| {
                 if ((mode & BASE_TYPE_MASK) != BASE_ALL) continue;
@@ -454,13 +472,13 @@ const AmountWalk = struct {
     }
 };
 
-/// D25 injection, run after typecheck (before fixed-array expansion): a `bind`
-/// contract gains the hidden `_spentOutpointHash: Sha256 = 0x00..00` as its
+/// D25 injection, run after typecheck (before fixed-array expansion): a contract
+/// that needs it (`needsOutpointField`) gains the hidden `_spentOutpointHash: Sha256 = 0x00..00` as its
 /// LAST property. ANF lowering then writes it in every auto-continuation and
 /// appends it to every addOutput. The zero initializer keeps it out of the
-/// constructor ABI. Any other class is returned unchanged.
+/// constructor ABI. Any other contract is returned unchanged.
 pub fn inject(a: Allocator, contract: ContractNode) Allocator.Error!ContractNode {
-    if (try continuationClass(a, contract) != .bind) return contract;
+    if (!needsOutpointField(contract, try continuationClass(a, contract))) return contract;
     for (contract.properties) |p| {
         if (std.mem.eql(u8, p.name, TWIN_BINDING_FIELD)) return contract;
     }

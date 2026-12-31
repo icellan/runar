@@ -23,6 +23,7 @@ const continuation_binding = @import("continuation_binding.zig");
 const typecheck = @import("typecheck.zig");
 const validate = @import("validate.zig");
 const loop_var_write = @import("loop_var_write.zig");
+const array_locals = @import("array_locals.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -134,6 +135,13 @@ pub const LowerError = error{
     /// refuses it with a located diagnostic; this is the backstop for callers
     /// that lower without validating (N-006).
     OutputIntrinsicInLoop,
+    /// An `if` or a loop assigns an array local a different number of elements
+    /// than it has outside. The count is fixed at compile time. See
+    /// `requireSameArrayLengths`.
+    ArrayLocalLengthMismatch,
+    /// An array local bound element by element is assigned a value whose
+    /// elements pass 4 does not know. See `assignScalarArray`.
+    ArrayLocalElementsUnknown,
     /// A write to the loop variable inside the loop body (F-0028). The unroll
     /// takes its trip count from the header alone and rebinds the iterator on
     /// every lap, so the write would be ignored and the source's skipped lap
@@ -612,6 +620,7 @@ fn lowerMethods(allocator: Allocator, contract: ContractNode, diag: ?*LowerDiagn
             if (!embed_injected and method.is_public) {
                 if (try emitEmbedAlwaysPreservation(&method_ctx, contract)) embed_injected = true;
             }
+            method_ctx.array_plan = try planArrays(allocator, method.body, &.{});
             try lowerStatements(&method_ctx, method.body);
             const bindings = try method_ctx.bindings.toOwnedSlice(allocator);
             // Private methods can also call the intent intrinsics; append
@@ -741,6 +750,7 @@ fn lowerConstructorBody(ctx: *LowerCtx, ctor: ConstructorNode) LowerError!void {
     // constructor argument, a local declaration — used to be silently dropped
     // here, because only `assignments` was ever read.
     if (ctor.body.len > 0) {
+        ctx.array_plan = try planArrays(ctx.allocator, ctor.body, &.{});
         try lowerStatements(ctx, ctor.body);
         return;
     }
@@ -870,6 +880,7 @@ fn lowerStatefulPublicMethod(
     }
 
     // Lower the developer's method body
+    ctx.array_plan = try planArrays(ctx.allocator, method.body, &.{});
     try lowerStatements(ctx, method.body);
 
     // Determine state continuation type.
@@ -999,7 +1010,7 @@ fn lowerStatefulPublicMethod(
             // Single-output continuation: build raw state output bytes, then
             // splice in declared data outputs, then concat with change,
             // then hash.
-            // D25: a 'bind' contract first records the spent outpoint in its
+            // D25: a bound contract first records the spent outpoint in its
             // hidden last state field, so this continuation differs from
             // every other input's and no two inputs can share one output list.
             if (continuation_binding.bindsOutpoint(ctx.contract)) {
@@ -1047,7 +1058,7 @@ fn lowerStatefulPublicMethod(
     }
 }
 
-/// D25: `sha256(extractOutpoint(txPreimage))`, the value a 'bind' contract
+/// D25: `sha256(extractOutpoint(txPreimage))`, the value a bound contract
 /// stores in its hidden last state field in every continuation it makes
 /// (mirrors `emitOutpointBinding` in stateful-scaffold.ts). Returns the hash's
 /// binding name.
@@ -1161,7 +1172,12 @@ const InlinedScopeState = struct {
     local_names: std.StringHashMapUnmanaged(void),
     local_aliases: std.StringHashMapUnmanaged([]const u8),
     loop_vars: std.StringHashMapUnmanaged(void),
+    array_plan: *const array_locals.Plan,
+    scalar_arrays: std.StringHashMapUnmanaged(usize),
+    slotless_arrays: std.StringHashMapUnmanaged(void),
 };
+
+const EMPTY_ARRAY_PLAN = array_locals.Plan{};
 
 const LowerCtx = struct {
     allocator: Allocator,
@@ -1187,6 +1203,14 @@ const LowerCtx = struct {
     scope_renames: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// N-046: source names of the loop variables in scope.
     loop_vars: std.StringHashMapUnmanaged(void) = .empty,
+    /// How the array locals of the body being lowered are bound (see
+    /// `array_locals.zig`).
+    array_plan: *const array_locals.Plan = &EMPTY_ARRAY_PLAN,
+    /// Array locals bound element by element: binding name -> element count.
+    scalar_arrays: std.StringHashMapUnmanaged(usize) = .empty,
+    /// The other array locals in scope, by binding name. They have no stack
+    /// slot.
+    slotless_arrays: std.StringHashMapUnmanaged(void) = .empty,
     add_output_refs: std.ArrayListUnmanaged([]const u8),
     /// Tracks addDataOutput binding refs — data outputs are included in the
     /// continuation hash AFTER state outputs and BEFORE the change output.
@@ -1503,8 +1527,13 @@ const LowerCtx = struct {
             .local_names = try self.local_names.clone(self.allocator),
             .local_aliases = try self.local_aliases.clone(self.allocator),
             .loop_vars = try self.loop_vars.clone(self.allocator),
+            .array_plan = self.array_plan,
+            .scalar_arrays = self.scalar_arrays,
+            .slotless_arrays = self.slotless_arrays,
         };
         self.scope_renames = .empty;
+        self.scalar_arrays = .empty;
+        self.slotless_arrays = .empty;
         try self.methodScope().inlined_bodies.append(self.allocator, .empty);
         return saved;
     }
@@ -1519,10 +1548,15 @@ const LowerCtx = struct {
         self.local_names.deinit(self.allocator);
         self.local_aliases.deinit(self.allocator);
         self.loop_vars.deinit(self.allocator);
+        self.scalar_arrays.deinit(self.allocator);
+        self.slotless_arrays.deinit(self.allocator);
         self.scope_renames = saved.scope_renames;
         self.local_names = saved.local_names;
         self.local_aliases = saved.local_aliases;
         self.loop_vars = saved.loop_vars;
+        self.array_plan = saved.array_plan;
+        self.scalar_arrays = saved.scalar_arrays;
+        self.slotless_arrays = saved.slotless_arrays;
     }
 
     /// N-016: the `load_param` name a source parameter resolves to.
@@ -1603,6 +1637,9 @@ const LowerCtx = struct {
         while (loop_it.next()) |entry| {
             try sub.loop_vars.put(self.allocator, entry.key_ptr.*, {});
         }
+        sub.array_plan = self.array_plan;
+        sub.scalar_arrays = try self.scalar_arrays.clone(self.allocator);
+        sub.slotless_arrays = try self.slotless_arrays.clone(self.allocator);
         // Deep-copy the inlined-param alias stack. `inlinePrivateMethodCall`
         // pushes the caller's argument refs onto the CURRENT context before
         // lowering the private body; without this, an `if` arm / `for` body /
@@ -1672,6 +1709,8 @@ const LowerCtx = struct {
         self.shadowing_loop_vars.deinit(self.allocator);
         self.scope_renames.deinit(self.allocator);
         self.loop_vars.deinit(self.allocator);
+        self.scalar_arrays.deinit(self.allocator);
+        self.slotless_arrays.deinit(self.allocator);
         self.add_output_refs.deinit(self.allocator);
         self.add_data_output_refs.deinit(self.allocator);
         var alias_it = self.param_alias_stack.iterator();
@@ -1771,16 +1810,16 @@ fn readsAfterStatement(ctx: *LowerCtx, stmts: []const Statement, index: usize, r
 /// (when the target is `this.x[i]`) still can.
 fn collectStatementReads(ctx: *LowerCtx, stmt: Statement, out: *NameSet) LowerError!void {
     switch (stmt) {
-        .const_decl => |d| try collectExpressionReads(ctx, d.value, out),
+        .const_decl => |d| try collectExpressionReads(ctx.allocator, d.value, out),
         .let_decl => |d| {
-            if (d.value) |v| try collectExpressionReads(ctx, v, out);
+            if (d.value) |v| try collectExpressionReads(ctx.allocator, v, out);
         },
         .assign => |a| {
-            if (a.index_target) |ia| try collectExpressionReads(ctx, ia.index, out);
-            try collectExpressionReads(ctx, a.value, out);
+            if (a.index_target) |ia| try collectExpressionReads(ctx.allocator, ia.index, out);
+            try collectExpressionReads(ctx.allocator, a.value, out);
         },
         .if_stmt => |s| {
-            try collectExpressionReads(ctx, s.condition, out);
+            try collectExpressionReads(ctx.allocator, s.condition, out);
             for (s.then_body) |inner| try collectStatementReads(ctx, inner, out);
             if (s.else_body) |eb| {
                 for (eb) |inner| try collectStatementReads(ctx, inner, out);
@@ -1789,11 +1828,11 @@ fn collectStatementReads(ctx: *LowerCtx, stmt: Statement, out: *NameSet) LowerEr
         .for_stmt => |s| {
             for (s.body) |inner| try collectStatementReads(ctx, inner, out);
         },
-        .assert_stmt => |s| try collectExpressionReads(ctx, s.condition, out),
-        .expr_stmt => |s| try collectExpressionReads(ctx, s.expr, out),
+        .assert_stmt => |s| try collectExpressionReads(ctx.allocator, s.condition, out),
+        .expr_stmt => |s| try collectExpressionReads(ctx.allocator, s.expr, out),
         .return_stmt => |maybe_expr_r| {
             const maybe_expr = maybe_expr_r.value;
-            if (maybe_expr) |e| try collectExpressionReads(ctx, e, out);
+            if (maybe_expr) |e| try collectExpressionReads(ctx.allocator, e, out);
         },
     }
 }
@@ -1920,37 +1959,191 @@ fn expressionReassigns(expr: Expression, name: []const u8) bool {
 }
 
 /// Collect every identifier an expression reads.
-fn collectExpressionReads(ctx: *LowerCtx, expr: Expression, out: *NameSet) LowerError!void {
+fn collectExpressionReads(allocator: Allocator, expr: Expression, out: *NameSet) Allocator.Error!void {
     switch (expr) {
-        .identifier => |name| try out.put(ctx.allocator, name, {}),
+        .identifier => |name| try out.put(allocator, name, {}),
         .binary_op => |b| {
-            try collectExpressionReads(ctx, b.left, out);
-            try collectExpressionReads(ctx, b.right, out);
+            try collectExpressionReads(allocator, b.left, out);
+            try collectExpressionReads(allocator, b.right, out);
         },
-        .unary_op => |u| try collectExpressionReads(ctx, u.operand, out),
+        .unary_op => |u| try collectExpressionReads(allocator, u.operand, out),
         .call => |c| {
-            for (c.args) |a| try collectExpressionReads(ctx, a, out);
+            for (c.args) |a| try collectExpressionReads(allocator, a, out);
         },
         .method_call => |m| {
-            for (m.args) |a| try collectExpressionReads(ctx, a, out);
+            for (m.args) |a| try collectExpressionReads(allocator, a, out);
         },
         .ternary => |t| {
-            try collectExpressionReads(ctx, t.condition, out);
-            try collectExpressionReads(ctx, t.then_expr, out);
-            try collectExpressionReads(ctx, t.else_expr, out);
+            try collectExpressionReads(allocator, t.condition, out);
+            try collectExpressionReads(allocator, t.then_expr, out);
+            try collectExpressionReads(allocator, t.else_expr, out);
         },
         .index_access => |ia| {
-            try collectExpressionReads(ctx, ia.object, out);
-            try collectExpressionReads(ctx, ia.index, out);
+            try collectExpressionReads(allocator, ia.object, out);
+            try collectExpressionReads(allocator, ia.index, out);
         },
-        .increment => |i| try collectExpressionReads(ctx, i.operand, out),
-        .decrement => |d| try collectExpressionReads(ctx, d.operand, out),
+        .increment => |i| try collectExpressionReads(allocator, i.operand, out),
+        .decrement => |d| try collectExpressionReads(allocator, d.operand, out),
         .array_literal => |elements| {
-            for (elements) |e| try collectExpressionReads(ctx, e, out);
+            for (elements) |e| try collectExpressionReads(allocator, e, out);
         },
         // Literals and `this.x` property access read no locals.
         else => {},
     }
+}
+
+/// The parts of pass 4 `array_locals` plans with.
+const ArrayPlanner = array_locals.Planner(struct {
+    pub fn collectReads(allocator: Allocator, expr: Expression, out: *NameSet) Allocator.Error!void {
+        return collectExpressionReads(allocator, expr, out);
+    }
+
+    pub fn endsWithReturn(stmts: []const Statement) bool {
+        return branchEndsWithReturn(stmts);
+    }
+});
+
+/// The plan for one body's array locals. A body without any allocates nothing.
+fn planArrays(allocator: Allocator, body: []const Statement, bound_params: []const []const u8) Allocator.Error!*const array_locals.Plan {
+    if (!array_locals.bindsArrayLiteral(body)) return &EMPTY_ARRAY_PLAN;
+    const plan = try allocator.create(array_locals.Plan);
+    plan.* = try ArrayPlanner.plan(allocator, body, bound_params);
+    return plan;
+}
+
+/// The binding of element `i` of a scalar array local. No identifier can spell
+/// it.
+fn arrayElementName(ctx: *LowerCtx, array: []const u8, i: usize) LowerError![]const u8 {
+    return std.fmt.allocPrint(ctx.allocator, "{s}@e{d}", .{ array, i });
+}
+
+/// The current refs of a scalar array local's elements.
+fn arrayElementRefs(ctx: *LowerCtx, array: []const u8) LowerError![][]const u8 {
+    const refs = try ctx.allocator.alloc([]const u8, ctx.scalar_arrays.get(array).?);
+    for (refs, 0..) |*ref, i| {
+        const name = try arrayElementName(ctx, array, i);
+        ref.* = ctx.getLocalAlias(name) orelse name;
+    }
+    return refs;
+}
+
+/// The binding a bare identifier names, or null if it names a parameter (or
+/// `expr` is no identifier).
+fn localBinding(ctx: *const LowerCtx, expr: Expression) ?[]const u8 {
+    if (expr != .identifier) return null;
+    const name = expr.identifier;
+    if (ctx.scope_renames.get(name)) |renamed| return renamed;
+    if (ctx.getParamAlias(name) != null or ctx.isParam(name)) return null;
+    return ctx.localTarget(name);
+}
+
+/// The binding of `expr` if it names a scalar array local.
+fn scalarArrayOf(ctx: *const LowerCtx, expr: Expression) ?[]const u8 {
+    const binding = localBinding(ctx, expr) orelse return null;
+    return if (ctx.scalar_arrays.contains(binding)) binding else null;
+}
+
+/// Whether `expr` is an array value that gets no stack slot.
+fn isSlotlessArray(ctx: *const LowerCtx, expr: Expression) bool {
+    if (expr == .array_literal) return true;
+    const binding = localBinding(ctx, expr) orelse return false;
+    return ctx.scalar_arrays.contains(binding) or ctx.slotless_arrays.contains(binding);
+}
+
+/// The element refs of an array value, or null if they are not known here.
+fn lowerArrayElements(ctx: *LowerCtx, expr: Expression) LowerError!?[][]const u8 {
+    if (expr == .array_literal) {
+        const elems = expr.array_literal;
+        try refuseReadBeforeIncrement(ctx, elems);
+        const refs = try ctx.allocator.alloc([]const u8, elems.len);
+        for (elems, refs) |elem, *ref| ref.* = try lowerExprToRef(ctx, elem);
+        return refs;
+    }
+    const array = scalarArrayOf(ctx, expr) orelse return null;
+    return try arrayElementRefs(ctx, array);
+}
+
+/// Bind each element of a scalar array local.
+fn bindArrayElements(ctx: *LowerCtx, array: []const u8, refs: []const []const u8) LowerError!void {
+    for (refs, 0..) |ref, i| {
+        const name = try arrayElementName(ctx, array, i);
+        try ctx.addLocal(name);
+        try ctx.emitNamed(name, makeLoadConstString(ctx.allocator, try refString(ctx.allocator, ref)));
+    }
+    try ctx.scalar_arrays.put(ctx.allocator, array, refs.len);
+}
+
+/// Lower the value bound to the local `name`. An array that holds locals
+/// reassigned before it is read gets copies of them.
+fn lowerArrayValue(ctx: *LowerCtx, name: []const u8, value: Expression) LowerError![]const u8 {
+    const copied = ctx.array_plan.snapshots.get(name) orelse return lowerExprToRef(ctx, value);
+    const refs = (try lowerArrayElements(ctx, value)) orelse return lowerExprToRef(ctx, value);
+    for (refs, 0..) |*ref, i| {
+        const source = if (value == .array_literal) value.array_literal[i] else value;
+        if (source != .identifier or !copied.contains(source.identifier)) continue;
+        ref.* = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, ref.*)));
+    }
+    return ctx.emit(.{ .array_literal = .{ .elements = refs } });
+}
+
+/// Lower `target = value` for the scalar array local bound as `array`.
+fn assignScalarArray(ctx: *LowerCtx, array: []const u8, assign: types.Assign) LowerError!void {
+    if (assign.value == .ternary) {
+        // `k = c ? a : b` is `if (c) { k = a; } else { k = b; }`.
+        const t = assign.value.ternary;
+        var arms = [_]Statement{ .{ .assign = assign }, .{ .assign = assign } };
+        arms[0].assign.value = t.then_expr;
+        arms[1].assign.value = t.else_expr;
+        return lowerIfStatementFull(ctx, t.condition, arms[0..1], arms[1..2], &EMPTY_NAME_SET);
+    }
+    const refs = (try lowerArrayElements(ctx, assign.value)) orelse {
+        ctx.setDiagnostic(
+            "Array local '{s}' is assigned a value whose elements are not known at compile time: " ++
+                "assign an array literal or another array local",
+            .{sourceLocalName(array)},
+        );
+        return LowerError.ArrayLocalElementsUnknown;
+    };
+    try bindArrayElements(ctx, array, refs);
+}
+
+/// The element count of an array local is fixed at compile time, so a nested
+/// block may not change it for the code after the block. Of several arrays the
+/// one that sorts first is reported, as in every tier.
+fn requireSameArrayLengths(ctx: *LowerCtx, block: *const LowerCtx) LowerError!void {
+    var found: ?[]const u8 = null;
+    var it = ctx.scalar_arrays.iterator();
+    while (it.next()) |entry| {
+        const inner = block.scalar_arrays.get(entry.key_ptr.*) orelse continue;
+        if (inner == entry.value_ptr.*) continue;
+        if (found == null or std.mem.lessThan(u8, entry.key_ptr.*, found.?)) found = entry.key_ptr.*;
+    }
+    const array = found orelse return;
+    ctx.setDiagnostic(
+        "Array local '{s}' has {d} element(s) before a conditional or loop that assigns it {d}: " ++
+            "the number of elements must be the same on every path",
+        .{ sourceLocalName(array), ctx.scalar_arrays.get(array).?, block.scalar_arrays.get(array).? },
+    );
+    return LowerError.ArrayLocalLengthMismatch;
+}
+
+/// Lower `const name = init` / `let name = init`.
+fn lowerLocalDecl(ctx: *LowerCtx, name: []const u8, init: Expression) LowerError!void {
+    if (ctx.array_plan.scalar.contains(name)) {
+        if (try lowerArrayElements(ctx, init)) |refs| {
+            const array = try ctx.declareLocal(name);
+            try ctx.addLocal(array);
+            return bindArrayElements(ctx, array, refs);
+        }
+    }
+    const value_ref = try lowerArrayValue(ctx, name, init);
+    const slotless = isSlotlessArray(ctx, init);
+    // N-046 / N-047: a declaration reusing an enclosing binding's name is
+    // alpha-renamed (see `declareLocal`).
+    const binding_name = try ctx.declareLocal(name);
+    try ctx.addLocal(binding_name);
+    if (slotless) try ctx.slotless_arrays.put(ctx.allocator, binding_name, {});
+    try ctx.emitNamed(binding_name, makeLoadConstString(ctx.allocator, try refString(ctx.allocator, value_ref)));
 }
 
 fn lowerStatement(ctx: *LowerCtx, stmt: Statement) LowerError!void {
@@ -1975,20 +2168,11 @@ fn lowerStatementWithReads(ctx: *LowerCtx, stmt: Statement, reads_after: *const 
 
     switch (stmt) {
         .const_decl => |decl| {
-            const value_ref = try lowerExprToRef(ctx, decl.value);
-            // N-046 / N-047: a declaration reusing an enclosing binding's name
-            // is alpha-renamed (see `declareLocal`).
-            const binding_name = try ctx.declareLocal(decl.name);
-            try ctx.addLocal(binding_name);
-            try ctx.emitNamed(binding_name, makeLoadConstString(ctx.allocator, try refString(ctx.allocator, value_ref)));
+            try lowerLocalDecl(ctx, decl.name, decl.value);
         },
         .let_decl => |decl| {
             if (decl.value) |val| {
-                const value_ref = try lowerExprToRef(ctx, val);
-                // N-046 / N-047: see `.const_decl`.
-                const binding_name = try ctx.declareLocal(decl.name);
-                try ctx.addLocal(binding_name);
-                try ctx.emitNamed(binding_name, makeLoadConstString(ctx.allocator, try refString(ctx.allocator, value_ref)));
+                try lowerLocalDecl(ctx, decl.name, val);
             } else {
                 try ctx.addLocal(try ctx.localName(decl.name));
                 _ = try ctx.emit(makeLoadConstInt(0));
@@ -2006,7 +2190,13 @@ fn lowerStatementWithReads(ctx: *LowerCtx, stmt: Statement, reads_after: *const 
                 try ctx.emitNamed(ctx.localTarget(assign.target), makeLoadConstString(ctx.allocator, try refString(ctx.allocator, discard_ref)));
                 return;
             }
-            const value_ref = try lowerExprToRef(ctx, assign.value);
+            const value_ref = if (assign.target_is_property)
+                try lowerExprToRef(ctx, assign.value)
+            else blk: {
+                const array = ctx.localTarget(assign.target);
+                if (ctx.scalar_arrays.contains(array)) return assignScalarArray(ctx, array, assign);
+                break :blk try lowerArrayValue(ctx, assign.target, assign.value);
+            };
             // Does this assignment write a contract property?
             //
             // The parsers strip `this.` before building Assign, so the target
@@ -2090,6 +2280,8 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
         try lowerStatementsWithReads(&else_ctx, eb, reads_after);
     }
     ctx.syncCounter(&else_ctx);
+    try requireSameArrayLengths(ctx, &then_ctx);
+    try requireSameArrayLengths(ctx, &else_ctx);
 
     // 2026-04-30 audit finding F2: when a branch contains output
     // intrinsics, append a cat-chain inside each branch so the
@@ -2122,7 +2314,16 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     //
     // Fix: give both arms the SAME result set in the SAME order by appending an
     // explicit rebind of every merged local to each arm.
-    const merged_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx);
+    //
+    // A local an arm reassigns only inside a NESTED `if` changes on that arm
+    // just the same (X-0032), so it is appended when something reads it after this
+    // `if`. An arm that emits outputs has no second result to give, so there the
+    // nested names stay out and stack lowering refuses what it cannot represent.
+    const direct_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx);
+    const merged_locals = if (branch_has_outputs)
+        direct_locals
+    else
+        try withNestedMergedLocals(ctx, &then_ctx, &else_ctx, reads_after, direct_locals);
 
     if (branch_has_outputs) {
         if (try branchOutputRejectionReason(
@@ -2266,6 +2467,10 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     const if_name = try ctx.emit(.{ .@"if" = if_val });
 
     if (branch_has_outputs) {
+        // F-0251: the concats above were minted after the arms' counters were
+        // synced. Sync again so no later temporary reuses one of their names.
+        ctx.syncCounter(&then_ctx);
+        ctx.syncCounter(&else_ctx);
         // Register the if's value once with the parent's continuation
         // tracker. CRITICAL: pick the right tracker. If either branch
         // produces a STATE output, the parent must take the
@@ -2292,7 +2497,9 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     if (!declares_results and if_val.then.len > 0 and if_val.@"else".len > 0) {
         const then_last = if_val.then[if_val.then.len - 1];
         const else_last = if_val.@"else"[if_val.@"else".len - 1];
-        if (std.mem.eql(u8, then_last.name, else_last.name) and ctx.isLocal(then_last.name)) {
+        if (std.mem.eql(u8, then_last.name, else_last.name) and ctx.isLocal(then_last.name) and
+            !ctx.slotless_arrays.contains(then_last.name))
+        {
             try ctx.setLocalAlias(then_last.name, if_name);
         }
     }
@@ -2400,25 +2607,37 @@ fn branchOutputRejectionReason(
 
 /// Append every property name an ANF binding list assigns, including the ones
 /// nested inside an `if` arm or a `loop` body — a nested write is just as much a
-/// named slot the enclosing arm leaves behind.
+/// named slot the enclosing arm leaves behind — and the ones a private method
+/// called from it makes, itself or through the methods it calls. Stack lowering
+/// inlines that method into the arm, so its writes are slots of the arm too: left
+/// out of the declared results, the trim to them dropped the new value and the
+/// continuation committed to the old one.
 fn collectUpdatedProps(ctx: *LowerCtx, bindings: []const types.ANFBinding, out: *std.ArrayListUnmanaged([]const u8)) LowerError!void {
     for (bindings) |binding| {
         switch (binding.value) {
-            .update_prop => |up| {
-                for (out.items) |seen| {
-                    if (std.mem.eql(u8, seen, up.name)) break;
-                } else {
-                    try out.append(ctx.allocator, up.name);
-                }
-            },
+            .update_prop => |up| try appendUnique(ctx, out, up.name),
             .@"if" => |if_val| {
                 try collectUpdatedProps(ctx, if_val.then, out);
                 try collectUpdatedProps(ctx, if_val.@"else", out);
             },
             .loop => |loop_val| try collectUpdatedProps(ctx, loop_val.body, out),
+            .method_call => |mc| {
+                const target = lookupPrivateMethod(ctx.contract, mc.method) orelse continue;
+                for (ctx.contract.properties, 0..) |prop, i| {
+                    // Does it write this one property? Ask with the others left out.
+                    var only = ctx.contract;
+                    only.properties = ctx.contract.properties[i .. i + 1];
+                    if (methodMutatesState(target, only)) try appendUnique(ctx, out, prop.name);
+                }
+            },
             else => {},
         }
     }
+}
+
+fn appendUnique(ctx: *LowerCtx, out: *std.ArrayListUnmanaged([]const u8), name: []const u8) LowerError!void {
+    for (out.items) |seen| if (std.mem.eql(u8, seen, name)) return;
+    try out.append(ctx.allocator, name);
 }
 
 fn lowerForStatement(ctx: *LowerCtx, for_s: types.ForStmt, reads_after: *const NameSet) LowerError!void {
@@ -2513,6 +2732,7 @@ fn lowerForStatement(ctx: *LowerCtx, for_s: types.ForStmt, reads_after: *const N
     try body_ctx.loop_vars.put(ctx.allocator, for_s.var_name, {});
     try lowerStatementsWithReads(&body_ctx, for_s.body, &body_reads);
     ctx.syncCounter(&body_ctx);
+    try requireSameArrayLengths(ctx, &body_ctx);
 
     // N-006 backstop for R-127 (mirrors Go's F-005 fix). An output intrinsic in
     // the body registered its ref on body_ctx, which is dropped here, so the
@@ -2731,9 +2951,14 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
 }
 
 fn lowerIdentifier(ctx: *LowerCtx, name: []const u8) LowerError![]const u8 {
-    // 'this' and 'self' are not first-class runtime values in ANF.
-    if (std.mem.eql(u8, name, "this") or std.mem.eql(u8, name, "self")) {
+    // 'this' is not a first-class runtime value in ANF.
+    if (std.mem.eql(u8, name, "this")) {
         return try ctx.emit(makeLoadConstString(ctx.allocator, "@this"));
+    }
+
+    // An array local bound element by element is rebuilt where it is read.
+    if (scalarArrayOf(ctx, .{ .identifier = name })) |array| {
+        return ctx.emit(.{ .array_literal = .{ .elements = try arrayElementRefs(ctx, array) } });
     }
 
     // N-046 / N-047: a declaration that shadowed an enclosing binding is the
@@ -3157,7 +3382,7 @@ fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8
 
 fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![]const u8 {
     try refuseReadBeforeIncrementInArgs(ctx, mc.args);
-    const is_self = std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self");
+    const is_self = std.mem.eql(u8, mc.object, "this");
     const is_stateful_ctx = isStatefulContextParam(ctx, mc.object);
 
     // this.addOutput(satoshis, val1, val2, ...)
@@ -3165,7 +3390,7 @@ fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![
         const arg_refs = try lowerAddOutputArgs(ctx, mc.args);
         if (arg_refs.len > 0) {
             var state_values: []const []const u8 = if (arg_refs.len > 1) arg_refs[1..] else &.{};
-            // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+            // D25: a bound contract's hidden last state field is the spent outpoint.
             if (continuation_binding.bindsOutpoint(ctx.contract)) {
                 const bound = try ctx.allocator.alloc([]const u8, state_values.len + 1);
                 @memcpy(bound[0..state_values.len], state_values);
@@ -3306,6 +3531,9 @@ fn inlinePrivateMethodCall(ctx: *LowerCtx, method_name: []const u8, arg_refs: []
         try ctx.emitNamed(binding_name, makeLoadConstString(ctx.allocator, try refString(ctx.allocator, arg_refs[k.arg])));
     }
     const start_index = ctx.bindings.items.len;
+    const bound_params = try ctx.allocator.alloc([]const u8, reassigned.items.len);
+    for (reassigned.items, bound_params) |k, *name| name.* = method.params[k.param].name;
+    ctx.array_plan = try planArrays(ctx.allocator, method.body, bound_params);
     try lowerStatements(ctx, method.body);
     try ctx.leaveInlinedScope(caller_scope);
     const end_index = ctx.bindings.items.len;
@@ -3549,6 +3777,9 @@ fn collectBranchMergedLocals(
         var arm: std.ArrayListUnmanaged([]const u8) = .empty;
         defer arm.deinit(ctx.allocator);
         for (branch.bindings.items) |b| {
+            // An array without a slot has nothing to merge, and nothing reads it
+            // after the `if` (`array_locals` would have made it scalar).
+            if (ctx.slotless_arrays.contains(b.name)) continue;
             // N-360: a reassigned parameter merges like a local (by its slot name).
             if (!ctx.isLocal(b.name) and !ctx.isParamSlot(b.name)) continue;
             var seen = false;
@@ -3575,6 +3806,60 @@ fn collectBranchMergedLocals(
         }
     }
     return merged.toOwnedSlice(ctx.allocator);
+}
+
+/// X-0032: `direct_locals`, then the locals an arm reassigns only inside an
+/// `if` nested in it, at any depth, and that are read after this
+/// `if`. In the order their first nested reassignment appears, then-arm first.
+///
+/// Left out of the results, such a local's new value was one of the slots the
+/// stack lowerer trims as dead, and later reads took an earlier copy.
+///
+/// Only live names are listed: one nothing reads again needs no result, and
+/// listing it would grow the script for nothing.
+///
+/// What a loop body assigns directly is not listed, also in a nested arm: stack
+/// lowering updates that slot in place (F-0130).
+fn withNestedMergedLocals(
+    ctx: *LowerCtx,
+    then_ctx: *LowerCtx,
+    else_ctx: *LowerCtx,
+    reads_after: *const NameSet,
+    direct_locals: []const []const u8,
+) LowerError![]const []const u8 {
+    var merged: std.ArrayListUnmanaged([]const u8) = .empty;
+    try merged.appendSlice(ctx.allocator, direct_locals);
+    try appendNestedRebinds(ctx, then_ctx.bindings.items, false, reads_after, &merged);
+    try appendNestedRebinds(ctx, else_ctx.bindings.items, false, reads_after, &merged);
+    return merged.toOwnedSlice(ctx.allocator);
+}
+
+fn appendNestedRebinds(
+    ctx: *LowerCtx,
+    bindings: []const ANFBinding,
+    in_nested_arm: bool,
+    reads_after: *const NameSet,
+    merged: *std.ArrayListUnmanaged([]const u8),
+) LowerError!void {
+    bindings: for (bindings) |b| {
+        if (b.value == .@"if") {
+            try appendNestedRebinds(ctx, b.value.@"if".then, true, reads_after, merged);
+            try appendNestedRebinds(ctx, b.value.@"if".@"else", true, reads_after, merged);
+            continue;
+        }
+        if (b.value == .loop) {
+            try appendNestedRebinds(ctx, b.value.loop.body, false, reads_after, merged);
+            continue;
+        }
+        if (!in_nested_arm) continue;
+        if (!ctx.isLocal(b.name) and !ctx.isParamSlot(b.name)) continue;
+        if (ctx.slotless_arrays.contains(b.name)) continue;
+        if (!reads_after.contains(sourceLocalName(b.name))) continue;
+        for (merged.items) |existing| {
+            if (std.mem.eql(u8, existing, b.name)) continue :bindings;
+        }
+        try merged.append(ctx.allocator, b.name);
+    }
 }
 
 /// Append the canonical result block to one arm of an if-statement: a copy of
@@ -4118,13 +4403,13 @@ fn exprHasIntrinsicCallRec(
 ) bool {
     switch (expr) {
         .method_call => |mc| {
-            if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self") or paramIsStatefulContext(params, mc.object)) {
+            if (std.mem.eql(u8, mc.object, "this") or paramIsStatefulContext(params, mc.object)) {
                 // Direct intrinsic match.
                 for (names) |n| {
                     if (std.mem.eql(u8, mc.method, n)) return true;
                 }
                 // Recurse into private helper if this is a method call
-                // on `this` / `self` / stateful-context.
+                // on `this` / stateful-context.
                 if (lookupPrivateMethod(contract, mc.method)) |target| {
                     q.enqueue(target);
                 }
@@ -4251,7 +4536,7 @@ fn exprCallsRequireOutputP2PKHRec(expr: Expression, contract: ContractNode, zero
             }
         },
         .method_call => |mc| {
-            if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self")) {
+            if (std.mem.eql(u8, mc.object, "this")) {
                 if (lookupPrivateMethod(contract, mc.method)) |target| {
                     q.enqueue(target);
                 }
@@ -4359,7 +4644,7 @@ fn exprCallsExtractPrevOutputScriptRec(expr: Expression, contract: ContractNode,
             }
         },
         .method_call => |mc| {
-            if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self")) {
+            if (std.mem.eql(u8, mc.object, "this")) {
                 if (lookupPrivateMethod(contract, mc.method)) |target| {
                     q.enqueue(target);
                 }

@@ -17,7 +17,7 @@ import type {
 } from '../ir/index.js';
 import { computeSideEffectSummary, continuationShape } from '../passes/side-effect-summary.js';
 import { SIGHASH_DEFAULT } from '../passes/sighash-directive.js';
-import { abiValueEncoding, annotateStateFieldLayout, pqPubKeyParams, STATE_FIELD_WIDTHS } from 'runar-ir-schema';
+import { abiValueEncoding, annotateStateFieldLayout, pqPubKeyParams, scriptCodeParams, STATE_FIELD_WIDTHS } from 'runar-ir-schema';
 
 // ---------------------------------------------------------------------------
 // Artifact types (mirroring runar-ir-schema/artifact.ts)
@@ -225,6 +225,35 @@ export interface PqPubKeyParam {
 }
 
 /**
+ * F-0204 / F-0250: which part of the locking script the checkSig /
+ * checkMultiSig / checkPreimage that reads a public method's param covers.
+ * `separator` is the position in `codeSeparatorIndices` of the
+ * OP_CODESEPARATOR in force there, -1 for the whole script (no separator ran
+ * yet), or -2 when every path checks the param against more than one part. A
+ * method whose part depends on the path taken has no entry. Key order (method,
+ * param, separator) is identical in all seven compilers.
+ */
+export interface ScriptCodeParam {
+  method: string;
+  param: string;
+  separator: number;
+}
+
+/**
+ * F-0204: Sig params of a public method that one path through it checks
+ * together. Listed only for a method with `scriptCodeParams` entries whose Sig
+ * params cover different parts of the script, without the sets that contain a
+ * smaller one. When every listed path holds two Sigs an SDK signs that cover
+ * different parts, no digest satisfies a spend and the SDK refuses. No `params`:
+ * nothing is known. Key order (method, params) is identical in all seven
+ * compilers.
+ */
+export interface ScriptCodePath {
+  method: string;
+  params: string[];
+}
+
+/**
  * Proof-carrying compilation certificate attached by `runar compile --verify-lean`.
  */
 export interface LeanCertificate {
@@ -324,6 +353,22 @@ export interface RunarArtifact {
    * when there are none.
    */
   pqPubKeyParams?: PqPubKeyParam[];
+
+  /**
+   * F-0204 / F-0250: the script part each Sig / SigHashPreimage param is
+   * checked against, in method then param order. Absent when the script has no
+   * OP_CODESEPARATOR, and for a StatefulSmartContract whose separators follow
+   * the public-method order. An SDK treats an artifact without the field as
+   * before the field existed.
+   */
+  scriptCodeParams?: ScriptCodeParam[];
+
+  /**
+   * F-0204: which Sig params of a method one path checks together, for the
+   * methods whose Sig params cover different parts. In method order, then by
+   * the params' positions. Absent when there is no such method.
+   */
+  scriptCodePaths?: ScriptCodePath[];
 
   /**
    * Proof-carrying Lean 4 translation-validation certificate attached when
@@ -1041,6 +1086,15 @@ export function assembleArtifact(
   const pq = pqPubKeyParams(anfProgram, abi.constructor.params.map(p => p.name));
   if (pq.length > 0) {
     artifact.pqPubKeyParams = pq;
+  }
+
+  // F-0204 / F-0250: which script part each Sig / SigHashPreimage param covers.
+  const scriptCode = scriptCodeParams(anfProgram, options?.codeSeparatorIndices?.length ?? 0);
+  if (scriptCode.params.length > 0) {
+    artifact.scriptCodeParams = scriptCode.params;
+  }
+  if (scriptCode.paths.length > 0) {
+    artifact.scriptCodePaths = scriptCode.paths;
   }
 
   return artifact;

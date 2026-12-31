@@ -52,3 +52,31 @@ test "F-0409 control: the @local spelling and an unrelated name pass; the constr
     try check("k@local");
     try check("x");
 }
+
+/// Public unlock(d) whose loop variable is `<iter>` and whose binding is `<bind>`; readonly property `k`.
+fn checkLocals(iter: []const u8, bind: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = try std.fmt.allocPrint(a,
+        \\{{"contractName":"L","parentClass":"SmartContract","properties":[{{"name":"k","type":"bigint","readonly":true}}],"methods":[{{"name":"unlock","isPublic":true,"params":[{{"name":"d","type":"bigint"}}],"body":[{{"name":"l","value":{{"kind":"loop","count":1,"iterVar":"{s}","start":0,"step":1,"body":[{{"name":"{s}","value":{{"kind":"load_const","value":1}}}}]}}}},{{"name":"t0","value":{{"kind":"load_param","name":"d"}}}},{{"name":"t1","value":{{"kind":"assert","value":"t0"}}}}]}}]}}
+    , .{ iter, bind });
+    const program = try json_parser.parseANFProgram(a, src);
+    try ref_scope.checkLocals(a, program.properties, program.methods);
+}
+
+test "F-0987: a binding or loop variable named like a property is refused" {
+    try std.testing.expectError(error.RefScopeViolation, checkLocals("i", "k"));
+    try std.testing.expectEqualStrings(
+        "IR validation: method 'unlock': binding 'k' has the name of a property; " ++
+            "stack lowering resolves this.k by name and would read the binding, so the frontends bind it as 'k@local'",
+        required_fields.lastDiagnostic() orelse return error.NoDiagnostic,
+    );
+    try std.testing.expectError(error.RefScopeViolation, checkLocals("k", "x"));
+    try std.testing.expectEqualStrings(
+        "IR validation: method 'unlock': loop variable 'k' has the name of a property; " ++
+            "stack lowering resolves this.k by name and would read the loop variable, so the frontends bind it as 'k@local'",
+        required_fields.lastDiagnostic() orelse return error.NoDiagnostic,
+    );
+    try checkLocals("i", "k@local");
+}

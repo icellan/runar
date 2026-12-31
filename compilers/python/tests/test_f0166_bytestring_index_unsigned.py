@@ -10,8 +10,8 @@ What this proves: the Python tier's compiled bytes, executed on the bsv-sdk
 as 255 (not -127) at a non-zero index, and keep the low-byte controls; and the
 locking script is byte-identical to the TS, Go and Rust pins
 (packages/runar-testing/src/__tests__/f0166-bytestring-index-unsigned-vm.test.ts).
-What it does not prove: anything about Ruby, Zig or Java (they refuse the
-construct), nor an explicit ``bigint`` type for ``data[i]`` in the typechecker.
+What it does not prove: the seven-tier parity and the ``bigint`` type of
+``data[i]``; conformance/negatives/f1420-bytestring-index-parity.test.ts does.
 
 ``bsv`` (bsv-sdk) is imported inside ``_spend``, not ``importorskip``-ed: the
 CI ``python-compiler`` job installs it, and a missing engine must FAIL the

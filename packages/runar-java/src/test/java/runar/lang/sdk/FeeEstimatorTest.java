@@ -34,10 +34,8 @@ class FeeEstimatorTest {
     }
 
     @Test
-    void zeroOrNegativeFeeRateFallsBackToDefault() {
-        long a = FeeEstimator.estimateDeployFee(1, 23, 0L);
-        long b = FeeEstimator.estimateDeployFee(1, 23, 100L);
-        assertEquals(b, a);
+    void zeroFeeRateChargesNothing() {
+        assertEquals(0L, FeeEstimator.estimateDeployFee(1, 23, 0L));
     }
 
     @Test

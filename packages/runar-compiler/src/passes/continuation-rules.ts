@@ -33,6 +33,21 @@
  * addOutput calls carry. An SDK that builds the continuation from the final
  * state is then refused on every honest call. D18 wins when a method has both.
  *
+ * F-0163 (error), PER PATH. A raw or data output names no input. In a method that
+ * declares its own outputs, a path that declares a raw or data output and reaches
+ * no addOutput therefore rebuilds an output list that two UTXOs of the contract
+ * spent in one transaction both satisfy, and one input's value is stolen. (An
+ * addOutput on the path names the input only in a bound contract, where it
+ * carries the spent-outpoint hash; elsewhere the author owns conservation, see
+ * continuation-binding.ts.) A signature does not help: the signer is one spender.
+ *
+ * The rule holds under every sighash mode. SIGHASH_SINGLE gives each input an
+ * output of its own, but an input that commits to a whole list (through a sibling
+ * method, or in another contract that pays the same script) can have that output
+ * in its list too, and one output again pays for both. No rule on one contract
+ * can see the other one. D18 and D27 win over F-0163. (In a method with
+ * addDataOutput alone the compiler adds the bound continuation.)
+ *
  * The analysis tracks, per path, three flags (state written, addOutput
  * reached, written since the last addOutput; an addOutput clears the third,
  * and a helper that reaches one clears its caller's), so a statement list has
@@ -80,6 +95,18 @@ export function deadStateWriteMessage(method: string): string {
   );
 }
 
+/** F-0163: the shared error text. */
+export function unboundOutputMessage(method: string): string {
+  return (
+    `method '${method}' declares a raw or data output on a path that reaches no addOutput(): such an output does ` +
+    `not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied ` +
+    `by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under ` +
+    `every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. ` +
+    `Calling addOutput() on the path fixes it only in a ` +
+    `contract that also has a method with a compiler-made continuation`
+  );
+}
+
 /**
  * Path-state bits: state written / addOutput reached / state written since
  * the path's last addOutput (D27; an addOutput clears it).
@@ -102,15 +129,16 @@ const compose = (xs: Set<number>, ys: Set<number>): Set<number> => {
   return out;
 };
 
-/** D18 / D27 verdict of a method's exit states: D18 wins when both apply. */
-export type ContinuationVerdict = 'dropped' | 'dead-write' | undefined;
+/** D18 / D27 / F-0163 verdict of a method, in that order of precedence. */
+export type ContinuationVerdict = 'dropped' | 'dead-write' | 'unbound-output' | undefined;
 const verdict = (states: Set<number>): ContinuationVerdict =>
   dropped(states) ? 'dropped' : deadWrite(states) ? 'dead-write' : undefined;
 
 /**
  * D18 + D27 (source path): 'dropped' when some path writes state and reaches
  * no addOutput, else 'dead-write' when some path writes state after its last
- * addOutput, in a method that declares a state output somewhere.
+ * addOutput, in a method that declares a state output somewhere; else
+ * 'unbound-output' (F-0163).
  */
 export function continuationVerdict(
   contract: ContractNode,
@@ -118,7 +146,9 @@ export function continuationVerdict(
   effects: MethodEffects,
 ): ContinuationVerdict {
   if (!effects.hasStateOutput) return undefined;
-  return verdict(new SourcePaths(contract).exits(method.body));
+  const v = verdict(new SourcePaths(contract).exits(method.body));
+  if (v !== undefined) return v;
+  return dropped(new SourcePaths(contract, true).exits(method.body)) ? 'unbound-output' : undefined;
 }
 
 class SourcePaths {
@@ -127,7 +157,11 @@ class SourcePaths {
   private readonly helperExits = new Map<string, Set<number>>();
   private readonly inProgress = new Set<string>();
 
-  constructor(contract: ContractNode) {
+  /**
+   * With `unbound` (F-0163) the walk marks W at a raw or data output instead of
+   * a state write, so `dropped` reads "such an output, and no addOutput".
+   */
+  constructor(contract: ContractNode, private readonly unbound = false) {
     this.mutable = new Set(contract.properties.filter((p) => !p.readonly).map((p) => p.name));
     for (const m of contract.methods) if (m.visibility === 'private') this.privates.set(m.name, m);
   }
@@ -187,6 +221,7 @@ class SourcePaths {
   }
 
   private writesMutable(target: Expression): boolean {
+    if (this.unbound) return false;
     let t = target;
     while (t.kind === 'index_access') t = t.object;
     return t.kind === 'property_access' && this.mutable.has(t.property);
@@ -211,6 +246,9 @@ class SourcePaths {
               : undefined;
         if ((callee.kind === 'property_access' || callee.kind === 'member_expr') && name === 'addOutput') {
           return addOutput(s);
+        }
+        if (this.unbound && callee.kind !== 'identifier' && (name === 'addRawOutput' || name === 'addDataOutput')) {
+          return write(s);
         }
         const helper = name !== undefined ? this.privates.get(name) : undefined;
         if (helper) return compose(s, this.helper(helper));
@@ -284,6 +322,7 @@ export function assertIrNoDroppedContinuation(program: ANFProgram): void {
     const v = irContinuationVerdict(method, privates);
     if (v === 'dropped') throw new Error(droppedContinuationMessage(method.name));
     if (v === 'dead-write') throw new Error(deadStateWriteMessage(method.name));
+    if (v === 'unbound-output') throw new Error(unboundOutputMessage(method.name));
   }
 }
 
@@ -309,14 +348,21 @@ function irContinuationVerdict(method: ANFMethod, privates: Map<string, ANFMetho
       return [n.then, n.else, n.body].some((x) => Array.isArray(x) && declares(x, seen));
     });
   if (!declares(method.body, new Set())) return undefined;
+  const found = verdict(irExits(method, privates, false));
+  if (found !== undefined) return found;
+  return dropped(irExits(method, privates, true)) ? 'unbound-output' : undefined;
+}
 
+/** Exit states of an ANF method body. `unbound`: see SourcePaths. */
+function irExits(method: ANFMethod, privates: Map<string, ANFMethod>, unbound: boolean): Set<number> {
   const exitsOf = new Map<string, Set<number>>();
   const inProgress = new Set<string>();
   const run = (bs: ANFBinding[], states: Set<number>): Set<number> => {
     let s = states;
     for (const b of bs) {
       const v = b.value;
-      if (v.kind === 'update_prop') s = write(s);
+      if (v.kind === 'update_prop') { if (!unbound) s = write(s); }
+      else if (v.kind === 'add_raw_output' || v.kind === 'add_data_output') { if (unbound) s = write(s); }
       else if (v.kind === 'add_output') s = addOutput(s);
       else if (v.kind === 'method_call') {
         const t = privates.get(v.method);
@@ -346,5 +392,5 @@ function irContinuationVerdict(method: ANFMethod, privates: Map<string, ANFMetho
     }
     return s;
   };
-  return verdict(run(method.body, new Set([0])));
+  return run(method.body, new Set([0]));
 }

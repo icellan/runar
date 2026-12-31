@@ -122,6 +122,19 @@ export function unsupportedStatementMessage(token: string): string {
   return `Unsupported statement starting with '${token}'`;
 }
 
+/** F-0916: a second comparison operator in one .runar.py comparison. */
+export const PY_CHAINED_COMPARISON =
+  'chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`';
+
+/**
+ * F-0296: an unparenthesised expression that the host language of a surface
+ * groups differently than the shared precedence ladder does.
+ */
+export function hostPrecedenceMessage(ext: string, host: string, expr: string): string {
+  return `ambiguous operator precedence in ${ext}: \`${expr}\` groups differently in ${host} ` +
+    `than in Rúnar's other surfaces; add parentheses`;
+}
+
 /**
  * N-004: a .runar.rb class-body token that is not `prop`, `runar_public`,
  * `params`, `def` or a bare `private` / `public` marker, and the first token
@@ -178,6 +191,13 @@ export function staticMethodMessage(name: string): string {
 export const JAVA_GENERIC_NEW =
   "type arguments are not supported after 'new' (generic array creation is not legal Java)";
 
+/**
+ * F-0426: a .runar.java string literal outside `fromHex("...")` and `asm("...", ...)`.
+ * Java reads it as text; it used to compile as hex bytes.
+ */
+export const JAVA_BARE_STRING =
+  'bare String literals are not allowed in contracts; use ByteString.fromHex("...")';
+
 export const JAVA_FROM_HEX_RECEIVER =
   'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")';
 
@@ -195,6 +215,25 @@ export function javaMethodWithoutBody(name: string): string {
 export const JAVA_EXTRA_TOP_LEVEL_DECLARATION =
   'only one class declaration is allowed in a .runar.java file; nothing may follow the contract class';
 
+/**
+ * F-0789: the Java `assert` keyword statement in a .runar.java method body.
+ * The Rúnar Java subset has no assertion statement (docs/formats/java.md);
+ * assertions are assertThat(...). javac reads `assert` as an AssertTree and a
+ * JVM runs it only under -ea.
+ */
+export const JAVA_ASSERT_STATEMENT =
+  "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
+
+/**
+ * F-0284: a method whose AST name is `constructor` on any surface but
+ * .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+ * name of the real constructor, so stack lowering and emit dropped the method
+ * by name (an empty script when it was the only one), or the parser installed
+ * it in place of the real constructor.
+ */
+export const METHOD_NAMED_CONSTRUCTOR =
+  "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
+
 export const JAVA_METHOD_NAMED_CONSTRUCTOR =
   "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 
@@ -203,13 +242,18 @@ export function staticFieldMessage(name: string): string {
 }
 
 /**
- * F-0176: a .runar.ts property whose name is not an identifier (a quoted,
+ * F-0176: a .runar.ts property or method whose name is not an identifier (a quoted,
  * numeric or computed name). The TS and Go tiers used to take `'count'` for a
  * second state field (TS) or drop it (Go); the other five refused it, each in
  * its own words. Shared wording, all seven tiers.
  */
 export const NON_IDENTIFIER_MEMBER_NAME =
   'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
+
+/** F-0269: a .runar.ts class member the contract AST has no place for. */
+export function unsupportedClassMemberMessage(kind: string): string {
+  return `unsupported class member: ${kind}. A contract class holds only properties, a constructor and methods`;
+}
 
 /**
  * F-0255: a `public` get/set accessor on .runar.ts. An accessor is never a
@@ -220,6 +264,25 @@ export const NON_IDENTIFIER_MEMBER_NAME =
 export function publicAccessorMessage(name: string): string {
   return `accessor '${name}' is declared public: a get/set accessor is not a contract method and never a spending entry point; declare a public method instead`;
 }
+
+/**
+ * A get/set accessor or a static property of a .runar.ts contract is ignored, so
+ * one that may hold a check (a call, throw or new) is refused. `private set
+ * super(n) { assert(n > 5n); }` with a bare super(x) compiled without the assert.
+ * `what`: "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
+ */
+export function callInIgnoredMemberMessage(what: string): string {
+  return `${what} may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead`;
+}
+
+/** A .runar.ts method declaration without `{ ... }` (an overload, an abstract method). */
+export function methodWithoutBodyMessage(name: string): string {
+  return `method '${name}' has no body, so nothing would be compiled for it`;
+}
+
+/** A decorator on a .runar.ts contract class or member. */
+export const DECORATOR_NOT_SUPPORTED =
+  'decorators are not supported in a contract: a check in one would be dropped';
 
 /**
  * F-0035: `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
@@ -251,6 +314,83 @@ export function missingInitializerMessage(name: string): string {
  * legal.
  */
 export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
+
+/**
+ * F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+ * or .runar.move file, and a stray closing bracket at the top level of a
+ * .runar.rs file, used to be skipped, so a method written there was lost.
+ */
+export const OUTSIDE_CONTRACT = 'unexpected source outside the contract: a contract file holds exactly one contract';
+
+/** F-0424: a second struct in a .runar.move module added its fields to the constructor. */
+export const MOVE_SECOND_STRUCT = 'more than one struct in the module: a contract module holds exactly one struct';
+
+/**
+ * F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+ * function also marked private became a spending entry point.
+ */
+export const SOL_SECOND_VISIBILITY =
+  'more than one visibility on a function: write exactly one of public, private, external or internal';
+
+/**
+ * F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+ * a checkSig written there was not in the script.
+ */
+export const SOL_REQUIRE_ARGS =
+  'require takes one argument: a second one, such as an error message, is not supported';
+
+/**
+ * F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+ * TypeScript and Go tiers made the contract stateful for it.
+ */
+export const MOVE_MUT_PARAM =
+  '&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller';
+
+/**
+ * F-0484: the error code of a .runar.move assert is not compiled. Any expression
+ * was accepted there, so a check_sig written there was not in the script.
+ */
+export const MOVE_ASSERT_CODE = 'the error code of a Move assert must be an integer literal';
+
+/** F-0484: `assert_eq!` has no error code; four tiers accepted one. */
+export const MOVE_ASSERT_EQ_CODE = 'assert_eq! takes two arguments, without an error code';
+
+/**
+ * F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+ * was skipped, so a method written there was lost.
+ */
+export const MOVE_UNKNOWN_ITEM =
+  'unexpected source in the module: a contract module holds only use lines, one struct and functions';
+
+/**
+ * F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+ * skipped, so a method written there was lost.
+ */
+export const RUST_OUTSIDE_FUNCTION =
+  "function outside the contract's impl block: a method written there would not be part of the contract";
+
+/** F-0424: a .runar.zig struct without the marker is not a contract. */
+export const ZIG_MISSING_CONTRACT_MARKER =
+  "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'";
+
+/**
+ * F-0427: `as` on a .runar.py import line is refused unless both names mean
+ * the same built-in (see pyImportAliasRenames). Import lines are otherwise not
+ * read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+ * OP_HASH160 while Python calls sha256.
+ */
+export const PY_IMPORT_ALIAS =
+  "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/**
+ * False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+ * spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+ * The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
+ */
+export function pyImportAliasRenames(name: string, alias: string): boolean {
+  const fold = (s: string) => s.replaceAll('_', '').replace(/(?<=.).+/, (rest) => rest.toLowerCase());
+  return fold(name) !== fold(alias) && !(name === 'bool_cast' && alias === 'bool');
+}
 
 /**
  * F-0428: a `.runar.py` / `.runar.rb` `for` loop whose variable already names

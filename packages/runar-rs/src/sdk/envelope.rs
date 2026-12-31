@@ -25,6 +25,8 @@ use sha2::{Digest, Sha256};
 
 /// Serialize value to RFC 8785 / JCS canonical JSON. Sorted keys (UTF-16
 /// code-unit order), no whitespace, ES-style number formatting.
+///
+/// An integer outside -(2^53-1)..2^53-1 is an error: pass it as a string (F-0056).
 pub fn canonical_json(value: &Value) -> Result<String, String> {
     let mut out = String::new();
     canonical_append(&mut out, value, 1)?;
@@ -35,7 +37,78 @@ pub fn canonical_json(value: &Value) -> Result<String, String> {
             out.len()
         ));
     }
+    if !unsafe_integer_tokens(&out).is_empty() {
+        return Err(
+            "canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire; \
+             pass it as a string"
+                .into(),
+        );
+    }
     Ok(out)
+}
+
+/// Byte ranges of the integer tokens outside -(2^53-1)..2^53-1 in JSON text
+/// (I-JSON, RFC 7493 section 2.2). An integer token is an optional '-' and
+/// digits, with no fraction and no exponent; digits inside a string do not
+/// count, and neither does a leading zero, which is not JSON: replacing such a
+/// token in `verify_envelope` would turn bad JSON into good. F-0056.
+fn unsafe_integer_tokens(text: &str) -> Vec<std::ops::Range<usize>> {
+    const MAX_SAFE: &[u8] = b"9007199254740991";
+    let b = text.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let token = i;
+                if b[i] == b'-' {
+                    i += 1;
+                }
+                let start = i;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let end = i;
+                while i < b.len() && b"0123456789+-.eE".contains(&b[i]) {
+                    i += 1;
+                }
+                if i > end {
+                    continue; // a fraction or an exponent: not an integer token
+                }
+                let digits = &b[start..end];
+                if digits.first() == Some(&b'0') {
+                    continue;
+                }
+                if digits.len() > MAX_SAFE.len()
+                    || (digits.len() == MAX_SAFE.len() && digits > MAX_SAFE)
+                {
+                    found.push(token..end);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    found
+}
+
+/// `text` with each of `tokens` replaced by `null`.
+fn without_tokens(text: &str, tokens: &[std::ops::Range<usize>]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for t in tokens {
+        out.push_str(&text[from..t.start]);
+        out.push_str("null");
+        from = t.end;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// `depth` is the 1-based nesting level of the container being written
@@ -402,7 +475,7 @@ fn payload_has_duplicate_key(payload: &str) -> bool {
 ///
 /// 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
 /// so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-/// also far above what the wire needs: the deepest of the 211 checked-in
+/// also far above what the wire needs: the deepest of the 213 checked-in
 /// conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
 /// tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
 /// bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -525,7 +598,17 @@ pub fn verify_envelope(opts: VerifyEnvelopeOpts<'_>) -> VerifyEnvelopeResult {
     if payload_exceeds_max_depth(&env.payload) {
         return reject(VerifyEnvelopeReason::BadJson, None);
     }
-    let parsed: Map<String, Value> = match serde_json::from_str::<Value>(&env.payload) {
+    // F-0056: serde_json refuses an integer token too large for a double, which
+    // the other parsers accept. Such a token is an envelope-mismatch (step 4)
+    // in every tier, so it must not make the payload bad-json here.
+    let unsafe_integers = unsafe_integer_tokens(&env.payload);
+    let value = serde_json::from_str::<Value>(&env.payload).or_else(|e| {
+        if unsafe_integers.is_empty() {
+            return Err(e);
+        }
+        serde_json::from_str(&without_tokens(&env.payload, &unsafe_integers))
+    });
+    let parsed: Map<String, Value> = match value {
         Ok(Value::Object(m)) => m,
         _ => return reject(VerifyEnvelopeReason::BadJson, None),
     };
@@ -535,10 +618,15 @@ pub fn verify_envelope(opts: VerifyEnvelopeOpts<'_>) -> VerifyEnvelopeResult {
         return reject(VerifyEnvelopeReason::BadJson, None);
     }
 
-    // 4. Inner nonce / expiresAt must match outer fields.
+    // 4. Inner nonce / expiresAt must match outer fields. F-0056: no integer
+    // anywhere in the payload may lie outside -(2^53-1)..2^53-1, where
+    // TypeScript reads a rounded value and the other tiers the exact one.
     let inner_nonce = parsed.get("nonce").and_then(|v| v.as_i64());
     let inner_expires = parsed.get("expiresAt").and_then(|v| v.as_i64());
-    if inner_nonce != Some(env.nonce) || inner_expires != Some(env.expires_at) {
+    if !unsafe_integers.is_empty()
+        || inner_nonce != Some(env.nonce)
+        || inner_expires != Some(env.expires_at)
+    {
         return reject(VerifyEnvelopeReason::EnvelopeMismatch, Some(parsed));
     }
 

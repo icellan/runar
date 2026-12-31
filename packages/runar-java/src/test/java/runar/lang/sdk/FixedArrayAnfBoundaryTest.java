@@ -72,9 +72,10 @@ class FixedArrayAnfBoundaryTest {
         return sb.toString();
     }
 
-    /** The 32-byte state section after the final OP_RETURN of a locking script. */
+    /** The 32 bytes of `table` in the state section; the hidden 32-byte `_spentOutpointHash` follows them. */
     private static String stateTailHex(String scriptHex) {
         final int nibbles = 4 * 8 * 2;
+        scriptHex = scriptHex.substring(0, scriptHex.length() - 64);
         assertTrue(scriptHex.length() > nibbles + 2,
             "locking script too short to carry a 32-byte state section");
         int start = scriptHex.length() - nibbles;

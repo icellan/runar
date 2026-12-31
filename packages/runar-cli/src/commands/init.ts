@@ -4,6 +4,21 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { randomInt } from 'node:crypto';
+import { createRequire } from 'node:module';
+
+/**
+ * The seven Rúnar packages are released together, so a scaffold depends on the
+ * version of the CLI that wrote it. The TS scaffold also takes the CLI's own
+ * test runner range.
+ */
+const {
+  version: RUNAR_VERSION,
+  devDependencies: { vitest: VITEST_RANGE },
+} = createRequire(import.meta.url)('../../package.json') as {
+  version: string;
+  devDependencies: { vitest: string };
+};
 
 type Lang = 'ts' | 'zig' | 'go' | 'rust' | 'python' | 'ruby';
 
@@ -25,8 +40,29 @@ export async function initCommand(name: string | undefined, options: InitOptions
     return;
   }
 
-  const projectName = name ?? 'my-runar-project';
-  const projectDir = path.resolve(process.cwd(), projectName);
+  const projectArg = name ?? 'my-runar-project';
+  const projectDir = path.resolve(process.cwd(), projectArg);
+  // The name is written into manifests of five package managers, none of which
+  // takes it escaped, so it is held to what all of them accept.
+  const projectName = path.basename(projectDir);
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(projectName)) {
+    console.error(
+      `Invalid project name: ${JSON.stringify(projectName)}. Use letters, digits, "-" and "_", starting with a letter.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  // F-0478: every scaffold writes its files unconditionally, so only a new or
+  // empty directory is a safe target.
+  const existing = fs.statSync(projectDir, { throwIfNoEntry: false });
+  if (existing && (!existing.isDirectory() || fs.readdirSync(projectDir).length > 0)) {
+    console.error(
+      `Refusing to initialize ${projectDir}: it exists and is ${existing.isDirectory() ? 'not empty' : 'not a directory'}.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   console.log(`Initializing Rúnar project: ${projectName} (${lang})`);
 
@@ -43,11 +79,11 @@ export async function initCommand(name: string | undefined, options: InitOptions
     return;
   }
   if (lang === 'python') {
-    scaffoldPython(projectDir, projectName);
+    scaffoldPython(projectDir);
     return;
   }
   if (lang === 'ruby') {
-    scaffoldRuby(projectDir, projectName);
+    scaffoldRuby(projectDir);
     return;
   }
 
@@ -219,17 +255,17 @@ describe('P2PKH', () => {
     },
     dependencies: {
       '@bsv/sdk': '^2.0.10 || ^3.0.0 || ^4.0.1',
-      'runar-lang': '^0.5.0',
-      'runar-sdk': '^0.5.0',
+      'runar-lang': `^${RUNAR_VERSION}`,
+      'runar-sdk': `^${RUNAR_VERSION}`,
     },
     devDependencies: {
-      '@types/node': '^20.0.0',
-      'runar-cli': '^0.5.0',
-      'runar-compiler': '^0.5.0',
-      'runar-ir-schema': '^0.5.0',
-      'runar-testing': '^0.5.0',
+      '@types/node': '^22.0.0',
+      'runar-cli': `^${RUNAR_VERSION}`,
+      'runar-compiler': `^${RUNAR_VERSION}`,
+      'runar-ir-schema': `^${RUNAR_VERSION}`,
+      'runar-testing': `^${RUNAR_VERSION}`,
       typescript: '^5.6.0',
-      vitest: '^2.1.0',
+      vitest: VITEST_RANGE,
     },
   };
   fs.writeFileSync(
@@ -307,8 +343,8 @@ One install at the root covers contract, tests, codegen, and integration tests.
 npm run contract:test
 \`\`\`
 
-Runs the contract through the \`TestContract\` interpreter with mocked crypto.
-No blockchain needed — fast feedback during development.
+\`TestContract\` runs each call in an interpreter and in the compiled script, and
+fails if they disagree. No blockchain needed — fast feedback during development.
 
 ### 3. Compile the contract
 
@@ -412,7 +448,7 @@ contract.connect(provider, signer);
   console.log(`Project created at: ${projectDir}`);
   console.log('');
   console.log('Next steps:');
-  console.log(`  cd ${projectName}`);
+  console.log(`  cd ${path.relative(process.cwd(), projectDir) || '.'}`);
   console.log('  npm install');
   console.log('  npm run contract:test       # run contract unit tests');
   console.log('  npm run build               # compile + generate typed wrapper');
@@ -421,6 +457,21 @@ contract.connect(provider, signer);
 // ---------------------------------------------------------------------------
 // Zig scaffolding
 // ---------------------------------------------------------------------------
+
+/**
+ * Zig's package fingerprint: the CRC-32 of the package name in the high half,
+ * a random id that is neither 0 nor 0xffffffff in the low half. The build
+ * refuses a manifest whose name and fingerprint do not agree.
+ */
+function zigFingerprint(packageName: string): string {
+  let crc = 0xffffffff;
+  for (const byte of Buffer.from(packageName, 'ascii')) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  const hex = (n: number): string => (n >>> 0).toString(16).padStart(8, '0');
+  return `0x${hex(crc ^ 0xffffffff)}${hex(randomInt(1, 0xffffffff))}`;
+}
 
 function scaffoldZig(projectDir: string, projectName: string): void {
   fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
@@ -431,7 +482,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const runar_dep = b.dependency("runar-zig", .{
+    const runar_dep = b.dependency("runar_zig", .{
         .target = target,
         .optimize = optimize,
     });
@@ -452,15 +503,17 @@ pub fn build(b: *std.Build) void {
 }
 `);
 
+  // A package name is a bare Zig identifier of at most 32 bytes. The suffix
+  // keeps it from being a keyword.
+  const packageName = `${projectName.replace(/-/g, '_').slice(0, 23)}_contract`;
   fs.writeFileSync(path.join(projectDir, 'build.zig.zon'), `.{
-    .name = "${projectName}",
-    .version = .{ 0, 1, 0 },
-    .fingerprint = 0x0000000000000000,
+    .name = .${packageName},
+    .version = "0.1.0",
+    .fingerprint = ${zigFingerprint(packageName)},
     .dependencies = .{
-        .@"runar-zig" = .{
-            .url = "https://github.com/icellan/runar/archive/refs/heads/main.tar.gz",
-            .lazy = true,
-        },
+        // The compile check builds the Rúnar compiler from source, which only a
+        // full checkout has: git clone https://github.com/icellan/runar ../runar
+        .runar_zig = .{ .path = "../runar/packages/runar-zig" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src" },
 }
@@ -478,7 +531,7 @@ pub const P2PKH = struct {
     }
 
     pub fn unlock(self: *const P2PKH, sig: runar.Sig, pubKey: runar.PubKey) void {
-        runar.assert(runar.hash160(pubKey) == self.pubKeyHash);
+        runar.assert(runar.bytesEq(runar.hash160(pubKey), self.pubKeyHash));
         runar.assert(runar.checkSig(sig, pubKey));
     }
 };
@@ -516,7 +569,8 @@ test "compile-check P2PKH.runar.zig" {
   console.log(`Project created at: ${projectDir}`);
   console.log('');
   console.log('Next steps:');
-  console.log(`  cd ${projectName}`);
+  console.log(`  cd ${path.relative(process.cwd(), projectDir) || '.'}`);
+  console.log('  git clone https://github.com/icellan/runar ../runar   # unless it is there');
   console.log('  zig build test              # run contract compile-check tests');
 }
 
@@ -529,9 +583,17 @@ function scaffoldGo(projectDir: string, projectName: string): void {
 
   fs.writeFileSync(path.join(projectDir, 'go.mod'), `module ${projectName}
 
-go 1.22
+go 1.26
 
-require github.com/icellan/runar v0.0.0
+require github.com/icellan/runar/packages/runar-go v${RUNAR_VERSION}
+
+// packages/runar-go and compilers/go import each other and cannot be fetched
+// on their own yet, so both come from a checkout:
+// git clone https://github.com/icellan/runar ../runar
+replace (
+\tgithub.com/icellan/runar/compilers/go => ../runar/compilers/go
+\tgithub.com/icellan/runar/packages/runar-go => ../runar/packages/runar-go
+)
 `);
 
   fs.writeFileSync(path.join(projectDir, 'Counter.runar.go'), `package contract
@@ -543,7 +605,7 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // Because this struct embeds runar.StatefulSmartContract, the compiler
 // injects checkPreimage on entry and state continuation on exit.
 type Counter struct {
-\truncar.StatefulSmartContract
+\trunar.StatefulSmartContract
 \tCount runar.Bigint // no tag = mutable (stateful)
 }
 
@@ -563,6 +625,9 @@ import (
 \t"testing"
 \trunar "github.com/icellan/runar/packages/runar-go"
 )
+
+// TestMain gives the operators in the contract Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
 
 func TestCounter_Increment(t *testing.T) {
 \tc := &Counter{Count: 0}
@@ -587,7 +652,9 @@ func TestCounter_Compile(t *testing.T) {
   console.log(`Project created at: ${projectDir}`);
   console.log('');
   console.log('Next steps:');
-  console.log(`  cd ${projectName}`);
+  console.log(`  cd ${path.relative(process.cwd(), projectDir) || '.'}`);
+  console.log('  git clone https://github.com/icellan/runar ../runar   # unless it is there');
+  console.log('  go mod tidy');
   console.log('  go test ./...               # run contract + compile-check tests');
 }
 
@@ -605,7 +672,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-runar = { path = "../packages/runar-rs", package = "runar-rs" }
+runar = { package = "runar-lang", version = "${RUNAR_VERSION}" }
 
 [[test]]
 name = "counter_test"
@@ -632,8 +699,10 @@ impl Counter {
 }
 `);
 
-  fs.writeFileSync(path.join(projectDir, 'tests', 'Counter_test.rs'), `#[path = "../Counter.runar.rs"]
-mod contract;
+  fs.writeFileSync(path.join(projectDir, 'tests', 'Counter_test.rs'), `runar::native_contract! {
+    #[path = "../Counter.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 
@@ -657,7 +726,7 @@ Cargo.lock
   console.log(`Project created at: ${projectDir}`);
   console.log('');
   console.log('Next steps:');
-  console.log(`  cd ${projectName}`);
+  console.log(`  cd ${path.relative(process.cwd(), projectDir) || '.'}`);
   console.log('  cargo test                  # run contract + compile-check tests');
 }
 
@@ -665,7 +734,7 @@ Cargo.lock
 // Python scaffolding
 // ---------------------------------------------------------------------------
 
-function scaffoldPython(projectDir: string, projectName: string): void {
+function scaffoldPython(projectDir: string): void {
   fs.mkdirSync(projectDir, { recursive: true });
 
   fs.writeFileSync(path.join(projectDir, 'Counter.runar.py'), `from runar import StatefulSmartContract, Bigint, public, assert_
@@ -717,7 +786,9 @@ def test_compile():
     compile_check(source_path.read_text(), "Counter.runar.py")
 `);
 
-  fs.writeFileSync(path.join(projectDir, 'requirements.txt'), `# Point PYTHONPATH at packages/runar-py to import the runar module.
+  fs.writeFileSync(path.join(projectDir, 'requirements.txt'), `runar==${RUNAR_VERSION}
+runar-compiler==${RUNAR_VERSION}
+pytest
 `);
 
   fs.writeFileSync(path.join(projectDir, '.gitignore'), `__pycache__/
@@ -728,22 +799,22 @@ def test_compile():
   console.log(`Project created at: ${projectDir}`);
   console.log('');
   console.log('Next steps:');
-  console.log(`  cd ${projectName}`);
-  console.log('  PYTHONPATH=../packages/runar-py python3 -m pytest');
+  console.log(`  cd ${path.relative(process.cwd(), projectDir) || '.'}`);
+  console.log('  python3 -m pip install -r requirements.txt');
+  console.log('  python3 -m pytest');
 }
 
 // ---------------------------------------------------------------------------
 // Ruby scaffolding
 // ---------------------------------------------------------------------------
 
-function scaffoldRuby(projectDir: string, projectName: string): void {
+function scaffoldRuby(projectDir: string): void {
   fs.mkdirSync(projectDir, { recursive: true });
 
   fs.writeFileSync(path.join(projectDir, 'Gemfile'), `source 'https://rubygems.org'
 
 gem 'rspec'
-# Uses the local runar-rb gem checkout.
-gem 'runar', path: '../packages/runar-rb'
+gem 'runar-lang', '${RUNAR_VERSION}'
 `);
 
   fs.writeFileSync(path.join(projectDir, 'Counter.runar.rb'), `require 'runar'
@@ -796,7 +867,7 @@ vendor/bundle/
   console.log(`Project created at: ${projectDir}`);
   console.log('');
   console.log('Next steps:');
-  console.log(`  cd ${projectName}`);
+  console.log(`  cd ${path.relative(process.cwd(), projectDir) || '.'}`);
   console.log('  bundle install');
   console.log('  bundle exec rspec counter_spec.rb');
 }

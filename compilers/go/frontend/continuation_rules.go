@@ -55,6 +55,18 @@ func DeadStateWriteMessage(method string) string {
 		method)
 }
 
+// UnboundOutputMessage is the shared F-0163 error text.
+func UnboundOutputMessage(method string) string {
+	return fmt.Sprintf(
+		"method '%s' declares a raw or data output on a path that reaches no addOutput(): such an output does "+
+			"not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied "+
+			"by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under "+
+			"every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. "+
+			"Calling addOutput() on the path fixes it only in a "+
+			"contract that also has a method with a compiler-made continuation",
+		method)
+}
+
 // Path-state bits: state written / addOutput reached / state written since
 // the path's last addOutput (D27; an addOutput clears it). A set of these (at
 // most eight) flows through a method body.
@@ -125,6 +137,9 @@ func (s pathSet) compose(o pathSet) pathSet {
 	return out
 }
 
+// PathsDropped is pathsDropped for the --ir walk (package compiler).
+func PathsDropped(s map[int]bool) bool { return pathsDropped(s) }
+
 // pathsDropped: some path wrote state and reached no addOutput.
 func pathsDropped(s pathSet) bool {
 	for x := range s {
@@ -145,10 +160,11 @@ func pathsDeadWrite(s pathSet) bool {
 	return false
 }
 
-// D18 / D27 verdicts of a method's exit states (D18 wins when both apply).
+// D18 / D27 / F-0163 verdicts of a method, in that order of precedence.
 const (
-	VerdictDropped   = "dropped"
-	VerdictDeadWrite = "dead-write"
+	VerdictDropped       = "dropped"
+	VerdictDeadWrite     = "dead-write"
+	VerdictUnboundOutput = "unbound-output"
 )
 
 // PathVerdict is the D18 / D27 verdict of a set of exit states: VerdictDropped,
@@ -167,15 +183,29 @@ func PathVerdict(s map[int]bool) string {
 // declares a state output somewhere (so it gets no auto-continuation):
 // VerdictDropped when some path writes state and reaches no addOutput, else
 // VerdictDeadWrite when some path writes state after its last addOutput, else
-// "". Mirrors continuationVerdict / SourcePaths in continuation-rules.ts.
+// (F-0163) VerdictUnboundOutput when some path declares a raw or data output and
+// reaches no addOutput, because such an output names no input and two UTXOs could
+// share it. The rule holds under every sighash mode. Else "".
+// Mirrors continuationVerdict / SourcePaths in continuation-rules.ts.
 func ContinuationVerdict(contract *ContractNode, method MethodNode, eff MethodEffects) string {
 	if !eff.HasStateOutput {
 		return ""
 	}
-	return PathVerdict(newSourcePaths(contract).exits(method.Body))
+	if v := PathVerdict(newSourcePaths(contract).exits(method.Body)); v != "" {
+		return v
+	}
+	sp := newSourcePaths(contract)
+	sp.unbound = true
+	if pathsDropped(sp.exits(method.Body)) {
+		return VerdictUnboundOutput
+	}
+	return ""
 }
 
 type sourcePaths struct {
+	// unbound (F-0163): W marks a raw or data output instead of a state write,
+	// so pathsDropped reads "such an output, and no addOutput".
+	unbound     bool
 	mutable     map[string]bool
 	privates    map[string]MethodNode
 	helperExits map[string]pathSet
@@ -265,6 +295,9 @@ func (sp *sourcePaths) stmt(st Statement, states pathSet) (pathSet, pathSet) {
 }
 
 func (sp *sourcePaths) writesMutable(target Expression) bool {
+	if sp.unbound {
+		return false
+	}
 	t := target
 	for {
 		ia, ok := t.(IndexAccessExpr)
@@ -311,6 +344,9 @@ func (sp *sourcePaths) expr(e Expression, states pathSet) pathSet {
 		}
 		if member && name == "addOutput" {
 			return s.addOutput()
+		}
+		if sp.unbound && member && (name == "addRawOutput" || name == "addDataOutput") {
+			return s.write()
 		}
 		if helper, ok := sp.privates[name]; ok && name != "" {
 			return s.compose(sp.helper(helper))

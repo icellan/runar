@@ -162,10 +162,23 @@ var BuiltinArity = map[string][]int{
 	"within":                              {3},
 }
 
-// AllowedArity reports the argument counts a builtin accepts, and whether the
-// name is a known FIXED-arity builtin at all.
+// intrinsicArity holds the calls the compiler itself emits that no source
+// program may spell: the state-output builders and the lowering of `bytes[i]`
+// (F-0410). They are kept out of BuiltinArity on purpose. That table mirrors
+// the frontend's signatures and decides which names count as builtins.
+var intrinsicArity = map[string][]int{
+	"__array_access":         {2},
+	"computeStateOutput":     {3},
+	"computeStateOutputHash": {2},
+}
+
+// AllowedArity reports the argument counts a builtin or compiler intrinsic
+// accepts, and whether the name is a known FIXED-arity one at all.
 func AllowedArity(name string) ([]int, bool) {
-	counts, ok := BuiltinArity[name]
+	if counts, ok := BuiltinArity[name]; ok {
+		return counts, true
+	}
+	counts, ok := intrinsicArity[name]
 	return counts, ok
 }
 

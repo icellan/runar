@@ -396,6 +396,7 @@ fn checkReservedIrBindings(bindings: []const types.ANFBinding) ParseError!void {
             },
             .@"if" => |v| {
                 try checkReservedIrName(v.cond, false);
+                for (v.results) |r| try checkReservedIrName(r, false);
                 try checkReservedIrBindings(v.then);
                 try checkReservedIrBindings(v.@"else");
             },
@@ -616,7 +617,12 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
 
     return types.ANFProgram{
         .contract_name = try allocator.dupe(u8, contract_name),
-        .parent_class = parent_class,
+        // F-0631: an inferred StatefulSmartContract is proven by its own nodes,
+        // so keep it. Without it a contract with no mutable property got an
+        // artifact with no parentClass, anf or isTerminal, and the SDK signed
+        // the wrong scriptCode. The other two inferred classes are guesses and
+        // stay absent.
+        .parent_class = if (effective_class == .stateful_smart_contract) effective_class else parent_class,
         .properties = properties,
         .methods = try method_list.toOwnedSlice(allocator),
     };
@@ -2065,14 +2071,13 @@ fn writeANFValue(writer: anytype, value: types.ANFValue, depth: usize) anyerror!
             try writeJsonString(writer, "loop");
             try writer.writeAll(",\n");
 
-            // Issue #121: iterator start value and step direction. `start` is an
-            // int64 loop start, emitted as a bare JSON number — byte-identical
-            // to the TypeScript ANF JSON, whose reviver collapses int64-range
-            // `Nn` strings back to plain numbers.
+            // Issue #121: iterator start value and step direction. `start` is
+            // written as every other integer is: bare up to 2^53 - 1, and as an
+            // "Nn" string past it (F-0207), as Go, Rust and Python write it.
             try writeIndent(writer, depth + 1);
             try writeJsonString(writer, "start");
             try writer.writeAll(": ");
-            try writer.print("{d}", .{lp.start});
+            try writeConstValue(writer, .{ .integer = lp.start });
             try writer.writeAll(",\n");
 
             try writeIndent(writer, depth + 1);
@@ -2323,7 +2328,7 @@ fn writeANFValue(writer: anytype, value: types.ANFValue, depth: usize) anyerror!
 /// Go's `interface{}`, which is `float64`) is an IEEE-754 double, so `i64` is
 /// NOT the boundary: `9007199254740993` fits `i64` and still reads back as
 /// `9007199254740992`.
-const js_max_safe_integer: i128 = 9007199254740991;
+pub const js_max_safe_integer: i128 = 9007199254740991;
 
 fn writeConstValue(writer: anytype, value: types.ConstValue) !void {
     switch (value) {

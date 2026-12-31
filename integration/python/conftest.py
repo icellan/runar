@@ -26,7 +26,10 @@ import pytest
 import sys
 
 from runar_compiler.compiler import compile_from_source, artifact_to_json
-from runar.sdk import RunarArtifact, RPCProvider, ExternalSigner
+from runar.sdk import (
+    DeployOptions, ExternalSigner, RPCProvider, RunarArtifact, RunarContract, insert_unlocking_script,
+)
+from runar.sdk.state import encode_push_data
 from runar.sdk.rpc_provider import RPCNodeError
 from runar.sdk.local_signer import LocalSigner
 from runar._ripemd160 import ripemd160_digest
@@ -308,6 +311,78 @@ def assert_node_rejected(provider: RPCProvider, reason: str = SCRIPT_VERIFY_FAIL
             pytest.fail(f"not a node rejection: {why}; call error: {err!r}")
         return
     pytest.fail("the spend was ACCEPTED (the call raised nothing), so nothing was rejected")
+
+
+def assert_only_change_rejected(provider: RPCProvider, spend, bad, good, deploy=None) -> None:
+    """Pair a negative with an accepted control that differs in ONE input (F-0259).
+
+    ``spend(value)`` builds and broadcasts the spend from the one input under
+    test. The node must refuse ``spend(bad)`` and must then accept
+    ``spend(good)``. When the input is fixed at deploy time, pass
+    ``deploy(value)``; it runs before the node is asked to refuse anything and
+    its result becomes the second argument, ``spend(value, deployed)``.
+
+    The node reports every failing guard with the same text, so
+    :func:`assert_node_rejected` alone passes when the spend is refused for a
+    reason the test never meant (a malformed unlock, a second guard). The
+    accepted control rules out everything the two spends share. It cannot rule
+    out two guards that read the SAME input, so choose a ``bad`` value that
+    violates only the guard named by the test.
+    """
+    def args(value):
+        return (value,) if deploy is None else (value, deploy(value))
+
+    bad_args = args(bad)
+    with assert_node_rejected(provider):
+        spend(*bad_args)
+    good_args = args(good)
+    before = len(provider.broadcast_log)
+    try:
+        spend(*good_args)
+    except Exception as err:  # noqa: BLE001 -- reported, not swallowed
+        pytest.fail(f"the control must be accepted, or the rejection proves nothing: {err!r}")
+    added = provider.broadcast_log[before:]
+    if not added or added[-1][0] != ACCEPTED:
+        pytest.fail(f"the control never had a spend accepted by the node: {added!r}")
+
+
+def deploy_hybrid_and_sign(provider: RPCProvider, wallet: dict, source: str, second_pk: bytes, satoshis: int = 50_000):
+    """Deploy a hybrid wallet and build the ECDSA-signed transaction that spends it.
+
+    The hybrid wallets (P256Wallet, P384Wallet, SPHINCSWallet) lock to
+    ``(hash160(ecdsaPubKey), hash160(second_pk))`` and need a second signature
+    over the ECDSA signature bytes. ``contract.call()`` cannot drive that: it
+    only produces the ECDSA signature after the other arguments are fixed. So
+    the spend is built by hand: one input (the contract UTXO), one P2PKH output.
+
+    Returns ``(ecdsa_sig_bytes, unlock)``; ``unlock(second_sig)`` gives the raw
+    transaction hex carrying <secondSig> <second_pk> <ecdsaSig> <ecdsaPubKey>.
+    The unlocking script is not part of the BIP-143 preimage, so the ECDSA
+    signature stays valid whatever ``unlock`` attaches.
+    """
+    contract = RunarContract(compile_contract(source), [wallet["pubKeyHash"], _hash160(second_pk)])
+    contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=satoshis))
+    utxo = contract.get_utxo()
+    assert utxo is not None
+
+    receiver = "76a914" + wallet["pubKeyHash"] + "88ac"
+    unsigned = (
+        "01000000" + "01"
+        + bytes.fromhex(utxo.txid)[::-1].hex() + utxo.output_index.to_bytes(4, "little").hex()
+        + "00" + "ffffffff"
+        + "01" + (satoshis - 1_000).to_bytes(8, "little").hex() + f"{len(receiver) // 2:02x}" + receiver
+        + "00000000"
+    )
+    ecdsa_sig_hex = wallet["signer"].sign(unsigned, 0, utxo.script, utxo.satoshis)
+
+    def unlock(second_sig: bytes) -> str:
+        return insert_unlocking_script(
+            unsigned, 0,
+            encode_push_data(second_sig.hex()) + encode_push_data(second_pk.hex())
+            + encode_push_data(ecdsa_sig_hex) + encode_push_data(wallet["pubKeyHex"]),
+        )
+
+    return bytes.fromhex(ecdsa_sig_hex), unlock
 
 
 def _instrument_broadcast(provider: RPCProvider) -> RPCProvider:

@@ -1,0 +1,14 @@
+{
+  "state": {
+    "copied": "9007199254740993n",
+    "sum": "-4n",
+    "negated": "9007199254740997n",
+    "and": "9007199254740993n",
+    "xor": "2n",
+    "shifted": "18014398509481990n",
+    "larger": "9007199254740996n",
+    "_spentOutpointHash": "6db65fd59fd356f6729140571b5bcd6bb3b83492a16e1bf0a3884442fc3c8a0e"
+  },
+  "dataOutputs": [],
+  "rawOutputs": []
+}

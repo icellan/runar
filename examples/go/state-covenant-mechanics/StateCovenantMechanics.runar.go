@@ -5,7 +5,8 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // StateCovenantMechanics — a stateful UTXO chain covenant that guards a state root.
 //
 // Demonstrates a state-continuation covenant: each spend advances the state by providing a new state root, a block
-// number and a batch-data hash. It does NOT verify a proof. AdvanceState checks exactly four things: the block number
+// number and a batch-data hash. It does NOT verify a proof. AdvanceState checks exactly five things: the owner's
+// signature verifies, the block number
 // strictly increases, the claimed pre-state root equals the current state root, the readonly VerifyingKeyHash is 32
 // bytes long, and batchDataHash equals hash256(preStateRoot || newStateRoot).
 //
@@ -20,21 +21,32 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // Readonly property (baked into locking script at compile time):
 //   - VerifyingKeyHash: a commitment baked into the locking script; its only use here is the 32-byte length check in
 //     AdvanceState, which keeps the readonly property live (it is not a Merkle root in this fixture).
+//
+// Only the owner can advance the state: AdvanceState needs a signature by the owner key. The other checks do not
+// show that the new state root is correct; the owner vouches for it.
+//
+// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+// put in another state root.
 type StateCovenantMechanics struct {
 	runar.StatefulSmartContract
 	StateRoot        runar.ByteString                // mutable state
 	BlockNumber      runar.Bigint                    // mutable state
 	VerifyingKeyHash runar.ByteString `runar:"readonly"` // compile-time constant
+	Owner runar.PubKey `runar:"readonly"` // must sign every spend
 }
 
-// AdvanceState advances the covenant state. Runs the four checks below and updates
+// AdvanceState advances the covenant state. Runs the five checks below and updates
 // state root and block number.
 func (c *StateCovenantMechanics) AdvanceState(
+	sig runar.Sig,
 	newStateRoot runar.ByteString,
 	newBlockNumber runar.Bigint,
 	batchDataHash runar.ByteString,
 	preStateRoot runar.ByteString,
 ) {
+	// Only the owner can advance the state.
+	runar.Assert(runar.CheckSig(sig, c.Owner))
+
 	// 1. Block number must strictly increase
 	runar.Assert(newBlockNumber > c.BlockNumber)
 

@@ -8,6 +8,13 @@ import (
 	runar "github.com/icellan/runar/packages/runar-go"
 )
 
+// The owner of every contract in this file, and her signature.
+var (
+	owner    = runar.Alice.PubKey
+	ownerSig = runar.SignTestMessage(runar.Alice.PrivKey)
+)
+
+
 // ---------------------------------------------------------------------------
 // Helpers — Go mock ByteString is raw bytes (not hex-encoded)
 // ---------------------------------------------------------------------------
@@ -89,10 +96,12 @@ func newCovenant(stateRoot string, blockNumber int64) *StateCovenant {
 		StateRoot:        runar.ByteString(stateRoot),
 		BlockNumber:      blockNumber,
 		VerifyingKeyHash: runar.ByteString(testTree.root),
+		Owner:            owner,
 	}
 }
 
 type advArgs struct {
+	sig           runar.Sig
 	newStateRoot  runar.ByteString
 	newBlockNum   runar.Bigint
 	batchDataHash runar.ByteString
@@ -114,6 +123,7 @@ func buildArgs(preStateRoot string, newBlockNumber int64) advArgs {
 	leaf, proof := testTree.getProof(leafIdx)
 
 	return advArgs{
+		sig:           ownerSig,
 		newStateRoot:  runar.ByteString(newStateRoot),
 		newBlockNum:   newBlockNumber,
 		batchDataHash: runar.ByteString(batchDataHash),
@@ -129,7 +139,7 @@ func buildArgs(preStateRoot string, newBlockNumber int64) advArgs {
 
 func callAdv(c *StateCovenant, a advArgs) {
 	c.AdvanceState(
-		a.newStateRoot, a.newBlockNum, a.batchDataHash, a.preStateRoot,
+		a.sig, a.newStateRoot, a.newBlockNum, a.batchDataHash, a.preStateRoot,
 		a.proofFieldA, a.proofFieldB, a.proofFieldC,
 		a.merkleLeaf, a.merkleProof, a.merkleIndex,
 	)
@@ -280,5 +290,23 @@ func TestStateCovenant_WrongBatchDataHash_Rejected(t *testing.T) {
 func TestStateCovenant_Compile(t *testing.T) {
 	if err := runar.CompileCheck("StateCovenant.runar.go"); err != nil {
 		t.Fatalf("Rúnar compile check failed: %v", err)
+	}
+}
+
+// F-0200: the proof is valid; only the signature is by another key.
+func TestStateCovenant_WrongSigner_Rejected(t *testing.T) {
+	c := newCovenant(zeros32(), 0)
+	args := buildArgs(zeros32(), 1)
+	args.sig = runar.SignTestMessage(runar.Bob.PrivKey)
+	func() {
+		defer func() {
+			if r := recover(); r != "runar: assertion failed" {
+				t.Fatalf("expected the contract assertion failure, got %v", r)
+			}
+		}()
+		callAdv(c, args)
+	}()
+	if string(c.StateRoot) != zeros32() || c.BlockNumber != 0 {
+		t.Fatal("a refused call must not move state")
 	}
 }

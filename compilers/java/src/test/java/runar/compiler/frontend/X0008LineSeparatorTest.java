@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
  * comment, after a statement, at EOF, as first char}, the dispatcher refuses
  * with the shared diagnostic at the right position; each direct entry refuses
  * the comment shape; the first offending character wins (a lone CR first keeps
- * its X-0007 message; .go/.py still allow a lone CR); the LF copies still parse.
+ * its X-0007 message; .py still allows a lone CR); the LF copies still parse.
  * What it does NOT prove: end-to-end compiles or the other tiers (see
  * conformance/negatives/x0008-line-separator-parity.test.ts).
  */
@@ -111,7 +111,7 @@ class X0008LineSeparatorTest {
             {"X.runar.py", "a\nb😀\u000c", msg(0x0c, 2, 6)},
             {"X.runar.move", "a\rb\u0085", cr},
             {"X.runar.move", "a\u0085b\r", msg(0x85, 1, 2)},
-            {"X.runar.go", "a\rb\u2029", msg(0x2029, 1, 4)},
+            {"X.runar.go", "a\rb\u2029", cr},
             {"X.runar.py", "a\rb\u000b", msg(0x0b, 1, 4)},
             {null, "// c\u2028class X {}", msg(0x2028, 1, 5)},
             {"X.RUNAR.GO", "\u000b", msg(0x0b, 1, 1)},

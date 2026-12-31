@@ -84,7 +84,7 @@ describe('N-211: stateful witness audits the SDK-built tx against its spec', () 
   it('control: the honest SDK passes the audit and the spend verifies', async () => {
     const r = await runStatefulSpend({ ...deposit, lockTime: 500000 });
     expect(r.vmAccepted, r.vmError).toBe(true);
-    expect(r.continuationState).toEqual({ count: 6n });
+    expect(r.continuationState).toEqual({ count: 6n, _spentOutpointHash: expect.any(String) });
   });
 
   it('catches call() ignoring the requested continuation amount', async () => {

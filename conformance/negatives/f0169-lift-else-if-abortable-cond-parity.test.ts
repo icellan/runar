@@ -698,12 +698,15 @@ function liftedUpdates(canonical: string): number {
 
 const sha16 = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
-/** HEAD (69c6b7271, before this fix) for the control shapes, fold ON / OFF. */
+/**
+ * HEAD (69c6b7271, before this fix) for the control shapes, fold ON / OFF.
+ * The stateful ones were re-pinned on 2026-12-28 for the `_spentOutpointHash` state field.
+ */
 const HEAD_PINS: Record<string, { hex: { on: string; off: string }; anf: { on: string; off: string } }> = {
-  CtlCompare: { hex: { on: '0d4fc16a621bb64e', off: '0d4fc16a621bb64e' }, anf: { on: '1b1afc26c107945b', off: '1b1afc26c107945b' } },
-  CtlDivInArm: { hex: { on: 'd82a7a732b46fac0', off: 'd82a7a732b46fac0' }, anf: { on: '0188e1f8447a12ae', off: '0188e1f8447a12ae' } },
-  CtlNeg: { hex: { on: 'e0658c26a009a180', off: 'e0658c26a009a180' }, anf: { on: '6894cd87a3f65be9', off: '6894cd87a3f65be9' } },
-  CtlNotAdd: { hex: { on: '40648d786aaceb63', off: '40648d786aaceb63' }, anf: { on: 'd84f8d7918af2c26', off: 'd84f8d7918af2c26' } },
+  CtlCompare: { hex: { on: '9b74b8ea6c3138e5', off: '9b74b8ea6c3138e5' }, anf: { on: '54cf40e488b78d2d', off: '54cf40e488b78d2d' } },
+  CtlDivInArm: { hex: { on: '0d2f33ddac86b6fb', off: '0d2f33ddac86b6fb' }, anf: { on: '6c3bb0dadb121c33', off: '6c3bb0dadb121c33' } },
+  CtlNeg: { hex: { on: '28eac6461d82702f', off: '28eac6461d82702f' }, anf: { on: '4ecce19423dc473c', off: '4ecce19423dc473c' } },
+  CtlNotAdd: { hex: { on: '959ba603ee19deb7', off: '959ba603ee19deb7' }, anf: { on: '22fefe3a0ca80396', off: '22fefe3a0ca80396' } },
 };
 
 const foldOff = (t: Tier): Tier => ({ ...t, argsFor: (s) => [...t.argsFor(s), '--disable-constant-folding'] });

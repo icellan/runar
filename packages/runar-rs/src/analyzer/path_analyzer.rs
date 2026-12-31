@@ -24,7 +24,8 @@ pub struct PathAnalysis {
 }
 
 /// Top-level `analyzePaths` per spec §7.
-pub fn analyze_paths(opcodes: &[ParsedOp]) -> PathAnalysis {
+pub fn analyze_paths(all: &[ParsedOp]) -> PathAnalysis {
+    let (opcodes, data) = split_at_top_level_return(all);
     let mut findings: Vec<Finding> = Vec::new();
 
     // 1. Branch matching (spec §7.1).
@@ -118,13 +119,9 @@ pub fn analyze_paths(opcodes: &[ParsedOp]) -> PathAnalysis {
     let mut per_path_findings: Vec<Finding> = Vec::new();
 
     if num_branches == 0 {
-        let collected: Vec<ParsedOp> = opcodes
-            .iter()
-            .filter(|op| !matches!(op.opcode, 0x63 | 0x64 | 0x67 | 0x68))
-            .cloned()
-            .collect();
-        let path = build_path(0, "linear (no branches)".to_string(), Vec::new(), &collected);
-        emit_path_findings(&path, &collected, &mut per_path_findings);
+        let collected = without_control_flow(opcodes);
+        let path = build_path(0, "linear (no branches)".to_string(), Vec::new(), &collected, &data);
+        emit_path_findings(&path, &collected, &data, &mut per_path_findings);
         paths.push(path);
     } else {
         // For num_branches >= 53, 2^num_branches overflows the JS
@@ -165,6 +162,7 @@ pub fn analyze_paths(opcodes: &[ParsedOp]) -> PathAnalysis {
             });
         }
 
+        let skip_to = skip_targets(opcodes, &closed);
         for combo in 0..limit {
             // `combo` is bounded by 256, so bits at positions >= 8 are
             // mathematically always 0. We explicitly clamp to b < 31 to
@@ -176,9 +174,9 @@ pub fn analyze_paths(opcodes: &[ParsedOp]) -> PathAnalysis {
                 choices.push(bit == 1);
             }
             let description = describe_path(&choices, &if_indices, opcodes);
-            let collected = collect_per_path_opcodes(opcodes, &choices, &closed);
-            let path = build_path(combo as usize, description, choices, &collected);
-            emit_path_findings(&path, &collected, &mut per_path_findings);
+            let collected = collect_per_path_opcodes(opcodes, &choices, &skip_to);
+            let path = build_path(combo as usize, description, choices, &collected, &data);
+            emit_path_findings(&path, &collected, &data, &mut per_path_findings);
             paths.push(path);
         }
     }
@@ -236,6 +234,34 @@ pub fn analyze_paths(opcodes: &[ParsedOp]) -> PathAnalysis {
     PathAnalysis { paths, findings }
 }
 
+/// Split the script at a top-level OP_RETURN, which ends execution: what follows
+/// is data the parser read as opcodes (spec §7.1). The depth rule is the one
+/// Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+/// it can follow any path's opcodes and be reported as unreachable.
+fn split_at_top_level_return(opcodes: &[ParsedOp]) -> (&[ParsedOp], Vec<ParsedOp>) {
+    let mut depth = 0i64;
+    for (i, op) in opcodes.iter().enumerate() {
+        match op.opcode {
+            0x6a if depth == 0 => {
+                return (&opcodes[..=i], without_control_flow(&opcodes[i + 1..]));
+            }
+            // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF.
+            0x63..=0x66 => depth += 1,
+            0x68 => depth -= 1,
+            _ => {}
+        }
+    }
+    (opcodes, Vec::new())
+}
+
+fn without_control_flow(opcodes: &[ParsedOp]) -> Vec<ParsedOp> {
+    opcodes
+        .iter()
+        .filter(|op| !matches!(op.opcode, 0x63 | 0x64 | 0x67 | 0x68))
+        .cloned()
+        .collect()
+}
+
 fn range_contains_nested_if(opcodes: &[ParsedOp], start: usize, end: usize) -> bool {
     for op in opcodes.iter().take(end).skip(start) {
         if op.opcode == 0x63 || op.opcode == 0x64 {
@@ -279,72 +305,44 @@ fn describe_path(choices: &[bool], if_indices: &[usize], opcodes: &[ParsedOp]) -
 fn collect_per_path_opcodes(
     opcodes: &[ParsedOp],
     choices: &[bool],
-    branches: &[ClosedBranch],
+    skip_to: &[usize],
 ) -> Vec<ParsedOp> {
-    let mut by_if: std::collections::HashMap<usize, (i64, usize)> =
-        std::collections::HashMap::with_capacity(branches.len());
-    for b in branches {
-        by_if.insert(b.if_index, (b.else_index, b.endif_index));
-    }
     let mut out: Vec<ParsedOp> = Vec::new();
     let mut choice_pos = 0usize;
-    walk_range(opcodes, 0, opcodes.len(), &by_if, choices, &mut choice_pos, &mut out);
-    out
-}
-
-/// Walk a half-open opcode range `[start, end)`, emitting opcodes for the
-/// taken half of each IF/NOTIF. Shared choice counter is advanced in
-/// traversal order.
-fn walk_range(
-    opcodes: &[ParsedOp],
-    start: usize,
-    end: usize,
-    by_if: &std::collections::HashMap<usize, (i64, usize)>,
-    choices: &[bool],
-    choice_pos: &mut usize,
-    out: &mut Vec<ParsedOp>,
-) {
-    let mut i = start;
-    while i < end {
-        let op = &opcodes[i];
-        match op.opcode {
+    let mut i = 0usize;
+    while i < opcodes.len() {
+        match opcodes[i].opcode {
             0x63 | 0x64 => {
-                let (else_idx, endif_idx) = match by_if.get(&i) {
-                    Some(&v) => v,
-                    None => {
-                        i += 1;
-                        continue;
-                    }
-                };
-                let choice = if *choice_pos < choices.len() {
-                    choices[*choice_pos]
-                } else {
-                    true
-                };
-                *choice_pos += 1;
-                if choice {
-                    let end_of_then = if else_idx >= 0 {
-                        else_idx as usize
-                    } else {
-                        endif_idx
-                    };
-                    walk_range(opcodes, i + 1, end_of_then, by_if, choices, choice_pos, out);
-                } else if else_idx >= 0 {
-                    let else_start = else_idx as usize + 1;
-                    walk_range(opcodes, else_start, endif_idx, by_if, choices, choice_pos, out);
-                }
-                i = endif_idx + 1;
+                let choice = choices.get(choice_pos).copied().unwrap_or(true);
+                choice_pos += 1;
+                i = if choice { i + 1 } else { skip_to[i] };
             }
-            0x67 | 0x68 => {
-                // Defensive — shouldn't be hit unless the range is malformed.
-                i += 1;
-            }
+            // Only a THEN body that ran leads here, so its ELSE body is skipped.
+            0x67 => i = skip_to[i],
+            0x68 => i += 1,
             _ => {
-                out.push(op.clone());
+                out.push(opcodes[i].clone());
                 i += 1;
             }
         }
     }
+    out
+}
+
+/// Where the walk goes when it does not simply step to the next opcode: from an
+/// IF/NOTIF not taken, past its ELSE or, with none, its ENDIF; from an ELSE
+/// reached at the end of a THEN body, past the ENDIF.
+fn skip_targets(opcodes: &[ParsedOp], branches: &[ClosedBranch]) -> Vec<usize> {
+    let mut skip_to: Vec<usize> = (1..=opcodes.len()).collect();
+    for b in branches {
+        skip_to[b.if_index] = b.endif_index + 1;
+        if b.else_index >= 0 {
+            let else_index = b.else_index as usize;
+            skip_to[b.if_index] = else_index + 1;
+            skip_to[else_index] = b.endif_index + 1;
+        }
+    }
+    skip_to
 }
 
 fn build_path(
@@ -352,8 +350,9 @@ fn build_path(
     description: String,
     branch_choices: Vec<bool>,
     collected: &[ParsedOp],
+    data: &[ParsedOp],
 ) -> ExecutionPath {
-    let lin = analyze_stack_linear(collected, 0);
+    let lin = analyze_stack_linear(&[collected, data].concat(), 0);
     let has_check_sig = collected.iter().any(|op| op.is_checksig_family());
     ExecutionPath {
         id,
@@ -365,8 +364,13 @@ fn build_path(
     }
 }
 
-fn emit_path_findings(path: &ExecutionPath, collected: &[ParsedOp], findings: &mut Vec<Finding>) {
-    let lin = analyze_stack_linear(collected, 0);
+fn emit_path_findings(
+    path: &ExecutionPath,
+    collected: &[ParsedOp],
+    data: &[ParsedOp],
+    findings: &mut Vec<Finding>,
+) {
+    let lin = analyze_stack_linear(&[collected, data].concat(), 0);
     for mut f in lin.findings.into_iter() {
         f.path = Some(path.description.clone());
         findings.push(f);

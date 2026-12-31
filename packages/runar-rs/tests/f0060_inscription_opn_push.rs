@@ -1,17 +1,16 @@
-//! F-0060 (reader half): a 1-byte inscription field written as OP_1..OP_16 /
-//! OP_1NEGATE must parse back.
+//! F-0060: a 1-byte inscription field is built as `01 <byte>` in all seven
+//! SDKs and read back in that form and as OP_1..OP_16 / OP_1NEGATE.
 //!
-//! The Go, Java and Zig builders write a 1-byte value in {0x01..0x10, 0x81}
-//! with the MINIMALDATA opcode (0x51..0x60 / 0x4f); this tier pushes the byte
-//! (`01 <b>`). No reader decoded OP_N, so this tier could not find, parse or
-//! strip a Go/Java/Zig-built envelope carrying such a value.
+//! The Go, Java and Zig builders used to write a 1-byte value in
+//! {0x01..0x10, 0x81} with the MINIMALDATA opcode (0x51..0x60 / 0x4f).
+//! Envelopes with that form stay readable.
 //!
 //! Proves: for each of the 17 values, an envelope whose data field or content
 //! type field is the OP_N opcode parses to exactly what the direct-push form
 //! parses to and is stripped cleanly; OP_RESERVED (0x50) and OP_NOP (0x61)
 //! are still not pushes; every 1-byte value 0x00..0xff this tier builds
-//! round-trips. Does not prove: which byte form the builder should emit (left
-//! open; no builder bytes are asserted for these values). from_utxo is not
+//! round-trips; the builder writes `01 <byte>` for each of the 17 values. Does
+//! not prove: the other six SDKs (each asserts the same bytes). from_utxo is not
 //! exercised here (it keeps the chain script verbatim and calls the same
 //! parser; the TS and Go tests cover that path).
 
@@ -74,5 +73,23 @@ fn f0060_every_one_byte_value_round_trips() {
             .unwrap_or_else(|| panic!("data {b}: None"));
         assert_eq!(got.content_type, "text/plain");
         assert_eq!(got.data, b);
+    }
+}
+
+#[test]
+fn f0060_builder_pushes_the_byte() {
+    for (_, b) in opn() {
+        assert_eq!(
+            build_inscription_envelope("text/plain", &b),
+            format!("{HEAD}{CT}0001{b}68")
+        );
+        if b == "81" {
+            continue; // not a UTF-8 string, so not a content type
+        }
+        let ct = char::from(u8::from_str_radix(&b, 16).unwrap()).to_string();
+        assert_eq!(
+            build_inscription_envelope(&ct, "6869"),
+            format!("{HEAD}01{b}00{DATA}68")
+        );
     }
 }

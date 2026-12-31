@@ -13,7 +13,10 @@
       "expect": "accept",
       "note": "count 5->6",
       "expectedState": {
-        "count": "6n"
+        "count": "6n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -30,7 +33,10 @@
       "expect": "accept",
       "note": "count 5->4 (guarded count>0)",
       "expectedState": {
-        "count": "4n"
+        "count": "4n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -50,12 +56,15 @@
       "expect": "accept",
       "note": "F-024 deposit: continuation grows 10000 -> 12000, funded by the signer's UTXO; allowed by the >= rule",
       "expectedState": {
-        "count": "6n"
+        "count": "6n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "0dc367800dbd050e2eb9f89cb0f1142e8a09c8ba2b8879c76086e18803322e80",
-    "expected-ir.json": "0d61541677329b60b722ffb6254ab425d2c765c85eb8071d78fb9143ef36e3ae"
+    "expected-script.hex": "514cc7cb3c9fbc0bef95cf697085568753b06e31f806f09ca7a0da89b8c18107",
+    "expected-ir.json": "6073579dffbf7bd22f66ca5e4aab818dbb1372bf5ebf7e464844cead0d3b01f3"
   }
 }

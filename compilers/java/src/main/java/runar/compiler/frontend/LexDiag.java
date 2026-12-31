@@ -91,6 +91,20 @@ final class LexDiag {
         return "Unsupported statement starting with '" + token + "'";
     }
 
+    /** F-0916: a second comparison operator in one .runar.py comparison. */
+    static final String PY_CHAINED_COMPARISON =
+        "chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`";
+
+    /**
+     * F-0296: an unparenthesised expression that the host language of a surface
+     * groups differently than the shared precedence ladder does (the TS
+     * reference's hostPrecedenceMessage).
+     */
+    static String hostPrecedence(String ext, String host, String expr) {
+        return "ambiguous operator precedence in " + ext + ": `" + expr + "` groups differently in " + host
+            + " than in Rúnar's other surfaces; add parentheses";
+    }
+
     /**
      * N-004: a .runar.rb class-body token that is not {@code prop},
      * {@code runar_public}, {@code params}, {@code def} or a bare
@@ -206,6 +220,16 @@ final class LexDiag {
     static final String JAVA_FROM_HEX_RECEIVER =
         "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
 
+    /**
+     * F-0284: a method whose AST name is {@code constructor} on any surface but
+     * .runar.java (which has its own sentence, F-0358). {@code constructor} is the AST
+     * name of the real constructor, so stack lowering and emit dropped the method
+     * by name (an empty script when it was the only one), or the parser installed
+     * it in place of the real constructor.
+     */
+    static final String METHOD_NAMED_CONSTRUCTOR =
+        "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
+
     static final String JAVA_METHOD_NAMED_CONSTRUCTOR =
         "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 
@@ -216,6 +240,12 @@ final class LexDiag {
      */
     static final String JAVA_EXTRA_TOP_LEVEL_DECLARATION =
         "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
+    /** F-0789: the Java {@code assert} keyword statement in a .runar.java
+     *  method body. The Rúnar Java subset has no assertion statement
+     *  (docs/formats/java.md); assertions are assertThat(...). */
+    static final String JAVA_ASSERT_STATEMENT =
+        "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
 
     /** F-0760: a .runar.java method declared without a body (`void f(...);`,
      * abstract or not). It used to be given an empty body by TS, Go, Zig and Java. */
@@ -262,6 +292,16 @@ final class LexDiag {
      */
     static final String NON_IDENTIFIER_MEMBER_NAME =
         "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
+
+    /**
+     * A get/set accessor or a static property of a .runar.ts contract that
+     * may hold a check (a call, throw or new): it is ignored. {@code what}:
+     * "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
+     */
+    static String callInIgnoredMember(String what) {
+        return what + " may hold a check (a call, throw or new), but it is not part of the contract and never runs: "
+            + "the check would be dropped. Declare a method instead";
+    }
 
     /**
      * F-0193: a .runar.ts class member of no shape the hand-written parser
@@ -358,6 +398,89 @@ final class LexDiag {
      */
     static final String PY_NONE_VALUE =
         "None is not supported: R\u00fanar has no null value; initialise with an explicit value";
+
+    /**
+     * F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+     * or .runar.move file, and a stray closing bracket at the top level of a
+     * .runar.rs file, used to be skipped, so a method written there was lost.
+     */
+    static final String OUTSIDE_CONTRACT =
+        "unexpected source outside the contract: a contract file holds exactly one contract";
+
+    /** F-0424: a second struct in a .runar.move module added its fields to the constructor. */
+    static final String MOVE_SECOND_STRUCT =
+        "more than one struct in the module: a contract module holds exactly one struct";
+
+    /**
+     * F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+     * function also marked private became a spending entry point.
+     */
+    static final String SOL_SECOND_VISIBILITY =
+        "more than one visibility on a function: write exactly one of public, private, external or internal";
+
+    /**
+     * F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+     * a checkSig written there was not in the script.
+     */
+    static final String SOL_REQUIRE_ARGS =
+        "require takes one argument: a second one, such as an error message, is not supported";
+
+    /**
+     * F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+     * TypeScript and Go tiers made the contract stateful for it.
+     */
+    static final String MOVE_MUT_PARAM =
+        "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";
+
+    /**
+     * F-0484: the error code of a .runar.move assert is not compiled. Any expression
+     * was accepted there, so a check_sig written there was not in the script.
+     */
+    static final String MOVE_ASSERT_CODE = "the error code of a Move assert must be an integer literal";
+
+    /** F-0484: assert_eq! has no error code; four tiers accepted one. */
+    static final String MOVE_ASSERT_EQ_CODE = "assert_eq! takes two arguments, without an error code";
+
+    /**
+     * F-0424: anything else in a .runar.move module, such as a misspelled public,
+     * was skipped, so a method written there was lost.
+     */
+    static final String MOVE_UNKNOWN_ITEM =
+        "unexpected source in the module: a contract module holds only use lines, one struct and functions";
+
+    /**
+     * F-0424: a function outside the contract's impl block in a .runar.rs file was
+     * skipped, so a method written there was lost.
+     */
+    static final String RUST_OUTSIDE_FUNCTION =
+        "function outside the contract's impl block: a method written there would not be part of the contract";
+
+    /** F-0424: a .runar.zig struct without the marker is not a contract. */
+    static final String ZIG_MISSING_CONTRACT_MARKER =
+        "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'";
+
+    /**
+     * F-0427: {@code as} on a .runar.py import line is refused unless both names
+     * mean the same built-in (pyImportAliasRenames). Import lines are otherwise
+     * not read, so {@code from runar import sha256 as hash160} compiled
+     * {@code hash160(x)} to OP_HASH160 while Python calls sha256.
+     */
+    static final String PY_IMPORT_ALIAS =
+        "import aliases that rename what they import are not supported: R\u00fanar resolves built-ins by name, "
+            + "so the alias would not mean the imported name; import it without 'as'";
+
+    /**
+     * False for {@code require_output_p2pkh as requireOutputP2PKH} (one name in
+     * two spellings) and for {@code bool_cast as bool}, the Python package's
+     * name for {@code bool}. The first letters must agree in case:
+     * {@code Sha256} is a type and {@code sha256} a hash.
+     */
+    static boolean pyImportAliasRenames(String name, String alias) {
+        String n = name.replace("_", "");
+        String a = alias.replace("_", "");
+        return (!n.equalsIgnoreCase(a) || !n.regionMatches(0, a, 0, Math.min(1, n.length())))
+            && !(name.equals("bool_cast") && alias.equals("bool"));
+    }
 
     /** {@code file:line:col: message}. */
     static String at(String file, int line, int col, String message) {

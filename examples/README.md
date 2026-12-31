@@ -21,9 +21,9 @@ whole set:
 | `rust/` | 89 | 92 `.runar.rs` |
 | `python/` | 89 | 92 `.runar.py` |
 | `ruby/` | 89 | 92 `.runar.rb` |
-| `zig/` | 90 | 93 `.runar.zig` |
+| `zig/` | 91 | 95 `.runar.zig` |
 | `java/` | 86 (Gradle layout: `src/main/java/runar/examples/<name>/`) | 87 `.runar.java` |
-| `end2end-example/` | one app in nine surfaces + two webapps | 11 |
+| `end2end-example/` | one app in nine surfaces + two webapps ([test networks only](#the-webapps-are-for-test-networks-only)) | 11 |
 
 A contract directory here is a directory holding at least one tracked
 `.runar.*` source. This README previously claimed "21 contracts" with a "16-contract sol/move subset",
@@ -61,21 +61,22 @@ the Java tree keeps its contracts under `src/main/java/runar/examples/`):
 | **SHA-256 Compress** | `*/sha256-compress/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 compression builtin directly. |
 | **SHA-256 Finalize** | `*/sha256-finalize/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 finalize builtin directly. |
 
-### Examples that exist only under `ts/` (R-195)
+### Examples that are not in every tree (R-195)
 
-Two contract directories have no counterpart in any other tree. Measured, not
-remembered — `examples/ts/*/` compared against the eight peer trees:
+`nested-if-multi-reassign/` exists only under `ts/`. `companion-verifier/` exists
+under `ts/` and `zig/`. Measured, not remembered — `examples/ts/*/` compared
+against the eight peer trees:
 
-| Directory | Contracts | Why it is TS-only |
+| Directory | Contracts | Why it is not in the other trees |
 |---|---|---|
-| `companion-verifier/` | `CompanionVerifier`, `AttributedToken` | A two-input CROSS-CONTRACT covenant: two contracts in one directory, spent together in a single transaction. It does not fit the one-contract-per-directory shape the other trees use, and neither `runStatefulSpend` nor the sdk-output driver protocol can compose a two-input spend — see [testing-guide.md](../docs/testing-guide.md) "UNCOVERED", which carries its close plan. The pattern itself is documented in [cross-covenant-pattern.md](../docs/cross-covenant-pattern.md). |
+| `companion-verifier/` | `CompanionVerifier`, `AttributedToken` | A two-input CROSS-CONTRACT covenant: two contracts in one directory, spent together in a single transaction. It does not fit the one-contract-per-directory shape the other trees use, and neither `runStatefulSpend` nor the sdk-output driver protocol can compose a two-input spend; `tests/f0917-companion-verifier-spend.test.ts` executes it instead. The pattern itself is documented in [cross-covenant-pattern.md](../docs/cross-covenant-pattern.md). |
 | `nested-if-multi-reassign/` | `StackTrackerRepro` | A REGRESSION REPRO for issue #34 (the ANF parameter-type lookup that searched every method's parameters, lowering `1n + x` to OP_CAT instead of OP_ADD). It pins a defect that lived in one pass of one tier; a translation into eight more surfaces would exercise eight more parsers on a contract whose point is what happens AFTER parsing. Its test (added by R-106) asserts the ANF node, a concrete spend, and interpreter/ScriptVM agreement on that spend. |
 
-Neither is TS-only because of anything the other tiers cannot do.
+Neither is missing because of anything the other tiers cannot do.
 Both compile in all seven tiers today from their `.runar.ts` source — verified
 by compiling `CompanionVerifier`, `AttributedToken` and `StackTrackerRepro` with
 the go, rust and java compilers and getting byte-identical hex. What is missing
-there is the eight SURFACE translations, not seven tiers of support.
+there is the SURFACE translations, not tiers of support.
 
 `compiler-directives/` used to be listed here: until N-093 the `@embedAlways` and
 `@sighash` directives could only be spelled as `.runar.ts` comments. Every
@@ -237,6 +238,12 @@ cd compilers/zig && zig build test && zig build conformance
 ```
 
 ---
+
+## The Webapps Are for Test Networks Only
+
+`end2end-example/webapp` (PriceBet) and `end2end-example/webapp-blackjack` keep all private keys in the memory of the server process and write them nowhere. When the server stops or restarts, the keys are lost, and the coins in open contracts and in the demo wallets can never be spent. Run them on regtest or testnet. Never use mainnet coins.
+
+Both servers listen on all network interfaces, and have no authentication and no CSRF protection. Anyone who can reach the port, or a web page open in a browser that can, may start games that draw coins from the node wallet. PriceBet also compiles the source sent to `/api/compile`, and the blackjack server returns any transaction its node knows through `/api/tx`. Run them only on a machine and network you trust.
 
 ## How to Deploy Examples to Testnet
 

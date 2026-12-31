@@ -17,7 +17,10 @@
       "note": "9 + 1 == target 10; count = 4 + 9 = 13 (pre-fix committed 9 + 9 = 18)",
       "satoshis": 1000,
       "expectedState": {
-        "count": "13n"
+        "count": "13n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -42,7 +45,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "2c0b5bb5501bb0533ac14b36954e82e503c570dd41f806a1a278a0662adcb903",
-    "expected-ir.json": "90ed316a3b62bcc71250390b8db2586f868436c03fb256fa001e0e5bd29a58d2"
+    "expected-script.hex": "e0685ecc0f1fe92942595a61acdf6b4472d36f48616f80ac6eaeab957112ce62",
+    "expected-ir.json": "441545ef23cc514236871fb740dc4ea60e58b75dbf7b47920edf65e5224e6c59"
   }
 }

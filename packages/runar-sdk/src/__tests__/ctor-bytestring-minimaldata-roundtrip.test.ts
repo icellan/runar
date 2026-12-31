@@ -56,7 +56,8 @@ describe('S1 — single-byte ByteString ctor-arg MINIMALDATA roundtrip', () => {
 
   for (const tc of cases) {
     it(`splices then restores ${tc.label}`, () => {
-      // Template: OP_DUP <ctor slot placeholder> OP_DROP
+      // Template: OP_CODESEPARATOR <ctor slot placeholder> OP_SWAP. It is only
+      // parsed, never run.
       const artifact = makeArtifact(1, 'ab', '7c');
       const contract = new RunarContract(artifact, [tc.hex]);
       const lockingScript = contract.getLockingScript();

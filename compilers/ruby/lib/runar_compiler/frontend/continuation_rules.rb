@@ -42,6 +42,16 @@ module RunarCompiler
           "refuses. Pass the new value to addOutput(...) instead, or remove the write"
       end
 
+      # F-0163: the shared error text.
+      def self.unbound_output_message(method)
+        "method '#{method}' declares a raw or data output on a path that reaches no addOutput(): such an output does " \
+          "not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied " \
+          "by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under " \
+          "every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. " \
+          "Calling addOutput() on the path fixes it only in a " \
+          "contract that also has a method with a compiler-made continuation"
+      end
+
       def self.fe
         require_relative "anf_lower"
         RunarCompiler::Frontend
@@ -104,11 +114,16 @@ module RunarCompiler
       # somewhere (any addOutput / addRawOutput, so it gets no
       # auto-continuation): :dropped when some path writes state without
       # reaching an addOutput, else :dead_write when some path writes state
-      # after its last addOutput (D27), else nil.
+      # after its last addOutput (D27), else (F-0163) :unbound_output when some path
+      # declares a raw or data output and reaches no addOutput.
       def self.continuation_verdict(method, contract)
         return nil unless fe.send(:_method_has_add_output, method, contract)
 
-        SourcePaths.new(contract).verdict(method.body || [])
+        body = method.body || []
+        found = verdict(SourcePaths.new(contract).body_exits(body))
+        return found if found
+
+        :unbound_output if dropped_state?(SourcePaths.new(contract, unbound: true).body_exits(body))
       end
 
       W = 1 # path wrote state
@@ -165,17 +180,21 @@ module RunarCompiler
       # by an explicit post-order over the call graph (N-264: no host recursion
       # across helper chains); an unresolved (cyclic) helper contributes {0}.
       class SourcePaths
-        def initialize(contract)
+        # +unbound+ (F-0163): W marks a raw or data output instead of a state
+        # write, so dropped_state? reads "such an output, and no addOutput".
+        def initialize(contract, unbound: false)
           @contract = contract
+          @unbound = unbound
           @mutable = Set.new
           contract.properties.each { |p| @mutable.add(p.name) unless p.readonly }
           @exits = {}
           @missing = nil
         end
 
-        def verdict(body)
+        # Exit states of a method body, its helpers computed first.
+        def body_exits(body)
           prepare(body)
-          ContinuationRules.verdict(exits(body))
+          exits(body)
         end
 
         # Exit states of a body entered with a fresh path.
@@ -253,6 +272,8 @@ module RunarCompiler
         end
 
         def writes_mutable?(target)
+          return false if @unbound
+
           t = target
           t = t.object while t.is_a?(IndexAccessExpr)
           t.is_a?(PropertyAccessExpr) && @mutable.include?(t.property)
@@ -267,7 +288,8 @@ module RunarCompiler
             s = states
             s = expr(e.callee, s) if e.callee && !e.callee.is_a?(Identifier)
             (e.args || []).each { |a| s = expr(a, s) }
-            return ContinuationRules.add_output(s) if add_output_callee?(e.callee)
+            return ContinuationRules.add_output(s) if output_callee?(e.callee, %w[addOutput])
+            return ContinuationRules.write(s) if @unbound && output_callee?(e.callee, %w[addRawOutput addDataOutput])
 
             helper = ContinuationRules.fe.send(:_resolve_private_method, e.callee, @contract)
             return s if helper.nil?
@@ -293,11 +315,11 @@ module RunarCompiler
           end
         end
 
-        def add_output_callee?(callee)
-          return true if callee.is_a?(PropertyAccessExpr) && callee.property == "addOutput"
+        def output_callee?(callee, names)
+          return true if callee.is_a?(PropertyAccessExpr) && names.include?(callee.property)
 
           callee.is_a?(MemberExpr) && callee.object.is_a?(Identifier) &&
-            callee.object.name == "this" && callee.property == "addOutput"
+            callee.object.name == "this" && names.include?(callee.property)
         end
       end
 

@@ -9,15 +9,15 @@ package compiler
 //     CompileGroth16WA panicked while emitting the MSM-binding script.
 //   - A vk.json whose pinnedPublicInputs pins only a slot whose IC column is
 //     (0,0) loaded cleanly. That pin contributes nothing to the MSM, yet
-//     HasPinnedPublicInputs reports the statement as pinned.
+//     the slot is reported as pinned.
 //
 // What this proves: both shapes are refused at VK load (LoadSP1VKFromFile ->
 // VerifyingKey.Validate), before any script emission, through both the
 // standalone CompileGroth16WA path and the shared loadGroth16WAConfig used by
 // the Mode 3 preamble. The synthetic key with no identity entry still loads
 // (control).
-// What this does not prove: the separate "pin at least one slot" gate of
-// GK-BUG-001 (any one pinned slot still counts as bound), or keys handed to
+// What this does not prove: the separate rule that slots 0, 2
+// and 3 must be bound (F-0043), or keys handed to
 // codegen.EmitGroth16VerifierWitnessAssistedWithMSM without going through the
 // loader.
 

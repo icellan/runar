@@ -14,7 +14,9 @@
  * What this proves: TestContract refuses -24 and 2^64 + 24 with the shared
  * "msgBitLen must be in [0, 2^64)" diagnostic, still computes SHA-256('abc')
  * for 24 (node's SHA-256 is the oracle), and accepts the top of the domain
- * (2^64 - 8 and 2^63 + 24, against a FIPS 180-4 reference anchored to node).
+ * (2^64 - 512 + 24 and 2^63 + 24, against a FIPS 180-4 reference anchored to node).
+ * F-0389: it refuses a length that is not 8 * len(remaining) plus a multiple of
+ * 512, as the script does.
  * What it does NOT prove: the other six tiers' off-chain implementations (each
  * has its own gk-bug-013 test).
  */
@@ -114,8 +116,20 @@ describe('GK-BUG-013: the interpreter refuses msgBitLen outside [0, 2^64)', () =
     expect(r.error ?? '').toMatch(/got 18446744073709551640\b/);
   });
 
-  it('the top of the domain is accepted: 2^63 + 24 and 2^64 - 8', () => {
-    for (const len of [(1n << 63n) + 24n, (1n << 64n) - 8n]) {
+  it('F-0389: a length a 3-byte tail cannot have is refused, whole blocks before the tail are not', () => {
+    for (const len of [0n, 8n, 23n, 25n, 32n, 512n, (1n << 64n) - 8n]) {
+      const r = run(refFinalize1(ABC_HEX, len), len);
+      expect(r.success, `accepted ${len}`).toBe(false);
+      expect(r.error ?? '').toContain(
+        `sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got ${len}`,
+      );
+    }
+    const r = run(refFinalize1(ABC_HEX, 536n), 536n);
+    expect(r.success, r.error).toBe(true);
+  });
+
+  it('the top of the domain is accepted: 2^63 + 24 and 2^64 - 512 + 24', () => {
+    for (const len of [(1n << 63n) + 24n, (1n << 64n) - 512n + 24n]) {
       const r = run(refFinalize1(ABC_HEX, len), len);
       expect(r.success, `${len}: ${r.error}`).toBe(true);
     }

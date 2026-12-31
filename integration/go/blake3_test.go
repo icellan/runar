@@ -291,8 +291,6 @@ func TestBlake3_Compress_RejectsWrongDigest(t *testing.T) {
 	block := strings.Repeat("00", 64)
 	wrongExpected := strings.Repeat("00", 32)
 
-	contract := runar.NewRunarContract(artifact, []interface{}{wrongExpected})
-
 	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	if _, err := helpers.FundWallet(wallet, 1.0); err != nil {
@@ -304,17 +302,18 @@ func TestBlake3_Compress_RejectsWrongDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
-	if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
-		t.Fatalf("deploy: %v", err)
+	// The input is fixed at deploy, so each spend deploys its own contract.
+	deploy := func(value string) *runar.RunarContract {
+		contract := runar.NewRunarContract(artifact, []interface{}{value})
+		if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		return contract
 	}
-	before := provider.BroadcastAttempts
-	_, _, callErr := contract.Call("verify", []interface{}{blake3IVHex(), block}, provider, signer, nil)
-	if callErr == nil {
-		t.Fatalf("expected wrong-digest verify call to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
+	helpers.AssertOnlyChangeRejectedDeployed(t, provider, wrongExpected, referenceBlake3Compress(blake3IVHex(), block, 64), deploy, func(contract *runar.RunarContract) error {
+		_, _, err := contract.Call("verify", []interface{}{blake3IVHex(), block}, provider, signer, nil)
+		return err
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -347,8 +346,6 @@ func TestBlake3_Hash_RejectsWrongDigest(t *testing.T) {
 	artifact := getBlake3HashArtifact(t)
 	wrongExpected := strings.Repeat("ff", 32)
 
-	contract := runar.NewRunarContract(artifact, []interface{}{wrongExpected})
-
 	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	if _, err := helpers.FundWallet(wallet, 1.0); err != nil {
@@ -360,15 +357,16 @@ func TestBlake3_Hash_RejectsWrongDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
-	if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
-		t.Fatalf("deploy: %v", err)
+	// The input is fixed at deploy, so each spend deploys its own contract.
+	deploy := func(value string) *runar.RunarContract {
+		contract := runar.NewRunarContract(artifact, []interface{}{value})
+		if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		return contract
 	}
-	before := provider.BroadcastAttempts
-	_, _, callErr := contract.Call("verify", []interface{}{"616263"}, provider, signer, nil)
-	if callErr == nil {
-		t.Fatalf("expected wrong-digest hash verify call to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
+	helpers.AssertOnlyChangeRejectedDeployed(t, provider, wrongExpected, referenceBlake3Hash("616263"), deploy, func(contract *runar.RunarContract) error {
+		_, _, err := contract.Call("verify", []interface{}{"616263"}, provider, signer, nil)
+		return err
+	})
 }

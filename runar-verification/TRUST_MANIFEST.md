@@ -100,8 +100,8 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `parametricCtor_statefulDispatch_splice_invalid_selector_rejects`, and all 11 Fold-ON
   `parametricCtor_foldOn_*` capstones
   (all `#audit_axioms`-gated with `native_decide in TCB: false`, 0 compiler axioms; achieves
-  **104/104 = 100.0% universal certification** = **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`**
-  in BOTH Fold-OFF and Fold-ON, enforced in CI via `canonical_ctor == 0`!).
+  **104/105 certification** (all but `bytestring-index`) = **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**,
+  split as measured by `pipelineConformance` in Fold-OFF).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
@@ -116,8 +116,7 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**104/104 = 100%**
   of real conformance fixtures / **232/232 = 100%** of AST runs passing BOTH `cleanStack=true`
   and `minimalData=true` live, also certified live by `runarVerify --self-test` with **104/104**
-  certified split explicitly into **54 `direct` + 50 `parametric-ctor` + 0 `canonical-ctor`** in
-  BOTH Fold-OFF and Fold-ON, **104/104** `fullWrapper`,
+  certified; `pipelineConformance` splits the corpus into **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**, **104/104** `fullWrapper`,
   and **104/104** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
   tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
@@ -139,12 +138,12 @@ a concrete FIPS 180-4 / RIPEMD-160 `def` and proved the true FIPS 180-4 §6.2
 `sha256_compose` theorem; Wave 24 retired all 36 unused (and in part provably
 inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
 replaced all 121 remaining legacy `native_decide` sample proofs with
-kernel-checked `decide` / `simp` proofs. All **104/104** in-scope conformance
-fixtures (105 total; only Go-only 9.45 MB `bn254-pairing` is deferred) are `VERIFIED`
-(explicitly split into **54 `direct` + 50 universal `parametric-ctor` + 0 `canonical-ctor`** in BOTH Fold-OFF and Fold-ON)
+kernel-checked `decide` / `simp` proofs. All **105/105** in-scope conformance
+fixtures (106 total; only Go-only 9.45 MB `bn254-pairing` is deferred) are `VERIFIED`-modulo
+(53 `direct` + 51 `parametric-ctor` + 1 `VERIFIED-modulo-stateful-codegen-axioms`, `bytestring-index`)
 by zero-axiom, zero-`native_decide` compositional simulation theorems
 in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
-**104/104** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated
+`tests/PipelineGolden.lean` currently reports 94/106 byte-exact (22 live-regenerated
 crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
 hash-backend, and `Crypto/Spec` axioms were retired across Waves 4c–24 and
 removed from `AxiomAuditCmd.allowedSubstrings`.
@@ -246,7 +245,7 @@ interface (0 compiler/codegen axioms):
   cross-tier frontend parity tests; Lean verification begins at the core
   post-typecheck AST (`Frontend/AST.lean`) or ANF IR (`ANF/Syntax.lean`).
 * **Go-only BN254 pairing (`bn254-pairing`)** — Go-only by project policy;
-  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/105 fixtures).
+  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/106 fixtures).
 * **`@bindingVariant all` on pre-Chronicle `nVersion = 1` transactions** —
   provably rejected for EVERY 32-byte digest (`anySAll_nVersion1_always_rejected`).
   Under Chronicle `nVersion > 1`, both the current 617B `0x43` and legacy 660B `0x41`
@@ -261,7 +260,7 @@ interface (0 compiler/codegen axioms):
 * **Universal model↔real-compiler equivalence** — the Lean proofs target the
   Lean executable compiler model (`Frontend/Lower.lean`, `ANF/ConstantFold.lean`,
   `Pipeline/Defs.lean`), linked to the 7 real-tier compilers by per-fixture
-  **104/104** byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
+  golden parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier
   conformance (`conformance/runner.ts`), and on-demand translation validation
   (`runarVerify` / `verify-with-lean.sh` / `verify-control-flow-suite.sh`).
 * **`--verify-deployed` SDK-model boundary** — `runarVerify --verify-deployed`
@@ -479,8 +478,8 @@ accept/reject **if and only if** parsed-byte execution of the emitted Bitcoin
 Script accepts/rejects — kernel-checked with **0 `sorry`, 0 compiler axioms,
 and 0 `native_decide` repo-wide**, modulo only the 2 pure VM/crypto oracle
 axioms (`authBackend`, `preimageBackend`). Across the conformance corpus, all
-**104/104** in-scope fixtures are both zero-axiom `VERIFIED` (**54 `direct` +
-50 universal `parametric-ctor` + 0 `canonical-ctor`**) and live byte-exact.
+**104/105** in-scope fixtures are zero-axiom `VERIFIED` (**53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**); live byte-exactness is currently
+94/106.
 
 **Does not:** prove the 9 surface parsers/typecheckers; prove `bn254-pairing`
 (Go-only); prove cryptographic collision resistance (`Hash256NoModNCollision`,
@@ -2140,8 +2139,8 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   fallback have been discharged as zero-axiom Lean proofs (`Stack/CompSim/*`).
   The remaining empirical trust link is that the 7 real-tier compiler
   implementations emit the same Bitcoin Script bytes as the verified Lean
-  compiler model — checked per-fixture by **104/104** live byte-exact golden
-  parity (`tests/PipelineGolden.lean`), 7-tier cross-compiler parity
+  compiler model — checked per-fixture by golden
+  parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier cross-compiler parity
   (`conformance/runner/runner.ts`), **232/232** TS Pass-3 AST → Lean byte-exact
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).

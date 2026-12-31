@@ -10,8 +10,10 @@
 
 const std = @import("std");
 const types = @import("../ir/types.zig");
+const ir_json = @import("../ir/json.zig");
 const opcodes = @import("opcodes.zig");
 const stack_lower = @import("../passes/stack_lower.zig");
+const script_code_params = @import("script_code_params.zig");
 const sighash_directive = @import("../frontend/sighash_directive.zig");
 const stateful_scaffold = @import("../ir/stateful_scaffold.zig");
 const Opcode = opcodes.Opcode;
@@ -27,6 +29,37 @@ pub const CodePartLenFixup = struct {
     asm_index: usize,
     delta: i64,
 };
+
+/// Number of script opcodes in a raw byte span, a push with its data counting
+/// as one. This is the parse every script interpreter does, so it is what the
+/// source map's opcode index has to agree with (F-0197). The span may be any
+/// bytes: a push whose length or data runs past the end of the span counts as
+/// one opcode and takes the rest of it.
+fn countOpcodes(bytes: []const u8) u32 {
+    var count: u32 = 0;
+    var i: u64 = 0;
+    while (i < bytes.len) {
+        const op = bytes[@intCast(i)];
+        i += 1;
+        count += 1;
+        // OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+        const len_bytes: u64 = switch (op) {
+            0x4c => 1,
+            0x4d => 2,
+            0x4e => 4,
+            else => 0,
+        };
+        var data_len: u64 = if (op >= 0x01 and op <= 0x4b) op else 0;
+        var k: u64 = len_bytes;
+        while (k > 0) {
+            k -= 1;
+            const b: u64 = if (i + k < bytes.len) bytes[@intCast(i + k)] else 0;
+            data_len = (data_len << 8) | b;
+        }
+        i += len_bytes + data_len;
+    }
+    return count;
+}
 
 pub const EmitContext = struct {
     /// Raw script bytes accumulated during emission.
@@ -55,7 +88,8 @@ pub const EmitContext = struct {
     source_map: std.ArrayListUnmanaged(types.SourceMapping) = .empty,
     /// Pending source location to record on the next emitted opcode.
     pending_source_loc: ?types.SourceLocation = null,
-    /// Current opcode index (incremented per emitted instruction).
+    /// Current opcode index: script opcodes emitted so far, a push counting as
+    /// one and a raw_bytes span as many as it holds.
     opcode_index: u32 = 0,
     /// R-095 — verify_code_part_len length fields awaiting back-patch.
     code_part_len_fixups: std.ArrayListUnmanaged(CodePartLenFixup) = .empty,
@@ -254,13 +288,16 @@ pub const EmitContext = struct {
     /// honest about the opacity. A RawScriptSpan capturing (offset, length,
     /// in_arity, out_arity) is recorded so the static analyzer can treat the
     /// span as one opaque stack-effect step.
+    ///
+    /// The source map gets one entry for the span, at its first opcode; the
+    /// opcode index then moves past every opcode in the span (F-0197).
     pub fn emitRawBytes(self: *EmitContext, bytes: []const u8, in_arity: i32, out_arity: i32) !void {
         if (bytes.len == 0) return;
         const offset = self.byte_offset;
         try self.recordSourceMapping();
         try self.script_bytes.appendSlice(self.allocator, bytes);
         self.byte_offset += @intCast(bytes.len);
-        self.opcode_index += 1;
+        self.opcode_index += countOpcodes(bytes);
         const asm_str = try std.fmt.allocPrint(self.allocator, "<raw {d} bytes>", .{bytes.len});
         try self.owned_asm_parts.append(self.allocator, asm_str);
         try self.asm_parts.append(self.allocator, asm_str);
@@ -808,24 +845,22 @@ pub fn emitArtifactStamped(
     // abi
     try w.writeAll("\"abi\":{");
 
-    // abi.constructor — extract params from the ANF constructor method
+    // abi.constructor — F-0209: the properties without an initial value, in
+    // declaration order, which is what `constructorSlots[].paramIndex` and
+    // `stateFields[].ctorParamIndex` count. The IR's `constructor` method is
+    // not a source for it: no IR rule ties its params to the properties, so a
+    // reordered, short or missing one published an ABI that put deploy
+    // arguments into the wrong slots.
+    const ctor_params = try constructorParams(allocator, anf_program.properties);
+    defer allocator.free(ctor_params);
     try w.writeAll("\"constructor\":{\"params\":[");
-    {
-        var first = true;
-        for (anf_program.methods) |method| {
-            if (std.mem.eql(u8, method.name, "constructor")) {
-                for (method.params) |param| {
-                    if (!first) try w.writeByte(',');
-                    first = false;
-                    try w.writeAll("{\"name\":");
-                    try writeJsonString(w, param.name);
-                    try w.writeAll(",\"type\":");
-                    try writeJsonString(w, param.type_name);
-                    try w.writeByte('}');
-                }
-                break;
-            }
-        }
+    for (ctor_params, 0..) |param, i| {
+        if (i > 0) try w.writeByte(',');
+        try w.writeAll("{\"name\":");
+        try writeJsonString(w, param.name);
+        try w.writeAll(",\"type\":");
+        try writeJsonString(w, param.type_name);
+        try w.writeByte('}');
     }
     try w.writeAll("]},");
 
@@ -1015,14 +1050,7 @@ pub fn emitArtifactStamped(
     // pqPubKeyParams — PQ-F1: constructor params passed directly as a
     // post-quantum verifier's public key, omitted when empty (matches TS).
     {
-        var ctor_names: []const types.ParamNode = &.{};
-        for (anf_program.methods) |method| {
-            if (std.mem.eql(u8, method.name, "constructor")) {
-                ctor_names = method.params;
-                break;
-            }
-        }
-        const pq = try pqPubKeyParams(allocator, anf_program, ctor_names);
+        const pq = try pqPubKeyParams(allocator, anf_program, ctor_params);
         defer allocator.free(pq);
         if (pq.len > 0) {
             try w.writeAll(",\"pqPubKeyParams\":[");
@@ -1033,6 +1061,42 @@ pub fn emitArtifactStamped(
                 try w.writeAll(",\"scheme\":");
                 try writeJsonString(w, e.scheme);
                 try w.print(",\"length\":{d}}}", .{e.length});
+            }
+            try w.writeAll("]");
+        }
+    }
+
+    // scriptCodeParams — F-0204: which part of the locking script each Sig /
+    // SigHashPreimage param is checked against, omitted when empty.
+    {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const script_code = try script_code_params.scriptCodeParams(arena.allocator(), anf_program, ctx.code_separator_indices.items.len);
+        if (script_code.params.len > 0) {
+            try w.writeAll(",\"scriptCodeParams\":[");
+            for (script_code.params, 0..) |e, i| {
+                if (i > 0) try w.writeByte(',');
+                try w.writeAll("{\"method\":");
+                try writeJsonString(w, e.method);
+                try w.writeAll(",\"param\":");
+                try writeJsonString(w, e.param);
+                try w.print(",\"separator\":{d}}}", .{e.separator});
+            }
+            try w.writeAll("]");
+        }
+        // scriptCodePaths: which Sig params one path checks together.
+        if (script_code.paths.len > 0) {
+            try w.writeAll(",\"scriptCodePaths\":[");
+            for (script_code.paths, 0..) |e, i| {
+                if (i > 0) try w.writeByte(',');
+                try w.writeAll("{\"method\":");
+                try writeJsonString(w, e.method);
+                try w.writeAll(",\"params\":[");
+                for (e.params, 0..) |p, k| {
+                    if (k > 0) try w.writeByte(',');
+                    try writeJsonString(w, p);
+                }
+                try w.writeAll("]}");
             }
             try w.writeAll("]");
         }
@@ -1096,7 +1160,7 @@ fn pqPubKeyBytes(func: []const u8) ?usize {
 
 const PqWalk = struct {
     allocator: std.mem.Allocator,
-    ctor: []const types.ParamNode,
+    ctor: []const types.ANFProperty,
     prop_of: std.StringHashMapUnmanaged([]const u8) = .empty,
     out: *std.ArrayListUnmanaged(PqPubKeyParam),
 
@@ -1147,7 +1211,7 @@ fn pqLessThan(_: void, a: PqPubKeyParam, b: PqPubKeyParam) bool {
 pub fn pqPubKeyParams(
     allocator: std.mem.Allocator,
     anf_program: types.ANFProgram,
-    ctor: []const types.ParamNode,
+    ctor: []const types.ANFProperty,
 ) ![]PqPubKeyParam {
     var out: std.ArrayListUnmanaged(PqPubKeyParam) = .empty;
     errdefer out.deinit(allocator);
@@ -1164,9 +1228,16 @@ pub fn pqPubKeyParams(
 // ANF IR JSON serialization (for inclusion in artifact)
 // ---------------------------------------------------------------------------
 
+/// The `anf` of an artifact, which the SDK interpreters replay. F-0207: it
+/// carries every field `ir/json.zig` writes for --emit-ir, by the same omit
+/// rules, plus source locations. `tests/f0207_artifact_anf.zig` compares them.
 fn emitANFProgramJson(w: anytype, program: types.ANFProgram) !void {
     try w.writeAll("{\"contractName\":");
     try writeJsonString(w, program.contract_name);
+    if (program.parent_class) |pc| {
+        try w.writeAll(",\"parentClass\":");
+        try writeJsonString(w, pc.toTsString());
+    }
 
     // properties
     try w.writeAll(",\"properties\":[");
@@ -1181,6 +1252,16 @@ fn emitANFProgramJson(w: anytype, program: types.ANFProgram) !void {
         if (prop.initial_value) |iv| {
             try w.writeAll(",\"initialValue\":");
             try emitConstValueJson(w, iv);
+        }
+        if (prop.synthetic_array_chain) |chain| {
+            try w.writeAll(",\"syntheticArrayChain\":[");
+            for (chain, 0..) |level, j| {
+                if (j > 0) try w.writeByte(',');
+                try w.writeAll("{\"base\":");
+                try writeJsonString(w, level.base);
+                try w.print(",\"index\":{d},\"length\":{d}}}", .{ level.index, level.length });
+            }
+            try w.writeByte(']');
         }
         try w.writeByte('}');
     }
@@ -1234,12 +1315,24 @@ fn emitANFProgramJson(w: anytype, program: types.ANFProgram) !void {
             }
             try w.writeAll("],\"isPublic\":");
             try w.writeAll(if (method.is_public) "true" else "false");
+            if (method.sighash_type) |st| {
+                if (st != sighash_directive.SIGHASH_DEFAULT) try w.print(",\"sigHashType\":{d}", .{st});
+            }
             try w.writeByte('}');
         }
     }
     try w.writeAll("]");
 
     try w.writeByte('}');
+}
+
+fn emitNameArrayJson(w: anytype, names: []const []const u8) !void {
+    try w.writeByte('[');
+    for (names, 0..) |name, i| {
+        if (i > 0) try w.writeByte(',');
+        try writeJsonString(w, name);
+    }
+    try w.writeByte(']');
 }
 
 fn emitANFBindingJson(w: anytype, binding: types.ANFBinding) error{OutOfMemory}!void {
@@ -1309,7 +1402,9 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
             try w.writeAll("]}");
         },
         .method_call => |mc| {
-            try w.writeAll("{\"kind\":\"method_call\",\"method\":");
+            try w.writeAll("{\"kind\":\"method_call\",\"object\":");
+            try writeJsonString(w, mc.object);
+            try w.writeAll(",\"method\":");
             try writeJsonString(w, mc.method);
             try w.writeAll(",\"args\":[");
             for (mc.args, 0..) |arg, j| {
@@ -1331,13 +1426,22 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
                 if (j > 0) try w.writeByte(',');
                 try emitANFBindingJson(w, binding);
             }
-            try w.writeAll("]}");
+            try w.writeByte(']');
+            if (ifn.results.len > 0) {
+                try w.writeAll(",\"results\":");
+                try emitNameArrayJson(w, ifn.results);
+            }
+            try w.writeByte('}');
         },
         .loop => |ln| {
             try w.writeAll("{\"kind\":\"loop\",\"count\":");
             try w.print("{d}", .{ln.count});
             try w.writeAll(",\"iterVar\":");
             try writeJsonString(w, ln.iter_var);
+            // Iteration i binds start + i * step (issue #121).
+            try w.writeAll(",\"start\":");
+            try emitConstValueJson(w, .{ .integer = ln.start });
+            try w.print(",\"step\":{d}", .{ln.step});
             try w.writeAll(",\"body\":[");
             for (ln.body, 0..) |binding, j| {
                 if (j > 0) try w.writeByte(',');
@@ -1348,6 +1452,7 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
         .assert => |a| {
             try w.writeAll("{\"kind\":\"assert\",\"value\":");
             try writeJsonString(w, a.value);
+            if (a.is_auto_injected_state_check) try w.writeAll(",\"isAutoInjectedStateCheck\":true");
             try w.writeByte('}');
         },
         .update_prop => |up| {
@@ -1360,14 +1465,10 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
         .add_output => |ao| {
             try w.writeAll("{\"kind\":\"add_output\",\"satoshis\":");
             try writeJsonString(w, ao.satoshis);
-            if (ao.state_values.len > 0) {
-                try w.writeAll(",\"stateValues\":[");
-                for (ao.state_values, 0..) |sv, j| {
-                    if (j > 0) try w.writeByte(',');
-                    try writeJsonString(w, sv);
-                }
-                try w.writeByte(']');
-            }
+            try w.writeAll(",\"stateValues\":");
+            try emitNameArrayJson(w, ao.state_values);
+            try w.writeAll(",\"preimage\":");
+            try writeJsonString(w, ao.preimage);
             try w.writeByte('}');
         },
         .add_raw_output => |aro| {
@@ -1406,8 +1507,10 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
             try writeJsonString(w, ds.preimage);
             try w.writeByte('}');
         },
-        .array_literal => {
-            try w.writeAll("{\"kind\":\"array_literal\"}");
+        .array_literal => |al| {
+            try w.writeAll("{\"kind\":\"array_literal\",\"elements\":");
+            try emitNameArrayJson(w, al.elements);
+            try w.writeByte('}');
         },
         .raw_script => |rs| {
             try w.writeAll("{\"kind\":\"raw_script\",\"bytes\":");
@@ -1421,7 +1524,12 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
 fn emitConstValueJson(w: anytype, cv: types.ConstValue) !void {
     switch (cv) {
         .boolean => |b| try w.writeAll(if (b) "true" else "false"),
-        .integer => |n| try w.print("{d}", .{n}),
+        // F-0290: past 2^53 - 1 a bare number is read back wrong by any double-based
+        // JSON reader, the TS SDK included, so it takes the quoted form below.
+        .integer => |n| if (n > ir_json.js_max_safe_integer or n < -ir_json.js_max_safe_integer)
+            try w.print("\"{d}n\"", .{n})
+        else
+            try w.print("{d}", .{n}),
         .big_integer => |s| {
             // Canonical JS-BigInt encoding: quoted decimal string with `n`
             // suffix. Matches Go's `makeLoadConstInt` and Python's
@@ -1438,6 +1546,25 @@ fn emitConstValueJson(w: anytype, cv: types.ConstValue) !void {
 // ============================================================================
 // Tests
 // ============================================================================
+
+// F-0290: the artifact wrote an integer in (2^53 - 1, 2^127) as a bare JSON
+// number, while the other six tiers and this tier's own --emit-ir quote it as
+// "<n>n". Proves the constant writer's text on both sides of the boundary; does
+// not prove the rest of the artifact.
+test "emitConstValueJson: an integer a double cannot hold is quoted with the n suffix" {
+    const Row = struct { value: i128, json: []const u8 };
+    for ([_]Row{
+        .{ .value = 9007199254740991, .json = "9007199254740991" },
+        .{ .value = -9007199254740991, .json = "-9007199254740991" },
+        .{ .value = 9007199254740993, .json = "\"9007199254740993n\"" },
+        .{ .value = -9007199254740993, .json = "\"-9007199254740993n\"" },
+    }) |row| {
+        var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer aw.deinit();
+        try emitConstValueJson(&aw.writer, .{ .integer = row.value });
+        try std.testing.expectEqualStrings(row.json, aw.written());
+    }
+}
 
 test "emitStackInstruction — opcode" {
     const allocator = std.testing.allocator;
@@ -2066,8 +2193,9 @@ test "emitArtifact — stateful contract with state fields" {
     // Stateful: only non-readonly properties are state fields
     try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0,\"ctorParamIndex\":0}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"contractName\":\"Counter\"") != null);
-    // Constructor params come from the ANF constructor method
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"constructor\":{\"params\":[{\"name\":\"count\",\"type\":\"bigint\"}]}") != null);
+    // F-0209: constructor params come from the properties; this fixture's
+    // constructor method omits `owner`, which has no initial value.
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"constructor\":{\"params\":[{\"name\":\"count\",\"type\":\"bigint\"},{\"name\":\"owner\",\"type\":\"PubKey\"}]}") != null);
 }
 
 test "emitArtifact — state field index is the property's position, as in TS" {
@@ -2235,33 +2363,41 @@ const RegroupEntry = struct {
     initial_value: ?types.ConstValue = null,
 };
 
-/// F-0182: the `abi.constructor.params` position of the argument that seeds
-/// the property at `index`: the deploy-time properties (no initial value)
-/// declared before it, counting the expanded leaves of one FixedArray
-/// (consecutive properties whose outermost chain level names the same base)
-/// as ONE grouped parameter. No source frontend makes a FixedArray
-/// deploy-time, so the grouping only matters for a hand-built IR.
-fn ctorParamIndexOf(props: []const types.ANFProperty, index: usize) usize {
-    var n: usize = 0;
-    var j: usize = 0;
-    while (j < index and j < props.len) : (j += 1) {
-        if (props[j].initial_value != null) continue;
-        if (chainBase(props[j])) |b| {
-            if (j > 0 and props[j - 1].initial_value == null) {
-                if (chainBase(props[j - 1])) |pb| {
-                    if (std.mem.eql(u8, pb, b)) continue;
-                }
-            }
-        }
-        n += 1;
+/// F-0209: the constructor parameters, one per property without an initial
+/// value. Caller frees the slice.
+///
+/// An uninitialized FixedArray leaf is refused. No source frontend makes a
+/// FixedArray deploy-time, so only a hand-built IR has one. Grouping the leaves
+/// into one parameter would give the ABI fewer entries than the slots count.
+/// The Ruby and Python SDKs index the grouped arguments with the slot's
+/// `paramIndex` as it stands, and then splice a later argument into the slot.
+fn constructorParams(allocator: std.mem.Allocator, props: []const types.ANFProperty) ![]types.ANFProperty {
+    var out: std.ArrayListUnmanaged(types.ANFProperty) = .empty;
+    errdefer out.deinit(allocator);
+    for (props) |p| {
+        if (p.initial_value != null) continue;
+        if (p.synthetic_array_chain) |chain| if (chain.len > 0) {
+            std.log.warn(
+                "property '{s}' is an element of FixedArray '{s}' and has no initial value: a constructor parameter cannot be a FixedArray",
+                .{ p.name, chain[0].base },
+            );
+            return error.UninitializedFixedArrayProperty;
+        };
+        try out.append(allocator, p);
     }
-    return n;
+    return out.toOwnedSlice(allocator);
 }
 
-fn chainBase(p: types.ANFProperty) ?[]const u8 {
-    const chain = p.synthetic_array_chain orelse return null;
-    if (chain.len == 0) return null;
-    return chain[0].base;
+/// F-0182: the `abi.constructor.params` position of the argument that seeds
+/// the property at `index`: the deploy-time properties (no initial value)
+/// declared before it. FixedArray leaves never count: `constructorParams`
+/// refuses one without an initial value.
+fn ctorParamIndexOf(props: []const types.ANFProperty, index: usize) usize {
+    var n: usize = 0;
+    for (props[0..index]) |p| {
+        if (p.initial_value == null) n += 1;
+    }
+    return n;
 }
 
 fn regroupStateFields(allocator: std.mem.Allocator, props: []const types.ANFProperty) ![]RegroupEntry {
@@ -2447,6 +2583,51 @@ test "emit raw_script round-trip writes bytes verbatim and records a span" {
     try std.testing.expectEqual(@as(u32, raw_hex.len / 2), span.length);
     try std.testing.expectEqual(@as(i32, 0), span.in_arity);
     try std.testing.expectEqual(@as(i32, 1), span.out_arity);
+}
+
+// F-0197: the source map's opcode index counted a whole raw byte span (the
+// checkPreimage binding block, an asm() body) as one opcode, while every
+// consumer counts script opcodes, so every later mapping pointed too early.
+//
+// What this proves: the op after a raw span gets the index of the opcode it is
+// in the script, for pushes of every encoding and for truncated bodies. The
+// same table is in all seven tiers.
+// What it does not prove: the other tiers, or the line/column of a mapping.
+test "F-0197: a raw span advances the opcode index by the opcodes it holds" {
+    const allocator = std.testing.allocator;
+    const Span = struct { hex: []const u8, count: u32 };
+    const spans = [_]Span{
+        .{ .hex = "51", .count = 1 },
+        .{ .hex = "515293", .count = 3 },
+        .{ .hex = "004f75", .count = 3 },
+        .{ .hex = "0351525375", .count = 2 }, // direct push whose data looks like opcodes
+        .{ .hex = "4c02515175", .count = 2 },
+        .{ .hex = "4d0200515175", .count = 2 },
+        .{ .hex = "4e02000000515175", .count = 2 },
+        .{ .hex = "055151", .count = 1 }, // truncated pushes run to the end of the span
+        .{ .hex = "514c", .count = 2 },
+        .{ .hex = "4d01", .count = 1 },
+        .{ .hex = "4dffff51", .count = 1 },
+        .{ .hex = "4e0000", .count = 1 },
+        .{ .hex = "4effffffff51", .count = 1 },
+    };
+    for (spans) |span| {
+        const bytes = try opcodes.hexToBytes(allocator, span.hex);
+        defer allocator.free(bytes);
+        var ctx = EmitContext.init(allocator);
+        defer ctx.deinit();
+
+        ctx.pending_source_loc = .{ .file = "C.runar.ts", .line = 1, .column = 1 };
+        try emitStackInstruction(&ctx, .{ .raw_bytes = .{ .bytes = bytes, .in_arity = 0, .out_arity = 0 } });
+        ctx.pending_source_loc = .{ .file = "C.runar.ts", .line = 2, .column = 1 };
+        try emitStackInstruction(&ctx, .{ .op = .op_add });
+
+        // One mapping for the whole span, at its first opcode.
+        const map = ctx.source_map.items;
+        try std.testing.expectEqual(@as(usize, 2), map.len);
+        try std.testing.expectEqual(@as(u32, 0), map[0].opcode_index);
+        try std.testing.expectEqual(span.count, map[1].opcode_index);
+    }
 }
 
 test "formatBuildTimestamp - matches Go time.RFC3339 in UTC" {

@@ -83,8 +83,9 @@ class ScriptSizeGuardTest {
     @Test
     void callRejectsOversizedCurrentUtxoScript() {
         // Use fromUtxo() to simulate a reconnect with a poisoned (oversized)
-        // locking script. Avoids needing to actually deploy first.
-        RunarArtifact artifact = makeArtifact("51", "OversizedContract",
+        // locking script. Avoids needing to actually deploy first. The artifact
+        // has the same script, else fromUtxo refuses it (F-0308).
+        RunarArtifact artifact = makeArtifact(oversizedScriptHex(), "OversizedContract",
             List.of(new RunarArtifact.ABIMethod("spend", List.of(), true, null, null)));
         UTXO poisoned = new UTXO("aa".repeat(32), 0, 50_000L, oversizedScriptHex());
         RunarContract contract = RunarContract.fromUtxo(artifact, poisoned);

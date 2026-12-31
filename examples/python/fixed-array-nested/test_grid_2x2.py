@@ -38,7 +38,7 @@ def test_grid_2x2_sdk_state_roundtrip():
     art = compile_from_source(SOURCE)
     sdk = RunarArtifact.from_dict(json.loads(artifact_to_json(art)))
 
-    values = {"grid": [[1, 2], [3, 4]]}
+    values = {"grid": [[1, 2], [3, 4]], "_spentOutpointHash": "00" * 32}
     hex_out = serialize_state(sdk.state_fields, values)
     result = deserialize_state(sdk.state_fields, hex_out)
-    assert result == {"grid": [[1, 2], [3, 4]]}
+    assert result == values

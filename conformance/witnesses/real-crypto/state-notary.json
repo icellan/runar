@@ -24,7 +24,10 @@
           "$pubkey": "alice"
         },
         "note": "0xccddee",
-        "seq": "1n"
+        "seq": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -41,7 +44,10 @@
           "$pubkey": "alice"
         },
         "note": "0x",
-        "seq": "1n"
+        "seq": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -69,7 +75,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "54ab039bcb4fad3a891e25070d75192a0dffa4f4d90a2bd6f9975b605b172868",
-    "expected-ir.json": "07468ad6da667c8e6c2aa2d52f27e617b34214becc1912be76b8cb9c36613a4d"
+    "expected-script.hex": "a63aa5cb3ddf49935251f5ec762ba8f5001aee1ff1a8c574b01641430e97fbbe",
+    "expected-ir.json": "6663362f1efd3764899ca7ee787c00bcf1b43e44db9fccf09dd0ea2d71691b9f"
   }
 }

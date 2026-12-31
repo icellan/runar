@@ -507,7 +507,9 @@ fn only_verified_param(
 /// type is fixed-width (`fixed_width_state_bytes`), except a `PubKey` whose
 /// value only ever reaches checkSig / checkMultiSig / hash160. That exemption
 /// keeps a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte
-/// digest consume such a key without copying its bytes anywhere. `Sig` is
+/// digest consume such a key without copying its bytes anywhere. A raw_script
+/// (asm) takes its operands by stack position, so one with inputs that the
+/// method reaches ends the exemption for all its keys (F-0408). `Sig` is
 /// never gated (variable-width DER). Mirrored by `paramWidthGate?` in
 /// runar-verification/RunarVerification/Pipeline.lean and by the TS reference
 /// (`paramNeedsWidthGate` in packages/runar-compiler/src/passes/05-stack-lower.ts).
@@ -521,9 +523,269 @@ fn param_needs_width_gate(
         return false;
     }
     if t == "PubKey" {
-        return !only_verified_param(name, method, private_methods);
+        return !only_verified_param(name, method, private_methods)
+            || pops_slots(method, private_methods);
     }
     true
+}
+
+/// Whether `method` reaches an `asm()` span that pops stack slots.
+fn pops_slots(method: &ANFMethod, private_methods: &HashMap<String, ANFMethod>) -> bool {
+    some_reachable_binding(&method.body, Some(private_methods), |v| {
+        matches!(v, ANFValue::RawScript { in_arity, .. } if *in_arity > 0)
+    })
+}
+
+/// Marks an output of an `asm()` span that an inlined helper left on the stack.
+const SPAN_OUTPUT_SUFFIX: &str = "#@asm";
+
+const ARM_OUTPUT_MESSAGE: &str =
+    "an asm() span in an arm of an `if` leaves an output below a later value of that arm. \
+     A conditional leaves at most one value, so the output would be dropped and a later \
+     asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.";
+
+/// Does every binding of `name` in `m` leave a stack slot of that name? One that
+/// leaves none (an assert, an array literal, a call of a helper without a
+/// result) still satisfies the IR scope rule, and an operand naming it then
+/// finds an outer slot. A name no binding of `m` has is a parameter or a loop
+/// iterator, which has a slot. `seen` holds the names already being checked.
+fn leaves_slot(
+    name: &str,
+    m: &ANFMethod,
+    private_methods: &HashMap<String, ANFMethod>,
+    seen: &mut HashSet<(String, String)>,
+) -> bool {
+    if !seen.insert((m.name.clone(), name.to_string())) {
+        return true;
+    }
+    let mut body = Vec::new();
+    flatten_bindings(&m.body, &mut body);
+    body.iter().filter(|b| b.name == name).all(|b| {
+        let mut tail = |bs: &[ANFBinding], of: &ANFMethod| {
+            bs.last().map_or(false, |last| leaves_slot(&last.name, of, private_methods, seen))
+        };
+        match &b.value {
+            ANFValue::LoadConst { .. } => {
+                direct_refs(&b.value).iter().all(|r| leaves_slot(r, m, private_methods, seen))
+            }
+            ANFValue::Call { func, .. } => !matches!(func.as_str(), "assert" | "exit" | "super"),
+            ANFValue::If { then, else_branch, results, .. } => {
+                results.is_empty() && tail(then, m) && tail(else_branch, m)
+            }
+            ANFValue::MethodCall { method, .. } => {
+                private_methods.get(method).map_or(false, |callee| tail(&callee.body, callee))
+            }
+            ANFValue::RawScript { out_arity, .. } => *out_arity == 1,
+            ANFValue::Assert { .. }
+            | ANFValue::UpdateProp { .. }
+            | ANFValue::DeserializeState { .. }
+            | ANFValue::ArrayLiteral { .. }
+            | ANFValue::Loop { .. } => false,
+            _ => true,
+        }
+    })
+}
+
+/// F-0408: the first use of a PubKey parameter that `param_needs_width_gate`
+/// does not see.
+///
+/// The gate follows `load_param` bindings, which is how every frontend reads a
+/// parameter. `--ir` input can also name the parameter's slot directly, or
+/// read it through a name some method on the way gave it (an inlined helper's
+/// undeclared `load_param` finds whatever slot carries that name). This walk
+/// follows the key by name through every method it reaches and ignores order
+/// and rebinding, so it can see too many uses, never too few.
+///
+/// A key named like a mutable property waits under `__param_<name>` (issue
+/// #130), so there the name itself means the state slot, not the key.
+struct KeyWalk<'a> {
+    private_methods: &'a HashMap<String, ANFMethod>,
+    properties: &'a [ANFProperty],
+    key: &'a str,
+    /// The methods the key may be live in, each with the names that may hold it.
+    reached: Vec<(&'a ANFMethod, HashSet<String>)>,
+    /// Those names over all methods: what an undeclared read may find.
+    anywhere: HashSet<String>,
+    returning: HashSet<String>,
+    changed: bool,
+}
+
+impl<'a> KeyWalk<'a> {
+    /// The index in `reached` of `m`.
+    fn reach(&mut self, m: &'a ANFMethod) -> usize {
+        if let Some(i) = self.reached.iter().position(|(known, _)| std::ptr::eq(*known, m)) {
+            return i;
+        }
+        self.reached.push((m, HashSet::new()));
+        self.changed = true;
+        self.reached.len() - 1
+    }
+
+    fn hold(&mut self, at: usize, name: &str) {
+        self.changed |= self.reached[at].1.insert(name.to_string());
+    }
+
+    fn refs_hold(&self, at: usize, v: &ANFValue) -> bool {
+        direct_refs(v).iter().any(|r| self.ref_holds(at, r))
+    }
+
+    /// May a slot some other method named `name`, or a hidden one (`__param_k`,
+    /// `k#@1`), hold the key?
+    fn outer_holds(&self, name: &str) -> bool {
+        let slot = name.split('#').next().unwrap_or(name);
+        let slot = slot.strip_prefix("__param_").unwrap_or(slot);
+        slot == self.key || self.anywhere.contains(slot) || self.anywhere.contains(name)
+    }
+
+    /// Does the operand `r` in method `at` yield the key?
+    fn ref_holds(&self, at: usize, r: &str) -> bool {
+        let (m, names) = &self.reached[at];
+        names.contains(r)
+            || (self.outer_holds(r)
+                && (r.contains('#') || !leaves_slot(r, m, self.private_methods, &mut HashSet::new())))
+    }
+
+    /// Does the last binding of `bs`, its value, hold the key?
+    fn tail_holds(&self, at: usize, bs: &[ANFBinding]) -> bool {
+        bs.last().map_or(false, |b| self.ref_holds(at, &b.name))
+    }
+
+    /// Does a read of `name` in method `at` (0 is the key's own) yield the
+    /// key? `prop` is the property a `load_prop` names, if it is declared.
+    fn read_holds(&mut self, at: usize, name: &str, prop: Option<&ANFProperty>) -> bool {
+        if let Some(p) = prop {
+            return !p.readonly && self.anywhere.contains(name);
+        }
+        let (m, names) = &self.reached[at];
+        if m.params.iter().any(|p| p.name == name) {
+            return names.contains(name) || (at == 0 && name == self.key);
+        }
+        if self.outer_holds(name) {
+            self.hold(at, name);
+        }
+        self.reached[at].1.contains(name)
+    }
+
+    /// One pass over a block of method `at`; the name of the first binding that
+    /// uses the key.
+    fn block(&mut self, at: usize, bs: &'a [ANFBinding]) -> Option<&'a str> {
+        for b in bs {
+            let v = &b.value;
+            let holds = match v {
+                ANFValue::LoadParam { name, .. } => self.read_holds(at, name, None),
+                ANFValue::LoadProp { name, .. } => {
+                    let properties = self.properties;
+                    self.read_holds(at, name, properties.iter().find(|p| p.name == *name))
+                }
+                ANFValue::GetStateScript {} => {
+                    if self.properties.iter().any(|p| !p.readonly && self.anywhere.contains(&p.name)) {
+                        return Some(&b.name);
+                    }
+                    false
+                }
+                ANFValue::LoadConst { .. } | ANFValue::ArrayLiteral { .. } => self.refs_hold(at, v),
+                ANFValue::MethodCall { object, method, args }
+                    if !self.reached[at].1.contains(object) && self.private_methods.contains_key(method) =>
+                {
+                    let private_methods = self.private_methods;
+                    let callee = &private_methods[method];
+                    let to = self.reach(callee);
+                    for (arg, param) in args.iter().zip(&callee.params) {
+                        if self.ref_holds(at, arg) {
+                            self.hold(to, &param.name);
+                            self.changed |= self.anywhere.insert(param.name.clone());
+                        }
+                    }
+                    self.returning.contains(&callee.name)
+                }
+                ANFValue::Call { func, .. } if PUBKEY_VERIFY_FUNCS.contains(&func.as_str()) => false,
+                _ if self.refs_hold(at, v) => return Some(&b.name),
+                ANFValue::If { then, else_branch, .. } => {
+                    for arm in [then, else_branch] {
+                        if let Some(used) = self.block(at, arm) {
+                            return Some(used);
+                        }
+                    }
+                    self.tail_holds(at, then) || self.tail_holds(at, else_branch)
+                }
+                ANFValue::Loop { body, .. } => {
+                    if let Some(used) = self.block(at, body) {
+                        return Some(used);
+                    }
+                    self.tail_holds(at, body)
+                }
+                _ => false,
+            };
+            if holds {
+                self.hold(at, &b.name);
+                self.changed |= self.anywhere.insert(b.name.clone());
+            }
+        }
+        None
+    }
+
+    /// The method and binding of the first use of `method`'s parameter `key`.
+    fn find(mut self, method: &'a ANFMethod) -> Option<(&'a str, &'a str)> {
+        if !self.properties.iter().any(|p| p.name == self.key && !p.readonly) {
+            self.anywhere.insert(self.key.to_string());
+        }
+        self.reached.push((method, self.anywhere.clone()));
+        self.changed = true;
+        while self.changed {
+            self.changed = false;
+            let mut at = 0;
+            while at < self.reached.len() {
+                let m = self.reached[at].0;
+                if let Some(used) = self.block(at, &m.body) {
+                    return Some((&m.name, used));
+                }
+                if self.tail_holds(at, &m.body) {
+                    self.changed |= self.returning.insert(m.name.clone());
+                }
+                at += 1;
+            }
+        }
+        None
+    }
+}
+
+/// F-0408: refuse an `--ir` program whose script leaves out the width gate of a
+/// PubKey parameter and still copies the parameter somewhere. Run on the ANF
+/// that was lowered, where the gate was decided. The source path does not run
+/// it: the frontends read a parameter's value through `load_param`. Shared
+/// diagnostic, 7 tiers.
+pub fn assert_ir_pubkey_width_gates(program: &ANFProgram) -> Result<(), String> {
+    let private_methods: HashMap<String, ANFMethod> = program
+        .methods
+        .iter()
+        .filter(|m| !m.is_public && m.name != "constructor")
+        .map(|m| (m.name.clone(), m.clone()))
+        .collect();
+    for m in program.methods.iter().filter(|m| m.is_public && m.name != "constructor") {
+        for p in &m.params {
+            if p.param_type != "PubKey" || param_needs_width_gate(&p.name, &p.param_type, m, &private_methods) {
+                continue;
+            }
+            let walk = KeyWalk {
+                private_methods: &private_methods,
+                properties: &program.properties,
+                key: &p.name,
+                reached: Vec::new(),
+                anywhere: HashSet::new(),
+                returning: HashSet::new(),
+                changed: false,
+            };
+            if let Some((use_method, binding)) = walk.find(m) {
+                return Err(format!(
+                    "IR validation: method '{}': PubKey parameter '{}' is used by binding '{binding}' of method '{use_method}' \
+                     outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; \
+                     its width gate (#180/#213) would be left out",
+                    m.name, p.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn builtin_opcodes(name: &str) -> Option<Vec<&'static str>> {
@@ -746,31 +1008,21 @@ fn compute_last_uses_with_arrays(
     // until the array's consumer, not until the array_literal binding itself).
     let mut array_elems: HashMap<String, Vec<String>> =
         inherited_arrays.cloned().unwrap_or_default();
-    for b in bindings {
-        if let ANFValue::ArrayLiteral { elements } = &b.value {
-            array_elems.insert(b.name.clone(), elements.clone());
-        } else if let Some(ConstValue::Str(ref s)) = b.value.const_value() {
-            // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
-            // the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
-            // Without following it the elements got no last-use at all and
-            // were consumed at the first checkMultiSig, so a second read
-            // failed.
-            // F-268 / CL-BUG-049: `starts_with` compares bytes without ever
-            // constructing an invalid `str` slice, so it never panics on a
-            // non-ASCII string (unlike the old `s.len() > 5 && &s[..5] ==
-            // "@ref:"`, which could land its `..5` byte offset mid-character).
-            if let Some(ref_name) = s.strip_prefix("@ref:") {
-                if let Some(elems) = array_elems.get(ref_name).cloned() {
-                    array_elems.insert(b.name.clone(), elems);
-                }
-            }
-        }
-    }
+    // Followed in binding order: a name bound to a second array keeps the first
+    // one's elements alive for the reads before that.
     for (i, binding) in bindings.iter().enumerate() {
         // array_literal is metadata-only — do NOT advance its elements'
         // last-use to here; defer to the array's consumer.
-        if matches!(&binding.value, ANFValue::ArrayLiteral { .. }) {
+        if let ANFValue::ArrayLiteral { elements } = &binding.value {
+            array_elems.insert(binding.name.clone(), elements.clone());
             continue;
+        }
+        // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus the
+        // alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS. Without
+        // following it the elements got no last-use at all and were consumed at
+        // the first checkMultiSig, so a second read failed.
+        if let Some(elems) = ref_target(&binding.value).and_then(|t| array_elems.get(&t).cloned()) {
+            array_elems.insert(binding.name.clone(), elems);
         }
         for r in collect_refs(&binding.value) {
             if let Some(elems) = array_elems.get(&r) {
@@ -782,6 +1034,14 @@ fn compute_last_uses_with_arrays(
         }
     }
     last_use
+}
+
+/// The name an `@ref:<name>` load_const reads.
+fn ref_target(value: &ANFValue) -> Option<String> {
+    match value.const_value() {
+        Some(ConstValue::Str(s)) => s.strip_prefix("@ref:").map(str::to_string),
+        _ => None,
+    }
 }
 
 /// Collect every binding name defined anywhere in a binding sequence,
@@ -942,6 +1202,119 @@ fn flatten_nested_loop_bodies(body: &[ANFBinding]) -> Vec<&ANFBinding> {
     flat
 }
 
+
+/// F-0032: which names a binding sequence reads and rebinds, path by path.
+///
+/// The two arms of an `if` are alternatives: a rebinding in one arm only is
+/// not on every path, and a read in one arm does not see the other arm's
+/// rebinding. A loop body counts as run once, which gives the same three sets
+/// as running it any larger number of times; a loop with a zero count binds
+/// nothing (its reads are still counted, as `collect_refs` counts them).
+#[derive(Default)]
+struct NameFlow {
+    /// Read on some path before that path rebinds the name.
+    read_first: HashSet<String>,
+    /// Rebound on every path.
+    always_bound: HashSet<String>,
+    /// Read on some path and not rebound after that read.
+    read_last: HashSet<String>,
+}
+
+impl NameFlow {
+    fn reads(refs: impl IntoIterator<Item = String>) -> NameFlow {
+        let read_first: HashSet<String> = refs.into_iter().collect();
+        NameFlow { read_last: read_first.clone(), read_first, ..NameFlow::default() }
+    }
+
+    /// Append the flow of the code that runs next.
+    fn then(&mut self, next: NameFlow) {
+        for n in next.read_first {
+            if !self.always_bound.contains(&n) {
+                self.read_first.insert(n);
+            }
+        }
+        for n in next.always_bound {
+            self.read_last.remove(&n);
+            self.always_bound.insert(n);
+        }
+        self.read_last.extend(next.read_last);
+    }
+}
+
+fn name_flow(bindings: &[ANFBinding]) -> NameFlow {
+    let mut flow = NameFlow::default();
+    for b in bindings {
+        match &b.value {
+            ANFValue::If { cond, then, else_branch, .. } => {
+                flow.then(NameFlow::reads([cond.clone()]));
+                let mut t = name_flow(then);
+                let e = name_flow(else_branch);
+                t.read_first.extend(e.read_first);
+                t.read_last.extend(e.read_last);
+                t.always_bound.retain(|n| e.always_bound.contains(n));
+                flow.then(t);
+            }
+            ANFValue::Loop { count, body, .. } => {
+                let mut f = name_flow(body);
+                if *count == 0 {
+                    f.always_bound.clear();
+                }
+                flow.then(f);
+            }
+            v => flow.then(NameFlow::reads(collect_refs(v))),
+        }
+        flow.read_last.remove(&b.name);
+        flow.always_bound.insert(b.name.clone());
+    }
+    flow
+}
+
+/// F-0032: for each of `names`, one more than the index of the last of
+/// `bindings` that rebinds it on every path, or 0 when none does.
+fn last_rebinds(names: &HashSet<String>, bindings: &[ANFBinding]) -> HashMap<String, usize> {
+    let mut last: HashMap<String, usize> = names.iter().map(|n| (n.clone(), 0)).collect();
+    if last.is_empty() {
+        return last;
+    }
+    for (i, b) in bindings.iter().enumerate() {
+        for n in name_flow(std::slice::from_ref(b)).always_bound {
+            if let Some(l) = last.get_mut(&n) {
+                *l = i + 1;
+            }
+        }
+    }
+    last
+}
+
+/// F-0032: the names whose LAST read in a loop body can consume the value the
+/// lap ends with: the read is not followed by a rebinding on some path.
+///
+/// The last-use map knows nothing past the end of the body, so that read ROLLs
+/// the slot away. When the next lap or the code after the loop still reads the
+/// name, it finds the slot of an EARLIER value under the same name:
+/// `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)` checked `e`
+/// against the value `acc` had before the loop, byte-identically in all seven
+/// tiers. `lower_loop` keeps such a slot when the value is live at the end of
+/// the lap.
+///
+/// `x + x` is left out: a name read by both operands is copied for each of
+/// them (`operand_consume`), so its slot survives anyway.
+fn last_reads_reaching_end(body: &[ANFBinding]) -> HashSet<String> {
+    let mut reaching = HashSet::new();
+    let mut decided: HashSet<String> = HashSet::new();
+    for b in body.iter().rev() {
+        let f = name_flow(std::slice::from_ref(b));
+        let copied = matches!(&b.value, ANFValue::BinOp { left, right, .. } if left == right);
+        for n in f.read_last {
+            if !decided.contains(&n) && !copied {
+                reaching.insert(n);
+            }
+        }
+        decided.extend(f.always_bound);
+        decided.extend(collect_refs(&b.value));
+    }
+    reaching
+}
 
 fn collect_refs(value: &ANFValue) -> Vec<String> {
     let mut refs = Vec::new();
@@ -1193,6 +1566,9 @@ impl<'a> BindingsTask<'a> {
     fn step(&mut self, ctx: &mut LoweringContext, arena: &'a HashMap<String, ANFMethod>) -> LowerStep<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
+            if self.i + 1 < self.bindings.len() {
+                ctx.refuse_unread_result(&self.bindings[self.i], &self.last_uses);
+            }
             ctx.current_source_loc = None;
             self.i += 1;
         }
@@ -1219,7 +1595,8 @@ impl<'a> BindingsTask<'a> {
                     None
                 }
             } else {
-                ctx.lower_binding_task(binding, i, last_uses, arena)
+                ctx.note_last_arg_literal(self.bindings, i);
+                ctx.lower_binding_task(binding, &self.bindings[i + 1..], i, last_uses, arena)
             };
             if let Some(child) = child {
                 self.awaiting_child = true;
@@ -1246,6 +1623,10 @@ struct IfTask<'a> {
     terminal_assert: bool,
     protected_refs: Option<HashSet<String>>,
     pre_if_names: HashSet<String>,
+    /// F-0032: names an enclosing loop reads again after this `if`.
+    live_after: HashSet<String>,
+    /// Whether a later binding reads the value of this `if`.
+    value_read: bool,
     then_ctx: Option<LoweringContext>,
     else_ctx: Option<LoweringContext>,
     phase: u8,
@@ -1267,6 +1648,7 @@ impl<'a> IfTask<'a> {
                 let then_ctx = self.then_ctx.as_mut().unwrap();
                 let mut else_ctx = ctx.lower_if_mid(
                     then_ctx, &self.pre_if_names, self.protected_refs.take().unwrap(), self.terminal_assert,
+                    &self.live_after, self.else_bindings,
                 );
                 let task = BindingsTask::start(
                     &mut else_ctx, self.else_bindings, self.terminal_assert, Some(&ctx.array_elements),
@@ -1281,9 +1663,15 @@ impl<'a> IfTask<'a> {
                     self.results,
                     &self.pre_if_names,
                     self.terminal_assert,
+                    self.value_read,
                     self.then_ctx.take().unwrap(),
                     self.else_ctx.take().unwrap(),
                 );
+                for arm in [self.then_bindings, self.else_bindings] {
+                    for name in collect_deep_binding_names(arm) {
+                        ctx.forget_arrays(&name, false);
+                    }
+                }
                 LowerStep::Done
             }
         }
@@ -1307,6 +1695,9 @@ struct InlineTask<'a> {
     /// X-0004 / X-0005: the names hidden from the helper and the suffix that
     /// hid them (see `hide_caller_slots`).
     hidden: (HashSet<String>, String),
+    /// The slot origins the helper body lowers under; the caller's while it is
+    /// lowered.
+    slot_origins: HashMap<String, Option<String>>,
     body_lowered: bool,
     /// The protected-ref set the helper body lowers under (None: unchanged),
     /// and the caller's own, restored after the body.
@@ -1315,6 +1706,18 @@ struct InlineTask<'a> {
     /// F-0130: the caller's `declared_arm`, cleared while the body lowers.
     prev_declared_arm: Option<std::rc::Rc<(HashMap<String, usize>, Vec<String>)>>,
     prev_in_inlined_helper: bool,
+    /// F-0032: the caller's `live_at_end`, cleared while the body lowers.
+    prev_live_at_end: HashMap<String, usize>,
+    /// The caller's array metadata: the helper's arrays and the caller's share
+    /// no names either way.
+    prev_arrays: (HashMap<String, Vec<String>>, HashMap<String, usize>),
+    /// The caller's own bindings, for its `@ref:` aliases after the call: with
+    /// the helper's names left here, each of them was copied and the original
+    /// stayed on the stack.
+    prev_local_bindings: HashSet<String>,
+    prev_span_outputs: HashSet<String>,
+    /// The slots below the helper's arguments (see `drop_helper_leftovers`).
+    caller_slots: Vec<String>,
 }
 
 impl<'a> InlineTask<'a> {
@@ -1330,14 +1733,23 @@ impl<'a> InlineTask<'a> {
             self.prev_declared_arm = ctx.declared_arm.take();
             self.prev_in_inlined_helper = ctx.in_inlined_helper;
             ctx.in_inlined_helper = true;
+            self.prev_live_at_end = std::mem::take(&mut ctx.live_at_end);
+            self.prev_arrays = (std::mem::take(&mut ctx.array_elements), std::mem::take(&mut ctx.array_lengths));
+            self.prev_local_bindings = ctx.local_bindings.clone();
+            self.prev_span_outputs = std::mem::take(&mut ctx.span_outputs);
+            std::mem::swap(&mut self.slot_origins, &mut ctx.slot_origins);
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
         }
+        ctx.live_at_end = std::mem::take(&mut self.prev_live_at_end);
+        (ctx.array_elements, ctx.array_lengths) = std::mem::take(&mut self.prev_arrays);
         ctx.in_inlined_helper = self.prev_in_inlined_helper;
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
-        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden);
+        ctx.local_bindings = std::mem::take(&mut self.prev_local_bindings);
+        std::mem::swap(&mut self.slot_origins, &mut ctx.slot_origins);
+        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden, &self.caller_slots, std::mem::take(&mut self.prev_span_outputs));
         LowerStep::Done
     }
 }
@@ -1362,14 +1774,32 @@ struct LoopTask<'a> {
     awaiting_child: bool,
     /// F-0165: slots named like the iterator before this lap pushed it.
     shadowed: usize,
+    /// F-0032: see the set-up in `lower_loop_task`.
+    reaching: HashSet<String>,
+    live_mid: HashSet<String>,
+    live_final: HashSet<String>,
+    end_of_mid_lap: HashMap<String, usize>,
+    end_of_final_lap: HashMap<String, usize>,
+    drop_superseded: HashMap<String, usize>,
+    prev_live_at_end: HashMap<String, usize>,
 }
 
 impl<'a> LoopTask<'a> {
+    /// F-0032: body binding `j` has just been lowered.
+    fn drop_superseded(&self, ctx: &mut LoweringContext, j: usize) {
+        let name = &self.body[j].name;
+        if let Some(&held) = self.drop_superseded.get(name) {
+            ctx.drop_superseded_slots(name, held);
+        }
+    }
+
     fn step(&mut self, ctx: &mut LoweringContext, arena: &'a HashMap<String, ANFMethod>) -> LowerStep<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
             if let Some(j) = self.j {
+                ctx.refuse_unread_result(&self.body[j], &self.last_uses);
                 ctx.drop_rebind_predecessors(&self.body[j].name); // F-0130
+                self.drop_superseded(ctx, j);
             }
             ctx.current_source_loc = self.loop_loc.clone();
             self.j = self.j.map(|j| j + 1);
@@ -1412,6 +1842,15 @@ impl<'a> LoopTask<'a> {
                     }
                 }
 
+                let live = if is_final_iteration { &self.live_final } else { &self.live_mid };
+                for n in self.reaching.intersection(live) {
+                    last_uses.insert(n.clone(), self.body.len());
+                }
+                self.prev_live_at_end = std::mem::replace(
+                    &mut ctx.live_at_end,
+                    if is_final_iteration { self.end_of_final_lap.clone() } else { self.end_of_mid_lap.clone() },
+                );
+
                 self.last_uses = last_uses;
                 // F-259: each body binding's ops carry that binding's own location
                 // (a binding without one keeps the loop's). The iteration-variable
@@ -1425,15 +1864,19 @@ impl<'a> LoopTask<'a> {
                 if binding.source_loc.is_some() {
                     ctx.current_source_loc = binding.source_loc.clone();
                 }
-                if let Some(child) = ctx.lower_binding_task(binding, j, &self.last_uses, arena) {
+                ctx.note_last_arg_literal(self.body, j);
+                if let Some(child) = ctx.lower_binding_task(binding, &self.body[j + 1..], j, &self.last_uses, arena) {
                     self.j = Some(j);
                     self.awaiting_child = true;
                     return LowerStep::Child(child);
                 }
                 ctx.drop_rebind_predecessors(&binding.name); // F-0130
+                self.drop_superseded(ctx, j);
                 ctx.current_source_loc = self.loop_loc.clone();
                 j += 1;
             }
+            ctx.live_at_end = std::mem::take(&mut self.prev_live_at_end);
+
             // Clean up the iteration variable if it was not consumed by the body.
             // The body may not reference iter_var at all, leaving it on the stack.
             //
@@ -1524,7 +1967,7 @@ struct LoweringContext {
     /// removal so that the same-property detection in lower_if can handle it.
     inside_branch: bool,
     /// F-0130: also set on the arms of an `if` without results that is nested
-    /// in such an arm (it then carries the enclosing results).
+    /// in such an arm (its own, empty, results apply).
     /// F-0130: set on the arm of an `if` that declares results, as
     /// `(parent name counts, declared results)`. `None` everywhere else, and
     /// while an inlined helper's body is lowered. See
@@ -1536,10 +1979,38 @@ struct LoweringContext {
     /// body binds can also name a slot of the CALLER that is live across the
     /// call.
     in_inlined_helper: bool,
+    /// True when the public method being lowered reaches an `asm()` span that
+    /// pops slots (`raw_script` with `in_arity` above 0), in every arm context
+    /// too. Such a span finds its operands by position, so an inlined helper may
+    /// leave only its result. See `drop_helper_leftovers`.
+    slots_read_by_position: bool,
+    /// Names of slots that hold an output of an `asm()` span, in the method
+    /// being lowered. A call or an `if` whose result is such a slot adds its own
+    /// name, so the output is still known after it was renamed.
+    span_outputs: HashSet<String>,
+    /// Names of the slots that `asm()` spans popped in this context, without
+    /// the own slots of inlined helpers. `lower_if` keeps those the arm
+    /// inherited.
+    span_pops: Vec<String>,
+    /// While helpers are inlined in this context: the name a slot had in the
+    /// body the context lowers, or `None` for a slot that one of the helpers
+    /// owns. A name that is not in the map stands for itself.
+    slot_origins: HashMap<String, Option<String>>,
+    /// How many outputs of `asm()` spans helpers left; numbers the next one.
+    helper_outputs: usize,
+    /// F-0032: enclosing-loop locals whose value at the end of the sequence
+    /// being lowered is read again, by the next lap or after the loop. The
+    /// last-use map does not say so for a name the sequence does not read last,
+    /// so `lower_if` checks this map before it lets a stale copy of such a name
+    /// win. Emits nothing.
+    live_at_end: HashMap<String, usize>,
+    /// In an `if` arm: how often the parent held each name when the arm began.
+    parent_counts: HashMap<String, usize>,
     /// Current source location from the ANF binding being lowered.
     current_source_loc: Option<crate::ir::SourceLocation>,
-    /// Tracks compile-time constant values by binding name (for Merkle depth extraction, etc.).
-    const_values: HashMap<String, ConstValue>,
+    /// The integer literal the last argument of the call being lowered holds
+    /// (a Merkle depth), set by [`Self::note_last_arg_literal`].
+    last_arg_literal: Option<num_bigint::BigInt>,
     /// Element counts for array_literal bindings (used by checkMultiSig).
     array_lengths: HashMap<String, usize>,
     /// Element refs for array_literal bindings (used by checkMultiSig).
@@ -1702,6 +2173,17 @@ fn helper_outer_reads(
     memo.get(&method.name).cloned().unwrap_or_default()
 }
 
+/// Whether an `if` arm or loop body inside `value`, at any depth, binds `name`,
+/// or a loop iterates it.
+fn binds_nested(value: &ANFValue, name: &str) -> bool {
+    let binds = |body: &[ANFBinding]| body.iter().any(|b| b.name == name || binds_nested(&b.value, name));
+    match value {
+        ANFValue::If { then, else_branch, .. } => binds(then) || binds(else_branch),
+        ANFValue::Loop { iter_var, body, .. } => iter_var == name || binds(body),
+        _ => false,
+    }
+}
+
 impl LoweringContext {
     fn new(params: &[String], properties: &[ANFProperty]) -> Self {
         let mut ctx = LoweringContext {
@@ -1717,8 +2199,15 @@ impl LoweringContext {
             inside_branch: false,
             declared_arm: None,
             in_inlined_helper: false,
+            slots_read_by_position: false,
+            span_outputs: HashSet::new(),
+            span_pops: Vec::new(),
+            slot_origins: HashMap::new(),
+            helper_outputs: 0,
+            live_at_end: HashMap::new(),
+            parent_counts: HashMap::new(),
             current_source_loc: None,
-            const_values: HashMap::new(),
+            last_arg_literal: None,
             array_lengths: HashMap::new(),
             array_elements: HashMap::new(),
             renamed_params: HashMap::new(),
@@ -2442,6 +2931,28 @@ impl LoweringContext {
     /// Slots whose name was already in `pre_if_names` are kept — including
     /// duplicates created by reassigning an outer-scope local from inside the
     /// branch. The TOS slot is also kept regardless.
+    /// The call or `if` `b` has just been lowered as a statement: refuse it when it
+    /// left a value on top that nothing reads (a returned value that is not used, or
+    /// the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+    /// span would pop it as an operand. An output of a span is meant to stay.
+    fn refuse_unread_result(&self, b: &ANFBinding, last_uses: &HashMap<String, usize>) {
+        if !self.slots_read_by_position
+            || !matches!(b.value, ANFValue::MethodCall { .. } | ANFValue::If { .. })
+        {
+            return;
+        }
+        if last_uses.contains_key(&b.name) || self.sm.depth() == 0 || self.sm.peek_at_depth(0) != b.name {
+            return;
+        }
+        if !self.leaves_span_output() {
+            panic!(
+                "nothing reads the value that a call or an `if` leaves here, and an asm() span in this method \
+                 pops its operands by position, so it could pop that value. To pass it to the span, assign it: \
+                 `const v = this.f(x);`. If not, remove the local that the called method or the arm ends with."
+            );
+        }
+    }
+
     /// Physically remove the stack slot `depth` places below the top.
     fn drop_slot_at_depth(&mut self, depth: usize) {
         if depth == 0 {
@@ -2476,6 +2987,11 @@ impl LoweringContext {
         }
         if drain_depths.is_empty() {
             return;
+        }
+        if self.slots_read_by_position
+            && drain_depths.iter().any(|d| self.is_span_output(self.sm.peek_at_depth(*d)))
+        {
+            panic!("{}", ARM_OUTPUT_MESSAGE);
         }
         drain_depths.sort_by(|a, b| b.cmp(a));
         for depth in drain_depths {
@@ -2531,6 +3047,20 @@ impl LoweringContext {
         if held == 0 {
             return;
         }
+        self.drop_superseded_slots(name, held);
+    }
+
+    /// F-0032: for the context of an `if` arm, whether `name` is read after that
+    /// `if`: by the code that follows it, or by a later lap of an enclosing loop.
+    fn read_after_arm(&self, name: &str) -> bool {
+        self.live_at_end.contains_key(name)
+            || self.outer_protected_refs.as_ref().is_some_and(|p| p.contains(name))
+    }
+
+    /// `name` has just been bound, on top of the stack: drop the slots under it
+    /// that carry the same name, shallowest first, until `held` are left. Emits
+    /// nothing when `name` is not on top.
+    fn drop_superseded_slots(&mut self, name: &str, held: usize) {
         if self.sm.depth() == 0 || self.sm.peek_at_depth(0) != name {
             return;
         }
@@ -2679,12 +3209,13 @@ impl LoweringContext {
         run_lower_tasks(self, arena, root);
     }
 
-    /// Lowers `binding`; for a binding that lowers a nested body (an inlined
+    /// Lowers `binding`, which `rest` follows in its sequence; for a binding that lowers a nested body (an inlined
     /// private call, an if, a loop) returns the task that does so instead,
     /// for the caller to run (N-264). Otherwise returns `None`.
     fn lower_binding_task<'a>(
         &mut self,
         binding: &'a ANFBinding,
+        rest: &'a [ANFBinding],
         binding_index: usize,
         last_uses: &HashMap<String, usize>,
         arena: &'a HashMap<String, ANFMethod>,
@@ -2703,6 +3234,11 @@ impl LoweringContext {
             }
         }));
         let name = &binding.name;
+        if !self.array_elements.is_empty() {
+            let binds_array = matches!(binding.value, ANFValue::ArrayLiteral { .. })
+                || ref_target(&binding.value).map_or(false, |t| self.array_elements.contains_key(&t));
+            self.forget_arrays(name, binds_array);
+        }
         match &binding.value {
             ANFValue::LoadParam {
                 name: param_name, ..
@@ -2753,7 +3289,7 @@ impl LoweringContext {
                 start,
                 step,
             } => {
-                return Some(self.lower_loop_task(name, *count, body, iter_var, start, *step, Some(binding_index), Some(last_uses)));
+                return Some(self.lower_loop_task(name, *count, body, iter_var, start, *step, rest, Some(binding_index), Some(last_uses)));
             }
             ANFValue::Assert { value, .. } => {
                 self.lower_assert(value, binding_index, last_uses, false);
@@ -3050,10 +3586,6 @@ impl LoweringContext {
                     binding_name, raw
                 );
             }
-        }
-        // Track constant values for compile-time extraction (e.g., Merkle depth)
-        if let Some(c) = cv {
-            self.const_values.insert(binding_name.to_string(), c);
         }
         self.sm.push(binding_name);
     }
@@ -3574,7 +4106,12 @@ impl LoweringContext {
 
         // X-0004 / X-0005: the caller's slots that carry one of the helper's
         // own names are out of the helper's sight while its body is lowered.
-        let hidden = self.hide_caller_slots(method, args.len());
+        let (hidden_names, own_names, suffix) = self.hide_caller_slots(method, args.len());
+        let caller_slots = if self.slots_read_by_position {
+            self.sm.slots[..self.sm.depth() - args.len()].to_vec()
+        } else {
+            Vec::new()
+        };
 
         // A caller-scope slot the helper reads and the caller reads again
         // after this call must survive the helper's body: protect it exactly
@@ -3588,16 +4125,38 @@ impl LoweringContext {
                 protected_refs.insert(n);
             }
         }
-        let protected = if protected_refs.is_empty() { None } else { Some(protected_refs) };
+        // An enclosing `if` protects names of its own scope. A parameter or local
+        // of the helper that shares one gives up its slot at its last read as
+        // always; kept, it would be an operand of the next `asm()` span.
+        if self.slots_read_by_position {
+            protected_refs.retain(|n| !own_names.contains(n));
+        }
+        let protected = if protected_refs.is_empty() && !self.slots_read_by_position {
+            None
+        } else {
+            Some(protected_refs)
+        };
+        let mut slot_origins = self.slot_origins.clone();
+        for n in &hidden_names {
+            let origin = self.slot_origins.get(n).cloned().unwrap_or_else(|| Some(n.clone()));
+            slot_origins.insert(format!("{}{}", n, suffix), origin);
+        }
+        slot_origins.extend(own_names.into_iter().map(|n| (n, None)));
         LowerTask::Inline(InlineTask {
             binding_name,
             method,
-            hidden,
+            hidden: (hidden_names, suffix),
+            slot_origins,
             body_lowered: false,
             protected,
             prev_protected,
             prev_declared_arm: None,
             prev_in_inlined_helper: false,
+            prev_live_at_end: HashMap::new(),
+            prev_arrays: Default::default(),
+            prev_local_bindings: HashSet::new(),
+            prev_span_outputs: HashSet::new(),
+            caller_slots,
         })
     }
 
@@ -3607,6 +4166,8 @@ impl LoweringContext {
         binding_name: &str,
         method: &ANFMethod,
         hidden: &(HashSet<String>, String),
+        caller_slots: &[String],
+        prev_span_outputs: HashSet<String>,
     ) {
         let (hidden_names, suffix) = hidden;
         // The last binding's result should be on top of the stack. It is
@@ -3614,6 +4175,14 @@ impl LoweringContext {
         let result_on_top = !method.body.is_empty()
             && self.sm.depth() > 0
             && self.sm.peek_at_depth(0) == method.body[method.body.len() - 1].name;
+        let top_is_span_output = self.leaves_span_output();
+        if self.slots_read_by_position {
+            self.drop_helper_leftovers(caller_slots, result_on_top);
+        }
+        self.span_outputs = prev_span_outputs;
+        if result_on_top && top_is_span_output {
+            self.span_outputs.insert(binding_name.to_string());
+        }
 
         // X-0004 / X-0005: what the helper left below its result under a name
         // it hid from the caller (an unread parameter, an unread local) must
@@ -3639,6 +4208,100 @@ impl LoweringContext {
             if let Some(orig) = n.strip_suffix(suffix.as_str()) {
                 let orig = orig.to_string();
                 self.sm.rename_at_depth(d, &orig);
+            }
+        }
+    }
+
+    /// An `asm()` span popped the slot `name`.
+    fn note_span_pop(&mut self, name: String) {
+        match self.slot_origins.get(&name) {
+            Some(None) => {}
+            Some(Some(origin)) => self.span_pops.push(origin.clone()),
+            None => self.span_pops.push(name),
+        }
+    }
+
+    /// An arm of an `if` in a method whose slots are read by position: the slots
+    /// of the enclosing scope (`parent`) that its `asm()` spans popped, sorted,
+    /// and how many span outputs it leaves.
+    fn arm_span_effect(&self, parent: &StackMap) -> (Vec<&str>, usize) {
+        let mut pops: Vec<&str> = self.span_pops.iter().map(String::as_str).filter(|n| parent.has(n)).collect();
+        pops.sort_unstable();
+        let names: HashSet<&String> = self.sm.slots.iter().filter(|n| self.is_span_output(n)).collect();
+        let outputs = names.iter().map(|n| self.sm.count(n).saturating_sub(parent.count(n))).sum();
+        (pops, outputs)
+    }
+
+    /// OP_ENDIF needs the same slots from both arms. Where only one arm has an
+    /// `asm()` span that pops a slot of the enclosing scope or leaves an output,
+    /// the other would have to drop that slot or push a made-up output, and the
+    /// next span would pop a value the source never put there. Refuse instead.
+    fn refuse_unequal_span_effects(&mut self, then_ctx: &LoweringContext, else_ctx: &LoweringContext) {
+        let (then_pops, then_outputs) = then_ctx.arm_span_effect(&self.sm);
+        let (else_pops, else_outputs) = else_ctx.arm_span_effect(&self.sm);
+        if then_outputs > 1 || else_outputs > 1 {
+            panic!("{}", ARM_OUTPUT_MESSAGE);
+        }
+        if then_outputs != else_outputs || then_pops != else_pops {
+            panic!(
+                "the arms of an `if` have asm() spans with different effects on the stack: only one arm \
+                 leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` \
+                 counts as an arm that does neither). The other path would get an operand the source does \
+                 not have. Give both arms spans with the same effect, or move the span out of the `if`."
+            );
+        }
+        for n in &then_ctx.span_pops {
+            self.note_span_pop(n.clone());
+        }
+        self.helper_outputs = then_ctx.helper_outputs.max(else_ctx.helper_outputs);
+    }
+
+    /// Whether the slot `name` holds an output of an `asm()` span.
+    fn is_span_output(&self, name: &str) -> bool {
+        name.ends_with(SPAN_OUTPUT_SUFFIX) || self.span_outputs.contains(name)
+    }
+
+    /// Whether the top slot, the result an `if` arm or a helper leaves, is a
+    /// span output.
+    fn leaves_span_output(&self) -> bool {
+        self.sm.depth() > 0 && self.is_span_output(self.sm.peek_at_depth(0))
+    }
+
+    /// Drop what an inlined helper leaves on the stack besides its result: an
+    /// unread parameter or local. Everywhere else the method epilogue removes
+    /// it, but an `asm()` span in the caller would pop it as if it were a value
+    /// the caller computed. The outputs of a span in the helper stay: leaving
+    /// them there is what the span declares.
+    ///
+    /// `caller_slots` are the slots below the helper's arguments when its body
+    /// started. The body can consume some of them; what is left of them is still
+    /// at the bottom, in the same order.
+    fn drop_helper_leftovers(&mut self, caller_slots: &[String], result_on_top: bool) {
+        let slots = self.sm.slots.clone();
+        let mut own = 0;
+        let mut c = 0;
+        while own < slots.len() {
+            while c < caller_slots.len() && caller_slots[c] != slots[own] {
+                c += 1;
+            }
+            if c >= caller_slots.len() {
+                break;
+            }
+            c += 1;
+            own += 1;
+        }
+        let end = slots.len() - usize::from(result_on_top);
+        for i in own..end {
+            let depth = slots.len() - 1 - i;
+            let n = slots[i].as_str();
+            if n.ends_with(SPAN_OUTPUT_SUFFIX) {
+                continue;
+            }
+            if self.is_span_output(n) {
+                self.helper_outputs += 1;
+                self.sm.rename_at_depth(depth, &format!("{}#{}{}", n, self.helper_outputs, SPAN_OUTPUT_SUFFIX));
+            } else {
+                self.drop_slot_at_depth(depth);
             }
         }
     }
@@ -3671,7 +4334,7 @@ impl LoweringContext {
     /// copy) can never confuse its hidden slots with the outer call's. Only
     /// names change: no opcode is emitted. With no shared name nothing is
     /// renamed.
-    fn hide_caller_slots(&mut self, method: &ANFMethod, arg_count: usize) -> (HashSet<String>, String) {
+    fn hide_caller_slots(&mut self, method: &ANFMethod, arg_count: usize) -> (HashSet<String>, HashSet<String>, String) {
         let helper_names: HashSet<String> = inlined_helper_names(method).into_iter().collect();
         let params: HashSet<&str> = method.params.iter().map(|p| p.name.as_str()).collect();
         let reads = self.helper_reads(method);
@@ -3698,7 +4361,13 @@ impl LoweringContext {
             self.sm.rename_at_depth(d, &format!("{}{}", n, suffix));
             names.insert(n);
         }
-        (names, suffix)
+        let own = helper_names
+            .into_iter()
+            .filter(|n| {
+                params.contains(n.as_str()) || !(reads.contains(n) || self.properties.iter().any(|p| p.name == *n))
+            })
+            .collect();
+        (names, own, suffix)
     }
 
 
@@ -3893,19 +4562,24 @@ impl LoweringContext {
         // results trims its arms down to them; every other `if` keeps its
         // existing paths. The else-arm takes the same value in `lower_if_mid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
+        then_ctx.slots_read_by_position = self.slots_read_by_position;
+        then_ctx.helper_outputs = self.helper_outputs;
+        // F-0032: names an enclosing loop reads again although nothing after
+        // this `if` in its body does, unless the rest of the body rebinds them.
+        let live_after: HashSet<String> = self
+            .live_at_end
+            .iter()
+            .filter(|(_, &rebound)| rebound <= binding_index + 1)
+            .map(|(n, _)| n.clone())
+            .collect();
+        then_ctx.live_at_end = last_rebinds(&live_after, then_bindings);
+        then_ctx.parent_counts = self.sm.name_counts();
         // An `if` WITHOUT results nested in such an arm gets the rule too,
-        // against its own parent's counts and with the enclosing results:
-        // whatever its arms leave behind flows straight into the enclosing
-        // arm's trim.
-        let enclosing_results: Option<Vec<String>> = if !results.is_empty() {
-            Some(results.to_vec())
-        } else {
-            self.declared_arm.as_ref().map(|arm| arm.1.clone())
-        };
-        if let Some(enclosing_results) = enclosing_results {
-            if !terminal_assert && !self.in_inlined_helper {
-                then_ctx.declared_arm = Some(std::rc::Rc::new((self.sm.name_counts(), enclosing_results)));
-            }
+        // against its own parent's counts: whatever its arms leave behind
+        // flows straight into the enclosing arm's trim, results of the
+        // enclosing `if` included.
+        if (!results.is_empty() || self.declared_arm.is_some()) && !terminal_assert && !self.in_inlined_helper {
+            then_ctx.declared_arm = Some(std::rc::Rc::new((self.sm.name_counts(), results.to_vec())));
         }
         LowerTask::If(Box::new(IfTask {
             binding_name,
@@ -3915,6 +4589,8 @@ impl LoweringContext {
             terminal_assert,
             protected_refs: Some(protected_refs),
             pre_if_names,
+            live_after,
+            value_read: last_uses.contains_key(binding_name),
             then_ctx: Some(then_ctx),
             else_ctx: None,
             phase: 0,
@@ -3929,6 +4605,8 @@ impl LoweringContext {
         pre_if_names: &HashSet<String>,
         protected_refs: HashSet<String>,
         terminal_assert: bool,
+        live_after: &HashSet<String>,
+        else_bindings: &[ANFBinding],
     ) -> LoweringContext {
         // N-222: the arm's statements are done; what follows is reconcile
         // bookkeeping that belongs to none of them (TS clears the location
@@ -3968,6 +4646,10 @@ impl LoweringContext {
         else_ctx.inside_branch = true;
         else_ctx.declared_arm = then_ctx.declared_arm.clone(); // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
+        else_ctx.slots_read_by_position = self.slots_read_by_position;
+        else_ctx.helper_outputs = self.helper_outputs;
+        else_ctx.live_at_end = last_rebinds(live_after, else_bindings); // F-0032, see then_ctx
+        else_ctx.parent_counts = then_ctx.parent_counts.clone();
         else_ctx
     }
 
@@ -3981,6 +4663,7 @@ impl LoweringContext {
         results: &[String],
         pre_if_names: &HashSet<String>,
         terminal_assert: bool,
+        value_read: bool,
         mut then_ctx: LoweringContext,
         mut else_ctx: LoweringContext,
     ) {
@@ -3998,6 +4681,10 @@ impl LoweringContext {
         if terminal_assert && else_ctx.sm.depth() >= 1 {
             else_ctx.sm.pop();
             else_ctx.sm.push("");
+        }
+
+        if self.slots_read_by_position && !terminal_assert {
+            self.refuse_unequal_span_effects(&then_ctx, &else_ctx);
         }
 
         // Balance stack between branches so both end at the same depth.
@@ -4068,13 +4755,32 @@ impl LoweringContext {
                 continue;
             }
             let held = *pre_if_counts.get(name).unwrap_or(&0);
-            let then_lost = held.saturating_sub(*then_counts.get(name).unwrap_or(&0));
-            let else_lost = held.saturating_sub(*else_counts.get(name).unwrap_or(&0));
-            for _ in 0..then_lost.saturating_sub(else_lost) {
-                consumed_names.push(name.to_string());
+            // An arm can also hold MORE copies of a name than the parent: two
+            // conditionals in a row that rebind it leave a slot each. The sibling
+            // then drops every copy beyond the ones the other arm still has, not one
+            // per slot the other arm lost. The same number unless the arm has extras.
+            let in_then = *then_counts.get(name).unwrap_or(&0);
+            let in_else = *else_counts.get(name).unwrap_or(&0);
+            if in_then < held.min(in_else) {
+                for _ in in_then..in_else {
+                    consumed_names.push(name.to_string());
+                }
+            } else if in_else < held.min(in_then) {
+                for _ in in_else..in_then {
+                    else_consumed_names.push(name.to_string());
+                }
             }
-            for _ in 0..else_lost.saturating_sub(then_lost) {
-                else_consumed_names.push(name.to_string());
+        }
+
+        // F-0032: matching the arms drops the SHALLOWEST slot of the name in
+        // the sibling, its live value. That is only right for a name nothing
+        // reads again. Checked rather than assumed. Emits no opcodes.
+        for name in consumed_names.iter().chain(else_consumed_names.iter()) {
+            if then_ctx.read_after_arm(name) {
+                panic!(
+                    "Internal codegen error: one arm of the conditional gives up a slot of '{}', which is read after it, so the other arm would lose the live value and keep an earlier copy. binding='{}'.",
+                    name, binding_name
+                );
             }
         }
 
@@ -4188,7 +4894,7 @@ impl LoweringContext {
                     // protected set. Same rule as the TS reference.
                     let doomed = arm_ctx.sm.peek_at_depth(n_declared).to_string();
                     if !doomed.is_empty()
-                        && arm_ctx.outer_protected_refs.as_ref().is_some_and(|p| p.contains(&doomed))
+                        && arm_ctx.read_after_arm(&doomed)
                         && !results.iter().any(|r| *r == doomed)
                         && arm_ctx.sm.count(&doomed) > 1
                     {
@@ -4222,6 +4928,44 @@ impl LoweringContext {
                             "internal codegen error: branch result layout mismatch — the {}-arm of the conditional holds {:?} where the node declares {:?} (slot {} of [{}]); every later operand would resolve to the wrong slot; binding={:?}",
                             label, got, want, n_declared - 1 - i, results.join(", "), binding_name
                         );
+                    }
+                }
+            }
+        }
+
+        // Besides its value, an arm can leave unread locals of a private method
+        // called there: the last one is on top when the method returns nothing,
+        // and one named like a leftover of an earlier call is not drained. When
+        // the arms leave different ones, phase 3 or the depth check after
+        // OP_ENDIF refuses, so drop them. The value is the slot named like the
+        // arm's last binding. When only one arm has one, the conditional has no
+        // value: drop that slot too. A slot of a property is state, which no use
+        // list names: leave it to the checks.
+        if n_declared == 0 && !terminal_assert && !self.slots_read_by_position {
+            if let (Some(then_last), Some(else_last)) = (then_bindings.last(), else_bindings.last()) {
+                let arm_counts = then_ctx.sm.name_counts();
+                let given_up: usize = pre_if_counts
+                    .iter()
+                    .map(|(name, held)| held.saturating_sub(*arm_counts.get(name).unwrap_or(&0)))
+                    .sum();
+                let base = self.sm.depth() - given_up;
+                let extras = |c: &LoweringContext| -> Vec<String> {
+                    (0..c.sm.depth().saturating_sub(base)).map(|d| c.sm.peek_at_depth(d).to_string()).collect()
+                };
+                let (a, b) = (extras(&then_ctx), extras(&else_ctx));
+                let differ = a.len() != b.len() || (a.len() >= 2 && (a.iter().any(|n| n.is_empty()) || a != b));
+                let keep = usize::from(a.first() == Some(&then_last.name) && b.first() == Some(&else_last.name));
+                if differ
+                    && (keep == 1 || !value_read)
+                    && !a[keep..].iter().chain(&b[keep..]).any(|n| {
+                        !n.is_empty()
+                            && (then_ctx.read_after_arm(n) || self.properties.iter().any(|p| p.name == *n))
+                    })
+                {
+                    for arm_ctx in [&mut then_ctx, &mut else_ctx] {
+                        while arm_ctx.sm.depth() > base + keep {
+                            arm_ctx.drop_slot_at_depth(keep);
+                        }
                     }
                 }
             }
@@ -4317,6 +5061,15 @@ impl LoweringContext {
         // because the arms' op lists are consumed immediately after this point.
         let post_branch_counts = then_ctx.sm.name_counts();
 
+        // F-0032: each arm's top name, when it is read after this `if`. Taken
+        // here because the arm contexts are partly moved into the op below.
+        let arm_tops_read_later = [&then_ctx, &else_ctx].map(|arm| {
+            (arm.sm.depth() > 0 && arm.read_after_arm(arm.sm.peek_at_depth(0)))
+                .then(|| arm.sm.peek_at_depth(0).to_string())
+        });
+
+        let arm_leaves_span_output =
+            then_ctx.leaves_span_output() || else_ctx.leaves_span_output();
         let then_ops = then_ctx.ops;
         let else_ops = else_ctx.ops;
 
@@ -4398,29 +5151,12 @@ impl LoweringContext {
         // top slot under the `if`'s own name. When that slot is a local an arm
         // reassigned only inside a nested conditional, the parent keeps the
         // earlier copy under the local's name and every later read takes it.
-        // Refuse (emits no opcodes). The arms' `outer_protected_refs` is this
-        // `if`'s protected set. Computed here (pure reads) and raised only on
-        // the fallback paths. Same rule as the TS reference.
-        let stale_fallback_adopt: Option<String> = [
-            (&then_ctx.sm, &then_ctx.outer_protected_refs),
-            (&else_ctx.sm, &else_ctx.outer_protected_refs),
-        ]
-        .iter()
-        .find_map(|(arm_sm, arm_protected)| {
-            if arm_sm.depth() == 0 {
-                return None;
-            }
-            let top = arm_sm.peek_at_depth(0);
-            if !top.is_empty()
-                && top != binding_name
-                && arm_protected.as_ref().is_some_and(|p| p.contains(top))
-                && self.sm.has(top)
-            {
-                Some(top.to_string())
-            } else {
-                None
-            }
-        });
+        // Refuse (emits no opcodes). Computed here (pure reads) and raised only
+        // on the fallback paths. Same rule as the TS reference.
+        let stale_fallback_adopt: Option<String> = arm_tops_read_later
+            .into_iter()
+            .flatten()
+            .find(|top| !top.is_empty() && top != binding_name && self.sm.has(top));
         fn refuse_stale_fallback_adopt(name: &Option<String>) {
             if let Some(n) = name {
                 panic!(
@@ -4504,22 +5240,17 @@ impl LoweringContext {
                 let window_size = n_declared + sink_below;
                 // F-0031: the lift is only sound for slots the results do not shadow.
                 // `x = x + 1n` copies `x` when the name is read again later, so the
-                // previous value stays behind as a dead slot still NAMED `x`. Lifting
-                // that slot puts it above the adopted result `x`, names resolve to
-                // their shallowest slot, and every later read of `x` takes the stale
-                // value: the script accepts what the source rejects. Refuse instead.
-                // Emits no opcodes, so it moves no bytes; some correctly compiling
-                // programs are now refused (n512 lists the measured ones).
-                for d in n_declared..window_size {
+                // previous value stays behind as a dead slot still NAMED `x`. Lifted
+                // above the adopted result `x` it would win every later read. Leave the
+                // results on top then: the stack map already describes that layout, and
+                // an enclosing arm rolls its inherited slots back into its parent's
+                // order itself (#178).
+                let result_shadowed = (n_declared..window_size).any(|d| {
                     let dead = self.sm.peek_at_depth(d);
-                    if !dead.is_empty() && results.iter().any(|r| r.as_str() == dead) {
-                        panic!(
-                            "conditional reassigns local '{0}' while an earlier copy of it is still on the stack, and restoring the stack order after the conditional would make every later read of '{0}' take that stale copy. Refusing rather than emit a script that checks the wrong value: assign the value computed before the conditional to a new local instead of reassigning '{0}'; when the conditional is nested, that reassignment of '{0}' may be earlier in the enclosing branch.",
-                            dead
-                        );
-                    }
-                }
-                for _ in 0..sink_below {
+                    !dead.is_empty() && results.iter().any(|r| r.as_str() == dead)
+                });
+                let lifts = if result_shadowed { 0 } else { sink_below };
+                for _ in 0..lifts {
                     self.emit_op(StackOp::Push(PushValue::Int(BigInt::from(
                         (window_size - 1) as i128,
                     ))));
@@ -4675,6 +5406,10 @@ impl LoweringContext {
             );
         }
 
+        if arm_leaves_span_output && self.sm.depth() > 0 && self.sm.peek_at_depth(0) == binding_name {
+            self.span_outputs.insert(binding_name.to_string());
+        }
+
         self.track_depth();
 
         if then_ctx.max_depth > self.max_depth {
@@ -4698,6 +5433,7 @@ impl LoweringContext {
         iter_var: &'a str,
         start: &serde_json::Value,
         step: i64,
+        rest: &[ANFBinding],
         loop_binding_index: Option<usize>,
         enclosing_last_uses: Option<&HashMap<String, usize>>,
     ) -> LowerTask<'a> {
@@ -4752,6 +5488,48 @@ impl LoweringContext {
             }
         }
 
+        // F-0032: the body's rebound locals whose value is still read once a
+        // lap ends, by the next lap (`live_mid`) or after the last one
+        // (`live_final`). What the enclosing scope reads is asked precisely: a
+        // read that comes after a rebinding there does not see this loop's value.
+        let flow = name_flow(body);
+        let after = name_flow(rest);
+        let enclosing_len = loop_binding_index.map_or(0, |i| i + 1) + rest.len();
+        let mut live_mid: HashSet<String> = HashSet::new();
+        let mut live_final: HashSet<String> = HashSet::new();
+        for n in &deep_body_binding_names {
+            if n == iter_var {
+                continue;
+            }
+            let read_after_loop = after.read_first.contains(n)
+                || (!after.always_bound.contains(n)
+                    && (self.live_at_end.contains_key(n)
+                        || enclosing_last_uses
+                            .and_then(|elu| elu.get(n))
+                            .is_some_and(|&last| last >= enclosing_len)));
+            if read_after_loop {
+                live_final.insert(n.clone());
+            }
+            if read_after_loop || flow.read_first.contains(n) {
+                live_mid.insert(n.clone());
+            }
+        }
+        let reaching = last_reads_reaching_end(body);
+        // A name `collect_loop_carried_rebinds` already protects keeps the slot
+        // each rebinding shadows, as it always did. For the others the
+        // superseded slot is dropped at the rebinding, so that a later `if`
+        // cannot pick a stale copy. An arm goes on holding the name as often as
+        // its parent does: the reconcile in `lower_if` counts same-named slots.
+        let mut drop_superseded: HashMap<String, usize> = HashMap::new();
+        for n in &reaching {
+            if !outer_refs.contains(n)
+                && (live_final.contains(n) || (count > 1 && live_mid.contains(n)))
+            {
+                let held = self.parent_counts.get(n).copied().unwrap_or(0).max(1);
+                drop_superseded.insert(n.clone(), held);
+            }
+        }
+
         // F-081: an outer array_literal binding is metadata only — its
         // ELEMENTS are the stack slots. Protecting the array name protects
         // nothing, so the first iteration consumed the elements and the second
@@ -4788,6 +5566,13 @@ impl LoweringContext {
             loop_loc: None,
             awaiting_child: false,
             shadowed: 0,
+            reaching,
+            end_of_mid_lap: last_rebinds(&live_mid, body),
+            end_of_final_lap: last_rebinds(&live_final, body),
+            live_mid,
+            live_final,
+            drop_superseded,
+            prev_live_at_end: HashMap::new(),
         }))
     }
 
@@ -5348,6 +6133,18 @@ impl LoweringContext {
         self.track_depth();
     }
 
+    /// `name` is bound again, here or in an arm of a conditional that just ended:
+    /// an array holding it as an element now names the wrong value, and an array
+    /// called `name` is gone unless this binding replaces it (`binds_array`).
+    /// Pass 4 never leaves such an array to be read; if one is, the read is
+    /// refused.
+    fn forget_arrays(&mut self, name: &str, binds_array: bool) {
+        self.array_elements
+            .retain(|array, elems| (array != name || binds_array) && !elems.iter().any(|e| e == name));
+        let elements = &self.array_elements;
+        self.array_lengths.retain(|array, _| elements.contains_key(array));
+    }
+
     fn lower_array_literal(
         &mut self,
         binding_name: &str,
@@ -5400,15 +6197,17 @@ impl LoweringContext {
             out_arity,
         });
         for _ in 0..in_arity {
-            self.sm.pop();
+            let popped = self.sm.pop();
+            self.note_span_pop(popped);
         }
         for i in 0..out_arity {
             let slot_name = if out_arity != 1 {
-                format!("{}.{}", binding_name, i)
+                format!("{}#{}", binding_name, i)
             } else {
                 binding_name.to_string()
             };
             self.sm.push(&slot_name);
+            self.span_outputs.insert(slot_name);
         }
         self.track_depth();
     }
@@ -7270,6 +8069,28 @@ impl LoweringContext {
     // Merkle proof verification -- delegates to merkle.rs
     // -----------------------------------------------------------------------
 
+    /// F-0404: publish the integer literal the last argument of the call at
+    /// `body[index]` holds, or `None`. The last binding of the name before that
+    /// index must be that literal, and nothing nested in between may bind the
+    /// name. A name bound only outside the body (a parameter, an enclosing
+    /// scope, the caller of an inlined helper) has no literal here.
+    fn note_last_arg_literal(&mut self, body: &[ANFBinding], index: usize) {
+        self.last_arg_literal = None;
+        let ANFValue::Call { args, .. } = &body[index].value else { return };
+        let Some(name) = args.last() else { return };
+        for b in body[..index].iter().rev() {
+            if &b.name == name {
+                if let Some(ConstValue::Int(n)) = b.value.const_value() {
+                    self.last_arg_literal = Some(n);
+                }
+                return;
+            }
+            if binds_nested(&b.value, name) {
+                return;
+            }
+        }
+    }
+
     fn lower_merkle_root(
         &mut self,
         binding_name: &str,
@@ -7288,9 +8109,8 @@ impl LoweringContext {
 
         // Extract depth constant from ANF binding
         let depth_arg = &args[3];
-        let depth_value = self.const_values.get(depth_arg).cloned();
-        let depth = match depth_value {
-            Some(ConstValue::Int(n)) => {
+        let depth = match self.last_arg_literal.take() {
+            Some(n) => {
                 use num_traits::ToPrimitive;
                 n.to_usize().unwrap_or_else(|| panic!(
                     "{}: depth (4th argument) must fit in usize, got {}", func_name, n
@@ -7309,7 +8129,8 @@ impl LoweringContext {
         );
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if self.sm.has(depth_arg) {
+        // A depth binding that is read again stays.
+        if self.sm.has(depth_arg) && self.operand_consume(depth_arg, args, binding_index, last_uses) {
             self.bring_to_top(depth_arg, true);
             self.emit_op(StackOp::Drop);
             self.sm.pop();
@@ -7360,8 +8181,8 @@ impl LoweringContext {
 
         // depth is the LAST argument and must be a compile-time constant.
         let depth_arg = &args[n_args - 1];
-        let depth = match self.const_values.get(depth_arg).cloned() {
-            Some(ConstValue::Int(n)) => {
+        let depth = match self.last_arg_literal.take() {
+            Some(n) => {
                 use num_traits::ToPrimitive;
                 n.to_usize().unwrap_or_else(|| panic!(
                     "merkleRootPoseidon2KB: depth must be between 1 and {}, got {}",
@@ -7390,7 +8211,8 @@ impl LoweringContext {
         );
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if self.sm.has(depth_arg) {
+        // A depth binding that is read again stays.
+        if self.sm.has(depth_arg) && self.operand_consume(depth_arg, args, binding_index, last_uses) {
             self.bring_to_top(depth_arg, true);
             self.emit_op(StackOp::Drop);
             self.sm.pop();
@@ -7789,6 +8611,7 @@ impl LoweringContext {
 
     /// gcd(a, b): Euclidean algorithm, 256 iterations with conditional OP_IF.
     /// Each iteration: if b != 0 then (b, a % b) else (a, 0)
+    /// The script aborts when 256 iterations do not reach b == 0 (F-0049).
     fn lower_gcd(
         &mut self,
         binding_name: &str,
@@ -7841,9 +8664,10 @@ impl LoweringContext {
             });
         }
 
-        // Stack: a b (where b should be 0)
-        // Drop b, keep a (the GCD)
-        self.emit_op(StackOp::Drop);
+        // Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+        // partial remainder, not the gcd: abort (F-0049).
+        self.emit_op(StackOp::Opcode("OP_NOT".to_string()));    // a (b==0)
+        self.emit_op(StackOp::Opcode("OP_VERIFY".to_string())); // a
 
         self.sm.push(binding_name);
         self.track_depth();
@@ -7975,6 +8799,142 @@ pub fn lower_to_stack(program: &ANFProgram) -> Result<Vec<StackMethod>, crate::r
     )
 }
 
+/// Refuse a method that uses the array a private method returned.
+///
+/// An array has no stack slot: only the body that builds it knows the names of its
+/// elements. Such a call used to reach checkMultiSig when a temporary of the caller
+/// happened to have the name of an array in the helper, which could be another array
+/// than the returned one: the wrong keys could sign. A call whose result is ignored
+/// is legal.
+fn refuse_returned_arrays(program: &ANFProgram, private_methods: &HashMap<String, ANFMethod>) -> Result<(), String> {
+    // The private methods whose last binding is an array. Repeated until it
+    // stops growing, for a method that returns the result of another one.
+    let mut returning: HashSet<&str> = HashSet::new();
+    loop {
+        let size = returning.len();
+        for (name, method) in private_methods {
+            if !returning.contains(name.as_str()) && ends_in_array(&method.body, &returning) {
+                returning.insert(name);
+            }
+        }
+        if returning.len() == size {
+            break;
+        }
+    }
+    if returning.is_empty() {
+        return Ok(());
+    }
+
+    // N-264: explicit work lists, here and in `ends_in_array`, not recursion.
+    // The map is binding -> the private method whose array it is.
+    let mut work: Vec<(&str, &[ANFBinding], HashMap<String, &str>)> = program
+        .methods
+        .iter()
+        .rev()
+        .filter(|m| m.is_public && m.name != "constructor")
+        .map(|m| (m.name.as_str(), m.body.as_slice(), HashMap::new()))
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some((method, body, mut results)) = work.pop() {
+        for b in body {
+            if !results.is_empty() {
+                if let Some(helper) = collect_refs(&b.value).iter().find_map(|r| results.get(r)) {
+                    return Err(format!(
+                        "method '{}' uses the array that private method '{}' returns, but the elements of a \
+                         returned array are not known at compile time: build the array in the method that uses it",
+                        method, helper
+                    ));
+                }
+            }
+            results.remove(&b.name);
+            match &b.value {
+                ANFValue::If { then, else_branch, .. } => {
+                    work.push((method, then, results.clone()));
+                    work.push((method, else_branch, results.clone()));
+                    if let Some(helper) = helper_array_at_end(&b.value, &returning) {
+                        results.insert(b.name.clone(), helper);
+                    }
+                }
+                ANFValue::Loop { body, .. } => work.push((method, body, results.clone())),
+                ANFValue::MethodCall { method: callee, .. } => {
+                    if returning.contains(callee.as_str()) {
+                        results.insert(b.name.clone(), callee);
+                    }
+                    if let Some(m) = private_methods.get(callee) {
+                        if seen.insert(callee) {
+                            work.push((callee, &m.body, HashMap::new()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The private method whose array is the value of an arm of `value`, as in
+/// `c ? this.mk() : [a, b]`.
+fn helper_array_at_end<'a>(value: &'a ANFValue, returning: &HashSet<&str>) -> Option<&'a str> {
+    let mut work = vec![value];
+    while let Some(next) = work.pop() {
+        match next {
+            ANFValue::MethodCall { method, .. } if returning.contains(method.as_str()) => return Some(method),
+            ANFValue::If { then, else_branch, .. } => {
+                work.extend([else_branch, then].into_iter().filter_map(|arm| arm.last()).map(|b| &b.value));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether the last binding of `body` can be an array; `returning` are the
+/// methods that return one.
+fn ends_in_array(body: &[ANFBinding], returning: &HashSet<&str>) -> bool {
+    /// The first `end` bindings of `body`, which is an arm of the last one of
+    /// the scope at index `up`.
+    struct Scope<'a> {
+        body: &'a [ANFBinding],
+        end: usize,
+        up: Option<usize>,
+    }
+    let mut scopes = vec![Scope { body, end: body.len(), up: None }];
+    let mut work = vec![0usize];
+    let mut seen: HashSet<*const ANFBinding> = HashSet::new();
+    while let Some(at) = work.pop() {
+        let Scope { body, end, .. } = scopes[at];
+        if end == 0 || !seen.insert(&body[end - 1]) {
+            continue;
+        }
+        match &body[end - 1].value {
+            ANFValue::ArrayLiteral { .. } => return true,
+            ANFValue::MethodCall { method, .. } if returning.contains(method.as_str()) => return true,
+            ANFValue::If { then, else_branch, .. } => {
+                for arm in [then, else_branch] {
+                    work.push(scopes.len());
+                    scopes.push(Scope { body: arm, end: arm.len(), up: Some(at) });
+                }
+            }
+            value @ ANFValue::LoadConst { .. } => {
+                let Some(target) = ref_target(value) else { continue };
+                let mut scope = Some(at);
+                while let Some(s) = scope {
+                    let Scope { body, end, up } = scopes[s];
+                    if let Some(i) = body[..end - 1].iter().rposition(|b| b.name == target) {
+                        work.push(scopes.len());
+                        scopes.push(Scope { body, end: i + 1, up });
+                        break;
+                    }
+                    scope = up;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn lower_to_stack_inner(program: &ANFProgram) -> Result<Vec<StackMethod>, String> {
     // Build map of private methods for inlining
     let mut private_methods: HashMap<String, ANFMethod> = HashMap::new();
@@ -7983,6 +8943,7 @@ fn lower_to_stack_inner(program: &ANFProgram) -> Result<Vec<StackMethod>, String
             private_methods.insert(method.name.clone(), method.clone());
         }
     }
+    refuse_returned_arrays(program, &private_methods)?;
 
     let mut methods = Vec::new();
 
@@ -8452,6 +9413,7 @@ fn lower_method_with_private_methods(
     }
 
     let mut ctx = LoweringContext::new(&param_names, properties);
+    ctx.slots_read_by_position = pops_slots(method, private_methods);
     ctx.private_methods = std::rc::Rc::new(private_methods.clone());
     // R-010: when `emit` places the script-level separator, `lower_check_preimage`
     // must NOT emit a per-method one — a later separator would win and re-narrow

@@ -1,0 +1,25 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/helper-bytes-probe.anf.json",
+  "methodName": "probe",
+  "currentState": {
+    "intoHelper": "0n",
+    "outOfHelper": "0n"
+  },
+  "args": {
+    "n": "2n"
+  },
+  "constructorArgs": [
+    "0n",
+    "0n"
+  ],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/HelperBytesProbe.runar.ts",
+    "constructorArgs": [
+      "0n",
+      "0n"
+    ],
+    "methodArgs": [
+      "2n"
+    ]
+  }
+}

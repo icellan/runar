@@ -11,8 +11,8 @@
 //! controls; and the locking script is byte-identical to the TS, Go and
 //! Python pins (packages/runar-testing/src/__tests__/
 //! f0166-bytestring-index-unsigned-vm.test.ts).
-//! What it does not prove: anything about Ruby, Zig or Java (they refuse the
-//! construct), nor an explicit `bigint` type for `data[i]` in the typechecker.
+//! What it does not prove: the seven-tier parity and the `bigint` type of
+//! `data[i]`; conformance/negatives/f1420-bytestring-index-parity.test.ts does.
 
 use bsv::script::locking_script::LockingScript;
 use bsv::script::spend::{Spend, SpendParams};

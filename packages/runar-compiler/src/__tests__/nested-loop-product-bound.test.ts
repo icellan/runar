@@ -27,6 +27,7 @@ import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { childFailureCause } from './support/child-failure.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TSX = resolve(HERE, '../../../../node_modules/.bin/tsx');
@@ -55,7 +56,7 @@ function compileInChild(...args: string[]): ChildOutcome {
   if (res.status !== 0) {
     throw new Error(
       `${args.join(' ')}: the child compile exited ${String(res.status)} instead of ` +
-        `reporting a diagnostic.\nstderr: ${res.stderr.slice(-2000)}`,
+        `reporting a diagnostic — ${childFailureCause(res.stderr)}.\nstderr: ${res.stderr.slice(-2000)}`,
     );
   }
   return JSON.parse(res.stdout) as ChildOutcome;

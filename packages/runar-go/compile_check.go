@@ -3,6 +3,8 @@ package runar
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/icellan/runar/compilers/go/compiler"
@@ -21,6 +23,9 @@ import (
 //	    }
 //	}
 //
+// For a contract file of the package under test it also reports an error when the
+// contract's methods run with Go's integer operators; see TestMain.
+//
 // CompileCheck has no vk.json, so a method calling
 // AssertGroth16WitnessAssistedWithMSM whose statement is bound only by the
 // vk.json's pinnedPublicInputs is refused here; use CompileCheckWithGroth16VK
@@ -32,10 +37,9 @@ func CompileCheck(contractFile string) error {
 // CompileCheckWithGroth16VK is CompileCheck for a contract that will be
 // compiled with a SP1-format Groth16 vk.json (CompileOptions.Groth16WAVKey /
 // --groth16-wa-vk). The typecheck sees the vk.json's pinnedPublicInputs, so a
-// method calling AssertGroth16WitnessAssistedWithMSM whose statement is bound
-// only by those pins passes, exactly as it does in the compiler. A vk.json
-// that pins nothing binds nothing: such a method is still refused unless its
-// body binds the statement.
+// method calling AssertGroth16WitnessAssistedWithMSM passes, exactly as it does
+// in the compiler, when slots 0, 2 and 3 are each fixed by a pin or by an
+// assertion in its body. A method that leaves one of them open is refused.
 func CompileCheckWithGroth16VK(contractFile, vkPath string) error {
 	opts, err := compiler.TypeCheckOptionsFor(compiler.CompileOptions{Groth16WAVKey: vkPath})
 	if err != nil {
@@ -68,5 +72,25 @@ func compileCheck(contractFile string, opts frontend.TypeCheckOptions) error {
 		return fmt.Errorf("type check errors: %s", strings.Join(tc.ErrorStrings(), "; "))
 	}
 
+	// The contract is valid. Its native methods must also run on Script's
+	// operators, or the tests next to this check prove nothing about them.
+	abs, err := filepath.Abs(contractFile)
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(abs) != cwd {
+		return nil // not part of the package under test
+	}
+	native, err := contractFiles(cwd)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(native, abs) {
+		return scriptOperatorsError(abs)
+	}
 	return nil
 }

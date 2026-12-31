@@ -143,28 +143,30 @@ fn test_blake3_call_compress_wrong_hash_rejected() {
 
     let mut wrong = KAT_HASH_HEX.to_string();
     wrong.replace_range(0..2, "4f");
-    let mut contract = RunarContract::new(artifact, vec![SdkValue::Bytes(wrong)]);
-
-    contract
-        .deploy(&mut provider, &*signer, &DeployOptions {
-            satoshis: 50_000,
-            change_address: None,
-            ..Default::default()
-        })
-        .expect("blake3 deploy failed");
-
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "verifyCompress",
-        &[
-            SdkValue::Bytes(BLAKE3_IV_HEX.to_string()),
-            SdkValue::Bytes(KAT_BLOCK_HEX.to_string()),
-        ],
-        &mut provider,
-        &*signer,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // The input is fixed at deploy, so each spend deploys its own contract.
+    let deploy = |provider: &mut LoggingRPCProvider, value: String| {
+        let mut contract = RunarContract::new(artifact.clone(), vec![SdkValue::Bytes(value)]);
+        contract
+            .deploy(provider, &*signer, &DeployOptions {
+                satoshis: 50_000,
+                change_address: None,
+                ..Default::default()
+            })
+            .expect("deploy failed");
+        contract
+    };
+    assert_only_change_rejected_deployed(&mut provider, wrong, KAT_HASH_HEX.to_string(), deploy, |provider, mut contract| {
+        contract.call(
+            "verifyCompress",
+            &[
+                SdkValue::Bytes(BLAKE3_IV_HEX.to_string()),
+                SdkValue::Bytes(KAT_BLOCK_HEX.to_string()),
+            ],
+            provider,
+            &*signer,
+            None,
+        )
+    });
 }
 
 #[test]

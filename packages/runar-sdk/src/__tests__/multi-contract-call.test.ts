@@ -194,7 +194,7 @@ describe('assembleMultiContractCall — two different artifacts in one tx', () =
     const assembled = await assembleMultiContractCall(inputsFor(f), f.outputs);
 
     // input 1 (BumpToken.bump, method index 0 of 2 public methods):
-    // [_codePart] [_opPushTxSig] [sig] [outputSatoshis] [_changePKH] [_changeAmount] [preimage] [selector=OP_0]
+    // [_codePart] [sig] [outputSatoshis] [_changePKH] [_changeAmount] [preimage] [selector=OP_0]
     const codePartPush = encodePushData(f.token.getCodePartHex());
     expect(assembled.unlocks[1]!.startsWith(codePartPush)).toBe(true);
     expect(assembled.unlocks[1]!.endsWith(encodePushData(assembled.preimages[1]!) + '00')).toBe(true);
@@ -299,9 +299,8 @@ describe('assembleMultiContractCall — argument validation', () => {
   // treats SigHashPreimage as SDK-supplied ONLY on stateful contracts. The
   // old local filter dropped it unconditionally. Proves: on a stateless
   // artifact whose method declares a SigHashPreimage param, that param counts
-  // as a user arg (2 args are accepted, no arity error). Does not prove the
-  // assembled tx for such a contract validates (the arity check is the
-  // first gate; later stages are exercised by the happy-path suites above).
+  // as a user arg, and both args reach the unlocking script. The script here
+  // drops them, so this proves nothing about checking such a preimage.
   it('counts a SigHashPreimage param as a user arg on a STATELESS contract', async () => {
     const f = makeFixture();
     const statelessArtifact: RunarArtifact = {
@@ -321,23 +320,19 @@ describe('assembleMultiContractCall — argument validation', () => {
           },
         ],
       },
-      script: '51',
-      asm: 'OP_1',
+      script: '6d51',
+      asm: 'OP_2DROP OP_1',
       stateFields: [],
       constructorSlots: [],
       parentClass: 'SmartContract',
       buildTimestamp: '2024-01-01T00:00:00.000Z',
     } as unknown as RunarArtifact;
     const plain = new RunarContract(statelessArtifact, []);
-    const utxo = { txid: 'cc'.repeat(32), outputIndex: 0, satoshis: 1000, script: '51' };
+    const utxo = { txid: 'cc'.repeat(32), outputIndex: 0, satoshis: 10_000, script: '6d51' };
     const inputs = [{ contract: plain, method: 'spend', args: [1n, 'aa'], utxo, signer: ownerSigner }];
-    let message = '';
-    try {
-      await assembleMultiContractCall(inputs, f.outputs);
-    } catch (e) {
-      message = (e as Error).message;
-    }
-    expect(message).not.toMatch(/expects \d+ args/);
+    const assembled = await assembleMultiContractCall(inputs, f.outputs);
+    // OP_1, then a one-byte push of 0xaa: both args, in order, and nothing else.
+    expect(assembled.unlocks[0]).toBe('5101aa');
   });
 
   it('rejects empty inputs / outputs', async () => {

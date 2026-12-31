@@ -62,8 +62,8 @@ public final class MockCrypto {
     }
 
     public static byte[] ripemd160(byte[] data) {
-        // Prefer BouncyCastle if present (testImplementation); else use the
-        // pure-Java fallback so the production jar doesn't require BC.
+        // A registered JCA provider (BouncyCastle, if the application added
+        // it) wins; the JDK has no RIPEMD160, so usually this is Ripemd160.
         try {
             MessageDigest md = MessageDigest.getInstance("RIPEMD160");
             return md.digest(data);
@@ -622,14 +622,17 @@ public final class MockCrypto {
     }
 
     public static BigInteger gcd(BigInteger a, BigInteger b) {
-        // The compiled script unrolls exactly 256 Euclid steps and returns the
-        // partial remainder when they are not enough (N-030).
+        // The compiled script unrolls exactly 256 Euclid steps and aborts when
+        // they do not reach a zero remainder (N-030, F-0049).
         BigInteger x = a.abs();
         BigInteger y = b.abs();
         for (int i = 0; i < 256 && y.signum() != 0; i++) {
             BigInteger t = y;
             y = x.mod(y);
             x = t;
+        }
+        if (y.signum() != 0) {
+            throw new ArithmeticException("gcd: operands need more than 256 Euclid rounds");
         }
         return x;
     }
@@ -927,7 +930,8 @@ public final class MockCrypto {
     /**
      * R-117 (N-111): the compiled ecAdd / ecNegate OP_VERIFY x &lt; p and
      * y &lt; p before any field arithmetic, so a non-canonical coordinate
-     * aborts. The identity O (all-zero) is canonical.
+     * aborts. ecPointX, ecPointY and ecEncodeCompressed do the same (F-0044).
+     * The identity O (all-zero) is canonical.
      */
     private static void requireCanonical(String fn, Point p) {
         if (p.infinity) return;
@@ -1055,7 +1059,8 @@ public final class MockCrypto {
     }
 
     public static ByteString ecEncodeCompressed(Point p) {
-        // N-111: the script checks the width only, so O encodes as 02||0^32.
+        requireCanonical("ecEncodeCompressed", p);
+        // N-111: the script has no on-curve check, so O encodes as 02||0^32.
         if (p.infinity) {
             byte[] o = new byte[33];
             o[0] = 0x02;
@@ -1077,8 +1082,14 @@ public final class MockCrypto {
     }
 
     // N-111: the script reads O's coordinates as 0, not as "no value".
-    public static BigInteger ecPointX(Point p) { return p.infinity ? BigInteger.ZERO : p.x; }
-    public static BigInteger ecPointY(Point p) { return p.infinity ? BigInteger.ZERO : p.y; }
+    public static BigInteger ecPointX(Point p) {
+        requireCanonical("ecPointX", p);
+        return p.infinity ? BigInteger.ZERO : p.x;
+    }
+    public static BigInteger ecPointY(Point p) {
+        requireCanonical("ecPointY", p);
+        return p.infinity ? BigInteger.ZERO : p.y;
+    }
 
     // =======================================================================
     // Field arithmetic — stubbed
@@ -1306,6 +1317,13 @@ public final class MockCrypto {
         // unrelated ArithmeticException for every length in [2^63, 2^64).
         if (msgBitLen.signum() < 0 || msgBitLen.bitLength() > 64) {
             throw new IllegalArgumentException("sha256Finalize: msgBitLen must be in [0, 2^64), got " + msgBitLen);
+        }
+        // F-0389: the state sits on a 64-byte block boundary, so the total length
+        // is 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+        BigInteger excess = msgBitLen.subtract(BigInteger.valueOf(8L * rem.length));
+        if (excess.signum() < 0 || excess.mod(BigInteger.valueOf(512)).signum() != 0) {
+            throw new IllegalArgumentException(
+                "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got " + msgBitLen);
         }
         long bitLen = msgBitLen.longValue(); // low 64 bits; written unsigned below
 

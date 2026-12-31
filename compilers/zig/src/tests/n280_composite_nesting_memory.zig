@@ -91,7 +91,8 @@ test "N-280: D=8 x 120 compiles to Go's bytes within a bounded peak RSS" {
     const got = std.fmt.bytesToHex(digest, .lower);
     // N-216 (2026-10-21): re-pinned; the branch-reconcile rolls now fold (`<k> OP_ROLL` -> OP_SWAP / OP_ROT), opcode diff vs the old pin is folds only (Go agrees).
     // X-0004/X-0005 (c23deb24d) re-pin: inlined helpers no longer share the caller's stack namespace (x, r, tN collide); D=8 7629 -> 7615 B, D=32 30525 -> 30463 B, D=127 121155 -> 120903 B; the opcode diff is residue-cleanup placement only (ROT/DROP/NIP/DUP); Go, Rust and TS moved identically, and old and new scripts execute as the source on @bsv/sdk Spend. Regenerate: build compilers/go, then `runar-go --source compDk120.runar.ts --hex | tr -d '\n' | shasum -a 256`, with comp(D, 120) as the n264 tests generate it.
-    try std.testing.expectEqualStrings("0a54c18e82659c0703c9d40d1d8cf56d3324dab5c5eb086cc5569224d11e049d", &got);
+    // Re-pinned: a private call leaves no extra slots in its caller; 7615 -> 7592 B; TS, Go, Rust and Ruby print the same script.
+    try std.testing.expectEqualStrings("66729945cc8a814b46990b09c8fb27355e13f6a457c1cf7ddb62857c01100c1e", &got);
 
     if (rss > rss_bound) {
         std.debug.print("N-280: D=8 x 120 peaked at {d} bytes RSS (bound {d})\n", .{ rss, rss_bound });

@@ -235,8 +235,8 @@ type Proof struct {
 
 // GenerateWitness runs the off-chain computation that produces the complete
 // witness bundle for a given VK + proof + public inputs. It validates that
-// the input lengths are consistent (len(IC) == len(publicInputs)+1) and
-// returns an error otherwise.
+// the input lengths are consistent (len(IC) == len(publicInputs)+1) and that
+// the VK passes VerifyingKey.Validate, and returns an error otherwise.
 //
 // The math is performed using gnark-crypto Fp/Fp2/Fp12 primitives. The
 // Miller loop iteration is driven by codegen.Bn254SixXPlus2NAF() to stay
@@ -273,6 +273,11 @@ func generateWitness(
 			"bn254witness: VK has %d IC points but %d public inputs (expected %d IC)",
 			len(vk.IC), len(publicInputs), len(publicInputs)+1,
 		)
+	}
+	// F-1669: a key built with the gnark converters is checked here, as
+	// LoadSP1VKFromFile checks a loaded one.
+	if err := vk.Validate(); err != nil {
+		return nil, fmt.Errorf("bn254witness: verifying key: %w", err)
 	}
 
 	w := &Witness{

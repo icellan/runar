@@ -21,10 +21,18 @@
  * a codegen self-check, never a user error, that fails loudly at compile time
  * instead of on-chain. It emits no opcodes, so it is byte-neutral by
  * construction.
+ *
+ * NOT COVERED: which value sits in which slot (F-1199). Both checks compare
+ * depths and names, so code that swaps a live value with a dead copy of the
+ * same name passes them. That happened: two sibling `if`s that each rebind two
+ * locals kept the depth right and checked the wrong value (F-0031).
+ * conformance/negatives/n512-if-sink-stale-copy-lift-execution-parity.test.ts
+ * runs it in all seven tiers on `Spend`. Only execution can show slot identity.
  */
 
 import { describe, it, expect } from 'vitest';
-import { compile } from '../index.js';
+import { compile, compileFromANF } from '../index.js';
+import type { ANFBinding, ANFProgram } from '../ir/index.js';
 
 function compileSource(source: string, disableConstantFolding: boolean) {
   return compile(source, { fileName: 'Inv.runar.ts', disableConstantFolding });
@@ -162,4 +170,90 @@ describe('lowerIf stackMap-vs-physical-depth invariant', () => {
       });
     }
   }
+});
+
+/**
+ * F-1199: the checks above must also be shown to FIRE. No source program can
+ * reach them (04-anf-lower gives both arms the same results), so each case takes
+ * the compiler's own ANF and damages one arm by hand.
+ *
+ * Proves: the layout check and the depth check refuse a mismatched arm through
+ * `compileFromANF`, the `--ir` entry point, and the undamaged ANF compiles.
+ * Does not prove: that every possible mismatch is caught, the other six tiers,
+ * or slot identity (see the file header).
+ */
+describe('F-1199: lowerIf refuses arms that do not leave what the node declares', () => {
+  type If = { kind: 'if'; then: ANFBinding[]; else: ANFBinding[]; results?: string[] };
+
+  /** Compile, let `damage` edit the one result-declaring `if`, compile the ANF. */
+  function lowerDamaged(source: string, damage: (node: If) => void): void {
+    const r = compileSource(source, true);
+    expect(r.success).toBe(true);
+    const anf = r.anf as ANFProgram;
+    const nodes = anf.methods
+      .flatMap((m) => m.body)
+      .map((b) => b.value as unknown as If)
+      .filter((v) => v.kind === 'if' && (v.results?.length ?? 0) > 0);
+    expect(nodes).toHaveLength(1);
+    damage(nodes[0]!);
+    compileFromANF(anf, { disableConstantFolding: true });
+  }
+
+  /** Turn a declared `if` into one that declares nothing: both arms lose the merge block. */
+  function undeclare(node: If): void {
+    for (const arm of ['then', 'else'] as const) {
+      const block = node[arm].findIndex((b) => b.name.startsWith('__merge$'));
+      expect(block).toBeGreaterThan(0);
+      node[arm] = node[arm].slice(0, block);
+    }
+    delete node.results;
+  }
+
+  const temp = { name: 't900', value: { kind: 'load_const', value: 7n } } as ANFBinding;
+
+  const TWO_PROPS = contract(
+    `    if (flag > 0n) { this.a = x + 1n; this.b = x + 2n; } else { this.a = x + 3n; this.b = x + 4n; }`,
+    'this.p, this.a, this.b',
+  );
+  const DEAD_LOCAL = contract(
+    `    let na: bigint = 1n;
+    if (flag > 0n) { this.p = x + 100n; na = x + 1n; } else { this.p = x + 2n; }`,
+    'this.p, this.a, this.b',
+  );
+
+  it('control: the undamaged ANF compiles', () => {
+    for (const source of [TWO_PROPS, DEAD_LOCAL, PROP_WRITE_K2]) {
+      expect(() => lowerDamaged(source, () => {})).not.toThrow();
+    }
+  });
+
+  it('control: two arms that agree compile without declaring results', () => {
+    expect(() => lowerDamaged(TWO_PROPS, undeclare)).not.toThrow();
+  });
+
+  it('layout: the node declares its results in another order than the arms leave them', () => {
+    expect(() => lowerDamaged(PROP_WRITE_K2, (node) => { node.results!.reverse(); }))
+      .toThrow(/branch result layout mismatch — the then-arm/);
+  });
+
+  it('layout: the else-arm is missing its last result', () => {
+    expect(() => lowerDamaged(PROP_WRITE_K2, (node) => { node.else.pop(); }))
+      .toThrow(/branch result layout mismatch — the else-arm/);
+  });
+
+  // Both arms leave two slots, but their top slots have different names, so the
+  // parent adopts only one: the signature of the 2026-08 miscompile family.
+  it('depth: the else-arm ends in an unnamed value where the then-arm writes a property', () => {
+    expect(() => lowerDamaged(TWO_PROPS, (node) => {
+      undeclare(node);
+      node.else[node.else.length - 1] = temp;
+    })).toThrow(/branch result depth mismatch .*\+ 0 post-ENDIF drop\(s\) != arm depth/s);
+  });
+
+  it('depth: the else-arm ends in an unnamed value where the then-arm rebinds a local', () => {
+    expect(() => lowerDamaged(DEAD_LOCAL, (node) => {
+      undeclare(node);
+      node.else.push(temp);
+    })).toThrow(/branch result depth mismatch/);
+  });
 });

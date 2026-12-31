@@ -1,20 +1,32 @@
 """
-SHA-256 ``sha256Compress`` integration tests -- compile + deploy smoke tests
-for ``examples/ts/sha256-compress/Sha256CompressTest.runar.ts``.
+SHA-256 ``sha256Compress`` integration tests -- compile, deploy and spend
+``examples/ts/sha256-compress/Sha256CompressTest.runar.ts``.
 
-The full reference-vector matrix is exercised by ``integration/ts/sha256-compress.test.ts``;
-this module satisfies the per-case gap (the audit lists ``sha256-compress`` as
-a regtest case that must have a dedicated Python test file) and gives a
-quick deploy smoke test against the real regtest node.
+The expected value comes from ``hashlib``: compressing the padded single block
+of "abc" from the SHA-256 IV is SHA-256("abc"). The full reference-vector
+matrix is in ``integration/ts/sha256-compress.test.ts``.
 """
+
+import hashlib
 
 import pytest
 
-from conftest import compile_contract, create_provider, create_funded_wallet
+from conftest import (
+    assert_only_change_rejected, compile_contract, create_provider, create_funded_wallet,
+)
 from runar.sdk import RunarContract, DeployOptions
 
 
 CONTRACT_PATH = "examples/ts/sha256-compress/Sha256CompressTest.runar.ts"
+
+SHA256_IV = "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19"
+# "abc" padded per FIPS 180-4: 0x80, zeros to 56 bytes, 8-byte big-endian bit length.
+ABC_BLOCK = (b"abc\x80" + bytes(52) + (24).to_bytes(8, "big")).hex()
+ABC_DIGEST = hashlib.sha256(b"abc").hexdigest()
+
+
+def _flip_first_bit(hex_digest: str) -> str:
+    return f"{int(hex_digest[:2], 16) ^ 0x01:02x}" + hex_digest[2:]
 
 
 class TestSha256Compress:
@@ -46,3 +58,23 @@ class TestSha256Compress:
         )
         assert txid
         assert len(txid) == 64
+
+    @staticmethod
+    def _deploy(provider, wallet, expected):
+        contract = RunarContract(compile_contract(CONTRACT_PATH), [expected])
+        contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=50_000))
+        return contract
+
+    def test_spend_abc_block_accepted_wrong_digest_rejected(self):
+        """The node refuses the call when the committed digest is one bit off,
+        and accepts the same call when it is right."""
+        provider = create_provider()
+        wallet = create_funded_wallet(provider)
+
+        def spend(_expected, contract):
+            contract.call("verify", [SHA256_IV, ABC_BLOCK], provider, wallet["signer"])
+
+        assert_only_change_rejected(
+            provider, spend, bad=_flip_first_bit(ABC_DIGEST), good=ABC_DIGEST,
+            deploy=lambda expected: self._deploy(provider, wallet, expected),
+        )

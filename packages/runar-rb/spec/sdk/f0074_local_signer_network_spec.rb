@@ -4,12 +4,10 @@
 # version byte and had no network option, so a testnet/regtest caller got a
 # `1...` address and listed funding UTXOs at the wrong address.
 #
-# Proves (pure-Ruby fallback backend, the only one that runs here: no bsv-sdk
-# gem is loadable): network: 'testnet' / 'regtest' give the 0x6f address, the
+# Proves: network: 'testnet' / 'regtest' give the 0x6f address, the
 # default and 'mainnet' give the 0x00 address, an unknown network is refused,
 # and both addresses build the same P2PKH script (same hash160).
-# Does not prove: the bsv-sdk backend path at runtime (it shares the same
-# get_address branch for non-mainnet), WIF input (hex keys only), or that the
+# Does not prove: WIF input (hex keys only), or that the
 # network matches the provider's.
 
 require 'spec_helper'

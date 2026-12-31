@@ -135,7 +135,9 @@ public final class ExpandFixedArrays {
             return new Result(contract, ctx.errors);
         }
 
+        ctx.inConstructor = true;
         MethodNode newCtor = ctx.rewriteMethod(contract.constructor());
+        ctx.inConstructor = false;
         List<MethodNode> newMethods = new ArrayList<>(contract.methods().size());
         for (MethodNode m : contract.methods()) {
             newMethods.add(ctx.rewriteMethod(m));
@@ -187,6 +189,8 @@ public final class ExpandFixedArrays {
         // keyed by synthetic name.
         final Map<String, ArrayMeta> syntheticArrays = new HashMap<>();
         int tempCounter = 0;
+        /** True while the constructor body is being rewritten. */
+        boolean inConstructor = false;
 
         // N-048: evaluation-order state for the statement being rewritten. A
         // computed index is hoisted to a `const __idx_K` in front of its whole
@@ -613,6 +617,21 @@ public final class ExpandFixedArrays {
                     stmt.sourceLocation()
                 ));
                 return outAll;
+            }
+
+            // A write to the array itself (`this.a = <array>`) names a property that no
+            // longer exists after this pass. Out of a conditional it reached codegen and
+            // was dropped, together with the continuation when it was the method's only
+            // state write. The constructor body is not compiled, so it is left alone.
+            if (!inConstructor
+                && stmt.target() instanceof PropertyAccessExpr pa
+                && arrayMap.containsKey(pa.property())) {
+                error(
+                    "cannot reassign entire FixedArray property '" + pa.property()
+                        + "' (only element writes are supported)",
+                    stmt.sourceLocation()
+                );
+                return List.of(stmt);
             }
 
             // Statement-form dispatch for `target = this.board[i]`.

@@ -69,7 +69,7 @@ RSpec.describe 'F-024 continuationAmount() in the SDK interpreter' do
       provider.add_utxo(caller_address, Runar::SDK::Utxo.new(txid: 'ff' * 32, output_index: 0, satoshis: 1_000_000,
                                                              script: "76a914#{caller_address}88ac"))
       contract.call('deposit', [], nil, nil, Runar::SDK::CallOptions.new(satoshis: 12_500))
-      expect(contract.get_state).to eq('lastDeposit' => 2500)
+      expect(contract.get_state).to include('lastDeposit' => 2500)
       expect(contract.get_utxo.satoshis).to eq(12_500)
     end
   end

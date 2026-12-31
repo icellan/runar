@@ -10,8 +10,10 @@
 // tag=0x3030): spend(0x4142) takes the len>0 arm (count 5->6, tag->0x4142);
 // spend(0x) takes the len==0 arm (count 5->4, tag->0x3030).
 
-#[path = "BranchedReadonlyLen.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "BranchedReadonlyLen.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

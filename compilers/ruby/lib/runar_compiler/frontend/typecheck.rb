@@ -785,21 +785,48 @@ module RunarCompiler
     # -------------------------------------------------------------------
 
     # @api private
+    # A pass types the locals assigned so far, so only a copy that comes before
+    # the assignment costs another. The cap keeps checking linear in source size.
+    MAX_TYPING_PASSES = 16
+
     class TypeEnv
-      def initialize
+      # +learned+ maps the ordinal of an empty-array declaration to the type a
+      # later assignment gave it.
+      def initialize(learned = {})
         @scopes = [{}]
+        # Per scope: the empty-array declarations, by ordinal in the body.
+        @ordinals = [{}]
+        @next_ordinal = 0
+        @learned = learned
+      end
+
+      # A declaration with no annotation. An empty array takes the type an
+      # earlier pass saw assigned to it. Every declaration takes an ordinal, so
+      # that what one initializer types as does not renumber the others.
+      def declare(name, init_type)
+        ordinal = @next_ordinal
+        @next_ordinal += 1
+        return define(name, init_type) if init_type != "<unknown>[]"
+
+        define(name, @learned.fetch(ordinal, init_type))
+        @ordinals.last[name] = ordinal
       end
 
       def push_scope
         @scopes.push({})
+        @ordinals.push({})
       end
 
       def pop_scope
-        @scopes.pop unless @scopes.empty?
+        return if @scopes.empty?
+
+        @scopes.pop
+        @ordinals.pop
       end
 
       def define(name, type_name)
         @scopes.last[name] = type_name
+        @ordinals.last.delete(name)
       end
 
       # @return [Array(String, Boolean)] the type and whether it was found
@@ -808,6 +835,15 @@ module RunarCompiler
           return [scope[name], true] if scope.key?(name)
         end
         ["", false]
+      end
+
+      # Retype +name+ in the scope that binds it.
+      def update(name, type_name)
+        i = scope_index_of(name)
+        return if i.negative?
+
+        @scopes[i][name] = type_name
+        @learned[@ordinals[i][name]] = type_name if @ordinals[i].key?(name)
       end
 
       # Index of the innermost scope binding +name+, or -1 if none does.
@@ -1026,22 +1062,44 @@ module RunarCompiler
         # Lazy: anf_lower.rb requires this file, so a top-level require would be
         # circular. Needed for the F-075 transitive effect predicates below.
         require_relative "anf_lower"
-        env = TypeEnv.new
         @current_method = method
 
         # Set current method location for diagnostics
         @current_method_loc = method.source_location
 
-        # Reset affine tracking
-        @consumed_values = {}
-        @affine_aliases = {}
+        # `let p = []` takes its element type from a later assignment. A use may
+        # come before that assignment in the text and after it at run time (a loop),
+        # so the body is checked again with the types the pass learned, until it
+        # learns none. Loops are not re-checked on their own: that is exponential
+        # in their nesting depth.
+        learned = {}
+        error_count = @errors.length
+        sink_count = @return_type_sink&.length || 0
+        (1..).each do |typing_pass|
+          known = learned.length
+          env = TypeEnv.new(learned)
 
-        method.params.each do |param|
-          env.define(param.name, type_node_to_string(param.type))
+          # Reset affine tracking
+          @consumed_values = {}
+          @affine_aliases = {}
+
+          method.params.each do |param|
+            env.define(param.name, type_node_to_string(param.type))
+          end
+
+          @current_return_types = []
+          check_statements(method.body, env)
+          break if learned.length == known
+
+          if typing_pass == MAX_TYPING_PASSES
+            @errors << Diagnostic.new(message: "Method '#{method.name}': too many empty arrays are copied before they are assigned; assign each before it is copied",
+                                      severity: Severity::ERROR, loc: method.source_location)
+            break
+          end
+
+          @errors.slice!(error_count..)
+          @return_type_sink&.slice!(sink_count..)
         end
-
-        @current_return_types = []
-        check_statements(method.body, env)
 
         # D12 FE-F4: an undeclared private return type is inferred by unifying
         # the returned values. Values that do not unify used to be typed by the
@@ -1158,6 +1216,8 @@ module RunarCompiler
           # D27: a write after a path's last addOutput is dead on chain (see
           # continuation_rules.rb).
           add_error(ContinuationRules.dead_state_write_message(method.name)) if continuation == :dead_write
+          # F-0163: an output that names no input (see continuation_rules.rb).
+          add_error(ContinuationRules.unbound_output_message(method.name)) if continuation == :unbound_output
         end
 
         # D26: a lower-bound locktime gate needs an asserted domain pin on its
@@ -1167,6 +1227,15 @@ module RunarCompiler
         if method.visibility == "public" && LocktimeDomain.contract_reads_locktime?(@contract) &&
            LocktimeDomain.unpinned_gate?(@contract, method)
           add_error(LocktimeDomain.locktime_domain_message(method.name))
+        end
+        # A bare super(...) is the base-constructor call in every lowerer, so a
+        # method of that name never ran and its assert was dropped. Refused here,
+        # not in the validator, so that D26 above is still reported with it.
+        if method.name == "super"
+          add_error(
+            "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " \
+            "the method, so the checks in it would be dropped. Rename the method"
+          )
         end
         # currentBlockHeight() pins itself below 500000000, so a timestamp-
         # domain lower bound on it can never pass (locktime_domain.rb).
@@ -1446,8 +1515,10 @@ module RunarCompiler
       # An index chain is an element only while it stays inside the root
       # property's declared FixedArray nesting: +this.arr[i][0n] = v+ on a 1-D
       # +arr+ indexes a bigint, which is not an lvalue, and was lowered as a
-      # read the same way. Refused here when the root is a FixedArray
-      # property; any other index root keeps the validator's N-002 diagnostic.
+      # read the same way. A byte +b[i]+ of a ByteString is not an lvalue
+      # either (F-1420). For +=+ and +op=+ the validator refuses every root
+      # that is not a FixedArray property first (N-002); an increment or a
+      # decrement is refused here.
       def refuse_non_lvalue_write(target)
         if target.is_a?(IndexAccessExpr)
           depth = 0
@@ -1456,15 +1527,13 @@ module RunarCompiler
             depth += 1
             root = root.object
           end
-          return unless root.is_a?(PropertyAccessExpr)
-
-          type = @prop_types[root.property].to_s
+          type = root.is_a?(PropertyAccessExpr) ? @prop_types[root.property].to_s : ""
           nesting = 0
           while type.end_with?("[]")
             nesting += 1
             type = type[0..-3]
           end
-          add_error(INVALID_ASSIGNMENT_TARGET) if nesting.positive? && depth > nesting
+          add_error(INVALID_ASSIGNMENT_TARGET) if nesting.zero? || depth > nesting
           return
         end
         return if target.is_a?(Identifier) || target.is_a?(PropertyAccessExpr)
@@ -1583,7 +1652,7 @@ module RunarCompiler
             env.define(stmt.name, declared_type)
             decl_type = declared_type
           else
-            env.define(stmt.name, init_type)
+            env.declare(stmt.name, init_type)
             decl_type = init_type
           end
           # Affine alias tracking — 2026-04-30 audit finding F6.
@@ -1614,6 +1683,10 @@ module RunarCompiler
           value_type = infer_expr_type(stmt.value, env)
           unless Frontend.subtype?(value_type, target_type)
             add_error("type '#{value_type}' is not assignable to type '#{target_type}'")
+          end
+          # `let p = []` has no element type until an array is assigned to it.
+          if stmt.target.is_a?(Identifier) && target_type == "<unknown>[]" && value_type != "<unknown>[]" && value_type.end_with?("[]")
+            env.update(stmt.target.name, value_type)
           end
 
         when IfStmt
@@ -1842,6 +1915,12 @@ module RunarCompiler
             add_error("array index must be bigint, got '#{index_type}'")
           end
           return obj_type[0..-3] if obj_type.end_with?("[]")
+          # F-1420: `b[i]` is the unsigned value of the byte at `i`.
+          return "bigint" if Frontend.byte_family?(obj_type)
+
+          # Only a ByteString and a FixedArray have elements: `n[0n]` split the
+          # bytes of a number, and `this[0]` those of an empty placeholder.
+          add_error("Cannot index a value of type '#{obj_type}'") unless obj_type == "<unknown>"
           "<unknown>"
 
         when IncrementExpr
@@ -2033,6 +2112,12 @@ module RunarCompiler
       def check_call_expr(expr, env)
         # super() call
         if expr.callee.is_a?(Identifier) && expr.callee.name == "super"
+          if @current_method
+            add_error(
+              "super() is only valid in a constructor; method '#{@current_method.name}' calls it. In a method its " \
+              "arguments would be evaluated and dropped. Remove the call"
+            )
+          end
           expr.args.each { |arg| infer_expr_type(arg, env) }
           return "void"
         end
@@ -2053,6 +2138,22 @@ module RunarCompiler
         # Direct builtin call
         if expr.callee.is_a?(Identifier)
           name = expr.callee.name
+          # F-0029: a bare call that lowering would hand to a private method named
+          # exactly like a built-in (same argument count, not an intrinsic
+          # lowering takes first) would replace the built-in, so refuse it. A count
+          # mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+          # own method and stays legal.
+          if (@contract.methods || []).any? { |m| m.visibility == "private" && m.name == name && (m.params || []).length == expr.args.length } &&
+             !LocktimeDomain.lowers_as_intrinsic?(name, expr.args)
+            # Lazy: validator.rb requires this file.
+            require_relative "validator"
+            if (BUILTIN_FUNCTIONS.key?(name) && !COMPILER_INTERNAL_BUILTINS.include?(name)) ||
+               ValidationContext::GO_ONLY_BUILTIN_NAMES.include?(name)
+              add_error("Private method '#{name}' is named like a built-in " \
+                        "function, so the call to '#{name}' " \
+                        "is ambiguous; rename the method.")
+            end
+          end
           # N-459: compiler-internal builtins sit in BUILTIN_FUNCTIONS for the IR
           # loader and anf_lower, but a source call to one is not part of the
           # language; refuse it here like the other six tiers.
@@ -2278,7 +2379,11 @@ module RunarCompiler
               add_error("assert() condition must be boolean, got '#{cond_type}'")
             end
           end
-          infer_expr_type(args[1], env) if args.length >= 2
+          if args.length >= 2
+            infer_expr_type(args[1], env)
+            # F-0484: the message is not compiled, so a check written here would be lost.
+            add_error("assert() message must be a string literal") unless args[1].is_a?(ByteStringLiteral)
+          end
           return sig.return_type
         end
 
@@ -2466,6 +2571,8 @@ module RunarCompiler
       # Resolve the canonical affine origin for an expression.
       def affine_origin_of_expr(expr)
         return nil if expr.nil?
+
+        expr = bare_this_as_property(expr)
         if expr.is_a?(Identifier)
           # Reached only for an identifier with no recorded alias (F-0129:
           # aliased identifiers resolve through affine_origins_of_expr).
@@ -2473,6 +2580,16 @@ module RunarCompiler
         elsif expr.is_a?(PropertyAccessExpr)
           "prop:#{expr.property}"
         end
+      end
+
+      # F-0254: a member read of the name `this` as the property access it
+      # denotes. On surfaces whose receiver is spelled differently, a scalar
+      # `this.x` is a MemberExpr, yet lowering reads the same property, so the
+      # affine rule must see one origin for both spellings.
+      def bare_this_as_property(expr)
+        return expr unless expr.is_a?(MemberExpr) && expr.object.is_a?(Identifier) && expr.object.name == "this"
+
+        PropertyAccessExpr.new(property: expr.property)
       end
 
       # F-0129: the affine origin keys an expression carries, one entry per
@@ -2486,6 +2603,7 @@ module RunarCompiler
       # Anything else carries none. Mirrors affineOriginsOfExpr in the TS
       # reference 03-typecheck.ts.
       def affine_origins_of_expr(expr, env)
+        expr = bare_this_as_property(expr)
         case expr
         when Identifier
           return @affine_aliases[expr.name].dup if @affine_aliases.key?(expr.name)

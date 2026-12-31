@@ -209,7 +209,7 @@
           "value": {
             "kind": "bin_op",
             "left": "h",
-            "op": "<=",
+            "op": ">=",
             "right": "t15"
           }
         },
@@ -223,85 +223,89 @@
         {
           "name": "t18",
           "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t19",
+          "value": {
+            "args": [
+              "t18"
+            ],
+            "func": "extractSequence",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t20",
+          "value": {
+            "kind": "load_const",
+            "value": 4294967295
+          }
+        },
+        {
+          "name": "t21",
+          "value": {
+            "kind": "bin_op",
+            "left": "t19",
+            "op": "!==",
+            "right": "t20"
+          }
+        },
+        {
+          "name": "t22",
+          "value": {
+            "kind": "assert",
+            "value": "t21"
+          }
+        },
+        {
+          "name": "t23",
+          "value": {
             "kind": "load_prop",
             "name": "count"
           }
         },
         {
-          "name": "t19",
+          "name": "t24",
           "value": {
             "kind": "load_const",
             "value": 1
           }
         },
         {
-          "name": "t20",
-          "value": {
-            "kind": "bin_op",
-            "left": "t18",
-            "op": "+",
-            "right": "t19"
-          }
-        },
-        {
-          "name": "t21",
-          "value": {
-            "kind": "update_prop",
-            "name": "count",
-            "value": "t20"
-          }
-        },
-        {
-          "name": "t22",
-          "value": {
-            "kind": "load_param",
-            "name": "txPreimage"
-          }
-        },
-        {
-          "name": "t23",
-          "value": {
-            "args": [
-              "t22"
-            ],
-            "func": "extractAmount",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t24",
-          "value": {
-            "kind": "load_param",
-            "name": "_newAmount"
-          }
-        },
-        {
           "name": "t25",
           "value": {
             "kind": "bin_op",
-            "left": "t24",
-            "op": ">=",
-            "right": "t23"
+            "left": "t23",
+            "op": "+",
+            "right": "t24"
           }
         },
         {
           "name": "t26",
           "value": {
-            "kind": "assert",
+            "kind": "update_prop",
+            "name": "count",
             "value": "t25"
           }
         },
         {
           "name": "t27",
           "value": {
-            "kind": "get_state_script"
+            "kind": "load_param",
+            "name": "txPreimage"
           }
         },
         {
           "name": "t28",
           "value": {
-            "kind": "load_param",
-            "name": "txPreimage"
+            "args": [
+              "t27"
+            ],
+            "func": "extractAmount",
+            "kind": "call"
           }
         },
         {
@@ -314,23 +318,17 @@
         {
           "name": "t30",
           "value": {
-            "args": [
-              "t28",
-              "t27",
-              "t29"
-            ],
-            "func": "computeStateOutput",
-            "kind": "call"
+            "kind": "bin_op",
+            "left": "t29",
+            "op": ">=",
+            "right": "t28"
           }
         },
         {
           "name": "t31",
           "value": {
-            "args": [
-              "t30"
-            ],
-            "func": "hash256",
-            "kind": "call"
+            "kind": "assert",
+            "value": "t30"
           }
         },
         {
@@ -346,26 +344,103 @@
             "args": [
               "t32"
             ],
-            "func": "extractOutputHash",
+            "func": "extractOutpoint",
             "kind": "call"
           }
         },
         {
           "name": "t34",
           "value": {
-            "kind": "bin_op",
-            "left": "t31",
-            "op": "===",
-            "result_type": "bytes",
-            "right": "t33"
+            "args": [
+              "t33"
+            ],
+            "func": "sha256",
+            "kind": "call"
           }
         },
         {
           "name": "t35",
           "value": {
+            "kind": "update_prop",
+            "name": "_spentOutpointHash",
+            "value": "t34"
+          }
+        },
+        {
+          "name": "t36",
+          "value": {
+            "kind": "get_state_script"
+          }
+        },
+        {
+          "name": "t37",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t38",
+          "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
+          }
+        },
+        {
+          "name": "t39",
+          "value": {
+            "args": [
+              "t37",
+              "t36",
+              "t38"
+            ],
+            "func": "computeStateOutput",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t40",
+          "value": {
+            "args": [
+              "t39"
+            ],
+            "func": "hash256",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t41",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t42",
+          "value": {
+            "args": [
+              "t41"
+            ],
+            "func": "extractOutputHash",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t43",
+          "value": {
+            "kind": "bin_op",
+            "left": "t40",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t42"
+          }
+        },
+        {
+          "name": "t44",
+          "value": {
             "isAutoInjectedStateCheck": true,
             "kind": "assert",
-            "value": "t34"
+            "value": "t43"
           }
         }
       ],
@@ -395,6 +470,12 @@
       "name": "count",
       "readonly": false,
       "type": "bigint"
+    },
+    {
+      "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+      "name": "_spentOutpointHash",
+      "readonly": false,
+      "type": "Sha256"
     }
   ]
 }

@@ -34,7 +34,7 @@ import pytest
 
 from conftest import (
     compile_contract, create_provider, create_funded_wallet,
-    wots_keygen, wots_sign, _hash160, assert_node_rejected,
+    wots_keygen, wots_sign, _hash160, assert_only_change_rejected,
 )
 from runar.sdk import RunarContract, DeployOptions, insert_unlocking_script
 from runar.sdk.state import encode_push_data
@@ -189,5 +189,8 @@ class TestPostQuantumWallet:
 
         other = bytearray(ecdsa_sig)
         other[0] ^= 0xFF
-        with assert_node_rejected(provider):
-            provider.broadcast(unlock(wots_sign(bytes(other), kp["sk"], kp["pubSeed"])))
+
+        def spend(message):
+            provider.broadcast(unlock(wots_sign(message, kp["sk"], kp["pubSeed"])))
+
+        assert_only_change_rejected(provider, spend, bad=bytes(other), good=ecdsa_sig)

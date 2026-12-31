@@ -23,7 +23,7 @@ package bn254witness_test
 // What they do not prove: anything about keys that bypass Validate (struct
 // literals, NewVerifyingKeyFromPositive, direct callers of
 // codegen.EmitGroth16VerifierWitnessAssistedWithMSM), or the separate
-// single-slot "pin at least one" gate of GK-BUG-001.
+// rule that slots 0, 2 and 3 must be bound (F-0043).
 
 import (
 	"math/big"

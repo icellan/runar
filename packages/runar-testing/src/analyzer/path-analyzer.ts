@@ -26,6 +26,13 @@ const VERIFICATION_OPCODES = new Set<number>([
   Opcode.OP_CHECKMULTISIGVERIFY,
 ]);
 
+const CONTROL_FLOW_OPCODES = new Set<number>([
+  Opcode.OP_IF,
+  Opcode.OP_NOTIF,
+  Opcode.OP_ELSE,
+  Opcode.OP_ENDIF,
+]);
+
 // ---------------------------------------------------------------------------
 // Path enumeration
 // ---------------------------------------------------------------------------
@@ -227,11 +234,35 @@ function countBranchPoints(opcodes: ParsedOpcode[]): number {
 }
 
 /**
+ * Split the script at a top-level OP_RETURN, which ends execution: what follows
+ * is data the parser read as opcodes (spec §7.1). The depth rule is the one
+ * Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+ * it can follow any path's opcodes and be reported as unreachable.
+ */
+function splitAtTopLevelReturn(
+  opcodes: ParsedOpcode[],
+): { live: ParsedOpcode[]; data: ParsedOpcode[] } {
+  let depth = 0;
+  for (let i = 0; i < opcodes.length; i++) {
+    const op = opcodes[i]!.opcode;
+    if (op === Opcode.OP_RETURN && depth === 0) {
+      const data = opcodes.slice(i + 1).filter((o) => !CONTROL_FLOW_OPCODES.has(o.opcode));
+      return { live: opcodes.slice(0, i + 1), data };
+    }
+    // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF.
+    if (op >= 0x63 && op <= 0x66) depth++;
+    else if (op === Opcode.OP_ENDIF) depth--;
+  }
+  return { live: opcodes, data: [] };
+}
+
+/**
  * Enumerate all execution paths through the script.
  */
 export function analyzePaths(
-  opcodes: ParsedOpcode[],
+  allOpcodes: ParsedOpcode[],
 ): { paths: ExecutionPath[]; findings: AnalysisFinding[] } {
+  const { live: opcodes, data } = splitAtTopLevelReturn(allOpcodes);
   const { branches, findings } = buildBranchStructure(opcodes);
 
   // If there are structural errors, we can't reliably enumerate paths
@@ -245,16 +276,12 @@ export function analyzePaths(
 
   if (numBranches === 0) {
     // Linear script — single path
-    const pathOpcodes = opcodes.filter(
-      (op) =>
-        op.opcode !== Opcode.OP_IF &&
-        op.opcode !== Opcode.OP_NOTIF &&
-        op.opcode !== Opcode.OP_ELSE &&
-        op.opcode !== Opcode.OP_ENDIF,
-    );
+    const pathOpcodes = opcodes.filter((op) => !CONTROL_FLOW_OPCODES.has(op.opcode));
 
-    const stackResult = analyzeStackLinear(pathOpcodes);
-    findings.push(...stackResult.findings);
+    const stackResult = analyzeStackLinear([...pathOpcodes, ...data]);
+    for (const f of stackResult.findings) {
+      findings.push({ ...f, path: 'linear (no branches)' });
+    }
 
     const hasCheckSig = pathOpcodes.some((op) => isCheckSigOpcode(op));
 
@@ -320,7 +347,7 @@ export function analyzePaths(
       }
 
       const pathOpcodes = collectPathOpcodes(opcodes, choices, branchLookup);
-      const stackResult = analyzeStackLinear(pathOpcodes);
+      const stackResult = analyzeStackLinear([...pathOpcodes, ...data]);
       const hasCheckSig = pathOpcodes.some((op) => isCheckSigOpcode(op));
 
       const description = describeChoices(choices, opcodes, branches);

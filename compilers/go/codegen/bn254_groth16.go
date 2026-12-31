@@ -1505,8 +1505,8 @@ func emitWAResidueFinish(t *BN254Tracker, config Groth16Config) {
 //
 // config.PinnedPublicInputs has no meaning here: this variant never sees
 // the public-input scalars, so it cannot enforce a pin. The stack lowering
-// refuses a config that pins inputs for a method on this variant (see
-// HasPinnedPublicInputs); callers of the emitter directly must not pass one.
+// refuses every method on this variant (see groth16WARawMarkerRefusal);
+// callers of the emitter directly must not pass one.
 func EmitGroth16VerifierWitnessAssisted(emit func(StackOp), config Groth16Config) {
 	// Count Miller loop iterations for gradient allocation
 	naf := bn254SixXPlus2NAF
@@ -1981,14 +1981,12 @@ func emitWAGroth16PublicInputRangeCheck(t *BN254Tracker) {
 	}
 }
 
-// HasPinnedPublicInputs reports whether any public-input slot is pinned.
-func (c Groth16Config) HasPinnedPublicInputs() bool {
-	for _, p := range c.PinnedPublicInputs {
-		if p != nil {
-			return true
-		}
+// PinnedSlots reports which public-input slots are pinned.
+func (c Groth16Config) PinnedSlots() (pinned [5]bool) {
+	for i, p := range c.PinnedPublicInputs {
+		pinned[i] = p != nil
 	}
-	return false
+	return pinned
 }
 
 // groth16MSMStart returns IC[0] + Σ_{pinned i} pinned_i · IC[i+1] in affine

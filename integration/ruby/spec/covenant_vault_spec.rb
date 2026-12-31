@@ -19,10 +19,11 @@
 #   The compiler inserts an implicit _opPushTxSig parameter before the declared params.
 #   The full unlocking script order is: <opPushTxSig> <sig> <txPreimage>
 #
-# Spending Limitation
-#   Covenant spending requires constructing a transaction whose outputs exactly match
-#   what the contract expects. The SDK's generic call() creates default outputs that
-#   don't match. For real applications, developers use the SDK's raw transaction builder.
+# Spending
+#   Covenant spending requires a transaction whose outputs exactly match what the
+#   contract expects (a P2PKH output to the recipient for minAmount satoshis). The
+#   SDK's call() builds different outputs by default, so the spend here names them
+#   with CallOptions terminal_outputs.
 
 require 'spec_helper'
 
@@ -125,9 +126,14 @@ RSpec.describe 'CovenantVault' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    # Call spend with wrong_wallet -- checkSig will fail on-chain
-    expect_node_rejected(provider) do
-      contract.call('spend', [nil, nil], provider, wrong_wallet[:signer])
+    # Both spends pay the registered recipient, so the output covenant holds and
+    # only checkSig(sig, owner) can refuse the wrong signer.
+    recipient_script = "76a914#{recipient[:pub_key_hash]}88ac"
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
+      contract.call(
+        'spend', [nil, nil], provider, signer,
+        Runar::SDK::CallOptions.new(terminal_outputs: [Runar::SDK::TerminalOutput.new(script_hex: recipient_script, satoshis: 1000)])
+      )
     end
   end
 end

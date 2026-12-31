@@ -105,3 +105,20 @@ fn f038_ir_artifact_matches_source_artifact() {
     let inc = direct.abi.methods.iter().find(|m| m.name == "increment").unwrap();
     assert_eq!(inc.sig_hash_type, Some(0xc1));
 }
+
+/// F-0631: an add_raw_output is legal only in a StatefulSmartContract, so the
+/// class is proven even when the IR omits parentClass. RawPay has no mutable
+/// property, so nothing but parentClass tells the artifact writer it is
+/// stateful. The SDK spend is in conformance/ir-roundtrip.
+#[test]
+fn f0631_ir_without_parent_class_keeps_a_proven_stateful_class() {
+    let src = include_str!("../../../conformance/ir-roundtrip/RawPay.runar.ts");
+    let direct = compile_from_source_str(src, Some("RawPay.runar.ts")).expect("source compile");
+    let (_, mut ir) = emit_ir(src, "RawPay.runar.ts");
+    assert_eq!(ir.as_object_mut().unwrap().remove("parentClass").unwrap(), "StatefulSmartContract");
+    let via_ir = compile_from_ir_str(&ir.to_string()).expect("IR compile");
+    assert_eq!(via_ir.parent_class, "StatefulSmartContract");
+    assert_eq!(via_ir.script, direct.script);
+    assert!(via_ir.anf.is_some(), "the --ir artifact has no anf");
+    assert_eq!(serde_json::to_value(&via_ir.abi).unwrap(), serde_json::to_value(&direct.abi).unwrap());
+}

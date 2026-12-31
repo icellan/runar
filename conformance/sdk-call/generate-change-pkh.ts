@@ -1,0 +1,115 @@
+#!/usr/bin/env npx tsx
+/**
+ * F-0392 cross-SDK call vector: a call whose `changeAddress` is a bare 40-hex
+ * pubkey hash instead of a Base58Check address.
+ *
+ * Two calls, both funded by one wallet UTXO and both with change to return:
+ *   - `stateful`: MergeCounter.increment, change to another key, named by
+ *     `changePubKey` too because the covenant commits to that key (N-426);
+ *   - `stateless`: P2PKH.unlock, change to the same key.
+ *
+ * The change key is not the signer's. With the signer's own hash the bytes would
+ * equal a call without the option, and a tier that ignored it would pass.
+ *
+ * Run: `cd conformance && npx tsx sdk-call/generate-change-pkh.ts`
+ * (`--check` re-derives and fails on drift without rewriting).
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compile } from '../../packages/runar-compiler/src/index.js';
+import { serializeArtifact } from '../../packages/runar-compiler/src/artifact/assembler.js';
+import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
+import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
+import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
+import { buildP2PKHScript } from '../../packages/runar-sdk/src/script-utils.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, '..', '..');
+export const CHANGE_PKH_VECTOR_PATH = join(__dirname, 'change-pkh.json');
+
+const PRIV = '0000000000000000000000000000000000000000000000000000000000000001';
+/** Private key 2: its public key, the hash160 of it, and the mainnet address of that hash. */
+const CHANGE_PUB = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
+const CHANGE_PKH = '06afd46bcdfd22ef94ac122aa11f241244a37ecc';
+const CHANGE_ADDRESS = '1cMh228HTCiwS8ZsaakH8A8wze1JR5ZsP';
+
+export async function buildChangePkhVector(): Promise<Record<string, unknown>> {
+  const signer = new LocalSigner(PRIV);
+  const pubKey = await signer.getPublicKey();
+  const address = await signer.getAddress();
+  const ownScript = buildP2PKHScript(pubKey);
+  const fundingUtxo = { txid: '22'.repeat(32), outputIndex: 1, satoshis: 50_000, script: ownScript };
+
+  const run = async (source: string, ctorArgs: unknown[], method: string, args: unknown[], changePubKey?: string) => {
+    const r = compile(readFileSync(join(ROOT, source), 'utf8'), { fileName: basename(source) });
+    if (!r.artifact) throw new Error(`${source}: compile failed`);
+    const compiled = r.artifact;
+    const artifact = JSON.parse(serializeArtifact(compiled));
+    artifact.buildTimestamp = '1970-01-01T00:00:00.000Z';
+    const script = new RunarContract(compiled, ctorArgs).getLockingScript();
+    const contractUtxo = { txid: '11'.repeat(32), outputIndex: 0, satoshis: 10_000, script };
+
+    const spend = async (changeAddress: string) => {
+      const provider = new MockProvider('testnet');
+      provider.addContractUtxo(script, contractUtxo);
+      provider.addUtxo(address, fundingUtxo);
+      const connect = () => {
+        const c = RunarContract.fromUtxo(compiled, contractUtxo);
+        c.connect(provider, signer);
+        return c;
+      };
+      const options = { changeAddress, ...(changePubKey ? { changePubKey } : {}) };
+      const prepared = await connect().prepareCall(method, [...args], options);
+      const preparedTxHex = prepared.tx.toHex();
+      await connect().call(method, [...args], options);
+      const validated = provider.getValidationStats().validated;
+      if (validated !== 2) throw new Error(`${source}: expected Spend validation of 2 inputs, got ${validated}`);
+      return { preparedTxHex, sighash: prepared.sighash, broadcastTxHex: provider.getBroadcastedTxs()[0]! };
+    };
+    const byHash = await spend(CHANGE_PKH);
+    if (JSON.stringify(byHash) !== JSON.stringify(await spend(CHANGE_ADDRESS))) {
+      throw new Error(`${source}: the pubkey hash and its address give different transactions`);
+    }
+    return { source, artifact, method, contractUtxo, ...(changePubKey ? { changePubKey } : {}), ...byHash };
+  };
+
+  return {
+    vector_version: 1,
+    notes:
+      'F-0392 cross-SDK vector: a call whose changeAddress is a 40-hex pubkey hash. For each case build the contract ' +
+      'from its artifact and contractUtxo, register fundingUtxo for the address of privKeyHex, connect that signer, and ' +
+      'call the method with changeAddress = changePkh (and changePubKey where the case has one). Case `stateful`: ' +
+      'MergeCounter.increment(null), count 5 to 6 at the value of the contract UTXO. Case `stateless`: ' +
+      'P2PKH.unlock(null, pubKeyHex). Assert the prepared tx hex and sighash and the broadcast tx hex. The last output ' +
+      'is P2PKH change to changePkh; changeAddressBase58 names the same key and gives the same bytes. Generated by ' +
+      'conformance/sdk-call/generate-change-pkh.ts (MockProvider Spend-validated every input); replayed through ' +
+      '@bsv/sdk Spend by conformance/sdk-call/change-pkh.test.ts.',
+    privKeyHex: PRIV,
+    pubKeyHex: pubKey,
+    changePkh: CHANGE_PKH,
+    changeAddressBase58: CHANGE_ADDRESS,
+    fundingUtxo,
+    stateful: await run('conformance/sdk-call/MergeCounter.runar.ts', [5n, pubKey], 'increment', [null], CHANGE_PUB),
+    // P2PKH locks to the hash inside the signer's own script.
+    stateless: await run('examples/ts/p2pkh/P2PKH.runar.ts', [ownScript.slice(6, 46)], 'unlock', [null, pubKey]),
+  };
+}
+
+async function main(): Promise<void> {
+  const want = JSON.stringify(await buildChangePkhVector(), null, 2) + '\n';
+  if (process.argv.includes('--check')) {
+    if (readFileSync(CHANGE_PKH_VECTOR_PATH, 'utf8') !== want) {
+      console.error(`drift: ${CHANGE_PKH_VECTOR_PATH} differs from a fresh derivation`);
+      process.exit(1);
+    }
+    console.log('change-pkh vector up to date');
+    return;
+  }
+  writeFileSync(CHANGE_PKH_VECTOR_PATH, want);
+  console.log(`wrote ${CHANGE_PKH_VECTOR_PATH}`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main();
+}

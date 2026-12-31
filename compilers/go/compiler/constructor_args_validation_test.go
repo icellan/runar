@@ -247,3 +247,38 @@ func TestConstructorArgs_F101_AcceptsCorrectlyTypedValues(t *testing.T) {
 		}
 	}
 }
+
+// F-1700: a float64 was converted with int64(n), which is implementation-defined
+// at or above 2^63 (arm64 saturates, so 1e19 baked as 2^63-1), and every float64
+// from 2^53 up may already stand for a different integer than the caller wrote
+// (2^53+1 reads as 2^53). Proves: such a value is refused with the F-101
+// diagnostic, and the largest exact one still bakes the same script as its
+// *big.Int. Does not prove: anything about the SDK's deploy-time argument path.
+func TestConstructorArgs_F1700_RefusesFloat64BeyondExactRange(t *testing.T) {
+	compile := func(v interface{}) *CompileResult {
+		return CompileFromSourceStrWithResult(twoPropSource, "TwoProp.runar.ts", CompileOptions{
+			ConstructorArgs: map[string]interface{}{"target": v},
+		})
+	}
+	const limit = 1 << 53
+	for _, v := range []float64{limit, -limit, 9.3e18, 1e19, -1e19, 1e300} {
+		r := compile(v)
+		if r.Success {
+			t.Errorf("float64(%g): expected rejection, compiled to %s", v, r.Artifact.Script)
+			continue
+		}
+		want := "constructorArgs value for property 'target' (bigint) must be an integer, got an unsupported value"
+		if msgs := errorMessages(r); !strings.Contains(msgs, want) {
+			t.Errorf("float64(%g): expected %q; got:\n%s", v, want, msgs)
+		}
+	}
+	for _, n := range []int64{limit - 1, -(limit - 1)} {
+		f, b := compile(float64(n)), compile(big.NewInt(n))
+		if !f.Success || !b.Success {
+			t.Fatalf("%d should compile:\n%s%s", n, errorMessages(f), errorMessages(b))
+		}
+		if f.Artifact.Script != b.Artifact.Script {
+			t.Errorf("%d: float64 baked %s, *big.Int baked %s", n, f.Artifact.Script, b.Artifact.Script)
+		}
+	}
+}

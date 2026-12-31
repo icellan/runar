@@ -114,6 +114,89 @@ export class Neg extends StatefulSmartContract {
 `,
   },
   {
+    target: 'so the call has no effect',
+    name: 'constructor-builtin-call',
+    source: `import { StatefulSmartContract, assert, safediv } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint;
+
+  constructor(count: bigint) {
+    super(count);
+    this.count = count;
+    safediv(1n, count);
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
+    target: 'so it does not check the deployment arguments',
+    name: 'constructor-assert',
+    source: `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint;
+
+  constructor(count: bigint) {
+    super(count);
+    this.count = count;
+    assert(count > 0n);
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
+    target: 'so it cannot add an output',
+    name: 'constructor-add-output',
+    source: `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint;
+
+  constructor(count: bigint) {
+    super(count);
+    this.count = count;
+    this.addOutput(1000n, count);
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
+    target: 'only a top-level assignment of a constructor parameter to a property sets a value',
+    name: 'constructor-literal-over-initializer',
+    source: `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint = 0n;
+
+  constructor() {
+    super();
+    this.count = 5n;
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
     target: 'initializer must be an array literal of literal values',
     name: 'fixed-array-initializer-not-array',
     source: `import { SmartContract, assert, FixedArray } from 'runar-lang';
@@ -480,6 +563,33 @@ class Shadow(SmartContract):
 `,
   },
   {
+    // F-0029, the .runar.ts rule (type checker). The seven-tier gate is
+    // conformance/negatives/f0029-builtin-captured-ts.test.ts.
+    target: "Private method '*' is named like a built-in function, so the call to '*' is ambiguous; rename the method.",
+    name: 'ts-builtin-call-captured-by-helper',
+    fileName: 'Shadow.runar.ts',
+    source: `import { SmartContract, assert, checkSig } from 'runar-lang';
+import type { PubKey, Sig } from 'runar-lang';
+
+class Shadow extends SmartContract {
+  readonly owner: PubKey;
+
+  constructor(owner: PubKey) {
+    super(owner);
+    this.owner = owner;
+  }
+
+  private checkSig(sig: Sig, pk: PubKey): boolean {
+    return true;
+  }
+
+  public unlock(sig: Sig) {
+    assert(checkSig(sig, this.owner));
+  }
+}
+`,
+  },
+  {
     // F-0033, declaration rule (.runar.zig / .runar.rb / .runar.sol / .runar.java). Same gate.
     target: "Private method '*' is named like a built-in function (ignoring case and underscores), which a .runar.* source cannot tell apart from the built-in; rename the method.",
     name: 'builtin-named-helper-declaration',
@@ -531,6 +641,22 @@ end
       `    count = this.count + x;
     assert(x > 0n);`,
     ),
+  },
+  {
+    // The seven-tier gate for this rule is
+    // conformance/negatives/method-named-super-parity.test.ts.
+    target: "a method cannot be named 'super'",
+    name: 'method-named-super',
+    source: stateless(`    super(x);
+    assert(x === this.a);`, { extra: '  private super(n: bigint) { assert(n > 5n); }' }),
+  },
+  {
+    // The seven-tier gate for this rule is
+    // conformance/negatives/super-call-in-method-parity.test.ts.
+    target: 'super() is only valid in a constructor',
+    name: 'super-call-in-method',
+    source: stateless(`    super(x);
+    assert(x === this.a);`),
   },
   {
     // F-0176. The seven-tier gate for this rule (and the next) is
@@ -753,12 +879,13 @@ export class Neg extends SmartContract {
     ),
   },
   {
-    // D12 FE-F1
+    // D12 FE-F1. The blank identifier has no type; `b[0n]` stood here until
+    // F-1420 gave a byte the type bigint.
     target: 'Cannot resolve the operand types of',
     name: 'equality-operand-type-unresolved',
     source: stateless(
       `    const b: ByteString = toByteString('aa');
-    assert(b[0n] === b);`,
+    assert(_ === b);`,
       { imports: 'SmartContract, assert, ByteString, toByteString' },
     ),
   },
@@ -849,6 +976,18 @@ export class Neg extends SmartContract {
       `    this.addOutput(1000n, this.count + x);
     this.count = this.count + x;
     assert(x > 0n);`,
+    ),
+  },
+  {
+    target: 'declares a raw or data output on a path that reaches no addOutput()',
+    name: 'f0163-raw-output-beside-auto-continuation',
+    source: stateful(
+      `    if (x > 0n) { this.addOutput(1000n, this.count); } else { this.addRawOutput(1000n, toByteString('51')); }
+  }
+
+  public bump() {
+    this.count = this.count + 1n;`,
+      { imports: 'StatefulSmartContract, assert, toByteString' },
     ),
   },
   {

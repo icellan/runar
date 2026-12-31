@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 import { createHash } from 'crypto';
 
 function sha256(hex: string): string {
@@ -65,10 +65,10 @@ describe('StateCovenant', () => {
     const tree = buildTree(leaves, sha256);
 
     const initialRoot = 'aa'.repeat(32);
-    const contract = new RunarContract(artifact, [initialRoot, 0n, tree.root]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [initialRoot, 0n, tree.root, pubKeyHex]);
 
     const { txid } = await contract.deploy(provider, signer, { satoshis: 100000 });
     expect(txid).toBeTruthy();
@@ -95,16 +95,16 @@ describe('StateCovenant', () => {
     // Batch data hash = hash256(preStateRoot || newStateRoot)
     const batchDataHash = hash256(preStateRoot + newStateRoot);
 
-    const contract = new RunarContract(artifact, [preStateRoot, 0n, tree.root]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [preStateRoot, 0n, tree.root, pubKeyHex]);
 
     await contract.deploy(provider, signer, { satoshis: 100000 });
 
     const { txid } = await contract.call(
       'advanceState',
-      [newStateRoot, 1n, batchDataHash, preStateRoot, proofFieldA, proofFieldB, proofFieldC, leaf, proof, 3n],
+      [null, newStateRoot, 1n, batchDataHash, preStateRoot, proofFieldA, proofFieldB, proofFieldC, leaf, proof, 3n],
       provider,
       signer,
     );
@@ -125,18 +125,18 @@ describe('StateCovenant', () => {
     const newStateRoot = 'bb'.repeat(32);
     const batchDataHash = hash256(preStateRoot + newStateRoot);
 
-    const contract = new RunarContract(artifact, [preStateRoot, 5n, tree.root]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [preStateRoot, 5n, tree.root, pubKeyHex]);
 
     await contract.deploy(provider, signer, { satoshis: 100000 });
 
-    // Block number 3 is NOT greater than 5 — should fail
-    await expectNodeRejected(provider, () =>
+    // The contract is at block 5: staying there is not an increase, 6 is.
+    await expectOnlyChangeRejected(provider, { bad: 5n, good: 6n }, (blockNumber) =>
       contract.call(
         'advanceState',
-        [newStateRoot, 3n, batchDataHash, preStateRoot, 6n, 7n, 42n, leaf, proof, 3n],
+        [null, newStateRoot, blockNumber, batchDataHash, preStateRoot, 6n, 7n, 42n, leaf, proof, 3n],
         provider,
         signer,
       ),

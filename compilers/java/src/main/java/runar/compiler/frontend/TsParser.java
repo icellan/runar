@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import runar.compiler.passes.SighashDirective;
 import runar.compiler.ir.ast.ArrayLiteralExpr;
@@ -206,12 +207,19 @@ public final class TsParser {
         final String value;
         final int line;
         final int col;
+        /** Whether this is a backtick literal. */
+        final boolean template;
 
         Token(int kind, String value, int line, int col) {
+            this(kind, value, line, col, false);
+        }
+
+        Token(int kind, String value, int line, int col, boolean template) {
             this.kind = kind;
             this.value = value;
             this.line = line;
             this.col = col;
+            this.template = template;
         }
     }
 
@@ -383,7 +391,7 @@ public final class TsParser {
                 } else {
                     lex.add(LexDiag.at(filename, tickLine, startCol, LexDiag.UNTERMINATED_STRING_LITERAL));
                 }
-                tokens.add(new Token(TOK_STRING, val, line, startCol));
+                tokens.add(new Token(TOK_STRING, val, line, startCol, true));
                 continue;
             }
 
@@ -734,6 +742,15 @@ public final class TsParser {
             return tok;
         }
 
+        /**
+         * Whether a line break separates the next token from the last one read.
+         * F-0218: TypeScript allows none before a postfix {@code ++} / {@code --}
+         * or between {@code return} and its value; there it ends the statement.
+         */
+        boolean onNewLine() {
+            return pos > 0 && peek().line > tokens.get(pos - 1).line;
+        }
+
         boolean check(int kind) {
             return peek().kind == kind;
         }
@@ -1040,7 +1057,12 @@ public final class TsParser {
                     addError(LexDiag.at(fileName, location.line(), location.column(),
                         LexDiag.publicAccessor(accessorName)));
                 }
+                int start = pos;
                 skipAccessorRest(location, accessorName);
+                if (!visibility.equals("public") && mayHoldCheck(start)) {
+                    addError(LexDiag.at(fileName, location.line(), location.column(),
+                        LexDiag.callInIgnoredMember("accessor '" + accessorName + "'")));
+                }
                 return null;
             }
 
@@ -1086,11 +1108,16 @@ public final class TsParser {
                 TypeNode typeNode = parseType();
 
                 Expression initializer = null;
+                int start = pos;
                 if (check(TOK_ASSIGN)) {
                     advance();
                     initializer = parseExpression();
                 }
 
+                if (isStatic && mayHoldCheck(start)) {
+                    addError(LexDiag.at(fileName, location.line(), location.column(),
+                        LexDiag.callInIgnoredMember("static property '" + memberName + "'")));
+                }
                 skipSemicolons();
                 if (isStatic) {
                     // Not a method: keep the pre-N-050 handling of a static
@@ -1258,6 +1285,42 @@ public final class TsParser {
                 addError(LexDiag.at(fileName, location.line(), location.column(), LexDiag.unsupportedMember(name)));
                 skipToNextMember();
             }
+        }
+
+        /** The tokens after which a {@code (} groups or belongs to a statement. */
+        private static final Set<Integer> BEFORE_GROUPING = Set.of(
+            TOK_LPAREN, TOK_LBRACE, TOK_LBRACKET, TOK_SEMICOLON, TOK_COMMA, TOK_COLON, TOK_QUESTION, TOK_ARROW,
+            TOK_ASSIGN, TOK_PLUSEQ, TOK_MINUSEQ, TOK_STAREQ, TOK_PERCENTEQ,
+            TOK_EQEQ, TOK_NOTEQ, TOK_EQEQEQ, TOK_NOTEQEQ, TOK_LT, TOK_LTEQ, TOK_GTEQ, TOK_LSHIFT, TOK_PLUS,
+            TOK_MINUS, TOK_STAR, TOK_PERCENT, TOK_TILDE, TOK_AMP, TOK_PIPE, TOK_CARET, TOK_AMPAMP, TOK_PIPEPIPE);
+        private static final Set<String> BEFORE_GROUPING_WORDS =
+            Set.of("if", "for", "while", "switch", "catch", "return", "typeof", "void");
+
+        /**
+         * Whether the tokens from {@code start} to the current one are not provably
+         * free of a call, {@code new} and {@code throw}: only a {@code (} after a
+         * token no callee ends with passes. A template or a regular expression (any
+         * {@code /}) can hide a call.
+         */
+        boolean mayHoldCheck(int start) {
+            boolean grouping = true;
+            boolean typeArgs = false;
+            boolean afterDot = false;
+            for (Token t : tokens.subList(start, Math.max(start, Math.min(pos, tokens.size())))) {
+                String word = t.kind == TOK_IDENT && !afterDot ? t.value : "";
+                if ((t.kind == TOK_LPAREN && !grouping) || t.kind == TOK_SLASH || t.kind == TOK_SLASHEQ
+                        || word.equals("new") || word.equals("throw") || t.template) {
+                    return true;
+                }
+                if (t.kind == TOK_GT || t.kind == TOK_RSHIFT) {
+                    grouping = !typeArgs; // `f<T>(`
+                } else if (t.kind != TOK_BANG) { // `f!(` calls, `= !(` does not
+                    grouping = BEFORE_GROUPING.contains(t.kind) || BEFORE_GROUPING_WORDS.contains(word);
+                }
+                typeArgs |= t.kind == TOK_LT || t.kind == TOK_LSHIFT;
+                afterDot = t.kind == TOK_DOT;
+            }
+            return false;
         }
 
         void skipToNextMember() {
@@ -1846,7 +1909,7 @@ public final class TsParser {
             expectIdent("return");
 
             Expression value = null;
-            if (!check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF)) {
+            if (!check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF) && !onNewLine()) {
                 value = parseExpression();
             }
             match(TOK_SEMICOLON); // F-064: one terminator; a second `;` is an EmptyStatement
@@ -2102,9 +2165,9 @@ public final class TsParser {
                 } else if (check(TOK_LPAREN) && isCallable(expr)) {
                     List<Expression> args = parseCallArgs();
                     expr = new CallExpr(expr, args);
-                } else if (match(TOK_PLUSPLUS)) {
+                } else if (!onNewLine() && match(TOK_PLUSPLUS)) {
                     expr = new IncrementExpr(expr, false);
-                } else if (match(TOK_MINUSMINUS)) {
+                } else if (!onNewLine() && match(TOK_MINUSMINUS)) {
                     expr = new DecrementExpr(expr, false);
                 } else if (checkIdent("as")) {
                     advance();

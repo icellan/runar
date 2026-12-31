@@ -1,61 +1,73 @@
 {
   "mappings": [
     {
-      "opcodeIndex": 107,
+      "opcodeIndex": 428,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 36,
       "column": 1
     },
     {
-      "opcodeIndex": 108,
+      "opcodeIndex": 429,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 36,
       "column": 1
     },
     {
-      "opcodeIndex": 109,
+      "opcodeIndex": 430,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 36,
       "column": 1
     },
     {
-      "opcodeIndex": 309,
+      "opcodeIndex": 431,
+      "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
+      "line": 36,
+      "column": 1
+    },
+    {
+      "opcodeIndex": 970,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 42,
       "column": 1
     },
     {
-      "opcodeIndex": 310,
+      "opcodeIndex": 971,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 42,
       "column": 1
     },
     {
-      "opcodeIndex": 311,
+      "opcodeIndex": 972,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 42,
       "column": 1
     },
     {
-      "opcodeIndex": 312,
+      "opcodeIndex": 973,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 42,
       "column": 1
     },
     {
-      "opcodeIndex": 313,
+      "opcodeIndex": 974,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 43,
       "column": 1
     },
     {
-      "opcodeIndex": 314,
+      "opcodeIndex": 975,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 43,
       "column": 1
     },
     {
-      "opcodeIndex": 315,
+      "opcodeIndex": 976,
+      "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
+      "line": 43,
+      "column": 1
+    },
+    {
+      "opcodeIndex": 977,
       "sourceFile": "examples/go/stateful-counter/Counter.runar.go",
       "line": 43,
       "column": 1

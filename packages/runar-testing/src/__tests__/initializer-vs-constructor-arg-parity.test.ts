@@ -297,6 +297,9 @@ async function deployState(src: string, fileName: string, args: unknown[]): Prom
   return c.state as Record<string, unknown>;
 }
 
+/** The hidden state field the compiler adds to a contract with a default continuation. */
+const OUTPOINT_FIELD = { name: '_spentOutpointHash', type: 'Sha256', readonly: false, initialValue: '00'.repeat(32) };
+
 describe('NEW-001: a constructor argument overrides a property initializer', () => {
   describe('TypeScript (golden tier)', () => {
     it('drops initialValue when the constructor assigns the property (same name)', () => {
@@ -377,9 +380,11 @@ describe('NEW-001: a constructor argument overrides a property initializer', () 
       it('emits no initialValue for a constructor-assigned property', () => {
         expect(tierProps(tier, `x-T.runar.ts`, TS_SAME)).toEqual([
           { name: 'x', type: 'bigint', readonly: false },
+          OUTPOINT_FIELD,
         ]);
         expect(tierProps(tier, `y-U.runar.ts`, TS_SEED)).toEqual([
           { name: 'p', type: 'bigint', readonly: false },
+          OUTPOINT_FIELD,
         ]);
       });
 
@@ -392,6 +397,7 @@ describe('NEW-001: a constructor argument overrides a property initializer', () 
         expect(tierProps(tier, 'k-K.runar.ts', TS_KEEP)).toEqual([
           { name: 'k', type: 'bigint', readonly: false, initialValue: 5 },
           { name: 'm', type: 'bigint', readonly: false },
+          OUTPOINT_FIELD,
         ]);
       });
 

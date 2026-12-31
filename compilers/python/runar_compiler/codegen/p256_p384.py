@@ -396,7 +396,8 @@ def _c_emit_coord_canon_verify(t: ECTracker, x_name: str, y_name: str, field_p: 
 
     ``_c_emit_canonicity_guard`` above is the FLAG form, for the on-curve
     predicates. This is the abort form, called only from ``emit_pNNN_add`` /
-    ``emit_pNNN_mul`` / ``emit_pNNN_negate`` -- never from
+    ``emit_pNNN_mul`` / ``emit_pNNN_negate`` and the encoders (F-0044) --
+    never from
     ``_c_emit_verify_ecdsa``'s path, where ``_c_decompress_pub_key`` and
     ``_c_emit_sig_range_gate`` have already decided that attacker-chosen bytes
     must make a total boolean builtin return false rather than abort the script.
@@ -413,6 +414,21 @@ def _c_emit_coord_canon_verify(t: ECTracker, x_name: str, y_name: str, field_p: 
         e(_make_stack_op(op="opcode", code="OP_VERIFY"))
 
     t.raw_block(["_cc_xok", "_cc_yok"], "", _and_verify)
+
+
+def _c_emit_point_canon_verify(
+    emit: Callable, field_p: int, coord_bytes: int, reverse_fn: Callable
+) -> None:
+    """F-0044: gate the point on TOS, aborting form: right width, x < p and y < p.
+    Checks a copy, so the point stays in place for the caller. The a = -3 twin
+    of ``_ec_emit_point_canon_verify`` in ec.py; see that docstring.
+    """
+    t = ECTracker(["_pt"], emit)
+    t.copy_to_top("_pt", "_pcv")
+    _c_decompose_point(t, "_pcv", "_pcv_x", "_pcv_y", coord_bytes, reverse_fn)
+    _c_emit_coord_canon_verify(t, "_pcv_x", "_pcv_y", field_p)
+    t.drop()
+    t.drop()
 
 
 def _c_affine_add(t: ECTracker, field_p: int, p_minus_2: int, abort_on_y0_tangent: bool) -> None:
@@ -1571,7 +1587,8 @@ def emit_p256_encode_compressed(emit: Callable) -> None:
     # appended byte flipped the sign of the compressed encoding. Width is now
     # verified AND the parity byte is read from a fixed offset. See
     # emit_ec_encode_compressed in ec.py for the full argument.
-    emit_point_len_verify(emit, 64)
+    # F-0044: the coordinates are verified too, by the same gate.
+    _c_emit_point_canon_verify(emit, P256_P, 32, _emit_reverse32)
     # Split at 32: [x_bytes, y_bytes]
     emit(_make_stack_op(op="push", value=_big_int_push(32)))
     emit(_make_stack_op(op="opcode", code="OP_SPLIT"))
@@ -1695,7 +1712,8 @@ def emit_p384_encode_compressed(emit: Callable) -> None:
     # appended byte flipped the sign of the compressed encoding. Width is now
     # verified AND the parity byte is read from a fixed offset. See
     # emit_ec_encode_compressed in ec.py for the full argument.
-    emit_point_len_verify(emit, 96)
+    # F-0044: the coordinates are verified too, by the same gate.
+    _c_emit_point_canon_verify(emit, P384_P, 48, _emit_reverse48)
     # Split at 48: [x_bytes, y_bytes]
     emit(_make_stack_op(op="push", value=_big_int_push(48)))
     emit(_make_stack_op(op="opcode", code="OP_SPLIT"))

@@ -1,5 +1,7 @@
-#[path = "P384Wallet.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "P384Wallet.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::{hash160, p384_keygen, p384_sign, ALICE};

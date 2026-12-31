@@ -78,6 +78,7 @@ describe('F-035: RabinPubKey / RabinSig are 8-byte num2bin state fields', () => 
       ['oracleKey', 'num2bin-le8', 8, 0],
       ['lastSig', 'num2bin-le8', 8, 8],
       ['count', 'num2bin-le8', 8, 16],
+      ['_spentOutpointHash', 'raw', 32, 24],
     ]);
   });
 });

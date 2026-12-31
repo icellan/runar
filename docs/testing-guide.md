@@ -56,10 +56,23 @@ permanently unspendable.
 |---|---|---|
 | PALMER-1 Face A (unspendable) | Conformance fixtures of that shape + the source-vs-script differential oracle | `conformance/tests/merge-locals-shapes`, `merge-locals-prop-updates`, `branch-merged-locals`; `witnesses/differential.test.ts` |
 | PALMER-1 Face B (wrong state, still accepted) | Real-crypto witness with a hand-authored `expectedState`, machine-required for every stateful accept | `conformance/witnesses/real-crypto/branch-merged-locals.json`; enforced by `witnesses/coverage-claims.test.ts` + `real-crypto-execution.test.ts` |
-| PALMER-1 (as a *class*, not a fixture) | Construct ledger row + mutation mutants + Spend-oracle fuzz | `conformance/construct-ledger.json` (`merge-locals-*`), mutants `anflower-merge-locals-single-only` / `stacklower-merge-locals-property-only`, `conformance/fuzzer --spend-oracle` |
+| PALMER-1 (the `if`-merge shapes the ledger names, not only the reported fixture) | Construct ledger row + mutation mutants + Spend-oracle fuzz | `conformance/construct-ledger.json` (`merge-locals-*`), mutants `anflower-merge-locals-single-only` / `stacklower-merge-locals-property-only`, `conformance/fuzzer --spend-oracle` |
 | PALMER-2 (framing) | Compiler↔SDK vertical pin + a 1-byte OP_N-range state fixture + wire-primitive register | `conformance/sdk-output/tests/stateful-bytestring-op-n-state`, `conformance/sdk-vertical/**`, `conformance/wire-primitives.json` (`state-section-framing`) |
 | PALMER-2 (the *process* hole: zero goldens moved) | Must-move-a-golden gate | `conformance/scripts/wire-format-pr-audit.ts`, `wire-format-must-move-golden` CI job |
 | Both (as regressions) | Mutation corpus with `expectCaughtBy` gates | `conformance/mutation/mutants.json` (`sdkstate-encode-minimaldata-opn`, `sdkstate-decode-opn-as-length`, …) |
+
+These gates cover the shapes they name, not every way a local can be rebound.
+Two neighbours got past all of them, again with seven tiers emitting the same
+bytes:
+
+- **Two sequential `if`s that each rebind the same two locals.** The script
+  accepted only wrong values. Every tier now compiles it correctly
+  (ledger row `sequential-if-rebind-k2`).
+- **A local that a loop assigns without reading it first, read again after the
+  loop or by the next lap.** The script used the value from before the loop. It
+  compiles correctly now, and
+  `packages/runar-testing/src/__tests__/f0032-loop-differential-fuzz.test.ts`
+  compares generated loop programs with their source on the script engine.
 
 The rule that falls out of this, and which the rest of the guide applies:
 
@@ -202,26 +215,27 @@ If you write a rejection assertion, make it name the input and the mechanism.
 
 ## When `TestContract` is enough, and when a real `Spend` is mandatory
 
-`TestContract` is an **AST interpreter whose crypto is a mixture, not a
-blanket mock** (R-112). It walks the parsed contract
-(`RunarInterpreter.executeMethod` over the `ContractNode`), not the compiled
-Bitcoin Script. `checkSig` and `verifyRabinSig` run the real algorithm;
+`TestContract` runs each call twice: in an **AST interpreter whose crypto is a
+mixture, not a blanket mock** (R-112), and as a spend of the compiled locking
+script on `@bsv/sdk`'s `Spend` (F-0214). It throws when the two disagree or when
+the script cannot be run. The interpreter walks the parsed contract
+(`RunarInterpreter.executeMethod` over the `ContractNode`). In it, `checkSig` and `verifyRabinSig` run the real algorithm;
 `checkPreimage` is stubbed to `true`; `checkMultiSig` refuses outright — it
 throws rather than answer, because it cannot verify a signature set without
 array values.
 
-> **`TestContract` proves business logic. It never proves spendability.**
+> **`TestContract` does not prove that a transaction exists.**
 
-That is not a criticism of the tool — it is what makes it usable for
-state-transition tests without managing keys and sighashes. It just means a
-green `TestContract` suite is silent about whether the contract can be spent
-on-chain at all.
+Its spend is synthetic: one input, no fee, and the digests the test chose with
+`setMockPreimageBytes`. It does not cover the SDK's transaction building, the
+other inputs of the transaction, or a node's relay policy. A call that passes
+`interpreterOnly` does not run the script at all.
 
 | Use `TestContract` for | Use real `Spend` for |
 |---|---|
-| State transitions, arithmetic, assertion logic | "Is this locking script spendable?" |
+| State transitions, arithmetic, assertion logic | "Can my code build a transaction that spends this?" |
 | Which branch a condition takes | Post-spend **state values** on a covenant continuation |
-| Output count / values registered via `addOutput` | Anything about signatures, preimages, or sighash |
+| Output count / values registered via `addOutput` | A signature or preimage your own code made |
 | Fast iteration while writing a contract | Any claim used as coverage evidence for a fund-critical construct |
 
 Real-`Spend` paths, in rising order of cost:
@@ -282,9 +296,11 @@ Two scope notes, both deliberate:
   For any other path (a Go script-execution test, a regtest suite) it requires
   the file to mention this example or one of its stateful contract classes.
 
-At the time of writing, one example is `UNCOVERED`: `companion-verifier`, a
-two-input cross-contract covenant that neither `runStatefulSpend` nor the
-sdk-output driver protocol can compose. Its banner carries the close plan.
+At the time of writing, no example is `UNCOVERED`. The last one was
+`companion-verifier`, a two-input cross-contract covenant that neither
+`runStatefulSpend` nor the sdk-output driver protocol can compose;
+`tests/f0917-companion-verifier-spend.test.ts` builds its transaction with
+`assembleMultiContractCall` and runs both inputs.
 
 ---
 
@@ -438,8 +454,12 @@ state transition (PALMER-1 Face B).
 }
 ```
 
+A terminal method leaves no continuation, so its accepted spends declare
+`noContinuation: true` instead: the run fails if any output of the call
+transaction carries the contract's code part (F-1345).
+
 Each fixture carries **≥1 accept and ≥1 reject/near-miss**. The only escape
-from the `expectedState` requirement is `noStateCheck: true`, which additionally
+from pinning `expectedState` or `noContinuation` is `noStateCheck: true`, which additionally
 requires a non-empty `note` **and** a non-empty `issue`, and is **ratcheted at
 zero occurrences** — adding one means editing that assertion in the open. (The
 remediation plan sketched a `terminal` / `expectedState: null` pair for this;
@@ -555,15 +575,58 @@ The quick-reference commands per CLAUDE.md ⇒ "Build & Test":
 
 The Zig example suite is backed by `packages/runar-zig`, which provides the `runar` module, compile-check helpers, fixtures, and the native helper/runtime surface used by `examples/zig/*/*_test.zig`. Some Zig examples now execute the real contract module directly; others still rely on mirror coverage where the current Zig execution model is not yet natural enough.
 
-The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lang.sdk.CompileCheck` invokes the real compiler frontend (composite-built from `compilers/java`), and `runar.lang.runtime.ContractSimulator` lets Java tests run the compiled artifact against real hashes + real secp256k1 with mocked sig-verify — a Java-only off-chain capability covered in detail under [Cryptographic verification in tests](#cryptographic-verification-in-tests).
+The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lang.sdk.CompileCheck` invokes the real compiler frontend (composite-built from `compilers/java`), and `runar.lang.runtime.ContractSimulator` runs the contract's Java source natively (by reflection, not the compiled script) with real hashes + real secp256k1 and mocked sig-verify; only `callStateful` / `callWithSpend` consult the compiled artifact, to check the preimage — a Java-only off-chain capability covered in detail under [Cryptographic verification in tests](#cryptographic-verification-in-tests).
 
 The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documented in [Testing Go Contracts](#testing-go-contracts) and [Testing Rust Contracts](#testing-rust-contracts) below, plus the comparison table under [Cross-Language Testing Comparison](#cross-language-testing-comparison).
+
+### Native operators are not Script operators
+
+The compiled opcodes for `<< >> & | ^ ~` work on the bytes of a script number, not on its integer value, and `/` and `%` truncate toward zero. The host language's own operators often answer differently, so every tier's test setup replaces them in contract methods:
+
+| Expression | Script | Go, Rust, Zig, JavaScript | Python, Ruby |
+|---|---|---|---|
+| `5 & 256` | fails: the operands are 1 and 2 bytes long | `0` | `0` |
+| `~5` | `-122` | `-6` | `-6` |
+| `255 << 1` | `254` | `510` | `510` |
+| `-7 / 2`, `-7 % 2` | `-3`, `-1` | `-3`, `-1` | `-4`, `1` |
+| `(1 >> 1) == 0` | fails: `1 >> 1` leaves the byte `00`, which is not a minimal number | `true` | `true` |
+
+A number that is not minimally encoded is refused by `@bsv/sdk`, and by `go-sdk` when its `VerifyMinimalData` flag is on. That is a policy rule, not a consensus rule. Treat the failure as a bug in the contract, never as a guard that stops a spend.
+
+A shift or bitwise result keeps its raw bytes until the public method ends. The state continuation then writes the property at a fixed width, so the next spend reads a minimal number: after `count = 1 >> 1`, `count | 5` succeeds in the same method and fails in the next spend. Every tier does the same, Java through the `ContractSimulator`. A Java contract method called directly, without the simulator, keeps the raw bytes in its field, because Java gives the runtime no way to see the call end.
+
+How a native test gets Script's operators depends on the tier:
+
+| Tier | Setup | A contract run without it |
+|---|---|---|
+| Python, Ruby | None. The base class re-reads the contract's source and recompiles its methods. | Defining the class raises when the source cannot be read. |
+| Java | Operators are methods on `Bigint` (`a.shl(b)`, `a.and(b)`, `a.mod(b)`, ...). | A contract that spells them on `BigInteger` runs the JDK's integer methods. |
+| Go | `func TestMain(m *testing.M) { runar.TestMain(m) }` in the package of the contract. It rebuilds the test binary from a rewritten copy of the `.runar.go` files. | `runar.Assert` panics and `runar.CompileCheck` returns an error. |
+| Rust | `runar::native_contract! { #[path = "X.runar.rs"] mod contract; }` | Does not compile. |
+| TypeScript | `plugins: [scriptOperators()]` from `runar-lang/vitest` in the vitest config, for a contract class that is imported and run. `TestContract` needs no setup. | The constructor throws. |
+| Zig | `scriptOperators()` from `runar-zig`'s `build.zig`. It writes a copy of the source directory, from which the test is built. | `runar.assert` does not compile. |
+
+Where this does not reach:
+
+- Go: a contract without a `runar.Assert`, in a package without the `TestMain` whose tests never call `runar.CompileCheck`, runs on Go's operators and nothing reports it. `TestMain` needs the `go` command when the test runs. It refuses `go test -cover`, which cannot measure rewritten files, and it refuses to run a binary from `go test -c` outside its package directory.
+- Zig: a contract method without a `runar.assert`, built without `scriptOperators()`, runs on Zig's operators and nothing reports it.
+- TypeScript: the plugin rewrites a class whose direct parent is one of the three base classes. Vitest does not run it over `node_modules`, so `runar-lang/tokens` is published already rewritten; a contract class from another package is refused unless that package does the same. A class that extends a token class is refused; the compiler refuses it too.
+- All tiers: test code outside the contract keeps the host's operators, and so does a helper in a file that is not a contract.
+- Go and Rust `switch` / `match` on numbers, compound operators with no Script opcode (Go's `&^`, Zig's `+%`) and similar forms are refused, not translated.
+
+In Go, Rust and Zig a value stays a 64-bit integer. A result that 64 bits cannot hold, or that is not a minimal number, is kept aside, and the integer is a stand-in for it until the method ends. If you print such a value inside a contract method, you see the stand-in, a number near -7.7e18. State, outputs and builtin arguments never hold one; a wide number that reaches them panics.
+
+`ScriptVM` in Go and Rust runs the real byte operators and their length checks, but with its default options it does not reject a number that is not minimally encoded, so it accepts `(1 >> 1) == 0`. `@bsv/sdk` rejects it, and so does `go-sdk` with its `VerifyMinimalData` flag. The SDKs' strict ANF interpreters (`ExecuteStrict`, `execute_strict`, `executeStrict`) reject it too.
+
+The math builtins (`safediv`, `safemod`, `divmod`, `abs`, `num2bin`, ...) follow Script in every tier. In Go, Rust and Zig a result that does not fit 64 bits panics.
+
+The shared vectors are in `packages/runar-zig/src/fixtures/f0199-native-operators-onchain.json`. They were derived by executing each expression on `@bsv/sdk` and checked again on `go-sdk`, and every tier's runtime is tested against them.
 
 ---
 
 ## Using TestContract (Interpreter-Based Testing)
 
-`TestContract` is the primary test helper. It compiles a contract from source, uses the **interpreter** (not the Script VM) to execute methods, and tracks state changes.
+`TestContract` is the primary test helper. It compiles a contract from source, executes each call in the **interpreter** and as a spend of the compiled script, and tracks state changes. If the two disagree, or the script cannot be run, `call()` throws; see [Every call also runs the compiled script](../packages/runar-testing/README.md#every-call-also-runs-the-compiled-script). A call that fails (`success: false`) leaves `state` as it was before the call, because a refused spend changes nothing on chain. Native contract tests in Go, Rust, Python, Zig, Ruby and Java run the contract object directly and have no such rollback: after a failed assert, the fields keep what the method wrote. The Java `ContractSimulator` does roll back.
 
 > **Important:** `TestContract`'s crypto is a mixture, not a blanket mock
 > (R-112). `checkSig` and `verifyRabinSig` execute the real algorithm;
@@ -575,8 +638,8 @@ The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documente
 > (`verifyWOTS`, `verifySLHDSA_SHA2_*`) and Schnorr / EC-arithmetic builtins
 > are also real. See [Cryptographic verification in tests](#cryptographic-verification-in-tests) below for the full mocked-vs-real list and the escape hatches for exercising real ECDSA / preimage rejection.
 
-> **`TestContract` proves business logic, never spendability.** It is an AST
-> interpreter — it never runs the compiled Bitcoin Script. See
+> **`TestContract` does not prove that a transaction exists.** The script runs
+> against a synthetic one-input spend. See
 > [When `TestContract` is enough, and when a real `Spend` is mandatory](#when-testcontract-is-enough-and-when-a-real-spend-is-mandatory).
 
 ### Creating an Instance
@@ -617,6 +680,7 @@ interface TestCallResult {
   success: boolean;          // true if all assertions passed
   error?: string;            // error message if a method assertion failed
   outputs: OutputSnapshot[]; // outputs registered via addOutput (stateful contracts)
+  script?: ScriptVerdict;    // what the compiled script said; absent for an interpreterOnly call
 }
 ```
 
@@ -650,14 +714,14 @@ expect(result.success).toBe(true);
 |-------|------|-------------|
 | `locktime` | `bigint` | Mock nLocktime value |
 | `amount` | `bigint` | Mock input amount (satoshis) |
-| `version` | `bigint` | Mock transaction version |
+| `version` | `bigint` | Mock transaction version. The script leg runs version 1 only; any other value throws `ScriptNotExecutedError` |
 | `sequence` | `bigint` | Mock input nSequence |
 
 ---
 
 ## Cryptographic verification in tests
 
-`TestContract` runs contracts through the reference **AST** interpreter (`RunarInterpreter`, which walks the parsed `ContractNode`), not a Bitcoin Script VM. Its crypto is a mixture, not a blanket mock (R-112): `checkSig` and `verifyRabinSig` run the real algorithm, `checkPreimage` is stubbed to `true` (real preimage verification needs a full transaction context, which an off-chain unit test does not have), and `checkMultiSig` refuses — it throws rather than answer, because it cannot verify a signature set without array values. The remaining trade-off: a `TestContract` test that "rejects a bad signature" by passing a malformed `sig` value **does** exercise real ECDSA verification — `checkSig` fails it. What such a test cannot exercise is preimage/sighash validity: a malformed `preimage` field is caught, if at all, by some *other* assertion in the method (a hash mismatch, a state check, etc.), not by `checkPreimage`, which always returns `true`.
+`TestContract` runs contracts through the reference **AST** interpreter (`RunarInterpreter`, which walks the parsed `ContractNode`) and checks the verdict against the compiled script. This section is about the interpreter. Its crypto is a mixture, not a blanket mock (R-112): `checkSig` and `verifyRabinSig` run the real algorithm, `checkPreimage` is stubbed to `true` (real preimage verification needs a full transaction context, which an off-chain unit test does not have), and `checkMultiSig` refuses — it throws rather than answer, because it cannot verify a signature set without array values. The remaining trade-off: a `TestContract` test that "rejects a bad signature" by passing a malformed `sig` value **does** exercise real ECDSA verification — `checkSig` fails it. What such a test cannot exercise is preimage/sighash validity: a malformed `preimage` field is caught, if at all, by some *other* assertion in the method (a hash mismatch, a state check, etc.), not by `checkPreimage`, which always returns `true`.
 
 This applies to every native-tier package — `runar` (Go), `runar::prelude` (Rust), `runar` (Python), `runar` (Zig), `runar` (Ruby), `runar.lang` (Java) — but the crypto is **not** a blanket mock, and the helper names are not uniform. What is actually true today:
 
@@ -691,7 +755,7 @@ The pattern: **stubbed = `checkPreimage` only**, because real preimage verificat
 
 ### Escape hatches for real-crypto rejection
 
-If you genuinely need to assert that *the on-chain signature check would reject this input*, `TestContract` is not the right tool. Pick one of:
+`TestContract` runs a real `OP_CHECKSIG` over a synthetic transaction. It replaces a test signature by the same key's signature over that transaction, so it cannot show that a signature your code made is valid or refused. For that, pick one of:
 
 1. **`ScriptVM` (TypeScript, Go, Rust, Python).** Each of these tiers wraps an upstream BSV SDK's Bitcoin Script interpreter (see CLAUDE.md ⇒ "Off-chain Script VM (`ScriptVM`)" for the exact wrapper and per-tier capabilities). `ScriptVM` executes the *compiled* locking + unlocking scripts and runs real `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` against the supplied signature, pubkey, and sighash. This is the only off-chain path that exercises real `OP_CHECKSIG` against a transaction sighash. **Zig, Ruby, and Java have no `ScriptVM`** — by documented project policy, no canonical upstream BSV SDK script interpreter is usable for those tiers (Ruby/Java have no `bsv-blockchain` SDK; the Zig `bsvz` engine does not compile on the repo's Zig 0.16 toolchain).
 2. **Regtest integration tests (all 7 tiers).** `integration/{ts,go,rust,python,ruby,zig,java}` ship end-to-end harnesses that deploy the compiled contract to a local BSV regtest node and spend it for real. Real keys, real ECDSA, real preimage. This is the canonical real-crypto rejection path for Zig, Ruby, and Java.
@@ -705,15 +769,15 @@ import { TestContract } from 'runar-testing';
 const contract = TestContract.fromSource(p2pkhSource, { pubKeyHash });
 
 it('rejects a bad signature', () => {
-  // This passes, but it proves less than its name says. `checkSig` verifies
-  // against the fixed test message, not this transaction: a garbage `sig` fails
-  // here, but so would a perfectly valid signature over the real BIP-143
-  // sighash, and a `signTestMessage(privKey)` signature passes for ANY transaction.
+  // This passes, but it proves less than its name says. The interpreter checks
+  // the signature against the fixed test message: a garbage `sig` fails here, but
+  // so would a perfectly valid signature over the real BIP-143 sighash, and a
+  // `signTestMessage(privKey)` signature passes for ANY transaction.
   const result = contract.call('unlock', {
     sig: '00'.repeat(70),       // intentionally garbage
     pubKey: validCompressedPk,  // hash160 still matches pubKeyHash
   });
-  expect(result.success).toBe(false); // passes — and says nothing about the on-chain OP_CHECKSIG.
+  expect(result.success).toBe(false); // passes: the compiled script refused these bytes too.
 });
 ```
 
@@ -738,13 +802,13 @@ it('on-chain script rejects a bad signature', () => {
 });
 ```
 
-For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equivalent rejection test in `integration/{zig,ruby,java}` against regtest. The Java SDK additionally exposes `runar.lang.runtime.ContractSimulator`, which runs compiled artifacts against real hashes and real secp256k1 with mocked signature-verify — useful for shape/round-trip assertions on the compiled artifact, but **not** a substitute for real-ECDSA rejection (it still mocks the sig check).
+For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equivalent rejection test in `integration/{zig,ruby,java}` against regtest. The Java SDK additionally exposes `runar.lang.runtime.ContractSimulator`, which runs the contract's Java source natively (not the compiled script) against real hashes and real secp256k1 with mocked signature-verify; `callStateful` / `callWithSpend` use the artifact only to check the preimage. It is useful for business-logic and state assertions, but it exercises no compiled bytes and is **not** a substitute for real-ECDSA rejection (it still mocks the sig check).
 
 ---
 
 ## Script VM Testing (Compiled Script Execution)
 
-The `ScriptVM` class can be used directly for lower-level testing without the `TestSmartContract` wrapper. Unlike `TestContract` (which interprets the parsed Rúnar AST, with `checkSig` bound to a fixed test message and `checkPreimage` stubbed), `ScriptVM` executes actual compiled Bitcoin Script opcodes.
+The `ScriptVM` class can be used directly for lower-level testing without the `TestSmartContract` wrapper. Unlike `TestContract` (which takes a method name and arguments and builds the spend itself), `ScriptVM` runs the unlocking and locking bytes you give it.
 
 ```typescript
 import { ScriptVM, hexToBytes, bytesToHex, disassemble } from 'runar-testing';
@@ -796,7 +860,7 @@ The reason mirrors the [Off-chain Script VM (`ScriptVM`)](../CLAUDE.md) policy: 
 
 1. **ANF interpreter** — write the test against the `runar-testing`-style harness in your tier (the native `runar` package's `CompileCheck` + the contract-as-native-code pattern shown earlier in this guide). The interpreter does not single-step opcodes, but it does evaluate the same ANF IR the compiler emits, so you can pinpoint the *line* of contract logic that fails — just not the *opcode* it lowered to.
 2. **Regtest** — deploy the compiled artifact to a local BSV regtest node via `integration/{zig,ruby,java}`. You can rebuild the locking + unlocking scripts by hand, run them through `bitcoin-cli`'s script-decoding tools, and step the failing path that way. Slower than `runar debug`, but it's the canonical real-VM path for these tiers.
-3. **Cross-tier `runar debug`** — for any contract written in a format the TS / Go / Rust / Python frontends accept (every format does — frontend parity is a hard project invariant), you can compile the contract with the Java/Ruby/Zig frontend, then re-compile the same source with `runar` (TS) and run `runar debug` on the TS-tier artifact. Because all 7 compilers produce byte-identical script hex for non-allowlisted fixtures, stepping the TS artifact tells you what the Java/Ruby/Zig artifact does on-chain.
+3. **Cross-tier `runar debug`** — every format is parsed by every compiler, so you can compile the contract with the Java/Ruby/Zig compiler, then re-compile the same source with `runar` (TS) and run `runar debug` on the TS-tier artifact. Byte-identical script hex is tested on the conformance corpus, not proven for every source, so compare the two compilers' script hex first. Stepping the TS artifact tells you what the Java/Ruby/Zig artifact does on-chain only when the hex is identical; if it differs, report it as a compiler bug.
 
 ---
 
@@ -980,6 +1044,9 @@ import (
 	runar "github.com/icellan/runar/packages/runar-go"
 )
 
+// Gives the operators in this package's contracts Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestP2PKH_Unlock(t *testing.T) {
 	pk := runar.Alice.PubKey
 	c := &P2PKH{PubKeyHash: runar.Hash160(pk)}
@@ -1003,6 +1070,8 @@ func TestP2PKH_Compile(t *testing.T) {
 	}
 }
 ```
+
+Every package that runs contracts needs the `TestMain`, once. It rebuilds the test binary with [Script semantics for the contract's operators](#native-operators-are-not-script-operators); without it `runar.Assert` and `runar.CompileCheck` panic or fail.
 
 Contracts call `runar.Assert()` which panics on failure. Tests that expect a failure use `defer/recover` to catch the panic.
 
@@ -1123,8 +1192,10 @@ path = "stateful-counter/Counter_test.rs"
 ### Basic Test Structure
 
 ```rust
-#[path = "P2PKH.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "P2PKH.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;
@@ -1155,7 +1226,7 @@ fn test_compile() {
 ```
 
 Key patterns:
-- **`#[path = "Contract.runar.rs"] mod contract;`** imports the contract source as a Rust module.
+- **`runar::native_contract! { #[path = "Contract.runar.rs"] mod contract; }`** imports the contract source as a Rust module and gives its operators [Script semantics](#native-operators-are-not-script-operators). A contract included without it does not compile.
 - **`use runar::prelude::*;`** brings all mock types and functions into scope.
 - **`#[should_panic]`** cleanly asserts that a contract method panics (no need for `catch_unwind`).
 - **`include_str!()`** embeds the contract source for `compile_check()`.
@@ -1274,7 +1345,7 @@ All seven tiers run native unit tests with their language's standard test runner
 |--------|-----------|----|------|--------|-----|------|------|
 | **Test framework** | vitest | `testing.T` | `#[test]` | pytest | `zig build test` | rspec | JUnit 5 |
 | **Failure assertion** | `expectScriptFailure(result)` (see note below) | `defer/recover` | `#[should_panic]` | `pytest.raises(AssertionError)` | `testing.expectError` | `expect { ... }.to raise_error` | `assertThrows(...)` |
-| **Contract loading** | `TestContract.fromSource(source, state)` | Struct literal in same package | `#[path = "..."] mod contract;` | `load_contract("File.runar.py")` (conftest helper) | `@import("./contract.zig")` + struct literal | `require_relative` + class instantiation | Class instantiation in same package |
+| **Contract loading** | `TestContract.fromSource(source, state)` | Struct literal in same package | `runar::native_contract! { #[path = "..."] mod contract; }` | `load_contract("File.runar.py")` (conftest helper) | `@import("./contract.zig")` + struct literal | `require_relative` + class instantiation | Class instantiation in same package |
 | **Type imports** | `import { ... } from 'runar-testing'` | `import runar "github.com/icellan/runar/packages/runar-go"` | `use runar::prelude::*;` | `from runar import ...` | `const runar = @import("runar");` | `require "runar"` | `import runar.lang.*;` |
 | **Byte types** | Hex strings / `Uint8Array` | `string` (for `==`) | `Vec<u8>` (for `==` via `PartialEq`) | `bytes` | `[]const u8` | `String` (binary-encoded) | `byte[]` / `ByteString` wrapper |
 | **Scalar types** | `bigint` | `int64` aliases | `i64` aliases | `int` (arbitrary precision) | `i64` aliases | `Integer` | `long` / `BigInteger` |
@@ -1407,7 +1478,7 @@ describe('SchnorrZKP contract', () => {
 
 - **Point format**: Points are 64 bytes (128 hex chars), big-endian unsigned, no prefix. Use `makePointHex()` or equivalent to construct valid test points.
 - **Modular arithmetic**: All scalar computations in tests must use `mod(value, EC_N)` to stay within the group order, matching what the on-chain contract does.
-- **Interpreter-based**: `TestContract` uses the interpreter, which performs real EC arithmetic (not mocked). This means test results accurately reflect the contract's mathematical behavior.
+- **Two engines**: the interpreter performs real EC arithmetic (not mocked), and `TestContract` checks its verdict against the compiled script.
 - **Script size**: EC contracts generate very large scripts — **~429 KB** per `ecMul`/`ecMulGen` call, ~460 KB per `p256Mul`, ~927 KB per `p384Mul`, ~974 KB for one `verifyECDSA_P256` and ~1.99 MB for one `verifyECDSA_P384`. Full Script VM execution is feasible but slow (seconds per call). These sizes also matter beyond test runtime: most of them exceed the BSV default `maxscriptsizepolicy` of 500,000 B **per script**, so a contract that passes every test here may still be rejected as non-standard by a node on stock policy — see the script-size and relay-policy table in [`docs/language-reference.md`](language-reference.md#script-size-and-relay-policy). `integration/regtest.sh` runs with `maxscriptsizepolicy=0`, so the regtest suite cannot catch it.
 
 ---

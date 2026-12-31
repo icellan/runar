@@ -22,7 +22,7 @@ npx runar-cli compile MyContract.runar.ts
 
 ### `runar init [name]`
 
-Scaffold a new Rúnar project.
+Scaffold a new Rúnar project. Refuses a directory that is not empty.
 
 ```bash
 runar init my-contract
@@ -85,8 +85,8 @@ runar codegen artifacts/MyContract.json -o src/generated/
 
 | Flag | Description | Default |
 |---|---|---|
-| `-o, --output <dir>` | Output directory for generated code | `./generated` |
-| `--lang <lang>` | Target language (currently only `ts`) | `ts` |
+| `-o, --output <dir>` | Output directory for generated code | same directory as the artifact |
+| `--lang <lang>` | Target language: `ts`, `go`, `rust`, `python` or `zig` | `ts` |
 
 Generated wrappers provide typed methods, hide auto-computed params (`Sig`, `SigHashPreimage`), and distinguish terminal from state-mutating methods. See [Code Generation](../../docs/api-reference.md#code-generation) for details.
 

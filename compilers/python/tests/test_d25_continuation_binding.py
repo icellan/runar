@@ -90,7 +90,7 @@ def test_class1_defaults_every_continuation_method_to_single_and_drops_change_pa
     r = ok(counter(), "Counter")
     assert abi_mode(r, "increment") == 0x43
     assert abi_mode(r, "decrement") == 0x43
-    assert state_names(r) == ["count"]
+    assert state_names(r) == ["count", TWIN_BINDING_FIELD]
     inc = next(m for m in r.artifact.abi.methods if m.name == "increment")
     assert [p.name for p in inc.params] == ["_newAmount", "txPreimage"]
 

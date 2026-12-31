@@ -1,0 +1,109 @@
+{
+  "fixture": "cross-covenant",
+  "kind": "stateless-signed",
+  "note": "CrossCovenantRef on real @bsv/sdk Spend. F-0201 added an owner signature to both methods, so this spec moved here from the plain witness set. The values are derived by hand: referencedOutput = e803000000000000 (amount 1000, 8 bytes LE) + 22 (script length 34) + 6a20 (OP_RETURN, push 32) + 11*32 (the state root); sourceScriptHash = hash256(referencedOutput). The state root is at byte offset 11, and bin2num of bytes 0..8 is 1000. Each method has a tampered-output row (hash check), a wrong-value row (extract check) or both, and a wrong-signer row (owner check).",
+  "constructorArgs": {
+    "sourceScriptHash": "0xb62b8750350efa7d279d2de817ee4a09aa2aabcf6bb3a64b5ad6a53d68c84e4e",
+    "owner": {
+      "$pubkey": "alice"
+    }
+  },
+  "spends": [
+    {
+      "method": "verifyAndExtract",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "0x1111111111111111111111111111111111111111111111111111111111111111",
+        "11n"
+      ],
+      "expect": "accept",
+      "note": "Authentic referenced output; state root at offset 11 matches."
+    },
+    {
+      "method": "verifyAndExtract",
+      "args": [
+        {
+          "$sig": "bob"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "0x1111111111111111111111111111111111111111111111111111111111111111",
+        "11n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "note": "F-0201: the accepted spend above, signed by bob while owner is alice's key. Before the owner signature was added anyone could make this spend"
+    },
+    {
+      "method": "verifyAndExtract",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "0x1703000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "0x1111111111111111111111111111111111111111111111111111111111111111",
+        "11n"
+      ],
+      "expect": "reject",
+      "note": "First byte of the output flipped (e8 -> 17): hash256 != sourceScriptHash, so the authenticity guard must abort before any extraction."
+    },
+    {
+      "method": "verifyAndExtract",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "0x2222222222222222222222222222222222222222222222222222222222222222",
+        "11n"
+      ],
+      "expect": "reject",
+      "note": "Authentic output (hash guard passes) but the caller claims a state root of 22*32; the substr equality must abort. Proves the extract assert is load-bearing independently of the hash assert."
+    },
+    {
+      "method": "verifyAndExtractNumeric",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "1000n",
+        "0n",
+        "8n"
+      ],
+      "expect": "accept",
+      "note": "bin2num of the 8-byte LE amount field == 1000."
+    },
+    {
+      "method": "verifyAndExtractNumeric",
+      "args": [
+        {
+          "$sig": "bob"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "1000n",
+        "0n",
+        "8n"
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "note": "F-0201: the accepted spend above, signed by bob while owner is alice's key. Before the owner signature was added anyone could make this spend"
+    },
+    {
+      "method": "verifyAndExtractNumeric",
+      "args": [
+        {
+          "$sig": "alice"
+        },
+        "0xe803000000000000226a201111111111111111111111111111111111111111111111111111111111111111",
+        "1001n",
+        "0n",
+        "8n"
+      ],
+      "expect": "reject",
+      "note": "Authentic output, but the claimed numeric value is off by one; the bin2num equality must abort."
+    }
+  ]
+}

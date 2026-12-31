@@ -154,6 +154,7 @@ const SHAPES: Record<string, { template: string; outer: string }> = {
     const $L = len(destination) > 0n;
     assert($L);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }`),
   },
   'inlined helper local reusing a caller parameter name': {
@@ -167,6 +168,7 @@ const SHAPES: Record<string, { template: string; outer: string }> = {
     const $L = len(destination);
     assert($L > 0n);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }`),
   },
 };

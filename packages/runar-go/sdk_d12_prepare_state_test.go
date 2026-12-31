@@ -61,7 +61,8 @@ func TestD12_PrepareCallErrorLeavesStateUntouched(t *testing.T) {
 		{"getUtxos", func(p *d12FlakyProvider, s Signer) *CallOptions { p.failUtxos = true; return nil }},
 		{"getFeeRate", func(p *d12FlakyProvider, s Signer) *CallOptions { p.failFeeRate = true; return nil }},
 		{"fundingSignerDeclines", func(p *d12FlakyProvider, s Signer) *CallOptions {
-			return &CallOptions{FundingSigner: d12DecliningSigner{s}}
+			addr, _ := s.GetAddress()
+			return &CallOptions{FundingSigner: d12DecliningSigner{s}, ChangeAddress: addr}
 		}},
 		{"maxFundingInputs0", func(p *d12FlakyProvider, s Signer) *CallOptions {
 			zero := 0

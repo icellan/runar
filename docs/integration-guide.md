@@ -17,7 +17,7 @@ This guide walks through the full lifecycle of Rúnar smart contracts: writing, 
 
 ## Local Development (No Blockchain Needed)
 
-Most development happens locally with `TestContract`, which compiles a contract and runs methods through the reference interpreter. No blockchain connection, no real keys, no fees.
+Most development happens locally with `TestContract`, which compiles a contract and runs each call through the reference interpreter and the compiled script, and throws when they disagree. No blockchain connection, no real keys, no fees.
 
 ### Stateless Contract
 
@@ -150,6 +150,8 @@ this.addRawOutput(satoshis, scriptBytes);
 
 Unlike `addOutput`, which wraps the contract's own code with updated state, `addRawOutput` uses the caller-specified script bytes directly. This enables protocols that need heterogeneous outputs (e.g., paying to a P2PKH address alongside a contract continuation).
 
+A path that calls `addRawOutput` must also reach an `addOutput`; the compiler refuses it otherwise. To pay everything out, end the contract in a method that declares no outputs and checks a signature. See "An output list that names no input" in `docs/language-reference.md`.
+
 ---
 
 ## Compiling to Artifacts
@@ -157,7 +159,7 @@ Unlike `addOutput`, which wraps the contract's own code with updated state, `add
 ### CLI
 
 ```bash
-runar compile Counter.runar.ts                   # => artifacts/Counter.json
+runar compile Counter.runar.ts                   # => artifacts/Counter.runar.json
 runar compile Counter.runar.ts --output ./build  # Custom output directory
 runar compile Counter.runar.ts --ir              # Include ANF IR in artifact
 ```
@@ -326,7 +328,8 @@ The SDK serializes state values into the locking script suffix:
 import { serializeState, deserializeState, extractStateFromScript } from 'runar-sdk';
 
 // Serialize state to hex (for embedding in custom transactions)
-const stateHex = serializeState(artifact.stateFields!, { count: 42n });
+// Every field needs a value, also the hidden _spentOutpointHash, so start from the current state
+const stateHex = serializeState(artifact.stateFields!, { ...contract.state, count: 42n });
 
 // Deserialize from a data section
 const state = deserializeState(artifact.stateFields!, stateHex);
@@ -338,14 +341,16 @@ const state = extractStateFromScript(artifact, scriptHex);
 
 ### State Encoding
 
-State fields are encoded as Bitcoin Script push data in the order specified by `stateFields[].index`:
+The state section follows `OP_RETURN` and holds the fields in `stateFields[].index` order. It is data, not executed script, and most fields are not push data: a fixed-width field is written as its raw bytes with no length prefix. The SDK (`serializeState`) and the locking script (`getStateScript`) write the same bytes.
 
-| Type | External Encoding (SDK / state construction) | Internal Encoding (locking script `getStateScript`) |
-|------|-----------------------------------------------|-----------------------------------------------------|
-| `bigint` | Minimal-encoded Bitcoin Script number (variable-length, little-endian, sign-magnitude) wrapped in push data | Fixed 8-byte little-endian via `OP_NUM2BIN` |
-| `boolean` | `OP_0` (0x00) for false, `OP_1` (0x51) for true | 1-byte via `OP_NUM2BIN` |
-| `ByteString` | Raw push data | Raw push data |
-| `PubKey` | 33-byte push data (compressed) | 33-byte push data (compressed) |
+| Type | Encoding | Example value | Bytes |
+|------|----------|---------------|-------|
+| `bigint` | 8 bytes, little-endian sign-magnitude (`OP_NUM2BIN 8`) | `42n` | `2a00000000000000` |
+| `boolean` | 1 raw byte, `00` or `01` | `true` | `01` |
+| `ByteString` | Length prefix then data (`<len><data>`; `4c`/`4d`/`4e` forms above 75 bytes). No `OP_1`..`OP_16` short forms | `beef` | `02beef` |
+| `PubKey` | 33 raw bytes | `02` then 32 x `11` | `021111...` |
+
+`Addr` / `Ripemd160` (20 bytes), `Sha256` (32), `Point` / `P256Point` (64) and `P384Point` (96) are raw fixed-width fields like `PubKey`.
 
 ---
 
@@ -377,7 +382,7 @@ import { PrivateKey, Transaction, P2PKH, ARC, LockingScript } from '@bsv/sdk';
 import { RunarContract } from 'runar-sdk';
 
 // Load compiled artifact
-const artifact = JSON.parse(readFileSync('artifacts/Counter.json', 'utf8'));
+const artifact = JSON.parse(readFileSync('artifacts/Counter.runar.json', 'utf8'));
 const contract = new RunarContract(artifact, [0n]); // count = 0
 
 // The locking script is the contract bytecode + embedded constructor args
@@ -463,8 +468,8 @@ For `Counter.increment` that is `<_codePart> <_newAmount> <txPreimage> <method s
 For contracts with multiple public methods, the unlocking script includes a method selector index:
 
 ```typescript
-// Escrow has 4 methods: releaseBySeller(0), releaseByArbiter(1), refundToBuyer(2), refundByArbiter(3)
-const unlock = contract.buildUnlockingScript('releaseByArbiter', [sigHex]);
+// Escrow has 2 methods: release(0), refund(1). Each takes two signatures.
+const unlock = contract.buildUnlockingScript('refund', [buyerSigHex, arbiterSigHex]);
 // Internally appends OP_1 (method index 1) after the arguments
 ```
 
@@ -643,7 +648,7 @@ The maintained compilers (TypeScript, Go, Rust, Python, Zig) target byte-identic
 3. **Compile** with any compiler
 4. **Deploy** the same artifact from any language
 
-The ANF IR is the portable interchange format:
+The ANF IR is the portable interchange format. Compile only IR that you made yourself from source that you have read: IR input skips the parser, the validator and the type checker, see [IR input must be trusted](../spec/ir-format.md#ir-input-must-be-trusted).
 
 ```bash
 runar compile Counter.runar.ts --ir          # generates Counter-anf.json
@@ -657,7 +662,7 @@ Compilers that consume the same ANF IR produce identical `script` hex. The confo
 
 ## Deployment SDKs
 
-Deployment SDKs are available in TypeScript, Go, Rust, and Python. Each provides the same API surface: `RunarContract` for lifecycle management, `Provider` for blockchain access, and `Signer` for key operations.
+Deployment SDKs are available in seven languages: TypeScript, Go, Rust, Python, Zig, Ruby and Java (see each package README; Go, Rust and Python are shown below). Each provides the same API surface: `RunarContract` for lifecycle management, `Provider` for blockchain access, and `Signer` for key operations.
 
 ### Go SDK (`packages/runar-go/`)
 
@@ -680,6 +685,8 @@ txid, tx, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis:
 txid, tx, err = contract.Call("unlock", []interface{}{sig, pubKey}, provider, signer, nil)
 ```
 
+This Go snippet shows call shapes only. It adds no funding UTXO, so `Deploy` fails as written; add one for the signer's address with `provider.AddUtxo`.
+
 The Go SDK provides `LocalSigner` which wraps `github.com/bsv-blockchain/go-sdk` for real ECDSA signing with BIP-143 sighash computation. It accepts either a WIF-encoded key or a 64-char hex private key. For custom signing logic (hardware wallets, custodial APIs), use `ExternalSigner` with a callback instead.
 
 ### Rust SDK (`packages/runar-rs/src/sdk/`)
@@ -696,37 +703,44 @@ let mut contract = RunarContract::new(artifact, vec![SdkValue::Bytes(pub_key_has
 // Deploy
 let mut provider = MockProvider::new("testnet");
 let signer = MockSigner::new();
-let txid = contract.deploy(&mut provider, &signer, &DeployOptions {
+let (txid, _) = contract.deploy(&mut provider, &signer, &DeployOptions {
     satoshis: 50000,
-    change_address: None,
+    ..Default::default()
 })?;
 
 // Call
-let txid = contract.call("unlock", &[sig, pub_key], &mut provider, &signer, None)?;
+let (txid, _) = contract.call("unlock", &[sig, pub_key], &mut provider, &signer, None)?;
 ```
+
+This Rust snippet shows call shapes only and fails as written. The default `MockProvider` validates broadcasts, so a working version needs a funding UTXO (`provider.add_utxo`) and real signatures (`LocalSigner`, not `MockSigner`).
 
 The Rust SDK provides `LocalSigner` which uses `k256` for real ECDSA signing with manual BIP-143 sighash computation. It accepts either a WIF-encoded key or a 64-char hex private key. For custom signing logic (hardware wallets, custodial APIs), use `ExternalSigner` with a closure instead.
 
 ### Python SDK (`packages/runar-py/runar/sdk/`)
 
 ```python
-from runar.sdk import RunarContract, MockProvider, MockSigner, DeployOptions
+import json
+from runar.sdk import (
+    RunarContract, RunarArtifact, MockProvider, LocalSigner,
+    DeployOptions, Utxo, build_p2pkh_script,
+)
 
 # Load artifact
-import json
-with open("artifacts/Counter.json") as f:
-    artifact = json.load(f)
+with open("artifacts/Counter.runar.json") as f:
+    artifact = RunarArtifact.from_dict(json.load(f))
 
-# Create contract
-contract = RunarContract(artifact, [0])
-
-# Deploy
+# Provider, signer and a funding UTXO locked to the signer's own key
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
-signer = MockSigner()
-txid, tx = contract.deploy(provider, signer, DeployOptions(satoshis=50000))
+provider.add_utxo(signer.get_address(), Utxo(
+    txid="aa" * 32, output_index=0,
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
+))
 
-# Call
+# Create, deploy, call
+contract = RunarContract(artifact, [0])
+txid, tx = contract.deploy(provider, signer, DeployOptions(satoshis=50000))
 txid, tx = contract.call("increment", [], provider, signer)
 ```
 
-The Python SDK provides `MockSigner` for testing. For custom signing logic (hardware wallets, custodial APIs), use `ExternalSigner` with a callback. Zero required dependencies — hash functions use stdlib `hashlib`.
+The Python SDK provides `MockSigner` for unit tests; its placeholder signatures are refused by a validating `MockProvider` when `bsv-sdk` is installed. For custom signing logic (hardware wallets, custodial APIs), use `ExternalSigner` with a callback. Zero required dependencies — hash functions use stdlib `hashlib`.

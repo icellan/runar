@@ -147,7 +147,7 @@ runar-compiler-go --source MyContract.runar.ts --groth16-wa-vk MyContract.groth1
 
 | Flag | Applies to | Description |
 |---|---|---|
-| `--ir <path>` | Phase 1 | Path to ANF IR JSON file |
+| `--ir <path>` | Phase 1 | Path to ANF IR JSON file. Trusted input only, see [IR input must be trusted](../../spec/ir-format.md#ir-input-must-be-trusted) |
 | `--source <path>` | Phase 2 | Path to `.runar.{ts,sol,move,go,py,rs,zig,rb,java}` source file |
 | `--output <path>` | both | Output artifact path (default: stdout) |
 | `--hex` | both | Output only the script hex (no artifact JSON) |
@@ -160,7 +160,7 @@ runar-compiler-go --source MyContract.runar.ts --groth16-wa-vk MyContract.groth1
 | `--no-source-map` | both | Omit the `sourceMap` key from the artifact (it is present by default and can dominate the size of a large artifact). Mutually exclusive with `--emit-source-map` |
 | `--verify-lean` | both | Verify the compiled locking script against the Lean 4 `runarVerify` translation validator and attach `leanCertificate` to the artifact JSON |
 | `--verify-lean-direct` | both | Like `--verify-lean`, but requires direct proof certification (`runarVerify --require-direct`, no canonical-constructor fallback) |
-| `--groth16-wa-vk <path>` | both | Path to a SP1-format Groth16 `vk.json` file; required to compile a `--source`/`--ir` contract whose method body calls `assertGroth16WitnessAssistedWithMSM` (F-305). The method must still bind the proved statement — with `pinnedPublicInputs` in the `vk.json` or `groth16PublicInput(i)` assertions in its body. The raw `assertGroth16WitnessAssisted()` is a compile error (GK-BUG-006): it never sees the public inputs, so it accepts a proof of any statement. Distinct from the `groth16-wa` subcommand below, which synthesizes a bare fixed-VK verifier and takes no `--source`/`--ir` file at all. |
+| `--groth16-wa-vk <path>` | both | Path to a SP1-format Groth16 `vk.json` file; required to compile a `--source`/`--ir` contract whose method body calls `assertGroth16WitnessAssistedWithMSM` (F-305). The method must still bind the proved statement — by fixing public inputs 0, 2 and 3 (program verifying-key hash, exit code, vk root), each with `pinnedPublicInputs` in the `vk.json` or a `groth16PublicInput(i)` assertion in its body. The raw `assertGroth16WitnessAssisted()` is a compile error (GK-BUG-006): it never sees the public inputs, so it accepts a proof of any statement. Distinct from the `groth16-wa` subcommand below, which synthesizes a bare fixed-VK verifier and takes no `--source`/`--ir` file at all. |
 
 ### `debug` subcommand: step-through Bitcoin Script execution
 
@@ -259,16 +259,50 @@ that variant never sees the public-input scalars, so it can neither enforce
 a pin nor tie the proof to any statement.
 
 A method that calls `AssertGroth16WitnessAssistedWithMSM` must bind the
-statement (R2-MSM-UNBOUND), or the compile fails: either the vk.json pins at
-least one slot, or the method has a top-level
-`assert(groth16PublicInput(i) == <value>)` whose `<value>` is built from
-literals and readonly contract properties only (no method parameter, local,
-mutable property or other `groth16PublicInput`). `!=`, `<`, a conjunct of `&&`, a check inside an `if`
-or loop and a check in a private helper do not count. The typecheck enforces
-this for `--source` (and `runar.CompileCheck`, which has no vk.json, so a
-method bound only by pins fails there; `runar.CompileCheckWithGroth16VK(path,
-vkPath)` runs the same frontend check with the vk.json and accepts it, as
-`--groth16-wa-vk` does), and stack lowering enforces it again for `--ir`.
+statement (R2-MSM-UNBOUND, F-0043), or the compile fails. Slots 0, 2 and 3 must
+each be fixed, in one of two ways: the vk.json pins the slot, or the method has
+a top-level `assert(groth16PublicInput(i) == <value>)` whose `<value>` is built
+from literals and readonly contract properties only (no method parameter, local,
+mutable property or other `groth16PublicInput`). Each slot is looked at on its
+own, so a pin on one and an assert on another work together. `!=`, `<`, a
+conjunct of `&&`, a check inside an `if` or loop and a check in a private helper
+do not count. The typecheck enforces this for `--source` (and
+`runar.CompileCheck`, which has no vk.json, so a method that needs pins fails
+there; `runar.CompileCheckWithGroth16VK(path, vkPath)` runs the same frontend
+check with the vk.json and accepts it, as `--groth16-wa-vk` does), and stack
+lowering enforces it again for `--ir`.
+
+These are the slots that SP1's own verifier (`SP1VerifierGroth16.sol`) fixes,
+next to the output digest:
+
+- Slot 0 is the program verifying-key hash, the only input that names the
+  program. The Groth16 key itself is shared by every SP1 program, so with slot 0
+  open a proof of any program counts.
+- Slot 2 is the exit code and must be 0. With slot 2 open a run of the program
+  that failed counts.
+- Slot 3 is the vk root. It says which set of recursion programs the proof was
+  built with, and the circuit does not compare it with SP1's own set. With slot
+  3 open, someone who builds a proof with their own set can claim any program
+  and any output. The right value is the constant `VK_ROOT()` of the
+  `SP1VerifierGroth16.sol` of your SP1 version; for v6.0.0 it is
+  `0x008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670`
+  (`succinctlabs/sp1-contracts`, `contracts/src/v6.0.0`). Put it in the vk.json
+  or in the source, not in a constructor argument: it belongs to the SP1
+  version, not to a deployment, and a typo in an argument locks that output for
+  good. In Go source it does not fit `runar.Bigint`, so write it as
+  `runar.Bin2Num(runar.ByteString("\x70\x86..."))`, least significant byte
+  first; `integration/go/contracts/StatelessGroth16WA.runar.go` has the full
+  constant.
+
+The compiler checks that the three slots are fixed, not that the values are
+right. Two slots are left to you:
+
+- Slot 1 is the digest of the values the program committed. If the method uses
+  values the proof is meant to vouch for, such as a new state root, compare
+  `groth16PublicInput(1)` with the digest of those values.
+- Slot 4, the proof nonce, is not checked by SP1's verifier either.
+
+Pins make the script smaller than asserts do.
 
 The emitted artifact has `groth16WA.numPubInputs`, `groth16WA.vkDigest` and
 `groth16WA.publicInputs` fields so downstream consumers can sanity-check

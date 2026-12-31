@@ -49,6 +49,7 @@ pub const P2PKH = struct {
 - Set `pub const Contract = runar.SmartContract;` for stateless contracts.
 - Set `pub const Contract = runar.StatefulSmartContract;` for stateful contracts.
 - Contract properties are plain Zig struct fields.
+- The `Contract` line is required, and the file holds the import, one contract struct, and nothing else. A helper struct, a second contract struct, a `test` block and any other top-level source are refused.
 
 ### Properties
 
@@ -85,6 +86,16 @@ The refusal covers `ByteString` and every subtype (`PubKey`, `Sig`, `Addr`,
 ...`, at the literal's opening quote. Still legal: the empty string `""` (zero
 bytes either way) and the opcode body of `runar.asm("51", 0, 1)`, which is not a
 ByteString value.
+
+A backslash escape in the argument of `runar.hexToBytes` is refused. Write the hex
+digits themselves.
+
+### Bitwise operators
+
+Zig gives `&`, `^` and `|` one precedence level; Rúnar's other surfaces bind `&`
+tighter than `^`, and `^` tighter than `|`. A mix that the two readings group
+differently is **refused**: `a | b ^ c`, `a | b & c` and `a ^ b & c` need
+parentheses.
 
 ### Constructor
 
@@ -136,14 +147,14 @@ The parser strips the namespace and lowers these to the standard builtin names u
 Supported:
 
 - `if { ... } else { ... }`
-- bounded `for` loops in the supported compiler subset
+- counted loops written as `var i: i64 = 0; while (i < N) : (i += 1) { ... }` (or `-=` with `>` / `>=`), with a literal bound and a unit step. The declaration must be directly before the `while`; a statement between them is refused
 - local `const` and `var` (a `const` local cannot be reassigned: the compiler refuses `Cannot assign to 'x' because it is a constant.`; use `var`)
 - assignments and compound assignments
 
 Unsupported or intentionally narrow:
 
 - arbitrary Zig metaprogramming
-- `while` loops for contracts
+- `for` loops, and any `while` other than the counted shape above
 - general-purpose library imports
 - unrestricted pointer manipulation
 
@@ -230,6 +241,8 @@ See the repo examples under:
 - `examples/zig/sphincs-wallet/SPHINCSWallet.runar.zig`
 
 Compiler-specific notes and benchmark commands live in `compilers/zig/README.md`.
+
+A native test of a contract is built from the copy that `scriptOperators()` in `packages/runar-zig/build.zig` writes, so that the operators follow Script. See the [runar-zig README](../../packages/runar-zig/README.md#13-testing).
 
 Native Zig testing commands:
 

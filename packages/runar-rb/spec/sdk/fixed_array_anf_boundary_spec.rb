@@ -54,6 +54,7 @@ RSpec.describe 'FixedArray state across the ANF-interpreter boundary' do
   # The 32-byte state section after the final OP_RETURN of a locking script.
   def state_tail_hex(script_hex)
     nibbles = 4 * 8 * 2
+    script_hex = script_hex[0...-64] # the hidden 32-byte `_spentOutpointHash` is last
     expect(script_hex.length).to be > nibbles + 2
     sep = script_hex[-(nibbles + 2), 2]
     expect(sep).to eq('6a')

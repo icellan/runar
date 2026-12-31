@@ -311,8 +311,31 @@ def _branch_depth_findings(
     return findings
 
 
+def _split_at_top_level_return(
+    opcodes: List[ParsedOpcode],
+) -> Tuple[List[ParsedOpcode], List[ParsedOpcode]]:
+    """Split the script at a top-level OP_RETURN, which ends execution: what
+    follows is data the parser read as opcodes (spec §7.1).
+
+    The depth rule is the one Bitcoin SV nodes chunk a script by. The data
+    keeps no control-flow opcode, so it can follow any path's opcodes and be
+    reported as unreachable.
+    """
+    depth = 0
+    for i, op in enumerate(opcodes):
+        if op.opcode == 0x6A and depth == 0:
+            data = [o for o in opcodes[i + 1:] if o.opcode not in _BRANCH_MARKERS]
+            return opcodes[: i + 1], data
+        if 0x63 <= op.opcode <= 0x66:  # OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF
+            depth += 1
+        elif op.opcode == 0x68:
+            depth -= 1
+    return opcodes, []
+
+
 def analyze_paths(opcodes: List[ParsedOpcode]) -> PathAnalysisResult:
     """Path enumeration + per-path analysis (spec §7)."""
+    opcodes, data = _split_at_top_level_return(opcodes)
     structural_findings: List[Finding] = []
     completed, branch_findings = _match_branches(opcodes)
     structural_findings.extend(branch_findings)
@@ -332,7 +355,7 @@ def analyze_paths(opcodes: List[ParsedOpcode]) -> PathAnalysisResult:
         # Linear single path.
         # Strip IF/NOTIF/ELSE/ENDIF (defensive — none should be present).
         collected = [op for op in opcodes if op.opcode not in _BRANCH_MARKERS]
-        linear = analyze_stack_linear(collected, initial_depth=0)
+        linear = analyze_stack_linear(collected + data, initial_depth=0)
 
         # Per-path findings get path="linear (no branches)".
         desc = "linear (no branches)"
@@ -403,7 +426,7 @@ def analyze_paths(opcodes: List[ParsedOpcode]) -> PathAnalysisResult:
             ]
             desc = _path_description(choices, if_opcodes)
             collected = _collect_path_opcodes(opcodes, choices)
-            linear = analyze_stack_linear(collected, initial_depth=0)
+            linear = analyze_stack_linear(collected + data, initial_depth=0)
 
             for f in linear.findings:
                 f.path = desc

@@ -33,7 +33,9 @@ def test_finalize_op_count():
     ops: list[StackOp] = []
     emit_sha256_finalize(ops.append)
     # GK-BUG-013: 63946 -> 63947 (the dropped 9th byte became <00> OP_EQUALVERIFY).
-    assert len(ops) == 63947
+    # F-0389: 63947 -> 63966 (msgBitLen - 8*len(remaining) must be a non-negative
+    # multiple of 512, 19 ops).
+    assert len(ops) == 63966
 
 
 # ---------------------------------------------------------------------------
@@ -105,14 +107,23 @@ def test_compress_emits_to_hex_with_known_prefix():
 
 
 def test_finalize_emits_the_sign_byte_check_as_a_one_byte_push():
-    # GK-BUG-013: <9> NUM2BIN <8> SPLIT <00> EQUALVERIFY <4> SPLIT. The 0x00
+    # GK-BUG-013: <9> NUM2BIN <8> SPLIT <00> EQUALVERIFY. The 0x00
     # must be the one-byte push 01 00 -- OP_0 would push the EMPTY string and
     # the equality would refuse every honest length.
     ops: list[StackOp] = []
     emit_sha256_finalize(ops.append)
     method = StackMethod(name="run", ops=ops, max_stack_depth=0)
     res = emit_method(method)
-    assert res.script_hex[:18] == "5980587f010088547f"
+    assert res.script_hex[:14] == "5980587f010088"
+
+
+def test_finalize_checks_the_bit_length_against_the_tail():
+    # F-0389: DUP <00> CAT BIN2NUM <2> PICK SIZE NIP <8> MUL SUB, then the
+    # difference must be >= 0 and a multiple of 512, before <4> SPLIT.
+    ops: list[StackOp] = []
+    emit_sha256_finalize(ops.append)
+    res = emit_method(StackMethod(name="run", ops=ops, max_stack_depth=0))
+    assert res.script_hex[14:62] == "7601007e81527982775895947600a269020002979169547f"
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 //! contract calls under `cargo test`) must apply the compiled script's operand
 //! gates — `ec_add` / `ec_negate`: 64 bytes and x, y < p (R-117); `ec_mul`:
 //! on-curve or the all-zero identity O (R-157); `ec_point_x` / `ec_point_y` /
-//! `ec_encode_compressed`: width only — and accept exactly what the script
+//! `ec_encode_compressed`: as `ec_add` (F-0044) — and accept exactly what the script
 //! accepts (off-curve operands of `ec_add` / `ec_negate` included).
 //!
 //! Oracle: `packages/runar-zig/src/fixtures/n111-ec-operand-gates-onchain.json`,

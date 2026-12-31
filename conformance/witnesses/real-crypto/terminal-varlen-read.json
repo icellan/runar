@@ -15,7 +15,10 @@
       "expect": "accept",
       "note": "message -> deadbeef",
       "expectedState": {
-        "message": "0xdeadbeef"
+        "message": "0xdeadbeef",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -28,9 +31,7 @@
       ],
       "expect": "accept",
       "note": "len(message)=4 > minLen 2",
-      "expectedState": {
-        "message": "0xdeadbeef"
-      }
+      "noContinuation": true
     },
     {
       "method": "post",
@@ -52,9 +53,7 @@
       ],
       "expect": "accept",
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so a 128-byte message (4c 80) read as length 0 and reveal(127) failed on the owner's own state. Now len(message)=128 > 127",
-      "expectedState": {
-        "message": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-      }
+      "noContinuation": true
     },
     {
       "method": "reveal",
@@ -78,9 +77,7 @@
       ],
       "expect": "accept",
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so a 129-byte message (4c 81) read as -1 and OP_SPLIT aborted. Now len(message)=129 > 128",
-      "expectedState": {
-        "message": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-      }
+      "noContinuation": true
     },
     {
       "method": "reveal",
@@ -92,13 +89,11 @@
       ],
       "expect": "accept",
       "note": "N-044: a 256-byte message takes the PUSHDATA2 frame (4d 00 01); len(message)=256 > 255",
-      "expectedState": {
-        "message": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-      }
+      "noContinuation": true
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "f5203822ef54703c1456af0310082ed82cb14b826fc2125a0b502f1dcd016f84",
-    "expected-ir.json": "2d35bd70a1720d3513ceb2d630c909c686a811d5e5760bc33f82ec257a40efbe"
+    "expected-script.hex": "5b45a7c3363149c8276ee12b1924d4cc045fa9a9ef43a9a3090538c15aaac120",
+    "expected-ir.json": "e7f1216ee5c68fd8daf159078373d33975d16fe83f718dec8c9aa2e48ed13864"
   }
 }

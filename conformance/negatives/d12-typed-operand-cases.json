@@ -58,13 +58,13 @@
     {
       "name": "f1-unresolved-operand-equality",
       "file": "UnresolvedEq.runar.ts",
-      "src": "import { SmartContract, assert, ByteString } from 'runar-lang';\nclass UnresolvedEq extends SmartContract {\n  constructor() { super(); }\n  public unlock(a: ByteString, b: ByteString) { assert(a[0n] === b); }\n}\n",
+      "src": "import { SmartContract, assert, ByteString } from 'runar-lang';\nclass UnresolvedEq extends SmartContract {\n  constructor() { super(); }\n  public unlock(b: ByteString) { assert(_ === b); }\n}\n",
       "error": "Cannot resolve the operand types of '==='"
     },
     {
       "name": "f1-unresolved-operand-inequality",
       "file": "UnresolvedNe.runar.ts",
-      "src": "import { SmartContract, assert, ByteString } from 'runar-lang';\nclass UnresolvedNe extends SmartContract {\n  constructor() { super(); }\n  public unlock(a: ByteString) { assert(a[0n] !== 5n); }\n}\n",
+      "src": "import { SmartContract, assert, ByteString } from 'runar-lang';\nclass UnresolvedNe extends SmartContract {\n  constructor() { super(); }\n  public unlock(a: ByteString) { assert(_ !== 5n); }\n}\n",
       "error": "Cannot resolve the operand types of '!=='"
     },
     {

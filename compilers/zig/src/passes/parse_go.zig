@@ -29,6 +29,7 @@ const int_literal = @import("int_literal.zig");
 const types = @import("../ir/types.zig");
 const operand_loc = @import("operand_loc.zig");
 const loop_condition = @import("loop_condition.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const identifier_collision = @import("identifier_collision.zig");
 const builtin_arity = @import("../ir/builtin_arity.zig");
 
@@ -83,6 +84,17 @@ const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go 
 const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
 /// F-0742 -- every tier's .runar.go parser emits this verbatim (second, first).
 const go_second_base_fmt = "a second Rúnar base embedding 'runar.{s}' (after 'runar.{s}'); a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0273 -- every tier's .runar.go parser emits this verbatim.
+const go_embedded_field = "embedded field in a contract struct is not supported in .runar.go source; embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar";
+/// F-0273 -- every tier's .runar.go parser emits this verbatim.
+const go_pointer_base_fmt = "pointer embedding '*runar.{s}' is not supported in .runar.go source; embed the base by value: runar.{s}";
+/// F-0271 / F-0278 / F-0280 -- the type of an array composite literal is checked
+/// against its elements, then dropped (`array_literal` holds the elements only).
+/// Every tier's .runar.go parser emits these verbatim (TS reference:
+/// goArrayLiteral*Message in 01-parse-go.ts).
+const go_array_literal_count_fmt = "array literal type declares length {s} but the literal lists {d}; list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)";
+const go_array_literal_nesting_msg = "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal";
+const go_array_literal_element_type_fmt = "unsupported array literal element type '{s}' in .runar.go source";
 /// F-0743 -- every tier's .runar.go parser emits this verbatim.
 const go_else_newline_msg = "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source (Go ends the if statement at a line break or ';')";
 /// F-0272 -- every tier's .runar.go parser emits this verbatim.
@@ -107,9 +119,8 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
-    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-    // allowed on this surface).
-    if (input_limits.separatorGuardErrors(allocator, source)) |errs| {
+    // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
     var parser = Parser.init(allocator, source, file_name);
@@ -226,20 +237,15 @@ fn collectGoDirectives(allocator: Allocator, source: []const u8) []GoDirective {
     return out.items;
 }
 
-/// N-093: the value of the `runar:"..."` key of a Go struct tag (the key must
-/// start the tag or follow whitespace), or null when the tag has no such key.
-/// Mirrors the TS reference's `/(?:^|\s)runar:"([^"]*)"/`.
+/// N-093: the value of a contract field's struct tag, or null when the tag is
+/// anything but one `runar:"..."` key.
+/// Mirrors the TS reference's `/^\s*runar:"([^"]*)"\s*$/`.
 fn goRunarTagValue(tag: []const u8) ?[]const u8 {
     const key = "runar:\"";
-    var from: usize = 0;
-    while (std.mem.indexOfPos(u8, tag, from, key)) |pos| {
-        from = pos + 1;
-        if (pos > 0 and !std.ascii.isWhitespace(tag[pos - 1])) continue;
-        const start = pos + key.len;
-        const end = std.mem.indexOfScalarPos(u8, tag, start, '"') orelse return null;
-        return tag[start..end];
-    }
-    return null;
+    const t = std.mem.trim(u8, tag, " \t\r\n");
+    if (t.len <= key.len or !std.mem.startsWith(u8, t, key) or t[t.len - 1] != '"') return null;
+    const value = t[key.len .. t.len - 1];
+    return if (std.mem.indexOfScalar(u8, value, '"') == null) value else null;
 }
 
 // ============================================================================
@@ -1167,6 +1173,11 @@ const Parser = struct {
         self.errors.append(self.allocator, f) catch {};
     }
 
+    fn addErrorAtLoc(self: *Parser, loc: types.SourceLocation, msg: []const u8) void {
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     /// Source location of the current token, in the AST's **1-based line /
     /// 1-based column** convention (the same convention `file:line:col`
     /// diagnostics use). `codegen/emit.zig#recordSourceMapping` performs the
@@ -1314,9 +1325,12 @@ const Parser = struct {
                 if (self.parseFuncDecl()) |f| {
                     funcs.append(self.allocator, f) catch {};
                 }
-            } else {
-                // Skip unknown top-level tokens
+            } else if (self.checkIdent("const") or self.checkIdent("var")) {
+                self.skipIgnoredDecl(self.bump());
+            } else if (self.current.kind == .semicolon) {
                 _ = self.bump();
+            } else {
+                self.refuseNonDeclaration();
             }
         }
         self.reportStrayDirectives();
@@ -1346,26 +1360,30 @@ const Parser = struct {
                 // function.
                 continue;
             }
+            if (std.mem.eql(u8, f.method.name, "init") and !std.mem.eql(u8, f.go_name, "init") and f.method.params.len == 0) {
+                self.addErrorAtLoc(f.method.source_loc orelse self.currentSourceLoc(), constructor_writes.INIT_EXPORTED_MESSAGE);
+                continue;
+            }
             methods.append(self.allocator, f.method) catch {};
         }
 
         // Process init() method: extract property initializers
         var final_methods: std.ArrayListUnmanaged(MethodNode) = .empty;
         for (methods.items) |m| {
-            if (std.mem.eql(u8, m.name, "init") and m.params.len == 0 and !m.is_public) {
+            if (std.mem.eql(u8, m.name, "init") and m.params.len == 0) {
                 // Extract property assignments as initializers
                 for (m.body) |stmt| {
-                    switch (stmt) {
-                        .assign => |assign| {
-                            for (properties.items, 0..) |prop, i| {
+                    const applied = switch (stmt) {
+                        .assign => |assign| assign.target_is_property and assign.index_target == null and
+                            for (properties.items) |*prop| {
                                 if (std.mem.eql(u8, prop.name, assign.target)) {
-                                    properties.items[i].initializer = assign.value;
-                                    break;
+                                    prop.initializer = assign.value;
+                                    break true;
                                 }
-                            }
-                        },
-                        else => {},
-                    }
+                            } else false,
+                        else => false,
+                    };
+                    if (!applied) self.addErrorAtLoc(input_limits.stmtLoc(stmt) orelse self.currentSourceLoc(), constructor_writes.INIT_STATEMENT_MESSAGE);
                 }
             } else {
                 final_methods.append(self.allocator, m) catch {};
@@ -1421,6 +1439,7 @@ const Parser = struct {
         _ = self.bump(); // consume 'package'
         // Consume package name
         if (self.current.kind == .ident) _ = self.bump();
+        while (self.current.kind == .semicolon) _ = self.bump();
     }
 
     fn skipImportDecl(self: *Parser) void {
@@ -1435,11 +1454,12 @@ const Parser = struct {
                     _ = self.bump();
                 }
                 if (self.current.kind == .rparen) _ = self.bump();
-            } else if (self.current.kind == .ident) {
+            } else if (self.current.kind == .ident or self.current.kind == .dot) {
                 // import alias "path"
                 _ = self.bump(); // alias
                 if (self.current.kind == .string_literal) _ = self.bump();
             }
+            while (self.current.kind == .semicolon) _ = self.bump();
         }
     }
 
@@ -1454,11 +1474,128 @@ const Parser = struct {
         struct_loc: types.SourceLocation = .{ .file = "", .line = 0, .column = 0 },
     };
 
+    /// F-0273: the base at `*runar.<base>`, or null. Looks ahead on a copy of
+    /// the tokenizer.
+    fn pointerBase(self: *const Parser) ?[]const u8 {
+        if (self.current.kind != .star) return null;
+        var ahead = self.tokenizer;
+        const pkg = ahead.next();
+        if (pkg.kind != .ident or !std.mem.eql(u8, pkg.text, "runar")) return null;
+        if (ahead.next().kind != .dot) return null;
+        const base = ahead.next();
+        if (base.kind != .ident) return null;
+        for ([_][]const u8{ "SmartContract", "StatefulSmartContract", "UnsafeSmartContract" }) |b| {
+            if (std.mem.eql(u8, base.text, b)) return b;
+        }
+        return null;
+    }
+
+    /// Whether Go puts a `;` at the line break before `toks[i]`.
+    fn breaksAt(toks: []const Token, i: usize) bool {
+        if (toks[i].line <= toks[i - 1].line) return false;
+        return switch (toks[i - 1].kind) {
+            .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+            else => false,
+        };
+    }
+
+    fn endsFieldAt(toks: []const Token, i: usize) bool {
+        return switch (toks[i].kind) {
+            .eof, .semicolon, .rbrace, .string_literal, .backtick_string => true,
+            else => breaksAt(toks, i),
+        };
+    }
+
+    fn isBaseAt(toks: []const Token, i: usize) bool {
+        if (i + 2 >= toks.len or toks[i].kind != .ident or !std.mem.eql(u8, toks[i].text, "runar")) return false;
+        if (toks[i + 1].kind != .dot or toks[i + 2].kind != .ident) return false;
+        for ([_][]const u8{ "SmartContract", "StatefulSmartContract", "UnsafeSmartContract" }) |b| {
+            if (std.mem.eql(u8, toks[i + 2].text, b)) return true;
+        }
+        return false;
+    }
+
+    /// F-0273: refuse every embedded field of a contract struct that is not
+    /// exactly `runar.<Base>` by value. A stateful base under a second import
+    /// name compiled as a stateless contract. The parser is at the first token
+    /// of the body and does not move: the body is read on a copy of the
+    /// tokenizer. A struct without a base is left alone: it is not the contract
+    /// (F-010).
+    fn refuseOtherEmbeds(self: *Parser) void {
+        var body: std.ArrayListUnmanaged(Token) = .empty;
+        var ahead = self.tokenizer;
+        var t = self.current;
+        var nesting: usize = 0;
+        while (t.kind != .eof) : (t = ahead.next()) {
+            if (t.kind == .lbrace) nesting += 1;
+            if (t.kind == .rbrace) {
+                if (nesting == 0) break;
+                nesting -= 1;
+            }
+            body.append(self.allocator, t) catch return;
+        }
+        // The list always ends in an `eof`, which no scan below passes.
+        t.kind = .eof;
+        body.append(self.allocator, t) catch return;
+        const toks = body.items;
+
+        var refused: std.ArrayListUnmanaged(Token) = .empty;
+        var has_base = false;
+        var i: usize = 0;
+        while (toks[i].kind != .rbrace and toks[i].kind != .eof) {
+            if (toks[i].kind == .semicolon) {
+                i += 1;
+                continue;
+            }
+            var embedded = true; // or no field at all
+            if (toks[i].kind == .string_literal or toks[i].kind == .backtick_string) {
+                embedded = false; // the tag of an embedded base
+            } else if (toks[i].kind == .star and isBaseAt(toks, i + 1)) {
+                has_base = true;
+                embedded = false; // go_pointer_base_fmt
+            } else if (toks[i].kind == .ident and toks[i + 1].kind == .dot) {
+                const base = isBaseAt(toks, i);
+                has_base = has_base or base;
+                embedded = !base or !endsFieldAt(toks, i + 3);
+            } else if (toks[i].kind == .ident) {
+                // `Name[int]` is embedded, `Name [2]int` is not.
+                var end = i + 1;
+                if (toks[end].kind == .lbracket and !breaksAt(toks, end)) {
+                    while (toks[end].kind != .rbracket and toks[end].kind != .rbrace and toks[end].kind != .eof) end += 1;
+                    if (toks[end].kind == .rbracket) end += 1;
+                }
+                embedded = endsFieldAt(toks, end);
+            }
+            if (embedded) refused.append(self.allocator, toks[i]) catch return;
+            var depth: i64 = 0;
+            while (toks[i].kind != .eof) {
+                if (embedded and isBaseAt(toks, i)) has_base = true; // `(runar.<Base>)`
+                switch (toks[i].kind) {
+                    .lparen, .lbracket, .lbrace => depth += 1,
+                    .rparen, .rbracket, .rbrace => depth -= 1,
+                    else => {},
+                }
+                i += 1;
+                if (depth > 0) continue;
+                if (toks[i].kind == .semicolon or toks[i].kind == .rbrace or toks[i].kind == .eof or breaksAt(toks, i)) break;
+            }
+        }
+        if (!has_base) return;
+        for (refused.items) |r| {
+            const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, r.line, lex_diag.diagCol(r.col), go_embedded_field }) catch return;
+            self.errors.append(self.allocator, f) catch {};
+        }
+    }
+
     fn parseTypeDecl(self: *Parser) TypeDeclResult {
         const empty = TypeDeclResult{ .found = false, .name = "", .parent_class = .smart_contract, .properties = &.{} };
 
-        _ = self.bump(); // consume 'type'
+        const type_tok = self.bump(); // consume 'type'
 
+        if (self.current.kind == .lparen) {
+            self.skipIgnoredDecl(type_tok);
+            return empty;
+        }
         if (self.current.kind != .ident) {
             self.addError("expected type name after 'type'");
             return empty;
@@ -1467,12 +1604,13 @@ const Parser = struct {
 
         if (!self.checkIdent("struct")) {
             // Not a struct declaration; skip to end
-            self.skipToEndOfDecl();
+            self.skipIgnoredDecl(type_tok);
             return empty;
         }
         const struct_loc = self.tokenSourceLoc(self.bump()); // consume 'struct'
 
         if (self.expect(.lbrace) == null) return empty;
+        self.refuseOtherEmbeds();
 
         var parent_class: ParentClass = .smart_contract;
         var found_parent = false;
@@ -1482,6 +1620,11 @@ const Parser = struct {
 
         // Parse struct fields
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
+            // F-0256: an unclosed struct must not take the next method with it.
+            if (self.startsFuncDecl()) {
+                self.refuseUnfinishedDecl(type_tok);
+                return empty;
+            }
             // Check for embedded parent class: runar.SmartContract or runar.StatefulSmartContract
             if (self.checkIdent("runar") and self.tokenizer.peek() == '.') {
                 const embed_tok = self.bump(); // consume 'runar'
@@ -1510,6 +1653,22 @@ const Parser = struct {
                 continue;
             }
 
+            // F-0273: a pointer embedding of a base is refused, not read as the
+            // base with its `*` skipped. It counts as the base from here on, so
+            // the refusal is the only diagnostic for it.
+            if (self.pointerBase()) |base| {
+                self.addErrorFmt(go_pointer_base_fmt, .{ base, base });
+                parent_class = if (std.mem.eql(u8, base, "SmartContract"))
+                    .smart_contract
+                else if (std.mem.eql(u8, base, "StatefulSmartContract"))
+                    .stateful_smart_contract
+                else
+                    .unsafe_smart_contract;
+                found_parent = true;
+                for (0..4) |_| _ = self.bump();
+                continue;
+            }
+
             // Parse property: FieldName Type [`runar:"readonly"`]
             if (self.current.kind != .ident) {
                 _ = self.bump();
@@ -1529,16 +1688,33 @@ const Parser = struct {
             // spelling of the `@embedAlways` directive — in any order.
             var is_readonly = false;
             var embed_always = false;
-            if (self.current.kind == .backtick_string) {
-                const tag = self.bump().text;
+            // F-0425: any other tag is refused. A misspelled key or option
+            // used to be dropped, which made the field mutable state.
+            if (self.current.kind == .string_literal) {
+                // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                self.addError("unsupported struct tag: a contract field's tag must be written in backquotes");
+                _ = self.bump();
+            } else if (self.current.kind == .backtick_string) {
+                const tag = self.current.text;
+                var known = false;
                 if (goRunarTagValue(tag)) |value| {
+                    known = true;
+                    // `runar:""` spells a mutable field.
+                    const no_options = std.mem.trim(u8, value, " \t\r\n").len == 0;
                     var opts = std.mem.splitScalar(u8, value, ',');
                     while (opts.next()) |raw_opt| {
                         const opt = std.mem.trim(u8, raw_opt, " \t\r\n");
-                        if (std.mem.eql(u8, opt, "readonly")) is_readonly = true;
-                        if (std.mem.eql(u8, opt, "embedAlways")) embed_always = true;
+                        if (std.mem.eql(u8, opt, "readonly")) {
+                            is_readonly = true;
+                        } else if (std.mem.eql(u8, opt, "embedAlways")) {
+                            embed_always = true;
+                        } else if (!no_options) {
+                            known = false;
+                        }
                     }
                 }
+                if (!known) self.addErrorFmt("unsupported struct tag `{s}` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)", .{tag});
+                _ = self.bump();
             }
 
             // For SmartContract (and UnsafeSmartContract), all properties are readonly
@@ -1557,6 +1733,7 @@ const Parser = struct {
                 .fixed_array_element = parsed_type.fixed_array_element,
                 .fixed_array_nested_length = parsed_type.fixed_array_nested_length,
                 .fixed_array_leaf = parsed_type.fixed_array_leaf,
+                .fixed_array_deeper_lengths = parsed_type.fixed_array_deeper_lengths,
                 .fixed_array_depth = parsed_type.fixed_array_depth,
             }) catch {};
         }
@@ -1574,6 +1751,75 @@ const Parser = struct {
             .properties = properties.items,
             .struct_loc = struct_loc,
         };
+    }
+
+    /// F-0256: consume the rest of one package-scope `const` / `var` /
+    /// non-contract `type` declaration (`first` is its keyword), up to a `;`
+    /// or a line break where Go inserts one. A declaration that starts inside
+    /// it means that it is unfinished: that is refused, or the declaration
+    /// would vanish with it.
+    fn skipIgnoredDecl(self: *Parser, first: Token) void {
+        var prev: ?Token = null; // null at the keyword
+        var depth: usize = 0;
+        while (true) {
+            const t = self.current;
+            const complete = if (prev) |p| switch (p.kind) {
+                .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+                else => false,
+            } else false;
+            if (depth == 0 and complete and t.line > prev.?.line) return;
+            const closes = t.kind == .rparen or t.kind == .rbracket or t.kind == .rbrace;
+            if (t.kind == .eof or (depth == 0 and (closes or t.kind == .semicolon))) {
+                if (depth > 0 or !complete) self.refuseUnfinishedDecl(first);
+                return;
+            }
+            if (self.startsFuncDecl() or (depth == 0 and (self.checkIdent("type") or self.checkIdent("const") or
+                self.checkIdent("var") or self.checkIdent("import") or self.checkIdent("package"))))
+            {
+                self.refuseUnfinishedDecl(first);
+                return;
+            }
+            if (t.kind == .lparen or t.kind == .lbracket or t.kind == .lbrace) {
+                depth += 1;
+            } else if (closes) depth -= 1;
+            prev = self.bump();
+        }
+    }
+
+    /// F-0256: at `func Name` or `func (...) Name(`, which only a declaration
+    /// has. Looks ahead on a copy of the tokenizer.
+    fn startsFuncDecl(self: *const Parser) bool {
+        if (!self.checkIdent("func")) return false;
+        var ahead = self.tokenizer;
+        var t = ahead.next();
+        if (t.kind != .lparen) return t.kind == .ident;
+        var depth: usize = 1;
+        while (depth > 0) {
+            t = ahead.next();
+            switch (t.kind) {
+                .eof => return false,
+                .lparen => depth += 1,
+                .rparen => depth -= 1,
+                else => {},
+            }
+        }
+        return ahead.next().kind == .ident and ahead.next().kind == .lparen;
+    }
+
+    fn refuseUnfinishedDecl(self: *Parser, first: Token) void {
+        const found = if (self.current.kind == .eof) "end of file" else self.current.text;
+        self.addErrorFmt("unexpected {s} in the {s} declaration at line {d}", .{ found, first.text, first.line });
+    }
+
+    /// F-0256: the current token begins no top-level declaration. Report it,
+    /// as go/parser does, and resume at the next one. It used to be skipped,
+    /// so a stray `}` ended a method early and the statements after it, a
+    /// signature check included, vanished.
+    fn refuseNonDeclaration(self: *Parser) void {
+        self.addErrorFmt("expected declaration, found {s}", .{self.current.text});
+        _ = self.bump();
+        while (self.current.kind != .eof and !self.checkIdent("func") and !self.checkIdent("type") and
+            !self.checkIdent("const") and !self.checkIdent("var")) _ = self.bump();
     }
 
     fn skipToEndOfDecl(self: *Parser) void {
@@ -1605,6 +1851,7 @@ const Parser = struct {
         fixed_array_nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         fixed_array_leaf: RunarType = .unknown,
+        fixed_array_deeper_lengths: []const u32 = &.{},
         /// F-0034: FixedArray nesting depth (see PropertyNode).
         fixed_array_depth: u32 = 0,
     };
@@ -1647,9 +1894,15 @@ const Parser = struct {
             // needs to recursively expand into a 2-D synthetic grid.
             var nested: u32 = 0;
             var leaf: RunarType = .unknown;
+            var deeper: []const u32 = &.{};
             if (inner.type_info == .fixed_array) {
                 nested = inner.fixed_array_length;
                 leaf = inner.fixed_array_element;
+                // F-0210: three or more levels.
+                if (inner.fixed_array_element == .fixed_array) {
+                    leaf = inner.fixed_array_leaf;
+                    deeper = types.prependDeeperLength(self.allocator, inner.fixed_array_nested_length, inner.fixed_array_deeper_lengths);
+                }
             }
             return .{
                 .type_info = .fixed_array,
@@ -1658,6 +1911,7 @@ const Parser = struct {
                 .fixed_array_element = inner.type_info,
                 .fixed_array_nested_length = nested,
                 .fixed_array_leaf = leaf,
+                .fixed_array_deeper_lengths = deeper,
                 .fixed_array_depth = 1 + inner.fixed_array_depth,
             };
         }
@@ -2382,8 +2636,14 @@ const Parser = struct {
         // Short variable declaration: name := value
         // We detect this post-hoc: if expr is an identifier and next is :=
         if (self.current.kind == .colon_assign) {
+            // F-0718: only a name may stand on the left. `(y) := x` and
+            // `runar.Abs := x` parse to an identifier too, so check that the
+            // left side was exactly one token.
+            const one_token = if (self.prev) |p| p.line == target_tok.line and p.col == target_tok.col else false;
+            if (!one_token) self.addError("the left side of := must be an identifier");
             _ = self.bump(); // consume ':='
             const rhs = self.parseExpression() orelse return null;
+            if (!one_token) return null;
             // Extract the variable name from the LHS identifier
             switch (expr) {
                 .identifier => |id| {
@@ -2438,6 +2698,19 @@ const Parser = struct {
         }
 
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
+    }
+
+    /// F-0254: a source-level `this` is not the receiver of this method.
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or next == .plus_plus or next == .minus_minus or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
@@ -2765,6 +3038,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2882,6 +3156,7 @@ const Parser = struct {
                                 expr = .{ .identifier = mapGoBuiltinCamel(self.allocator, member) };
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = goToCamelCase(self.allocator, member) } };
+                                if (std.mem.eql(u8, id, "this")) self.refuseBareThisTarget(expr, start_loc);
                             }
                         },
                         else => {
@@ -3008,17 +3283,28 @@ const Parser = struct {
     }
 
     fn parseArrayLiteral(self: *Parser) ?Expression {
+        const open_loc = self.tokenSourceLoc(self.current);
         _ = self.expect(.lbracket);
         // Go composite literal form: `[N]T{a, b, c}` or `[N][M]T{...}`.
-        // The `[N]T` shape is parsed and discarded — the array literal AST node
-        // tracks elements only; the field's type already records the FixedArray
-        // shape, so expand_fixed_arrays has everything it needs.
+        // The array literal AST node tracks elements only, so the `[N]T` shape
+        // is checked against them here and then discarded.
         if (self.current.kind == .number) {
-            _ = self.bump(); // consume N
+            // The declared lengths, outermost first (decimal text; null: `[]`).
+            var dims: std.ArrayListUnmanaged(?[]const u8) = .empty;
+            dims.append(self.allocator, self.bump().text) catch return null; // consume N
             _ = self.expect(.rbracket);
             // Element type: `[M]T`, `runar.X`, or plain ident
-            self.skipCompositeLiteralType();
-            return self.parseCompositeLiteralBody();
+            const elem_type = self.parseCompositeLiteralType(&dims) orelse return null;
+            const lit = self.parseCompositeLiteralBody() orelse return null;
+            const bare = if (std.mem.startsWith(u8, elem_type, "runar.")) elem_type["runar.".len..] else elem_type;
+            // `int64` and `bool` are Go's own; the runar package has neither.
+            const native = std.mem.eql(u8, bare, "int64") or std.mem.eql(u8, bare, "bool");
+            if (mapGoType(bare) == .unknown or (native and bare.len != elem_type.len)) {
+                self.addErrorAtLoc(open_loc, std.fmt.allocPrint(self.allocator, go_array_literal_element_type_fmt, .{elem_type}) catch return null);
+            } else if (self.arrayLiteralMismatch(lit.array_literal, dims.items)) |msg| {
+                self.addErrorAtLoc(open_loc, msg);
+            }
+            return lit;
         }
         // Fallback: legacy JS-style `[a, b, c]` literal.
         var elements: std.ArrayListUnmanaged(Expression) = .empty;
@@ -3056,26 +3342,41 @@ const Parser = struct {
         return .{ .array_literal = elements.items };
     }
 
-    /// Skip the element type in a Go composite literal: `[M]T` (recursive),
-    /// `runar.X`, or plain ident. Stops just before `{`.
-    fn skipCompositeLiteralType(self: *Parser) void {
-        while (true) {
-            if (self.current.kind == .lbracket) {
-                _ = self.bump();
-                if (self.current.kind == .number) _ = self.bump();
-                _ = self.expect(.rbracket);
-                continue;
+    /// The first mismatch between a composite literal's elements and the lengths
+    /// its type declares, outermost first; null when there is none.
+    fn arrayLiteralMismatch(self: *Parser, elements: []const Expression, dims: []const ?[]const u8) ?[]const u8 {
+        if (dims[0]) |declared| {
+            const listed = std.fmt.allocPrint(self.allocator, "{d}", .{elements.len}) catch return go_array_literal_nesting_msg;
+            if (!std.mem.eql(u8, declared, listed)) {
+                return std.fmt.allocPrint(self.allocator, go_array_literal_count_fmt, .{ declared, elements.len }) catch go_array_literal_nesting_msg;
             }
-            if (self.current.kind == .ident) {
-                _ = self.bump();
-                if (self.current.kind == .dot) {
-                    _ = self.bump();
-                    if (self.current.kind == .ident) _ = self.bump();
-                }
-                return;
-            }
-            return;
         }
+        for (elements) |el| switch (el) {
+            .array_literal => |inner| {
+                if (dims.len == 1) return go_array_literal_nesting_msg;
+                if (self.arrayLiteralMismatch(inner, dims[1..])) |msg| return msg;
+            },
+            else => if (dims.len > 1) return go_array_literal_nesting_msg,
+        };
+        return null;
+    }
+
+    /// Consume the element type in a Go composite literal: `[M]T` (recursive;
+    /// each length is appended to `dims`), `runar.X`, or plain ident. Stops
+    /// just before `{` and returns the innermost type as spelled.
+    fn parseCompositeLiteralType(self: *Parser, dims: *std.ArrayListUnmanaged(?[]const u8)) ?[]const u8 {
+        while (self.current.kind == .lbracket) {
+            _ = self.bump();
+            const dim: ?[]const u8 = if (self.current.kind == .number) self.bump().text else null;
+            dims.append(self.allocator, dim) catch return null;
+            _ = self.expect(.rbracket);
+        }
+        if (self.current.kind != .ident) return "";
+        const name = self.bump().text;
+        if (self.current.kind != .dot) return name;
+        _ = self.bump();
+        const member = if (self.current.kind == .ident) self.bump().text else "";
+        return std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ name, member }) catch null;
     }
 
     // ---- Helpers ----
@@ -3820,6 +4121,20 @@ test "F-0274: a binding spelled true or false is refused" {
     try f0272ExpectError(comptime f0274Src("", "\tfalse := b\n\trunar.Assert(false)"), comptime f0274Msg("false"));
     try f0272ExpectError(comptime f0274Src("", "\tvar true runar.Bool = b\n\trunar.Assert(true)"), comptime f0274Msg("true"));
     try f0272ExpectError(comptime f0274Src("", "\tfor true := 0; true < 2; true++ {\n\t\trunar.Assert(b)\n\t}"), comptime f0274Msg("true"));
+}
+
+// F-0718 (CL-BUG-159): only a name may stand left of `:=`. A parenthesised name
+// and a `runar.` member parse to an identifier, so this tier declared a local
+// named after them.
+// Proves: each left side is refused. Does NOT prove: the other tiers (see
+// conformance/negatives/f0718-go-define-non-name-parity.test.ts).
+test "F-0718: a non-name left side of := is refused" {
+    const want = "the left side of := must be an identifier";
+    try f0272ExpectError(comptime f0274Src("", "\tc.K := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\t(y) := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\trunar.Abs := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\trunar.Bigint(y) := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\ta + 1 := a"), want);
 }
 
 test "F-0274: a parameter named True is an ordinary name" {

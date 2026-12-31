@@ -1,14 +1,15 @@
 """
 ConvergenceProof integration test -- stateless contract using EC point operations.
 
-The contract verifies that R_A - R_B = deltaO * G on secp256k1, proving two
-OPRF submissions share the same underlying token without revealing it.
+The contract verifies that R_A - R_B = deltaO * G on secp256k1. That two OPRF
+submissions share an underlying token follows only if the surrounding protocol
+guarantees where the two points and deltaO come from; see the contract header.
 
 We verify compilation, deployment, and spending (valid + invalid deltaO).
 """
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
     ec_mul_gen, encode_point, EC_N,
 )
@@ -45,10 +46,10 @@ class TestConvergenceProof:
         artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts")
         test_data = _generate_test_data()
 
-        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"]])
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
+
+        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"], wallet["pubKeyHex"]])
 
         txid, _ = contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
         assert txid
@@ -59,16 +60,16 @@ class TestConvergenceProof:
         artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts")
         test_data = _generate_test_data()
 
-        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"]])
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
+
+        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"], wallet["pubKeyHex"]])
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
         call_txid, _ = contract.call(
             "proveConvergence",
-            [test_data["deltaO"]],
+            [None, test_data["deltaO"]],
             provider, wallet["signer"],
         )
         assert call_txid
@@ -79,20 +80,18 @@ class TestConvergenceProof:
         artifact = compile_contract("examples/ts/convergence-proof/ConvergenceProof.runar.ts")
         test_data = _generate_test_data()
 
-        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"]])
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
 
+        contract = RunarContract(artifact, [test_data["rA"], test_data["rB"], wallet["pubKeyHex"]])
+
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
-        import pytest
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(delta):
             contract.call(
                 "proveConvergence",
-                [test_data["wrongDelta"]],
+                [None, delta],
                 provider, wallet["signer"],
             )
+
+        assert_only_change_rejected(provider, spend, bad=test_data["wrongDelta"], good=test_data["deltaO"])

@@ -16,7 +16,7 @@ import { describe, it, expect } from 'vitest';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 import { createHash } from 'crypto';
 
 // ---- Merkle tree helpers ----
@@ -180,7 +180,7 @@ describe('Merkle Proof Verification', () => {
   // ---- Unhappy path: on-chain rejection ----
 
   it('rejects wrong leaf on-chain', async () => {
-    const { proof } = sha256Tree.getProof(0);
+    const { proof, leaf } = sha256Tree.getProof(0);
     const wrongLeaf = sha256('ff');
     const artifact = compileSource(MERKLE_SHA256_SOURCE, 'MerkleSha256Test.runar.ts');
     const contract = new RunarContract(artifact, [sha256Tree.root]);
@@ -189,8 +189,8 @@ describe('Merkle Proof Verification', () => {
     const { signer } = await createFundedWallet(provider);
 
     await contract.deploy(provider, signer, {});
-    await expectNodeRejected(provider, () =>
-      contract.call('verify', [wrongLeaf, proof, 0n], provider, signer),
+    await expectOnlyChangeRejected(provider, { bad: wrongLeaf, good: leaf }, (leafHex) =>
+      contract.call('verify', [leafHex, proof, 0n], provider, signer),
     );
   });
 
@@ -204,8 +204,8 @@ describe('Merkle Proof Verification', () => {
 
     await contract.deploy(provider, signer, {});
     // Proof is for index 0, using it at index 1 should fail
-    await expectNodeRejected(provider, () =>
-      contract.call('verify', [leaf, proof, 1n], provider, signer),
+    await expectOnlyChangeRejected(provider, { bad: 1n, good: 0n }, (index) =>
+      contract.call('verify', [leaf, proof, index], provider, signer),
     );
   });
 
@@ -220,8 +220,8 @@ describe('Merkle Proof Verification', () => {
     const { signer } = await createFundedWallet(provider);
 
     await contract.deploy(provider, signer, {});
-    await expectNodeRejected(provider, () =>
-      contract.call('verify', [leaf, tampered, 5n], provider, signer),
+    await expectOnlyChangeRejected(provider, { bad: tampered, good: proof }, (siblings) =>
+      contract.call('verify', [leaf, siblings, 5n], provider, signer),
     );
   });
 });

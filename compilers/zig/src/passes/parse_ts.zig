@@ -423,8 +423,6 @@ const Tokenizer = struct {
                 _ = self.advance();
                 break :blk .{ .kind = .pipe_pipe, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else .{ .kind = .pipe, .text = t, .line = sl, .col = sc },
-            // `@` is a decorator, which the parser skips (N-214 leaves it).
-            '@' => .{ .kind = .ident, .text = t, .line = sl, .col = sc },
             else => self.unexpectedChar(start, sl, sc),
         };
     }
@@ -584,6 +582,16 @@ const Parser = struct {
     fn nextIsIdent(self: *Parser) bool {
         var probe = self.tokenizer;
         return probe.next().kind == .ident;
+    }
+
+    /// Whether a line break separates `current` from the last consumed token.
+    /// F-0218: TypeScript allows none before a postfix `++` / `--` or between
+    /// `return` and its value; there it ends the statement.
+    fn onNewLine(self: *const Parser) bool {
+        const start = self.prev_token_end;
+        const end = self.current.start;
+        if (start >= end or end > self.tokenizer.source.len) return false;
+        return std.mem.indexOfAny(u8, self.tokenizer.source[start..end], "\n\r") != null;
     }
 
     fn bump(self: *Parser) Token {
@@ -843,22 +851,6 @@ const Parser = struct {
         // is located (the TS reference reports the method declaration's start).
         const member_first_tok = self.current;
 
-        // Skip TypeScript decorators: @prop(), @method(), etc.
-        while (self.current.kind == .ident and self.current.text.len == 1 and self.current.text[0] == '@') {
-            _ = self.bump(); // consume '@'
-            if (self.current.kind == .ident) _ = self.bump(); // consume decorator name
-            // consume optional parenthesized arguments: (...)
-            if (self.current.kind == .lparen) {
-                _ = self.bump(); // consume '('
-                var paren_depth: u32 = 1;
-                while (paren_depth > 0 and self.current.kind != .eof) {
-                    if (self.current.kind == .lparen) paren_depth += 1;
-                    if (self.current.kind == .rparen) paren_depth -= 1;
-                    _ = self.bump();
-                }
-            }
-        }
-
         // Collect modifiers: public, private, protected, readonly
         var is_public = false;
         var is_readonly = false;
@@ -907,7 +899,9 @@ const Parser = struct {
             _ = self.bump();
             const accessor_name = self.bump().text;
             if (is_public) self.addErrorFmt(lex_diag.PUBLIC_ACCESSOR_FMT, .{accessor_name});
+            const start = self.current.start;
             self.skipAccessorRest(accessor_name);
+            if (!is_public and self.mayHoldCheck(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "accessor", accessor_name });
             return .none;
         }
 
@@ -956,10 +950,12 @@ const Parser = struct {
 
             // Optional initializer: = value
             var initializer: ?Expression = null;
+            const start = self.current.start;
             if (self.current.kind == .assign) {
                 _ = self.bump();
                 initializer = self.parseExpression();
             }
+            if (is_static and self.mayHoldCheck(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "static property", member_name });
             self.skipSemicolons();
 
             // Not a method: keep the pre-N-050 handling of a static member
@@ -992,7 +988,7 @@ const Parser = struct {
                 fa_elem = typeNodeToRunarType(inner);
                 if (inner == .fixed_array_type) {
                     fa_nested_len = inner.fixed_array_type.length;
-                    fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                    fa_leaf = types.fixedArrayLeaf(inner);
                 }
             }
 
@@ -1005,6 +1001,7 @@ const Parser = struct {
                 .fixed_array_element = fa_elem,
                 .fixed_array_nested_length = fa_nested_len,
                 .fixed_array_leaf = fa_leaf,
+                .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, type_node),
                 .fixed_array_depth = types.fixedArrayDepth(type_node),
                 .embed_always = embed_always,
                 // N-109: the spelled type name + the field-name token, for the
@@ -1076,6 +1073,44 @@ const Parser = struct {
             .rparen, .rbracket, .gt, .rshift, .rbrace, .string_literal, .number => true,
             else => false,
         };
+    }
+
+    /// Whether the source from `start` to the end of the previous token is not
+    /// provably free of a call, `new` and `throw`: only a `(` after a token no
+    /// callee ends with passes. A template or a regular expression (any `/`) can
+    /// hide a call.
+    fn mayHoldCheck(self: *const Parser, start: usize) bool {
+        if (start >= self.prev_token_end) return false;
+        var tokens = Tokenizer.init(self.tokenizer.source[start..self.prev_token_end]);
+        var grouping = true;
+        var type_args = false;
+        var after_dot = false;
+        while (true) {
+            const tok = tokens.next();
+            const word = if (tok.kind == .ident and !after_dot) tok.text else "";
+            switch (tok.kind) {
+                .eof => return false,
+                .lparen => if (!grouping) return true,
+                .slash, .slash_eq => return true,
+                .string_literal => if (tokens.source[tok.start] == '`') return true,
+                else => if (std.mem.eql(u8, word, "new") or std.mem.eql(u8, word, "throw")) return true,
+            }
+            grouping = switch (tok.kind) {
+                .bang => grouping, // `f!(` calls, `= !(` does not
+                .gt, .rshift => !type_args, // `f<T>(`
+                // zig fmt: off
+                .lparen, .lbrace, .lbracket, .semicolon, .comma, .colon, .question, .arrow,
+                .assign, .plus_eq, .minus_eq, .star_eq, .percent_eq,
+                .eqeq, .bang_eq, .eqeqeq, .bang_eqeq, .lt, .lt_eq, .gt_eq, .lshift,
+                .plus, .minus, .star, .percent, .tilde, .ampersand, .pipe, .caret, .amp_amp, .pipe_pipe => true,
+                // zig fmt: on
+                else => for ([_][]const u8{ "if", "for", "while", "switch", "catch", "return", "typeof", "void" }) |w| {
+                    if (std.mem.eql(u8, word, w)) break true;
+                } else false,
+            };
+            type_args = type_args or tok.kind == .lt or tok.kind == .lshift;
+            after_dot = tok.kind == .dot;
+        }
     }
 
     /// Skip one bracket group of a get/set accessor; the current token is its
@@ -1211,6 +1246,7 @@ const Parser = struct {
         // dropped on the floor.
         var body: std.ArrayListUnmanaged(Statement) = .empty;
         var super_loc: ?types.SourceLocation = null;
+        var super_first = false; // F-0776
 
         for (m.body) |stmt| {
             switch (stmt) {
@@ -1219,6 +1255,7 @@ const Parser = struct {
                     const expr = stmt_expr.expr;
                     if (self.isSuperCall(expr)) {
                         super_loc = stmt_expr.source_loc;
+                        if (body.items.len == 0) super_first = true;
                         if (self.extractSuperArgs(expr)) |args| {
                             for (args) |arg| super_args.append(self.allocator, arg) catch {};
                         }
@@ -1240,6 +1277,7 @@ const Parser = struct {
             .super_args = super_args.items,
             .assignments = assignments.items,
             .super_loc = super_loc,
+            .super_not_first = !super_first,
             .body = body.items,
         };
     }
@@ -2103,7 +2141,7 @@ const Parser = struct {
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op, .var_declared_const = init_is_const_decl } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
@@ -2113,7 +2151,7 @@ const Parser = struct {
             _ = self.bump();
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
-        if (self.current.kind == .rbrace or self.current.kind == .eof) {
+        if (self.current.kind == .rbrace or self.current.kind == .eof or self.onNewLine()) {
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
 
@@ -2593,13 +2631,13 @@ const Parser = struct {
                     },
                     else => break,
                 }
-            } else if (self.current.kind == .plus_plus) {
+            } else if (self.current.kind == .plus_plus and !self.onNewLine()) {
                 // Postfix ++
                 _ = self.bump();
                 const inc = self.allocator.create(IncrementExpr) catch return null;
                 inc.* = .{ .operand = expr, .prefix = false };
                 expr = .{ .increment = inc };
-            } else if (self.current.kind == .minus_minus) {
+            } else if (self.current.kind == .minus_minus and !self.onNewLine()) {
                 // Postfix --
                 _ = self.bump();
                 const dec = self.allocator.create(DecrementExpr) catch return null;
@@ -2774,12 +2812,18 @@ const Parser = struct {
         var out_arity_expr: ?Expression = null;
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
-            if (self.current.kind != .ident) {
-                _ = self.bump();
+            const key_tok = self.current;
+            if (key_tok.kind == .ident) _ = self.bump();
+            if (key_tok.kind != .ident or self.current.kind != .colon) {
+                // F-0264: any entry but a plain `name: value` is refused. A
+                // quoted or computed key used to be skipped, so its arity
+                // fell back to the default.
+                self.addErrorFmt("asm() object-literal entries must be plain property assignments (got '{s}'). Shorthand, spread, and method shorthand are not supported.", .{key_tok.text});
+                self.skipAsmEntry();
+                if (self.current.kind == .comma) _ = self.bump();
                 continue;
             }
-            const key_tok = self.bump();
-            if (self.expect(.colon) == null) break;
+            _ = self.bump(); // ':'
             const key = key_tok.text;
 
             if (std.mem.eql(u8, key, "body")) {
@@ -2916,6 +2960,28 @@ const Parser = struct {
                 .rbracket => {
                     if (depth == 0) return;
                     depth -= 1;
+                },
+                .comma => if (depth == 0) return,
+                else => {},
+            }
+            _ = self.bump();
+        }
+    }
+
+    /// F-0264: skip the rest of a refused asm() object-literal entry, up to
+    /// (not including) the `,` or `}` that ends it, balancing the brackets
+    /// inside it. Every other token is consumed, so the scan always ends.
+    fn skipAsmEntry(self: *Parser) void {
+        var depth: usize = 0;
+        while (self.current.kind != .eof) {
+            switch (self.current.kind) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rbrace => {
+                    if (depth == 0) return;
+                    depth -= 1;
+                },
+                .rparen, .rbracket => {
+                    if (depth > 0) depth -= 1;
                 },
                 .comma => if (depth == 0) return,
                 else => {},

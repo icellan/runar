@@ -136,11 +136,11 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
       contract.call(
         'send',
         [nil, recipient[:pub_key_hex], 5000],
-        provider, wrong_wallet[:signer],
+        provider, signer,
         Runar::SDK::CallOptions.new(outputs: [
           { 'satoshis' => 5000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => 1000, 'mergeBalance' => 0 } }
         ])
@@ -203,7 +203,7 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     expect(call_txid.length).to eq(64)
   end
 
-  it 'rejects merge with inflated total (hashOutputs mismatch)' do
+  it 'rejects merge with inflated total (companion-parent balance check and hashOutputs)' do
     artifact = compile_contract('examples/ts/token-ft/FungibleTokenExample.runar.ts')
 
     provider     = create_provider
@@ -218,21 +218,26 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
 
     parent1, parent2, utxo2 = merge_parents(provider, contract1, contract2)
 
-    expect_node_rejected(provider) do
+    # The claimed output agrees with input 0's args, so hashOutputs matches there.
+    # Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+    # on both inputs, and hashOutputs on input 1, which builds a different output.
+    # Neither can be isolated with two token inputs.
+    # Each input claims the other's balance; the honest claims are 600 and 400.
+    expect_only_change_rejected(provider, bad: 1600, good: 600) do |claimed|
       contract1.call(
         'merge',
-        [nil, 1600, nil, parent2, 4000],
+        [nil, claimed, nil, parent2, 4000],
         provider, owner_wallet[:signer],
         Runar::SDK::CallOptions.new(
           additional_contract_inputs: [utxo2],
-          additional_contract_input_args: [[nil, 1400, nil, parent1, 4000]],
-          outputs: [{ 'satoshis' => 4000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 400, 'mergeBalance' => 1600 } }]
+          additional_contract_input_args: [[nil, claimed - 200, nil, parent1, 4000]],
+          outputs: [{ 'satoshis' => 4000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 400, 'mergeBalance' => claimed } }]
         )
       )
     end
   end
 
-  it 'rejects merge with deflated total (negative otherBalance fails assert)' do
+  it 'rejects merge with deflated total (companion-parent balance check, otherBalance >= 0 and hashOutputs)' do
     artifact = compile_contract('examples/ts/token-ft/FungibleTokenExample.runar.ts')
 
     provider     = create_provider
@@ -247,15 +252,20 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
 
     parent1, parent2, utxo2 = merge_parents(provider, contract1, contract2)
 
-    expect_node_rejected(provider) do
+    # Three checks refuse the lie, and none can be isolated with two token inputs:
+    # assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+    # input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+    # is decoded as unsigned, so a negative claim always fails the first check too.
+    # Each input claims the other's balance; the honest claims are 600 and 400.
+    expect_only_change_rejected(provider, bad: 100, good: 600) do |claimed|
       contract1.call(
         'merge',
-        [nil, 100, nil, parent2, 4000],
+        [nil, claimed, nil, parent2, 4000],
         provider, owner_wallet[:signer],
         Runar::SDK::CallOptions.new(
           additional_contract_inputs: [utxo2],
-          additional_contract_input_args: [[nil, -100, nil, parent1, 4000]],
-          outputs: [{ 'satoshis' => 4000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 400, 'mergeBalance' => 100 } }]
+          additional_contract_input_args: [[nil, claimed - 200, nil, parent1, 4000]],
+          outputs: [{ 'satoshis' => 4000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 400, 'mergeBalance' => claimed } }]
         )
       )
     end
@@ -306,11 +316,11 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
 
     parent1, parent2, utxo2 = merge_parents(provider, contract1, contract2)
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
       contract1.call(
         'merge',
         [nil, 600, nil, parent2, 4000],
-        provider, wrong_wallet[:signer],
+        provider, signer,
         Runar::SDK::CallOptions.new(
           additional_contract_inputs: [utxo2],
           additional_contract_input_args: [[nil, 400, nil, parent1, 4000]],
@@ -358,15 +368,15 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     ])
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    # Claim recipient gets 800, sender keeps 500 = 1300 total (inflated from 1000)
-    expect_node_rejected(provider) do
+    # Recipient gets 800; the sender keeping 500 makes 1300 (inflated from 1000).
+    expect_only_change_rejected(provider, bad: 500, good: 200) do |sender_keeps|
       contract.call(
         'transfer',
         [nil, recipient[:pub_key_hex], 800, 2000],
         provider, owner_wallet[:signer],
         Runar::SDK::CallOptions.new(outputs: [
           { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => 800, 'mergeBalance' => 0 } },
-          { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 500, 'mergeBalance' => 0 } }
+          { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => sender_keeps, 'mergeBalance' => 0 } }
         ])
       )
     end
@@ -385,15 +395,15 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     ])
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    # Claim recipient gets 300, sender keeps 200 = 500 total (deflated from 1000)
-    expect_node_rejected(provider) do
+    # Recipient gets 300; the sender keeping 200 makes 500 (deflated from 1000).
+    expect_only_change_rejected(provider, bad: 200, good: 700) do |sender_keeps|
       contract.call(
         'transfer',
         [nil, recipient[:pub_key_hex], 300, 2000],
         provider, owner_wallet[:signer],
         Runar::SDK::CallOptions.new(outputs: [
           { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => 300, 'mergeBalance' => 0 } },
-          { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 200, 'mergeBalance' => 0 } }
+          { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => sender_keeps, 'mergeBalance' => 0 } }
         ])
       )
     end
@@ -412,14 +422,14 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     ])
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 0, good: 1) do |amount|
       contract.call(
         'transfer',
-        [nil, recipient[:pub_key_hex], 0, 2000],
+        [nil, recipient[:pub_key_hex], amount, 2000],
         provider, owner_wallet[:signer],
         Runar::SDK::CallOptions.new(outputs: [
-          { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => 0, 'mergeBalance' => 0 } },
-          { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 1000, 'mergeBalance' => 0 } }
+          { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => amount, 'mergeBalance' => 0 } },
+          { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 1000 - amount, 'mergeBalance' => 0 } }
         ])
       )
     end
@@ -438,13 +448,13 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     ])
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 1001, good: 1000) do |amount|
       contract.call(
         'transfer',
-        [nil, recipient[:pub_key_hex], 2000, 2000],
+        [nil, recipient[:pub_key_hex], amount, 2000],
         provider, owner_wallet[:signer],
         Runar::SDK::CallOptions.new(outputs: [
-          { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => 2000, 'mergeBalance' => 0 } }
+          { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => amount, 'mergeBalance' => 0 } }
         ])
       )
     end
@@ -462,11 +472,11 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     contract = Runar::SDK::RunarContract.new(artifact, [owner_wallet[:pub_key_hex], 1000, 0, token_id_hex])
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
       contract.call(
         'transfer',
         [nil, recipient[:pub_key_hex], 300, 2000],
-        provider, wrong_wallet[:signer],
+        provider, signer,
         Runar::SDK::CallOptions.new(outputs: [
           { 'satoshis' => 2000, 'state' => { 'owner' => recipient[:pub_key_hex], 'balance' => 300, 'mergeBalance' => 0 } },
           { 'satoshis' => 2000, 'state' => { 'owner' => owner_wallet[:pub_key_hex], 'balance' => 700, 'mergeBalance' => 0 } }

@@ -67,10 +67,12 @@ public final class TokenWallet {
         // N-076: the artifact script is the TEMPLATE; every slot (constructor
         // arg, codeSepIndex, code-part length) is a placeholder that
         // deployment replaces, so a raw prefix of it never matches a slotted
-        // deployment. With constructor slots, use the slot-aware
+        // deployment. With a slot of any kind (F-0451), use the slot-aware
         // ScriptUtils.matchesArtifact; a template with none is deployed
         // verbatim, so its literal prefix is exact.
-        boolean slotted = !artifact.constructorSlots().isEmpty();
+        boolean slotted = !artifact.constructorSlots().isEmpty()
+            || !artifact.codeSepIndexSlots().isEmpty()
+            || !artifact.codePartLenSlots().isEmpty();
         List<UTXO> out = new ArrayList<>();
         for (UTXO u : all) {
             String script = u.scriptHex();

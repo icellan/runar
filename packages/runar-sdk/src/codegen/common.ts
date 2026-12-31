@@ -329,11 +329,72 @@ export interface CodegenContext {
   stateFields: CodegenStateField[];
 }
 
+const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Rúnar allows `$` in a name (spec/grammar.md). Of the targets, so does TypeScript. */
+const TS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * F-0451: the generators write artifact names into source text unescaped, so a
+ * name that is not an identifier would become code in the generated file.
+ */
+export function assertCodegenNames(artifact: RunarArtifact, lang: TargetLang): void {
+  const identifier = lang === 'ts' ? TS_IDENTIFIER_RE : IDENTIFIER_RE;
+  const check = (what: string, name: unknown): void => {
+    if (typeof name !== 'string' || !identifier.test(name)) {
+      throw new Error(`codegen: ${what} name ${JSON.stringify(name)} is not an identifier; refusing to write it into source code`);
+    }
+  };
+  check('contract', artifact.contractName);
+  for (const p of artifact.abi.constructor.params) check('constructor param', p.name);
+  for (const m of getPublicMethods(artifact)) {
+    check('method', m.name);
+    for (const p of m.params) check('method param', p.name);
+  }
+  for (const f of artifact.stateFields ?? []) check('state field', f.name);
+}
+
+/** Names Python refuses as an identifier (`keyword.kwlist`). */
+const PYTHON_KEYWORDS = new Set([
+  'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del',
+  'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal',
+  'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
+]);
+
+/**
+ * F-0451: refuse names the Python wrapper cannot carry: a keyword, a name the
+ * wrapper already uses, or two names equal in snake_case. The last def of a
+ * duplicated method silently replaced the first (`fromTxid` and the
+ * `from_txid` factory). Same rules as `_check_python_names` in runar-py.
+ */
+function assertPythonNames(constructorParams: CodegenParam[], methods: CodegenMethod[]): void {
+  const unique = (what: string, names: string[], taken: string[]): void => {
+    const seen = new Set(taken);
+    for (const name of names) {
+      if (PYTHON_KEYWORDS.has(name)) throw new Error(`codegen: ${what} '${name}' is a Python keyword`);
+      if (seen.has(name)) throw new Error(`codegen: ${what} '${name}' collides with another name in the Python wrapper`);
+      seen.add(name);
+    }
+  };
+  unique('constructor param', constructorParams.map((p) => p.name), ['self', 'artifact']);
+  for (const m of methods) {
+    const taken = ['self', 'provider', 'signer', 'call_opts', '_resolve_outputs', m.isTerminal ? 'outputs' : 'options'];
+    unique(`method '${m.name}' param`, m.userParams.map((p) => p.name), taken);
+    // Sig params are arguments of finalize_<method> only.
+    unique(`method '${m.name}' Sig param`, m.sigParams.map((p) => p.name), ['self', 'prepared', 'provider']);
+  }
+  unique(
+    'method',
+    methods.flatMap((m) => (m.hasSigParams ? [m.name, `prepare_${m.name}`, `finalize_${m.name}`] : [m.name])),
+    ['__init__', '_inner', 'from_txid', 'from_utxo', ...SNAKE_RESERVED],
+  );
+}
+
 /**
  * Build a codegen context from an artifact for a given target language.
  * This context is consumed by Mustache templates.
  */
 export function buildCodegenContext(artifact: RunarArtifact, lang: TargetLang): CodegenContext {
+  assertCodegenNames(artifact, lang);
   const isStateful = isStatefulArtifact(artifact);
   const publicMethods = getPublicMethods(artifact);
   const mapType = lang === 'go' ? mapTypeToGo
@@ -373,7 +434,8 @@ export function buildCodegenContext(artifact: RunarArtifact, lang: TargetLang): 
       .map((p) => rustSdkValueExpr(p.abiType, `args.${p.name}`))
       .join(', ');
   } else {
-    constructorArgsExpr = constructorParams.map((p) => p.name).join(', ');
+    // The TypeScript constructor takes the params in one `args` object.
+    constructorArgsExpr = constructorParams.map((p) => (lang === 'ts' ? `args.${p.name}` : p.name)).join(', ');
   }
 
   // Methods
@@ -452,6 +514,8 @@ export function buildCodegenContext(artifact: RunarArtifact, lang: TargetLang): 
       prepareUserParams,
     };
   });
+
+  if (lang === 'python') assertPythonNames(constructorParams, methods);
 
   // State accessors (Rust only). A field whose accessor name would collide with
   // another member of the wrapper is exposed as `state_<name>` instead.

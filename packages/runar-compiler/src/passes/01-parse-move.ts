@@ -19,7 +19,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { promoteTailReturns } from './tail-return.js';
 import { normalizeLoopCondition } from './loop-condition.js';
@@ -298,7 +298,18 @@ class MoveParser {
     return { file: this.file, line: t.line, column: t.column };
   }
 
+  private skipUseDecl(): void {
+    while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
+    this.match(';');
+  }
+
   parse(): ParseResult {
+    // F-0424: `use` lines go inside the module.
+    while (this.current().type === 'use') {
+      this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+      this.skipUseDecl();
+    }
+
     // `unsafe module Name { ... }` marks an UnsafeSmartContract — the
     // asm-escape-hatch base class. Plain `module Name { ... }` infers
     // SmartContract / StatefulSmartContract structurally as before.
@@ -318,16 +329,11 @@ class MoveParser {
     const contractName = this.expect('ident').value;
     this.expect('{');
 
-    // Skip use declarations
-    while (this.current().type === 'use') {
-      while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
-      if (this.current().type === ';') this.advance();
-    }
-
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' =
       isUnsafe ? 'UnsafeSmartContract' : 'SmartContract';
     const properties: PropertyNode[] = [];
     const methods: MethodNode[] = [];
+    let unknown = false; // F-0424: one error for a run of unknown tokens
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       // N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -343,15 +349,21 @@ class MoveParser {
         if (!sawStruct) {
           sawStruct = true;
           ctorLoc = { file: this.file, line: kindToken.line, column: kindToken.column };
+        } else {
+          this.errors.push(makeDiagnostic(MOVE_SECOND_STRUCT, 'error', { file: this.file, line: kindToken.line, column: kindToken.column }));
         }
 
         // Struct name (skip, should match module name)
         if (this.current().type === 'ident') this.advance();
 
-        // Optional "has key, store" abilities
+        // Optional "has key, store" abilities. `StatefulSmartContract` among
+        // them names the base class (F-0455); the others have no effect.
+        let namesStateful = false;
         if (this.current().type === 'has') {
           this.advance();
-          while (this.current().type !== '{' && this.current().type !== 'eof') this.advance();
+          while (this.current().type !== '{' && this.current().type !== 'eof') {
+            if (this.advance().value === 'StatefulSmartContract') namesStateful = true;
+          }
         }
 
         this.expect('{');
@@ -405,18 +417,25 @@ class MoveParser {
         // If the struct is not marked resource, check for "stateful" marker.
         // `unsafe module` opts out of structural inference — the user has
         // explicitly chosen UnsafeSmartContract.
-        if (!isUnsafe && (isResource || hasMutableField)) {
+        if (!isUnsafe && (isResource || hasMutableField || namesStateful)) {
           parentClass = 'StatefulSmartContract';
         }
       } else if (this.current().type === 'public' || this.current().type === 'fun') {
         const { method, hasMutReceiver: hasMut } = this.parseFunction(attrs);
         if (hasMut && !isUnsafe) parentClass = 'StatefulSmartContract';
         methods.push(method);
+      } else if (this.current().type === 'use') {
+        this.skipUseDecl();
       } else {
-        this.advance(); // skip unknown
+        if (!unknown) this.errors.push(makeDiagnostic(MOVE_UNKNOWN_ITEM, 'error', this.loc()));
+        unknown = true;
+        this.advance();
+        continue;
       }
+      unknown = false;
     }
     this.expect('}');
+    if (this.current().type !== 'eof') this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
 
     // Determine parent class from property mutability. `unsafe module`
     // opts out of structural inference.
@@ -591,11 +610,6 @@ class MoveParser {
       visibility = 'public';
     }
 
-    // Optional "entry" or "friend" keyword
-    if (this.current().type === 'ident' && (this.current().value === 'entry' || this.current().value === 'friend')) {
-      this.advance();
-    }
-
     this.expect('fun');
     const rawName = this.expect('ident').value;
     const name = this.declare(rawName);
@@ -605,13 +619,15 @@ class MoveParser {
     let hasMutReceiver = false;
     while (this.current().type !== ')' && this.current().type !== 'eof') {
       // Skip &self, &mut self, contract: &ContractName
+      let isMut = false;
       if (this.current().type === '&') {
         this.advance();
         if (this.current().type === 'mut') {
-          hasMutReceiver = true;
+          isMut = true;
           this.advance();
         }
         if (this.current().type === 'ident' && this.current().value === 'self') {
+          if (isMut) hasMutReceiver = true;
           this.advance();
           if (this.current().type === ',') this.advance();
           continue;
@@ -623,6 +639,7 @@ class MoveParser {
         continue;
       }
 
+      const pLoc = this.loc();
       const pNameRaw = this.expect('ident').value;
 
       // Check if this is "contract: &Type" pattern (skip it)
@@ -632,7 +649,7 @@ class MoveParser {
         if (this.current().type === '&') {
           this.advance();
           if (this.current().type === 'mut') {
-            hasMutReceiver = true;
+            isMut = true;
             this.advance();
           }
         }
@@ -640,10 +657,12 @@ class MoveParser {
 
         // If param name is 'contract' or 'self', skip it
         if (pNameRaw === 'contract' || pNameRaw === 'self') {
+          if (isMut) hasMutReceiver = true;
           if (this.current().type === ',') this.advance();
           continue;
         }
 
+        if (isMut) this.errors.push(makeDiagnostic(MOVE_MUT_PARAM, 'error', pLoc));
         params.push({
           kind: 'param',
           name: this.declare(pNameRaw),
@@ -728,7 +747,10 @@ class MoveParser {
       // Skip optional error code
       if (this.current().type === ',') {
         this.advance();
-        this.parseExpression(); // skip error code
+        const codeLoc = this.loc();
+        if (this.parseExpression().kind !== 'bigint_literal') {
+          this.errors.push(makeDiagnostic(MOVE_ASSERT_CODE, 'error', codeLoc));
+        }
       }
       this.expect(')');
       this.match(';');
@@ -750,6 +772,11 @@ class MoveParser {
       const left = this.parseExpression();
       this.expect(',');
       const right = this.parseExpression();
+      if (this.current().type === ',') {
+        this.advance();
+        this.errors.push(makeDiagnostic(MOVE_ASSERT_EQ_CODE, 'error', this.loc()));
+        this.parseExpression();
+      }
       this.expect(')');
       this.match(';');
       return {

@@ -13,7 +13,7 @@
 //! the on-chain value, or refuse (panic / `Err`) where the script aborts —
 //! never a value — including clamp with lo > hi and log2 of n <= 0.
 //! Does not prove: that the `wideCases` rows (operands beyond i64: log2
-//! saturating at 64, gcd's 256-step partial remainder, sqrt's 2^495 guard) are
+//! saturating at 64, gcd aborting past 256 steps, sqrt's 2^495 guard) are
 //! COMPUTED. Both the prelude `Int` and this interpreter's integer value are
 //! i64; the prelude cannot express them at all, and the interpreter refuses
 //! them (N-163, `n163_anf_interpreter_wide_cases_fail_closed`). Every

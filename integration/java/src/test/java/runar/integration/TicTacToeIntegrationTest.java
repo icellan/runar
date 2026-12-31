@@ -95,7 +95,7 @@ class TicTacToeIntegrationTest extends IntegrationBase {
     }
 
     @Test
-    @DisplayName("wrong player rejected by checkSig")
+    @DisplayName("player moving out of turn rejected")
     void wrongPlayerRejected() {
         RunarArtifact a = ContractCompiler.compileRelative(SOURCE);
         RpcProvider provider = new RpcProvider(rpc);
@@ -112,17 +112,15 @@ class TicTacToeIntegrationTest extends IntegrationBase {
         joinArgs.add(null);
         contract.callWithOptions("join", joinArgs, new CallOptions(null, null, null, null).withSatoshis(10_000L) /* N-027: the join pays the 5000 bet */, provider, o.signer());
 
-        // It's X's turn, but O attempts the move with O's pubKeyHex.
-        ArrayList<Object> moveArgs = new ArrayList<>();
-        moveArgs.add(BigInteger.valueOf(4));
-        moveArgs.add(o.pubKeyHex());
-        moveArgs.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("move", moveArgs, null, provider, o.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        // It's X's turn. Each player passes their own pubkey and signs with it, so
+        // checkSig holds and only assertCorrectPlayer can refuse O.
+        NodeRejection.assertOnlyChangeRejected(provider, o, x, player -> {
+            ArrayList<Object> moveArgs = new ArrayList<>();
+            moveArgs.add(BigInteger.valueOf(4));
+            moveArgs.add(player.pubKeyHex());
+            moveArgs.add(null);
+            contract.call("move", moveArgs, null, provider, player.signer());
+        });
     }
 
     @Test

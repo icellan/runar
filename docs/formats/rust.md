@@ -43,7 +43,7 @@ pub struct P2PKH {
 
 ### Property Initializers
 
-Properties can have default values using a private `init()` method in the `impl` block. The `init()` method must take only `&mut self`, must not be `pub`, and contain only `self.property = value` assignments with literal values:
+Properties can have default values using an `init()` method in the `impl` block. The `init()` method must take only `&mut self` and contain only `self.property = value` assignments with literal values. Any other statement in it is a compile error:
 
 ```rust
 #[runar::contract]
@@ -67,7 +67,7 @@ impl GameBoard {
 }
 ```
 
-Properties assigned in `init()` are excluded from the auto-generated constructor. Only properties without defaults (`owner` above) need to be passed as constructor arguments. The `init()` method is consumed by the parser and does not appear in the compiled output.
+Properties assigned in `init()` are excluded from the auto-generated constructor. Only properties without defaults (`owner` above) need to be passed as constructor arguments. The `init()` method is consumed by the parser and does not appear in the compiled output. This is also true for `pub fn init(&mut self)`: `pub` does not make it a spending method.
 
 ### Method Blocks
 
@@ -80,7 +80,12 @@ impl P2PKH {
 }
 ```
 
+- `#[readonly]` and `#[embed_always]` are the only attributes a contract field may carry, and `#[sighash(...)]` and `#[cfg(test)]` the only ones a method may carry. Any other attribute there is refused, so a misspelled `#[readonly]` cannot turn a field into state. `#[readonly]` takes no value or argument: `#[readonly = false]` is refused.
 - A plain `impl ContractName` block holds the contract's methods — no attribute is required, and multiple `impl` blocks for the same contract are merged in source order.
+- Only the contract struct's own `impl` blocks hold contract methods, and they must be at the top level of the file. An `impl` block for another type, or one inside a module, a function or a macro, is refused. So is a second contract struct in the file, a contract struct that is not at the top level, and anything but functions in an `impl` block. A stray closing bracket at the top level is refused, because it can end the `impl` block early and leave methods outside it. A function or a `self` outside the contract's `impl` blocks is refused too, at any depth, unless it is under `#[cfg(test)]`; so write `use foo;` and not `use foo::{self};`.
+- An item under `#[cfg(test)]` (a test module, an `impl` block, one function in the contract's `impl` block) is not part of the contract, as in `rustc`: the compilers skip it. Any other `#[cfg(...)]`, and every `#[cfg_attr(...)]`, on a top-level item or on a function in an `impl` block is refused. On a field of the contract struct, `#[cfg(...)]` (also `#[cfg(test)]`) and `#[cfg_attr(...)]` are refused.
+- Raw string literals (`r"..."`, `r#"..."#`, `br"..."`, `cr"..."`), char literals (`'x'`) and lifetimes (`'a`) are refused everywhere except in a comment or an ordinary string, also in a `#[cfg(test)]` module. Tests that need them go in a separate file.
+- A backslash escape in a ByteString literal (`"\x41"`, `"a\bcd"`) is refused. Write the hex digits themselves.
 - `pub fn` marks a spending entry point; a bare `fn` (no `pub`) is a private helper.
 - The first parameter is `&self` (stateless) or `&mut self` (stateful).
 - Byte-type parameters use references (`&Sig`, `&PubKey`) to avoid ownership issues.
@@ -111,6 +116,8 @@ self.count -= 1;       // decrement
 self.count = new_val;  // assignment
 ```
 
+`++` and `--` are refused. Write a double negation as `-(-x)` or `- -x`, not `--x`.
+
 `+= 1` and `-= 1` emit `IncrementExpr`/`DecrementExpr` nodes.
 
 ### Variable Declarations
@@ -124,42 +131,26 @@ Reassigning a binding declared without `mut` is a compile error in every compile
 
 ### add_output (Stateful Contracts)
 
-For contracts that produce multiple outputs, define an output type and tracking field:
+A stateful contract creates several outputs by calling `self.add_output(satoshis, ...)`, with one value per mutable
+field in declaration order. No output type or tracking field is needed:
 
 ```rust
-#[derive(Clone)]
-pub struct FtOutput {
-    pub satoshis: Bigint,
-    pub owner: PubKey,
-    pub balance: Bigint,
-}
-
 #[runar::contract]
 pub struct FungibleToken {
     pub owner: PubKey,
     pub balance: Bigint,
     #[readonly]
+    #[embed_always]
     pub token_id: ByteString,
-    pub outputs: Vec<FtOutput>,
 }
-```
 
-Then define `add_output` as a method, using `.clone()` where the borrow checker requires it:
-
-```rust
 impl FungibleToken {
-    pub fn add_output(&mut self, satoshis: Bigint, owner: PubKey, balance: Bigint) {
-        self.outputs.push(FtOutput { satoshis, owner, balance });
-    }
-
     pub fn transfer(&mut self, sig: &Sig, to: PubKey, amount: Bigint, output_satoshis: Bigint) {
         assert!(check_sig(sig, &self.owner));
         assert!(amount > 0);
-        assert!(amount <= self.balance);
-        let change_owner = self.owner.clone();
-        let change_balance = self.balance - amount;
+        assert!(amount < self.balance);
         self.add_output(output_satoshis, to, amount);
-        self.add_output(output_satoshis, change_owner, change_balance);
+        self.add_output(output_satoshis, self.owner.clone(), self.balance - amount);
     }
 }
 ```
@@ -194,6 +185,11 @@ if amount > threshold {
     // ...
 }
 ```
+
+### Operator precedence
+
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Rust. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
 
 ### Conditional values: no if-expression
 
@@ -232,13 +228,15 @@ pub struct Directives {
     #[readonly]
     pub pub_key_hash: Addr,
     #[readonly]
-    #[embed_always]                       // @embedAlways
+    #[embed_always]                       // embed-always field
     pub deploy_tag: ByteString,
 }
 
 impl Directives {
-    #[sighash(SINGLE | FORKID)]           // @sighash
-    pub fn spend_single(&self, sig: &Sig, pub_key: &PubKey) { ... }
+    #[sighash(SINGLE | FORKID)]           // sighash flags
+    pub fn spend_single(&self, sig: &Sig, pub_key: &PubKey) {
+        assert!(check_sig(sig, pub_key));
+    }
 }
 ```
 
@@ -386,6 +384,11 @@ Built-in functions use snake_case and take references for byte-type arguments:
 | `int2str(n, byte_len)` / `int_2_str(n, byte_len)` | `int2str(n, byteLen)` |
 | `to_byte_string("hex")` | `toByteString('hex')` |
 
+**A `0x` hex token is a ByteString, not an integer.** Rúnar reads `0x006a` as the two bytes `00 6a`, while
+rustc reads it as the integer 106. Never write `0x10` to mean sixteen: it is the single byte `0x10`, and
+comparing it with a `bigint` does not type-check. A file that uses a `0x` literal as a ByteString does not
+compile under rustc.
+
 Five of these need a word beyond the mapping, because the obvious reading of
 the name is wrong:
 
@@ -394,7 +397,7 @@ the name is wrong:
   `ByteStringLiteral = 'toByteString' '(' StringLiteral ')'`, and all seven
   compilers fold it to a literal during ANF lowering, so it reaches the IR
   indistinguishable from the bare `'00ff'` the other eight surfaces use. In
-  `.runar.rs` it is also the ONLY spelling available: `ByteString` is `Vec<u8>`
+  `.runar.rs` it is also the only spelling that is valid Rust: `ByteString` is `Vec<u8>`
   in this tier, so a bare `"00ff"` is a `&str` that will not compare or assign
   to it, and no `PartialEq` between the two can be added from
   `packages/runar-rs` (orphan rule). Write `to_byte_string("00ff")` and the
@@ -481,37 +484,39 @@ EC constants are available from `runar::prelude`:
 
 ## Testing
 
-Contracts can be tested natively with `cargo test`. Each test file includes the contract via `#[path]`:
+Contracts can be tested natively with `cargo test`. Each test file includes the contract through `runar::native_contract!`, which gives the contract's operators Bitcoin Script semantics (see [Native operators](../testing-guide.md#native-operators-are-not-script-operators)):
 
 ```rust
 // p2pkh/P2PKH_test.rs
-#[path = "P2PKH.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "P2PKH.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;
 
 #[test]
 fn test_unlock() {
-    let pk = mock_pub_key();
+    let pk = ALICE.pub_key.to_vec();
     let c = P2PKH { pub_key_hash: hash160(&pk) };
-    c.unlock(&mock_sig(), &pk);
+    c.unlock(&ALICE.sign_test_message(), &pk);
 }
 
 #[test]
 #[should_panic]
 fn test_unlock_wrong_key() {
-    let pk = mock_pub_key();
-    let wrong_pk = vec![0x03; 33];
+    let pk = ALICE.pub_key.to_vec();
+    let wrong_pk = BOB.pub_key.to_vec();
     let c = P2PKH { pub_key_hash: hash160(&pk) };
-    c.unlock(&mock_sig(), &wrong_pk);
+    c.unlock(&BOB.sign_test_message(), &wrong_pk);
 }
 ```
 
 The `runar` crate provides:
-- **Mock crypto:** `check_sig`, `check_preimage`, `verify_rabin_sig` always return `true`
+- **Signature checks:** `check_sig`, `check_multi_sig` and `verify_rabin_sig` run real verification; `check_sig` verifies against a fixed test message, not a transaction sighash. Only `check_preimage` is stubbed and always returns `true`
 - **Real hashes:** `hash160`, `hash256`, `sha256`, `ripemd160` compute real hashes
-- **Test helpers:** `mock_sig()`, `mock_pub_key()`, `mock_preimage()`
+- **Test helpers:** the `ALICE` / `BOB` / `CHARLIE` key pairs (`sign_test_message()` gives a signature `check_sig` accepts), and `mock_sig()`, `mock_pub_key()`, `mock_preimage()`, which are zero-filled placeholders that `check_sig` rejects
 
 Run tests with `cargo test` from the `examples/` directory.
 
@@ -601,23 +606,19 @@ pub struct Escrow {
 }
 
 impl Escrow {
-    pub fn release_by_seller(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.seller));
+    pub fn release(&self, seller_sig: &Sig, arbiter_sig: &Sig) {
+        assert!(check_sig(seller_sig, &self.seller));
+        assert!(check_sig(arbiter_sig, &self.arbiter));
     }
 
-    pub fn release_by_arbiter(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.arbiter));
-    }
-
-    pub fn refund_to_buyer(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.buyer));
-    }
-
-    pub fn refund_by_arbiter(&self, sig: &Sig) {
-        assert!(check_sig(sig, &self.arbiter));
+    pub fn refund(&self, buyer_sig: &Sig, arbiter_sig: &Sig) {
+        assert!(check_sig(buyer_sig, &self.buyer));
+        assert!(check_sig(arbiter_sig, &self.arbiter));
     }
 }
 ```
+
+Each path needs two signatures, so no single party can spend alone. The contract does not enforce who is paid. The three keys must be distinct and independently controlled; the contract does not check it. There is no timeout: if the arbiter's key is lost, or the other parties refuse to sign, the funds stay locked.
 
 ---
 
@@ -627,7 +628,7 @@ impl Escrow {
 |-------------------|-----------------|
 | `pub_key_hash` | `pubKeyHash` |
 | `highest_bidder` | `highestBidder` |
-| `release_by_seller` | `releaseBySeller` |
+| `seller_sig` | `sellerSig` |
 | `tx_preimage` | `txPreimage` |
 
 Type names and struct names remain PascalCase (unchanged).
@@ -654,4 +655,4 @@ The constructor is auto-generated from the struct fields. Properties with defaul
 | Generics | Supported | Not supported |
 | Modules | `mod`, `use` | Single contract per file |
 | Macros | Custom | Only `assert!` and `assert_eq!` |
-| Tests | `#[test]` in same file | Separate `_test.rs` files with `#[path]` include |
+| Tests | `#[test]` in same file | Separate `_test.rs` files with `#[path]` include. Never put an `impl` block in a test module inside the contract file |

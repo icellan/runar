@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import runar.integration.helpers.ContractCompiler;
+import runar.integration.helpers.HybridSpend;
 import runar.integration.helpers.IntegrationBase;
 import runar.integration.helpers.IntegrationWallet;
 import runar.integration.helpers.RpcProvider;
@@ -18,11 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * P384Wallet integration test -- stateless hybrid ECDSA + P-384 wallet.
- * Deploy-only coverage; the full hybrid spend path requires raw P-384
- * signing and is mirrored by the Go suite.
+ * The spend is built by hand ({@link HybridSpend}).
  *
- * <p>Ported from {@code integration/ts/p384-wallet.test.ts}
- * (deploy subset).
+ * <p>Ported from {@code integration/ts/p384-wallet.test.ts}.
  */
 class P384WalletIntegrationTest extends IntegrationBase {
 
@@ -69,6 +68,12 @@ class P384WalletIntegrationTest extends IntegrationBase {
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 10_000L);
         assertNotNull(out.txid());
         assertEquals(64, out.txid().length());
+    }
+
+    @Test
+    @DisplayName("spend: the node accepts both signatures and rejects an ECDSA signature the P-384 key never authorised")
+    void unauthorisedEcdsaRejected() throws Exception {
+        HybridSpend.assertOnlyChangeRejectedNist(rpc, SOURCE, "secp384r1");
     }
 
     @Test

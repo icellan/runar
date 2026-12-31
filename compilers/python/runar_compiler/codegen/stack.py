@@ -278,15 +278,222 @@ def _param_needs_width_gate(
     type is fixed-width (``fixed_width_state_bytes``), except a ``PubKey``
     whose value only ever reaches checkSig / checkMultiSig / hash160. That
     exemption keeps a plain P2PKH on its standard template; OP_CHECKSIG and the
-    20-byte digest consume such a key without copying its bytes anywhere.
+    20-byte digest consume such a key without copying its bytes anywhere. A
+    raw_script (asm) takes its operands by stack position, so one with inputs
+    that the method reaches ends the exemption for all its keys (F-0408).
     ``Sig`` is never gated (variable-width DER). Mirrored by
     ``paramWidthGate?`` in runar-verification/RunarVerification/Pipeline.lean
     and by the TS reference (``paramNeedsWidthGate`` in 05-stack-lower.ts)."""
     if not fixed_width_state_bytes(t):
         return False
     if t == "PubKey":
-        return not _only_verified_param(name, method, private_methods)
+        return not _only_verified_param(name, method, private_methods) or _pops_slots(method, private_methods)
     return True
+
+
+def _pops_slots(method: ANFMethod, private_methods: dict[str, ANFMethod]) -> bool:
+    """Whether ``method`` reaches an ``asm()`` span that pops stack slots."""
+    return _some_reachable_binding(
+        method.body, private_methods, None,
+        lambda b: b.value.kind == "raw_script" and b.value.in_arity > 0,
+    )
+
+
+# Marks an output of an ``asm()`` span that an inlined helper left on the stack.
+_SPAN_OUTPUT_SUFFIX = "#@asm"
+
+_ARM_OUTPUT_MESSAGE = (
+    "an asm() span in an arm of an `if` leaves an output below a later value of that arm. "
+    "A conditional leaves at most one value, so the output would be dropped and a later "
+    "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output."
+)
+
+
+def _leaves_slot(
+    name: str, m: ANFMethod, private_methods: dict[str, ANFMethod], seen: set[tuple[str, str]]
+) -> bool:
+    """Does every binding of ``name`` in ``m`` leave a stack slot of that name?
+
+    One that leaves none (an assert, an array literal, a call of a helper
+    without a result) still satisfies the IR scope rule, and an operand naming
+    it then finds an outer slot. A name no binding of ``m`` has is a parameter
+    or a loop iterator, which has a slot. ``seen`` holds the names already being
+    checked."""
+    if (m.name, name) in seen:
+        return True
+    seen.add((m.name, name))
+
+    def tail(bs: list[ANFBinding], of: ANFMethod) -> bool:
+        return bool(bs) and _leaves_slot(bs[-1].name, of, private_methods, seen)
+
+    def leaves(v) -> bool:
+        if v.kind == "load_const":
+            return all(_leaves_slot(r, m, private_methods, seen) for r in _direct_refs(v))
+        if v.kind == "call":
+            return v.func not in ("assert", "exit", "super")
+        if v.kind == "if":
+            return not v.results and tail(v.then or [], m) and tail(v.else_ or [], m)
+        if v.kind == "method_call":
+            callee = private_methods.get(v.method)
+            return callee is not None and tail(callee.body, callee)
+        if v.kind == "raw_script":
+            return v.out_arity == 1
+        return v.kind not in ("assert", "update_prop", "deserialize_state", "array_literal", "loop")
+
+    return all(leaves(b.value) for b in _flatten_bindings(m.body) if b.name == name)
+
+
+class _KeyWalk:
+    """F-0408: the first use of a PubKey parameter that
+    ``_param_needs_width_gate`` does not see.
+
+    The gate follows ``load_param`` bindings, which is how every frontend reads
+    a parameter. ``--ir`` input can also name the parameter's slot directly, or
+    read it through a name some method on the way gave it (an inlined helper's
+    undeclared ``load_param`` finds whatever slot carries that name). This walk
+    follows the key by name through every method it reaches and ignores order
+    and rebinding, so it can see too many uses, never too few.
+
+    A key named like a mutable property waits under ``__param_<name>`` (issue
+    #130), so there the name itself means the state slot, not the key."""
+
+    def __init__(self, private_methods: dict[str, ANFMethod], properties: list) -> None:
+        self.private_methods = private_methods
+        self.readonly = {p.name: p.readonly for p in properties}
+        self.method: ANFMethod | None = None
+        self.key = ""
+        # The methods the key may be live in, each with the names that may hold it.
+        self.reached: list[tuple[ANFMethod, set[str]]] = []
+        # Those names over all methods: what an undeclared read may find.
+        self.anywhere: set[str] = set()
+        self.returning: set[str] = set()
+        self.changed = True
+
+    def _add(self, names: set[str], name: str) -> None:
+        if name not in names:
+            names.add(name)
+            self.changed = True
+
+    def _reach(self, m: ANFMethod) -> set[str]:
+        for known, names in self.reached:
+            if known is m:
+                return names
+        names = set()
+        self.reached.append((m, names))
+        self.changed = True
+        return names
+
+    def _read_holds(self, v, m: ANFMethod, names: set[str]) -> bool:
+        """Does a ``load_param`` / ``load_prop`` in ``m`` yield the key?"""
+        if v.kind == "load_prop" and v.name in self.readonly:
+            return not self.readonly[v.name] and v.name in self.anywhere
+        if any(p.name == v.name for p in m.params):
+            return v.name in names or (m is self.method and v.name == self.key)
+        if self._outer_holds(v.name):
+            self._add(names, v.name)
+        return v.name in names
+
+    def _outer_holds(self, name: str) -> bool:
+        """May a slot some other method named ``name``, or a hidden one
+        (``__param_k``, ``k#@1``), hold the key?"""
+        slot = name.split("#")[0]
+        if slot.startswith("__param_"):
+            slot = slot[len("__param_"):]
+        return slot == self.key or slot in self.anywhere or name in self.anywhere
+
+    def _ref_holds(self, ref: str, m: ANFMethod, names: set[str]) -> bool:
+        """Does the operand ``ref`` in ``m`` yield the key?"""
+        return ref in names or (
+            self._outer_holds(ref)
+            and ("#" in ref or not _leaves_slot(ref, m, self.private_methods, set()))
+        )
+
+    def _refs_hold(self, v, m: ANFMethod, names: set[str]) -> bool:
+        return any(self._ref_holds(r, m, names) for r in _direct_refs(v))
+
+    def _tail_holds(self, bs: list[ANFBinding], m: ANFMethod, names: set[str]) -> bool:
+        """Does the last binding of ``bs``, its value, hold the key?"""
+        return bool(bs) and self._ref_holds(bs[-1].name, m, names)
+
+    def _block(self, bs: list[ANFBinding], m: ANFMethod, names: set[str]) -> str | None:
+        """One pass over a block; the name of the first binding that uses the key."""
+        for b in bs:
+            v = b.value
+            holds = False
+            if v.kind in ("load_param", "load_prop"):
+                holds = self._read_holds(v, m, names)
+            elif v.kind in ("load_const", "array_literal"):
+                holds = self._refs_hold(v, m, names)
+            elif v.kind == "method_call" and v.object not in names and v.method in self.private_methods:
+                callee = self.private_methods[v.method]
+                callee_names = self._reach(callee)
+                for arg, param in zip(v.args or [], callee.params):
+                    if self._ref_holds(arg, m, names):
+                        self._add(callee_names, param.name)
+                        self._add(self.anywhere, param.name)
+                holds = callee.name in self.returning
+            elif v.kind == "get_state_script":
+                if any(not ro and name in self.anywhere for name, ro in self.readonly.items()):
+                    return b.name
+            elif not (v.kind == "call" and v.func in _PUBKEY_VERIFY_FUNCS) and self._refs_hold(v, m, names):
+                return b.name
+            if v.kind == "if":
+                for arm in (v.then or [], v.else_ or []):
+                    use = self._block(arm, m, names)
+                    if use is not None:
+                        return use
+                holds = self._tail_holds(v.then or [], m, names) or self._tail_holds(v.else_ or [], m, names)
+            elif v.kind == "loop":
+                use = self._block(v.body or [], m, names)
+                if use is not None:
+                    return use
+                holds = self._tail_holds(v.body or [], m, names)
+            if holds:
+                self._add(names, b.name)
+                self._add(self.anywhere, b.name)
+        return None
+
+    def find(self, method: ANFMethod, key: str) -> tuple[str, str] | None:
+        """``(method, binding)`` of the first use, or None."""
+        self.method, self.key = method, key
+        own = {key} if self.readonly.get(key, True) else set()
+        self.reached.append((method, own))
+        self.anywhere |= own
+        while self.changed:
+            self.changed = False
+            for m, names in self.reached:  # grows while it is walked
+                use = self._block(m.body, m, names)
+                if use is not None:
+                    return m.name, use
+                if self._tail_holds(m.body, m, names):
+                    self._add(self.returning, m.name)
+        return None
+
+
+def assert_ir_pubkey_width_gates(program: ANFProgram) -> None:
+    """F-0408: refuse an ``--ir`` program whose script leaves out the width
+    gate of a PubKey parameter and still copies the parameter somewhere. Run on
+    the ANF that was lowered, where the gate was decided. The source path does
+    not run it: the frontends read a parameter's value through ``load_param``.
+    Shared diagnostic, 7 tiers."""
+    private_methods = {
+        m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
+    }
+    for m in program.methods:
+        if not m.is_public or m.name == "constructor":
+            continue
+        for p in m.params:
+            if p.type != "PubKey" or _param_needs_width_gate(p.name, p.type, m, private_methods):
+                continue
+            use = _KeyWalk(private_methods, program.properties).find(m, p.name)
+            if use is not None:
+                raise ValueError(
+                    f"IR validation: method '{m.name}': PubKey parameter '{p.name}' is used by "
+                    f"binding '{use[1]}' of method '{use[0]}' "
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
+                    "not through load_param of the parameter; "
+                    "its width gate (#180/#213) would be left out"
+                )
 
 # ---------------------------------------------------------------------------
 # Stack IR types
@@ -748,26 +955,21 @@ def compute_last_uses(
     # reached only through the outer array had no last-use here and was
     # consumed at its first read.
     array_elems: dict[str, list[str]] = dict(inherited_arrays or {})
-    for b in bindings:
-        if b.value.kind == "array_literal":
-            array_elems[b.name] = list(b.value.elements)
-        elif (b.value.kind == "load_const"
-                and b.value.const_string is not None
-                and len(b.value.const_string) > 5
-                and b.value.const_string[:5] == "@ref:"):
-            # F-081: ``const sigs = [a, b]`` lowers to ``t = array_literal``
-            # plus the alias ``sigs = @ref:t``, and checkMultiSig reads the
-            # ALIAS. Without following it the elements got no last-use at all
-            # and were consumed at the first checkMultiSig, so a second read
-            # failed.
-            target = b.value.const_string[5:]
-            if target in array_elems:
-                array_elems[b.name] = list(array_elems[target])
+    # Followed in binding order: a name bound to a second array keeps the first
+    # one's elements alive for the reads before that.
     for i, binding in enumerate(bindings):
         # array_literal is metadata-only -- do NOT advance its elements'
         # last-use to here; defer to the array's consumer.
         if binding.value.kind == "array_literal":
+            array_elems[binding.name] = list(binding.value.elements)
             continue
+        # F-081: ``const sigs = [a, b]`` lowers to ``t = array_literal`` plus the
+        # alias ``sigs = @ref:t``, and checkMultiSig reads the ALIAS. Without
+        # following it the elements got no last-use at all and were consumed at
+        # the first checkMultiSig, so a second read failed.
+        target = _ref_target(binding.value)
+        if target in array_elems:
+            array_elems[binding.name] = list(array_elems[target])
         refs = collect_refs(binding.value)
         for ref in refs:
             last_use[ref] = i
@@ -775,6 +977,13 @@ def compute_last_uses(
                 for e in array_elems[ref]:
                     last_use[e] = i
     return last_use
+
+
+def _ref_target(value: ANFValue) -> str | None:
+    """The name an ``@ref:<name>`` load_const reads."""
+    if value.kind == "load_const" and value.const_string is not None and value.const_string.startswith("@ref:"):
+        return value.const_string[5:]
+    return None
 
 
 def collect_deep_binding_names(bindings: list[ANFBinding]) -> set[str]:
@@ -920,6 +1129,98 @@ def flatten_nested_loop_bodies(body: list[ANFBinding]) -> list[ANFBinding]:
     return flat
 
 
+class _NameFlow:
+    """F-0032: which names a binding sequence reads and rebinds, path by path.
+
+    The two arms of an ``if`` are alternatives: a rebinding in one arm only is
+    not on every path, and a read in one arm does not see the other arm's
+    rebinding. A loop body counts as run once, which gives the same three sets
+    as running it any larger number of times; a loop with a zero count binds
+    nothing (its reads are still counted, as ``collect_refs`` counts them).
+
+    - ``read_first``: read on some path before that path rebinds the name;
+    - ``always_bound``: rebound on every path;
+    - ``read_last``: read on some path and not rebound after that read.
+    """
+
+    __slots__ = ("read_first", "always_bound", "read_last")
+
+    def __init__(self, read_first: set[str], always_bound: set[str], read_last: set[str]) -> None:
+        self.read_first = read_first
+        self.always_bound = always_bound
+        self.read_last = read_last
+
+    def then(self, following: "_NameFlow") -> None:
+        """Append the flow of the code that runs next."""
+        self.read_first |= following.read_first - self.always_bound
+        self.always_bound |= following.always_bound
+        self.read_last -= following.always_bound
+        self.read_last |= following.read_last
+
+
+def _name_flow(bindings: list[ANFBinding]) -> _NameFlow:
+    flow = _NameFlow(set(), set(), set())
+    for b in bindings:
+        value = b.value
+        if value.kind == "if":
+            flow.then(_NameFlow({value.cond}, set(), {value.cond}))
+            t = _name_flow(value.then)
+            e = _name_flow(value.else_)
+            flow.then(_NameFlow(
+                t.read_first | e.read_first,
+                t.always_bound & e.always_bound,
+                t.read_last | e.read_last,
+            ))
+        elif value.kind == "loop":
+            f = _name_flow(value.body)
+            if not value.count:
+                f.always_bound = set()
+            flow.then(f)
+        else:
+            refs = set(collect_refs(value))
+            flow.then(_NameFlow(refs, set(), set(refs)))
+        flow.then(_NameFlow(set(), {b.name}, set()))
+    return flow
+
+
+def _last_rebinds(names: set[str], bindings: list[ANFBinding]) -> dict[str, int]:
+    """F-0032: for each of ``names``, the index of the last of ``bindings`` that
+    rebinds it on every path, or -1."""
+    last = dict.fromkeys(names, -1)
+    if names:
+        for i, b in enumerate(bindings):
+            for n in _name_flow([b]).always_bound & names:
+                last[n] = i
+    return last
+
+
+def _last_reads_reaching_end(body: list[ANFBinding]) -> set[str]:
+    """F-0032: the names whose LAST read in a loop body can consume the value the
+    lap ends with: the read is not followed by a rebinding on some path.
+
+    The last-use map knows nothing past the end of the body, so that read ROLLs
+    the slot away. When the next lap or the code after the loop still reads the
+    name, it finds the slot of an EARLIER value under the same name:
+    ``for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)`` checked
+    ``e`` against the value ``acc`` had before the loop, byte-identically in all
+    seven tiers. ``_lower_loop_task`` keeps such a slot when the value is live at
+    the end of the lap.
+
+    ``x + x`` is left out: a name read by both operands is copied for each of
+    them, so its slot survives anyway.
+    """
+    reaching: set[str] = set()
+    decided: set[str] = set()
+    for b in reversed(body):
+        f = _name_flow([b])
+        copied = b.value.kind == "bin_op" and b.value.left == b.value.right
+        if not copied:
+            reaching |= f.read_last - decided
+        decided |= f.always_bound
+        decided.update(collect_refs(b.value))
+    return reaching
+
+
 def collect_refs(value: ANFValue) -> list[str]:
     refs: list[str] = []
     kind = value.kind
@@ -1054,6 +1355,18 @@ def _run_lower_tasks(root: _LowerTask) -> None:
         stack.append(child)
 
 
+def _binds_nested(value: ANFValue, name: str) -> bool:
+    """Whether an if arm or loop body inside ``value``, at any depth, binds
+    ``name``, or a loop iterates it."""
+    if value.kind == "loop" and value.iter_var == name:
+        return True
+    return any(
+        b.name == name or _binds_nested(b.value, name)
+        for body in (value.then, value.else_, value.body)
+        for b in body or []
+    )
+
+
 class _LoweringContext:
     """Mutable state for the stack-lowering pass."""
 
@@ -1077,7 +1390,7 @@ class _LoweringContext:
         self._gss_consumable: dict[int, frozenset[str]] = {}
         self.inside_branch: bool = False
         # F-0130: also set on the arms of an ``if`` without results that is nested
-        # in such an arm (it then carries the enclosing results).
+        # in such an arm (its own, empty, results apply).
         # F-0130: set on the arm of an ``if`` that declares results, as
         # ``(parent name counts, declared results)``. None everywhere else, and
         # while an inlined helper's body is lowered. See
@@ -1089,8 +1402,36 @@ class _LoweringContext:
         # again, so a name its loop body binds can also name a slot of the
         # CALLER that is live across the call.
         self.in_inlined_helper: bool = False
+        # True when the public method being lowered reaches an ``asm()`` span
+        # that pops slots (raw_script with in_arity above 0), in every arm
+        # context too. Such a span finds its operands by position, so an inlined
+        # helper may leave only its result. See _drop_helper_leftovers.
+        self.slots_read_by_position: bool = False
+        # Names of slots that hold an output of an ``asm()`` span, in the method
+        # being lowered. A call or an ``if`` whose result is such a slot adds
+        # its own name, so the output is still known after it was renamed.
+        self.span_outputs: set[str] = set()
+        # Names of the slots that ``asm()`` spans popped in this context,
+        # without the own slots of inlined helpers. _lower_if_task keeps those
+        # the arm inherited.
+        self.span_pops: list[str] = []
+        # While helpers are inlined in this context: the name a slot had in the
+        # body the context lowers, or None for a slot that one of the helpers
+        # owns. A name that is not in the map stands for itself.
+        self.slot_origins: dict[str, Optional[str]] = {}
+        # How many outputs of ``asm()`` spans helpers left; numbers the next one.
+        self.helper_outputs: int = 0
+        # F-0032: enclosing-loop locals whose value at the end of the sequence
+        # being lowered is read again, by the next lap or after the loop. The
+        # last-use map does not say so for a name the sequence does not read
+        # last, so ``_lower_if_task`` checks this map before it lets a stale copy
+        # of such a name win. Emits nothing.
+        self.live_at_end: dict[str, int] = {}
+        # In an ``if`` arm: how often the parent held each name when the arm began.
+        self.parent_counts: dict[str, int] = {}
         self.current_source_loc: Optional[SourceLocation] = None
-        self.const_values: dict[str, int | str | bool] = {}
+        # The binding list being lowered; _lower_binding_task's index points into it.
+        self.current_body: list[ANFBinding] = []
         # Element counts for array_literal bindings (used by checkMultiSig).
         self.array_lengths: dict[str, int] = {}
         # Element refs for array_literal bindings (used by checkMultiSig).
@@ -1668,6 +2009,110 @@ class _LoweringContext:
 
         self._track_depth()
 
+    def _note_span_pop(self, name: str) -> None:
+        """An ``asm()`` span popped the slot ``name``."""
+        origin = self.slot_origins.get(name, name) if name else ""
+        if origin is not None:
+            self.span_pops.append(origin)
+
+    def _arm_span_effect(self, parent: StackMap) -> tuple[list[str], int]:
+        """An arm of an ``if`` in a method whose slots are read by position: the
+        slots of the enclosing scope (``parent``) that its ``asm()`` spans
+        popped, sorted, and how many span outputs it leaves.
+        """
+        pops = [n for n in self.span_pops if parent.has(n)]
+        outputs = sum(
+            max(0, self.sm.count(n) - parent.count(n))
+            for n in set(self._slot_names()) if self._is_span_output(n)
+        )
+        return sorted(pops), outputs
+
+    def _refuse_unequal_span_effects(self, then_ctx: "_LoweringContext", else_ctx: "_LoweringContext") -> None:
+        """OP_ENDIF needs the same slots from both arms. Where only one arm has
+        an ``asm()`` span that pops a slot of the enclosing scope or leaves an
+        output, the other would have to drop that slot or push a made-up output,
+        and the next span would pop a value the source never put there. Refuse
+        instead.
+        """
+        then_pops, then_outputs = then_ctx._arm_span_effect(self.sm)
+        else_pops, else_outputs = else_ctx._arm_span_effect(self.sm)
+        if then_outputs > 1 or else_outputs > 1:
+            raise ValueError(_ARM_OUTPUT_MESSAGE)
+        if then_outputs != else_outputs or then_pops != else_pops:
+            raise ValueError(
+                "the arms of an `if` have asm() spans with different effects on the stack: only one arm "
+                "leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` "
+                "counts as an arm that does neither). The other path would get an operand the source does "
+                "not have. Give both arms spans with the same effect, or move the span out of the `if`."
+            )
+        for n in then_ctx.span_pops:
+            self._note_span_pop(n)
+        self.helper_outputs = max(then_ctx.helper_outputs, else_ctx.helper_outputs)
+
+    def _is_span_output(self, name: Optional[str]) -> bool:
+        """Whether the slot ``name`` holds an output of an ``asm()`` span."""
+        return bool(name) and (name.endswith(_SPAN_OUTPUT_SUFFIX) or name in self.span_outputs)
+
+    def _leaves_span_output(self) -> bool:
+        """Whether the top slot, the result an ``if`` arm or a helper leaves, is
+        a span output."""
+        return self.sm.depth() > 0 and self._is_span_output(self.sm.peek_at_depth(0))
+
+    def _slot_names(self) -> list[Optional[str]]:
+        """The slot names, bottom first."""
+        return [self.sm.peek_at_depth(d) for d in reversed(range(self.sm.depth()))]
+
+    def _drop_helper_leftovers(
+        self, caller_slots: list[Optional[str]], result_on_top: bool,
+    ) -> None:
+        """Drop what an inlined helper leaves on the stack besides its result:
+        an unread parameter or local. Everywhere else the method epilogue
+        removes it, but an ``asm()`` span in the caller would pop it as if it
+        were a value the caller computed. The outputs of a span in the helper
+        stay: leaving them there is what the span declares.
+
+        ``caller_slots`` are the slots below the helper's arguments when its
+        body started. The body can consume some of them; what is left of them is
+        still at the bottom, in the same order.
+        """
+        slots = self._slot_names()
+        own = 0
+        c = 0
+        while own < len(slots):
+            while c < len(caller_slots) and caller_slots[c] != slots[own]:
+                c += 1
+            if c >= len(caller_slots):
+                break
+            c += 1
+            own += 1
+        for i in range(own, len(slots) - (1 if result_on_top else 0)):
+            depth = len(slots) - 1 - i
+            n = slots[i] or ""
+            if n.endswith(_SPAN_OUTPUT_SUFFIX):
+                continue
+            if self._is_span_output(n):
+                self.helper_outputs += 1
+                self.sm.rename_at_depth(depth, f"{n}#{self.helper_outputs}{_SPAN_OUTPUT_SUFFIX}")
+            else:
+                self.drop_slot_at_depth(depth)
+
+    def _refuse_unread_result(self, b: ANFBinding, last_uses: dict[str, int]) -> None:
+        """The call or ``if`` ``b`` has just been lowered as a statement: refuse it when it
+        left a value on top that nothing reads (a returned value that is not used, or
+        the last local of a helper or an arm; ANF cannot tell the two apart). An ``asm()``
+        span would pop it as an operand. An output of a span is meant to stay.
+        """
+        if not self.slots_read_by_position or b.value.kind not in ("method_call", "if"):
+            return
+        if b.name in last_uses or self.sm.depth() == 0 or self.sm.peek_at_depth(0) != b.name:
+            return
+        if not self._leaves_span_output():
+            raise ValueError(
+                "nothing reads the value that a call or an `if` leaves here, and an asm() span in this method "
+                "pops its operands by position, so it could pop that value. To pass it to the span, assign it: "
+                "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with."
+            )
+
     def drop_slot_at_depth(self, depth: int) -> None:
         """Physically remove the stack slot ``depth`` places below the top."""
         if depth == 0:
@@ -1712,6 +2157,10 @@ class _LoweringContext:
                 drain_depths.append(d)
         if not drain_depths:
             return
+        if self.slots_read_by_position and any(
+            self._is_span_output(self.sm.peek_at_depth(d)) for d in drain_depths
+        ):
+            raise ValueError(_ARM_OUTPUT_MESSAGE)
         drain_depths.sort(reverse=True)
         for depth in drain_depths:
             if depth == 1:
@@ -1764,6 +2213,12 @@ class _LoweringContext:
         held = parent_counts.get(name, 0)
         if held == 0:
             return
+        self._drop_superseded_slots(name, held)
+
+    def _drop_superseded_slots(self, name: str, held: int) -> None:
+        """``name`` has just been bound, on top of the stack: drop the slots under
+        it that carry the same name, shallowest first, until ``held`` are left.
+        Emits nothing when ``name`` is not on top."""
         if self.sm.depth() == 0 or self.sm.peek_at_depth(0) != name:
             return
         while True:
@@ -1978,7 +2433,10 @@ class _LoweringContext:
                     i, last_uses, True,
                 )
             else:
+                self.current_body = bindings
                 yield self._lower_binding_task(binding, i, last_uses)
+                if i < len(bindings) - 1:
+                    self._refuse_unread_result(binding, last_uses)
             self.current_source_loc = None
 
     def _lower_bindings_protected(self, bindings: list[ANFBinding], protected_names: set[str]) -> None:
@@ -1991,6 +2449,7 @@ class _LoweringContext:
 
         for i, binding in enumerate(bindings):
             self.current_source_loc = binding.source_loc
+            self.current_body = bindings
             self._lower_binding(binding, i, last_uses)
             self.current_source_loc = None
 
@@ -2005,6 +2464,7 @@ class _LoweringContext:
         name = binding.name
         value = binding.value
         kind = value.kind
+        self._forget_arrays(name, kind == "array_literal" or _ref_target(value) in self.array_elements)
 
         if kind == "load_param":
             self._lower_load_param(name, value.name, binding_index, last_uses)
@@ -2024,6 +2484,9 @@ class _LoweringContext:
         elif kind == "if":
             yield self._lower_if_task(name, value.cond, value.then, value.else_,
                                       value.results or [], binding_index, last_uses)
+            for arm in (value.then, value.else_):
+                for n in collect_deep_binding_names(arm or []):
+                    self._forget_arrays(n, False)
         elif kind == "loop":
             yield self._lower_loop_task(name, value.count, value.body, value.iter_var,
                                         value.start, value.step, binding_index, last_uses)
@@ -2223,13 +2686,10 @@ class _LoweringContext:
 
         if value.const_bool is not None:
             self.emit_op(StackOp(op="push", value=PushValue(kind="bool", bool_val=value.const_bool)))
-            self.const_values[binding_name] = value.const_bool
         elif value.const_int is not None:
             self.emit_op(StackOp(op="push", value=big_int_push(value.const_int)))
-            self.const_values[binding_name] = value.const_int
         elif value.const_string is not None:
             self.emit_op(StackOp(op="push", value=PushValue(kind="bytes", bytes_val=_hex_to_bytes(value.const_string))))
-            self.const_values[binding_name] = value.const_string
         else:
             # Fallback: push 0
             self.emit_op(StackOp(op="push", value=big_int_push(0)))
@@ -2628,7 +3088,10 @@ class _LoweringContext:
 
         # X-0004 / X-0005: the caller's slots that carry one of the helper's
         # own names are out of the helper's sight while its body is lowered.
-        hidden_names, hidden_suffix = self._hide_caller_slots(method, len(args))
+        hidden_names, own_names, hidden_suffix = self._hide_caller_slots(method, len(args))
+        caller_slots: list[Optional[str]] = []
+        if self.slots_read_by_position:
+            caller_slots = self._slot_names()[:self.sm.depth() - len(args)]
 
         # Lower the method body
         # A caller-scope slot the helper reads and the caller reads again after
@@ -2641,7 +3104,12 @@ class _LoweringContext:
         for n in self._helper_reads(method):
             if last_uses.get(n, -1) > binding_index and self.sm.has(n):
                 protected_refs.add(n)
-        if protected_refs:
+        # An enclosing ``if`` protects names of its own scope. A parameter or
+        # local of the helper that shares one gives up its slot at its last read
+        # as always; kept, it would be an operand of the next ``asm()`` span.
+        if self.slots_read_by_position:
+            protected_refs -= own_names
+        if protected_refs or self.slots_read_by_position:
             self.outer_protected_refs = protected_refs
         # F-0130: the helper's own bindings are not rebindings of the caller's
         # names, even where they share one. See _drop_rebind_predecessors.
@@ -2649,7 +3117,28 @@ class _LoweringContext:
         prev_in_inlined_helper = self.in_inlined_helper
         self.declared_arm = None
         self.in_inlined_helper = True
+        prev_live_at_end = self.live_at_end  # F-0032
+        self.live_at_end = {}
+        # The helper's arrays and the caller's share no names either way.
+        caller_arrays = (self.array_elements, self.array_lengths)
+        self.array_elements, self.array_lengths = {}, {}
+        # The caller's own bindings, for its ``@ref:`` aliases after the call:
+        # with the helper's names left here, each of them was copied and the
+        # original stayed on the stack.
+        prev_local_bindings = self.local_bindings
+        prev_span_outputs = self.span_outputs
+        self.span_outputs = set()
+        prev_origins = self.slot_origins
+        self.slot_origins = dict(prev_origins)
+        for n in hidden_names:
+            self.slot_origins[n + hidden_suffix] = prev_origins.get(n, n)
+        for n in own_names:
+            self.slot_origins[n] = None
         yield self._lower_bindings_task(method.body, False)
+        self.local_bindings = prev_local_bindings
+        top_is_span_output = self._leaves_span_output()
+        self.array_elements, self.array_lengths = caller_arrays
+        self.live_at_end = prev_live_at_end
         self.in_inlined_helper = prev_in_inlined_helper
         self.declared_arm = prev_declared_arm
         self.outer_protected_refs = prev_protected
@@ -2658,6 +3147,12 @@ class _LoweringContext:
         # identified here, by position, before any renaming below.
         result_on_top = bool(method.body) and self.sm.depth() > 0 and \
             self.sm.peek_at_depth(0) == method.body[-1].name
+        if self.slots_read_by_position:
+            self._drop_helper_leftovers(caller_slots, result_on_top)
+        self.span_outputs = prev_span_outputs
+        self.slot_origins = prev_origins
+        if result_on_top and top_is_span_output:
+            self.span_outputs.add(binding_name)
 
         # X-0004 / X-0005: what the helper left below its result under a name
         # it hid from the caller (an unread parameter, an unread local) must
@@ -2680,7 +3175,7 @@ class _LoweringContext:
             if n and n.endswith(hidden_suffix):
                 self.sm.rename_at_depth(d, n[: len(n) - len(hidden_suffix)])
 
-    def _hide_caller_slots(self, method: ANFMethod, arg_count: int) -> tuple[set[str], str]:
+    def _hide_caller_slots(self, method: ANFMethod, arg_count: int) -> tuple[set[str], set[str], str]:
         """X-0004 / X-0005: rename, for the duration of an inlined helper's
         body, every CALLER slot whose name is also one of the helper's own
         names (its parameters, its bindings including temporaries and
@@ -2731,7 +3226,8 @@ class _LoweringContext:
                 continue
             self.sm.rename_at_depth(d, n + suffix)
             names.add(n)
-        return names, suffix
+        own = {n for n in helper_names if n in params or n not in exempt}
+        return names, own, suffix
 
     # -----------------------------------------------------------------
     # if
@@ -2864,6 +3360,12 @@ class _LoweringContext:
             if self.sm.has(name):
                 protected_refs.add(name)
 
+        # F-0032: names an enclosing loop reads again although nothing after this
+        # ``if`` in its body does, unless the rest of the body rebinds them.
+        live_after = {n for n, last in self.live_at_end.items() if last <= binding_index}
+        read_later = protected_refs | live_after
+        arm_parent_counts = self.sm.name_counts()
+
         # Snapshot parent stackMap names before branches run
         pre_if_names = self.sm.named_slots()
 
@@ -2906,19 +3408,22 @@ class _LoweringContext:
         # F-0130: see _drop_rebind_predecessors. An ``if`` that declares
         # results trims its arms down to them, so its arms get the rule. An
         # ``if`` WITHOUT results nested in such an arm gets it too, against its
-        # own parent's counts and with the enclosing results: whatever its arms
-        # leave behind flows straight into the enclosing arm's trim. Every other
-        # ``if`` keeps its existing paths.
-        enclosing_results = results
-        if not enclosing_results and self.declared_arm is not None:
-            enclosing_results = self.declared_arm[1]
+        # own parent's counts: whatever its arms leave behind flows straight
+        # into the enclosing arm's trim, results of the enclosing ``if``
+        # included. Every other ``if`` keeps its existing paths.
         declared_arm = (
-            (self.sm.name_counts(), enclosing_results)
-            if enclosing_results and not terminal_assert and not self.in_inlined_helper
+            (arm_parent_counts, results)
+            if (results or self.declared_arm is not None)
+            and not terminal_assert
+            and not self.in_inlined_helper
             else None
         )
         then_ctx.declared_arm = declared_arm
         then_ctx.in_inlined_helper = self.in_inlined_helper
+        then_ctx.slots_read_by_position = self.slots_read_by_position
+        then_ctx.helper_outputs = self.helper_outputs
+        then_ctx.live_at_end = _last_rebinds(live_after, then_bindings)
+        then_ctx.parent_counts = arm_parent_counts
         yield then_ctx._lower_bindings_task(then_bindings, terminal_assert, self.array_elements)
 
         then_ctx.drain_branch_private_residue(pre_if_names)
@@ -2953,6 +3458,10 @@ class _LoweringContext:
         else_ctx.inside_branch = True
         else_ctx.declared_arm = declared_arm  # F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper
+        else_ctx.slots_read_by_position = self.slots_read_by_position
+        else_ctx.helper_outputs = self.helper_outputs
+        else_ctx.live_at_end = _last_rebinds(live_after, else_bindings)
+        else_ctx.parent_counts = arm_parent_counts
         yield else_ctx._lower_bindings_task(else_bindings, terminal_assert, self.array_elements)
 
         else_ctx.drain_branch_private_residue(pre_if_names)
@@ -2966,6 +3475,9 @@ class _LoweringContext:
         if terminal_assert and else_ctx.sm.depth() >= 1:
             else_ctx.sm.pop()
             else_ctx.sm.push("")
+
+        if self.slots_read_by_position and not terminal_assert:
+            self._refuse_unequal_span_effects(then_ctx, else_ctx)
 
         # Balance stack between branches so both end at the same depth.
         # When addOutput is inside an if-then with no else, the then-branch
@@ -3026,10 +3538,28 @@ class _LoweringContext:
         consumed_names: list[str] = []
         else_consumed_names: list[str] = []
         for name, held in pre_if_counts.items():
-            then_lost = max(0, held - then_counts.get(name, 0))
-            else_lost = max(0, held - else_counts.get(name, 0))
-            consumed_names.extend([name] * max(0, then_lost - else_lost))
-            else_consumed_names.extend([name] * max(0, else_lost - then_lost))
+            # An arm can also hold MORE copies of a name than the parent: two
+            # conditionals in a row that rebind it leave a slot each. The sibling
+            # then drops every copy beyond the ones the other arm still has, not one
+            # per slot the other arm lost. The same number unless the arm has extras.
+            in_then = then_counts.get(name, 0)
+            in_else = else_counts.get(name, 0)
+            if in_then < min(held, in_else):
+                consumed_names.extend([name] * (in_else - in_then))
+            elif in_else < min(held, in_then):
+                else_consumed_names.extend([name] * (in_then - in_else))
+
+        # F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+        # sibling, its live value. That is only right for a name nothing reads
+        # again. Checked rather than assumed. Emits no opcodes.
+        for name in consumed_names + else_consumed_names:
+            if name in read_later:
+                raise RuntimeError(
+                    f"internal codegen error: one arm of the conditional gives up a "
+                    f"slot of '{name}', which is read after it, so the other arm would "
+                    f"lose the live value and keep an earlier copy. "
+                    f"binding='{binding_name}'."
+                )
 
         # Phase 2: perform ALL drops before any placeholder pushes.
         # This prevents double-placeholder when bilateral drops balance each other.
@@ -3137,7 +3667,7 @@ class _LoweringContext:
                     doomed = arm_ctx.sm.peek_at_depth(n_declared)
                     if (
                         doomed
-                        and doomed in protected_refs
+                        and doomed in read_later
                         and doomed not in results
                         and arm_ctx.sm.count(doomed) > 1
                     ):
@@ -3180,6 +3710,39 @@ class _LoweringContext:
                             "would resolve to the wrong slot; "
                             f"binding={binding_name!r}"
                         )
+
+        # Besides its value, an arm can leave unread locals of a private method
+        # called there: the last one is on top when the method returns nothing,
+        # and one named like a leftover of an earlier call is not drained. When
+        # the arms leave different ones, phase 3 or the depth check after
+        # OP_ENDIF refuses, so drop them. The value is the slot named like the
+        # arm's last binding. When only one arm has one, the conditional has no
+        # value: drop that slot too. A slot of a property is state, which no use
+        # list names: leave it to the checks.
+        if (
+            n_declared == 0 and not terminal_assert and not self.slots_read_by_position
+            and then_bindings and else_bindings
+        ):
+            arm_counts = then_ctx.sm.name_counts()
+            base = self.sm.depth() - sum(
+                max(0, held - arm_counts.get(name, 0)) for name, held in pre_if_counts.items()
+            )
+            a, b = (
+                [c.sm.peek_at_depth(d) or "" for d in range(c.sm.depth() - base)]
+                for c in (then_ctx, else_ctx)
+            )
+            differ = len(a) != len(b) or (len(a) >= 2 and ("" in a or a != b))
+            keep = 1 if a[:1] == [then_bindings[-1].name] and b[:1] == [else_bindings[-1].name] else 0
+            if (
+                differ and (keep == 1 or binding_name not in last_uses)
+                and not any(
+                    n and (n in read_later or any(p.name == n for p in self.properties))
+                    for n in a[keep:] + b[keep:]
+                )
+            ):
+                for arm_ctx in (then_ctx, else_ctx):
+                    while arm_ctx.sm.depth() > base + keep:
+                        arm_ctx.drop_slot_at_depth(keep)
 
         # Phase 3: depth-balance reconciliation after ALL drops.
         #
@@ -3343,7 +3906,7 @@ class _LoweringContext:
                 if (
                     top
                     and top != binding_name
-                    and top in protected_refs
+                    and top in read_later
                     and self.sm.has(top)
                 ):
                     raise RuntimeError(
@@ -3425,27 +3988,17 @@ class _LoweringContext:
                 window_size = n_declared + sink_below
                 # F-0031: the lift is only sound for slots the results do not shadow.
                 # `x = x + 1n` copies `x` when the name is read again later, so the
-                # previous value stays behind as a dead slot still NAMED `x`. Lifting
-                # that slot puts it above the adopted result `x`, names resolve to
-                # their shallowest slot, and every later read of `x` takes the stale
-                # value: the script accepts what the source rejects. Refuse instead.
-                # Emits no opcodes, so it moves no bytes; some correctly compiling
-                # programs are now refused (n512 lists the measured ones).
-                for d in range(n_declared, window_size):
-                    dead = self.sm.peek_at_depth(d)
-                    if dead and dead in results:
-                        raise RuntimeError(
-                            f"conditional reassigns local '{dead}' while an earlier "
-                            f"copy of it is still on the stack, and restoring the "
-                            f"stack order after the conditional would make every "
-                            f"later read of '{dead}' take that stale copy. Refusing "
-                            f"rather than emit a script that checks the wrong value: "
-                            f"assign the value computed before the conditional to a "
-                            f"new local instead of reassigning '{dead}'; when the conditional "
-                            f"is nested, that reassignment of '{dead}' may be earlier in "
-                            f"the enclosing branch."
-                        )
-                for _j in range(sink_below):
+                # previous value stays behind as a dead slot still NAMED `x`. Lifted
+                # above the adopted result `x` it would win every later read. Leave the
+                # results on top then: the stack map already describes that layout, and
+                # an enclosing arm rolls its inherited slots back into its parent's
+                # order itself (#178).
+                result_shadowed = any(
+                    self.sm.peek_at_depth(d) in results
+                    for d in range(n_declared, window_size)
+                )
+                lifts = 0 if result_shadowed else sink_below
+                for _j in range(lifts):
                     self.emit_op(
                         StackOp(op="push", value=big_int_push(window_size - 1))
                     )
@@ -3576,6 +4129,11 @@ class _LoweringContext:
                 f"be wrong or unspendable; binding={binding_name!r}"
             )
 
+        if self.sm.depth() > 0 and self.sm.peek_at_depth(0) == binding_name and (
+            then_ctx._leaves_span_output() or else_ctx._leaves_span_output()
+        ):
+            self.span_outputs.add(binding_name)
+
         self._track_depth()
 
         if then_ctx.max_depth > self.max_depth:
@@ -3635,6 +4193,44 @@ class _LoweringContext:
             if ref != iter_var:
                 outer_refs.add(ref)
 
+        # F-0032: the body's rebound locals whose value is still read once a lap
+        # ends, by the next lap (``live_mid``) or after the last one
+        # (``live_final``). What the enclosing scope reads is asked precisely: a
+        # read that comes after a rebinding there does not see this loop's value.
+        flow = _name_flow(body)
+        enclosing = self.current_body
+        after = _name_flow(enclosing[(loop_binding_index if loop_binding_index is not None else -1) + 1:])
+        live_mid: set[str] = set()
+        live_final: set[str] = set()
+        for n in deep_body_binding_names:
+            if n == iter_var:
+                continue
+            read_after_loop = n in after.read_first or (
+                n not in after.always_bound
+                and (
+                    n in self.live_at_end
+                    or (enclosing_last_uses or {}).get(n, -1) >= len(enclosing)
+                )
+            )
+            if read_after_loop:
+                live_final.add(n)
+            if read_after_loop or n in flow.read_first:
+                live_mid.add(n)
+        end_of_mid_lap = _last_rebinds(live_mid, body)
+        end_of_final_lap = _last_rebinds(live_final, body)
+        reaching = _last_reads_reaching_end(body)
+        # A name ``collect_loop_carried_rebinds`` already protects keeps the slot
+        # each rebinding shadows, as it always did. For the others the superseded
+        # slot is dropped at the rebinding, so that a later ``if`` cannot pick a
+        # stale copy. An arm goes on holding the name as often as its parent
+        # does: the reconcile in ``_lower_if_task`` counts same-named slots.
+        drop_superseded = {
+            n: max(1, self.parent_counts.get(n, 0))
+            for n in reaching
+            if n not in outer_refs
+            and (n in live_final or (count > 1 and n in live_mid))
+        }
+
         # F-081: an outer array_literal binding is metadata only -- its
         # ELEMENTS are the stack slots. Protecting the array name protects
         # nothing, so the first iteration consumed the elements and the second
@@ -3685,6 +4281,11 @@ class _LoweringContext:
                 )
                 if (not is_final_iteration) or used_after_loop:
                     last_uses[ref_name] = len(body)
+            live = live_final if is_final_iteration else live_mid
+            for n in reaching & live:
+                last_uses[n] = len(body)
+            prev_live_at_end = self.live_at_end
+            self.live_at_end = end_of_final_lap if is_final_iteration else end_of_mid_lap
 
             # F-259: each body binding's ops carry that binding's own location
             # (a binding without one keeps the loop's). The iteration-variable
@@ -3693,9 +4294,14 @@ class _LoweringContext:
             for j, binding in enumerate(body):
                 if binding.source_loc is not None:
                     self.current_source_loc = binding.source_loc
+                self.current_body = body
                 yield self._lower_binding_task(binding, j, last_uses)
+                self._refuse_unread_result(binding, last_uses)
                 self._drop_rebind_predecessors(binding.name)  # F-0130
+                if binding.name in drop_superseded:  # F-0032
+                    self._drop_superseded_slots(binding.name, drop_superseded[binding.name])
                 self.current_source_loc = loop_loc
+            self.live_at_end = prev_live_at_end
 
             # Clean up the iteration variable if it was not consumed
             #
@@ -4517,6 +5123,18 @@ class _LoweringContext:
     # array_literal
     # -----------------------------------------------------------------
 
+    def _forget_arrays(self, name: str, binds_array: bool) -> None:
+        """``name`` is bound again, here or in an arm of a conditional that just
+        ended: an array holding it as an element now names the wrong value, and
+        an array called ``name`` is gone unless this binding replaces it
+        (``binds_array``). Pass 4 never leaves such an array to be read; if one
+        is, the read is refused."""
+        gone = [array for array, elems in self.array_elements.items()
+                if name in elems or (array == name and not binds_array)]
+        for array in gone:
+            del self.array_elements[array]
+            self.array_lengths.pop(array, None)
+
     def _lower_array_literal(self, binding_name: str, elements: list[str],
                               binding_index: int, last_uses: dict[str, int]) -> None:
         """Metadata-only. Array literals in Rúnar today only feed into
@@ -4563,12 +5181,13 @@ class _LoweringContext:
             out_arity=out_arity,
         ))
         for _ in range(in_arity):
-            self.sm.pop()
+            self._note_span_pop(self.sm.pop())
         for i in range(out_arity):
             slot_name = binding_name
             if out_arity != 1:
-                slot_name = f"{binding_name}.{i}"
+                slot_name = f"{binding_name}#{i}"
             self.sm.push(slot_name)
+            self.span_outputs.add(slot_name)
         self._track_depth()
 
     # -----------------------------------------------------------------
@@ -5860,7 +6479,10 @@ class _LoweringContext:
                 ],
             ))
 
-        self.emit_op(StackOp(op="drop"))
+        # Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+        # partial remainder, not the gcd: abort (F-0049).
+        self.emit_op(StackOp(op="opcode", code="OP_NOT"))
+        self.emit_op(StackOp(op="opcode", code="OP_VERIFY"))
 
         self.sm.push(binding_name)
         self._track_depth()
@@ -6273,15 +6895,14 @@ class _LoweringContext:
                 f"merkleRootPoseidon2KB requires at least 10 arguments, got {n_args}"
             )
 
-        # Extract depth constant from tracked constant values (last arg)
+        # Extract depth constant from ANF binding (last arg)
         depth_arg = args[n_args - 1]
-        depth_value = self.const_values.get(depth_arg)
-        if depth_value is None or not isinstance(depth_value, int):
+        depth = self._literal_int_at(depth_arg, binding_index)
+        if depth is None:
             raise RuntimeError(
                 f"merkleRootPoseidon2KB: depth (last argument) must be a compile-time "
                 f"constant integer literal. Got a runtime value for '{depth_arg}'."
             )
-        depth = int(depth_value)
         # The bound is 32, not 64 (F-260, mirrors Go R-172): emit_poseidon2_merkle_root
         # refuses anything above 32, so a gate at 64 let 33..64 through to die in
         # the emitter under its internal name.
@@ -6298,8 +6919,9 @@ class _LoweringContext:
                 f"(8 leaf + {depth}*8 proof + index + depth), got {n_args}"
             )
 
-        # Remove depth from the real stack FIRST (compile-time constant, not runtime)
-        if self.sm.has(depth_arg):
+        # Remove depth from the real stack FIRST (compile-time constant, not runtime).
+        # A depth binding that is read again stays.
+        if self.sm.has(depth_arg) and self._operand_consume(depth_arg, args, binding_index, last_uses):
             self.bring_to_top(depth_arg, True)
             self.emit_op(StackOp(op="drop"))
             self.sm.pop()
@@ -6339,6 +6961,22 @@ class _LoweringContext:
     # Merkle proof verification builtins
     # -----------------------------------------------------------------
 
+    def _literal_int_at(self, ref: str, binding_index: int) -> int | None:
+        """The integer literal ``ref`` holds at ``binding_index`` of the body
+        being lowered, or None (F-0404).
+
+        The last binding of the name before that index must be that literal, and
+        nothing nested in between may bind the name. A name bound only outside
+        the body (a parameter, an enclosing scope, the caller of an inlined
+        helper) has no literal here.
+        """
+        for b in reversed(self.current_body[:binding_index]):
+            if b.name == ref:
+                return b.value.const_int if b.value.kind == "load_const" else None
+            if _binds_nested(b.value, ref):
+                return None
+        return None
+
     def _lower_merkle_root(self, binding_name: str, func_name: str,
                            args: list[str], binding_index: int,
                            last_uses: dict[str, int]) -> None:
@@ -6351,20 +6989,20 @@ class _LoweringContext:
 
         # Extract depth constant from ANF binding
         depth_arg = args[3]
-        depth_value = self.const_values.get(depth_arg)
-        if depth_value is None or not isinstance(depth_value, int):
+        depth = self._literal_int_at(depth_arg, binding_index)
+        if depth is None:
             raise RuntimeError(
                 f"{func_name}: depth (4th argument) must be a compile-time constant "
                 f"integer literal. Got a runtime value for '{depth_arg}'."
             )
-        depth = int(depth_value)
         if depth < 1 or depth > 64:
             raise RuntimeError(
                 f"{func_name}: depth must be between 1 and 64, got {depth}"
             )
 
         # Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if self.sm.has(depth_arg):
+        # A depth binding that is read again stays.
+        if self.sm.has(depth_arg) and self._operand_consume(depth_arg, args, binding_index, last_uses):
             self.bring_to_top(depth_arg, True)
             self.emit_op(StackOp(op="drop"))
             self.sm.pop()
@@ -6693,6 +7331,104 @@ def lower_to_stack(program: ANFProgram) -> list[StackMethod]:
         raise RuntimeError(f"stack lowering: {e}") from e
 
 
+def _refuse_returned_arrays(program: ANFProgram, private_methods: dict[str, ANFMethod]) -> None:
+    """Refuse a method that uses the array a private method returned.
+
+    An array has no stack slot: only the body that builds it knows the names of its
+    elements. Such a call used to reach checkMultiSig when a temporary of the caller
+    happened to have the name of an array in the helper, which could be another array
+    than the returned one: the wrong keys could sign. A call whose result is ignored
+    is legal.
+    """
+    # The private methods whose last binding is an array. Repeated until it stops
+    # growing, for a method that returns the result of another one.
+    returning: set[str] = set()
+    size = -1
+    while size != len(returning):
+        size = len(returning)
+        for name, m in private_methods.items():
+            if name not in returning and _ends_in_array(m.body, returning):
+                returning.add(name)
+    if not returning:
+        return
+
+    # N-264: explicit work lists, here and in _ends_in_array, not recursion.
+    # The dict is binding -> the private method whose array it is.
+    work: list[tuple[str, list[ANFBinding], dict[str, str]]] = [
+        (m.name, m.body, {}) for m in reversed(program.methods) if m.is_public and m.name != "constructor"
+    ]
+    seen: set[str] = set()
+    while work:
+        method, body, results = work.pop()
+        for b in body:
+            value = b.value
+            if results:
+                for ref in collect_refs(value):
+                    if ref in results:
+                        raise RuntimeError(
+                            f"method '{method}' uses the array that private method '{results[ref]}' returns, but the "
+                            "elements of a returned array are not known at compile time: build the array in the "
+                            "method that uses it"
+                        )
+            results.pop(b.name, None)
+            if value.kind == "if":
+                work.append((method, value.then, dict(results)))
+                work.append((method, value.else_, dict(results)))
+                helper = _helper_array_at_end(value, returning)
+                if helper is not None:
+                    results[b.name] = helper
+            elif value.kind == "loop":
+                work.append((method, value.body, dict(results)))
+            elif value.kind == "method_call":
+                if value.method in returning:
+                    results[b.name] = value.method
+                if value.method in private_methods and value.method not in seen:
+                    seen.add(value.method)
+                    work.append((value.method, private_methods[value.method].body, {}))
+
+
+def _helper_array_at_end(value: ANFValue, returning: set[str]) -> str | None:
+    """The private method whose array is the value of an arm of ``value``, as in ``c ? this.mk() : [a, b]``."""
+    work = [value]
+    while work:
+        value = work.pop()
+        if value.kind == "method_call" and value.method in returning:
+            return value.method
+        if value.kind == "if":
+            work.extend(arm[-1].value for arm in (value.else_, value.then) if arm)
+    return None
+
+
+def _ends_in_array(body: list[ANFBinding], returning: set[str]) -> bool:
+    """Whether the last binding of ``body`` can be an array; ``returning`` are the methods that return one."""
+    # (body, i, up): binding ``i`` of ``body``, which is an arm of the binding at ``up``.
+    work: list[tuple] = [(body, len(body) - 1, None)]
+    seen: set[int] = set()
+    while work:
+        at = work.pop()
+        stmts, i, _ = at
+        if i < 0 or id(stmts[i]) in seen:
+            continue
+        seen.add(id(stmts[i]))
+        value = stmts[i].value
+        if value.kind == "array_literal" or (value.kind == "method_call" and value.method in returning):
+            return True
+        if value.kind == "if":
+            work.append((value.then, len(value.then) - 1, at))
+            work.append((value.else_, len(value.else_) - 1, at))
+            continue
+        target = _ref_target(value)
+        scope = at if target is not None else None
+        while scope is not None:
+            stmts, i, up = scope
+            j = next((j for j in range(i - 1, -1, -1) if stmts[j].name == target), None)
+            if j is not None:
+                work.append((stmts, j, up))
+                break
+            scope = up
+    return False
+
+
 def _lower_to_stack_inner(program: ANFProgram) -> list[StackMethod]:
     """Inner implementation of lower_to_stack (unwrapped)."""
     # Build map of private methods for inlining
@@ -6700,6 +7436,7 @@ def _lower_to_stack_inner(program: ANFProgram) -> list[StackMethod]:
     for m in program.methods:
         if not m.is_public and m.name != "constructor":
             private_methods[m.name] = m
+    _refuse_returned_arrays(program, private_methods)
 
     methods: list[StackMethod] = []
 
@@ -6930,6 +7667,7 @@ def _lower_method_with_private_methods(
         param_names = ["_codePart"] + param_names
 
     ctx = _LoweringContext(param_names, properties)
+    ctx.slots_read_by_position = _pops_slots(method, private_methods)
     ctx.private_methods = private_methods
     # R-010: when the emitter places the script-level separator,
     # _lower_check_preimage must NOT emit a per-method one — a later separator

@@ -105,7 +105,9 @@ class F0182StateCtorParamIndexTest {
             }
             """);
 
-    private static final String COUNT_ONE_TAIL = "6a0100000000000000";
+    /** The hidden `_spentOutpointHash` state field, last, as deployed. */
+    private static final String ZERO_32 = "00".repeat(32);
+    private static final String COUNT_ONE_TAIL = "6a0100000000000000" + ZERO_32;
     private static final String KEY_A = "02" + "11".repeat(32);
     private static final String KEY_B = "03" + "22".repeat(32);
     private static final List<Object> ARGS_1_99 = List.of(1L, 99L);
@@ -155,12 +157,12 @@ class F0182StateCtorParamIndexTest {
     void compilerDeclaresIndexAndCtorParamIndex() throws Exception {
         // name -> field -> {index, ctorParamIndex (-1 = absent)}
         Map<String, Map<String, int[]>> want = Map.of(
-            "Idx", Map.of("count", new int[] {1, 0}),
-            "Own", Map.of("owner", new int[] {1, 0}, "n", new int[] {3, -1}),
-            "Ren", Map.of("count", new int[] {1, 0}),
-            "Crs", Map.of("count", new int[] {1, 1}),
-            "Dflt", Map.of("count", new int[] {1, 0}),
-            "Arr", Map.of("slots", new int[] {0, -1}, "count", new int[] {2, 0}));
+            "Idx", Map.of("count", new int[] {1, 0}, "_spentOutpointHash", new int[] {3, -1}),
+            "Own", Map.of("owner", new int[] {1, 0}, "n", new int[] {3, -1}, "_spentOutpointHash", new int[] {4, -1}),
+            "Ren", Map.of("count", new int[] {1, 0}, "_spentOutpointHash", new int[] {3, -1}),
+            "Crs", Map.of("count", new int[] {1, 1}, "_spentOutpointHash", new int[] {2, -1}),
+            "Dflt", Map.of("count", new int[] {1, 0}, "_spentOutpointHash", new int[] {3, -1}),
+            "Arr", Map.of("slots", new int[] {0, -1}, "count", new int[] {2, 0}, "_spentOutpointHash", new int[] {4, -1}));
         for (Map.Entry<String, Map<String, int[]>> e : want.entrySet()) {
             RunarArtifact a = artifact(e.getKey());
             assertEquals(e.getValue().size(), a.stateFields().size(), e.getKey() + " state field count");
@@ -183,9 +185,9 @@ class F0182StateCtorParamIndexTest {
             new Case("Crs", List.of(99L, 1L), COUNT_ONE_TAIL),
             new Case("Dflt", ARGS_1_99, COUNT_ONE_TAIL),
             // State order: slots[0], slots[1], count.
-            new Case("Arr", ARGS_1_99, "6a" + "00".repeat(16) + "0100000000000000"),
+            new Case("Arr", ARGS_1_99, "6a" + "00".repeat(16) + "0100000000000000" + ZERO_32),
             // PubKey state is serialized raw; n = 0 follows it.
-            new Case("Own", List.of(KEY_A, KEY_B), "6a" + KEY_A + "0000000000000000"));
+            new Case("Own", List.of(KEY_A, KEY_B), "6a" + KEY_A + "0000000000000000" + ZERO_32));
         for (Case c : cases) {
             String ls = new RunarContract(artifact(c.name()), c.args()).lockingScript();
             assertTrue(ls.endsWith(c.tail()),

@@ -18,7 +18,7 @@ import type {
   BinaryOp,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -264,6 +264,13 @@ class SolParser {
       if (this.current().type === ';') this.advance();
     }
 
+    // F-0424: an import is refused. The compilers do not read the file it names.
+    while (this.current().value === 'import') {
+      this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+      while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
+      this.match(';');
+    }
+
     // Parse contract
     const contractToken = this.expect('contract');
     const nameToken = this.expect('ident');
@@ -294,6 +301,7 @@ class SolParser {
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       if (this.current().type === 'constructor') {
+        if (constructorNode) this.errors.push(makeDiagnostic('duplicate constructor', 'error', this.loc()));
         constructorNode = this.parseConstructor(properties);
       } else if (this.current().type === 'function') {
         methods.push(this.parseFunction());
@@ -303,6 +311,7 @@ class SolParser {
       }
     }
     this.expect('}');
+    if (this.current().type !== 'eof') this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
 
     // Build constructor if not explicitly defined
     if (!constructorNode) {
@@ -478,9 +487,12 @@ class SolParser {
     // property access (this.pubKeyHash = pk) to match validator expectations,
     // and rename _-prefixed identifiers to their stripped versions
     const propNames = new Set(_properties.map(p => p.name));
+    // A local hides the property of the same name from its declaration on.
+    const locals = new Set<string>();
     const fixedBody = body.map(stmt => {
+      if (stmt.kind === 'variable_decl') locals.add(stmt.name);
       const renamed = renameMap.size > 0 ? renameIdentifiers(stmt, renameMap) : stmt;
-      if (renamed.kind === 'assignment' && renamed.target.kind === 'identifier' && propNames.has(renamed.target.name)) {
+      if (renamed.kind === 'assignment' && renamed.target.kind === 'identifier' && propNames.has(renamed.target.name) && !locals.has(renamed.target.name)) {
         return { ...renamed, target: { kind: 'property_access' as const, property: renamed.target.name } };
       }
       return renamed;
@@ -514,10 +526,17 @@ class SolParser {
     // native spelling of the `@sighash` directive). FLAGS must be identifiers
     // separated by `|`; any other token makes the spelling malformed.
     let visibility: 'public' | 'private' = 'private';
+    let sawVisibility = false;
     const sighashSpecs: Array<string | null> = [];
     for (;;) {
-      if (this.current().type === 'public') { this.advance(); visibility = 'public'; continue; }
-      if (this.current().type === 'private') { this.advance(); continue; }
+      const word = this.current().type;
+      if (word === 'public' || word === 'private') {
+        if (sawVisibility) this.errors.push(makeDiagnostic(SOL_SECOND_VISIBILITY, 'error', this.loc()));
+        sawVisibility = true;
+        this.advance();
+        if (word === 'public') visibility = 'public';
+        continue;
+      }
       if (this.current().type === 'ident' && this.current().value === 'sighash' &&
           this.peekAt(1).type === '(') {
         this.advance();
@@ -595,6 +614,11 @@ class SolParser {
       this.advance();
       this.expect('(');
       const expr = this.parseExpression();
+      if (this.current().type === ',') this.errors.push(makeDiagnostic(SOL_REQUIRE_ARGS, 'error', this.loc()));
+      while (this.current().type === ',') {
+        this.advance();
+        this.parseExpression();
+      }
       this.expect(')');
       this.expect(';');
       return {

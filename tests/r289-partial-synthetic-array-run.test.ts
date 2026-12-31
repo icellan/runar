@@ -55,6 +55,7 @@ import {
   findRubyBinary,
   findJavaBinary,
 } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -170,6 +171,7 @@ function stateFieldNames(json: string): string[] | null {
 }
 
 const available = TIERS.filter((t) => t.binary !== null && existsSync(t.cwd));
+requireAllCompilers(TIERS.filter((t) => !available.includes(t)).map((t) => t.id));
 
 describe('R-289: a malformed synthetic-array run is refused, not silently ungrouped', () => {
   it('at least two tiers are built (a one-tier run proves nothing)', () => {
@@ -200,7 +202,7 @@ describe('R-289: a malformed synthetic-array run is refused, not silently ungrou
         const goodRun = run(tier, good.argv);
         expect(goodRun.code, `${tier.id} rejected its own IR: ${goodRun.stderr.slice(0, 400)}`).toBe(0);
         const goodJson = good.toStdout ? goodRun.stdout : readFileSync(goodArt, 'utf-8');
-        expect(stateFieldNames(goodJson), `${tier.id} control`).toEqual(['table']);
+        expect(stateFieldNames(goodJson), `${tier.id} control`).toEqual(['table', '_spentOutpointHash']);
 
         // 3. The adversarial edit: ONE field. The first sibling declares a run
         //    of 5 where only 4 siblings exist, so the run is short by one.

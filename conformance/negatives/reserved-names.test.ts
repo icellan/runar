@@ -217,4 +217,15 @@ describe('N-065 / N-060: compiler-reserved names (all 7 tiers)', () => {
       });
     }
   }
+
+  // F-0987: a raw_script with several outputs used to name its slots
+  // `<binding>.<i>`, which an --ir binding may be called too: `q + m.0` then
+  // read the first raw output instead of the constant bound as `m.0`.
+  it('a binding named like a raw_script output slot stays its own value', () => {
+    const ir = '{"contractName":"X","parentClass":"UnsafeSmartContract","properties":[],"methods":[{"name":"constructor","isPublic":false,"params":[],"body":[{"name":"t0","value":{"kind":"call","func":"super","args":[]}}]},{"name":"h","isPublic":false,"params":[{"name":"k","type":"bigint"},{"name":"x","type":"bigint"}],"body":[{"name":"u","value":{"kind":"load_param","name":"x"}},{"name":"r","value":{"kind":"bin_op","op":"+","left":"u","right":"u"}}]},{"name":"unlock","isPublic":true,"params":[{"name":"a","type":"bigint"}],"body":[{"name":"m.0","value":{"kind":"load_const","value":3}},{"name":"q","value":{"kind":"load_param","name":"a"}},{"name":"m","value":{"kind":"raw_script","bytes":"5152","in_arity":0,"out_arity":2}},{"name":"w","value":{"kind":"bin_op","op":"+","left":"q","right":"m.0"}},{"name":"e","value":{"kind":"bin_op","op":"===","left":"w","right":"q"}},{"name":"f","value":{"kind":"assert","value":"e"}}]}]}';
+    const control = tsIrHex(JSON.parse(ir.replaceAll('m.0', 'z9')));
+    expect(tsIrHex(JSON.parse(ir))).toBe(control);
+    const input = writeFile('raw-script-slot.ir.json', ir);
+    for (const tier of IR_TIERS) expect(compileHex(tier, input), tier.id).toBe(control);
+  });
 });

@@ -24,7 +24,7 @@ Phase 1 validates that the Python implementation can produce identical Bitcoin S
                       Python pass 5      Optimize        Python pass 6
 ```
 
-The Python compiler reads canonical ANF IR JSON and performs stack scheduling and opcode emission.
+The Python compiler reads canonical ANF IR JSON and performs stack scheduling and opcode emission. `--ir` takes trusted input only, see [IR input must be trusted](../../spec/ir-format.md#ir-input-must-be-trusted).
 
 ### Phase 2: Full Frontend
 

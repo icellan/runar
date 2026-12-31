@@ -24,6 +24,7 @@ const stack_lower = @import("passes/stack_lower.zig");
 const peephole = @import("passes/peephole.zig");
 const emit = @import("codegen/emit.zig");
 const input_limits = @import("frontend/input_limits.zig");
+const lex_diag = @import("passes/lex_diag.zig");
 const bindingvariant_directive = @import("frontend/bindingvariant_directive.zig");
 const embed_always_warn = @import("passes/embed_always_warn.zig");
 
@@ -192,7 +193,24 @@ fn embedAlwaysGuardErrors(format: FileFormat) []const []const u8 {
 /// directly and so ran neither guard, which made the SDK's "is this valid
 /// Runar?" answer disagree with the compiler's on the same input. There is one
 /// guarded parse entry now, and both callers use it.
-pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []const u8) struct { contract: ?types.ContractNode, errors: []const []const u8 } {
+pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []const u8) ParsedSource {
+    const parsed = parseSourceDispatch(work, source, file_name);
+    const contract = parsed.contract orelse return parsed;
+    if (parsed.errors.len != 0) return parsed;
+    // F-0284: later passes tell the constructor from a method by this name.
+    for (contract.methods) |m| {
+        if (!std.mem.eql(u8, m.name, "constructor")) continue;
+        const loc = m.source_loc orelse types.SourceLocation{ .file = file_name, .line = 0, .column = 0 };
+        const msg = std.fmt.allocPrint(work, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, lex_diag.diagCol(loc.column), lex_diag.METHOD_NAMED_CONSTRUCTOR }) catch lex_diag.METHOD_NAMED_CONSTRUCTOR;
+        const errs: []const []const u8 = work.dupe([]const u8, &.{msg}) catch &.{lex_diag.METHOD_NAMED_CONSTRUCTOR};
+        return .{ .contract = parsed.contract, .errors = errs };
+    }
+    return parsed;
+}
+
+const ParsedSource = struct { contract: ?types.ContractNode, errors: []const []const u8 };
+
+fn parseSourceDispatch(work: std.mem.Allocator, source: []const u8, file_name: []const u8) ParsedSource {
     // DoS-bound size guard, enforced here directly rather than relying on
     // every caller (e.g. runPipeline's Pass 0) to check first. N-136.
     if (input_limits.sourceSizeGuardErrors(work, source)) |errs| {
@@ -220,11 +238,11 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
 
     // X-0007: a lone CR is refused before any tokenizer sees it (see
     // `input_limits.lineBreakGuard`). Not on .runar.py (X-0006 reads it as a line
-    // break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    // break).
     // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-    // every surface, .runar.py and .runar.go included (same scan, same
-    // position rule; the lone-CR part stays off there).
-    if (input_limits.lineBreakGuardErrors(work, source, format == .runar_py or format == .runar_go)) |errs| {
+    // every surface, .runar.py included (same scan, same position rule; the
+    // lone-CR part stays off there).
+    if (input_limits.lineBreakGuardErrors(work, source, format == .runar_py)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
 
@@ -493,7 +511,7 @@ pub fn runPipeline(
 
     // Pass 3b: Expand FixedArray properties into scalar siblings + dispatch
     // chains. No-op when the contract has no FixedArray properties.
-    // D25: a 'bind' contract gains its hidden spent-outpoint state field here
+    // D25: a bound contract gains its hidden spent-outpoint state field here
     // (after typecheck, so user-facing arity rules never see it).
     const bound = continuation_binding.inject(work, contract) catch return error.OutOfMemory;
     const expanded = expand_fixed_arrays.expand(work, bound) catch return error.OutOfMemory;
@@ -549,6 +567,13 @@ pub fn runPipeline(
         },
         error.OutOfMemory => return error.OutOfMemory,
     };
+    ref_scope.checkLocals(work, program.properties, program.methods) catch |err| switch (err) {
+        error.RefScopeViolation => {
+            diag.addError(work, "  anf lowering error: ", required_fields.lastDiagnostic() orelse "binding has the name of a property");
+            return error.ANFLowerFailed;
+        },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
 
     // Wave 66: snapshot the pre-optimization Pass-4 ANF program before Pass 4.25
     // constant folding and Pass 4.5 EC optimization so `--verify-lean` passes true
@@ -593,7 +618,16 @@ pub fn runPipeline(
     // leave the caller with an unactionable message.
     const stack_program = stack_lower.lower(work, program) catch |err| {
         // F-0173: this refusal's sentence is recorded beside the error name.
-        diag.addError(work, "  stack lowering error: ", if (err == error.MethodCallTarget) stack_lower.methodCallTargetDiag() else @errorName(err));
+        // F-0815: likewise the stack-depth refusal's sentence.
+        const msg = if (err == error.MethodCallTarget)
+            stack_lower.methodCallTargetDiag()
+        else if (err == error.ReturnedArrayUsed)
+            stack_lower.returnedArrayDiag()
+        else if (err == error.MaxStackDepthExceeded)
+            stack_lower.stackDepthDiag()
+        else
+            @errorName(err);
+        diag.addError(work, "  stack lowering error: ", msg);
         return error.StackLowerFailed;
     };
     const optimized_methods = peephole.optimize(work, stack_program.methods) catch |err| {

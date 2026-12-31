@@ -10,8 +10,8 @@
  *   1 MiB cap incorrectly rejected p384-wallet — calibration bug caught
  *   by the script-size baseline (Major-2).
  * - MAX_IR_BYTES = 16 MiB — the largest compiled-IR JSON in the corpus is
- *   `conformance/tests/token-ft/expected-ir.json` at 91,060 B (0.087 MiB),
- *   so 16 MiB is ~184× headroom (re-measured for D25, which dropped the
+ *   `conformance/tests/token-ft/expected-ir.json` at 117,411 B (0.112 MiB),
+ *   so 16 MiB is ~143× headroom (re-measured for D25, which dropped the
  *   change segment from math-demo's 14 SIGHASH_SINGLE continuation methods
  *   and put token-ft back on top; F-024 had grown math-demo past it). An earlier note put the largest at "~2 MiB
  *   (Mode 3 STARK contracts)" and the headroom at 8×; no checked-in
@@ -44,7 +44,7 @@
  *   parser, and no tier is anywhere near its stack — at 1024 Python's
  *   canonical_json dies of native stack exhaustion and the JVM crashes on a
  *   513-deep object, so a higher bound would trade a clean typed rejection
- *   for a crash. Headroom is ample: the deepest of the 211 checked-in
+ *   for a crash. Headroom is ample: the deepest of the 213 checked-in
  *   conformance artifacts measures depth 15, and
  *   conformance/sdk-envelope/fixtures.json tops out at 6.
  * - MAX_STRING_BYTES = 4 MiB — the binding case is a compiled script carried
@@ -147,6 +147,15 @@ export const InputLimits = {
 
 export type InputLimitsKey = keyof typeof InputLimits;
 
+type CanonicalJsonErrorCode =
+  | 'depth'
+  | 'bytes'
+  | 'string-bytes'
+  | 'circular'
+  | 'invalid'
+  | 'lone-surrogate'
+  | 'unsafe-integer';
+
 /**
  * Thrown when a public canonical-JSON / IR-loading entry point detects
  * input that exceeds a documented InputLimits bound. Distinct typed
@@ -154,12 +163,12 @@ export type InputLimitsKey = keyof typeof InputLimits;
  * RangeError / SyntaxError.
  */
 export class CanonicalJsonError extends Error {
-  readonly code: 'depth' | 'bytes' | 'string-bytes' | 'circular' | 'invalid' | 'lone-surrogate';
+  readonly code: CanonicalJsonErrorCode;
   readonly limit?: number;
   readonly actual?: number;
 
   constructor(
-    code: 'depth' | 'bytes' | 'string-bytes' | 'circular' | 'invalid' | 'lone-surrogate',
+    code: CanonicalJsonErrorCode,
     message: string,
     info?: { limit?: number; actual?: number },
   ) {

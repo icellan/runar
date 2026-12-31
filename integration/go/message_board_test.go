@@ -182,7 +182,7 @@ func TestMessageBoard_BurnByOwner(t *testing.T) {
 }
 
 func TestMessageBoard_BurnByWrongSigner_Rejected(t *testing.T) {
-	contract, provider, _, _ := fundedMessageBoardContract(t, "00")
+	contract, provider, ownerSigner, _ := fundedMessageBoardContract(t, "00")
 	defer provider.MineAll()
 
 	wrongWallet := helpers.NewWallet()
@@ -195,14 +195,10 @@ func TestMessageBoard_BurnByWrongSigner_Rejected(t *testing.T) {
 		t.Fatalf("wrong signer: %v", err)
 	}
 
-	before := provider.BroadcastAttempts
-	_, _, callErr := contract.Call("burn", []interface{}{nil}, provider, wrongSigner, nil)
-	if callErr == nil {
-		t.Fatalf("expected burn by wrong signer to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
+	helpers.AssertOnlyChangeRejected(t, provider, wrongSigner, ownerSigner, func(signer runar.Signer) error {
+		_, _, err := contract.Call("burn", []interface{}{nil}, provider, signer, nil)
+		return err
+	})
 }
 
 // ---------------------------------------------------------------------------

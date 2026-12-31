@@ -44,7 +44,7 @@ public final class MockBRC100Wallet implements BRC100Wallet {
     private RuntimeException createActionFailure;
 
     /** Registers a {@link LocalSigner} under a derivation path. */
-    public MockBRC100Wallet register(String derivationPath, LocalSigner signer) {
+    public synchronized MockBRC100Wallet register(String derivationPath, LocalSigner signer) {
         if (derivationPath == null || derivationPath.isEmpty()) {
             throw new IllegalArgumentException("MockBRC100Wallet.register: derivationPath is required");
         }
@@ -60,20 +60,23 @@ public final class MockBRC100Wallet implements BRC100Wallet {
         return register(derivationPath, LocalSigner.random(new java.security.SecureRandom()));
     }
 
-    /** Read-only view of the derivation-paths known to this wallet. */
-    public Map<String, LocalSigner> signers() {
-        return Collections.unmodifiableMap(signers);
+    /** Read-only copy of the derivation-paths known to this wallet. */
+    public synchronized Map<String, LocalSigner> signers() {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(signers));
     }
 
     /** Count of {@link #sign} calls per path (for test assertions). */
-    public int signCount(String derivationPath) {
+    public synchronized int signCount(String derivationPath) {
         return signCounts.getOrDefault(derivationPath, 0);
     }
 
     @Override
     public byte[] sign(byte[] sighash, String derivationPath) {
-        LocalSigner s = resolve(derivationPath, "sign");
-        signCounts.merge(derivationPath, 1, Integer::sum);
+        LocalSigner s;
+        synchronized (this) {
+            s = resolve(derivationPath, "sign");
+            signCounts.merge(derivationPath, 1, Integer::sum);
+        }
         return s.sign(sighash, null);
     }
 
@@ -141,7 +144,7 @@ public final class MockBRC100Wallet implements BRC100Wallet {
         return out;
     }
 
-    private LocalSigner resolve(String derivationPath, String op) {
+    private synchronized LocalSigner resolve(String derivationPath, String op) {
         LocalSigner s = signers.get(derivationPath);
         if (s == null) {
             throw new IllegalArgumentException(

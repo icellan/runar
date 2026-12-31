@@ -125,8 +125,8 @@ class EnvelopeTest {
         // silently break every cross-tier signature over a float payload.
         assertEquals("{\"v\":1e+23}", Envelope.canonicalJson(Map.of("v", 1e23)));
         assertEquals("{\"v\":1e+23}", Envelope.canonicalJson(Map.of("v", 9.999999999999999e22)));
-        assertEquals("{\"v\":100000000000000000000}",
-            Envelope.canonicalJson(Map.of("v", 1e20)));
+        // F-0056: ECMA-262 writes 1e20 as an integer token past 2^53-1.
+        assertThrows(IllegalArgumentException.class, () -> Envelope.canonicalJson(Map.of("v", 1e20)));
         assertEquals("{\"v\":5e-324}", Envelope.canonicalJson(Map.of("v", Double.MIN_VALUE)));
         assertEquals("{\"v\":1.7976931348623157e+308}",
             Envelope.canonicalJson(Map.of("v", Double.MAX_VALUE)));

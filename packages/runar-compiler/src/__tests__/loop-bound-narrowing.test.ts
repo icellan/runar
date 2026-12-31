@@ -24,6 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from '../index.js';
+import { childFailureCause } from './support/child-failure.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TSX = resolve(HERE, '../../../../node_modules/.bin/tsx');
@@ -76,7 +77,7 @@ function compileInChild(bound: string): ChildOutcome {
   if (res.status !== 0) {
     throw new Error(
       `bound ${bound}: the child compile exited ${String(res.status)} instead of ` +
-        `reporting a diagnostic — likely heap exhaustion.\nstderr: ${res.stderr.slice(-2000)}`,
+        `reporting a diagnostic — ${childFailureCause(res.stderr)}.\nstderr: ${res.stderr.slice(-2000)}`,
     );
   }
   return JSON.parse(res.stdout) as ChildOutcome;

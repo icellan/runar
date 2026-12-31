@@ -2,8 +2,8 @@
 pub mod crypto;
 
 use runar_lang::sdk::{
-    extract_state_from_script, ExternalSigner, LocalSigner, Provider, RPCProvider, RunarArtifact,
-    SdkValue, Signer, TransactionData, Utxo,
+    extract_state_from_script, DeployOptions, ExternalSigner, LocalSigner, Provider, RPCProvider,
+    RunarArtifact, RunarContract, SdkValue, Signer, TransactionData, Utxo,
 };
 use std::collections::HashMap;
 use bsv::transaction::Transaction as BsvTransaction;
@@ -135,6 +135,58 @@ pub fn assert_node_rejected<T>(
         panic!("not a node rejection: {why}");
     }
     err
+}
+
+/// Pair a negative with an accepted control that differs in ONE input (F-0259).
+///
+/// `spend(provider, value)` builds and broadcasts the spend from the one input
+/// under test: the node must refuse `bad` and must then accept `good`.
+///
+/// The node reports every failing guard with the same text, so
+/// `assert_node_rejected` alone passes when the spend is refused for a reason
+/// the test never meant (a malformed unlock, a second guard). The accepted
+/// control rules out everything the two spends share. It cannot rule out two
+/// guards that read the SAME input, so choose a `bad` value that violates only
+/// the guard named by the test.
+pub fn assert_only_change_rejected<V, T>(
+    provider: &mut LoggingRPCProvider,
+    bad: V,
+    good: V,
+    mut spend: impl FnMut(&mut LoggingRPCProvider, V) -> Result<T, String>,
+) {
+    assert_only_change_rejected_deployed(provider, bad, good, |_, v| v, |provider, v| spend(provider, v))
+}
+
+/// [`assert_only_change_rejected`] for an input fixed at deploy time.
+/// `deploy(provider, value)` runs before the node is asked to refuse anything;
+/// `spend` receives what it returns.
+pub fn assert_only_change_rejected_deployed<V, D, T>(
+    provider: &mut LoggingRPCProvider,
+    bad: V,
+    good: V,
+    mut deploy: impl FnMut(&mut LoggingRPCProvider, V) -> D,
+    mut spend: impl FnMut(&mut LoggingRPCProvider, D) -> Result<T, String>,
+) {
+    let deployed = deploy(provider, bad);
+    let probe = provider.rejection_probe();
+    let result = spend(provider, deployed);
+    assert_node_rejected(provider, probe, result, SCRIPT_VERIFY_FAILED);
+
+    let deployed = deploy(provider, good);
+    let probe = provider.rejection_probe();
+    let result = spend(provider, deployed).map(|_| ());
+    if let Err(why) = check_control_accepted(&provider.broadcast_log[probe.attempts..], result) {
+        panic!("{why}");
+    }
+}
+
+/// The pure check behind the control half of `assert_only_change_rejected`.
+pub fn check_control_accepted(added: &[BroadcastOutcome], result: Result<(), String>) -> Result<(), String> {
+    result.map_err(|e| format!("the control must be accepted, or the rejection proves nothing: {e}"))?;
+    match added.last() {
+        Some(BroadcastOutcome::Accepted) => Ok(()),
+        _ => Err(format!("the control never had a spend accepted by the node: {added:?}")),
+    }
 }
 
 impl Provider for LoggingRPCProvider {
@@ -641,7 +693,7 @@ fn decode_chunked(input: &str) -> Result<String, String> {
     Ok(result)
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
@@ -691,11 +743,79 @@ mod regtest_guard_tests {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Hybrid wallets
+// ---------------------------------------------------------------------------
+
+/// Deploy a hybrid wallet, then prove on the node that the second signature is
+/// what guards it.
+///
+/// The hybrid wallets (P256Wallet, P384Wallet, PostQuantumWallet,
+/// SPHINCSWallet) lock to `(hash160(ecdsaPubKey), hash160(second_pk))` and need
+/// a second signature, made by `sign`, over the ECDSA signature bytes.
+/// `contract.call()` cannot drive that: it only produces the ECDSA signature
+/// after the other arguments are fixed. So the spend is built by hand: one input
+/// (the contract UTXO), one P2PKH output, unlocked by
+/// `<secondSig> <second_pk> <ecdsaSig> <ecdsaPubKey>`.
+///
+/// The refused spend is the attack the contracts stop: a valid ECDSA signature
+/// the second key's holder never authorised. The second signature is genuine but
+/// covers other bytes, so only the second verifier can refuse it. The honest
+/// spend of the same UTXO must then be accepted.
+pub fn assert_only_change_rejected_hybrid(
+    source_path: &str,
+    second_pk: &[u8],
+    sign: impl Fn(&[u8]) -> Vec<u8>,
+) {
+    use runar_lang::sdk::state::encode_push_data;
+    const SATOSHIS: i64 = 50_000;
+
+    let mut provider = create_provider();
+    let (signer, wallet) = create_funded_wallet(&mut provider);
+    let second_pk_hash = hex_encode(&Ripemd160::digest(Sha256::digest(second_pk)));
+    let mut contract = RunarContract::new(
+        compile_contract(source_path),
+        vec![SdkValue::Bytes(wallet.pub_key_hash.clone()), SdkValue::Bytes(second_pk_hash)],
+    );
+    contract
+        .deploy(&mut provider, &*signer, &DeployOptions { satoshis: SATOSHIS, ..Default::default() })
+        .expect("hybrid wallet deploy failed");
+    let utxo = contract.get_utxo().expect("UTXO after deploy").clone();
+
+    let mut prev_txid = hex_decode(&utxo.txid).expect("txid hex");
+    prev_txid.reverse();
+    let unsigned = format!(
+        "0100000001{}{}00ffffffff01{}1976a914{}88ac00000000",
+        hex_encode(&prev_txid),
+        hex_encode(&utxo.output_index.to_le_bytes()),
+        hex_encode(&(SATOSHIS - 1_000).to_le_bytes()),
+        wallet.pub_key_hash,
+    );
+    // The unlocking script is not part of the BIP-143 preimage, so this
+    // signature stays valid whatever is pushed next to it.
+    let ecdsa_sig_hex = signer
+        .sign(&unsigned, 0, &utxo.script, utxo.satoshis, None)
+        .expect("ECDSA sign");
+    let ecdsa_sig = hex_decode(&ecdsa_sig_hex).expect("signature hex");
+    let mut other = ecdsa_sig.clone();
+    other[0] ^= 0xff;
+
+    assert_only_change_rejected(&mut provider, other, ecdsa_sig, |provider, message| {
+        let unlock: String = [&hex_encode(&sign(&message)), &hex_encode(second_pk), &ecdsa_sig_hex, &wallet.pub_key_hex]
+            .iter()
+            .map(|h| encode_push_data(h))
+            .collect();
+        let mut tx = BsvTransaction::from_hex(&unsigned).expect("spend tx hex");
+        tx.inputs[0].unlocking_script = Some(bsv::script::UnlockingScript::from_hex(&unlock).expect("unlock hex"));
+        provider.broadcast(&tx)
+    });
+}
+
 // Node-free: the classification and the rejection check run in every test
 // binary that includes this module, with no node and no `regtest` feature.
 #[cfg(test)]
 mod node_rejection_tests {
-    use super::{check_node_rejected, classify_broadcast, BroadcastOutcome, SCRIPT_VERIFY_FAILED};
+    use super::{check_control_accepted, check_node_rejected, classify_broadcast, BroadcastOutcome, SCRIPT_VERIFY_FAILED};
 
     const NODE_MSG: &str =
         "mandatory-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)";
@@ -752,5 +872,16 @@ mod node_rejection_tests {
     fn a_genuine_script_rejection_passes() {
         let added = [BroadcastOutcome::NodeRejected(NODE_MSG.into())];
         check_node_rejected(&added, NODE_MSG, SCRIPT_VERIFY_FAILED).unwrap();
+    }
+
+    // F-0259: a rejection counts only if its control was accepted.
+    #[test]
+    fn a_control_counts_only_when_the_node_accepted_it() {
+        let refused = [BroadcastOutcome::NodeRejected(NODE_MSG.into())];
+        let why = check_control_accepted(&refused, Err(NODE_MSG.into())).unwrap_err();
+        assert!(why.contains("control must be accepted"), "{why}");
+        let why = check_control_accepted(&[], Ok(())).unwrap_err();
+        assert!(why.contains("never had a spend accepted"), "{why}");
+        check_control_accepted(&[BroadcastOutcome::Accepted], Ok(())).unwrap();
     }
 }

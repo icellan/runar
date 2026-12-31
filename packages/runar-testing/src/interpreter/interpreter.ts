@@ -18,6 +18,8 @@ import {
   SLH_SHA2_192s, SLH_SHA2_192f,
   SLH_SHA2_256s, SLH_SHA2_256f,
 } from '../crypto/slh-dsa.js';
+import { STATE_FIELD_WIDTHS } from 'runar-ir-schema';
+import { onlyReaches } from './param-use.js';
 import { verifyTestMessageSig, checkSigEncodingError } from '../crypto/ecdsa.js';
 import { rabinVerify as rabinVerifyImpl } from '../crypto/rabin.js';
 import type {
@@ -113,6 +115,14 @@ class AssertionError extends Error {
   }
 }
 
+/** Byte width of a fixed-width byte type, the one the script checks on public-method parameters. */
+function paramWidth(type: string): number | undefined {
+  const field = STATE_FIELD_WIDTHS[type];
+  return field?.encoding === 'raw' ? field.size : undefined;
+}
+/** A PubKey that reaches only these has no width check (05-stack-lower.ts PUBKEY_VERIFY_FUNCS). */
+const PUBKEY_VERIFY_FUNCS: ReadonlySet<string> = new Set(['checkSig', 'checkMultiSig', 'hash160']);
+
 class ReturnException {
   constructor(public readonly value: RunarValue | undefined) {}
 }
@@ -168,32 +178,16 @@ class Environment {
 }
 
 /**
- * A property slot holds the MINIMAL script-number encoding — always (NEW-007).
- *
- * `scriptBytes` carries a byte-array op's REAL, possibly NON-minimal stack
- * bytes so that a chained `& | ^ << >> ~` sees the operand's true WIDTH (PR
- * #141). That carry has one hard boundary: a PROPERTY. `lowerUpdateProp` in
- * `packages/runar-compiler/src/passes/05-stack-lower.ts` brings the value to
- * the top with `allowRaw` false, so the compiler emits `OP_BIN2NUM` and the
- * deployed property slot holds the minimal encoding.
- *
- * Dropping `scriptBytes` here is exactly that `OP_BIN2NUM`: `value` was
- * already decoded from the raw bytes, so the NUMBER is unchanged and only the
- * WIDTH a later byte-array op sees moves — from the raw buffer's width to the
- * minimal one. `(-25n << 3n) & -17n` leaves the 1-byte `0x80`; on-chain the
- * property that receives it is the EMPTY buffer, not `0x80`.
- *
- * The opposite fix — threading width THROUGH a property — is the one to avoid:
- * it would reintroduce NEW-006. See
- * `packages/runar-sdk/docs/anf-interpreter-contract.md`, "Raw stack bytes must
- * follow the value across an ALIAS", whose closing paragraph states this same
- * boundary for the seven ANF interpreters.
+ * The value a property holds once a call is over (F-0488). Within a call the
+ * property keeps the exact, possibly non-minimal bytes the method wrote,
+ * because the script only renames the stack slot. Between calls the state is
+ * serialized at a fixed width and read back through `OP_BIN2NUM`, so a width
+ * never outlives the call.
  */
-function bin2num(value: RunarValue): RunarValue {
-  if (value.kind === 'bigint' && value.scriptBytes !== undefined) {
-    return { kind: 'bigint', value: value.value };
-  }
-  return value;
+function committed(value: RunarValue): RunarValue {
+  return value.kind === 'bigint' && value.scriptBytes !== undefined
+    ? { kind: 'bigint', value: value.value }
+    : value;
 }
 
 /**
@@ -337,7 +331,7 @@ function sha256Finalize(state: Uint8Array, remaining: Uint8Array, msgBitLen: big
 
 
 export class RunarInterpreter {
-  private readonly props: Map<string, RunarValue>;
+  private props: Map<string, RunarValue>;
   private _outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] = [];
   private _contract: ContractNode | null = null;
   private _mockPreimage: Record<string, bigint> = {
@@ -357,6 +351,9 @@ export class RunarInterpreter {
   // the AST interpreter consults this map when evaluating the desugar of
   // extractPrevOutputScript / requireOutputP2PKH (see evalCallExpr).
   private _witnessBytes: Record<string, Uint8Array> = {};
+  // F-0214: set only while `outcomeIgnoringAsserts` runs.
+  private _ignoreAsserts = false;
+  private _attempted: { props: Map<string, RunarValue>; outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] } | undefined;
 
   /**
    * @param properties - Contract constructor properties (name -> value).
@@ -389,6 +386,65 @@ export class RunarInterpreter {
     const state: Record<string, RunarValue> = {};
     for (const [k, v] of this.props) state[k] = v;
     return state;
+  }
+  setState(state: Record<string, RunarValue>): void { this.props = new Map(Object.entries(state)); }
+
+  /** The transaction fields the `extract*` / `continuationAmount` builtins read (F-0214). */
+  spendContext(): {
+    preimage: { locktime: bigint; amount: bigint; version: bigint; sequence: bigint };
+    preimageBytes: Record<string, Uint8Array>;
+    continuationAmount: bigint;
+    witness: Record<string, Uint8Array>;
+  } {
+    const m = this._mockPreimage;
+    const amount = m['amount'] ?? 10000n;
+    return {
+      preimage: { locktime: m['locktime'] ?? 0n, amount, version: m['version'] ?? 1n, sequence: m['sequence'] ?? 0xfffffffen },
+      preimageBytes: { ...this._mockPreimageBytes },
+      continuationAmount: this._continuationAmount ?? amount,
+      witness: { ...this._witnessBytes },
+    };
+  }
+
+  /**
+   * F-0214: the state and outputs `methodName` would leave if no `assert`,
+   * parameter gate, intrinsic guard or failed signature stopped it, i.e. the
+   * transaction an attacker builds for a call this interpreter rejects. An error
+   * with no value to go on with (a zero divisor, an out-of-range split, a
+   * construct this interpreter does not support) still ends the run; `stoppedBy`
+   * then says why, and the state and outputs are only what was built so far.
+   * The contract's own state and outputs are not changed.
+   */
+  outcomeIgnoringAsserts(
+    contract: ContractNode,
+    methodName: string,
+    args: Record<string, RunarValue>,
+  ): {
+    state: Record<string, RunarValue>;
+    outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[];
+    stoppedBy: string | undefined;
+  } {
+    const props = this.props;
+    const outputs = this._outputs;
+    this.props = new Map(props);
+    this._outputs = [];
+    this._attempted = undefined;
+    this._ignoreAsserts = true;
+    try {
+      const run = this.executeMethod(contract, methodName, args);
+      // A call refused before its body ran attempted nothing.
+      const attempted = (this._attempted ?? { props, outputs: [] }) as { props: Map<string, RunarValue>; outputs: typeof outputs };
+      return {
+        state: Object.fromEntries(attempted.props),
+        outputs: attempted.outputs,
+        stoppedBy: run.success ? undefined : (run.error ?? 'unknown error'),
+      };
+    } finally {
+      this._ignoreAsserts = false;
+      this._attempted = undefined;
+      this.props = props;
+      this._outputs = outputs;
+    }
   }
 
   /**
@@ -430,6 +486,7 @@ export class RunarInterpreter {
         param.type.kind === 'primitive_type' &&
         param.type.name === 'boolean' &&
         arg.kind !== 'boolean' &&
+        !this._ignoreAsserts &&
         !isBooleanAbiEncoding(arg)
       ) {
         return {
@@ -439,15 +496,48 @@ export class RunarInterpreter {
             'the deployed script rejects it at the boolean parameter gate',
         };
       }
+      // #180 / #213 / D13 mirror: the script also checks the width of a
+      // fixed-width parameter before the body runs (05-stack-lower.ts
+      // paramNeedsWidthGate), except a PubKey that only reaches a signature
+      // check or hash160.
+      const width = param.type.kind === 'primitive_type' ? paramWidth(param.type.name) : undefined;
+      if (
+        width !== undefined &&
+        !this._ignoreAsserts &&
+        this.toBytes(arg).length !== width &&
+        !(
+          param.type.kind === 'primitive_type' &&
+          param.type.name === 'PubKey' &&
+          onlyReaches(contract, methodName, param.name, (f) => PUBKEY_VERIFY_FUNCS.has(f))
+        )
+      ) {
+        return {
+          success: false,
+          error:
+            `parameter '${param.name}' is ${this.toBytes(arg).length} bytes, not ${width}; ` +
+            'the deployed script rejects it at the parameter width gate',
+        };
+      }
       initMap.set(param.name, arg);
     }
 
     const env = new Environment(initMap);
 
+    // F-0482: a call that fails is a spend that never happened. Nothing it
+    // wrote may survive, in the state or in the outputs. The values are never
+    // mutated in place, so copying the containers is enough.
+    const propsBefore = new Map(this.props);
+    const outputsBefore = [...this._outputs];
+
     try {
       const returnValue = this.executeStatements(method.body, env, contract.methods);
+      for (const [name, value] of this.props) this.props.set(name, committed(value));
+      this._attempted = { props: this.props, outputs: this._outputs };
       return { success: true, returnValue: returnValue ?? { kind: 'void' } };
     } catch (e) {
+      this._attempted = { props: this.props, outputs: this._outputs };
+      this.props = propsBefore;
+      this._outputs = outputsBefore;
       if (e instanceof AssertionError) {
         return { success: false, error: e.message };
       }
@@ -497,7 +587,7 @@ export class RunarInterpreter {
         if (stmt.target.kind === 'identifier') {
           env.set(stmt.target.name, value);
         } else if (stmt.target.kind === 'property_access') {
-          this.props.set(stmt.target.property, bin2num(value));
+          this.props.set(stmt.target.property, value);
         } else {
           throw new Error(`Cannot assign to expression of kind: ${stmt.target.kind}`);
         }
@@ -955,7 +1045,7 @@ export class RunarInterpreter {
     // read the message as the text it is.
     if (funcName === 'assert') {
       if (argExprs.length < 1) throw new Error('assert requires at least one argument');
-      if (!this.toBool(this.evalExpr(argExprs[0]!, env, methods))) {
+      if (!this.toBool(this.evalExpr(argExprs[0]!, env, methods)) && !this._ignoreAsserts) {
         throw new AssertionError(this.assertMessage(argExprs[1], env, methods));
       }
       return { kind: 'void' };
@@ -967,7 +1057,7 @@ export class RunarInterpreter {
     switch (funcName) {
       case 'exit': {
         if (args.length < 1) throw new Error('exit requires at least one argument');
-        if (!this.toBool(args[0]!)) {
+        if (!this.toBool(args[0]!) && !this._ignoreAsserts) {
           throw new AssertionError('exit(false)');
         }
         return { kind: 'void' };
@@ -1037,6 +1127,14 @@ export class RunarInterpreter {
             `sha256Finalize: msgBitLen must be in [0, 2^64), got ${bitLenVal.value}`,
           );
         }
+        // F-0389: the state sits on a 64-byte block boundary, so the total length
+        // is 512*k + 8*len(remaining), k >= 0. The script aborts on any other.
+        const excess = bitLenVal.value - 8n * BigInt(remaining.length);
+        if (excess < 0n || excess % 512n !== 0n) {
+          throw new Error(
+            `sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got ${bitLenVal.value}`,
+          );
+        }
         return {
           kind: 'bytes',
           value: sha256Finalize(state, remaining, bitLenVal.value),
@@ -1067,6 +1165,14 @@ export class RunarInterpreter {
         // Real ECDSA verification over the fixed TEST_MESSAGE.
         const sig = this.toBytes(args[0]!);
         const pubKey = this.toBytes(args[1]!);
+        // Not `true` for a signature that fails: a method may branch on the
+        // result, and the script takes the arm of the real one.
+        if (this._ignoreAsserts) {
+          return {
+            kind: 'boolean',
+            value: checkSigEncodingError(sig, pubKey) === null && verifyTestMessageSig(sig, pubKey),
+          };
+        }
         // F-227: OP_CHECKSIG ABORTS on a malformed signature or public-key
         // encoding; it does not push false. Answering false here let
         // `checkSig(a, A) || checkSig(b, B)` take the other arm and accept a
@@ -1347,13 +1453,14 @@ export class RunarInterpreter {
         a = a < 0n ? -a : a;
         b = b < 0n ? -b : b;
         // The compiled script unrolls exactly 256 Euclid steps
-        // (`05-stack-lower.ts#lowerGcd`) and returns `a` after them, which is
-        // a partial remainder, not the gcd, when 256 are not enough (N-029).
+        // (`05-stack-lower.ts#lowerGcd`) and aborts when they do not reach a
+        // zero remainder (N-029, F-0049).
         for (let i = 0; i < 256 && b !== 0n; i++) {
           const temp = b;
           b = a % b;
           a = temp;
         }
+        if (b !== 0n) throw new Error('gcd: operands need more than 256 Euclid rounds');
         return { kind: 'bigint', value: a };
       }
 
@@ -1467,7 +1574,7 @@ export class RunarInterpreter {
         }
         const sha1 = createHash('sha256').update(bytesToHash).digest();
         const actualHash = new Uint8Array(createHash('sha256').update(sha1).digest());
-        if (!bytesEqual(actualHash, expectedHash)) {
+        if (!bytesEqual(actualHash, expectedHash) && !this._ignoreAsserts) {
           throw new AssertionError(
             `extractPrevOutputScript(${idx}): hash256(witness) !== expectedHash`,
           );
@@ -1494,7 +1601,7 @@ export class RunarInterpreter {
         const sOnce = createHash('sha256').update(serialised).digest();
         const sTwice = new Uint8Array(createHash('sha256').update(sOnce).digest());
         const expectedOutHash = this._mockPreimageBytes['outputHash'] ?? new Uint8Array(32);
-        if (!bytesEqual(sTwice, expectedOutHash)) {
+        if (!bytesEqual(sTwice, expectedOutHash) && !this._ignoreAsserts) {
           throw new AssertionError(
             'requireOutputP2PKH: hash256(serialisedOutputs) !== preimage.hashOutputs',
           );
@@ -1524,7 +1631,7 @@ export class RunarInterpreter {
         }
         const offset = Number(idx * 34n);
         const slice = serialised.slice(offset, offset + 34);
-        if (!bytesEqual(slice, expected)) {
+        if (!bytesEqual(slice, expected) && !this._ignoreAsserts) {
           throw new AssertionError(
             `requireOutputP2PKH(${idx}): output bytes mismatch`,
           );
@@ -1537,7 +1644,7 @@ export class RunarInterpreter {
         // exactly as the compiled script asserts it (04-anf-lower.ts): an
         // nLockTime >= 500000000 is a Unix timestamp, not a height.
         const lt = this._mockPreimage.locktime ?? 0n;
-        if (lt >= 500000000n) {
+        if (lt >= 500000000n && !this._ignoreAsserts) {
           throw new AssertionError(
             `currentBlockHeight(): nLockTime ${lt} is a Unix timestamp (>= 500000000), not a block height`,
           );
@@ -1842,14 +1949,11 @@ export class RunarInterpreter {
         for (let i = 0; i < depth; i++) {
           const sibling = proof.subarray(i * 32, (i + 1) * 32);
           const bit = (index >> BigInt(i)) & 1n;
-          const preimage = new Uint8Array(64);
-          if (bit === 1n) {
-            preimage.set(sibling, 0);
-            preimage.set(current, 32);
-          } else {
-            preimage.set(current, 0);
-            preimage.set(sibling, 32);
-          }
+          // F-0389: OP_CAT, as the script does it. The leaf length is not gated
+          // on chain, so a fixed 64-byte buffer padded or cut an odd-sized one.
+          const preimage = bit === 1n
+            ? Buffer.concat([sibling, current])
+            : Buffer.concat([current, sibling]);
           const h1 = createHash('sha256').update(preimage).digest();
           current = useSha256
             ? new Uint8Array(h1)
@@ -1965,7 +2069,7 @@ export class RunarInterpreter {
     if (expr.kind === 'identifier') {
       env.set(expr.name, value);
     } else if (expr.kind === 'property_access') {
-      this.props.set(expr.property, bin2num(value));
+      this.props.set(expr.property, value);
     } else {
       throw new Error(`Cannot assign to expression of kind: ${expr.kind}`);
     }
@@ -2385,7 +2489,8 @@ function ecScalarMul(x: bigint, y: bigint, k: bigint): [bigint, bigint] {
 /**
  * N-111 / R-117: the compiled ecAdd and ecNegate OP_VERIFY that each
  * coordinate is a canonical field element (x < p, y < p) before any field
- * arithmetic. Abort the same way rather than reducing.
+ * arithmetic, and so do ecPointX, ecPointY and ecEncodeCompressed (F-0044).
+ * Abort the same way rather than reducing.
  */
 function ecRequireCanonical(x: bigint, y: bigint, fn: string): void {
   if (x >= EC_P || y >= EC_P) {
@@ -2446,6 +2551,7 @@ function ecOnCurveImpl(pt: Uint8Array): boolean {
 
 function ecEncodeCompressedImpl(pt: Uint8Array): Uint8Array {
   const [x, y] = ecDecodePoint(pt);
+  ecRequireCanonical(x, y, 'ecEncodeCompressed');
   const prefix = (y & 1n) === 0n ? 0x02 : 0x03;
   const result = new Uint8Array(33);
   result[0] = prefix;
@@ -2467,12 +2573,14 @@ function ecMakePointImpl(x: bigint, y: bigint): Uint8Array {
 }
 
 function ecPointXImpl(pt: Uint8Array): bigint {
-  const [x] = ecDecodePoint(pt);
+  const [x, y] = ecDecodePoint(pt);
+  ecRequireCanonical(x, y, 'ecPointX');
   return x;
 }
 
 function ecPointYImpl(pt: Uint8Array): bigint {
-  const [, y] = ecDecodePoint(pt);
+  const [x, y] = ecDecodePoint(pt);
+  ecRequireCanonical(x, y, 'ecPointY');
   return y;
 }
 
@@ -2624,6 +2732,10 @@ function nistOnCurveImpl(c: NistCurve, pt: Uint8Array): boolean {
 
 function nistEncodeCompressedImpl(c: NistCurve, pt: Uint8Array): Uint8Array {
   const [x, y] = nistDecodePoint(c, pt);
+  // F-0044: the compiled pNNNEncodeCompressed OP_VERIFYs x < p and y < p.
+  if (x >= c.p || y >= c.p) {
+    throw new Error(`${c.name} EncodeCompressed: point coordinate is not a canonical field element (x and y must be < p)`);
+  }
   const result = new Uint8Array(c.coordBytes + 1);
   result[0] = (y & 1n) === 0n ? 0x02 : 0x03;
   let vx = x;

@@ -21,13 +21,19 @@ the fee its own (larger) byte size requires.
 
 Proves: the Python SDK's ``claim()`` call on a zero-mutable-field
 StatefulSmartContract broadcasts a tx whose actual fee (computed from the
-REAL broadcast bytes this test parses itself: sum of known input satoshis
-minus sum of output satoshis) meets the 100 sat/KB floor
+REAL broadcast bytes this test parses itself: sum of input satoshis, each
+input valued by the deploy tx output it spends, minus sum of output satoshis)
+meets the 100 sat/KB floor
 ``MockProvider``'s fee rate reports. It also relies on
 ``MockProvider.broadcast``'s default-on ``spend.validate()`` check (see
 ``provider.py``, active here since ``bsv-sdk`` is installed) to prove the
 rebuilt unlock is still a VALID spend of the locking script — not just
 correctly sized.
+
+F-0978: this test used to assume that the second input was the seeded
+100,000-sat coin. Deploy spends that coin and the call spends the deploy's
+CHANGE, so the fee it computed was thousands of sats too high and a call
+missing the N-227 rebuild still passed.
 
 Does NOT prove: the same fix in TypeScript (already fixed, N-085), Go, Rust,
 Zig, Ruby or Java — each tier is a separate item slot. It also does not
@@ -79,8 +85,9 @@ def _artifact() -> RunarArtifact:
     return RunarArtifact.from_dict(json.loads(compiler.artifact_to_json(result.artifact)))
 
 
-def _parse_tx(hex_str: str) -> tuple[int, int]:
-    """Minimal raw-tx hex parser: returns (input_count, total_output_satoshis).
+def _parse_tx(hex_str: str) -> tuple[list[tuple[str, int]], list[int]]:
+    """Minimal raw-tx hex parser: returns ([(prev txid in display order, prev
+    index)] per input, [satoshis] per output).
 
     Deliberately independent of any crate/library's internal tx types — reads
     the standard non-segwit Bitcoin tx wire format directly off the bytes the
@@ -109,20 +116,25 @@ def _parse_tx(hex_str: str) -> tuple[int, int]:
 
     pos += 4  # version
     input_count = read_varint()
+    outpoints = []
     for _ in range(input_count):
+        outpoints.append((
+            data[pos:pos + 32][::-1].hex(),
+            int.from_bytes(data[pos + 32:pos + 36], "little"),
+        ))
         pos += 32 + 4  # prev txid + prev index
         script_len = read_varint()
         pos += script_len
         pos += 4  # sequence
     output_count = read_varint()
-    total_output_satoshis = 0
+    output_satoshis = []
     for _ in range(output_count):
-        total_output_satoshis += int.from_bytes(data[pos:pos + 8], "little")
+        output_satoshis.append(int.from_bytes(data[pos:pos + 8], "little"))
         pos += 8
         script_len = read_varint()
         pos += script_len
 
-    return input_count, total_output_satoshis
+    return outpoints, output_satoshis
 
 
 def test_claim_on_all_readonly_cleanstack_pays_fee_floor():
@@ -143,25 +155,24 @@ def test_claim_on_all_readonly_cleanstack_pays_fee_floor():
     ))
 
     contract = RunarContract(art, [pub_key])
-    contract.deploy(provider, signer, DeployOptions(satoshis=5_000, change_address=address))
+    deploy_txid, _ = contract.deploy(provider, signer, DeployOptions(satoshis=5_000, change_address=address))
 
     # claim(sig, txPreimage): both auto-resolved. is_stateful is False here,
     # so neither param is hidden from the caller — mirrors the TS N-085
     # repro's [null, null].
     contract.call("claim", [None, None], provider, signer)
 
-    call_hex = provider.get_broadcasted_txs()[-1]
-    input_count, total_out = _parse_tx(call_hex)
+    deploy_hex, call_hex = provider.get_broadcasted_txs()
+    _, deploy_outputs = _parse_tx(deploy_hex)
+    outpoints, call_outputs = _parse_tx(call_hex)
 
-    # Total input value: the contract's own deployed UTXO (5000 sats) plus,
-    # if more than one input is present, the ONE funding UTXO this test
-    # registered (100000 sats) — this test controls the entire UTXO
-    # universe, so the input count alone determines which UTXOs were spent.
-    total_in = 5_000
-    if input_count > 1:
-        total_in += 100_000
+    # Total input value: every coin the call can spend is an output of the
+    # deploy tx (the contract coin and the deploy change), so look each input
+    # up there. MockProvider names a broadcast by the txid deploy returned.
+    assert {txid for txid, _ in outpoints} == {deploy_txid}
+    total_in = sum(deploy_outputs[vout] for _, vout in outpoints)
 
-    actual_fee = total_in - total_out
+    actual_fee = total_in - sum(call_outputs)
     fee_rate = provider.get_fee_rate()
     tx_size_bytes = len(call_hex) // 2
     import math

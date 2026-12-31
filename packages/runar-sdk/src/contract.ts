@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import type { RunarArtifact, ABIMethod, StateField } from 'runar-ir-schema';
-import { InputLimits, pqPubKeyParams, pqPubKeyParamError } from 'runar-ir-schema';
+import { InputLimits, pqPubKeyParams, pqPubKeyParamError, SCRIPT_CODE_UNDECIDED, SCRIPT_CODE_WHOLE } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit, InvalidConstructorArgError, MalformedScriptError, WitnessValueMissingError } from './errors.js';
 import type { Provider } from './providers/provider.js';
 import { txToTransactionData } from './providers/provider.js';
@@ -11,10 +11,11 @@ import type { Signer } from './signers/signer.js';
 import type { TransactionData, UTXO, DeployOptions, CallOptions, PreparedCall, CallResult, CallContinuation } from './types.js';
 import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
-import { buildCallTransaction, resolveInputSequence } from './calling.js';
-import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue } from './state.js';
+import { buildCallTransaction, resolveInputSequence, terminalFeeBound, TERMINAL_FEE_FLOOR_SATS } from './calling.js';
+import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
+import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
-import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, extractConstructorArgs, isHexBytes } from './script-utils.js';
+import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, fundingSignerNeedsChangeAddress, extractConstructorArgs, isDeployedFromArtifact, isHexBytes } from './script-utils.js';
 import { computeNewStateAndDataOutputs } from './anf-interpreter.js';
 import type { OrderedOutputEntry } from './anf-interpreter.js';
 import { buildInscriptionEnvelope, parseInscriptionEnvelope } from './ordinals/envelope.js';
@@ -139,8 +140,9 @@ export function isEmptySig(value: unknown): value is typeof EMPTY_SIG {
 
 /**
  * True when the locking script looks like OR-CHECKSIG (OP_BOOLOR + OP_CHECKSIG)
- * rather than multi-sig (OP_CHECKMULTISIG). Used to scope the multi-null-Sig
- * soft warning so genuine checkMultiSig unlocks are not spammed.
+ * rather than plain multi-sig (OP_CHECKMULTISIG and no OP_CHECKSIG). Used to
+ * scope the multi-null-Sig soft warning so genuine checkMultiSig unlocks are
+ * not spammed.
  *
  * Exported for unit tests.
  */
@@ -149,10 +151,10 @@ export function isLikelyOrCheckSigMethod(artifact: {
   script?: string;
   scriptHex?: string;
 }): boolean {
+  // F-0396: OP_CHECKMULTISIG in the script does not rule the shape out. In
+  // `checkMultiSig(...) || checkSig(...)` the failing multisig arm needs empty
+  // signatures too. A script with OP_CHECKMULTISIG alone matches neither test.
   const asm = (artifact.asm ?? '').toUpperCase();
-  if (asm.includes('OP_CHECKMULTISIG')) {
-    return false;
-  }
   if (asm.includes('OP_BOOLOR') && asm.includes('OP_CHECKSIG')) {
     return true;
   }
@@ -194,6 +196,29 @@ function invalidateTxCache(tx: BsvTransaction): void {
  * this name is a cross-tier calling convention, not a per-tier ergonomic.
  */
 const AUTO_PREVOUTS_PARAM_NAME = 'allPrevouts';
+
+/** Finding G6: null is not auto-resolved for any other ByteString param. */
+function nullByteStringArgError(name: string, index: number): Error {
+  return new Error(
+    `RunarContract.prepareCall: null arg for ByteString param ` +
+      `'${name}' (index ${index}): null is only auto-resolved for ` +
+      `Sig (auto-signed), PubKey (taken from the signer), SigHashPreimage, ` +
+      `and the '${AUTO_PREVOUTS_PARAM_NAME}' outpoint slot. Pass an explicit ` +
+      `value (hex string, or '' for an empty ByteString).`,
+  );
+}
+
+/** Every input's outpoint (txid LE || vout LE), the value of `allPrevouts`. */
+function serializeOutpoints(tx: BsvTransaction): string {
+  let hex = '';
+  for (const inp of tx.inputs) {
+    const txidLE = inp.sourceTXID!.match(/.{2}/g)!.reverse().join('');
+    const voutLE = inp.sourceOutputIndex.toString(16).padStart(8, '0')
+      .match(/.{2}/g)!.reverse().join('');
+    hex += txidLE + voutLE;
+  }
+  return hex;
+}
 
 /**
  * Decode the value of every EQUALITY `verify_code_part_len` pin in a compiled
@@ -730,7 +755,13 @@ export class RunarContract {
       );
     }
 
-    const address = await signer.getAddress();
+    // F-0072: the coins that pay are the funding signer's, so look them up at
+    // its address and never guess who gets the change.
+    if (options.fundingSigner && !options.changeAddress) {
+      throw new Error(fundingSignerNeedsChangeAddress('RunarContract.deploy'));
+    }
+    const fundingSigner = options.fundingSigner ?? signer;
+    const address = await fundingSigner.getAddress();
     const changeAddress = options.changeAddress ?? address;
     const deploySatoshis = options.satoshis ?? 1;
     const lockingScript = this.getLockingScript();
@@ -774,7 +805,6 @@ export class RunarContract {
     // Sign all inputs — need unsigned hex for signer. Funding inputs are
     // signed by fundingSigner when set (issue #134): the deploy signer may not
     // own the funding coins. Defaults to the connected signer.
-    const fundingSigner = options.fundingSigner ?? signer;
     const unsignedHex = tx.toHex();
     for (let i = 0; i < inputCount; i++) {
       const utxo = utxos[i]!;
@@ -1008,23 +1038,27 @@ export class RunarContract {
     // contract with ZERO mutable fields (empty stateFields) still injects
     // checkPreimage at entry, so the trim is gated on `_parentStateful`
     // (artifact.parentClass), NOT `_isStateful` (issue #44).
+    // F-0204: that is the rule for an artifact without `scriptCodeParams`.
+    // With the field, the compiler's record decides, here as in prepareCall,
+    // except that each Sig gets its own part when they do not share one.
     let mIdx = 0;
-    if (prepared._parentStateful) {
-      const pubMethods = this.artifact.abi.methods.filter((m) => m.isPublic);
-      if (pubMethods.length > 1) {
-        const idx = pubMethods.findIndex((m) => m.name === methodName);
-        if (idx >= 0) mIdx = idx;
-      }
+    const pubMethods = this.artifact.abi.methods.filter((m) => m.isPublic);
+    if (pubMethods.length > 1) {
+      const idx = pubMethods.findIndex((m) => m.name === methodName);
+      if (idx >= 0) mIdx = idx;
     }
-    const sigSubscript = prepared._parentStateful
-      ? this.getSubscriptForSigning(prepared._contractUtxo.script, mIdx)
-      : prepared._contractUtxo.script;
+    const { sigIndices } = prepared;
+    const isTrimmed = (idx: number): boolean => prepared._parentStateful
+      || [sigIndices, [idx]].some((slots) => this.recordedSeparator(mIdx, 'Sig', slots) !== undefined);
 
     const signatures: Record<number, string> = {};
     const txHex = prepared.tx.toHex();
-    for (const idx of prepared.sigIndices) {
+    for (const idx of sigIndices) {
       signatures[idx] = await signer.sign(
-        txHex, 0, sigSubscript,
+        txHex, 0,
+        isTrimmed(idx)
+          ? this.getSubscriptForSigning(prepared._contractUtxo.script, mIdx, sigIndices, idx)
+          : prepared._contractUtxo.script,
         prepared._contractUtxo.satoshis,
       );
     }
@@ -1122,6 +1156,26 @@ export class RunarContract {
     // builders AND terminal var-length-state readers — issue #100). Older
     // artifacts lack it; fall back to the legacy rule (codePart iff continuation).
     const methodUsesCodePart = method.usesCodePart ?? methodNeedsChange;
+    // F-1345: a terminal stateful method has no continuation output. Without
+    // `terminalOutputs` the contract value goes back to the caller as change;
+    // re-creating the contract here would report e.g. a burn that never
+    // happened. Options that describe a continuation are refused. An artifact
+    // without the flag keeps the continuation: absent also means "not terminal".
+    const isTerminalMethod = isStateful && method.isTerminal === true;
+    if (isTerminalMethod) {
+      const unusable = [
+        ...(options?.outputs?.length ? ['CallOptions.outputs'] : []),
+        ...(options?.newState && Object.keys(options.newState).length > 0 ? ['CallOptions.newState'] : []),
+        ...(options?.satoshis !== undefined ? ['CallOptions.satoshis'] : []),
+      ];
+      if (unusable.length > 0) {
+        throw new Error(
+          `RunarContract.prepareCall: method '${methodName}' is terminal and has no continuation output, so ` +
+            `${unusable.join(', ')} cannot be used. Pass terminalOutputs to choose the outputs, or omit it to ` +
+            'return the contract value as change.',
+        );
+      }
+    }
     // Drop auto-injected continuation params AND intent-intrinsic witness
     // params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
     // user-facing arg count check. Witness values come from
@@ -1151,7 +1205,13 @@ export class RunarContract {
     );
 
     const contractUtxo: UTXO = { ...this.currentUtxo };
-    const address = await signer.getAddress();
+    // F-0072: the coins that pay are the funding signer's, so look them up at
+    // its address and never guess who gets the change. A call with
+    // terminalOutputs looks up no coins and has no change output.
+    if (options?.fundingSigner && !options.changeAddress && !options.terminalOutputs) {
+      throw new Error(fundingSignerNeedsChangeAddress('RunarContract.prepareCall'));
+    }
+    const address = await fundingSigner.getAddress();
     const changeAddress = options?.changeAddress ?? address;
 
     // Detect auto-compute params (user passed null)
@@ -1183,13 +1243,7 @@ export class RunarContract {
         // offending parameter. Matches Go `isAutoPrevoutsParam`/`errNilNonSigArg`
         // and the Rust/Python/Ruby/Zig/Java equivalents.
         if (userParams[i]!.name !== AUTO_PREVOUTS_PARAM_NAME) {
-          throw new Error(
-            `RunarContract.prepareCall: null arg for ByteString param ` +
-              `'${userParams[i]!.name}' (index ${i}): null is only auto-resolved for ` +
-              `Sig (auto-signed), PubKey (taken from the signer), SigHashPreimage, ` +
-              `and the '${AUTO_PREVOUTS_PARAM_NAME}' outpoint slot. Pass an explicit ` +
-              `value (hex string, or '' for an empty ByteString).`,
-          );
+          throw nullByteStringArgError(userParams[i]!.name, i);
         }
         prevoutsIndices.push(i);
         const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
@@ -1226,7 +1280,8 @@ export class RunarContract {
     // gets the same real signature and the failing CHECKSIG trips BIP146
     // NULLFAIL on broadcast.
     //
-    // Do NOT warn for genuine multi-sig (OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY):
+    // Do NOT warn for plain multi-sig (OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY
+    // with no OP_CHECKSIG beside it):
     // those require multiple real signatures (AND-style), not EMPTY_SIG.
     if (sigIndices.length >= 2 && isLikelyOrCheckSigMethod(this.artifact)) {
       console.warn(
@@ -1265,13 +1320,27 @@ export class RunarContract {
       }
     }
 
+    // F-0204: refuse a method no single digest covers before building anything.
+    if (sigIndices.length > 0) this.recordedSeparator(methodIndex, 'Sig', sigIndices);
+    // A preimage the caller supplied needs no lookup. A contract with state
+    // fields takes none from the caller: the SDK supplies them all.
+    const preimageSlots = isStateful ? undefined
+      : userParams.flatMap((p, i) => (p.type === 'SigHashPreimage' && args[i] === null ? [i] : []));
+    this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
+
     // Compute change PKH for stateful methods that need it
     let changePKHHex = '';
     if (isStateful && methodNeedsChange) {
-      const changePubKeyHex = options?.changePubKey ?? await signer.getPublicKey();
-      const pubKeyBytes = Utils.toArray(changePubKeyHex, 'hex');
-      const hash160Bytes = Hash.hash160(pubKeyBytes);
-      changePKHHex = Utils.toHex(hash160Bytes);
+      if (options?.fundingSigner && options.changeAddress && !options.changePubKey) {
+        // F-0072: the covenant pays the change to a pubkey hash, and the caller
+        // named it: 76a914<pkh>88ac.
+        changePKHHex = buildP2PKHScript(options.changeAddress).slice(6, 46);
+      } else {
+        const changePubKeyHex = options?.changePubKey ?? await signer.getPublicKey();
+        const pubKeyBytes = Utils.toArray(changePubKeyHex, 'hex');
+        const hash160Bytes = Hash.hash160(pubKeyBytes);
+        changePKHHex = Utils.toHex(hash160Bytes);
+      }
       // N-426: refuse before any signing/broadcast when the explicit change
       // address is not the key the covenant's _changePKH enforces.
       if (options?.changeAddress) {
@@ -1363,7 +1432,7 @@ export class RunarContract {
         const buildUnlock = (tx: BsvTransaction): { unlock: string; preimage: string } => {
           // N-253: preimage only -- the stateful unlock carries no OP_PUSH_TX signature.
           const { preimageHex: preimage } = this.computeOpPushTxPreimageWithCodeSep(
-            tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+            tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
           );
           let argsHex = '';
           for (const arg of resolvedArgs) argsHex += encodeArg(arg);
@@ -1393,7 +1462,7 @@ export class RunarContract {
         // N-433: preimage only -- buildStatefulPrefix ignores the signature.
         if (needsOpPushTx) {
           const { preimageHex } = this.computeOpPushTxPreimageWithCodeSep(
-            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
           );
           resolvedArgs[preimageIndex] = preimageHex;
         }
@@ -1404,7 +1473,7 @@ export class RunarContract {
           termTx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(realUnlock);
           invalidateTxCache(termTx);
           const { preimageHex: finalPre } = this.computeOpPushTxPreimageWithCodeSep(
-            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
           );
           resolvedArgs[preimageIndex] = finalPre;
           finalPreimage = finalPre;
@@ -1415,6 +1484,27 @@ export class RunarContract {
         invalidateTxCache(termTx);
         if (!finalPreimage && needsOpPushTx) {
           finalPreimage = resolvedArgs[preimageIndex] as string;
+        }
+      }
+
+      // F-0071: these outputs leave no change, so the rest of the inputs is miner
+      // fee. Refuse a fee far above the estimate before anything is signed.
+      // `!(fee <= ...)` also refuses a NaN fee.
+      if (!options.allowHighFee) {
+        const fee = contractUtxo.satoshis + (options.feeUtxo ? options.feeUtxo.satoshis : 0)
+          - terminalOutputs.reduce((sum, o) => sum + o.satoshis, 0);
+        if (!(fee <= TERMINAL_FEE_FLOOR_SATS)) {
+          // The fee input is still unsigned: 41 of its 148 bytes are in the tx.
+          const sizeBytes = termTx.toHex().length / 2 + (options.feeUtxo ? 107 : 0);
+          const bound = terminalFeeBound(sizeBytes, await provider.getFeeRate());
+          if (!(fee <= bound)) {
+            throw new Error(
+              `RunarContract.prepareCall(${methodName}): refusing to pay ${fee} sats as miner fee; the limit for ` +
+                `this ${sizeBytes}-byte transaction is ${bound} sats. A call with terminalOutputs has no change ` +
+                'output, so all input value above the outputs is fee. Add an output for the surplus, use a ' +
+                'smaller fee coin, or set allowHighFee to pay it.',
+            );
+          }
         }
       }
 
@@ -1470,7 +1560,7 @@ export class RunarContract {
       // Compute sighash from preimage (C19: the true BIP-143 digest external
       // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
       const sighash = this.userSigDigest(
-        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices, parentStateful, preimageSlots,
       );
 
       return {
@@ -1603,12 +1693,11 @@ export class RunarContract {
         // dummy, so a method like FungibleToken.merge that inspects its own
         // scriptCode during off-chain state derivation sees realistic bytes
         // rather than aborting substr on an empty value.
-        // getSubscriptForSigning is the SAME call every other signing path
-        // uses to trim the codePart to the post-separator subscript.
+        // covenantSubscript trims it at the separator the preimage is built at.
         // N-189: trim the SPENT UTXO's locking script (the subscript the
         // primary input's preimage signs), not the bare codePart — BIP-143's
         // scriptCode carries the `OP_RETURN <state>` tail too.
-        const scriptCodeHex = this.getSubscriptForSigning(contractUtxo.script, methodIndex);
+        const scriptCodeHex = this.covenantSubscript(contractUtxo.script, methodIndex, preimageSlots);
         const { state: computed, dataOutputs: anfDataOutputs, outputs: anfOutputs } = computeNewStateAndDataOutputs(
           this.artifact.anf, methodName, flatState, interpArgs,
           flatCtorArgs,
@@ -1675,7 +1764,9 @@ export class RunarContract {
         const stateHex = serializeState(this.artifact.stateFields!, withOutpointBinding(out.state));
         return { script: codeScript + '6a' + stateHex, satoshis: out.satoshis ?? 1 };
       });
-    } else if (isStateful) {
+      // F-0448: outputs[0] is the tracked continuation, so its state is the next state.
+      this._state = this.mergedState(this._state, withOutpointBinding(options!.outputs![0]!.state));
+    } else if (isStateful && !isTerminalMethod) {
       // Honor an explicit `this.addOutput(<sats>, ...)` state continuation: the
       // ANF interpreter records that amount in `anfOrderedOutputs` (one
       // `kind:'state'` entry per addOutput). A method with a single explicit
@@ -1694,11 +1785,11 @@ export class RunarContract {
       newSatoshis = options?.satoshis ?? singleExplicitStateSats ?? this.currentUtxo.satoshis;
       if (options?.newState) {
         // Explicit newState takes priority (backward compat)
-        this._state = { ...this._state, ...withOutpointBinding(options.newState) };
+        this._state = this.mergedState(this._state, withOutpointBinding(options.newState));
       } else if (methodHasContinuation && autoComputedState && autoFlatState) {
         const merged = { ...autoFlatState, ...autoComputedState };
         const regrouped = regroupFixedArrayState(merged, this.artifact.stateFields);
-        this._state = { ...this._state, ...regrouped };
+        this._state = this.mergedState(this._state, regrouped);
       }
       newLockingScript = this.getLockingScript();
       // DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -1764,10 +1855,10 @@ export class RunarContract {
               `continuation ${idx}; refusing to build ${ordStateEntries.length} continuations from guessed state (#197).`,
           );
         }
-        const entryState = {
-          ...base,
-          ...regroupFixedArrayState({ ...autoFlatState, ...o.state }, this.artifact.stateFields),
-        };
+        const entryState = this.mergedState(
+          base,
+          regroupFixedArrayState({ ...autoFlatState, ...o.state }, this.artifact.stateFields),
+        );
         scriptsByIndex.set(idx, { script: this.lockingScriptForState(entryState), state: entryState });
       });
       contractOutputs = anfOrderedOutputs.map((o, idx) =>
@@ -1832,17 +1923,34 @@ export class RunarContract {
     // and therefore the contract-input byte size the funding fee must cover —
     // are known before we size the funding. Consumed again later when the real
     // merge unlocks are built.
+    // F-0463: a null per-input arg follows the primary's rules. The slots to
+    // sign / fill with the prevouts are the primary's (N-296) plus the ones
+    // this input left null.
+    const signerPubKey = options?.additionalContractInputArgs ? await signer.getPublicKey() : '';
+    const extraSigIndices: number[][] = [];
+    const extraPrevoutsIndices: number[][] = [];
     const resolvedPerInputArgs: unknown[][] | undefined = options?.additionalContractInputArgs
-      ? options.additionalContractInputArgs.map((inputArgs) => {
+      ? options.additionalContractInputArgs.map((inputArgs, inputNo) => {
           const resolved = [...inputArgs];
+          const sigSlots = new Set(sigIndices);
+          const prevoutsSlots = new Set(prevoutsIndices);
           for (let i = 0; i < userParams.length; i++) {
             if (userParams[i]!.type === 'Sig' && resolved[i] === null) {
+              sigSlots.add(i);
               resolved[i] = '00'.repeat(72);
             }
             if (userParams[i]!.type === 'PubKey' && resolved[i] === null) {
-              resolved[i] = resolvedArgs[userParams.findIndex((p) => p.type === 'PubKey')];
+              resolved[i] = signerPubKey;
+            }
+            // Only the slot that is rebuilt per input; elsewhere null is refused.
+            if (i === preimageIndex && resolved[i] === null) {
+              resolved[i] = '00'.repeat(181);
             }
             if (userParams[i]!.type === 'ByteString' && resolved[i] === null) {
+              if (userParams[i]!.name !== AUTO_PREVOUTS_PARAM_NAME) {
+                throw nullByteStringArgError(userParams[i]!.name, i);
+              }
+              prevoutsSlots.add(i);
               const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
               resolved[i] = '00'.repeat(36 * estimatedInputs);
             }
@@ -1855,6 +1963,8 @@ export class RunarContract {
               );
             }
           }
+          extraSigIndices[inputNo] = [...sigSlots];
+          extraPrevoutsIndices[inputNo] = [...prevoutsSlots];
           return resolved;
         })
       : undefined;
@@ -1880,9 +1990,12 @@ export class RunarContract {
       + extraContractUtxos.reduce((sum, u) => sum + u.satoshis, 0);
     const fundingTarget = Math.max(0, contractOutputSats - contractInputSats);
     // Fee sizing hint for selectUtxos: the continuation script length (falls
-    // back to the first multi-output script, else 0 for stateless calls).
+    // back to the first multi-output script, else 0 for stateless calls). A
+    // terminal method has no continuation, but its unlock still carries a
+    // preimage (and maybe codePart) as long as the spent script (F-1345).
     const fundingLockLen =
-      (newLockingScript?.length ?? contractOutputs?.[0]?.script.length ?? 0) / 2;
+      (newLockingScript?.length ?? contractOutputs?.[0]?.script.length
+        ?? (isTerminalMethod ? contractUtxo.script.length : 0)) / 2;
     // Contract-input unlock bytes. selectUtxos/estimateDeployFee otherwise model
     // ONLY the funding inputs (148-byte P2PKH each) + continuation + change —
     // they are blind to the contract input(s) being spent. For a MERGE each
@@ -2016,28 +2129,26 @@ export class RunarContract {
       ): Promise<{ unlock: string; preimage: string }> => {
         // N-253: preimage only -- the stateful unlock carries no OP_PUSH_TX signature.
         const { preimageHex: preimage } = this.computeOpPushTxPreimageWithCodeSep(
-          currentTx, inputIdx, subscript, sats, methodIndex,
+          currentTx, inputIdx, subscript, sats, methodIndex, preimageSlots,
         );
         const baseArgs = argsOverride ?? resolvedArgs;
         const inputArgs = [...baseArgs];
         // Only sign Sig params for extra inputs, not the primary
         if (inputIdx > 0) {
           // Stateful: user checkSig is AFTER OP_CODESEPARATOR — use trimmed script.
-          const trimmedSubscript = this.getSubscriptForSigning(subscript, methodIndex);
+          const slots = extraSigIndices[inputIdx - 1] ?? sigIndices;
           const currentHex = currentTx.toHex();
-          for (const idx of sigIndices) {
+          for (const idx of slots) {
+            const trimmedSubscript = this.getSubscriptForSigning(subscript, methodIndex, slots, idx);
             inputArgs[idx] = await signer.sign(currentHex, inputIdx, trimmedSubscript, sats);
           }
         }
-        if (prevoutsIndices.length > 0) {
-          let allPrevoutsHex = '';
-          for (const inp of currentTx.inputs) {
-            const txidLE = inp.sourceTXID!.match(/.{2}/g)!.reverse().join('');
-            const voutLE = inp.sourceOutputIndex.toString(16).padStart(8, '0')
-              .match(/.{2}/g)!.reverse().join('');
-            allPrevoutsHex += txidLE + voutLE;
-          }
-          for (const idx of prevoutsIndices) {
+        const prevoutsSlots = inputIdx > 0
+          ? extraPrevoutsIndices[inputIdx - 1] ?? prevoutsIndices
+          : prevoutsIndices;
+        if (prevoutsSlots.length > 0) {
+          const allPrevoutsHex = serializeOutpoints(currentTx);
+          for (const idx of prevoutsSlots) {
             inputArgs[idx] = allPrevoutsHex;
           }
         }
@@ -2109,6 +2220,14 @@ export class RunarContract {
           sequence: options?.sequence,
         },
       ));
+      if (isTerminalMethod && !(changeAmount > 0) && resolvedDataOutputs.length === 0) {
+        // F-1345: with no change the tx would have no output at all.
+        throw new Error(
+          `RunarContract.prepareCall: insufficient funds: the inputs of terminal method '${methodName}' ` +
+            'do not cover the fee, so nothing would be returned. Fund the signer address ' +
+            '(or pass fundingSigner) and call again.',
+        );
+      }
 
       // Second pass: recompute with final tx
       const { unlock: finalInput0Unlock, preimage } = await buildStatefulUnlock(
@@ -2160,7 +2279,7 @@ export class RunarContract {
       // N-433: preimage only -- buildStatefulPrefix ignores the signature.
       if (needsOpPushTx) {
         const { preimageHex } = this.computeOpPushTxPreimageWithCodeSep(
-          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
         );
         resolvedArgs[preimageIndex] = preimageHex;
       }
@@ -2171,7 +2290,7 @@ export class RunarContract {
         tx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(realUnlockingScript);
         invalidateTxCache(tx);
         const { preimageHex: finalPre } = this.computeOpPushTxPreimageWithCodeSep(
-          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
         );
         resolvedArgs[preimageIndex] = finalPre;
         finalPreimage = finalPre;
@@ -2194,12 +2313,16 @@ export class RunarContract {
           const mu = extraContractUtxos[i]!;
           const inputArgs = [...(resolvedPerInputArgs?.[i] ?? resolvedArgs)];
           const { preimageHex: extraPre } = this.computeOpPushTxPreimageWithCodeSep(
-            currentTx, i + 1, mu.script, mu.satoshis, methodIndex,
+            currentTx, i + 1, mu.script, mu.satoshis, methodIndex, preimageSlots,
           );
           const currentHex = currentTx.toHex();
-          const sigSubscript = this.getSubscriptForSigning(mu.script, sigMethodIndex);
-          for (const idx of sigIndices) {
+          const slots = extraSigIndices[i] ?? sigIndices;
+          for (const idx of slots) {
+            const sigSubscript = this.getSubscriptForSigning(mu.script, sigMethodIndex, slots, idx);
             inputArgs[idx] = await signer.sign(currentHex, i + 1, sigSubscript, mu.satoshis);
+          }
+          for (const idx of extraPrevoutsIndices[i] ?? []) {
+            inputArgs[idx] = serializeOutpoints(currentTx);
           }
           inputArgs[preimageIndex] = extraPre;
           return this.buildStatefulPrefix('') + this.buildUnlockingScript(methodName, inputArgs, witnessHex);
@@ -2267,7 +2390,7 @@ export class RunarContract {
         tx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(realUnlockingScript);
         invalidateTxCache(tx);
         const { preimageHex: rebuiltPre } = this.computeOpPushTxPreimageWithCodeSep(
-          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
         );
         resolvedArgs[preimageIndex] = rebuiltPre;
         finalPreimage = rebuiltPre;
@@ -2291,7 +2414,7 @@ export class RunarContract {
     // Compute sighash from preimage (C19: the true BIP-143 digest external
     // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
     const sighash = this.userSigDigest(
-      finalPreimage, tx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+      finalPreimage, tx, contractUtxo, methodIndex, sigIndices, parentStateful, preimageSlots,
     );
 
     return {
@@ -2600,7 +2723,30 @@ export class RunarContract {
   }
 
   setState(newState: Record<string, unknown>): void {
-    this._state = { ...this._state, ...newState };
+    this._state = this.mergedState(this._state, newState);
+  }
+
+  /**
+   * `state` with `update` applied, FixedArray fields in grouped form only
+   * (F-0448). The scalar names of a field (`grid__0`) win over its grouped value
+   * in `serializeState` and at the interpreter boundary, so a scalar kept from
+   * an earlier call would hide a grouped value written later. Scalars in
+   * `update` still win: they are folded into the grouped value.
+   */
+  private mergedState(
+    state: Record<string, unknown>, update: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const merged = { ...state, ...update };
+    for (const field of this.artifact.stateFields ?? []) {
+      if (!field.fixedArray) continue;
+      const names = field.fixedArray.syntheticNames;
+      if (!names.some((n) => n in merged)) continue;
+      // flattenFixedArrayState refuses a grouped value of the wrong shape.
+      const flat = flattenFixedArrayState(merged, [field]);
+      merged[field.name] = regroupFixedArrayState(flat, [field])[field.name];
+      for (const n of names) delete merged[n];
+    }
+    return merged;
   }
 
   // -------------------------------------------------------------------------
@@ -2760,6 +2906,26 @@ export class RunarContract {
             encoded: encodeScriptNumber(BigInt(rs.adjustedValue)),
           });
         }
+      }
+
+      // F-0462: check every descriptor against the untouched template before
+      // the first splice: each slot sits on its own OP_0 placeholder.
+      const seen = new Set<number>();
+      const check = (byteOffset: number, kind: string, label: string): void => {
+        assertPlaceholderByte(this.artifact, byteOffset, kind, label, 'RunarContract');
+        if (seen.has(byteOffset)) {
+          throw new Error(
+            `RunarContract: ${this.artifact.contractName} has two template slots at byteOffset ${byteOffset} ` +
+              '(corrupted or mismatched artifact JSON)',
+          );
+        }
+        seen.add(byteOffset);
+      };
+      for (const s of this.artifact.constructorSlots ?? []) {
+        check(s.byteOffset, 'constructor slot', `'${s.name ?? `param${s.paramIndex}`}'`);
+      }
+      for (const s of this.artifact.codeSepIndexSlots ?? []) {
+        check(s.byteOffset, 'codeSepIndex slot', `(index ${s.codeSepIndex})`);
       }
 
       // Sort descending by byte offset and apply
@@ -2949,11 +3115,97 @@ export class RunarContract {
    * deploy time. The symptom of using the wrong offset is NULLFAIL at
    * OP_CHECKSIG for terminal methods.
    *
+   * F-0204: an artifact with `scriptCodeParams` names the part this method's
+   * Sig params cover, and that is what this returns. `sigIndices` limits that
+   * to the args being signed (none given = all of them). When those cover
+   * different parts it throws if no spend can do with one digest, returns the
+   * part if only one can work, and trims as for an artifact without the field
+   * otherwise. Pass `sigIndex` for the part
+   * of that one Sig.
+   *
    * Public low-level assembly surface: multi-contract tx assembly must sign
    * each covenant input's user `Sig` over ITS artifact's codesep-trimmed
    * subscript, which `call()` only does for its own single primary input.
    */
-  getSubscriptForSigning(fullScript: string, methodIndex?: number): string {
+  getSubscriptForSigning(fullScript: string, methodIndex?: number, sigIndices?: readonly number[], sigIndex?: number): string {
+    let separator = this.recordedSeparator(methodIndex, 'Sig', sigIndices);
+    if (sigIndex !== undefined) separator = this.recordedSeparator(methodIndex, 'Sig', [sigIndex]) ?? separator;
+    if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
+    if (separator === SCRIPT_CODE_WHOLE) return fullScript;
+    return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
+  }
+
+  /**
+   * The part of `fullScript` the method's covenant preimage carries as its
+   * scriptCode. Differs from {@link getSubscriptForSigning} when a stateless
+   * method checks its signature before the preimage.
+   *
+   * @internal
+   */
+  covenantSubscript(fullScript: string, methodIndex?: number, preimageSlots?: readonly number[]): string {
+    const separator = this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
+    if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
+    return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
+  }
+
+  /**
+   * F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
+   * params of `type` share, or undefined when the artifact records none.
+   * When they do not share one, throws if a single digest cannot cover them:
+   * for Sigs, if every path in `scriptCodePaths` checks two parts. Otherwise a
+   * spend takes one of the other paths: the part they share, or undefined when
+   * it depends on the branch, which the SDK cannot see.
+   * `slots` limits this to the params at these arg indices (the params the SDK
+   * supplies itself come after the user's, so an arg index is a param index).
+   */
+  private recordedSeparator(
+    methodIndex: number | undefined, type: 'Sig' | 'SigHashPreimage', slots?: readonly number[],
+  ): number | undefined {
+    const entries = this.artifact.scriptCodeParams;
+    if (!entries) return undefined;
+    const methods = this.artifact.abi.methods.filter((m) => m.isPublic);
+    const method = methods[methodIndex ?? 0];
+    if (!method) return undefined;
+    const names = new Set(method.params.filter((p, i) => p.type === type && (slots?.includes(i) ?? true)).map((p) => p.name));
+    const parts = new Map(
+      entries.filter((e) => e.method === method.name && names.has(e.param)).map((e) => [e.param, e.separator]),
+    );
+    const separators = new Set(parts.values());
+    if (separators.size === 0) return undefined;
+    if (separators.size > 1 || separators.has(SCRIPT_CODE_UNDECIDED)) {
+      const paths = this.artifact.scriptCodePaths?.filter((p) => p.method === method.name) ?? [];
+      const single = paths
+        .map((path) => new Set(path.params.filter((p) => parts.has(p)).map((p) => parts.get(p))))
+        .filter((needed) => needed.size <= 1);
+      if (type === 'Sig' && !separators.has(SCRIPT_CODE_UNDECIDED) && single.length > 0) {
+        const answers = new Set(single.map((needed) => [...needed][0]));
+        return answers.size === 1 ? [...answers][0] : undefined;
+      }
+      throw new Error(
+        `RunarContract: method '${method.name}' checks its ${type} params against more than one part of the ` +
+        `locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; ` +
+        `refusing to build the call (F-0204)`,
+      );
+    }
+    return [...separators][0];
+  }
+
+  /** Byte offset, in the deployed script, of the separator at this position in `codeSeparatorIndices`. */
+  private separatorOffset(position: number): number {
+    if (this._codeScript !== null) {
+      const real = findCodesepOffsets(this._codeScript)[position];
+      if (real !== undefined) return real;
+    } else {
+      const template = this.artifact.codeSeparatorIndices?.[position];
+      if (template !== undefined) return this.adjustCodeSepOffset(template);
+    }
+    throw new Error(
+      `RunarContract: scriptCodeParams names OP_CODESEPARATOR ${position}, which the script does not have (F-0204)`,
+    );
+  }
+
+  /** The trim for an artifact without `scriptCodeParams`: by public-method index. */
+  private subscriptByMethodIndex(fullScript: string, methodIndex?: number): string {
     if (this._codeScript !== null) {
       const realOffsets = findCodesepOffsets(this._codeScript);
       if (realOffsets.length > 0) {
@@ -3010,8 +3262,9 @@ export class RunarContract {
     subscript: string,
     satoshis: number,
     methodIndex?: number,
+    preimageSlots?: readonly number[],
   ): { sigHex: string; preimageHex: string } {
-    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
+    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex, preimageSlots);
     return computeOpPushTx(
       tx, inputIndex, subscript, satoshis,
       codeSepIdx,
@@ -3031,8 +3284,9 @@ export class RunarContract {
     subscript: string,
     satoshis: number,
     methodIndex?: number,
+    preimageSlots?: readonly number[],
   ): { preimageHex: string } {
-    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
+    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex, preimageSlots);
     return computeOpPushTxPreimage(
       tx, inputIndex, subscript, satoshis,
       codeSepIdx,
@@ -3053,11 +3307,17 @@ export class RunarContract {
     tx: BsvTransaction,
     utxo: UTXO,
     methodIndex: number,
-    hasSigParams = false,
+    sigIndices: readonly number[] = [],
     parentStateful = false,
+    preimageSlots?: readonly number[],
   ): string {
+    // F-0204: the compiler recorded which part these Sigs cover.
+    if (sigIndices.length > 0 && this.recordedSeparator(methodIndex, 'Sig', sigIndices) !== undefined) {
+      const sub = this.getSubscriptForSigning(utxo.script, methodIndex, sigIndices);
+      return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
+    }
     if (!covenantPreimage) {
-      if (!hasSigParams) return '';
+      if (sigIndices.length === 0) return '';
       // F-0083: a stateless Sig method with no checkPreimage has no covenant
       // preimage, but its user Sigs still need a digest to sign: BIP-143
       // ALL|FORKID of input 0 over the same subscript call() signs with
@@ -3074,16 +3334,20 @@ export class RunarContract {
       const sub = parentStateful ? this.getSubscriptForSigning(utxo.script, methodIndex) : utxo.script;
       return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
     }
-    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
+    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex, preimageSlots);
     if (sigHashType === 0x41) return computeBip143Sighash(covenantPreimage);
     const { preimageHex } = computeOpPushTxPreimage(tx, 0, utxo.script, utxo.satoshis, codeSepIdx, 0x41);
     return computeBip143Sighash(preimageHex);
   }
 
-  private resolveOpPushTxParams(methodIndex?: number): { codeSepIdx: number | undefined; sigHashType: number } {
+  private resolveOpPushTxParams(methodIndex?: number, preimageSlots?: readonly number[]): { codeSepIdx: number | undefined; sigHashType: number } {
     let codeSepIdx: number | undefined;
 
-    if (this._codeScript !== null) {
+    // F-0250: the compiler recorded which separator the preimage is checked at.
+    const recorded = this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
+    if (recorded !== undefined) codeSepIdx = this.separatorOffset(recorded);
+
+    if (codeSepIdx === undefined && this._codeScript !== null) {
       const realOffsets = findCodesepOffsets(this._codeScript);
       if (realOffsets.length > 0) {
         const indices = this.artifact.codeSeparatorIndices;
@@ -3153,6 +3417,7 @@ export class RunarContract {
    * @param artifact - The compiled artifact describing the contract.
    * @param utxo     - The UTXO containing the contract output.
    * @returns A RunarContract instance connected to the existing UTXO.
+   * @throws {MalformedScriptError} when the script was not produced from the artifact.
    */
   static fromUtxo(
     artifact: RunarArtifact,
@@ -3223,6 +3488,14 @@ export class RunarContract {
         );
       }
       contract._state = state;
+    }
+
+    // F-0308: a script of another contract would put foreign code into the
+    // next continuation.
+    if (!isDeployedFromArtifact(artifact, utxo.script)) {
+      throw new MalformedScriptError(
+        `RunarContract.fromUtxo: the script was not produced from the artifact ${artifact.contractName}`,
+      );
     }
 
     return contract;
@@ -3427,6 +3700,7 @@ function flattenFixedArrayState(
     const value = state[field.name];
     if (!Array.isArray(value)) continue;
     const dims = parseFixedArrayDims(field.type);
+    checkFixedArrayShape(value, dims, field.name);
     const flat = flattenNested(value, dims);
     const syntheticNames = field.fixedArray.syntheticNames;
     for (let i = 0; i < syntheticNames.length; i++) {
@@ -3857,6 +4131,10 @@ export function encodeArg(value: unknown): string {
   if (typeof value === 'string') {
     // Assume hex-encoded data
     return encodePushData(value);
+  }
+  if (value === null || value === undefined) {
+    // F-0451: String(null) would be pushed as if "null" were hex.
+    throw new Error(`encodeArg: ${value} has no script encoding; pass an explicit value`);
   }
   // Fallback: convert to string
   return encodePushData(String(value));

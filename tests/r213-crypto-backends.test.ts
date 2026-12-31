@@ -14,7 +14,7 @@
  *   Java    bouncycastle bcprov-jdk18on   required   build.gradle.kts
  *   Zig     bsvz (pinned commit)          required   build.zig.zon
  *   Python  bsv-sdk when importable, bundled pure-Python otherwise
- *   Ruby    bundled pure-Ruby (the bsv-sdk branch cannot be taken — see below)
+ *   Ruby    bundled pure-Ruby, always
  *
  * Zig is NOT hand-rolled: `builtins.zig` routes ecMul / ecMulGen through
  * `bsvz.crypto.Point`, and the envelope signer uses the Zig standard
@@ -34,12 +34,11 @@
  * matches the script's off-curve/identity handling, not because the field
  * math itself was hand-rolled.
  *
- * The real asymmetry is Python and Ruby, and it is "optional library with a
- * hand-rolled fallback", not "zero dependency". Ruby's is the sharper case:
- * `local_signer.rb` prefers `require 'bsv-sdk'`, no such gem is declared in
- * the gemspec or Gemfile, and CLAUDE.md records that no `bsv-blockchain` Ruby
- * SDK exists at all — so that branch cannot be taken and the pure-Ruby ECDSA
- * is the only implementation that ever runs.
+ * The real asymmetry is Python and Ruby. Python has an optional library with a
+ * hand-rolled fallback. Ruby has the pure-Ruby ECDSA only: there is no
+ * `bsv-blockchain` Ruby SDK. `local_signer.rb` used to load any installed gem
+ * named `bsv-sdk`; one exists, by an unrelated author, and it was given the
+ * private key (F-0261).
  *
  * The `coincurve` half of the finding is exactly right and is the one thing
  * here that was a live defect: `pyproject.toml` declared
@@ -52,7 +51,7 @@
  * and pins that every declared Python extra names something the package uses.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -236,21 +235,21 @@ describe('R-213: Python declares no optional dependency it does not use', () => 
   );
 });
 
-describe('R-213: the Ruby signer does not imply a backend it cannot reach', () => {
-  it('records that the bsv-sdk gem is not a declared dependency', () => {
-    // `local_signer.rb` opens with `require 'bsv-sdk'`. No such gem is declared
-    // in the gemspec or the Gemfile, and CLAUDE.md states no bsv-blockchain
-    // Ruby SDK exists — so the branch is unreachable and the pure-Ruby ECDSA is
-    // the only implementation that runs. If that ever changes, this fails and
-    // whoever changed it has to revisit the spec context gated on it.
+describe('R-213: the Ruby signer uses the bundled code only', () => {
+  it('declares no bsv-sdk gem', () => {
     const gemspec = read('packages/runar-rb/runar.gemspec');
     const gemfile = read('packages/runar-rb/Gemfile');
     expect(gemspec).not.toMatch(/bsv-sdk/);
     expect(gemfile).not.toMatch(/bsv-sdk/);
   });
 
-  it('says so where a reader of the signer would look', () => {
-    const signer = read('packages/runar-rb/lib/runar/sdk/local_signer.rb');
-    expect(signer).toMatch(/no such gem is published|not a declared dependency|cannot be taken/i);
+  it('no file of the gem loads bsv-sdk (F-0261)', () => {
+    // The runtime proof is packages/runar-rb/spec/sdk/f0261_no_bsv_sdk_gem_spec.rb.
+    const root = join(repoRoot, 'packages/runar-rb/lib');
+    const files = (readdirSync(root, { recursive: true }) as string[]).filter(f => f.endsWith('.rb'));
+    expect(files).toContain(join('runar', 'sdk', 'local_signer.rb'));
+    for (const f of files) {
+      expect(readFileSync(join(root, f), 'utf8'), f).not.toMatch(/^\s*(?:require|load|gem|autoload)\b[^\n]*bsv[-_/]sdk|\bBSV::/m);
+    }
   });
 });

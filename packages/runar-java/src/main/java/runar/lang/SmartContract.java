@@ -3,6 +3,7 @@ package runar.lang;
 import java.math.BigInteger;
 
 import runar.lang.runtime.ContractSimulator;
+import runar.lang.runtime.MockCrypto;
 import runar.lang.runtime.SimulatorContext;
 import runar.lang.types.Bigint;
 
@@ -40,7 +41,8 @@ public abstract class SmartContract {
 
     /** Ergonomic {@code Bigint}-accepting overload that routes to {@link #addOutput(BigInteger, Object...)}. */
     protected final void addOutput(Bigint satoshis, Object... values) {
-        addOutput(satoshis.value(), values);
+        // The amount goes through OP_NUM2BIN, which takes a non-minimal number.
+        addOutput(MockCrypto.decodeScriptNumber(satoshis.scriptBytes()), values);
     }
 
     /** Ergonomic {@code long}-accepting overload that routes to {@link #addOutput(BigInteger, Object...)}. */

@@ -382,6 +382,21 @@ applies.)
 
 ### 7.1 Branch matching
 
+**Top-level `OP_RETURN` (spec 1.5).** An `OP_RETURN` outside every
+conditional ends execution, and the bytes after it are data that the
+parser only read as opcodes. Everything in this section (branch
+matching, `numBranches`, path collection, `hasCheckSig`,
+`UNCONDITIONALLY_SUCCEEDS`, branch depth) works on the opcodes up to and
+including the first top-level `OP_RETURN`. To find it, count a depth from
+0: opcodes 0x63 to 0x66 (`OP_IF`, `OP_NOTIF`, `OP_VERIF`, `OP_VERNOTIF`)
+add 1, `OP_ENDIF` subtracts 1, and the `OP_RETURN` is top-level when the
+depth is 0.
+
+The opcodes after it, without `OP_IF`/`OP_NOTIF`/`OP_ELSE`/`OP_ENDIF`,
+are appended to each path's list for the stack analysis of §8.2 alone,
+which reports each of them as `UNREACHABLE_AFTER_RETURN`. §9
+`CHECKSIG_RESULT_DROPPED` and §10 still read the whole stream.
+
 Walk the opcode list once, maintaining a stack of open IF/NOTIF frames.
 On each opcode:
 - `OP_IF` (0x63) or `OP_NOTIF` (0x64): push a new frame with
@@ -397,7 +412,7 @@ On each opcode:
 ### 7.2 Path enumeration
 
 Let `numBranches` be the count of OP_IF + OP_NOTIF opcodes in the
-script.
+script, up to a top-level `OP_RETURN` (§7.1).
 
 - If structural errors exist (`UNBALANCED_IF_ENDIF`), `paths = []` and
   enumeration stops.
@@ -888,9 +903,15 @@ avoid them:
 
 ## 15. Version
 
-Spec version: 1.4 (2026-10-05). All goldens at
-`conformance/analyzer/*/expected-analyzer-report.json` were produced
-under this version.
+Spec version: 1.5 (2026-12-26). All goldens at
+`conformance/analyzer/*/expected-analyzer-report.json` are valid under
+this version.
+
+**1.5 (2026-12-26).** Bytes after a top-level `OP_RETURN` no longer take
+part in branch matching, path enumeration or `hasCheckSig` (§7.1). Before,
+a data byte 0x63 gave a false `UNBALANCED_IF_ENDIF` and dropped every
+path, and a data byte 0xac counted as a signature check (F-0481). No
+golden has a top-level `OP_RETURN`, so all eight are byte-identical.
 
 **1.4 (2026-10-05).** `CHECKSIG_RESULT_DROPPED` (§9) also fires when
 the next opcode is `OP_2DROP`, which discards the signature result just

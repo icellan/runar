@@ -8,8 +8,10 @@
 // AST or move the compiled IR/hex goldens. This test now runs the real
 // contract instead of only the Rúnar frontend.
 
-#[path = "HashRegistry.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "HashRegistry.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

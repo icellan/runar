@@ -341,6 +341,22 @@ module RunarCompiler
     # NEWLINE tokens are emitted at the end of each significant line.
     # -----------------------------------------------------------------------
 
+    # F-0216: the index of the closing triple quote at or after `from`, or nil. A
+    # backslash escapes the next character, so an escaped quote never closes the
+    # string (CPython); one at the end of the line escapes the line break.
+    def self.find_triple_close(line, quote, from)
+      i = from
+      while i < line.length
+        if line[i] == "\\"
+          i += 1
+        elsif line[i, 3] == quote
+          return i
+        end
+        i += 1
+      end
+      nil
+    end
+
     # F-0185: only whitespace or a `#` comment may follow a closing triple
     # quote on its line. The tokenizer skips such lines whole, so any code
     # there would otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
@@ -374,7 +390,7 @@ module RunarCompiler
 
         # If inside a multi-line triple-quoted string, skip until closing
         if in_triple_quote
-          close_at = line.index(in_triple_quote)
+          close_at = find_triple_close(line, in_triple_quote, 0)
           if close_at
             refuse_code_after_close(line, close_at + 3, lex, file_name, line_num)
             in_triple_quote = nil
@@ -389,7 +405,7 @@ module RunarCompiler
         # Skip standalone triple-quoted docstrings
         if stripped.start_with?('"""') || stripped.start_with?("'''")
           quote = stripped[0, 3]
-          close_idx = stripped.index(quote, 3)
+          close_idx = find_triple_close(stripped, quote, 3)
           if close_idx.nil?
             in_triple_quote = quote
             triple_start = [line_num, line.length - stripped.length + 1]
@@ -478,7 +494,7 @@ module RunarCompiler
             if pos + 2 < line.length && line[pos + 1] == ch && line[pos + 2] == ch
               triple = ch * 3
               pos += 3
-              close_idx = line.index(triple, pos)
+              close_idx = find_triple_close(line, triple, pos)
               if close_idx
                 pos = close_idx + 3
               else
@@ -683,6 +699,8 @@ module RunarCompiler
         @tokens = []
         @pos = 0
         @errors = []
+        # F-0916: the first `<`-class operator of the comparison parsed last.
+        @last_relational = nil
         # N-046: the locals already bound in the current method, so a later
         # `name = expr` of one of them is emitted as an AssignmentStmt, not a
         # fresh VariableDeclStmt. Python is function-scoped, so rebinding an
@@ -814,21 +832,22 @@ module RunarCompiler
       def parse_import_line
         if check_ident("from")
           advance # 'from'
-          until check_ident("import") || check(TOK_NEWLINE) || check(TOK_EOF)
-            advance
-          end
-          if match_ident("import")
-            until check(TOK_NEWLINE) || check(TOK_EOF)
-              advance
-            end
-          end
+          skip_imported_names
         elsif check_ident("import")
           advance
-          until check(TOK_NEWLINE) || check(TOK_EOF)
-            advance
-          end
+          skip_imported_names
         end
         skip_newlines
+      end
+
+      # Skip the rest of an import line, refusing any alias on it (F-0427).
+      def skip_imported_names
+        until check(TOK_NEWLINE) || check(TOK_EOF)
+          if check_ident("as") && Frontend.py_import_alias_renames?(@tokens[@pos - 1].value.to_s, peek_next.value.to_s)
+            add_error("line #{peek.line}: #{Frontend::PY_IMPORT_ALIAS}")
+          end
+          advance
+        end
       end
 
       # -- Class parsing ----------------------------------------------------
@@ -875,12 +894,21 @@ module RunarCompiler
           end
 
           # Decorators
+          # F-0425: any decorator but these is refused, not dropped: a
+          # misspelled `@public` made the method private, so the script lost
+          # that spending path. The last two have their own refusal (N-050).
           decorators = []
+          unknown = []
           sighash_specs = []
           while check(TOK_AT)
             advance # '@'
+            dec_loc = loc
             dec_name = advance.value
             decorators << dec_name
+            unless %w[public staticmethod classmethod].include?(dec_name)
+              unknown << Diagnostic.new(message: "unsupported decorator @#{dec_name} (expected @public)",
+                                        severity: Severity::ERROR, loc: dec_loc)
+            end
             # N-093: `@public(sighash="FLAGS")` is the native spelling of the
             # `@sighash` directive.
             sighash_specs.concat(parse_public_decorator_args) if dec_name == "public" && check(TOK_LPAREN)
@@ -891,13 +919,16 @@ module RunarCompiler
           if check_ident("def")
             method = parse_method_def(decorators, sighash_specs)
             if method.name == "constructor"
-              constructor = method
+              add_error("duplicate constructor") if constructor
+              constructor = method # N-303: decorators on __init__ are ignored.
             else
+              @errors.concat(unknown)
               methods << method
             end
             skip_newlines
             next
           end
+          add_error("line #{peek.line}: expected 'def' after @#{decorators.last} decorator") unless decorators.empty?
 
           # Property: name: Type
           if check(TOK_IDENT)
@@ -1134,6 +1165,11 @@ module RunarCompiler
 
         is_public = decorators.include?("public")
         method_name = declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor"
+          @errors << Diagnostic.new(message: Frontend::METHOD_NAMED_CONSTRUCTOR,
+                                    severity: Severity::ERROR, loc: location)
+        end
 
         sighash = SighashDirective.resolve_native_sighash(method_name, is_public, sighash_specs)
         if sighash && sighash[:error]
@@ -1433,6 +1469,11 @@ module RunarCompiler
         expect_ident("for")
 
         iter_tok = advance
+        if iter_tok.value == "self" # F-0466
+          @errors << Diagnostic.new(message: "'self' is the contract and cannot be a loop variable",
+                                    severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col))
+        end
         var_name = declare(iter_tok.value)
         # F-0428: Python keeps the loop variable bound after the loop; Rúnar
         # scopes it to the body. A loop variable that names an existing local
@@ -1750,10 +1791,44 @@ module RunarCompiler
         left
       end
 
+      # F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+      # comparison operators on one level; this parser folds left over two
+      # levels. A second comparison operator in one unparenthesised comparison
+      # is refused. note_relational and note_equality run before every token
+      # of their loops.
+      def note_relational(first)
+        tok = peek
+        unless [TOK_LT, TOK_LTEQ, TOK_GT, TOK_GTEQ].include?(tok.kind)
+          @last_relational = first
+          return first
+        end
+        refuse_chain(tok) if first
+        first || tok
+      end
+
+      def note_equality(count)
+        rel = @last_relational
+        @last_relational = nil
+        tok = peek
+        is_eq = [TOK_EQEQ, TOK_BANGEQ].include?(tok.kind)
+        if is_eq && (count.positive? || rel)
+          refuse_chain(tok)
+        elsif count.positive? && rel
+          refuse_chain(rel)
+        end
+        is_eq ? count + 1 : count
+      end
+
+      def refuse_chain(tok)
+        @errors << Frontend.lex_error(Frontend::PY_CHAINED_COMPARISON, @file_name, tok.line, tok.col)
+      end
+
       def parse_equality
         start = loc
         left = parse_comparison
+        count = 0
         loop do
+          count = note_equality(count)
           if match_tok(TOK_EQEQ)
             right = parse_comparison
             left = BinaryExpr.new(op: "===", left: left, right: right, source_location: start)
@@ -1770,7 +1845,9 @@ module RunarCompiler
       def parse_comparison
         start = loc
         left = parse_shift
+        first = nil
         loop do
+          first = note_relational(first)
           if match_tok(TOK_LT)
             right = parse_shift
             left = BinaryExpr.new(op: "<", left: left, right: right, source_location: start)
@@ -1886,7 +1963,7 @@ module RunarCompiler
 
             if check(TOK_LPAREN)
               args = parse_call_args
-              if expr.is_a?(Identifier) && expr.name == "this"
+              if expr.is_a?(Identifier) && expr.name == "self"
                 expr = CallExpr.new(
                   callee: MemberExpr.new(
                     object: Identifier.new(name: "this"),
@@ -1901,7 +1978,7 @@ module RunarCompiler
                 )
               end
             else
-              if expr.is_a?(Identifier) && expr.name == "this"
+              if expr.is_a?(Identifier) && expr.name == "self"
                 expr = PropertyAccessExpr.new(property: prop_name)
               else
                 expr = MemberExpr.new(object: expr, property: prop_name)
@@ -2022,10 +2099,12 @@ module RunarCompiler
           end
         end
 
-        # self -> this
+        # F-0254: kept as +self+. The postfix loop folds +self.x+ into the
+        # contract property, so a source-level +this+ (an ordinary name in
+        # Python) must not share its spelling.
         if tok.kind == TOK_IDENT && tok.value == "self"
           advance
-          return Identifier.new(name: "this")
+          return Identifier.new(name: "self")
         end
 
         # Parenthesized expression

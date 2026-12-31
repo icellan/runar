@@ -2,23 +2,23 @@ package runar
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// F-0060 (reader half): a 1-byte inscription field written as OP_1..OP_16 /
-// OP_1NEGATE must parse back. This tier's BuildInscriptionEnvelope emits that
-// MINIMALDATA form for a 1-byte value in {0x01..0x10, 0x81} (TS, Rust,
-// Python and Ruby push the byte instead), and no reader decoded it, so this
-// tier could not find, parse or strip an envelope it had built itself.
+// F-0060: a 1-byte inscription field is built as `01 <byte>` in all seven SDKs
+// and read back in that form and as OP_1..OP_16 / OP_1NEGATE. This tier, Java
+// and Zig used to build the opcode form, which stays readable.
 //
 // Proves: for each of the 17 values, an envelope whose data field or content
 // type field is the OP_N opcode parses to exactly what the direct-push form
 // parses to and is stripped cleanly; FromUtxo recovers it and keeps the
 // locking script byte for byte; OP_RESERVED (0x50) and OP_NOP (0x61) are
 // still not pushes; every 1-byte value 0x00..0xff this tier builds
-// round-trips. Does not prove: which byte form the builder should emit (left
-// open; no builder bytes are asserted for these values).
+// round-trips; the builder writes the listed bytes for a 1-byte field and at
+// each change of push form. Does not prove: the other six SDKs (each asserts
+// the same bytes).
 
 const (
 	f0060Head = "0063036f726451"         // OP_FALSE OP_IF PUSH3 "ord" OP_1
@@ -108,5 +108,32 @@ func TestF0060_FromUtxoKeepsOpNScriptVerbatim(t *testing.T) {
 	}
 	if got := contract.GetLockingScript(); got != script {
 		t.Fatalf("locking script re-encoded: got %s want %s", got, script)
+	}
+}
+
+func TestF0060_BuilderPushesTheByte(t *testing.T) {
+	for _, p := range f0060OpN() {
+		b := p[1]
+		if got, want := BuildInscriptionEnvelope("text/plain", b), f0060Head+f0060CT+"00"+"01"+b+"68"; got != want {
+			t.Errorf("data %s: got %s, want %s", b, got, want)
+		}
+		if b == "81" {
+			continue // not a UTF-8 string, so not a content type
+		}
+		n, _ := strconv.ParseUint(b, 16, 8)
+		if got, want := BuildInscriptionEnvelope(string(rune(n)), "6869"), f0060Head+"01"+b+"00"+f0060Data+"68"; got != want {
+			t.Errorf("content type %s: got %s, want %s", b, got, want)
+		}
+	}
+}
+
+func TestF0060_BuilderPushForms(t *testing.T) {
+	for n, prefix := range map[int]string{
+		0: "00", 2: "02", 75: "4b", 76: "4c4c", 255: "4cff", 256: "4d0001", 65535: "4dffff", 65536: "4e00000100",
+	} {
+		data := strings.Repeat("ab", n)
+		if got := BuildInscriptionEnvelope("text/plain", data); got != f0060Head+f0060CT+"00"+prefix+data+"68" {
+			t.Errorf("%d bytes: got %.80s", n, got)
+		}
 	}
 }

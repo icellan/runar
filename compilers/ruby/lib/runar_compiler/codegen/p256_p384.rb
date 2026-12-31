@@ -853,7 +853,8 @@ module RunarCompiler
       #
       # c_emit_canonicity_guard above is the FLAG form, for the on-curve
       # predicates. This is the abort form, called only from emit_pNNN_add /
-      # emit_pNNN_mul / emit_pNNN_negate -- never from c_emit_verify_ecdsa's
+      # emit_pNNN_mul / emit_pNNN_negate and the encoders (F-0044) --
+      # never from c_emit_verify_ecdsa's
       # path, where c_decompress_pub_key and c_emit_sig_range_gate have already
       # decided that attacker-chosen bytes must make a total boolean builtin
       # return false rather than abort the script.
@@ -868,6 +869,18 @@ module RunarCompiler
           e.call(make_stack_op(op: "opcode", code: "OP_BOOLAND"))
           e.call(make_stack_op(op: "opcode", code: "OP_VERIFY"))
         })
+      end
+
+      # F-0044 -- gate the point on TOS, aborting form: right width, x < p and
+      # y < p. Checks a copy, so the point stays in place for the caller. The
+      # a = -3 twin of ec_emit_point_canon_verify in ec.rb; see that comment.
+      def self.c_emit_point_canon_verify(emit, c)
+        t = EC::ECTracker.new(["_pt"], emit)
+        t.copy_to_top("_pt", "_pcv")
+        c_decompose_point(t, "_pcv", "_pcv_x", "_pcv_y", c)
+        c_emit_coord_canon_verify(t, "_pcv_x", "_pcv_y", c)
+        t.drop
+        t.drop
       end
 
       # R-157 -- the a = -3 twin of the secp256k1 point gate; see that comment for the
@@ -1529,7 +1542,8 @@ module RunarCompiler
         # one appended byte flipped the sign of the compressed encoding. Width
         # is now verified AND the parity byte is read from a fixed offset. See
         # emit_ec_encode_compressed in ec.rb for the full argument.
-        EC.emit_point_len_verify(emit, 64)
+        # F-0044: the coordinates are verified too, by the same gate.
+        c_emit_point_canon_verify(emit, P256_CURVE)
         emit.call(make_stack_op(op: "push", value: big_int_push(32)))
         emit.call(make_stack_op(op: "opcode", code: "OP_SPLIT"))
         # Take y[31] at a FIXED offset: [x_bytes, y_head, y_last]
@@ -1627,7 +1641,8 @@ module RunarCompiler
         # one appended byte flipped the sign of the compressed encoding. Width
         # is now verified AND the parity byte is read from a fixed offset. See
         # emit_ec_encode_compressed in ec.rb for the full argument.
-        EC.emit_point_len_verify(emit, 96)
+        # F-0044: the coordinates are verified too, by the same gate.
+        c_emit_point_canon_verify(emit, P384_CURVE)
         emit.call(make_stack_op(op: "push", value: big_int_push(48)))
         emit.call(make_stack_op(op: "opcode", code: "OP_SPLIT"))
         # Take y[47] at a FIXED offset: [x_bytes, y_head, y_last]

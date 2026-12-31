@@ -302,15 +302,18 @@ describe('Sig / SigHashPreimage are push-data-framed variable-length state', () 
       // continuation method and is mutate-only, so it commits under
       // SIGHASH_SINGLE|FORKID (no change segment, no `_changePKH` gate).
       // Re-measured in the TS tier; bigint == RabinSig still holds.
-      ByteString: '63656173af9a11f2f5915796ca76f0a8fe11bbcd8d24428884a3cef4bf00134e',
-      PubKey: '70368f2e82ffa7bbc4f2aafb98f4b18b4acc1d10cb212ffe8cd6a12b36fdcc1d',
-      bigint: '8955396061ac8e29a200fc2178d3b7b9ff2f13866eb86c2f84cc2e6466c80e2b',
+      // SINGLE outpoint field re-stamp, every row: the contract gains the hidden
+      // `_spentOutpointHash` state field. Re-measured in all seven tiers;
+      // bigint == RabinSig still holds.
+      ByteString: '450e5c67fb7dc7847236e05115f087cf3f336129e5675d37dae689ed431d6f31',
+      PubKey: 'fe321ae1180d9e442a2e45524bcf3e7ccf35b9e6c4b7c985eb78bfa78ffe683a',
+      bigint: 'd602969cb4b0a115582861c28fce269ad97995a9ed93d6c762d7a6c3e6198654',
       // W3 / BoolBamboozle re-stamp: `update(next: boolean)` takes a `boolean`
       // parameter and so gains the 9-byte ABI-domain gate. `bigint` and
       // `RabinSig` still agree with each other, which is the equality this
       // table exists to defend.
-      boolean: 'ebb9281fd4e4fd095d4347a5919f0344a5d72c73954be4c8c8f6b4cc2ae7c6fc',
-      RabinSig: '8955396061ac8e29a200fc2178d3b7b9ff2f13866eb86c2f84cc2e6466c80e2b',
+      boolean: '421c4f5f3a246cd6a68c51ac420e535ad4668ea4f09d28971bf5eed2b4564cb6',
+      RabinSig: 'd602969cb4b0a115582861c28fce269ad97995a9ed93d6c762d7a6c3e6198654',
     };
 
     for (const [type, digest] of Object.entries(TERMINAL_PINS)) {

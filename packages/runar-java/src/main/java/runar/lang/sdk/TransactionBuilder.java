@@ -2,7 +2,6 @@ package runar.lang.sdk;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import runar.lang.sdk.RunarArtifact.StateField;
 
@@ -11,15 +10,14 @@ import runar.lang.sdk.RunarArtifact.StateField;
  * {@code packages/runar-go/sdk_deployment.go} and
  * {@code packages/runar-go/sdk_calling.go}.
  *
- * <p>M8 scope:
+ * <p>Entry points:
  * <ul>
  *   <li>{@link #buildDeployTransaction} — signs P2PKH funding inputs,
  *       emits the contract output and a P2PKH change output, returns
  *       the fully-serialised hex transaction.</li>
- *   <li>{@link #buildCallTransaction} — builds a minimal call tx
- *       spending a stateless contract UTXO. Stateful multi-output
- *       continuations, OP_PUSHTX preimage injection, and multi-signer
- *       prepare/finalize flows land in M9.</li>
+ *   <li>{@link #buildCallTransactionFull} — lays out a call transaction
+ *       with its funding inputs and change output;
+ *       {@link RunarContract#call} signs it.</li>
  * </ul>
  */
 public final class TransactionBuilder {
@@ -79,17 +77,15 @@ public final class TransactionBuilder {
         String changeAddress
     ) {
         return buildDeployWithLockingScript(
-            lockingScriptHex, provider, signer, satoshis, changeAddress, signer
+            lockingScriptHex, provider, signer, satoshis, changeAddress, null
         );
     }
 
     /**
-     * Deploy variant that signs the P2PKH funding inputs with a separate
-     * {@code fundingSigner} (issue #134). The funding-UTXO lookup and the
-     * default change address still come from the deploy {@code signer}
-     * (mirroring the TS SDK's {@code DeployOptions.fundingSigner}); only the
-     * per-input signature + pushed pubkey use {@code fundingSigner}. Pass
-     * {@code fundingSigner == signer} for the default (zero behaviour change).
+     * Deploy variant that a separate {@code fundingSigner} pays for (issue
+     * #134). The funding UTXOs are looked up at its address and signed with it,
+     * and {@code changeAddress} is required: the SDK does not guess who gets the
+     * change (F-0072). Pass {@code null} to fund from {@code signer}.
      */
     public static DeployResult buildDeployWithLockingScript(
         String lockingScriptHex,
@@ -99,8 +95,9 @@ public final class TransactionBuilder {
         String changeAddress,
         Signer fundingSigner
     ) {
+        ScriptUtils.requireChangeAddress("RunarContract.deploy", fundingSigner, changeAddress);
         Signer funder = fundingSigner != null ? fundingSigner : signer;
-        String funderAddress = signer.address();
+        String funderAddress = funder.address();
         List<UTXO> all = provider.listUtxos(funderAddress);
         if (all.isEmpty()) {
             throw new IllegalStateException(
@@ -149,78 +146,6 @@ public final class TransactionBuilder {
     }
 
     public record DeployResult(String txHex, String lockingScriptHex, List<UTXO> spentInputs) {}
-
-    // ------------------------------------------------------------------
-    // Call
-    // ------------------------------------------------------------------
-
-    /**
-     * Builds a minimal call transaction that spends {@code contractUtxo}
-     * and optionally produces a new contract output with updated state.
-     *
-     * <p>The unlocking script is produced by the caller (or future
-     * {@link ContractScript} helpers) and passed via
-     * {@code unlockingScriptHex}. Sig placeholders inside the unlocking
-     * script are the caller's responsibility — this builder only frames
-     * the transaction and attaches a signed funding input if required.
-     */
-    public static CallResult buildCallTransaction(
-        RunarArtifact artifact,
-        UTXO contractUtxo,
-        String unlockingScriptHex,
-        Map<String, Object> stateUpdates,
-        long newContractSatoshis,
-        Provider provider,
-        Signer signer,
-        String changeAddress
-    ) {
-        RawTx tx = new RawTx();
-        tx.addInput(contractUtxo.txid(), contractUtxo.outputIndex(), unlockingScriptHex);
-
-        String newLockingScript = null;
-        if (artifact.isStateful() && stateUpdates != null) {
-            String codePart = ContractScript.extractCodePart(contractUtxo.scriptHex());
-            String stateHex = StateSerializer.serialize(artifact.stateFields(), stateUpdates);
-            newLockingScript = codePart + "6a" + stateHex;
-            long sats = newContractSatoshis > 0 ? newContractSatoshis : contractUtxo.satoshis();
-            tx.addOutput(sats, newLockingScript);
-        }
-
-        long feeRate = provider.getFeeRate();
-        int contractInputScriptLen = unlockingScriptHex.length() / 2;
-        int[] outScriptLens = newLockingScript == null
-            ? new int[0]
-            : new int[] { newLockingScript.length() / 2 };
-
-        // No P2PKH funding input for M8 scope (stateless-call). Change
-        // is whatever contract UTXO leaves over — fee is charged from
-        // the contract balance when its output is replaced.
-        long fee = FeeEstimator.estimateCallFee(
-            contractInputScriptLen, 0, 0, outScriptLens, false, feeRate
-        );
-
-        // Optional P2PKH change when the contract output is not rewritten.
-        // (Stateless-contract call: contract is fully spent.)
-        if (newLockingScript == null) {
-            long change = contractUtxo.satoshis() - fee;
-            if (change < 0) {
-                throw new IllegalStateException(
-                    "TransactionBuilder.buildCallTransaction: insufficient contract balance: "
-                        + "need fee " + fee + ", have " + contractUtxo.satoshis()
-                );
-            }
-            if (change > 0) {
-                String addr = (changeAddress == null || changeAddress.isEmpty())
-                    ? signer.address()
-                    : changeAddress;
-                tx.addOutput(change, ScriptUtils.buildP2PKHScript(addr));
-            }
-        }
-
-        return new CallResult(tx.toHex(), newLockingScript);
-    }
-
-    public record CallResult(String txHex, String newLockingScriptHex) {}
 
     // ------------------------------------------------------------------
     // Full call-tx layout (OP_PUSH_TX flow)
@@ -325,7 +250,6 @@ public final class TransactionBuilder {
         int locktime,
         List<ContractInput> extraContractInputs
     ) {
-        long rate = feeRate > 0 ? feeRate : FeeEstimator.DEFAULT_FEE_RATE;
         if (dataOutputs == null) dataOutputs = List.of();
         if (extraContractInputs == null) extraContractInputs = List.of();
 
@@ -373,7 +297,7 @@ public final class TransactionBuilder {
         while (true) {
             fee = FeeEstimator.estimateCallFee(
                 contractInputScriptLen, extraInputBytes, selected.size(),
-                contractOutputLens, /*withChange*/ true, rate
+                contractOutputLens, /*withChange*/ true, feeRate
             );
             change = contractIn + totalFunding - contractOutSats - dataOutSats - fee;
             // N-292 (TS parity): TS's selectUtxos takes the largest candidate
@@ -487,7 +411,6 @@ public final class TransactionBuilder {
         int locktime,
         List<ContractInput> extraContractInputs
     ) {
-        long rate = feeRate > 0 ? feeRate : FeeEstimator.DEFAULT_FEE_RATE;
         if (dataOutputs == null) dataOutputs = List.of();
         if (contractOutputs == null) contractOutputs = List.of();
         if (extraContractInputs == null) extraContractInputs = List.of();
@@ -522,7 +445,7 @@ public final class TransactionBuilder {
         while (true) {
             fee = FeeEstimator.estimateCallFee(
                 contractInputScriptLen, extraInputBytes, selected.size(),
-                contractOutputLens, /*withChange*/ true, rate
+                contractOutputLens, /*withChange*/ true, feeRate
             );
             change = contractIn + totalFunding - contractOutSats - dataOutSats - fee;
             // N-292 (TS parity): TS's selectUtxos takes the largest candidate

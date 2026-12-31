@@ -75,9 +75,10 @@ def test_deploy_rejects_oversized_script():
 
 def test_call_rejects_oversized_current_utxo_script():
     # Use from_utxo() to simulate a reconnect with a poisoned (oversized)
-    # locking script. Avoids needing to deploy first.
+    # locking script. Avoids needing to deploy first. The artifact has the same
+    # script, else from_utxo refuses it (F-0308).
     artifact = _make_artifact(
-        '51',
+        _oversized_script_hex(),
         methods=[AbiMethod(name='spend', params=[], is_public=True)],
     )
     poisoned_utxo = Utxo(

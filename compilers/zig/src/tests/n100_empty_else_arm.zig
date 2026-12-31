@@ -34,8 +34,12 @@
 //! of it in the two nested-ternary cases, where `f` sits at depth 2. The `want`
 //! values below were re-derived from the TypeScript reference compiler, in both
 //! fold modes, and `ctl/statement-private-call` -- the one method here with no
-//! `boolean` parameter -- is deliberately UNCHANGED, which is what keeps this
-//! table discriminating.
+//! `boolean` parameter -- was deliberately UNCHANGED by that, which is what
+//! keeps this table discriminating.
+//!
+//! That control went from 76009c77 to 009c later, when a private call stopped
+//! leaving extra slots in its caller. The control
+//! `ctl/if-statement-else-private-call` lost six bytes in the same change.
 
 const std = @import("std");
 const compiler_api = @import("../compiler_api.zig");
@@ -215,9 +219,9 @@ const REGRESSION_CASES = [_]Case{
 const CONTROL_CASES = [_]Case{
     .{ .label = "ctl/ternary-no-call", .source = CTL_TERNARY_NO_CALL, .want = "787600877c51879b697c63007768009c" },
     .{ .label = "ctl/then-arm-private-call", .source = CTL_THEN_ARM_PRIVATE_CALL, .want = "787600877c51879b697c6367007768009c" },
-    .{ .label = "ctl/statement-private-call", .source = CTL_STATEMENT_PRIVATE_CALL, .want = "76009c77" },
+    .{ .label = "ctl/statement-private-call", .source = CTL_STATEMENT_PRIVATE_CALL, .want = "009c" },
     // N-216 (2026-10-21): re-pinned; the branch-reconcile rolls now fold (`<k> OP_ROLL` -> OP_SWAP / OP_ROT), opcode diff vs the old pin is folds only (Go agrees).
-    .{ .label = "ctl/if-statement-else-private-call", .source = CTL_IF_STATEMENT_ELSE_PRIVATE_CALL, .want = "787600877c51879b69007b630076537a7577677c767676537a757777687c75009c" },
+    .{ .label = "ctl/if-statement-else-private-call", .source = CTL_IF_STATEMENT_ELSE_PRIVATE_CALL, .want = "787600877c51879b69007b630076537a7577677c7677687c75009c" },
     .{ .label = "ctl/else-arm-builtin-call", .source = CTL_ELSE_ARM_BUILTIN_CALL, .want = "787600877c51879b697c630077679068009c" },
     .{ .label = "ctl/else-arm-nontrivial-helper", .source = CTL_ELSE_ARM_NONTRIVIAL_HELPER, .want = "787600877c51879b697c630077678b68009c" },
     .{ .label = "ctl/if-statement-both-arms-call", .source = CTL_IF_STATEMENT_BOTH_ARMS_CALL, .want = "787600877c51879b697c6300009c7767767c9c68" },

@@ -597,6 +597,24 @@ fn emit_coord_canon_verify(t: &mut ECTracker, x_name: &str, y_name: &str) {
     });
 }
 
+/// F-0044 — gate the Point on TOS, aborting form: 64 bytes, x < p and y < p.
+/// Checks a copy, so the point stays in place for the caller.
+///
+/// For ecEncodeCompressed, which works on the raw bytes. Width alone left one
+/// point with several accepted encodings: p is odd, so (x, y + p) compressed to
+/// the key of -P, and (x + p, y) gave a key that is no field element at all. A
+/// nullifier or key-hash check could be passed twice with one point. The point
+/// at infinity (64 zero bytes) passes: 0 < p. There is no on-curve check here;
+/// ecOnCurve is that check.
+fn emit_point_canon_verify(emit: &mut dyn FnMut(StackOp)) {
+    let mut t = ECTracker::new(&["_pt"], emit);
+    t.copy_to_top("_pt", "_pcv");
+    decompose_point(&mut t, "_pcv", "_pcv_x", "_pcv_y");
+    emit_coord_canon_verify(&mut t, "_pcv_x", "_pcv_y");
+    t.drop();
+    t.drop();
+}
+
 fn affine_add(t: &mut ECTracker) {
     // The chord slope s = (qy - py) / (qx - px) is undefined when P == Q: the
     // denominator is zero and the correct slope is the TANGENT, 3px^2 / (2py).
@@ -1476,7 +1494,8 @@ pub fn emit_ec_encode_compressed(emit: &mut dyn FnMut(StackOp)) {
     // (a P2PKH address, a commitment) became forgeable between the two
     // spellings. Two independent fixes, both kept: the width is verified, and
     // the parity byte is read from offset 31 of y whatever the caller sent.
-    emit_point_len_verify(emit, 64);
+    // F-0044: the coordinates are verified too, by the same gate.
+    emit_point_canon_verify(emit);
     // Split at 32: [x_bytes, y_bytes]
     emit(StackOp::Push(PushValue::Int(BigInt::from(32))));
     emit(StackOp::Opcode("OP_SPLIT".into()));
@@ -1576,31 +1595,23 @@ pub fn emit_ec_point_x(emit: &mut dyn FnMut(StackOp)) {
     // CL-BUG-095: a 32-byte blob used to SUCCEED here and return itself as x —
     // the split at 32 left an empty tail that `drop` happily removed. ecPointY
     // on the identical input already aborted, which is how the hole survived: a
-    // short point looked "already rejected".
-    emit_point_len_verify(emit, 64);
-    emit(StackOp::Push(PushValue::Int(BigInt::from(32))));
-    emit(StackOp::Opcode("OP_SPLIT".into()));
-    emit(StackOp::Drop);
-    emit_reverse_32(emit);
-    // Append 0x00 sign byte to ensure unsigned interpretation
-    emit(StackOp::Push(PushValue::Bytes(vec![0x00])));
-    emit(StackOp::Opcode("OP_CAT".into()));
-    emit(StackOp::Opcode("OP_BIN2NUM".into()));
+    // short point looked "already rejected". decompose_point gates the width.
+    // F-0044: both coordinates must be below p, also the one that is dropped.
+    let mut t = ECTracker::new(&["_pt"], emit);
+    decompose_point(&mut t, "_pt", "_x", "_y");
+    emit_coord_canon_verify(&mut t, "_x", "_y");
+    t.drop();
 }
 
 /// ecPointY: extract y-coordinate from Point.
 /// Stack in: [point (64 bytes)]
 /// Stack out: [y as bigint]
 pub fn emit_ec_point_y(emit: &mut dyn FnMut(StackOp)) {
-    emit_point_len_verify(emit, 64);
-    emit(StackOp::Push(PushValue::Int(BigInt::from(32))));
-    emit(StackOp::Opcode("OP_SPLIT".into()));
-    emit(StackOp::Swap);
-    emit(StackOp::Drop);
-    emit_reverse_32(emit);
-    // Append 0x00 sign byte to ensure unsigned interpretation
-    emit(StackOp::Push(PushValue::Bytes(vec![0x00])));
-    emit(StackOp::Opcode("OP_CAT".into()));
-    emit(StackOp::Opcode("OP_BIN2NUM".into()));
+    // The same gates as emit_ec_point_x.
+    let mut t = ECTracker::new(&["_pt"], emit);
+    decompose_point(&mut t, "_pt", "_x", "_y");
+    emit_coord_canon_verify(&mut t, "_x", "_y");
+    t.swap();
+    t.drop();
 }
 

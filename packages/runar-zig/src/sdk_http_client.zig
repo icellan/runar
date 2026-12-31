@@ -268,6 +268,13 @@ pub const CurlHttpTransport = struct {
             else => return rpc_mod.RPCError.TransportError,
         };
         defer allocator.free(config);
+        // curl takes http_proxy even for localhost, and an http proxy would
+        // see the credentials (F-0073). https goes through a tunnel.
+        if (!std.ascii.startsWithIgnoreCase(url, "https://")) {
+            const direct = std.fmt.allocPrint(allocator, "{s}noproxy = \"*\"\n", .{config}) catch return rpc_mod.RPCError.OutOfMemory;
+            defer allocator.free(direct);
+            return self.runCurlStdin(allocator, &rpc_argv, direct) catch rpc_mod.RPCError.TransportError;
+        }
         return self.runCurlStdin(allocator, &rpc_argv, config) catch rpc_mod.RPCError.TransportError;
     }
 

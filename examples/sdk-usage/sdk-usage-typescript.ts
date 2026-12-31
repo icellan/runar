@@ -210,7 +210,9 @@ async function exampleCounter(): Promise<void> {
   console.log('after decrement:', counter.state);
 
   // State (de)serialization, as it appears after the OP_RETURN.
-  const stateHex = serializeState(artifact.stateFields ?? [], { count: 7n });
+  // Every state field needs a value. `_spentOutpointHash` is the hidden last
+  // field the compiler adds; `call()` sets it, so start from the current state.
+  const stateHex = serializeState(artifact.stateFields ?? [], { ...counter.state, count: 7n });
   console.log('serialized {count: 7}:', stateHex, '->', deserializeState(artifact.stateFields ?? [], stateHex));
 }
 

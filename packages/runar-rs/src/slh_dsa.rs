@@ -6,6 +6,11 @@
 //!
 //! Based on FIPS 205 (Stateless Hash-Based Digital Signature Standard).
 //! Only the SHA2 instantiation (not SHAKE) is implemented.
+//!
+//! FIPS 205 conformance applies to the 128s/128f sets only. The
+//! 192s/192f/256s/256f sets are a SHA-256-only variant, not FIPS 205: FIPS 205
+//! hashes those sets with SHA-512, which Bitcoin Script cannot express (no
+//! OP_SHA512, #137), so a standard SLH-DSA-SHA2-192/256 signature will not verify.
 
 use rand::rngs::OsRng;
 use rand::RngCore;

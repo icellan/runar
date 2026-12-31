@@ -2,6 +2,8 @@
 
 A blackjack demo that uses Bitcoin SV smart contracts (compiled with Rúnar) to settle bets. Each round deploys a `BlackjackBet` contract on-chain, an oracle (Rabin signature) attests to outcomes, and a deck commitment lets the revealed deck be checked against a hash published before dealing. It is a commit-reveal demo with a house-operated oracle: read the [Trust model](#trust-model) before treating it as anything more.
 
+> **Test networks only. Never use mainnet coins.** All keys live in the memory of the server process and are written nowhere. When the server stops or restarts, the keys are lost, and the coins in open `BlackjackBet` contracts and in the house and player wallets can never be spent.
+
 ## Prerequisites
 
 - **Docker** — pulls `bitcoinsv/bitcoin-sv:latest` from Docker Hub
@@ -18,6 +20,8 @@ This will:
 - Pull `bitcoinsv/bitcoin-sv:latest` from Docker Hub (on first run)
 - Create a `regtest/n1` directory with a `bitcoin.conf` for regtest mode
 - Start a `bitcoin-sv-regtest` Docker container with the data volume mounted at `/data`, exposing RPC on port `18332`
+
+The settle spends need the Chronicle rules, so `regtest.sh` sets `chronicleactivationheight=1` when it creates `bitcoin.conf`. It does not change an existing file. If `regtest/n1/bitcoin.conf` was written by an older version, `start` prints a warning. In that case stop the node, delete `regtest/n1` (this deletes the regtest chain), and start again.
 
 You can interact with the node directly:
 
@@ -66,8 +70,15 @@ PORT=9090 ./script21
 1. **New Game** — Creates house and player wallets, funds them from the regtest faucet
 2. **Deal** — Shuffles a deck on the server, publishes the SHA-256 hash of `salt|deck` in an OP_RETURN output, deploys a `BlackjackBet` smart contract per player
 3. **Player Turns** — Hit or stand
-4. **Dealer Turn** — Dealer draws to 17, outcomes are determined, contracts are settled on-chain using Rabin oracle signatures
+4. **Dealer Turn** — Dealer draws to 17, outcomes are determined, contracts are settled on-chain with Rabin oracle signatures, through the `runar-go` deployment SDK
 5. **Audit** — The app returns the audit JSON (deck order, salt, hands, transaction IDs, Rabin signatures) as a download (`/api/audit`). The VERIFY button checks that the revealed deck and salt hash to the commitment published before dealing.
+
+## Known limitations
+
+- **Settlement has not been tried on a live node.** The four settle spends pass the contract script in the go-sdk interpreter with the Chronicle rules on. No round has been played against a node since that fix.
+- **No miner fee.** The transactions the app builds pay no fee, so a node whose policy requires one refuses them or does not mine them.
+- **A deal that fails partway has no recovery.** If a seat fails to deploy after earlier seats succeeded, or every seat deploys and the block the app mines afterwards fails (one player is enough), the round stays in the `ready` phase. Deal, Dealer, New Round and New Game are all refused, and the app cannot settle or refund them, so the contracts already deployed stay unspent.
+- **A failed settlement cannot be retried.** If oracle signing or a settlement broadcast fails, the failure is written to the game log and the round still moves to `settlement`. The Dealer action is refused from there, and New Round and New Game are refused while a contract is unsettled.
 
 ## Trust model
 

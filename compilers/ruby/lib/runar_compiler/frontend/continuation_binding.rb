@@ -18,13 +18,15 @@
 #              reads nothing SINGLE zeroes or redefines: those methods default
 #              to SIGHASH_SINGLE|FORKID (ALL|ANYONECANPAY|FORKID becomes
 #              SINGLE|ANYONECANPAY|FORKID); an explicit @sighash ALL|FORKID is
-#              refused.
+#              refused. It also carries the hidden field below: another contract
+#              can pay the same next-state script at that index.
 # * "bind"     at least one auto-continuation method, but not "single": a
 #              hidden last state field
 #              _spentOutpointHash = sha256(extractOutpoint(txPreimage)) is
 #              written by every continuation.
 # * "explicit" every continuation method sizes its own outputs: unchanged
 #              bytes, a warning on an unsigned addOutput(extractAmount(...)).
+#              With a SIGHASH_SINGLE continuation it carries the hidden field.
 # * "none"     stateless, or no public method produces a continuation.
 
 require "set"
@@ -39,7 +41,7 @@ module RunarCompiler
     module ContinuationBinding
       SD = SighashDirective
 
-      # The hidden state field of a "bind" contract (reserved; last mutable property).
+      # The hidden spent-outpoint state field (reserved; last mutable property).
       TWIN_BINDING_FIELD = "_spentOutpointHash"
 
       # SIGHASH_SINGLE|FORKID.
@@ -165,6 +167,19 @@ module RunarCompiler
         [all_single_eligible ? "single" : "bind", continuation_methods]
       end
 
+      # Whether the contract's continuations must carry the hidden spent-outpoint
+      # field: every "bind" contract, and every contract with a SIGHASH_SINGLE
+      # continuation. SINGLE keeps two inputs of one contract apart, but another
+      # contract can pay exactly the next-state script at the same index and share
+      # that output.
+      def self.needs_outpoint_field?(cls, continuation_methods)
+        return true if %w[single bind].include?(cls)
+
+        continuation_methods.any? do |m|
+          !m.sighash_type.nil? && (m.sighash_type & SD::BASE_TYPE_MASK) == SD::BASE_SINGLE
+        end
+      end
+
       # The contract's D25 class: "none" | "single" | "bind" | "explicit".
       def self.continuation_class(contract)
         classify(contract)[0]
@@ -174,8 +189,8 @@ module RunarCompiler
       #
       # In a "single" contract it sets each continuation method's
       # +sighash_type+ and refuses an explicit pure-ALL directive; in an
-      # "explicit" contract it warns about unsigned value-conserving addOutput
-      # methods. Idempotent.
+      # "explicit" contract without the outpoint field it warns about unsigned
+      # value-conserving addOutput methods. Idempotent.
       def self.resolve(contract)
         diags = []
         cls, continuation_methods = classify(contract)
@@ -193,7 +208,7 @@ module RunarCompiler
               end
             end
           end
-        elsif cls == "explicit"
+        elsif cls == "explicit" && !needs_outpoint_field?(cls, continuation_methods)
           privates = privates_of(contract)
           continuation_methods.each do |m|
             mode = m.sighash_type
@@ -270,13 +285,13 @@ module RunarCompiler
       end
 
       # D25 injection, run after typecheck (before fixed-array expansion): a
-      # "bind" contract gains the hidden `_spentOutpointHash: Sha256 = 0x00..00`
+      # contract that needs it (needs_outpoint_field?) gains the hidden `_spentOutpointHash: Sha256 = 0x00..00`
       # as its LAST property. ANF lowering then writes it in every
       # auto-continuation and appends it to every addOutput. The zero
-      # initializer keeps it out of the constructor ABI. Any other class is
+      # initializer keeps it out of the constructor ABI. Any other contract is
       # returned unchanged (the same object).
       def self.inject(contract)
-        return contract unless continuation_class(contract) == "bind"
+        return contract unless needs_outpoint_field?(*classify(contract))
         return contract if contract.properties.any? { |p| p.name == TWIN_BINDING_FIELD }
 
         loc = contract.constructor&.source_location || SourceLocation.new

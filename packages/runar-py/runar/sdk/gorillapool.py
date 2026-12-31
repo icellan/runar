@@ -21,6 +21,7 @@ from runar.sdk.provider import Provider
 from runar.sdk.types import TransactionData, TxInput, TxOutput, Utxo
 from runar.sdk.errors import assert_script_hex_under_limit
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
+from runar.sdk.script_utils import is_bare_p2pkh_script
 
 
 class GorillaPoolProvider(Provider):
@@ -135,6 +136,9 @@ class GorillaPoolProvider(Provider):
                 out.script, MAX_SCRIPT_BYTES,
                 f"GorillaPoolProvider.get_utxos({address})",
             )
+            # F-0198: only a bare P2PKH is funding.
+            if not is_bare_p2pkh_script(out.script):
+                continue
             utxos.append(Utxo(txid=txid, output_index=vout, satoshis=sats, script=out.script))
         return utxos
 

@@ -477,6 +477,32 @@ fn appendFinalizeProgram(emitter: *Emitter) Sha256EmitterError!void {
     try emitter.emitPushData(byte_00[0..]);
     try emitter.emitOp("OP_EQUALVERIFY");
     emitter.depth -= 2;
+    // F-0389: a state exists only on a 64-byte block boundary, so the length of a
+    // message that ends in `remaining` is 512*k + 8*len(remaining), k >= 0. Abort on
+    // any other msgBitLen: it names a message this state and tail cannot belong to.
+    // The number is rebuilt from the checked bytes, so a non-minimal msgBitLen is
+    // still accepted.
+    try emitter.dup();
+    try emitter.emitPushData(byte_00[0..]);
+    try emitter.binOp("OP_CAT");
+    try emitter.uniOp("OP_BIN2NUM"); // [state, remaining, le8, bitLen]
+    try emitter.pick(2);
+    try emitter.emitOp("OP_SIZE");
+    emitter.depth += 1;
+    try emitter.binOp("OP_NIP");
+    try emitter.emitPushInt(8);
+    try emitter.binOp("OP_MUL");
+    try emitter.binOp("OP_SUB"); // [state, remaining, le8, bitLen - 8*len]
+    try emitter.dup();
+    try emitter.emitPushInt(0);
+    try emitter.binOp("OP_GREATERTHANOREQUAL");
+    try emitter.emitOp("OP_VERIFY");
+    emitter.depth -= 1;
+    try emitter.emitPushInt(512);
+    try emitter.binOp("OP_MOD");
+    try emitter.uniOp("OP_NOT");
+    try emitter.emitOp("OP_VERIFY");
+    emitter.depth -= 1; // [state, remaining, le8]
     try emitter.emitPushInt(4);
     try emitter.split();
     try emitter.reverseBytes4();
@@ -625,7 +651,9 @@ test "sha256 finalize op-count golden" {
     defer list.deinit(allocator);
     try appendBuiltinInstructions(&list, allocator, .finalize);
     // GK-BUG-013: 63946 -> 63947 (the dropped 9th byte became <00> OP_EQUALVERIFY).
-    try std.testing.expectEqual(@as(usize, 63947), list.items.len);
+    // F-0389: 63947 -> 63966 (msgBitLen - 8*len(remaining) must be a non-negative
+    // multiple of 512, 19 instructions).
+    try std.testing.expectEqual(@as(usize, 63966), list.items.len);
 }
 
 // GK-BUG-013: `<9> OP_NUM2BIN <8> OP_SPLIT` leaves the msgBitLen sign byte (or

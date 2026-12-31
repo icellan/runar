@@ -7,7 +7,8 @@
 // math uses native bigint; byte ops use hex string manipulation.
 // ---------------------------------------------------------------------------
 
-import { Hash, Signature, PublicKey } from '@bsv/sdk';
+import { Hash, Signature, PublicKey, TransactionSignature } from '@bsv/sdk';
+import { encodeScriptNumber, decodeScriptNumber, num2binOperand } from '../script-operators.js';
 import { wotsPlusVerifyBytes } from './wots-plus.js';
 import type {
   ByteString,
@@ -117,6 +118,8 @@ export function checkSig(sig: Sig, pubkey: PubKey): boolean {
     const pk = PublicKey.fromDER(hexToBytes(pubkey as string));
     const parsedSig = parseDERSig(sig as string);
     if (!parsedSig) return false;
+    // F-0137: OP_CHECKSIG refuses a high S, so the builtin does too.
+    if (!new TransactionSignature(parsedSig.r, parsedSig.s, 0).hasLowS()) return false;
     return pk.verify(TEST_MESSAGE, parsedSig);
   } catch {
     return false;
@@ -233,42 +236,18 @@ export function reverseBytes(data: ByteString): ByteString {
 // Conversion — script number encoding
 // ---------------------------------------------------------------------------
 
-function encodeScriptNumber(n: bigint): number[] {
-  if (n === 0n) return [];
-  const negative = n < 0n;
-  let abs = negative ? -n : n;
-  const bytes: number[] = [];
-  while (abs > 0n) {
-    bytes.push(Number(abs & 0xffn));
-    abs >>= 8n;
-  }
-  if (bytes[bytes.length - 1]! & 0x80) {
-    bytes.push(negative ? 0x80 : 0x00);
-  } else if (negative) {
-    bytes[bytes.length - 1]! |= 0x80;
-  }
-  return bytes;
-}
-
-function decodeScriptNumber(bytes: number[] | Uint8Array): bigint {
-  if (bytes.length === 0) return 0n;
-  const last = bytes[bytes.length - 1]!;
-  const negative = (last & 0x80) !== 0;
-  let result = 0n;
-  for (let i = bytes.length - 1; i >= 0; i--) {
-    result = (result << 8n) | BigInt(bytes[i]!);
-  }
-  if (negative) {
-    // Clear sign bit
-    result -= 1n << BigInt(bytes.length * 8 - 1);
-  }
-  return negative ? -result : result;
-}
-
 export function num2bin(value: bigint, byteLen: bigint): ByteString {
-  const encoded = encodeScriptNumber(value);
+  const encoded = encodeScriptNumber(num2binOperand(value));
+  // F-0199: OP_NUM2BIN fails on a negative size or one too small for the
+  // number; it does not truncate.
+  if (byteLen < 0n || BigInt(encoded.length) > byteLen) {
+    throw new Error(
+      `num2bin: ${value} needs ${encoded.length} bytes, not ${byteLen}: ` +
+        'OP_NUM2BIN fails on a size too small for the number',
+    );
+  }
   const result = new Array<number>(Number(byteLen)).fill(0);
-  for (let i = 0; i < Math.min(encoded.length, result.length); i++) {
+  for (let i = 0; i < encoded.length; i++) {
     result[i] = encoded[i]!;
   }
   if (encoded.length > 0 && encoded.length < result.length) {
@@ -292,7 +271,7 @@ export function int2str(value: bigint, byteLen: bigint): ByteString {
 
 /** The minimal script-number encoding of `value` (empty for 0). */
 export function pack(value: bigint): ByteString {
-  return bytesToHex(encodeScriptNumber(value)) as ByteString;
+  return bytesToHex(encodeScriptNumber(num2binOperand(value))) as ByteString;
 }
 
 /** Decode a script number of any width; the same operation as `bin2num`. */
@@ -389,13 +368,14 @@ export function sqrt(n: bigint): bigint {
 export function gcd(a: bigint, b: bigint): bigint {
   let x = a < 0n ? -a : a;
   let y = b < 0n ? -b : b;
-  // The compiled script unrolls exactly 256 Euclid steps and returns the
-  // partial remainder when they are not enough (N-030).
+  // The compiled script unrolls exactly 256 Euclid steps and aborts when they
+  // do not reach a zero remainder (N-030, F-0049).
   for (let i = 0; i < 256 && y !== 0n; i++) {
     const t = y;
     y = x % y;
     x = t;
   }
+  if (y !== 0n) throw new Error('gcd: operands need more than 256 Euclid rounds');
   return x;
 }
 
@@ -558,7 +538,7 @@ function ecEncode(x: bigint, y: bigint): Point {
   return (x.toString(16).padStart(64, '0') + y.toString(16).padStart(64, '0')) as unknown as Point;
 }
 
-/** R-117: ecAdd / ecNegate OP_VERIFY x < p and y < p. */
+/** R-117 / F-0044: every EC builtin that takes a Point and returns a value OP_VERIFYs x < p and y < p. */
 function ecRequireCanonical(x: bigint, y: bigint, fn: string): void {
   if (x >= EC_P || y >= EC_P) {
     throw new Error(`${fn}: point coordinate is not a canonical field element (x and y must be < p)`);
@@ -658,7 +638,8 @@ export function ecModReduce(value: bigint, mod: bigint): bigint {
 }
 
 export function ecEncodeCompressed(p: Point): ByteString {
-  const [, yBig] = ecDecode(p, 'ecEncodeCompressed');
+  const [xBig, yBig] = ecDecode(p, 'ecEncodeCompressed');
+  ecRequireCanonical(xBig, yBig, 'ecEncodeCompressed');
   const prefix = yBig % 2n === 0n ? '02' : '03';
   return (prefix + (p as string).slice(0, 64)) as ByteString;
 }
@@ -674,11 +655,15 @@ export function ecMakePoint(x: bigint, y: bigint): Point {
 }
 
 export function ecPointX(p: Point): bigint {
-  return ecDecode(p, 'ecPointX')[0];
+  const [x, y] = ecDecode(p, 'ecPointX');
+  ecRequireCanonical(x, y, 'ecPointX');
+  return x;
 }
 
 export function ecPointY(p: Point): bigint {
-  return ecDecode(p, 'ecPointY')[1];
+  const [x, y] = ecDecode(p, 'ecPointY');
+  ecRequireCanonical(x, y, 'ecPointY');
+  return y;
 }
 
 // ---------------------------------------------------------------------------

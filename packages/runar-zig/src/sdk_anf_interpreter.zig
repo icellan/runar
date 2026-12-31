@@ -247,8 +247,9 @@ const EvalCtx = struct {
     /// script byte-for-byte. `env` stays pure (decoded i64 values) so state
     /// serialization is unaffected. Mirrors the `scriptBytes` side-map in
     /// packages/runar-sdk/src/anf-interpreter.ts. Backed by the interpretation
-    /// arena (freed at arena.deinit); a FRESH map is used per private-method
-    /// body (see evalMethodCall), matching the TS reference.
+    /// arena (freed at arena.deinit); each private-method body gets its OWN map,
+    /// seeded with its arguments' bytes (see evalMethodCall), matching the TS
+    /// reference.
     script_bytes: *std.StringHashMap([]const u8),
     /// Source-ordered state-class outputs (state continuation + raw), finding
     /// G1. Appended to in the `add_output` / `add_raw_output` arms and shared
@@ -929,9 +930,17 @@ fn evalNode(
                 // downstream desugar will fail its hash check, which
                 // matches lenient behaviour.
             }
+            // F-0202: a private helper's parameter slot holds the caller's stack
+            // item, so its raw bytes (seeded under the param name by
+            // evalMethodCall) follow the load. A public method's params have no
+            // entry: this clears.
+            try aliasScriptBytes(eval_ctx.script_bytes, lp.name, binding_name);
             return env.get(lp.name) orelse anf_none;
         },
         .load_prop => |lp| {
+            // F-0488: the property slot keeps the exact bytes update_prop left
+            // there.
+            try aliasScriptBytes(eval_ctx.script_bytes, lp.name, binding_name);
             return env.get(lp.name) orelse anf_none;
         },
         .load_const => |lc| {
@@ -1162,7 +1171,7 @@ fn evalNode(
             return result;
         },
         .method_call => |mc| {
-            return evalMethodCall(allocator, mc.method, mc.args, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
+            return evalMethodCall(allocator, mc.method, mc.args, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx, binding_name);
         },
         .if_node => |ifn| {
             const cond = env.get(ifn.cond) orelse anf_none;
@@ -1228,6 +1237,9 @@ fn evalNode(
             const new_val = env.get(up.value) orelse anf_none;
             try env.put(up.name, new_val);
             try state_delta.put(up.name, new_val);
+            // F-0488: the script renames the value's slot to the property; no
+            // re-encoding happens until the state is serialized at the end.
+            try aliasScriptBytes(eval_ctx.script_bytes, up.value, up.name);
             return anf_none;
         },
         .add_output => |ao| {
@@ -1479,8 +1491,9 @@ fn isNumericByteOp(op: []const u8, result_type: []const u8, left: ANFValue, righ
 /// value and disagrees with the deployed script (NEW-006: `2 << 8` is a 1-byte
 /// `0x00` on the stack but `[]` when re-minimised from `0`).
 ///
-/// Mirrors `05-stack-lower.ts`, which carries its `rawSlots` marker across the
-/// same constructs, and `aliasScriptBytes` in
+/// The same holds for `update_prop` and `load_prop` (F-0488): `05-stack-lower.ts`
+/// renames or copies the stack slot in every one of these cases and never emits
+/// an `OP_BIN2NUM`. Mirrors `aliasScriptBytes` in
 /// packages/runar-sdk/src/anf-interpreter.ts.
 ///
 /// CLEARS when `from` has no entry: the alias target is a freshly pushed,
@@ -1498,6 +1511,22 @@ fn aliasScriptBytes(
         try script_bytes.put(to, bytes);
     } else {
         _ = script_bytes.remove(to);
+    }
+}
+
+/// Copy (or clear) the raw stack bytes of every property across a helper-call
+/// boundary. The keys are slices into the ANF program, as in `aliasScriptBytes`.
+fn copyPropertyScriptBytes(
+    anf: *const ANFProgram,
+    from: *const std.StringHashMap([]const u8),
+    to: *std.StringHashMap([]const u8),
+) error{OutOfMemory}!void {
+    for (anf.properties) |prop| {
+        if (from.get(prop.name)) |bytes| {
+            try to.put(prop.name, bytes);
+        } else {
+            _ = to.remove(prop.name);
+        }
     }
 }
 
@@ -1737,10 +1766,11 @@ fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, 
         return .{ .bytes = result };
     }
     if (std.mem.eql(u8, op, "==") or std.mem.eql(u8, op, "===")) {
-        return .{ .boolean = std.mem.eql(u8, l_str, r_str) };
+        // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+        return .{ .boolean = std.ascii.eqlIgnoreCase(l_str, r_str) };
     }
     if (std.mem.eql(u8, op, "!=") or std.mem.eql(u8, op, "!==")) {
-        return .{ .boolean = !std.mem.eql(u8, l_str, r_str) };
+        return .{ .boolean = !std.ascii.eqlIgnoreCase(l_str, r_str) };
     }
     // F-0161 (TS F-145): fail closed instead of inventing "". ByteString
     // `& | ^` are not modelled here (nor in TS); they are refused too.
@@ -1900,6 +1930,12 @@ fn splitBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *con
         const start = toInt(getArg(arg_names, 1, env));
         const length = toInt(getArg(arg_names, 2, env));
         return start < 0 or length < 0 or start > size or length > size - start;
+    }
+    // F-1420: `data[i]` needs a byte AT `i`, so the length itself is out.
+    if (eql(u8, func, "__array_access")) {
+        const size: i64 = @intCast(asHex(getArg(arg_names, 0, env)).len / 2);
+        const index = toInt(getArg(arg_names, 1, env));
+        return index < 0 or index >= size;
     }
     return false;
 }
@@ -2108,6 +2144,13 @@ fn evalCall(
         const result = allocator.dupe(u8, hex[start * 2 .. start * 2 + length * 2]) catch return .{ .bytes = "" };
         return .{ .bytes = result };
     }
+    // F-1420: `data[i]`, the unsigned value of one byte. Bounds already
+    // verified by `splitBuiltinAborts` above.
+    if (std.mem.eql(u8, func, "__array_access")) {
+        const hex = asHex(getArg(arg_names, 0, env));
+        const at: usize = @as(usize, @intCast(toInt(getArg(arg_names, 1, env)))) * 2;
+        return .{ .int = std.fmt.parseInt(u8, hex[at .. at + 2], 16) catch return error.NotModelled };
+    }
     if (std.mem.eql(u8, func, "split")) {
         // `split(data, index)` binds the RIGHT half -- the bytes from `index`
         // onwards. OP_SPLIT leaves both halves on the stack, but the builtin is
@@ -2280,6 +2323,7 @@ fn evalMethodCall(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
+    binding_name: []const u8,
 ) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!ANFValue {
     // Find the private method
     for (anf.methods) |*m| {
@@ -2301,22 +2345,29 @@ fn evalMethodCall(
                 try method_env.put("txPreimage", val);
             }
 
-            // Map method params to passed args
+            // Map method params to passed args. F-0202: the method's binding
+            // names are scoped to its own body, so it gets its OWN byte-op side
+            // map, never the caller's; the raw stack bytes of each argument
+            // cross the boundary under the parameter's name.
+            var method_script_bytes = std.StringHashMap([]const u8).init(allocator);
+            defer method_script_bytes.deinit();
+            // F-0488: so do the bytes of each property, in both directions.
+            try copyPropertyScriptBytes(anf, eval_ctx.script_bytes, &method_script_bytes);
             for (m.params, 0..) |param, i| {
                 if (i < arg_names.len) {
                     const val = env.get(arg_names[i]) orelse anf_none;
                     try method_env.put(param.name, val);
+                    if (eval_ctx.script_bytes.get(arg_names[i])) |raw| {
+                        try method_script_bytes.put(param.name, raw);
+                    } else {
+                        _ = method_script_bytes.remove(param.name);
+                    }
                 }
             }
 
             // Execute the method body — propagate strict + MockEnv so nested
-            // private-method asserts (and overrides) also apply, but with a
-            // FRESH byte-op side map: the method's binding names are scoped to
-            // its own body, so its byte-op results must not collide with (or
-            // leak into) the caller's side map. Mirrors the TS reference, which
-            // recurses into a private method with a default-empty scriptBytes.
-            var method_script_bytes = std.StringHashMap([]const u8).init(allocator);
-            defer method_script_bytes.deinit();
+            // private-method asserts (and overrides) also apply, with the
+            // method's own byte-op side map.
             const method_ctx: EvalCtx = .{
                 .strict = eval_ctx.strict,
                 .mock_env = eval_ctx.mock_env,
@@ -2328,7 +2379,20 @@ fn evalMethodCall(
             };
             try evalBindings(allocator, m.body, &method_env, state_delta, data_outputs, raw_outputs, anf, method_ctx);
 
+            // The call's value IS the helper's last binding: carry its raw bytes
+            // out, or clear a stale entry under this binding's name.
+            const returned: ?[]const u8 = if (m.body.len > 0)
+                method_script_bytes.get(m.body[m.body.len - 1].name)
+            else
+                null;
+            if (returned) |raw| {
+                try eval_ctx.script_bytes.put(binding_name, raw);
+            } else {
+                _ = eval_ctx.script_bytes.remove(binding_name);
+            }
+
             // Propagate property changes back
+            try copyPropertyScriptBytes(anf, &method_script_bytes, eval_ctx.script_bytes);
             for (anf.properties) |prop| {
                 if (method_env.get(prop.name)) |val| {
                     try env.put(prop.name, val);
@@ -2412,7 +2476,8 @@ fn verifyWotsVal(allocator: std.mem.Allocator, msg_v: ANFValue, sig_v: ANFValue,
 /// D11: `sha256Finalize(state, remaining, msgBitLen)` as the compiled script
 /// computes it. `error.ScriptNumberError` where the script refuses: a state
 /// that is not 32 bytes, more than 119 remaining bytes, or msgBitLen outside
-/// [0, 2^64) (the shared diagnostics read "sha256Finalize: ..." elsewhere).
+/// [0, 2^64) or not 8 * len(remaining) plus a multiple of 512 (the shared
+/// diagnostics read "sha256Finalize: ..." elsewhere).
 fn sha256FinalizeVal(allocator: std.mem.Allocator, state_v: ANFValue, remaining_v: ANFValue, bit_len_v: ANFValue) error{ OutOfMemory, ScriptNumberError }!ANFValue {
     const state_hex = switch (state_v) {
         .bytes => |b| b,
@@ -2433,6 +2498,9 @@ fn sha256FinalizeVal(allocator: std.mem.Allocator, state_v: ANFValue, remaining_
     defer allocator.free(remaining);
     if (state.len != 32) return error.ScriptNumberError;
     if (remaining.len > 119) return error.ScriptNumberError;
+    // F-0389: 512*k + 8*len(remaining), k >= 0.
+    const tail_bits: u64 = remaining.len * 8;
+    if (bit_len < tail_bits or (bit_len - tail_bits) % 512 != 0) return error.ScriptNumberError;
 
     const blocks: usize = if (remaining.len + 1 + 8 <= 64) 1 else 2;
     var padded = [_]u8{0} ** 128;
@@ -3391,38 +3459,28 @@ test "computeNewState with simple increment" {
     try std.testing.expectEqual(@as(i64, 6), count.int);
 }
 
-test "computeNewState with update_prop and if" {
-    const allocator = std.testing.allocator;
-
-    // Test that update_prop works correctly
-    var props = [_]ANFProperty{
-        .{ .name = "value", .type_name = "int", .readonly = false },
-    };
-    var bindings = [_]ANFBinding{
-        .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .int = 42 } } } },
-        .{ .name = "t1", .value = .{ .update_prop = .{ .name = "value", .value = "t0" } } },
-    };
-    var methods = [_]ANFMethod{
-        .{ .name = "set", .params = &.{}, .body = &bindings, .is_public = true },
-    };
-    const anf = ANFProgram{
-        .contract_name = "Test",
-        .properties = &props,
-        .methods = &methods,
-    };
-
-    var current_state = std.StringHashMap(ANFValue).init(allocator);
-    defer current_state.deinit();
-    try current_state.put("value", .{ .int = 0 });
-
-    var args = std.StringHashMap(ANFValue).init(allocator);
-    defer args.deinit();
-
-    var new_state = try computeNewState(allocator, &anf, "set", current_state, args, &.{});
-    defer new_state.deinit();
-
-    const val = new_state.get("value").?;
-    try std.testing.expectEqual(@as(i64, 42), val.int);
+test "computeNewState with update_prop inside an if" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const anf = try parseANFFromJson(a,
+        \\{"contractName":"Test","properties":[{"name":"value","type":"bigint","readonly":false}],"methods":[
+        \\{"name":"set","isPublic":true,"params":[{"name":"c","type":"boolean"}],"body":[
+        \\{"name":"t0","value":{"kind":"load_param","name":"c"}},
+        \\{"name":"t1","value":{"kind":"if","cond":"t0",
+        \\ "then":[{"name":"t2","value":{"kind":"load_const","value":"42n"}},{"name":"t3","value":{"kind":"update_prop","name":"value","value":"t2"}}],
+        \\ "else":[{"name":"t4","value":{"kind":"load_const","value":"7n"}},{"name":"t5","value":{"kind":"update_prop","name":"value","value":"t4"}}]}}]}]}
+    );
+    for ([_]bool{ true, false }, [_]i64{ 42, 7 }) |c, want| {
+        var current_state = std.StringHashMap(ANFValue).init(a);
+        try current_state.put("value", .{ .int = 0 });
+        var args = std.StringHashMap(ANFValue).init(a);
+        try args.put("c", .{ .boolean = c });
+        // Not the arena: a leak in computeNewState must fail the test.
+        var new_state = try computeNewState(std.testing.allocator, &anf, "set", current_state, args, &.{});
+        defer new_state.deinit();
+        try std.testing.expectEqual(want, new_state.get("value").?.int);
+    }
 }
 
 test "computeNewState returns error for unknown method" {
@@ -3466,11 +3524,11 @@ test "bigint bitwise/shift use script-number byte semantics (truth table)" {
                 else => error.TestUnexpectedResult,
             };
         }
-        fn un(op: []const u8, a: i64) i64 {
+        fn un(op: []const u8, a: i64) !i64 {
             const r = evalUnaryOp(std.testing.allocator, op, .{ .int = a }, "int");
             return switch (r) {
                 .int => |v| v,
-                else => 0,
+                else => error.TestUnexpectedResult,
             };
         }
     };
@@ -3483,9 +3541,13 @@ test "bigint bitwise/shift use script-number byte semantics (truth table)" {
     try std.testing.expectEqual(@as(i64, -127), try H.bin(">>", 255, 1));
 
     // Bitwise NOT flips the operand's script-number bytes.
-    try std.testing.expectEqual(@as(i64, -122), H.un("~", 5)); // NOT -6
-    try std.testing.expectEqual(@as(i64, -32512), H.un("~", 255));
-    try std.testing.expectEqual(@as(i64, 0), H.un("~", 0)); // encode(0) is empty
+    try std.testing.expectEqual(@as(i64, -122), try H.un("~", 5)); // NOT -6
+    try std.testing.expectEqual(@as(i64, -32512), try H.un("~", 255));
+    try std.testing.expectEqual(@as(i64, 0), try H.un("~", 0)); // encode(0) is empty
+    // F-1630: the `0` row passes for an operator that does nothing. These do
+    // not: 300 is 2c 01, inverted d3 fe; -5 is 85, inverted 7a.
+    try std.testing.expectEqual(@as(i64, -32467), try H.un("~", 300));
+    try std.testing.expectEqual(@as(i64, 122), try H.un("~", -5));
 
     // AND/OR/XOR require equal-length operands.
     try std.testing.expectEqual(@as(i64, 1), try H.bin("&", 5, 3));
@@ -4508,6 +4570,45 @@ test "executeOnChainAuthoritative — checkPreimage fails with the wrong preimag
     try std.testing.expectError(StrictError.AssertionFailure, result);
 }
 
+// F-1630: the two tests above use `call(checkPreimage)`, which only a contract
+// that calls checkPreimage itself has. The compiler puts these eight
+// bindings, with a `check_preimage` node, at the start of every stateful method.
+//
+// Proves: with real crypto that node does not accept a wrong preimage, and
+// without it the node is mocked. Does NOT prove that a right preimage is
+// accepted: the interpreter does not bind the caller's `txPreimage`, so it
+// refuses that one too.
+test "executeOnChainAuthoritative — the compiler's check_preimage node never accepts a wrong preimage" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const anf = try parseANFFromJson(a,
+        \\{"contractName":"C","properties":[{"name":"value","type":"bigint","readonly":false}],"methods":[
+        \\{"name":"m","isPublic":true,"params":[{"name":"txPreimage","type":"SigHashPreimage"}],"body":[
+        \\{"name":"t0","value":{"kind":"load_param","name":"txPreimage"}},
+        \\{"name":"t1","value":{"kind":"check_preimage","preimage":"t0"}},
+        \\{"name":"t2","value":{"kind":"assert","value":"t1"}},
+        \\{"name":"t3","value":{"kind":"load_param","name":"txPreimage"}},
+        \\{"name":"t4","value":{"kind":"call","func":"extractSigHashType","args":["t3"]}},
+        \\{"name":"t5","value":{"kind":"load_const","value":65}},
+        \\{"name":"t6","value":{"kind":"bin_op","op":"===","left":"t4","right":"t5"}},
+        \\{"name":"t7","value":{"kind":"assert","value":"t6"}},
+        \\{"name":"t8","value":{"kind":"load_const","value":"1n"}},
+        \\{"name":"t9","value":{"kind":"update_prop","name":"value","value":"t8"}}]}]}
+    );
+    try std.testing.expect(detectAutoInjectedPrologue(anf.methods[0].body));
+    var state = std.StringHashMap(ANFValue).init(a);
+    try state.put("value", .{ .int = 0 });
+    var args = std.StringHashMap(ANFValue).init(a);
+    try args.put("txPreimage", .{ .bytes = "01020304" });
+    try std.testing.expectError(StrictError.AssertionFailure, executeOnChainAuthoritative(
+        a, &anf, "m", state, args, &.{},
+        .{ .sighash = deterministicSighash() },
+    ));
+    const mocked = try executeStrict(a, &anf, "m", state, args, &.{});
+    try std.testing.expectEqual(@as(i64, 1), mocked.state.get("value").?.int);
+}
+
 test "executeOnChainAuthoritative — lenient + strict modes still mock checkSig" {
     // Sanity check: lenient and strict (without real_crypto) MUST keep
     // mocking checkSig so the existing 35-test SDK test surface doesn't
@@ -4707,11 +4808,9 @@ test "executeOnChainAuthoritative — checkMultiSig 1-of-2 aborts (NULLFAIL) whe
     try std.testing.expectError(StrictError.ScriptNumberError, result);
 }
 
-test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects non-array sig arg" {
-    // Defensive: if a caller passes a `bytes` value where multisig expects
-    // an `array`, the helper must return false (closed) rather than
-    // mock-pass. Mirrors the TS reference at `verifyMultiSig` which also
-    // rejects non-Array sig/pk shapes.
+test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects an empty signature" {
+    // An empty signature is a well-formed "no": the check gives false, with no
+    // NULLFAIL abort. The non-array arms are tested below (F-1630).
     const allocator = std.testing.allocator;
     const anf = buildMultiSigGuardAnf();
     const sighash = deterministicSighash();
@@ -4724,10 +4823,6 @@ test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects non-arra
     const pk0_hex = try hexEncode(allocator, &pub0.bytes);
     defer allocator.free(pk0_hex);
 
-    // Bypass the array_literal binding by overriding `sigsArr` directly in
-    // the env after method-param load. The simplest way: pass empty bytes
-    // for sig0 so the array_literal still produces an ANFValue.array, but
-    // the inner verifyEcdsaReal call rejects an empty hex sig.
     var current_state = std.StringHashMap(ANFValue).init(allocator);
     defer current_state.deinit();
     try current_state.put("value", .{ .int = 0 });
@@ -4743,6 +4838,19 @@ test "executeOnChainAuthoritative — checkMultiSig real-crypto rejects non-arra
         .{ .sighash = sighash },
     );
     try std.testing.expectError(StrictError.AssertionFailure, result);
+}
+
+test "F-1630: verifyMultiSigReal refuses a signature or key operand that is not an array" {
+    const allocator = std.testing.allocator;
+    const empty = [_]ANFValue{};
+    const list = ANFValue{ .array = &empty };
+    const bytes = ANFValue{ .bytes = "" };
+    const sighash = deterministicSighash();
+    try std.testing.expectEqual(@as(?bool, false), verifyMultiSigReal(allocator, bytes, list, sighash));
+    try std.testing.expectEqual(@as(?bool, false), verifyMultiSigReal(allocator, list, bytes, sighash));
+    try std.testing.expectEqual(@as(?bool, false), verifyMultiSigReal(allocator, anf_none, anf_none, sighash));
+    // Control: with two arrays, 0-of-0 is true, so the shape made the answers false.
+    try std.testing.expectEqual(@as(?bool, true), verifyMultiSigReal(allocator, list, list, sighash));
 }
 
 test "numeric consumers reject non-minimal threaded operands (fRequireMinimal)" {
@@ -5232,4 +5340,72 @@ test "N-102 binary / and % refuse a zero divisor and truncate toward zero" {
             try std.testing.expectError(error.ScriptNumberError, got);
         }
     }
+}
+
+// OP_EQUAL compares bytes. This compared hex text, so a caller's upper-case
+// argument took the wrong branch and strict mode accepted `assert(a !== b)` for
+// equal bytes. The same case runs through every SDK driver and the compiled
+// script as conformance/anf-interpreter/inputs/bytestring-eq-case.json.
+test "F-0626: ByteString equality ignores hex case" {
+    const a = std.testing.allocator;
+    const V = struct { l: []const u8, r: []const u8, eq: bool };
+    for ([_]V{
+        .{ .l = "aabb", .r = "AABB", .eq = true },
+        .{ .l = "aabb", .r = "AABC", .eq = false },
+        .{ .l = "aabb", .r = "AABB00", .eq = false },
+        .{ .l = "", .r = "", .eq = true },
+    }) |v| {
+        const l: ANFValue = .{ .bytes = v.l };
+        const r: ANFValue = .{ .bytes = v.r };
+        try std.testing.expectEqual(v.eq, (try evalBytesBinOp(a, "===", l, r)).boolean);
+        try std.testing.expectEqual(!v.eq, (try evalBytesBinOp(a, "!==", l, r)).boolean);
+    }
+}
+
+// F-0199: the raw byte-op helpers against the shared table of native integer
+// operators (derived on @bsv/sdk Spend, cross-checked on go-sdk). Proves every
+// single byte-op row whose operands fit i64.
+test "F-0199: byte-op helpers match the shared script table" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Row = struct { rpn: []const []const u8, bytes: []const u8, num: ?[]const u8 = null };
+    const Table = struct { _doc: []const u8, rows: []const Row };
+    const table = try std.json.parseFromSliceLeaky(Table, a, @embedFile("fixtures/f0199-native-operators-onchain.json"), .{});
+
+    var checked: usize = 0;
+    for (table.rows) |row| {
+        const op = row.rpn[row.rpn.len - 1];
+        const unary = std.mem.eql(u8, op, "not");
+        if (row.rpn.len != @as(usize, if (unary) 2 else 3)) continue;
+        const x = std.fmt.parseInt(i64, row.rpn[0], 10) catch continue;
+        const y: i64 = if (unary) 0 else std.fmt.parseInt(i64, row.rpn[1], 10) catch continue;
+        var xbuf: [9]u8 = undefined;
+        var ybuf: [9]u8 = undefined;
+        const xb = scriptNumEncode(x, &xbuf);
+        const yb = scriptNumEncode(y, &ybuf);
+        const got: error{ ScriptNumberError, OutOfMemory }![]u8 = if (unary)
+            invertBytes(a, xb)
+        else if (std.mem.eql(u8, op, "shl"))
+            shiftBytes(a, '<', xb, y)
+        else if (std.mem.eql(u8, op, "shr"))
+            shiftBytes(a, '>', xb, y)
+        else if (std.mem.eql(u8, op, "and"))
+            bitwiseBytes(a, '&', xb, yb)
+        else if (std.mem.eql(u8, op, "or"))
+            bitwiseBytes(a, '|', xb, yb)
+        else if (std.mem.eql(u8, op, "xor"))
+            bitwiseBytes(a, '^', xb, yb)
+        else
+            continue;
+        if (std.mem.eql(u8, row.bytes, "abort")) {
+            try std.testing.expectError(error.ScriptNumberError, got);
+        } else {
+            const want = try a.alloc(u8, row.bytes.len / 2);
+            _ = try std.fmt.hexToBytes(want, row.bytes);
+            try std.testing.expectEqualSlices(u8, want, try got);
+        }
+        checked += 1;
+    }
+    try std.testing.expect(checked > 80);
 }

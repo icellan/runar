@@ -7,7 +7,7 @@ from conftest import load_contract
 contract_mod = load_contract(str(Path(__file__).parent / "StateCovenant.runar.py"))
 StateCovenant = contract_mod.StateCovenant
 
-from runar import bb_field_mul, merkle_root_sha256, hash256, cat, sha256
+from runar import bb_field_mul, merkle_root_sha256, hash256, cat, sha256, ALICE, BOB
 
 # Baby Bear field prime: p = 2^31 - 2^27 + 1 = 2013265921
 BB_P = 2013265921
@@ -61,6 +61,7 @@ def build_advance_args(pre_state_root, new_block_number):
     proof_field_c = bb_field_mul_helper(proof_field_a, proof_field_b)
     proof, leaf = get_proof(MERKLE_LAYERS, LEAF_INDEX, MERKLE_LEAVES)
     return dict(
+        sig=ALICE.test_sig,
         new_state_root=new_state_root,
         new_block_number=new_block_number,
         batch_data_hash=batch_data_hash,
@@ -83,6 +84,7 @@ def test_starts_with_initial_state():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     assert c.state_root == GENESIS_STATE_ROOT
     assert c.block_number == 0
@@ -93,6 +95,7 @@ def test_advances_state_with_valid_proof():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     c.advance_state(**args)
@@ -105,6 +108,7 @@ def test_chains_multiple_advances():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     pre = GENESIS_STATE_ROOT
     for block in range(1, 4):
@@ -114,11 +118,27 @@ def test_chains_multiple_advances():
         pre = args['new_state_root']
 
 
+def test_rejects_wrong_signer():
+    """F-0200: the proof is valid; only the signature is by another key."""
+    c = StateCovenant(
+        state_root=GENESIS_STATE_ROOT,
+        block_number=0,
+        verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
+    )
+    args = build_advance_args(GENESIS_STATE_ROOT, 1)
+    args['sig'] = BOB.test_sig
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
+        c.advance_state(**args)
+    assert c.state_root == GENESIS_STATE_ROOT
+
+
 def test_rejects_wrong_pre_state_root():
     c = StateCovenant(
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     args['pre_state_root'] = 'ff' * 32
@@ -143,6 +163,7 @@ def test_rejects_mismatched_pre_state_root_with_consistent_digest():
         state_root=mismatched,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     control.advance_state(**args)
 
@@ -150,6 +171,7 @@ def test_rejects_mismatched_pre_state_root_with_consistent_digest():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     with pytest.raises(AssertionError):
         c.advance_state(**args)
@@ -162,6 +184,7 @@ def test_rejects_non_increasing_block_number():
         state_root=GENESIS_STATE_ROOT,
         block_number=5,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     args = build_advance_args(GENESIS_STATE_ROOT, 3)
     with pytest.raises(AssertionError):
@@ -173,6 +196,7 @@ def test_rejects_invalid_baby_bear_proof():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     args['proof_field_c'] = 99999
@@ -185,6 +209,7 @@ def test_rejects_invalid_merkle_proof():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     args['merkle_leaf'] = 'aa' * 32
@@ -197,6 +222,7 @@ def test_rejects_wrong_batch_data_hash():
         state_root=GENESIS_STATE_ROOT,
         block_number=0,
         verifying_key_hash=VERIFYING_KEY_HASH,
+        owner=ALICE.pub_key,
     )
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     args['batch_data_hash'] = 'bb' * 32

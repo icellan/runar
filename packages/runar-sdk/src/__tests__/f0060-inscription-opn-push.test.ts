@@ -1,11 +1,9 @@
-// F-0060 (reader half): a 1-byte inscription field written as OP_1..OP_16 /
-// OP_1NEGATE must parse back.
+// F-0060: a 1-byte inscription field is built as `01 <byte>` in all seven SDKs
+// and read back in that form and as OP_1..OP_16 / OP_1NEGATE.
 //
-// The Go, Java and Zig builders write a 1-byte content type or data value in
-// {0x01..0x10, 0x81} with the MINIMALDATA opcode (0x51..0x60 / 0x4f). The TS,
-// Rust, Python and Ruby builders push the byte (`01 <b>`). No reader decoded
-// OP_N, so an envelope built by Go/Java/Zig was not found, parsed or stripped
-// by any tier (Go/Java/Zig could not read their own).
+// The Go, Java and Zig builders used to write a 1-byte content type or data
+// value in {0x01..0x10, 0x81} with the MINIMALDATA opcode (0x51..0x60 / 0x4f).
+// Envelopes with that form stay readable.
 //
 // Proves: for each of the 17 values, an envelope whose data field or content
 // type field is the OP_N opcode parses to exactly what the direct-push form
@@ -13,9 +11,8 @@
 // locking script carried through byte for byte (no re-encoding). OP_RESERVED
 // (0x50) and OP_NOP (0x61), on either side of the OP_N range, are still not
 // pushes. Every 1-byte value 0x00..0xff built by this tier round-trips.
-// Does not prove: which byte form the BUILDER should emit. That choice is
-// left open (direct push here; OP_N in Go/Java/Zig), so this test asserts no
-// builder bytes for these values.
+// The builder writes `01 <byte>` for each of the 17 values.
+// Does not prove: the other six SDKs (each asserts the same bytes).
 
 import { describe, it, expect } from 'vitest';
 import {
@@ -113,5 +110,14 @@ describe('F-0060: OP_1..OP_16 / OP_1NEGATE are read as 1-byte pushes', () => {
     });
     expect(reconnected.inscription).toEqual({ contentType: 'text/plain', data: '05' });
     expect(reconnected.getLockingScript()).toBe(script);
+  });
+
+  it('the builder pushes the byte', () => {
+    for (const [, b] of OPN) {
+      expect(buildInscriptionEnvelope('text/plain', b)).toBe(HEAD + CT + '00' + '01' + b + '68');
+      if (b === '81') continue; // not a UTF-8 string, so not a content type
+      const ct = String.fromCharCode(parseInt(b, 16));
+      expect(buildInscriptionEnvelope(ct, '6869')).toBe(HEAD + '01' + b + '00' + DATA + '68');
+    }
   });
 });

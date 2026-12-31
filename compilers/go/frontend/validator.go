@@ -106,6 +106,11 @@ func Validate(contract *ContractNode) *ValidationResult {
 		ctx.addWarning(msg)
 	}
 
+	// F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+	for _, msg := range repeatedMultiSigKeyWarnings(contract) {
+		ctx.addWarning(msg)
+	}
+
 	return &ValidationResult{
 		Errors:   ctx.errors,
 		Warnings: ctx.warnings,
@@ -295,8 +300,8 @@ func isSurfaceBuiltinLookalikeName(name, format string) bool {
 // built-in before comparing (see surfaceBuiltinLookalikeKey), so a helper
 // spelled like an alias is refused the same way in every tier.
 //
-// .runar.ts is not covered: a private method named exactly like a built-in
-// there is F-0029.
+// .runar.ts is not covered here: names are exact there, and the type checker
+// refuses the bare call a private method would capture (F-0029).
 func (ctx *validationContext) checkBuiltinCapturedByPrivateMethod() {
 	// The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
 	sourceFile := strings.ToLower(ctx.contract.SourceFile)
@@ -722,6 +727,10 @@ func (ctx *validationContext) validateConstructor() {
 	}
 
 	ctx.validateConstructorSlotBijection()
+
+	for _, w := range findIgnoredConstructorWrites(ctx.contract) {
+		ctx.addErrorWithLoc(w.message, &w.loc)
+	}
 }
 
 // validateConstructorSlotBijection enforces the NEW-002 invariant: every

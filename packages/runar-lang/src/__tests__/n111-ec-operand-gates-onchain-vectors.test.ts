@@ -9,7 +9,7 @@ import {
 // contract calls when run as plain TypeScript) must apply the compiled
 // script's EC operand gates — ecAdd / ecNegate: 64 bytes and x, y < p
 // (R-117); ecMul: on-curve or the all-zero identity O (R-157); ecPointX /
-// ecPointY / ecEncodeCompressed: width only — and the script's identity
+// ecPointY / ecEncodeCompressed: as ecAdd (F-0044) — and the script's identity
 // semantics (R-053: P + O = P, P + (-P) = O, k*P = O for k = 0).
 //
 // Oracle: packages/runar-zig/src/fixtures/n111-ec-operand-gates-onchain.json,

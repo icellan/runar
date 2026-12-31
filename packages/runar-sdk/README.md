@@ -48,7 +48,7 @@ npm install runar-sdk
 yarn add runar-sdk
 ```
 
-The SDK requires Node.js 18 or newer (uses native `fetch` and Web Crypto). It is published as ESM only. `@bsv/sdk` is a runtime dependency and is installed automatically.
+The SDK requires Node.js 22.12 or newer (uses native `fetch` and Web Crypto). It is published as ESM only. `@bsv/sdk` is a runtime dependency and is installed automatically.
 
 If you also want to compile contracts in-process, install the compiler:
 
@@ -273,6 +273,10 @@ await counter.call('increment', [], {
 
 When `newState` is omitted, the SDK runs the ANF interpreter against the contract's IR and the method arguments to derive the new state, then writes it into the continuation output. This matches what the on-chain script will compute, so the `OP_HASH256(outputs)` check in `checkPreimage` succeeds. If you pass `newState` with an incorrect value, the broadcast will be rejected by the network — that's how `TestCounter_WrongStateHash_Rejected` in `integration/go/counter_test.go` validates the on-chain enforcement.
 
+To pay with another key's coins, set `fundingSigner`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `changeAddress`: the SDK throws without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `changePubKey` is not needed. A call with `terminalOutputs` has no change output and needs no `changeAddress`.
+
+A call with `terminalOutputs` has no change output, so all input value above the outputs is miner fee. The SDK throws when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allowHighFee: true` to pay the fee on purpose.
+
 You can also pass `provider` and `signer` positionally: `counter.call('increment', [], provider, signer, options?)`.
 
 ### 9b. Multi-signer (`prepareCall` / `finalizeCall`)
@@ -311,7 +315,7 @@ const { txid } = await contract.finalizeCall(prepared, signatures);
 
 `finalizeCall` refuses locally, before broadcasting, when the inputs do not cover the outputs plus the fee at the provider's fee rate ("insufficient funds"), so an underfunded call never reaches the node.
 
-`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(prepared.preimage)` only when the method's covenant preimage is itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty `prepared.preimage` but still gets a `sighash` (over the full locking script). `sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign it **directly**, with no further hashing: that is exactly what `WalletSigner.signHash` does (it forwards the value as BRC-100 `hashToDirectlySign`). Do not hash it again — a signature over `sha256(prepared.sighash)` is a signature over the wrong message, and the node rejects the spend. `prepared.preimage` is the covenant's own preimage: when it is built under a mode other than ALL|FORKID (SIGHASH_SINGLE is the default for a mutate-only method) it cannot be used to reproduce `prepared.sighash`, so a signer that wants to verify the digest cannot do it from `prepared.preimage` alone; it has to rebuild the ALL|FORKID preimage of input 0 (same transaction, subscript and code separator) itself.
+`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(prepared.preimage)` only when the method's covenant preimage is itself ALL|FORKID and the method checks the `Sig` against the same part of the locking script as the preimage. A stateless method that calls `checkSig` before `checkPreimage` checks it against the whole script. The compiler records the part for each param in the artifact's `scriptCodeParams`, and the SDK signs that part; a call is refused before anything is built when every path through the method checks two SDK-signed `Sig` params against different parts. When only some paths do (signatures in different branches, some of them passed by the caller), `call` signs each `Sig` over its own part, and `sighash` covers the part that the remaining paths need. When those need different parts, it is the digest over the part after the `OP_CODESEPARATOR`, because one value cannot serve both and the SDK does not know the branch. When the part depends on which branch runs, the compiler records nothing for the method, and the SDK behaves as it does for an artifact without the field. An artifact without the field (compiled before it existed) behaves as it did before, so recompile it if a spend is rejected. A stateless `Sig` method without `checkPreimage` has an empty `prepared.preimage` but still gets a `sighash` (over the full locking script). `sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage and the artifact has no `scriptCodeParams`: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign it **directly**, with no further hashing: that is exactly what `WalletSigner.signHash` does (it forwards the value as BRC-100 `hashToDirectlySign`). Do not hash it again — a signature over `sha256(prepared.sighash)` is a signature over the wrong message, and the node rejects the spend. `prepared.preimage` is the covenant's own preimage: when it is built under a mode other than ALL|FORKID (SIGHASH_SINGLE is the default for a mutate-only method) it cannot be used to reproduce `prepared.sighash`, so a signer that wants to verify the digest cannot do it from `prepared.preimage` alone; it has to rebuild the ALL|FORKID preimage of input 0 (same transaction, subscript and code separator) itself.
 
 **Late arguments.** A byte-string argument whose value is only known after signing (for example a signature computed over the ECDSA signature) can be passed to `prepareCall` as a hex placeholder of the right byte length and supplied as `finalizeCall(prepared, signatures, { [argIndex]: hex })`. The value must have the same byte length as the placeholder, so the transaction size and fee are unchanged; `Sig`/`SigHashPreimage` slots and non-byte-string params are refused, before the `PreparedCall` is consumed. The WOTS+ wallet helper (9e) uses this.
 
@@ -500,7 +504,7 @@ If you supply `newState` explicitly, the SDK trusts you. If your value is wrong,
 
 ## UTXO and fee management
 
-`Provider.getUtxos(address)` returns spendable P2PKH UTXOs for the funding address. `selectUtxos(utxos, target, scriptByteLen, feeRate)` ([src/deployment.ts](src/deployment.ts)) picks the smallest set of inputs (largest-first) such that `total >= target + estimatedFee`. If the total is insufficient, the selector returns everything it has and `buildDeployTransaction` throws `insufficient funds. Need <X> sats, have <Y>`.
+`Provider.getUtxos(address)` returns spendable P2PKH UTXOs for the funding address. The WhatsOnChain, RPC and GorillaPool providers leave out every output whose script is not exactly a 25-byte P2PKH (F-0198), because it can be an ordinal or token that a fee input would destroy; a provider of your own has to do the same. An ordinal that was moved to a bare P2PKH output looks like a plain coin, so keep ordinals on a separate address. `selectUtxos(utxos, target, scriptByteLen, feeRate)` ([src/deployment.ts](src/deployment.ts)) picks the smallest set of inputs (largest-first) such that `total >= target + estimatedFee`. If the total is insufficient, the selector returns everything it has and `buildDeployTransaction` throws `insufficient funds. Need <X> sats, have <Y>`.
 
 Fees are computed from actual script sizes (not hardcoded P2PKH assumptions):
 
@@ -523,7 +527,7 @@ const callFee = estimateCallFee(
 
 The default fee rate is 100 sat/KB (0.1 sat/byte) — BSV's standard relay fee. `Provider.getFeeRate()` returns the actual rate the SDK will use; `MockProvider.setFeeRate(rate)` overrides it for tests.
 
-Change outputs are added to the transaction only when the change is positive. The default change address is the signer's address; override with `changeAddress` in `DeployOptions` or `CallOptions`. To override the public key used to derive the change PKH (relevant for stateful contracts whose methods read `_changePKH`), pass `changePubKey`.
+Change outputs are added to the transaction only when the change is positive. The default change address is the signer's address; override with `changeAddress` in `DeployOptions` or `CallOptions` (required when `fundingSigner` is set). To override the public key used to derive the change PKH (relevant for stateful contracts whose methods read `_changePKH`), pass `changePubKey`.
 
 ---
 
@@ -620,7 +624,7 @@ Two layers, depending on what you're verifying.
 
 ### 13a. Off-chain runtime simulation
 
-`runar-testing` ships a `TestContract` API that runs the contract through Rúnar's reference interpreter (not the script VM). Its crypto is a mixture, not a blanket mock: `checkSig` and `verifyRabinSig` verify for real — ECDSA over a fixed test message (sign it with `signTestMessage(privKey)` from `runar-testing`), real Rabin — `checkPreimage` is stubbed to `true`, and `checkMultiSig` refuses rather than answer (use `ScriptVM` for the real `OP_CHECKMULTISIG`). This is the right tool for unit-testing business logic without dealing with transactions; it proves nothing about spendability.
+`runar-testing` ships a `TestContract` API that runs each call through Rúnar's reference interpreter and as a spend of the compiled script, and throws when they disagree. The interpreter's crypto is a mixture, not a blanket mock: `checkSig` and `verifyRabinSig` verify for real — ECDSA over a fixed test message (sign it with `signTestMessage(privKey)` from `runar-testing`), real Rabin — `checkPreimage` is stubbed to `true`, and `checkMultiSig` refuses rather than answer (use `ScriptVM` for the real `OP_CHECKMULTISIG`). This is the right tool for unit-testing business logic without building transactions; its spend is synthetic (one input, no fee), so it does not cover the SDK's transaction building.
 
 ```typescript
 import { describe, it, expect } from 'vitest';
@@ -645,7 +649,7 @@ describe('Counter', () => {
 });
 ```
 
-`TestContract` is the right choice for "does my contract logic produce the expected state given these inputs?". It will not catch BIP-143-related bugs or OP_CODESEPARATOR mistakes — those need an integration test (next section) or the conformance suite.
+`TestContract` is the right choice for "does my contract logic produce the expected state given these inputs?". It will not catch mistakes in the transaction your code builds — those need an integration test (next section) or the conformance suite.
 
 ### 13b. Integration testing against a regtest node
 
@@ -736,6 +740,10 @@ const provider = new RPCProvider(
   },
 );
 ```
+
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed.
 
 `getContractUtxo()` always returns `null` on `RPCProvider`. Track the contract UTXO via `RunarContract.getUtxo()` instead, or use an indexer-backed provider.
 
@@ -1432,10 +1440,11 @@ interface TransactionData { txid; version; inputs; outputs; locktime; raw? }
 interface TxInput { txid; outputIndex; script; sequence }
 interface TxOutput { satoshis; script }
 interface UTXO { txid; outputIndex; satoshis; script }
-interface DeployOptions { satoshis?; changeAddress? }
+interface DeployOptions { satoshis?; changeAddress?; fundingSigner? }
 interface CallOptions { satoshis?; changeAddress?; changePubKey?; newState?; outputs?;
                         additionalContractInputs?; additionalContractInputArgs?;
-                        terminalOutputs?; fundingUtxos?; dataOutputs? }
+                        terminalOutputs?; fundingUtxos?; dataOutputs?;
+                        feeUtxo?; allowHighFee?; fundingSigner? }
 interface PreparedCall { sighash; preimage; tx; sigIndices; ... }
 
 // Re-exported from @bsv/sdk
@@ -1521,7 +1530,7 @@ The SDK follows semver. Pre-1.0 minor versions may include breaking changes; che
 
 The `_`-prefixed fields on `PreparedCall` are explicitly internal — `prepareCall` and `finalizeCall` round-trip them; do not depend on their shape.
 
-The cross-SDK `conformance/sdk-output/` suite verifies that the TypeScript SDK produces byte-identical locking scripts to the Go, Rust, Python, Zig, Ruby, and Java SDKs for the same artifact + constructor args. As of this writing, 89 fixtures pass on all seven SDKs.
+The cross-SDK `conformance/sdk-output/` suite verifies that the TypeScript SDK produces byte-identical locking scripts to the Go, Rust, Python, Zig, Ruby, and Java SDKs for the same artifact + constructor args. As of this writing, 94 fixtures pass on all seven SDKs.
 
 ---
 
@@ -1554,49 +1563,29 @@ mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
 
-##### Integers beyond 2^53: pass a `bigint`, not a `number`
+##### Integers past 2^53-1: pass a string
 
-`canonicalJson` serializes values it is *given*. How large an integer survives
-to reach it is a property of the calling tier's number type, not of
-canonicalJson — and the seven tiers do not agree. Measured, same JSON input,
-same primitive:
-
-| input integer | TypeScript | Go · Rust · Zig | Python · Ruby · Java |
-| --- | --- | --- | --- |
-| `9007199254740993` (2^53+1) | `9007199254740992` | `9007199254740993` | `9007199254740993` |
-| `123456789012345678901234567890` | `1.2345678901234568e+29` | `1.2345678901234568e+29` | `123456789012345678901234567890` |
-
-Three behaviours, not two. A JS `number` is always a double, so **TypeScript is
-the only tier that cannot represent 2^53+1 at all** — it rounds before
-canonicalJson ever sees it. Go, Rust and Zig are exact through the int64 range
-(~9.22e18) and fall back to a double beyond it. Python, Ruby and Java use
-arbitrary-precision integer types and are exact at any magnitude.
-
-The cause is a structural difference between the tiers' number types, which is
-why the cross-tier differential fuzzer deliberately confines generated integers
-to ±2^53 (`conformance/fuzzer/canonical-json-differential.ts`). The
-*consequence* is not confined to anything: two services handing their
-respective SDKs what their authors consider the same 64-bit identifier produce
-different canonical payloads, therefore different SHA-256 digests, therefore
-signatures that fail to verify across the tier boundary — at runtime, in
-someone else's process, with a `bad-sig` that points nowhere near the actual
-problem.
-
-**In TypeScript, pass a `bigint`.** It is serialized as a bare JSON integer at
-any magnitude and matches the arbitrary-precision tiers exactly:
+`canonicalJson` and `signEnvelope` throw for an integer outside
+`-(2^53-1)..2^53-1`, whether it is a `number` or a `bigint`. `verifyEnvelope`
+refuses a payload that holds one, in any field, with `envelope-mismatch`. All
+seven SDKs apply the same rule (I-JSON, RFC 7493 section 2.2).
 
 ```ts
-canonicalJson({ id: 9007199254740993n });  // {"id":9007199254740993}
-canonicalJson({ id: 9007199254740993 });   // {"id":9007199254740992}  <- rounded
+canonicalJson({ id: '9007199254740993' }); // {"id":"9007199254740993"}
+canonicalJson({ id: 9007199254740993n });  // throws
+canonicalJson({ id: 9007199254740993 });   // throws
 ```
 
-For a value that must round-trip identically through all seven tiers, the
-durable options are a `bigint` (or the tier's arbitrary-precision integer) or a
-decimal **string**. A plain JSON number above 2^53 is not portable, and nothing
-in the protocol will tell you so at signing time.
+A JS `number` cannot hold 2^53+1: it is already 2^53 when `canonicalJson` gets
+it. The other SDKs keep the exact value, so the same data gave other bytes and
+another signature. The rule is on the text that is written. A `number` such as
+`1e20` is written as `100000000000000000000`, so it is refused too. From `1e21`
+up, a `number` is written with an exponent (`1e+21`) and is accepted. An integer
+of 22 digits or more in JSON text becomes such a number in `JSON.parse`, so
+check large values before you parse them, or keep them as strings.
 
-This is documented rather than enforced on purpose: rejecting or re-encoding
-out-of-range integers would change the bytes existing callers already sign.
+The shared vectors are in
+`conformance/sdk-envelope/integer-domain-vectors.json`.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay
@@ -1612,7 +1601,7 @@ This tier's API (`src/envelope.ts`):
 
 | primitive | symbol |
 | --- | --- |
-| canonical JSON | `canonicalJson(value)` (re-exported from `runar-ir-schema`) |
+| canonical JSON | `canonicalJson(value)` (`canonicalWireJson` from `runar-ir-schema`) |
 | envelope shape | `interface SignedEnvelope` |
 | sign | `await signEnvelope(opts)` |
 | verify | `verifyEnvelope(opts) -> VerifyEnvelopeResult` |

@@ -8,12 +8,12 @@
 //!   - `resource struct Name { field: Type, ... }` for stateful, `struct Name { ... }` for stateless
 //!   - Properties: `field_name: Type` (snake_case, converted to camelCase in AST)
 //!   - Type mappings: `u64`/`u128`/`u256`/`Int` → bigint, `bool`/`Bool` → boolean, `vector<u8>` → ByteString
-//!   - Constructor: auto-generated from struct fields (init function mapped to constructor)
+//!   - Constructor: auto-generated from struct fields
 //!   - Methods: `public fun name(contract: &Name, ...) { ... }` or `fun name(...)` for private
 //!   - First param `contract: &ContractName` or `contract: &mut ContractName` is `self` — stripped
 //!   - Property access: `contract.field` maps to `this.field`
 //!   - `assert!(cond, code)` maps to `assert(cond)`
-//!   - `assert_eq!(a, b, code)` maps to `assert(a === b)`
+//!   - `assert_eq!(a, b)` maps to `assert(a === b)`
 //!   - `==` maps to `===`, `!=` maps to `!==`
 //!   - `let` / `let mut` for variable declarations
 //!   - `if (cond) { ... } else { ... }` — conditions
@@ -693,6 +693,10 @@ const Parser = struct {
     /// reference does.
     move_prev_decl: ?[]const u8 = null,
     nest_error: ?[]const u8 = null,
+    /// F-0455: a function takes the contract receiver by `&mut`.
+    has_mut_receiver: bool = false,
+    /// `struct C has StatefulSmartContract` (F-0455).
+    names_stateful: bool = false,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
 
@@ -895,8 +899,9 @@ const Parser = struct {
     // ---- Module parsing ----
 
     fn parseModule(self: *Parser) ?ContractNode {
-        // Skip top-level use declarations before module
+        // F-0424: `use` lines go inside the module.
         while (self.checkIdent("use")) {
+            self.addError(lex_diag.OUTSIDE_CONTRACT);
             self.skipUseDecl();
         }
 
@@ -929,9 +934,11 @@ const Parser = struct {
         var properties: std.ArrayListUnmanaged(PropertyNode) = .empty;
         var methods: std.ArrayListUnmanaged(MethodNode) = .empty;
         var parent_class: ParentClass = if (is_unsafe) .unsafe_smart_contract else .smart_contract;
-        var has_init_fn = false;
+        var unknown = false; // F-0424: one error for a run of unknown tokens
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
+            const after_unknown = unknown;
+            unknown = false;
             // N-093: attributes before a function (`#[sighash(...)]`).
             // Anything else they precede reads neither directive, so each one
             // is refused.
@@ -960,38 +967,35 @@ const Parser = struct {
                 if (!saw_struct) {
                     saw_struct = true;
                     ctor_loc = kind_loc;
+                } else {
+                    self.addError(lex_diag.MOVE_SECOND_STRUCT);
                 }
-                const props = self.parseMoveStruct(parent_class);
-                for (props) |p| properties.append(self.allocator, p) catch {};
+                const props = self.parseMoveStruct(is_unsafe);
+                for (props) |p| {
+                    if (!p.readonly) parent_class = .stateful_smart_contract;
+                    properties.append(self.allocator, p) catch {};
+                }
                 continue;
             }
 
             // public fun or fun
             if (self.checkIdent("public") or self.checkIdent("fun")) {
                 const method = self.parseMoveFunction(attrs);
-                if (method) |m| {
-                    if (std.mem.eql(u8, m.name, "init")) {
-                        has_init_fn = true;
-                        // init function is handled as constructor; skip adding as method
-                    } else {
-                        methods.append(self.allocator, m) catch {};
-                    }
-                }
+                if (method) |m| methods.append(self.allocator, m) catch {};
                 continue;
             }
 
-            // Skip unknown tokens
+            if (!after_unknown) self.addError(lex_diag.MOVE_UNKNOWN_ITEM);
+            unknown = true;
             _ = self.bump();
         }
 
         _ = self.expect(.rbrace);
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
-        // Finalize property readonly flags based on parent class
-        if (parent_class == .stateful_smart_contract) {
-            // Properties with explicit &mut type marker are already mutable.
-            // Others remain as parsed (readonly by default in struct definitions).
-            _ = &properties; // intentional no-op — properties are finalized above
-        }
+        // F-0455: a `&mut` contract receiver makes the contract stateful, as
+        // `resource`, a `&mut` field and `has StatefulSmartContract` do.
+        if ((self.has_mut_receiver or self.names_stateful) and !is_unsafe) parent_class = .stateful_smart_contract;
 
         // Build constructor from properties (auto-generate)
         const constructor = self.buildMoveConstructor(properties.items, ctor_loc);
@@ -1015,7 +1019,7 @@ const Parser = struct {
 
     // ---- Struct parsing ----
 
-    fn parseMoveStruct(self: *Parser, parent_class: ParentClass) []PropertyNode {
+    fn parseMoveStruct(self: *Parser, is_unsafe: bool) []PropertyNode {
         if (!self.matchIdent("struct")) {
             self.addError("expected 'struct' keyword");
             return &.{};
@@ -1028,6 +1032,7 @@ const Parser = struct {
         if (self.checkIdent("has")) {
             _ = self.bump();
             while (self.current.kind == .ident or self.current.kind == .comma) {
+                if (self.checkIdent("StatefulSmartContract")) self.names_stateful = true;
                 _ = self.bump();
             }
         }
@@ -1078,17 +1083,12 @@ const Parser = struct {
                 fa_elem = types.typeNodeToRunarType(inner);
                 if (inner == .fixed_array_type) {
                     fa_nested_len = inner.fixed_array_type.length;
-                    fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                    fa_leaf = types.fixedArrayLeaf(inner);
                 }
             }
 
-            // Determine readonly based on parent class and mutability markers
-            const readonly = if (parent_class == .smart_contract or parent_class == .unsafe_smart_contract)
-                true
-            else if (is_mutable)
-                false
-            else
-                true;
+            // Only `&mut` makes a field mutable, and never in an `unsafe module`.
+            const readonly = is_unsafe or !is_mutable;
 
             // Optional initializer: = value
             var initializer: ?Expression = null;
@@ -1111,6 +1111,7 @@ const Parser = struct {
                 .fixed_array_element = fa_elem,
                 .fixed_array_nested_length = fa_nested_len,
                 .fixed_array_leaf = fa_leaf,
+                .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, type_node),
                 .fixed_array_depth = types.fixedArrayDepth(type_node),
             }) catch {};
 
@@ -1285,14 +1286,6 @@ const Parser = struct {
 
         if (self.matchIdent("public")) {
             is_public = true;
-            // Skip optional (friend) or (script) visibility
-            if (self.current.kind == .lparen) {
-                _ = self.bump();
-                while (self.current.kind != .rparen and self.current.kind != .eof) {
-                    _ = self.bump();
-                }
-                _ = self.match(.rparen);
-            }
         }
 
         if (!self.matchIdent("fun")) {
@@ -1369,6 +1362,15 @@ const Parser = struct {
         };
     }
 
+    /// Skips the optional error code of an assert, an integer literal (F-0484).
+    fn parseAssertCode(self: *Parser) void {
+        if (self.current.kind != .comma) return;
+        _ = self.bump();
+        const loc = self.currentSourceLoc();
+        const code = self.parseExpression() orelse return;
+        if (code != .literal_int and code != .literal_bigint) self.addErrorAtLoc(loc, lex_diag.MOVE_ASSERT_CODE);
+    }
+
     fn parseMoveParams(self: *Parser) []ParamNode {
         if (self.expect(.lparen) == null) return &.{};
         var params: std.ArrayListUnmanaged(ParamNode) = .empty;
@@ -1385,14 +1387,14 @@ const Parser = struct {
             }
 
             // Check for & prefix (reference params)
+            var is_mut = false;
             if (self.current.kind == .ampersand) {
                 _ = self.bump();
-                if (self.matchIdent("mut")) {
-                    // &mut — skip
-                }
+                if (self.matchIdent("mut")) is_mut = true;
             }
 
             if (self.current.kind != .ident) break;
+            const name_loc = self.currentSourceLoc();
             const name_tok = self.bump();
             const param_name = name_tok.text;
 
@@ -1401,9 +1403,7 @@ const Parser = struct {
             // Check for & in type position
             if (self.current.kind == .ampersand) {
                 _ = self.bump();
-                if (self.matchIdent("mut")) {
-                    // &mut Type
-                }
+                if (self.matchIdent("mut")) is_mut = true;
             }
 
             var spelled_type: []const u8 = "";
@@ -1411,6 +1411,7 @@ const Parser = struct {
 
             // Skip self/contract parameters (first param that refers to the contract)
             if (std.mem.eql(u8, param_name, "self") or std.mem.eql(u8, param_name, "contract")) {
+                if (is_mut) self.has_mut_receiver = true;
                 if (self.current.kind == .comma) {
                     _ = self.bump();
                     continue;
@@ -1418,6 +1419,7 @@ const Parser = struct {
                 break;
             }
 
+            if (is_mut) self.addErrorAtLoc(name_loc, lex_diag.MOVE_MUT_PARAM);
             const camel_name = self.declare(param_name);
 
             params.append(self.allocator, .{
@@ -1516,7 +1518,7 @@ const Parser = struct {
         // let [mut] name [: Type] = expr;
         if (self.checkIdent("let")) return self.parseMoveLetDecl();
 
-        // assert!(expr, code) or assert_eq!(a, b, code)
+        // assert!(expr, code) or assert_eq!(a, b)
         if (self.checkIdent("assert!") or self.checkIdent("assert_eq!")) return self.parseMoveAssert();
 
         // if condition { ... } [else { ... }]
@@ -1587,14 +1589,14 @@ const Parser = struct {
         if (self.expect(.lparen) == null) return null;
 
         if (std.mem.eql(u8, tok.text, "assert_eq!")) {
-            // assert_eq!(a, b, code) → assert(a === b)
+            // assert_eq!(a, b) → assert(a === b)
             const left = self.parseExpression() orelse return null;
             if (self.expect(.comma) == null) return null;
             const right = self.parseExpression() orelse return null;
-            // Skip optional error code
             if (self.current.kind == .comma) {
                 _ = self.bump();
-                _ = self.parseExpression();
+                self.addErrorAtLoc(self.currentSourceLoc(), lex_diag.MOVE_ASSERT_EQ_CODE);
+                _ = self.parseExpression() orelse return null;
             }
             if (self.expect(.rparen) == null) return null;
             self.skipSemicolons();
@@ -1609,10 +1611,7 @@ const Parser = struct {
         // assert!(expr, code)
         const expr = self.parseExpression() orelse return null;
         // Skip optional error code
-        if (self.current.kind == .comma) {
-            _ = self.bump();
-            _ = self.parseExpression();
-        }
+        self.parseAssertCode();
         if (self.expect(.rparen) == null) return null;
         self.skipSemicolons();
 
@@ -1882,6 +1881,19 @@ const Parser = struct {
 
         self.skipSemicolons();
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
+    }
+
+    /// F-0254: a source-level `this` is not the receiver on this surface (`contract` / `self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
@@ -2187,6 +2199,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2235,6 +2248,7 @@ const Parser = struct {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
                             } else if (std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                self.refuseBareThisTarget(expr, start_loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }

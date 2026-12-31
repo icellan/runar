@@ -6,7 +6,8 @@
  *     x < p and y < p (R-117). Off-curve operands and the all-zero identity O
  *     are accepted (R-053).
  *   - ecMul: on the curve OR O (R-157), which subsumes width and canonicity.
- *   - ecPointX / ecPointY / ecEncodeCompressed: width only.
+ *   - ecPointX / ecPointY / ecEncodeCompressed: the same two gates as ecAdd
+ *     (F-0044; width only before).
  * The off-chain implementations (the TestContract interpreter, the native
  * runtimes) did not mirror these gates: `ecMul((5,7), 1n)` returned (5,7)
  * off-chain and aborts on-chain.
@@ -124,7 +125,7 @@ describe('N-111: secp256k1 EC operand gates — compiled script verdict on Spend
 
   it('covers valid, identity, off-curve, non-canonical and wrong-width operands', () => {
     const whys = rows.map((r) => r.why).join('\n');
-    for (const needle of ['P+O = P', 'R-117: x + p alias', 'R-157: off-curve', 'R-157: O is exempt', 'width 63', 'width 65', 'y == p', '(p+1, 2)', 'N-110: off-curve doubling with y = 0 aborts']) {
+    for (const needle of ['P+O = P', 'R-117: x + p alias', 'R-157: off-curve', 'R-157: O is exempt', 'width 63', 'width 65', 'y == p', '(p+1, 2)', 'F-0044: y == p', 'F-0044: (p+1, 2)', '(p-1, p-1)', 'N-110: off-curve doubling with y = 0 aborts']) {
       expect(whys).toContain(needle);
     }
     for (const [fn] of PROBES) expect(rows.some((r) => r.fn === fn), fn).toBe(true);

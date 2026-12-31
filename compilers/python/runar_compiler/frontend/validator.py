@@ -43,6 +43,7 @@ from runar_compiler.frontend.ast_nodes import (
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
 from runar_compiler.frontend.input_limits import MAX_CALL_DEPTH, call_depth_message
+from runar_compiler.frontend.constructor_writes import find_ignored_constructor_writes
 from runar_compiler.frontend.loop_var_write import (
     find_loop_variable_writes,
     loop_variable_read_only_message,
@@ -185,6 +186,11 @@ def validate(contract: ContractNode) -> ValidationResult:
     release_trap = release_trap_warning(contract, compute_side_effect_summary(contract))
     if release_trap is not None:
         ctx.warnings.append(Diagnostic(message=release_trap, severity=Severity.WARNING))
+
+    # F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+    from runar_compiler.frontend.multisig_repeated_key import repeated_multi_sig_key_warnings
+    for text in repeated_multi_sig_key_warnings(contract):
+        ctx.warnings.append(Diagnostic(message=text, severity=Severity.WARNING))
 
     return ValidationResult(errors=ctx.errors, warnings=ctx.warnings)
 
@@ -396,8 +402,8 @@ class _ValidationContext:
           rewrite it into a receiver call before this pass, so the call cannot
           be told apart here. Refuse the private method at its declaration.
 
-        ``.runar.ts`` is not covered: a private method named exactly like a
-        built-in there is F-0029.
+        ``.runar.ts`` is not covered here: names are exact there, and the type
+        checker refuses the bare call a private method would capture (F-0029).
         """
         # The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
         source_file = (self.contract.source_file or "").lower()
@@ -685,6 +691,9 @@ class _ValidationContext:
             self._validate_statement(stmt)
 
         self._validate_constructor_slot_bijection()
+
+        for message, loc in find_ignored_constructor_writes(self.contract):
+            self._add_error(message, loc=loc)
 
     def _validate_constructor_slot_bijection(self) -> None:
         """Enforce the NEW-002 invariant.

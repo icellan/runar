@@ -198,7 +198,12 @@ function runRawModulus(msg: Uint8Array, sig: Uint8Array, padding: Uint8Array, nR
   let interpreterAccepted: boolean;
   try {
     const tc = TestContract.fromSource(SOURCE, { pk: nRaw }, 'RabinOperands.runar.ts');
-    interpreterAccepted = tc.call('check', { msg, sig, padding }).success;
+    interpreterAccepted = tc.call(
+      'check',
+      { msg, sig, padding },
+      // The SDK refuses raw bytes for a RabinPubKey, so TestContract has no script; the spend above is the script leg.
+      { interpreterOnly: 'the modulus is raw bytes, which the SDK cannot splice; this function spends the script itself' },
+    ).success;
   } catch {
     interpreterAccepted = false;
   }

@@ -8,11 +8,15 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TestContract } from 'runar-testing';
+import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
 import { createHash } from 'node:crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'StateCovenant.runar.ts'), 'utf8');
+
+const OWNER = ALICE.pubKey;
+const SIG = signTestMessage(ALICE.privKey);
+const BOB_SIG = signTestMessage(BOB.privKey);
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -87,6 +91,7 @@ function buildAdvanceArgs(preStateRoot: string, newBlockNumber: bigint) {
   const { proof, leaf } = MERKLE_TREE.getProof(LEAF_INDEX);
 
   return {
+    sig: SIG,
     newStateRoot,
     newBlockNumber,
     batchDataHash,
@@ -110,6 +115,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     expect(c.state.stateRoot).toBe(GENESIS_STATE_ROOT);
     expect(c.state.blockNumber).toBe(0n);
@@ -121,6 +127,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', args);
     expect(r.success).toBe(true);
@@ -133,6 +140,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
 
     let pre = GENESIS_STATE_ROOT;
@@ -145,12 +153,28 @@ describe('StateCovenant', () => {
     }
   });
 
+  it('rejects a signature by another key, with a valid proof (F-0200)', () => {
+    const args = buildAdvanceArgs(GENESIS_STATE_ROOT, 1n);
+    const c = TestContract.fromSource(source, {
+      stateRoot: GENESIS_STATE_ROOT,
+      blockNumber: 0n,
+      verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
+    });
+    const r = c.call('advanceState', { ...args, sig: BOB_SIG });
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/^checkSig: the signature is non-empty and does not verify/);
+    expect(c.state.stateRoot).toBe(GENESIS_STATE_ROOT);
+    expect(c.state.blockNumber).toBe(0n);
+  });
+
   it('rejects wrong pre-state root', () => {
     const args = buildAdvanceArgs(GENESIS_STATE_ROOT, 1n);
     const c = TestContract.fromSource(source, {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', { ...args, preStateRoot: 'ff'.repeat(32) });
     expect(r.success).toBe(false);
@@ -173,6 +197,7 @@ describe('StateCovenant', () => {
       stateRoot: mismatched,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     expect(control.call('advanceState', args).success).toBe(true);
 
@@ -180,6 +205,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', args);
     expect(r.success).toBe(false);
@@ -194,6 +220,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 5n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', { ...args, newBlockNumber: 3n });
     expect(r.success).toBe(false);
@@ -205,6 +232,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', { ...args, proofFieldC: 99999n });
     expect(r.success).toBe(false);
@@ -216,6 +244,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', { ...args, merkleLeaf: 'aa'.repeat(32) });
     expect(r.success).toBe(false);
@@ -227,6 +256,7 @@ describe('StateCovenant', () => {
       stateRoot: GENESIS_STATE_ROOT,
       blockNumber: 0n,
       verifyingKeyHash: VERIFYING_KEY_HASH,
+      owner: OWNER,
     });
     const r = c.call('advanceState', { ...args, batchDataHash: 'bb'.repeat(32) });
     expect(r.success).toBe(false);

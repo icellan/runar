@@ -57,6 +57,16 @@ function pushInt(v: number): string {
 }
 const p2pkh = (pkh: string) => `76a914${pkh}88ac`;
 const le64 = (v: number) => { const b: number[] = []; let x = BigInt(v); for (let i = 0; i < 8; i++) { b.push(Number(x & 0xffn)); x >>= 8n; } return hex(b); };
+/**
+ * The next state of a contract that carries `_spentOutpointHash` (its last
+ * state field, 32 zero bytes in a fresh deployment): the field holds sha256 of
+ * the outpoint `run` spends, TXID_A:0.
+ */
+function withSpentOutpoint(deployedHex: string): string {
+  expect(deployedHex.endsWith('00'.repeat(32))).toBe(true);
+  const outpoint = [...Utils.toArray(TXID_A, 'hex').reverse(), 0, 0, 0, 0];
+  return deployedHex.slice(0, -64) + hex(Hash.sha256(outpoint));
+}
 const varint = (n: number) => (n < 0xfd ? n.toString(16).padStart(2, '0') : 'fd' + hex([n & 0xff, n >> 8]));
 const serialiseOutputs = (outs: Out[]) => outs.map((o) => le64(o.satoshis) + varint(o.script.length / 2) + o.script).join('');
 
@@ -195,7 +205,7 @@ describe('harness-gap fixtures execute on @bsv/sdk Spend (nVersion 1)', () => {
     const c0 = new RunarContract(a, [expectedHash, 0n]);
     const lock = c0.getLockingScript();
     const code = c0.getCodePartHex();
-    const cont = new RunarContract(a, [expectedHash, 1n]).getLockingScript();
+    const cont = withSpentOutpoint(new RunarContract(a, [expectedHash, 1n]).getLockingScript());
     const sc = scriptCodeOf(lock, a.codeSeparatorIndex!);
     // D25: bind() is mutate-only, so it commits under SINGLE|FORKID — no change
     // params, and the continuation must sit at the contract input's index (1:
@@ -219,7 +229,7 @@ describe('harness-gap fixtures execute on @bsv/sdk Spend (nVersion 1)', () => {
     const c0 = new RunarContract(a, [0n]);
     const lock = c0.getLockingScript();
     const code = c0.getCodePartHex();
-    const cont = new RunarContract(a, [1n]).getLockingScript();
+    const cont = withSpentOutpoint(new RunarContract(a, [1n]).getLockingScript());
     const sc = scriptCodeOf(lock, a.codeSeparatorIndex!);
     const kp = wotsKeygen(new Uint8Array(32).fill(5), new Uint8Array(32).fill(6));
     const msg = Utils.toArray('advance the stateful WOTS+ gate', 'utf8');

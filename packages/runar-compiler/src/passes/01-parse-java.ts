@@ -50,7 +50,9 @@ import {
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
   JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+  JAVA_ASSERT_STATEMENT,
   javaMethodWithoutBody,
+  JAVA_BARE_STRING,
   JAVA_FROM_HEX_RECEIVER,
   JAVA_GENERIC_NEW,
   staticMethodMessage,
@@ -174,7 +176,9 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
           else if (esc === '"') { val += '"'; advance(); }
           else if (esc === '\\') { val += '\\'; advance(); }
           else if (esc === '\'') { val += '\''; advance(); }
-          else { val += advance(); }
+          // F-0458: an escape this lexer does not decode keeps its backslash,
+          // so no reader takes its letters for digits.
+          else { val += '\\' + advance(); }
         } else {
           val += advance();
         }
@@ -402,6 +406,8 @@ class JavaParser {
    * `parsePostfix` immediately before each call it builds.
    */
   private calleeIsNameChain = false;
+  /** F-0426: position of the string token the current call reads as hex, or -1. */
+  private hexStringPos = -1;
 
   /**
    * F-0360 (round 2): one header type, `Name(.Name)*` with an optional
@@ -662,7 +668,8 @@ class JavaParser {
       else if (name === 'EmbedAlways') embedAlways = annLoc;
       else if (name === 'Sighash') {
         sighashLoc ??= annLoc;
-        sighashSpecs.push(args.length === 3 && args[1]!.type === 'string' ? args[1]!.value : null);
+        // An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+        sighashSpecs.push(args.length === 3 && args[1]!.type === 'string' && !/[\\\t\n\r]/.test(args[1]!.value) ? args[1]!.value : null);
       }
       else if (name === 'Stateful' || name === 'Override' || name === 'SuppressWarnings') {
         // accepted but ignored
@@ -966,6 +973,17 @@ class JavaParser {
         this.advance();
         return null;
       default:
+        // F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        // (it used to parse as a call to the builtin `assert`). Refuse it and
+        // skip to the `;`.
+        if (t.type === 'ident' && t.value === 'assert') {
+          this.errorAt(t, JAVA_ASSERT_STATEMENT);
+          while (this.current().type !== ';' && this.current().type !== '}' && this.current().type !== 'eof') {
+            this.advance();
+          }
+          this.match(';');
+          return null;
+        }
         return this.parseExpressionOrDeclStatement(loc);
     }
   }
@@ -1323,6 +1341,7 @@ class JavaParser {
       if (t === '(') {
         // function/method call
         this.advance();
+        this.markIntrinsicString(expr, nameChain);
         const args: Expression[] = [];
         while (this.current().type !== ')' && this.current().type !== 'eof') {
           args.push(this.parseExpression());
@@ -1373,6 +1392,20 @@ class JavaParser {
       }
     }
     return expr;
+  }
+
+  /**
+   * F-0426: note the string at the current token as hex when the call of
+   * `callee` consumes it: the first argument of a bare `asm(`, or the only
+   * argument of `X.fromHex(`, which `buildCallExpr` folds or refuses. Decided on
+   * the parsed callee: `this.asm` and `(this).fromHex` are the contract's own
+   * methods.
+   */
+  private markIntrinsicString(callee: Expression, nameChain: boolean): void {
+    const isAsm = callee.kind === 'identifier' && callee.name === 'asm' && nameChain;
+    const isFromHex = callee.kind === 'member_expr' && callee.property === 'fromHex';
+    const next = this.lookahead(1).type;
+    this.hexStringPos = (next === ')' && (isAsm || isFromHex)) || (next === ',' && isAsm) ? this.pos : -1;
   }
 
   /**
@@ -1511,12 +1544,13 @@ class JavaParser {
         this.advance();
         return { kind: 'bigint_literal', value: 0n };
       case 'string':
-        // Bare string literals only appear as the argument to X.fromHex("...")
-        // in the Rúnar subset. We represent them as ByteStringLiteral; the
-        // buildCallExpr helper above unwraps them when the callee is fromHex.
-        // If a bare string appears anywhere else, the validator will catch
-        // it (bytestring in a non-ByteString context fails typecheck) and
-        // we emit an error below for immediate diagnostic clarity.
+        // A string literal is the argument of X.fromHex("...") or the body of
+        // asm("...", ...); the buildCallExpr helper above unwraps fromHex.
+        // F-0426: anywhere else it is refused. Java reads it as text, and
+        // `b.equals("0000")` used to compile as a comparison with two bytes.
+        if (this.pos !== this.hexStringPos) {
+          this.errorAt(t, JAVA_BARE_STRING);
+        }
         this.advance();
         return { kind: 'bytestring_literal', value: t.value, sourceLocation: { file: this.file, line: t.line, column: t.column } };
       case 'this':
@@ -1616,24 +1650,27 @@ class JavaParser {
         // F-0757: the argument list must close here.
         this.expect(')');
         try {
-          // Strip a possible '+' sign and parse radix-N decimal/hex.
-          const raw = arg0Tok.value.replace(/_/g, '');
+          // F-0458: one optional sign, then ASCII digits of the radix, as
+          // java.math.BigInteger reads the string. BigInt() on its own also
+          // takes a 0x/0o/0b prefix, white space and "".
+          const m = /^([+-]?)([0-9a-z]+)$/i.exec(arg0Tok.value);
+          if (!m) throw new Error('expected an optional sign and digits');
+          const digits = m[2]!.toLowerCase();
+          for (const ch of digits) {
+            if (parseInt(ch, 36) >= radix) throw new Error(`invalid digit '${ch}'`);
+          }
           let value: bigint;
           if (radix === 10) {
-            value = BigInt(raw);
+            value = BigInt(digits);
           } else if (radix === 16) {
-            value = BigInt('0x' + raw);
+            value = BigInt('0x' + digits);
           } else {
             // Fallback: manual radix decode.
             value = 0n;
             const r = BigInt(radix);
-            for (const ch of raw.toLowerCase()) {
-              const d = '0123456789abcdefghijklmnopqrstuvwxyz'.indexOf(ch);
-              if (d < 0 || d >= radix) throw new Error(`invalid digit '${ch}'`);
-              value = value * r + BigInt(d);
-            }
+            for (const ch of digits) value = value * r + BigInt(parseInt(ch, 36));
           }
-          return { kind: 'bigint_literal', value };
+          return { kind: 'bigint_literal', value: m[1] === '-' ? -value : value };
         } catch (err) {
           this.errorAt(
             arg0Tok,
@@ -1904,14 +1941,20 @@ function checkBarePropertyAssignments(contract: ContractNode, errors: CompilerDi
   const report = (name: string, loc: SourceLocation | undefined) => {
     errors.push(makeDiagnostic(bareJavaPropertyAssignmentMessage(name), 'error', loc));
   };
-  const isBareProp = (e: Expression, scope: Set<string>[]): e is Extract<Expression, { kind: 'identifier' }> =>
-    e.kind === 'identifier' && props.has(e.name) && !scope.some(s => s.has(e.name));
+  // F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+  const checkTarget = (target: Expression, scope: Set<string>[], loc: SourceLocation | undefined): void => {
+    let e = target;
+    while (e.kind === 'index_access') e = e.object;
+    if (e.kind !== 'identifier') return;
+    const name = e.name;
+    if (props.has(name) && !scope.some(s => s.has(name))) report(name, loc);
+  };
 
   const walkExpr = (e: Expression, scope: Set<string>[], loc: SourceLocation | undefined): void => {
     switch (e.kind) {
       case 'increment_expr':
       case 'decrement_expr':
-        if (isBareProp(e.operand, scope)) report(e.operand.name, e.sourceLocation ?? loc);
+        checkTarget(e.operand, scope, e.sourceLocation ?? loc);
         walkExpr(e.operand, scope, loc);
         return;
       case 'binary_expr': walkExpr(e.left, scope, loc); walkExpr(e.right, scope, loc); return;
@@ -1935,7 +1978,7 @@ function checkBarePropertyAssignments(contract: ContractNode, errors: CompilerDi
         scope[scope.length - 1]!.add(s.name);
         return;
       case 'assignment':
-        if (isBareProp(s.target, scope)) report(s.target.name, loc);
+        checkTarget(s.target, scope, loc);
         walkExpr(s.target, scope, loc);
         walkExpr(s.value, scope, loc);
         return;
@@ -2012,6 +2055,31 @@ function syntheticConstructor(properties: PropertyNode[], file: string): MethodN
 // Public API
 // ---------------------------------------------------------------------------
 
+/**
+ * javac turns `\uXXXX` into its character before it looks for comments, strings
+ * or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+ * after `//` was code in the Java tier and a comment in the other six. Every tier
+ * refuses such an escape anywhere in the source, on the raw text. A backslash
+ * starts one only if an even number of backslashes stands directly before it.
+ * Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+ * the last `\n` and it.
+ */
+function unicodeEscapeError(source: string, file: string): CompilerDiagnostic | null {
+  for (let i = source.indexOf('\\'); i >= 0; i = source.indexOf('\\', i + 1)) {
+    if (source[i + 1] === '\\') { i++; continue; }
+    if (source[i + 1] !== 'u') continue;
+    const before = source.slice(0, i);
+    const line = before.split('\n').length;
+    const column = Buffer.byteLength(before.slice(before.lastIndexOf('\n') + 1), 'utf8');
+    return makeDiagnostic(
+      `unicode escape (\\u) at line ${line}, column ${column + 1} is not allowed in a .runar.java source file; write the character itself`,
+      'error',
+      { file, line, column },
+    );
+  }
+  return null;
+}
+
 export function parseJavaSource(source: string, fileName?: string): ParseResult {
   // R-146: this function is exported from the package index, so the
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
@@ -2020,6 +2088,8 @@ export function parseJavaSource(source: string, fileName?: string): ParseResult 
   // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
   const loneCr = loneCarriageReturnResult(source, file);
   if (loneCr) return loneCr;
+  const escape = unicodeEscapeError(source, file);
+  if (escape) return { contract: null, errors: [escape] };
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new JavaParser(tokens, file, errors);

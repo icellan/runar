@@ -28,7 +28,7 @@
  *
  * N-030 widened the file to the shared oracle for EVERY tier's native runtime
  * and SDK ANF interpreter, and added `wideCases` (operands/results beyond i64:
- * log2 exact past 2^64 (N-103), gcd stopping after 256 Euclid steps, sqrt's 2^495
+ * log2 exact past 2^64 (N-103), gcd aborting past 256 Euclid steps (F-0049), sqrt's 2^495
  * guard, ...), executed here exactly like `cases`.
  *
  * What this does NOT prove: anything about a native runtime or interpreter by
@@ -233,6 +233,13 @@ function checkExampleVerdict(
     return;
   }
   expect(r.vmAccepted, `${label}: ${r.vmError}`).toBe(true);
+  if (r.artifact!.abi.methods.find((m) => m.name === c.method)!.isTerminal) {
+    // F-1345: a terminal method leaves no continuation to read. It writes no
+    // state, so the vector's native result must be the value it started from.
+    expect(r.contractOutputs, label).toEqual([]);
+    expect(c.expect, label).toBe(c.init);
+    return;
+  }
   expect(r.continuationState?.[field], label).toBe(c.expect);
 }
 

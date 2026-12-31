@@ -127,16 +127,6 @@
       }
     },
     {
-      "fixture": "convergence-proof",
-      "cause": "crypto-witness-infeasible",
-      "reason": "secp256k1 EC ops (ecAdd/ecMulGen/ecNegate) — EC point witness, not a checkSig",
-      "coveredBy": {
-        "kind": "integration",
-        "path": "integration/zig/src/ec_isolation_test.zig",
-        "note": "real deploy on a live regtest node (ECIsolation_Compile_ConvergenceProof / _Deploy_DifferentPoints) alongside the ECDemo spends in the same file. Compiled output for examples/zig/convergence-proof/ConvergenceProof.runar.zig verified byte-identical to expected-script.hex (450,757 bytes)."
-      }
-    },
-    {
       "fixture": "covenant-vault",
       "cause": "crypto-witness-infeasible",
       "reason": "stateless SmartContract mixing checkSig + checkPreimage + extractOutputHash — needs a hand-built SigHashPreimage arg bound to a specific expected output; the stateless single-input signed harness cannot synthesise it. FOLLOW-UP candidate for the TS real-crypto harness.",

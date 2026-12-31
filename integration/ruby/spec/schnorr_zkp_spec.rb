@@ -164,10 +164,10 @@ RSpec.describe 'SchnorrZKP' do # rubocop:disable RSpec/DescribeClass
     # Tamper s by adding 1
     tampered_s = (s + 1) % IntegrationHelpers::EC_N
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: tampered_s, good: s) do |s_value|
       contract.call(
         'verify',
-        [r_point_hex, tampered_s],
+        [r_point_hex, s_value],
         provider, wallet[:signer]
       )
     end

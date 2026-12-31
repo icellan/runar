@@ -22,6 +22,11 @@
 //! script commits only the values its addOutput calls carry), so an SDK that
 //! builds the continuation from the final state is refused on every honest
 //! call. D18 wins when a method has both.
+//!
+//! F-0163 (error, typecheck; `--ir` likewise), PER PATH: in such a method a path
+//! that declares a raw or data output and reaches no addOutput names no input,
+//! so two UTXOs could share its output list. It holds under every sighash mode.
+//! D18 and D27 win over it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -57,17 +62,30 @@ refuses. Pass the new value to addOutput(...) instead, or remove the write"
     )
 }
 
+/// F-0163: the shared error text.
+pub fn unbound_output_message(method: &str) -> String {
+    format!(
+        "method '{method}' declares a raw or data output on a path that reaches no addOutput(): such an output does \
+not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied \
+by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under \
+every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. \
+Calling addOutput() on the path fixes it only in a \
+contract that also has a method with a compiler-made continuation"
+    )
+}
+
 /// Path-state bits: state written / addOutput reached / state written since
 /// the path's last addOutput (D27; an addOutput clears it).
 pub(crate) const PATH_W: u8 = 1;
 pub(crate) const PATH_A: u8 = 2;
 pub(crate) const PATH_D: u8 = 4;
 
-/// D18 / D27 verdict of a method's exit states (D18 wins when both apply).
+/// D18 / D27 / F-0163 verdict of a method, in that order of precedence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ContinuationVerdict {
     Dropped,
     DeadWrite,
+    UnboundOutput,
 }
 
 /// Run a callee's exit state `y` after the caller's `x`: an addOutput in the
@@ -143,8 +161,9 @@ impl PathSet {
 /// D18 + D27 (source path), per path, in a method that declares a state
 /// output somewhere (so it gets no auto-continuation): `Dropped` when some
 /// path writes state and reaches no addOutput, else `DeadWrite` when some path
-/// writes state after its last addOutput. Mirrors `continuationVerdict` /
-/// `SourcePaths` in continuation-rules.ts.
+/// writes state after its last addOutput, else (F-0163) `UnboundOutput` when some
+/// path declares a raw or data output and reaches no addOutput.
+/// Mirrors `continuationVerdict` / `SourcePaths` in continuation-rules.ts.
 pub fn continuation_verdict(
     contract: &ContractNode,
     method: &MethodNode,
@@ -153,18 +172,28 @@ pub fn continuation_verdict(
     if !effects.has_state_output {
         return None;
     }
-    SourcePaths::new(contract).exits(&method.body).verdict()
+    if let Some(v) = SourcePaths::new(contract, false).exits(&method.body).verdict() {
+        return Some(v);
+    }
+    SourcePaths::new(contract, true)
+        .exits(&method.body)
+        .dropped()
+        .then_some(ContinuationVerdict::UnboundOutput)
 }
 
 struct SourcePaths<'a> {
+    /// F-0163: W marks a raw or data output instead of a state write, so
+    /// `dropped` reads "such an output, and no addOutput".
+    unbound: bool,
     mutable: HashSet<&'a str>,
     privates: HashMap<&'a str, &'a MethodNode>,
     helper_exits: HashMap<&'a str, PathSet>,
 }
 
 impl<'a> SourcePaths<'a> {
-    fn new(contract: &'a ContractNode) -> Self {
+    fn new(contract: &'a ContractNode, unbound: bool) -> Self {
         let mut sp = SourcePaths {
+            unbound,
             mutable: contract.properties.iter().filter(|p| !p.readonly).map(|p| p.name.as_str()).collect(),
             privates: contract
                 .methods
@@ -280,7 +309,7 @@ impl<'a> SourcePaths<'a> {
         while let Expression::IndexAccess { object, .. } = t {
             t = object.as_ref();
         }
-        matches!(t, Expression::PropertyAccess { property, .. } if self.mutable.contains(property.as_str()))
+        !self.unbound && matches!(t, Expression::PropertyAccess { property, .. } if self.mutable.contains(property.as_str()))
     }
 
     /// Every call in `e` runs, in evaluation order.
@@ -305,6 +334,9 @@ impl<'a> SourcePaths<'a> {
                 let (name, member) = callee_name(callee);
                 if member && name == Some("addOutput") {
                     return s.add_output();
+                }
+                if self.unbound && member && matches!(name, Some("addRawOutput" | "addDataOutput")) {
+                    return s.write();
                 }
                 if let Some(n) = name {
                     if self.privates.contains_key(n) {

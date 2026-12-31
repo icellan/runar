@@ -377,10 +377,13 @@ class WotsPlusWalletTest {
             s.prepared(), List.of(s.der()), s.provider(), Map.of(0, DATA));
         assertStatefulArgSlot(s, out, DATA);
         assertEquals(BigInteger.ONE, s.contract().state().get("count"));
-        // The continuation is the spent code part + OP_RETURN + count 1, built
-        // independently of the SDK's own state tracking.
+        // The continuation is the spent code part + OP_RETURN + count 1 + the hash
+        // of the spent outpoint, built independently of the SDK's own state tracking.
+        byte[] outpoint = ScriptUtils.hexToBytes(ScriptUtils.reverseHex(s.spent().txid())
+            + String.format("%08x", Integer.reverseBytes(s.spent().outputIndex())));
         String want = SimulatedSpend.continuationScript(s.art(), s.spent().scriptHex(),
-            Map.of("count", BigInteger.ONE));
+            Map.of("count", BigInteger.ONE,
+                "_spentOutpointHash", ScriptUtils.bytesToHex(Hash160.sha256(outpoint))));
         assertEquals(want, out.nextContractUtxo().scriptHex());
         assertEquals(want, RawTxParser.parse(out.rawTxHex()).outputs.get(out.nextContractUtxo().outputIndex()).scriptPubKeyHex);
     }

@@ -226,6 +226,11 @@ public final class ContractScript {
             }
             return s.isEmpty() ? "00" : ScriptUtils.encodePushData(s);
         }
+        if (value == null) {
+            // F-0451: the text "null" would be pushed as if it were hex.
+            throw new IllegalArgumentException("encodeConstructorArg: null has no script encoding for type "
+                + type + "; pass an explicit value");
+        }
         return ScriptUtils.encodePushData(String.valueOf(value));
     }
 

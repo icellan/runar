@@ -98,6 +98,9 @@ func f0182Artifact(t *testing.T, name string) *RunarArtifact {
 	return &art
 }
 
+// zeroOutpointHash is the hidden `_spentOutpointHash` state field as deployed.
+var zeroOutpointHash = strings.Repeat("00", 32)
+
 const (
 	f0182CountOneTail = "6a0100000000000000"
 	f0182KeyA         = "02" + "1111111111111111111111111111111111111111111111111111111111111111"
@@ -106,12 +109,12 @@ const (
 
 func TestF0182_CompilerDeclaresCtorParamIndex(t *testing.T) {
 	want := map[string]map[string][2]int{ // name -> field -> {index, ctorParamIndex (-1 = absent)}
-		"Idx":  {"count": {1, 0}},
-		"Own":  {"owner": {1, 0}, "n": {3, -1}},
-		"Ren":  {"count": {1, 0}},
-		"Crs":  {"count": {1, 1}},
-		"Dflt": {"count": {1, 0}},
-		"Arr":  {"slots": {0, -1}, "count": {2, 0}},
+		"Idx":  {"count": {1, 0}, "_spentOutpointHash": {3, -1}},
+		"Own":  {"owner": {1, 0}, "n": {3, -1}, "_spentOutpointHash": {4, -1}},
+		"Ren":  {"count": {1, 0}, "_spentOutpointHash": {3, -1}},
+		"Crs":  {"count": {1, 1}, "_spentOutpointHash": {2, -1}},
+		"Dflt": {"count": {1, 0}, "_spentOutpointHash": {3, -1}},
+		"Arr":  {"slots": {0, -1}, "count": {2, 0}, "_spentOutpointHash": {4, -1}},
 	}
 	for name, fields := range want {
 		art := f0182Artifact(t, name)
@@ -148,6 +151,7 @@ func TestF0182_SeedsFromCtorParamIndex(t *testing.T) {
 		{"Own", []interface{}{f0182KeyA, f0182KeyB}, "6a" + f0182KeyA + "0000000000000000"},
 	}
 	for _, tc := range cases {
+		tc.tail += zeroOutpointHash // every one ends with the hidden field
 		c := NewRunarContract(f0182Artifact(t, tc.name), tc.args)
 		if ls := c.GetLockingScript(); !strings.HasSuffix(ls, tc.tail) {
 			t.Errorf("%s: locking script tail ...%s, want suffix %s", tc.name, ls[max(0, len(ls)-len(tc.tail)):], tc.tail)
@@ -306,7 +310,7 @@ export class ArrRo extends StatefulSmartContract {
 	if strings.Join(names, ",") != "slots,count,limit" {
 		t.Fatalf("ctor params %v, want [slots count limit]", names)
 	}
-	if len(art.StateFields) != 1 || art.StateFields[0].CtorParamIndex == nil || *art.StateFields[0].CtorParamIndex != 1 {
+	if len(art.StateFields) != 2 || art.StateFields[0].CtorParamIndex == nil || *art.StateFields[0].CtorParamIndex != 1 {
 		t.Fatalf("count ctorParamIndex = %v, want 1 (the grouped `count` param)", art.StateFields[0].CtorParamIndex)
 	}
 }

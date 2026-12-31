@@ -105,6 +105,16 @@ pub fn p2kbStateName(i: usize, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "_p2s{d}", .{i}) catch unreachable;
 }
 
+/// Copy `name` into the tracker's list of owned strings, which frees it. The
+/// list slot is reserved first, so the copy never has two owners and is never
+/// without one when an allocation fails (F-0249).
+fn ownName(alloc: Allocator, name: []const u8, owned: *std.ArrayListUnmanaged([]u8)) ![]const u8 {
+    try owned.ensureUnusedCapacity(alloc, 1);
+    const copy = try alloc.dupe(u8, name);
+    owned.appendAssumeCapacity(copy);
+    return copy;
+}
+
 // ===========================================================================
 // Sbox: x^3 (cube) over KoalaBear field
 // ===========================================================================
@@ -120,17 +130,9 @@ fn poseidon2KBSbox(t: *KBTracker, name: []const u8, round: usize, idx: usize, al
     const tmp_sq = try std.fmt.bufPrint(&tmp_sq_buf, "_p2sbox_r{d}_{d}_sq", .{ round, idx });
     const tmp_cube = try std.fmt.bufPrint(&tmp_cube_buf, "_p2sbox_r{d}_{d}_cube", .{ round, idx });
 
-    // Allocate owned copies for the tracker's name list
-    const sq_copy_owned = try alloc.dupe(u8, tmp_sq_copy);
-    errdefer alloc.free(sq_copy_owned);
-    const sq_owned = try alloc.dupe(u8, tmp_sq);
-    errdefer alloc.free(sq_owned);
-    const cube_owned = try alloc.dupe(u8, tmp_cube);
-    errdefer alloc.free(cube_owned);
-
-    try t.owned_bytes.append(alloc, sq_copy_owned);
-    try t.owned_bytes.append(alloc, sq_owned);
-    try t.owned_bytes.append(alloc, cube_owned);
+    const sq_copy_owned = try ownName(alloc, tmp_sq_copy, &t.owned_bytes);
+    const sq_owned = try ownName(alloc, tmp_sq, &t.owned_bytes);
+    const cube_owned = try ownName(alloc, tmp_cube, &t.owned_bytes);
 
     // x^2
     try t.copyToTop(name, sq_copy_owned);
@@ -167,9 +169,7 @@ fn poseidon2KBExternalMDS4(
         fn f(a: Allocator, p: []const u8, suffix: []const u8, owned: *std.ArrayListUnmanaged([]u8)) ![]const u8 {
             var buf: [64]u8 = undefined;
             const s = try std.fmt.bufPrint(&buf, "{s}{s}", .{ p, suffix });
-            const owned_copy = try a.dupe(u8, s);
-            try owned.append(a, owned_copy);
-            return owned_copy;
+            return ownName(a, s, owned);
         }
     }.f;
 
@@ -297,9 +297,7 @@ fn poseidon2KBExternalMDSFull(
         fn f(a: Allocator, p: []const u8, k: usize, suffix: []const u8, owned: *std.ArrayListUnmanaged([]u8)) ![]const u8 {
             var buf: [64]u8 = undefined;
             const s = try std.fmt.bufPrint(&buf, "{s}_s{d}{s}", .{ p, k, suffix });
-            const owned_copy = try a.dupe(u8, s);
-            try owned.append(a, owned_copy);
-            return owned_copy;
+            return ownName(a, s, owned);
         }
     }.f;
 
@@ -313,13 +311,11 @@ fn poseidon2KBExternalMDSFull(
             const idx = k + j * 4;
             var add_buf: [64]u8 = undefined;
             const add_name_str = try std.fmt.bufPrint(&add_buf, "{s}_a{d}_{d}", .{ prefix, k, j });
-            const add_name_owned = try alloc.dupe(u8, add_name_str);
-            try t.owned_bytes.append(alloc, add_name_owned);
+            const add_name_owned = try ownName(alloc, add_name_str, &t.owned_bytes);
 
             var new_sum_buf: [64]u8 = undefined;
             const new_sum_str = try std.fmt.bufPrint(&new_sum_buf, "{s}_s{d}_n{d}", .{ prefix, k, j });
-            const new_sum_owned = try alloc.dupe(u8, new_sum_str);
-            try t.owned_bytes.append(alloc, new_sum_owned);
+            const new_sum_owned = try ownName(alloc, new_sum_str, &t.owned_bytes);
 
             try t.copyToTop(names[idx], add_name_owned);
             try kb.kbFieldAdd(t, sum_name, add_name_owned, new_sum_owned);
@@ -332,8 +328,7 @@ fn poseidon2KBExternalMDSFull(
         const k = i % 4;
         var copy_buf: [64]u8 = undefined;
         const copy_name_str = try std.fmt.bufPrint(&copy_buf, "{s}_sc{d}", .{ prefix, i });
-        const copy_name_owned = try alloc.dupe(u8, copy_name_str);
-        try t.owned_bytes.append(alloc, copy_name_owned);
+        const copy_name_owned = try ownName(alloc, copy_name_str, &t.owned_bytes);
 
         try t.copyToTop(sum_names[k], copy_name_owned);
         try kb.kbFieldAdd(t, names[i], copy_name_owned, names[i]);
@@ -364,9 +359,7 @@ fn poseidon2KBInternalDiffusion(
 
     const mkowned = struct {
         fn f(a: Allocator, s: []const u8, owned: *std.ArrayListUnmanaged([]u8)) ![]const u8 {
-            const copy = try a.dupe(u8, s);
-            try owned.append(a, copy);
-            return copy;
+            return ownName(a, s, owned);
         }
     }.f;
 
@@ -454,12 +447,10 @@ fn poseidon2KBAddRoundConstants(
         const prefix = try std.fmt.bufPrint(&prefix_buf, "_p2rc_r{d}_{d}", .{ round, i });
         var c_buf: [64]u8 = undefined;
         const c_name_str = try std.fmt.bufPrint(&c_buf, "{s}_c", .{prefix});
-        const c_name = try alloc.dupe(u8, c_name_str);
-        try t.owned_bytes.append(alloc, c_name);
+        const c_name = try ownName(alloc, c_name_str, &t.owned_bytes);
         var sum_buf: [64]u8 = undefined;
         const sum_name_str = try std.fmt.bufPrint(&sum_buf, "{s}_sum", .{prefix});
-        const sum_name = try alloc.dupe(u8, sum_name_str);
-        try t.owned_bytes.append(alloc, sum_name);
+        const sum_name = try ownName(alloc, sum_name_str, &t.owned_bytes);
 
         try t.pushInt(c_name, rc);
         try kb.kbFieldAdd(t, names[i], c_name, sum_name);
@@ -481,12 +472,10 @@ fn poseidon2KBAddRoundConstantElem0(
     const prefix = try std.fmt.bufPrint(&prefix_buf, "_p2rc_r{d}_0", .{round});
     var c_buf: [64]u8 = undefined;
     const c_name_str = try std.fmt.bufPrint(&c_buf, "{s}_c", .{prefix});
-    const c_name = try alloc.dupe(u8, c_name_str);
-    try t.owned_bytes.append(alloc, c_name);
+    const c_name = try ownName(alloc, c_name_str, &t.owned_bytes);
     var sum_buf: [64]u8 = undefined;
     const sum_name_str = try std.fmt.bufPrint(&sum_buf, "{s}_sum", .{prefix});
-    const sum_name = try alloc.dupe(u8, sum_name_str);
-    try t.owned_bytes.append(alloc, sum_name);
+    const sum_name = try ownName(alloc, sum_name_str, &t.owned_bytes);
 
     try t.pushInt(c_name, rc);
     try kb.kbFieldAdd(t, names[0], c_name, sum_name);

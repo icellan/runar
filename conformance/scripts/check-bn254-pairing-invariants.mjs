@@ -35,22 +35,27 @@
 //        G2 term, equal term counts).
 //   (I6) POINT/LABEL ANCHORING.  The labels above are only as good as the points
 //        they sit on, so the points are constrained too: (a) every non-infinity
-//        G1 point must satisfy y^2 = x^3 + 3 (mod p); (b) two records with the
+//        G1 point must satisfy y^2 = x^3 + 3 (mod p), and every non-infinity G2
+//        point must satisfy the twist equation y^2 = x^3 + 3/(9 + i) over Fp2
+//        and lie in the order-r subgroup; (b) two records with the
 //        same serialized pairing input must carry the same expected_gt whatever
 //        their `group` labels say; (c) a class counts as multi-member only when
 //        it holds >= 2 DISTINCT inputs (one input spelled twice, e.g. the
 //        trivial k=1 spellings, constrains nothing); (d) classes with different
 //        keys denote different products a*b mod r, so their expected_gt values
-//        must be pairwise distinct.
-//        NOT checked: G2 points are only canonical-limb checked (no twist
-//        equation / subgroup check), and a class label such as `k=6` is not
-//        re-derived from the points (that needs G2 scalar arithmetic).
+//        must be pairwise distinct; (e) a record in class `bilinear:k=N` must
+//        be (a*G1, b*G2) for some a*b = N; (f) e(O, Q) = e(P, O) = 1, so a
+//        record whose every term has an infinity operand must be the identity,
+//        and one with exactly one live term must not be (G1 and G2 have prime
+//        order r).
+//        NOT checked: that expected_gt is the pairing of the points. No pairing
+//        is computed here; (I1), (I6b), (I6d) and (I6f) only tie values together.
 //   (I5) COVERAGE FLOOR.  The corpus cannot be quietly emptied: minimum counts
 //        for bilinearity classes, multi-member classes, identity vectors and
 //        negative controls.
 //
 // An implementation error in the generator, or a hand-edit of the checked-in
-// file, has to satisfy all five simultaneously to pass.
+// file, has to satisfy all six simultaneously to pass.
 //
 // Dependency-light by design: Node built-ins only. No npm install.
 //
@@ -74,6 +79,98 @@ const GT_LIMBS = 12;
 const GT_IDENTITY = Array.from({ length: GT_LIMBS }, (_, i) =>
   (i === GT_LIMBS - 1 ? 1n : 0n).toString(16).padStart(64, '0'),
 );
+
+// Order of G1 and of the G2 subgroup.
+const R = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+
+const modP = (a) => ((a % P) + P) % P;
+function invP(a) {
+  // Extended Euclid; callers never pass a multiple of P.
+  let [r0, r1, s0, s1] = [P, modP(a), 0n, 1n];
+  while (r1 !== 0n) {
+    const q = r0 / r1;
+    [r0, r1, s0, s1] = [r1, r0 - q * r1, s1, s0 - q * s1];
+  }
+  return modP(s0);
+}
+
+// The two coordinate fields. An Fp2 element is [c0, c1] = c0 + c1*i with
+// i^2 = -1; a G2 point is recorded as x.c0, x.c1, y.c0, y.c1.
+const FP = {
+  add: (a, b) => modP(a + b),
+  sub: (a, b) => modP(a - b),
+  mul: (a, b) => modP(a * b),
+  inv: invP,
+  eq: (a, b) => a === b,
+  small: (n) => n,
+};
+const FP2 = {
+  add: (a, b) => [modP(a[0] + b[0]), modP(a[1] + b[1])],
+  sub: (a, b) => [modP(a[0] - b[0]), modP(a[1] - b[1])],
+  mul: (a, b) => [modP(a[0] * b[0] - a[1] * b[1]), modP(a[0] * b[1] + a[1] * b[0])],
+  inv: (a) => {
+    const n = invP(a[0] * a[0] + a[1] * a[1]);
+    return [modP(a[0] * n), modP(-a[1] * n)];
+  },
+  eq: (a, b) => a[0] === b[0] && a[1] === b[1],
+  small: (n) => [n, 0n],
+};
+const G1_B = 3n;
+const TWIST_B = FP2.mul([3n, 0n], FP2.inv([9n, 1n])); // 3 / (9 + i)
+const G1_GEN = [1n, 2n];
+const G2_GEN = [
+  [
+    0x1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6edn,
+    0x198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2n,
+  ],
+  [
+    0x12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daan,
+    0x090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975bn,
+  ],
+];
+
+// Affine arithmetic on y^2 = x^3 + b; `null` is the point at infinity.
+const onCurve = (F, b, [x, y]) => F.eq(F.mul(y, y), F.add(F.mul(F.mul(x, x), x), b));
+function pointAdd(F, p, q) {
+  if (p === null) return q;
+  if (q === null) return p;
+  const [x1, y1] = p;
+  const [x2, y2] = q;
+  let lam;
+  if (F.eq(x1, x2)) {
+    if (F.eq(F.add(y1, y2), F.small(0n))) return null;
+    lam = F.mul(F.mul(F.small(3n), F.mul(x1, x1)), F.inv(F.add(y1, y1)));
+  } else {
+    lam = F.mul(F.sub(y2, y1), F.inv(F.sub(x2, x1)));
+  }
+  const x3 = F.sub(F.sub(F.mul(lam, lam), x1), x2);
+  return [x3, F.sub(F.mul(lam, F.sub(x1, x3)), y1)];
+}
+function pointMul(F, k, pt) {
+  let acc = null;
+  for (let n = BigInt(k); n > 0n; n >>= 1n) {
+    if (n & 1n) acc = pointAdd(F, acc, pt);
+    pt = pointAdd(F, pt, pt);
+  }
+  return acc;
+}
+
+/** `limbs` are canonical hex. Returns a point, or null for all-zero limbs. */
+function decodePoint(limbs) {
+  const v = limbs.map((h) => BigInt('0x' + h));
+  if (v.every((n) => n === 0n)) return null;
+  return v.length === 2 ? v : [[v[0], v[1]], [v[2], v[3]]];
+}
+/** The terms of a vector as [G1, G2] points, or undefined if I4 rejects its limbs. */
+function decodeTerms(vec) {
+  const { g1_points: a, g2_points: b } = vec;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length % 2 !== 0) return undefined;
+  if (b.length !== a.length * 2 || ![...a, ...b].every(isCanonicalFieldHex)) return undefined;
+  return Array.from({ length: a.length / 2 }, (_, t) => [
+    decodePoint(a.slice(2 * t, 2 * t + 2)),
+    decodePoint(b.slice(4 * t, 4 * t + 4)),
+  ]);
+}
 
 const DEFAULT_REL = 'tests/vectors/bn254_pairing.json';
 
@@ -152,20 +249,64 @@ export function checkInvariants(doc) {
     }
   });
 
-  // ---- (I6a) every non-infinity G1 point is on y^2 = x^3 + 3 ---------------
+  // ---- (I6a) points on their curves, (I6e) class labels, (I6f) infinity -----
+  const g2Verdict = new Map(); // limbs -> violation text or '' (r*Q is the slow part)
+  const checkG2 = (limbs, Q) => {
+    const key = limbs.join(',');
+    if (!g2Verdict.has(key)) {
+      g2Verdict.set(
+        key,
+        !onCurve(FP2, TWIST_B, Q)
+          ? 'is not on the twist y^2 = x^3 + 3/(9 + i) (mod p)'
+          : pointMul(FP2, R, Q) !== null
+            ? 'is not in the order-r subgroup of the twist'
+            : '',
+      );
+    }
+    return g2Verdict.get(key);
+  };
   vectors.forEach((vec, i) => {
     const at = `vector[${i}] (${vec.description ?? 'no description'})`;
-    if (!Array.isArray(vec.g1_points)) return;
-    for (let t = 0; t + 1 < vec.g1_points.length; t += 2) {
-      const [xh, yh] = [vec.g1_points[t], vec.g1_points[t + 1]];
-      if (!isCanonicalFieldHex(xh) || !isCanonicalFieldHex(yh)) continue; // already reported by I4
-      const x = BigInt('0x' + xh);
-      const y = BigInt('0x' + yh);
-      if (x === 0n && y === 0n) continue; // point at infinity
-      if ((y * y - x * x * x - 3n) % P !== 0n) {
-        v(`${at}: g1_points term ${t / 2} is not on the curve y^2 = x^3 + 3 (mod p)`);
+    const terms = decodeTerms(vec);
+    if (!terms) return; // already reported by I4
+    let sound = true;
+    terms.forEach(([p, q], t) => {
+      if (p !== null && !onCurve(FP, G1_B, p)) {
+        sound = false;
+        v(`${at}: g1_points term ${t} is not on the curve y^2 = x^3 + 3 (mod p)`);
       }
+      const bad = q === null ? '' : checkG2(vec.g2_points.slice(4 * t, 4 * t + 4), q);
+      if (bad) {
+        sound = false;
+        v(`${at}: g2_points term ${t} ${bad}`);
+      }
+    });
+    if (!sound) return;
+
+    const live = terms.filter(([p, q]) => p !== null && q !== null).length;
+    const ident = isIdentity(vec.expected_gt);
+    if (live === 0 && !ident) {
+      v(`${at}: every term has an infinity operand, so the pairing is 1, but expected_gt is not the Fp12 identity`);
     }
+    if (live === 1 && ident) {
+      v(`${at}: exactly one live term, whose pairing cannot be 1, but expected_gt is the Fp12 identity`);
+    }
+
+    if (!vec.group) return;
+    const k = /^bilinear:k=([1-9][0-9]{0,5})$/.exec(vec.group)?.[1];
+    if (k === undefined || terms.length !== 1) {
+      v(`${at}: group "${vec.group}" must be bilinear:k=<1..999999> on a single pairing`);
+      return;
+    }
+    const [[p, q]] = terms;
+    let factored = false;
+    for (let a = 1; a <= Number(k) && !factored; a++) {
+      if (Number(k) % a !== 0) continue;
+      const A = pointMul(FP, a, G1_GEN);
+      const B = pointMul(FP2, Number(k) / a, G2_GEN);
+      factored = p !== null && q !== null && FP.eq(p[0], A[0]) && FP.eq(p[1], A[1]) && FP2.eq(q[0], B[0]) && FP2.eq(q[1], B[1]);
+    }
+    if (!factored) v(`${at}: group "${vec.group}": the points do not multiply to ${k} (no a*b = ${k} gives a*G1 and b*G2)`);
   });
 
   // ---- (I6b) same serialized input => same expected_gt, whatever the label --
@@ -250,51 +391,9 @@ function makeGT(last) {
 const ZERO = '0'.repeat(64);
 const hex64 = (n) => n.toString(16).padStart(64, '0');
 
-// Real secp-style affine arithmetic on y^2 = x^3 + 3 over Fp, so the self-test
-// corpus carries genuine, distinct, on-curve G1 points (generator (1, 2)).
-const modP = (a) => ((a % P) + P) % P;
-function powMod(b, e, m) {
-  let r = 1n;
-  b %= m;
-  while (e > 0n) {
-    if (e & 1n) r = (r * b) % m;
-    b = (b * b) % m;
-    e >>= 1n;
-  }
-  return r;
-}
-const invP = (a) => powMod(modP(a), P - 2n, P);
-function g1Add(p, q) {
-  if (p === null) return q;
-  if (q === null) return p;
-  const [x1, y1] = p;
-  const [x2, y2] = q;
-  let lam;
-  if (x1 === x2) {
-    if (modP(y1 + y2) === 0n) return null;
-    lam = modP(3n * x1 * x1 * invP(2n * y1));
-  } else {
-    lam = modP((y2 - y1) * invP(x2 - x1));
-  }
-  const x3 = modP(lam * lam - x1 - x2);
-  return [x3, modP(lam * (x1 - x3) - y1)];
-}
-function g1Mul(k) {
-  let acc = null;
-  let base = [1n, 2n];
-  for (let n = BigInt(k); n > 0n; n >>= 1n) {
-    if (n & 1n) acc = g1Add(acc, base);
-    base = g1Add(base, base);
-  }
-  return acc;
-}
-const g1Limbs = (k) => {
-  const pt = g1Mul(k);
-  return pt === null ? [ZERO, ZERO] : [hex64(pt[0]), hex64(pt[1])];
-};
-// G2 points are only checked for canonical limbs, so any distinct canonical
-// limbs serve as stand-ins; `tag` keeps every vector's input unique.
-const g2Limbs = (tag) => [hex64(BigInt(tag) + 1n), hex64(BigInt(tag) + 2n), hex64(BigInt(tag) + 3n), hex64(BigInt(tag) + 4n)];
+// Real points, so the self-test corpus satisfies (I6).
+const g1Limbs = (k) => pointMul(FP, k, G1_GEN).map(hex64);
+const g2Limbs = (k) => pointMul(FP2, k, G2_GEN).flat().map(hex64);
 
 /**
  * A well-formed corpus whose every vector has a distinct, on-curve input.
@@ -305,11 +404,12 @@ function buildDoc({ multiGroups = 5, singletonGroups = 0, identity = 5, negative
   const vectors = [];
   let tag = 1;
   let gt = 2;
-  const single = (group, desc) => {
+  // A class member is (k*G1, G2) or (G1, k*G2); an unlabelled one is arbitrary.
+  const single = (group, desc, [a, b] = [tag + 10, tag * 10]) => {
     vectors.push({
       op: 'single_pairing',
-      g1_points: g1Limbs(tag + 10),
-      g2_points: g2Limbs(tag * 10),
+      g1_points: g1Limbs(a),
+      g2_points: g2Limbs(b),
       ...(group ? { group } : {}),
       expected_gt: makeGT(group ? gtOf.get(group) : gt++),
       is_one: false,
@@ -322,7 +422,7 @@ function buildDoc({ multiGroups = 5, singletonGroups = 0, identity = 5, negative
   for (let g = 0; g < multiGroups + singletonGroups; g++) {
     const key = `bilinear:k=${g + 2}`;
     const members = g < multiGroups ? 2 : 1;
-    for (let m = 0; m < members; m++) single(key, `class ${g} member ${m}`);
+    for (let m = 0; m < members; m++) single(key, `class ${g} member ${m}`, m === 0 ? [g + 2, 1] : [1, g + 2]);
   }
   for (let i = 0; i < identity; i++) {
     vectors.push({
@@ -356,7 +456,8 @@ function selfTest() {
   // `only`, when given, lists the coverage-floor names that must be the ONLY
   // violations reported: it proves a floor fires on its own with every other
   // floor still satisfied, rather than being masked by a broader breakage.
-  const run = (name, mutate, expectFail, { doc = goodDoc(), only = null } = {}) => {
+  // `match`, when given, must match one reported violation.
+  const run = (name, mutate, expectFail, { doc = goodDoc(), only = null, match = null } = {}) => {
     if (mutate) mutate(doc);
     const { violations } = checkInvariants(doc);
     const failed = violations.length > 0;
@@ -365,6 +466,7 @@ function selfTest() {
       const got = violations.map((x) => /^coverage floor: (\w+)/.exec(x)?.[1] ?? `other:${x.split('\n')[0]}`).sort();
       ok = JSON.stringify(got) === JSON.stringify([...only].sort());
     }
+    if (ok && match) ok = violations.some((x) => match.test(x));
     cases.push({ name, ok, expected: expectFail ? 'REJECT' : 'PASS', got: failed ? 'REJECT' : 'PASS', first: violations[0]?.split('\n')[0] ?? '' });
   };
 
@@ -398,7 +500,7 @@ function selfTest() {
     const [a, b] = [d.vectors.find((x) => x.group === 'bilinear:k=2'), d.vectors.find((x) => x.group === 'bilinear:k=3')];
     b.g1_points = [...a.g1_points];
     b.g2_points = [...a.g2_points];
-  }, true);
+  }, true, { match: /identical pairing inputs carry 2 distinct/ });
   run('k) G1 point off the curve (canonical limbs, y^2 != x^3 + 3)', (d) => {
     const x = d.vectors.find((v) => v.op === 'single_pairing');
     x.g1_points = [hex64(5n), hex64(5n)];
@@ -412,6 +514,34 @@ function selfTest() {
       b.g2_points = [...a.g2_points];
     }
   }, true);
+  const product = (d) => d.vectors.find((x) => x.op === 'product_pairing' && x.is_one === false);
+  run('r) every point is the point at infinity (all-zero limbs)', (d) => {
+    for (const x of d.vectors) {
+      x.g1_points = x.g1_points.map(() => ZERO);
+      x.g2_points = x.g2_points.map(() => ZERO);
+    }
+  }, true);
+  run('s) G2 point off the twist (canonical limbs)', (d) => {
+    product(d).g2_points.splice(0, 4, hex64(5n), hex64(6n), hex64(7n), hex64(8n));
+  }, true, { match: /g2_points term 0 is not on the twist/ });
+  run('t) G2 point on the twist, outside the order-r subgroup', (d) => {
+    product(d).g2_points.splice(
+      0, 4, hex64(1n), ZERO,
+      '2869111d5381f072f8e2728fdb825a51aadd70e52c9830e9ab4b871c0531f1bb',
+      '0d1271953ed9ea0836846e70a1934187998c7f790cb4d7511b7f8da82de048a4',
+    );
+  }, true, { match: /g2_points term 0 is not in the order-r subgroup/ });
+  run('u) e(O, Q) recorded as something other than 1', (d) => {
+    const x = d.vectors.find((y) => y.op === 'single_pairing');
+    x.g1_points = [ZERO, ZERO];
+  }, true, { match: /every term has an infinity operand/ });
+  run('v) one live term recorded as 1', (d) => {
+    const x = d.vectors.find((y) => y.is_one === true);
+    x.g1_points = [...x.g1_points.slice(0, 2), ZERO, ZERO];
+  }, true, { match: /exactly one live term/ });
+  run('w) class label that its points do not multiply to', (d) => {
+    for (const x of d.vectors) if (x.group === 'bilinear:k=6') x.group = 'bilinear:k=7';
+  }, true, { match: /do not multiply to 7/ });
   // Isolated floor regressions: each breaks ONE floor and leaves the others met.
   run('m) total-vector floor alone', null, true, {
     doc: buildDoc({ multiGroups: 4, identity: 4, negatives: 4, filler: 3 }),
@@ -481,7 +611,7 @@ function main() {
       `· ${stats.negativeControls} negative control(s)`,
   );
   if (violations.length === 0) {
-    console.log('✓ all invariants hold (bilinearity, degeneracy, non-degeneracy, canonicity, coverage floor)');
+    console.log('✓ all invariants hold (bilinearity, degeneracy, non-degeneracy, canonicity, points, coverage floor)');
     process.exit(0);
   }
   console.error('');

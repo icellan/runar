@@ -24,7 +24,7 @@ Phase 1 validates that the Rust implementation can produce identical Bitcoin Scr
                       Rust pass 5        Optimize        Rust pass 6
 ```
 
-The Rust compiler reads canonical ANF IR JSON and performs stack scheduling and opcode emission.
+The Rust compiler reads canonical ANF IR JSON and performs stack scheduling and opcode emission. `--ir` takes trusted input only, see [IR input must be trusted](../../spec/ir-format.md#ir-input-must-be-trusted).
 
 ### Phase 2: Full Frontend
 

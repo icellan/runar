@@ -12,6 +12,7 @@ require_relative "parse_result"
 require_relative "identifier_collision"
 require_relative "input_limits"
 require_relative "sighash_directive"
+require_relative "constructor_writes"
 
 module RunarCompiler
   module Frontend
@@ -601,6 +602,47 @@ module RunarCompiler
         "shadowing the receiver is not supported in .runar.go source, rename it"
     end
 
+    # F-0271 / F-0278 / F-0280 -- the type of an array composite literal is
+    # checked against its elements, then dropped (ArrayLiteralExpr holds the
+    # elements only). Every tier's .runar.go parser emits these verbatim.
+    def self.go_array_literal_count_message(declared, listed)
+      "array literal type declares length #{declared} but the literal lists #{listed}; " \
+        "list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)"
+    end
+
+    GO_ARRAY_LITERAL_NESTING_MESSAGE =
+      "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal"
+
+    def self.go_array_literal_element_type_message(spelled)
+      "unsupported array literal element type '#{spelled}' in .runar.go source"
+    end
+
+    # The diagnostic for a composite literal that does not match its type, or nil.
+    def self.go_array_literal_problem(lit, dims, spelled)
+      # Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+      bare = spelled.delete_prefix("runar.")
+      if !go_map_type(bare).is_a?(PrimitiveType) || %w[bigint boolean void].include?(bare) ||
+         %w[runar.int64 runar.bool].include?(spelled)
+        return go_array_literal_element_type_message(spelled)
+      end
+
+      go_array_literal_mismatch(lit, dims)
+    end
+
+    # Compares a literal with the declared lengths, outermost first.
+    def self.go_array_literal_mismatch(lit, dims)
+      return go_array_literal_count_message(dims[0], lit.elements.length) if dims[0] != lit.elements.length
+
+      lit.elements.each do |el|
+        nested = el.is_a?(ArrayLiteralExpr)
+        return GO_ARRAY_LITERAL_NESTING_MESSAGE if nested != (dims.length > 1)
+
+        problem = nested ? go_array_literal_mismatch(el, dims[1..]) : nil
+        return problem if problem
+      end
+      nil
+    end
+
     # F-0743 -- every tier's .runar.go parser emits this verbatim.
     def self.go_else_newline_message
       "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " \
@@ -611,6 +653,16 @@ module RunarCompiler
     def self.go_second_base_message(first, second)
       "a second Rúnar base embedding 'runar.#{second}' (after 'runar.#{first}'); " \
         "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
+    end
+
+    # F-0273 -- every tier's .runar.go parser emits this verbatim.
+    GO_EMBEDDED_FIELD = "embedded field in a contract struct is not supported in .runar.go source; " \
+                        "embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar"
+
+    # F-0273 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_pointer_base_message(base)
+      "pointer embedding '*runar.#{base}' is not supported in .runar.go source; " \
+        "embed the base by value: runar.#{base}"
     end
 
     def self.go_foreign_receiver_message(method, receiver_type, contract)
@@ -887,6 +939,7 @@ module RunarCompiler
         if check_ident("package")
           advance
           advance if check(TOK_IDENT)
+          advance while check(TOK_SEMICOLON)
         end
 
         # Skip imports
@@ -897,12 +950,16 @@ module RunarCompiler
 
         # Parse top-level declarations
         while !check(TOK_EOF)
-          if check_ident("type")
+          if check(TOK_SEMICOLON)
+            advance
+          elsif check_ident("type") && @tokens[@pos + 2]&.kind == TOK_IDENT && @tokens[@pos + 2].value == "struct"
             structs << parse_struct_decl
           elsif check_ident("func")
             funcs << parse_func_decl
+          elsif check_ident("type") || check_ident("const") || check_ident("var")
+            skip_ignored_decl
           else
-            advance # skip unknown top-level tokens
+            refuse_non_declaration
           end
         end
         report_stray_directives
@@ -936,6 +993,12 @@ module RunarCompiler
           # point, which can never be called as a function.
           next if f[:receiver_type].nil? && %w[init main].include?(f[:go_name])
 
+          if f[:method].name == "init" && f[:go_name] != "init" && f[:method].params.empty?
+            @errors << Diagnostic.new(message: ConstructorWrites::INIT_EXPORTED_MESSAGE,
+                                      severity: Severity::ERROR, loc: f[:method].source_location)
+            next
+          end
+
           methods << f[:method]
         end
 
@@ -945,6 +1008,7 @@ module RunarCompiler
           if m.name == "init" && m.params.empty?
             # Extract property assignments as initializers
             m.body.each do |stmt|
+              applied = false
               if stmt.is_a?(AssignmentStmt) && stmt.target.is_a?(PropertyAccessExpr)
                 prop_name = stmt.target.property
                 properties.each_with_index do |prop, idx|
@@ -958,10 +1022,15 @@ module RunarCompiler
                       synthetic_array_chain: prop.synthetic_array_chain,
                       embed_always: prop.embed_always
                     )
+                    applied = true
                     break
                   end
                 end
               end
+              next if applied
+
+              @errors << Diagnostic.new(message: ConstructorWrites::INIT_STATEMENT_MESSAGE,
+                                        severity: Severity::ERROR, loc: stmt.source_location)
             end
           else
             final_methods << m
@@ -1023,16 +1092,146 @@ module RunarCompiler
             advance if check(TOK_RPAREN)
           else
             # import ident "string"
-            while !check(TOK_EOF)
-              t = peek.kind
-              break if peek.kind == TOK_IDENT && %w[type func import package var].include?(peek.value)
-              advance
-            end
+            advance if check(TOK_IDENT) || check(TOK_DOT)
+            advance if check(TOK_STRING) || check(TOK_HEXSTRING)
           end
+          advance while check(TOK_SEMICOLON)
         end
       end
 
+      # F-0256: consume one package-scope `const` / `var` / non-contract `type`
+      # declaration, up to a `;` or a line break where Go inserts one. A
+      # declaration that starts inside it means that it is unfinished: that is
+      # refused, or the declaration would vanish with it.
+      def skip_ignored_decl
+        first = advance
+        prev = first
+        depth = 0
+        loop do
+          tok = peek
+          complete = !prev.equal?(first) &&
+                     [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_BACKTICK, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(prev.kind)
+          return if depth.zero? && complete && tok.line > prev.line
+
+          closes = [TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(tok.kind)
+          if tok.kind == TOK_EOF || (depth.zero? && (closes || tok.kind == TOK_SEMICOLON))
+            refuse_unfinished_decl(first) if depth.positive? || !complete
+            return
+          end
+          if starts_func_decl? ||
+             (depth.zero? && tok.kind == TOK_IDENT && %w[type const var import package].include?(tok.value))
+            refuse_unfinished_decl(first)
+            return
+          end
+          if [TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE].include?(tok.kind)
+            depth += 1
+          elsif closes
+            depth -= 1
+          end
+          prev = advance
+        end
+      end
+
+      # F-0256: at `func Name` or `func (...) Name(`, which only a declaration has.
+      def starts_func_decl?
+        return false unless check_ident("func")
+
+        i = @pos + 1
+        return @tokens[i]&.kind == TOK_IDENT unless @tokens[i]&.kind == TOK_LPAREN
+
+        depth = 0
+        loop do
+          kind = @tokens[i]&.kind
+          return false if kind.nil? || kind == TOK_EOF
+
+          depth += 1 if kind == TOK_LPAREN
+          depth -= 1 if kind == TOK_RPAREN
+          i += 1
+          break if depth.zero?
+        end
+        @tokens[i]&.kind == TOK_IDENT && @tokens[i + 1]&.kind == TOK_LPAREN
+      end
+
+      def refuse_unfinished_decl(first)
+        found = check(TOK_EOF) ? "end of file" : peek.value
+        @errors << Diagnostic.new(
+          message: "unexpected #{found} in the #{first.value} declaration at line #{first.line}",
+          severity: Severity::ERROR, loc: loc
+        )
+      end
+
+      # F-0256: the current token begins no top-level declaration. Report it, as
+      # go/parser does, and resume at the next one. It used to be skipped, so a
+      # stray `}` ended a method early and the statements after it, a signature
+      # check included, vanished.
+      def refuse_non_declaration
+        @errors << Diagnostic.new(message: "expected declaration, found #{peek.value}", severity: Severity::ERROR, loc: loc)
+        advance
+        advance until check(TOK_EOF) || (check(TOK_IDENT) && %w[func type const var].include?(peek.value))
+      end
+
       # -- Struct declaration -----------------------------------------------
+
+      # F-0273: refuse every embedded field of a contract struct that is not
+      # exactly `runar.<Base>` by value. A stateful base under a second import
+      # name compiled as a stateless contract in four tiers. The parser is at the
+      # first token of the body and does not move. A struct without a base is
+      # left alone: it is not the contract (F-010).
+      def refuse_other_embeds
+        kind = ->(i) { @tokens[i]&.kind || TOK_EOF }
+        # A field ends where Go puts a `;`: at the line break after such a token.
+        breaks = lambda do |i|
+          @tokens[i] && @tokens[i].line > @tokens[i - 1].line &&
+            [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_BACKTICK, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(kind.(i - 1))
+        end
+        ends = ->(i) { [TOK_EOF, TOK_SEMICOLON, TOK_RBRACE, TOK_STRING, TOK_BACKTICK].include?(kind.(i)) || breaks.(i) }
+        base = lambda do |i|
+          @tokens[i]&.value == "runar" && kind.(i + 1) == TOK_DOT &&
+            %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(@tokens[i + 2]&.value)
+        end
+        refused = []
+        has_base = false
+        i = @pos
+        until [TOK_RBRACE, TOK_EOF].include?(kind.(i))
+          if kind.(i) == TOK_SEMICOLON
+            i += 1
+            next
+          end
+          embedded = true # or no field at all
+          if [TOK_STRING, TOK_BACKTICK].include?(kind.(i))
+            embedded = false # the tag of an embedded base
+          elsif kind.(i) == TOK_STAR && base.(i + 1)
+            has_base = true
+            embedded = false # go_pointer_base_message
+          elsif kind.(i) == TOK_IDENT && kind.(i + 1) == TOK_DOT
+            has_base ||= base.(i)
+            embedded = !base.(i) || !ends.(i + 3)
+          elsif kind.(i) == TOK_IDENT
+            # `Name[int]` is embedded, `Name [2]int` is not.
+            last = i + 1
+            if kind.(last) == TOK_LBRACKET && !breaks.(last)
+              last += 1 until [TOK_RBRACKET, TOK_RBRACE, TOK_EOF].include?(kind.(last))
+              last += 1 if kind.(last) == TOK_RBRACKET
+            end
+            embedded = ends.(last)
+          end
+          refused << @tokens[i] if embedded
+          depth = 0
+          until kind.(i) == TOK_EOF
+            has_base = true if embedded && base.(i) # `(runar.<Base>)`
+            depth += 1 if [TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE].include?(kind.(i))
+            depth -= 1 if [TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(kind.(i))
+            i += 1
+            break if depth <= 0 && ([TOK_SEMICOLON, TOK_RBRACE, TOK_EOF].include?(kind.(i)) || breaks.(i))
+          end
+        end
+        return unless has_base
+
+        refused.each do |tok|
+          @errors << Diagnostic.new(message: Frontend::GO_EMBEDDED_FIELD, severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
+        end
+      end
 
       def parse_struct_decl
         expect_ident("type")
@@ -1042,6 +1241,7 @@ module RunarCompiler
         expect_ident("struct")
         expect(TOK_LBRACE)
 
+        refuse_other_embeds
         parent_class = "SmartContract"
         embeds_base = false
         first_base = nil # F-0742
@@ -1074,6 +1274,19 @@ module RunarCompiler
             next
           end
 
+          # F-0273: a pointer embedding of a base is refused. It counts as the
+          # base from here on, so the refusal is the only diagnostic for it.
+          if check(TOK_STAR) && @tokens[@pos + 1]&.value == "runar" && @tokens[@pos + 2]&.kind == TOK_DOT &&
+             %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(@tokens[@pos + 3]&.value)
+            parent_class = @tokens[@pos + 3].value
+            embeds_base = true
+            @errors << Diagnostic.new(
+              message: Frontend.go_pointer_base_message(parent_class), severity: Severity::ERROR, loc: prop_loc
+            )
+            4.times { advance }
+            next
+          end
+
           # Property: Name Type [`runar:"readonly"`]
           # Handle comma-separated field names: X, Y runar.Bigint
           field_names = []
@@ -1093,11 +1306,27 @@ module RunarCompiler
           readonly = false
           embed_always = false
           if check(TOK_BACKTICK)
+            # F-0425: any other tag is refused. A misspelled key or option used
+            # to be dropped, which made the field mutable state.
             tag_value = peek.value
-            runar_tag = tag_value.match(/(?:\A|\s)runar:"([^"]*)"/)
-            options = runar_tag ? runar_tag[1].split(",", -1).map(&:strip) : []
-            readonly = true if options.include?("readonly")
-            embed_always = true if options.include?("embedAlways")
+            runar_tag = tag_value.match(/\A\s*runar:"([^"]*)"\s*\z/)
+            # `runar:""` spells a mutable field: "".split(",", -1) is [] in Ruby.
+            options = runar_tag ? runar_tag[1].strip.split(",", -1).map(&:strip) : [""]
+            if (options - %w[readonly embedAlways]).empty?
+              readonly = options.include?("readonly")
+              embed_always = options.include?("embedAlways")
+            else
+              @errors << Diagnostic.new(
+                message: "unsupported struct tag `#{tag_value}` " \
+                         '(expected runar:"readonly", runar:"embedAlways" or both in one tag)',
+                severity: Severity::ERROR, loc: loc
+              )
+            end
+            advance
+          elsif check(TOK_STRING)
+            # F-0425: a double-quoted tag is refused: the compilers read it differently.
+            @errors << Diagnostic.new(message: "unsupported struct tag: a contract field's tag must be written in backquotes",
+                                      severity: Severity::ERROR, loc: loc)
             advance
           end
 
@@ -1952,16 +2181,18 @@ module RunarCompiler
           # Look ahead to decide between Go composite literal (`[N]...{...}`)
           # and the legacy bracket-list form (`[a, b, c]`).
           if check(TOK_NUMBER) && peek_next.kind == TOK_RBRACKET
-            advance # number
+            # The declared lengths, outermost first.
+            dims = [Integer(advance.value, 10)]
             advance # ']'
             # Consume any additional leading `[M]` dimensions.
             while check(TOK_LBRACKET) && peek_next.kind == TOK_NUMBER &&
                   @pos + 2 < @tokens.length && @tokens[@pos + 2].kind == TOK_RBRACKET
               advance # '['
-              advance # number
+              dims << Integer(advance.value, 10)
               advance # ']'
             end
             # Consume the element type: `runar.Sig`, `bool`, etc.
+            elem_start = @pos
             if check_ident("runar") && peek_next.kind == TOK_DOT
               advance # runar
               advance # .
@@ -1971,7 +2202,16 @@ module RunarCompiler
             end
             # Now expect `{` -- composite literal body.
             if check(TOK_LBRACE)
-              return parse_go_brace_literal
+              spelled = @tokens[elem_start...@pos].map(&:value).join
+              lit = parse_go_brace_literal
+              problem = Frontend.go_array_literal_problem(lit, dims, spelled)
+              if problem
+                @errors << Diagnostic.new(
+                  message: problem, severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+                )
+              end
+              return lit
             end
             # Not a composite literal after all -- roll back.
             @pos = saved
@@ -2113,10 +2353,9 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
-      # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-      # allowed on this surface).
-      sep = RunarCompiler::Frontend::InputLimits.separator_guard_result(source)
-      return sep unless sep.nil?
+      # X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
 
       lex = []
       Frontend.with_lex_errors(

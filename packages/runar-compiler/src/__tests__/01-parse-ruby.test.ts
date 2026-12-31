@@ -1217,7 +1217,7 @@ end
       const result = parseRubySource('', 'Test.runar.rb');
       // Parser expects a class declaration; empty input has none.
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain('Expected class declaration');
       expect(result.contract).toBeNull();
     });
 
@@ -1251,7 +1251,7 @@ end
 `;
       const result = parseRubySource(rb, 'Test.runar.rb');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("unknown parent class: 'UnknownBase', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract");
       expect(result.contract).toBeNull();
     });
 
@@ -1268,7 +1268,7 @@ end
 `;
       const result = parseRubySource(rb, 'Test.runar.rb');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("Expected ',', got 'NEWLINE'");
     });
 
     it('reports a diagnostic naming the unsupported char for block syntax (each { |x| ... })', () => {
@@ -1309,7 +1309,7 @@ end
 
     it('does not throw on lambda syntax (-> { ... })', () => {
       // '->' tokenizes as two tokens: '-' and '>'.
-      // '{' and '}' are silently skipped.
+      // '{' and '}' are refused as unsupported characters.
       // The result is a malformed expression that produces parse errors.
       const rb = `
 class Foo < Runar::SmartContract
@@ -1413,41 +1413,6 @@ end
       expect(bar).toBeDefined();
       expect(bar!.params).toHaveLength(0);
     });
-    it('rejects an unknown parent class', () => {
-      const source = `
-class Foo < Runar::UnknownBase
-  prop :x, Bigint
-  def initialize(x)
-    super(x)
-  end
-  runar_public
-  def bar
-    assert @x > 0
-  end
-end
-`;
-      const result = parseRubySource(source, 'Test.runar.rb');
-      const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length > 0 || result.contract === null).toBe(true);
-    });
-
-    it('rejects a prop declaration missing its type argument', () => {
-      const source = `
-class Foo < Runar::SmartContract
-  prop :x
-  def initialize(x)
-    super(x)
-  end
-  runar_public
-  def bar
-    assert @x > 0
-  end
-end
-`;
-      const result = parseRubySource(source, 'Test.runar.rb');
-      const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
-    });
 
     it('rejects a method body that is never closed with end', () => {
       const source = `
@@ -1462,14 +1427,8 @@ class Foo < Runar::SmartContract
 `;
       const result = parseRubySource(source, 'Test.runar.rb');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length > 0 || result.contract === null).toBe(true);
+      expect(errors.map(e => e.message)).toContain("unterminated class: missing closing 'end'");
     });
-
-    it('handles empty source gracefully', () => {
-      const result = parseRubySource('', 'Test.runar.rb');
-      expect(result.contract === null || result.errors.filter(e => e.severity === 'error').length > 0).toBe(true);
-    });
-
   });
 
   describe('integration', () => {
@@ -1592,7 +1551,7 @@ end
 // `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
 // `and` at depth 0 of a command-form assert argument is refused at the
 // keyword (it compiled as assert((a == k) || b), weaker than native).
-// Inside parentheses, and in the adjacent call form, it keeps its
+// Inside parentheses it keeps its
 // whole-expression meaning. Cross-tier gate:
 // conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
 describe('X-0029: keyword or/and never continues a command-form assert argument', () => {
@@ -1619,6 +1578,7 @@ end
     ['assert (a == @k) or b', 21, 'or'],
     ['assert b or a == @k', 13, 'or'],
     ['assert a == @k || b or b', 24, 'or'],
+    ['assert(a == @k or b)', 19, 'or'],
   ] as const) {
     it(`refuses \`${body}\` at the \`${tok}\``, () => {
       const errors = parseRubySource(src(body), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
@@ -1628,8 +1588,8 @@ end
     });
   }
 
-  it('keeps the keywords inside parentheses and in the adjacent call form', () => {
-    for (const body of ['assert (a == @k or b)', 'assert(a == @k or b)', 'assert a == @k || (b and b)']) {
+  it('keeps the keywords inside parentheses', () => {
+    for (const body of ['assert (a == @k or b)', 'assert a == @k || (b and b)']) {
       const result = parseRubySource(src(body), 'AParOr.runar.rb');
       expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);
       const unlock = result.contract!.methods.find(m => m.name === 'unlock')!;
@@ -1671,8 +1631,18 @@ end
     ['assert (b || d and e)', 19, 'and'],
     ['assert (b or d ? e : b)', 14, 'or'],
     ['assert not b || d', 11, 'not'],
+    ['assert b || not d', 16, 'not'],
+    ['assert b == d == e', 18, '=='],
+    ['assert not(b) == d', 11, 'not'],
+    ['assert b || not(b) == d', 16, 'not'],
     ['assert (not b ? d : e)', 12, 'not'],
     ['x = not b || d', 8, 'not'],
+    // F-0217: a statement that does not end at its line break, or that starts with a Ruby keyword.
+    ['x = 1 if b', 10, 'if'],
+    ['x = 1 unless b', 10, 'unless'],
+    ['@k = a if b', 11, 'if'],
+    ['x = a assert b', 10, 'assert'],
+    ['begin', 4, 'begin'],
   ] as const) {
     it(`refuses \`${body}\` at the \`${tok}\``, () => {
       const errors = parseRubySource(src(body), 'KwMix.runar.rb').errors.filter(e => e.severity === 'error');
@@ -1689,6 +1659,9 @@ end
       'assert (not b or d)',
       'x = (b or d)',
       'assert not b',
+      'assert not (b) == d',
+      'x = (not(b)) == d',
+      'if b\n      assert e else assert d end',
     ]) {
       const result = parseRubySource(src(body), 'KwMix.runar.rb');
       expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);

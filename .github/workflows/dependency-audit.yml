@@ -28,6 +28,8 @@ name: Dependency Audit
 #
 #   * go-audit      govulncheck reports only vulnerabilities REACHABLE from the
 #                   code it analyses, so a report is already a call to act.
+#                   conformance/negatives has no loadable package, so
+#                   osv-scanner reads its go.mod instead.
 #   * rust-audit    cargo-audit's RustSec DB carries advisories triaged at
 #                   warning level or above upstream. Informational warnings
 #                   (unmaintained / unsound / yanked) are printed, not failed.
@@ -41,6 +43,10 @@ name: Dependency Audit
 #                   advisory fails, and MEDIUM / LOW are reported but not
 #                   enforced. A listed advisory that is no longer reported ALSO
 #                   fails, so the standing-advisory list cannot quietly rot.
+#                   conformance/ is a standalone npm project outside the pnpm
+#                   workspace; `npm audit --audit-level=high` applies the same
+#                   HIGH / CRITICAL rule to its package-lock.json, without a
+#                   standing-advisory list.
 #   * java-audit    osv-scanner against every committed Gradle lockfile;
 #                   exits non-zero on any known vulnerability — see the job.
 #   * zig-audit     Zig has no canonical dependency vuln scanner today (no
@@ -109,6 +115,21 @@ jobs:
         run: cd integration/go && govulncheck ./...
       - name: Scan examples/go
         run: cd examples/go && govulncheck ./...
+      - name: Scan examples/end2end-example/go
+        run: cd examples/end2end-example/go && govulncheck ./...
+      - name: Scan examples/end2end-example/webapp
+        run: cd examples/end2end-example/webapp && govulncheck ./...
+      - name: Scan examples/end2end-example/webapp-blackjack
+        run: cd examples/end2end-example/webapp-blackjack && govulncheck ./...
+      - name: Scan tests/generate-vectors/bn254 (not in go.work)
+        run: cd tests/generate-vectors/bn254 && GOWORK=off govulncheck ./...
+      # The .go files here are deliberately invalid contracts, so no package
+      # loads and govulncheck cannot run in any mode. osv-scanner reads the
+      # go.mod alone, which has no dependencies today.
+      - name: Install osv-scanner
+        run: bash .github/scripts/install-osv-scanner.sh
+      - name: Scan conformance/negatives (go.mod only)
+        run: osv-scanner scan --lockfile conformance/negatives/go.mod
 
   # ---------------------------------------------------------------------------
   # Rust - cargo-audit (RustSec advisory DB). Default behaviour is to fail
@@ -134,6 +155,14 @@ jobs:
         run: cd examples/rust && cargo audit
       - name: Audit integration/rust
         run: cd integration/rust && cargo audit
+      - name: Audit examples/end2end-example/rust
+        run: cd examples/end2end-example/rust && cargo audit
+      - name: Audit conformance/anf-interpreter/drivers/rust
+        run: cd conformance/anf-interpreter/drivers/rust && cargo audit
+      - name: Audit conformance/sdk-output/tools/rs-sdk-tool
+        run: cd conformance/sdk-output/tools/rs-sdk-tool && cargo audit
+      - name: Audit tests/vectors/sp1/fri/evm-guest/regen
+        run: cd tests/vectors/sp1/fri/evm-guest/regen && cargo audit
 
   # ---------------------------------------------------------------------------
   # Python - pip-audit (PyPA). Runs against every requirements / pyproject
@@ -204,12 +233,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install osv-scanner
-        run: |
-          curl -fsSL -o osv-scanner \
-            https://github.com/google/osv-scanner/releases/download/v2.3.8/osv-scanner_linux_amd64
-          chmod +x osv-scanner
-          sudo mv osv-scanner /usr/local/bin/osv-scanner
-          osv-scanner --version
+        run: bash .github/scripts/install-osv-scanner.sh
       - name: Scan compilers/java
         run: osv-scanner scan --lockfile compilers/java/gradle.lockfile
       - name: Scan packages/runar-java
@@ -327,3 +351,5 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Audit TS/JS dependencies against the reviewed baseline
         run: node scripts/check-ts-advisories.mjs
+      - name: Audit conformance (npm, outside the pnpm workspace)
+        run: cd conformance && npm audit --package-lock-only --audit-level=high

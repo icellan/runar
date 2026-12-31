@@ -15,7 +15,13 @@ RSpec.describe ConvergenceProof do
     r_a = ec_mul_gen(t + o_a)
     r_b = ec_mul_gen(t + o_b)
 
-    c = ConvergenceProof.new(r_a, r_b)
-    expect { c.prove_convergence(delta_o) }.not_to raise_error
+    c = ConvergenceProof.new(r_a, r_b, mock_pub_key)
+    expect { c.prove_convergence(mock_sig, delta_o) }.not_to raise_error
+  end
+
+  it 'rejects a signature by another key, with the valid delta (F-0201)' do
+    c = ConvergenceProof.new(ec_mul_gen(142), ec_mul_gen(79), mock_pub_key)
+    expect { c.prove_convergence(Runar::TestKeys::BOB.test_sig, 63) }
+      .to raise_error(RuntimeError, 'runar: assertion failed')
   end
 end

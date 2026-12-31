@@ -1,5 +1,7 @@
-#[path = "ShiftOps.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "ShiftOps.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

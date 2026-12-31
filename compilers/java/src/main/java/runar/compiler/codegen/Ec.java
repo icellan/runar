@@ -539,6 +539,26 @@ public final class Ec {
         });
     }
 
+    /**
+     * F-0044 — gate the Point on TOS, aborting form: 64 bytes, {@code x < p} and {@code y < p}.
+     * Checks a copy, so the point stays in place for the caller.
+     *
+     * <p>For {@code ecEncodeCompressed}, which works on the raw bytes. Width alone left one
+     * point with several accepted encodings: p is odd, so (x, y + p) compressed to
+     * the key of -P, and (x + p, y) gave a key that is no field element at all. A
+     * nullifier or key-hash check could be passed twice with one point. The point
+     * at infinity (64 zero bytes) passes: {@code 0 < p}. There is no on-curve check here;
+     * {@code ecOnCurve} is that check.
+     */
+    private static void emitPointCanonVerify(Consumer<StackOp> emit) {
+        ECTracker t = new ECTracker(List.of("_pt"), emit);
+        t.copyToTop("_pt", "_pcv");
+        decomposePoint(t, "_pcv", "_pcv_x", "_pcv_y");
+        emitCoordCanonVerify(t, "_pcv_x", "_pcv_y");
+        t.drop();
+        t.drop();
+    }
+
     private static void affineAdd(ECTracker t) {
         // The chord slope s = (qy - py) / (qx - px) is undefined when P == Q:
         // the denominator is zero and the correct slope is the TANGENT,
@@ -1359,7 +1379,8 @@ public final class Ec {
         // (a P2PKH address, a commitment) became forgeable between the two
         // spellings. Two independent fixes, both kept: the width is verified, and
         // the parity byte is read from offset 31 of y whatever the caller sent.
-        emitPointLenVerify(emit, 64);
+        // F-0044: the coordinates are verified too, by the same gate.
+        emitPointCanonVerify(emit);
         // Split at 32: [x_bytes, y_bytes]
         emit.accept(new PushOp(PushValue.of(32)));
         emit.accept(new OpcodeOp("OP_SPLIT"));
@@ -1449,27 +1470,21 @@ public final class Ec {
         // CL-BUG-095: a 32-byte blob used to SUCCEED here and return itself as x —
         // the split at 32 left an empty tail that `drop` happily removed. ecPointY
         // on the identical input already aborted, which is how the hole survived: a
-        // short point looked "already rejected".
-        emitPointLenVerify(emit, 64);
-        emit.accept(new PushOp(PushValue.of(32)));
-        emit.accept(new OpcodeOp("OP_SPLIT"));
-        emit.accept(new DropOp());
-        emitReverse32(emit);
-        emit.accept(new PushOp(PushValue.ofHex("00")));
-        emit.accept(new OpcodeOp("OP_CAT"));
-        emit.accept(new OpcodeOp("OP_BIN2NUM"));
+        // short point looked "already rejected". decomposePoint gates the width.
+        // F-0044: both coordinates must be below p, also the one that is dropped.
+        ECTracker t = new ECTracker(List.of("_pt"), emit);
+        decomposePoint(t, "_pt", "_x", "_y");
+        emitCoordCanonVerify(t, "_x", "_y");
+        t.drop();
     }
 
     public static void emitEcPointY(Consumer<StackOp> emit) {
-        emitPointLenVerify(emit, 64);
-        emit.accept(new PushOp(PushValue.of(32)));
-        emit.accept(new OpcodeOp("OP_SPLIT"));
-        emit.accept(new SwapOp());
-        emit.accept(new DropOp());
-        emitReverse32(emit);
-        emit.accept(new PushOp(PushValue.ofHex("00")));
-        emit.accept(new OpcodeOp("OP_CAT"));
-        emit.accept(new OpcodeOp("OP_BIN2NUM"));
+        // The same gates as emitEcPointX.
+        ECTracker t = new ECTracker(List.of("_pt"), emit);
+        decomposePoint(t, "_pt", "_x", "_y");
+        emitCoordCanonVerify(t, "_x", "_y");
+        t.swap();
+        t.drop();
     }
 
     // ==================================================================

@@ -20,8 +20,10 @@ use runar_compiler_rust::compile_from_source_str;
 // assigned bare `&str` to `ByteString` / `PubKey` (both `Vec<u8>` here), so
 // this file was not valid Rust and could only ever be fed to the compiler as a
 // string — the Rust type checker never saw it.
-#[path = "TicTacToe.v2.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "TicTacToe.v2.runar.rs"]
+    mod contract;
+}
 
 const V1_SOURCE: &str = include_str!("TicTacToe.runar.rs");
 const V2_SOURCE: &str = include_str!("TicTacToe.v2.runar.rs");

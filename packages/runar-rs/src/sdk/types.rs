@@ -84,10 +84,10 @@ pub struct Utxo {
 pub struct DeployOptions {
     pub satoshis: i64,
     pub change_address: Option<String>,
-    /// Signer for the P2PKH funding inputs (issue #134). When the funding UTXOs
-    /// are owned by a different key than the connected deploy signer, set this
-    /// so the funding inputs are signed by their real owner. `None` → the
-    /// connected signer (zero behaviour change).
+    /// The signer whose coins fund the deploy (issue #134). The SDK looks up the
+    /// funding UTXOs at this signer's address and signs those inputs with it.
+    /// `change_address` is then required: the SDK does not guess who gets the
+    /// change (F-0072). `None` → the connected signer.
     pub funding_signer: Option<FundingSigner>,
     /// Builtins the caller accepts despite the compiler not claiming they are
     /// sound (R-062). Required — naming each one — when the artifact declares
@@ -150,11 +150,13 @@ pub struct CallOptions {
     /// returns an error rather than silently sweeping the wallet. `None` → no
     /// cap.
     pub max_funding_inputs: Option<usize>,
-    /// Signer for the P2PKH funding (and terminal fee) inputs (issue #134).
-    /// When the funding/fee UTXOs are owned by a different key than the
-    /// connected method signer, set this so those inputs are signed by their
-    /// real owner. The method's own `Sig` args are still signed by the
-    /// connected signer. `None` → the connected signer (zero behaviour change).
+    /// The signer whose coins fund the call (issue #134). The SDK looks up the
+    /// funding UTXOs at this signer's address and signs those inputs (and
+    /// `fee_utxo`) with it. `change_address` is then required, unless
+    /// `terminal_outputs` is set: that call has no change output (F-0072). The
+    /// covenant of a stateful method pays the change to that address too, so
+    /// `change_pub_key` is not needed. The method's own `Sig` args are still
+    /// signed by the connected signer. `None` → the connected signer.
     pub funding_signer: Option<FundingSigner>,
     /// A single plain P2PKH UTXO added to a TERMINAL call tx purely to pay the
     /// miner fee (issue #118). A true terminal method pays out the full contract
@@ -165,6 +167,12 @@ pub struct CallOptions {
     /// `funding_signer` ?? the connected signer. The covenant's output
     /// assertions are untouched — only the input side grows.
     pub fee_utxo: Option<Utxo>,
+    /// F-0071: a call with `terminal_outputs` has no change output, so all input
+    /// value above the outputs is miner fee. The call is refused when that fee
+    /// is above max(50,000 sats, 10 * the fee estimate at the provider's rate,
+    /// or at 100 sat/KB if that is higher). Set this to pay such a fee on
+    /// purpose.
+    pub allow_high_fee: bool,
 }
 
 /// A data output entry — hex-encoded script + satoshis — for the
@@ -248,6 +256,15 @@ pub struct RunarArtifact {
     /// refuses a wrong-length value. Absent on artifacts without PQ keys.
     #[serde(default)]
     pub pq_pub_key_params: Option<Vec<PqPubKeyParam>>,
+    /// F-0204: which part of the locking script each Sig and SigHashPreimage
+    /// param is checked against. Absent in artifacts written before the field
+    /// existed; `call` and `prepare_call` then infer it as before.
+    #[serde(default)]
+    pub script_code_params: Option<Vec<ScriptCodeParam>>,
+    /// F-0204: for a method whose Sig params cover different parts, the Sig
+    /// params that one path checks together.
+    #[serde(default)]
+    pub script_code_paths: Option<Vec<ScriptCodePath>>,
     /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
     #[serde(default)]
     pub lean_certificate: Option<LeanCertificate>,
@@ -265,6 +282,25 @@ pub struct LeanCertificate {
     pub native_decide_in_tcb: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_sha256: Option<String>,
+}
+
+/// One entry of `RunarArtifact::script_code_params`: `separator` is the
+/// position in `code_separator_indices` of the last OP_CODESEPARATOR executed
+/// before the check of `param`, -1 when none was (the whole script), -2 when
+/// the param is checked against more than one part (no single digest covers it).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct ScriptCodeParam {
+    pub method: String,
+    pub param: String,
+    pub separator: i64,
+}
+
+/// One entry of `RunarArtifact::script_code_paths`. Empty `params`: which Sigs
+/// are checked together is not known.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct ScriptCodePath {
+    pub method: String,
+    pub params: Vec<String>,
 }
 
 /// One entry of `RunarArtifact::pq_pub_key_params` (PQ-F1): `index` is the
@@ -760,10 +796,12 @@ pub struct PreparedCall {
     /// 0x43, is the default for a mutate-only method) the digest is recomputed
     /// over the same transaction under ALL|FORKID and `preimage` cannot be used
     /// to reproduce it. The two are equal only when the covenant preimage is
-    /// itself ALL|FORKID.
+    /// itself ALL|FORKID and starts after the same OP_CODESEPARATOR as the
+    /// Sig's script part (F-0204, artifact `script_code_params`).
     /// F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
     /// digest for the method's Sig(s), or "" when the method executes an
-    /// OP_CODESEPARATOR (subscript unknown; fail closed) or has no Sig.
+    /// OP_CODESEPARATOR and the artifact does not record the script part
+    /// (subscript unknown; fail closed) or has no Sig.
     pub sighash: String,
     /// Full BIP-143 preimage (hex).
     pub preimage: String,
@@ -797,6 +835,9 @@ pub struct PreparedCall {
     pub(crate) has_multi_output: bool,
     pub(crate) contract_outputs: Vec<ContractOutputEntry>,
     pub(crate) code_sep_idx: i64,
+    /// Like `code_sep_idx`, for the script part the user Sigs cover (-1 = the
+    /// whole script).
+    pub(crate) sig_sep_idx: i64,
     /// Pre-resolved intent-intrinsic witness hex (PUSHDATA-encoded
     /// `_prevOutScript_*` followed by `_serialisedOutputs`, ABI order).
     /// Empty when the method has no auto-injected intent params.

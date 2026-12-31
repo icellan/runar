@@ -132,9 +132,9 @@ RSpec.describe 'Auction' do # rubocop:disable RSpec/DescribeClass
 
     # locktime is set so the ONLY reason for rejection is the wrong signer, not
     # an unsatisfied deadline.
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: auctioneer_wallet[:signer]) do |signer|
       contract.call(
-        'close', [nil], provider, wrong_wallet[:signer],
+        'close', [nil], provider, signer,
         Runar::SDK::CallOptions.new(locktime: 1)
       )
     end

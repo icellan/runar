@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -78,7 +79,7 @@ type WalletProviderOptions struct {
 	OverlayUrl    string // optional
 	OverlayTopics []string
 	Network       string  // "mainnet" or "testnet"
-	FeeRate       float64 // default 100
+	FeeRate       float64 // sat/KB; 0 means not set and gives 100
 	// ArcTimeout bounds the ARC broadcast HTTP request (N-040). Without it, a
 	// hung ARC deployment (accepts the connection, never responds) blocks
 	// Broadcast forever. Default: 30s.
@@ -164,9 +165,13 @@ func (p *WalletProvider) GetNetwork() string {
 	return p.network
 }
 
-// GetFeeRate returns the configured fee rate in satoshis per KB.
+// GetFeeRate returns the configured fee rate in satoshis per KB, rounded up. A
+// negative, NaN or infinite rate is an error.
 func (p *WalletProvider) GetFeeRate() (int64, error) {
-	return int64(p.feeRate), nil
+	if !(p.feeRate >= 0 && p.feeRate < math.MaxInt64) {
+		return 0, fmt.Errorf("WalletProvider: invalid fee rate %v: expected a finite non-negative number of sats/KB", p.feeRate)
+	}
+	return int64(math.Ceil(p.feeRate)), nil
 }
 
 // GetUtxos returns spendable P2PKH UTXOs from the wallet that match the
@@ -378,13 +383,36 @@ func (p *WalletProvider) GetContractUtxo(scriptHash string) (*UTXO, error) {
 	return nil, nil
 }
 
+// verifyRawTxTxid refuses rawHex unless it is non-empty hex whose reversed
+// double SHA-256 is txid (F-0584). The overlay service is untrusted, and the
+// cache can be filled by a path that did not check.
+func verifyRawTxTxid(txid, rawHex string) error {
+	raw, err := hex.DecodeString(rawHex)
+	if err != nil || len(raw) == 0 {
+		return fmt.Errorf("the bytes held for transaction %s are not a non-empty hex string", txid)
+	}
+	first := sha256.Sum256(raw)
+	second := sha256.Sum256(first[:])
+	for i, j := 0, len(second)-1; i < j; i, j = i+1, j-1 {
+		second[i], second[j] = second[j], second[i]
+	}
+	if got := hex.EncodeToString(second[:]); got != strings.ToLower(txid) {
+		return fmt.Errorf("txid mismatch: the bytes hash to %s, requested %s", got, txid)
+	}
+	return nil
+}
+
 // GetRawTransaction returns the raw hex of a transaction. Checks the local
-// cache first, then the overlay service.
+// cache first, then the overlay service. Bytes from either must hash to txid
+// (F-0584); an overlay failure other than a 404 is reported as what it is.
 func (p *WalletProvider) GetRawTransaction(txid string) (string, error) {
 	p.mu.Lock()
 	cached, ok := p.txCache[txid]
 	p.mu.Unlock()
 	if ok {
+		if err := verifyRawTxTxid(txid, cached); err != nil {
+			return "", fmt.Errorf("WalletProvider.GetRawTransaction: cached tx: %w", err)
+		}
 		return cached, nil
 	}
 
@@ -392,18 +420,26 @@ func (p *WalletProvider) GetRawTransaction(txid string) (string, error) {
 	if p.overlayUrl != "" {
 		url := strings.TrimRight(p.overlayUrl, "/") + "/api/tx/" + txid + "/hex"
 		resp, err := p.client.Get(url)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				body, err := io.ReadAll(resp.Body)
-				if err == nil {
-					rawHex := strings.TrimSpace(string(body))
-					p.mu.Lock()
-					p.txCache[txid] = rawHex
-					p.mu.Unlock()
-					return rawHex, nil
-				}
+		if err != nil {
+			return "", fmt.Errorf("WalletProvider.GetRawTransaction: overlay request failed: %w", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return "", fmt.Errorf("WalletProvider.GetRawTransaction: reading the overlay response: %w", err)
 			}
+			rawHex := strings.TrimSpace(string(body))
+			if err := verifyRawTxTxid(txid, rawHex); err != nil {
+				return "", fmt.Errorf("WalletProvider.GetRawTransaction: overlay answer: %w", err)
+			}
+			p.mu.Lock()
+			p.txCache[txid] = rawHex
+			p.mu.Unlock()
+			return rawHex, nil
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			return "", fmt.Errorf("WalletProvider.GetRawTransaction: overlay returned HTTP %d for transaction %s", resp.StatusCode, txid)
 		}
 	}
 

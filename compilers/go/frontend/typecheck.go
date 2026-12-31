@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/icellan/runar/compilers/go/codegen"
+	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // ---------------------------------------------------------------------------
@@ -37,12 +38,12 @@ func TypeCheck(contract *ContractNode) *TypeCheckResult {
 // TypeCheckOptions carries facts from outside the source that a typecheck
 // rule depends on. The zero value is the fail-closed default.
 type TypeCheckOptions struct {
-	// Groth16WAStatementPinned is true when the vk.json the contract will be
-	// compiled with (CompileOptions.Groth16WAVKey / --groth16-wa-vk) pins at
-	// least one public-input slot with pinnedPublicInputs. A caller with no
-	// vk.json in hand (runar.CompileCheck) leaves it false, so a method whose
-	// statement is bound only by the vk.json is refused there.
-	Groth16WAStatementPinned bool
+	// Groth16WAPinnedSlots holds the public-input slots that the vk.json the
+	// contract will be compiled with (CompileOptions.Groth16WAVKey /
+	// --groth16-wa-vk) pins with pinnedPublicInputs. A caller with no vk.json
+	// in hand (runar.CompileCheck) leaves it empty, so a method that needs
+	// those pins to bind its statement is refused there.
+	Groth16WAPinnedSlots [5]bool
 }
 
 // TypeCheckWithOptions is TypeCheck with the caller's TypeCheckOptions.
@@ -59,7 +60,7 @@ func TypeCheckWithOptions(contract *ContractNode, opts TypeCheckOptions) *TypeCh
 	}
 	checker.errors = append(checker.errors, checkPreimageCheckedOnEveryPath(contract)...)
 	checker.errors = append(checker.errors, checkExtractorsReadCheckedPreimages(contract)...)
-	checker.errors = append(checker.errors, checkGroth16WAStatementBound(contract, opts.Groth16WAStatementPinned)...)
+	checker.errors = append(checker.errors, checkGroth16WAStatementBound(contract, opts.Groth16WAPinnedSlots)...)
 
 	return &TypeCheckResult{
 		Contract: contract,
@@ -294,8 +295,9 @@ const InvalidAssignmentTarget = "Invalid assignment target: only a local variabl
 // An index chain is an element only while it stays inside the root property's
 // declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D `arr` indexes a
 // bigint, which is not an lvalue, and was lowered as a read the same way.
-// Refused here when the root is a FixedArray property; any other index root
-// keeps the validator's N-002 diagnostic.
+// A byte `b[i]` of a ByteString is not an lvalue either (F-1420). For `=` and
+// `op=` the validator refuses every root that is not a FixedArray property
+// first (N-002); `++` and `--` are refused here.
 func (tc *typeChecker) refuseNonLvalueWrite(target Expression) {
 	switch t := target.(type) {
 	case IndexAccessExpr:
@@ -309,17 +311,16 @@ func (tc *typeChecker) refuseNonLvalueWrite(target Expression) {
 			depth++
 			root = ia.Object
 		}
-		pa, ok := root.(PropertyAccessExpr)
-		if !ok {
-			return
+		typ := ""
+		if pa, ok := root.(PropertyAccessExpr); ok {
+			typ = tc.propTypes[pa.Property]
 		}
-		typ := tc.propTypes[pa.Property]
 		nesting := 0
 		for strings.HasSuffix(typ, "[]") {
 			nesting++
 			typ = strings.TrimSuffix(typ, "[]")
 		}
-		if nesting > 0 && depth > nesting {
+		if nesting == 0 || depth > nesting {
 			tc.addError(InvalidAssignmentTarget)
 		}
 		return
@@ -507,26 +508,60 @@ func IsByteStringFamilyType(t string) bool { return isByteFamily(t) }
 // Type environment
 // ---------------------------------------------------------------------------
 
+// A pass types the locals assigned so far, so only a copy that comes before
+// the assignment costs another. The cap keeps checking linear in source size.
+const maxTypingPasses = 16
+
 type typeEnv struct {
 	scopes []map[string]string
+	// ordinals: per scope, the empty-array declarations by their ordinal in the
+	// body. learned maps an ordinal to the type a later assignment gave.
+	ordinals    []map[string]int
+	nextOrdinal int
+	learned     map[int]string
 }
 
 func newTypeEnv() *typeEnv {
-	return &typeEnv{scopes: []map[string]string{make(map[string]string)}}
+	return &typeEnv{
+		scopes:   []map[string]string{make(map[string]string)},
+		ordinals: []map[string]int{make(map[string]int)},
+		learned:  make(map[int]string),
+	}
 }
 
 func (e *typeEnv) pushScope() {
 	e.scopes = append(e.scopes, make(map[string]string))
+	e.ordinals = append(e.ordinals, make(map[string]int))
 }
 
 func (e *typeEnv) popScope() {
 	if len(e.scopes) > 0 {
 		e.scopes = e.scopes[:len(e.scopes)-1]
+		e.ordinals = e.ordinals[:len(e.ordinals)-1]
 	}
 }
 
 func (e *typeEnv) define(name, typ string) {
 	e.scopes[len(e.scopes)-1][name] = typ
+	delete(e.ordinals[len(e.ordinals)-1], name)
+}
+
+// declare binds a declaration with no annotation. An empty array takes the type
+// an earlier pass saw assigned to it. Every declaration takes an ordinal, so
+// that what one initializer types as does not renumber the others.
+func (e *typeEnv) declare(name, initType string) {
+	ordinal := e.nextOrdinal
+	e.nextOrdinal++
+	if initType != "<unknown>[]" {
+		e.define(name, initType)
+		return
+	}
+	typ, ok := e.learned[ordinal]
+	if !ok {
+		typ = initType
+	}
+	e.define(name, typ)
+	e.ordinals[len(e.ordinals)-1][name] = ordinal
 }
 
 func (e *typeEnv) lookup(name string) (string, bool) {
@@ -536,6 +571,16 @@ func (e *typeEnv) lookup(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// update retypes name in the scope that binds it.
+func (e *typeEnv) update(name, typ string) {
+	if i := e.scopeIndexOf(name); i >= 0 {
+		e.scopes[i][name] = typ
+		if ordinal, ok := e.ordinals[i][name]; ok {
+			e.learned[ordinal] = typ
+		}
+	}
 }
 
 // scopeIndexOf returns the index of the innermost scope binding name, or -1.
@@ -1053,22 +1098,48 @@ func (tc *typeChecker) checkConstructor() {
 }
 
 func (tc *typeChecker) checkMethod(method MethodNode) {
-	env := newTypeEnv()
-
 	// Set current method location for diagnostics
 	tc.currentMethodLoc = &method.SourceLocation
 	tc.currentMethod = &method
 
-	// Reset affine tracking for this method
-	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string][]string)
-
-	for _, param := range method.Params {
-		env.define(param.Name, typeNodeToString(param.Type))
+	// `let p = []` takes its element type from a later assignment. A use may
+	// come before that assignment in the text and after it at run time (a loop),
+	// so the body is checked again with the types the pass learned, until it
+	// learns none. Loops are not re-checked on their own: that is exponential
+	// in their nesting depth.
+	learned := make(map[int]string)
+	errorCount := len(tc.errors)
+	sinkCount := 0
+	if tc.returnTypeSink != nil {
+		sinkCount = len(*tc.returnTypeSink)
 	}
+	for pass := 1; ; pass++ {
+		known := len(learned)
+		env := newTypeEnv()
+		env.learned = learned
 
-	tc.currentReturnTypes = nil
-	tc.checkStatements(method.Body, env)
+		// Reset affine tracking for this method
+		tc.consumedValues = make(map[string]bool)
+		tc.affineAliases = make(map[string][]string)
+
+		for _, param := range method.Params {
+			env.define(param.Name, typeNodeToString(param.Type))
+		}
+
+		tc.currentReturnTypes = nil
+		tc.checkStatements(method.Body, env)
+		if len(learned) == known {
+			break
+		}
+		if pass == maxTypingPasses {
+			tc.addErrorWithLoc("Method '"+method.Name+"': too many empty arrays are copied before they are assigned; assign each before it is copied", &method.SourceLocation)
+			break
+		}
+		tc.errors = tc.errors[:errorCount]
+		if tc.returnTypeSink != nil {
+			*tc.returnTypeSink = (*tc.returnTypeSink)[:sinkCount]
+		}
+	}
 
 	// D12 FE-F4: an undeclared private return type is inferred by unifying the
 	// returned values. Values that do not unify used to be typed by the FIRST
@@ -1186,6 +1257,8 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 				tc.addError(DroppedContinuationMessage(method.Name))
 			case VerdictDeadWrite:
 				tc.addError(DeadStateWriteMessage(method.Name))
+			case VerdictUnboundOutput:
+				tc.addError(UnboundOutputMessage(method.Name))
 			}
 		}
 	}
@@ -1197,6 +1270,13 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 	if tc.contract != nil && method.Visibility == "public" &&
 		ContractReadsLocktime(tc.contract) && HasUnpinnedLocktimeGate(tc.contract, method) {
 		tc.addError(LocktimeDomainMessage(method.Name))
+	}
+	// A bare super(...) is the base-constructor call in every lowerer, so a
+	// method of that name never ran and its assert was dropped. Refused here,
+	// not in the validator, so that D26 above is still reported with it.
+	if method.Name == "super" {
+		tc.addError("a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " +
+			"the method, so the checks in it would be dropped. Rename the method")
 	}
 	// currentBlockHeight() pins itself below 500000000, so a timestamp-domain
 	// lower bound on it can never pass (locktime_domain.go).
@@ -1230,7 +1310,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 			env.define(s.Name, declType)
 		} else {
 			declType = initType
-			env.define(s.Name, initType)
+			env.declare(s.Name, initType)
 		}
 		// Record affine alias when the new local is affine-typed and
 		// its initializer is itself an affine origin (param or
@@ -1261,6 +1341,10 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		valueType := tc.inferExprType(s.Value, env)
 		if !isSubtype(valueType, targetType) {
 			tc.addError(fmt.Sprintf("type '%s' is not assignable to type '%s'", valueType, targetType))
+		}
+		// `let p = []` has no element type until an array is assigned to it.
+		if id, ok := s.Target.(Identifier); ok && targetType == "<unknown>[]" && valueType != "<unknown>[]" && strings.HasSuffix(valueType, "[]") {
+			env.update(id.Name, valueType)
 		}
 
 	case IfStmt:
@@ -1535,6 +1619,15 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 		}
 		if strings.HasSuffix(objType, "[]") {
 			return objType[:len(objType)-2]
+		}
+		// F-1420: `b[i]` is the unsigned value of the byte at `i`.
+		if isByteFamily(objType) {
+			return "bigint"
+		}
+		// Only a ByteString and a FixedArray have elements: `n[0n]` split the
+		// bytes of a number, and `this[0]` those of an empty placeholder.
+		if objType != "<unknown>" {
+			tc.addError(fmt.Sprintf("Cannot index a value of type '%s'", objType))
 		}
 		return "<unknown>"
 
@@ -1858,8 +1951,12 @@ func (tc *typeChecker) checkOutputIntrinsicArgs(name string, args []Expression, 
 }
 
 func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
-	// super() call
+	// super() call in constructor
 	if id, ok := e.Callee.(Identifier); ok && id.Name == "super" {
+		if tc.currentMethod != nil {
+			tc.addError(fmt.Sprintf("super() is only valid in a constructor; method '%s' calls it. In a method its arguments "+
+				"would be evaluated and dropped. Remove the call", tc.currentMethod.Name))
+		}
 		for _, arg := range e.Args {
 			tc.inferExprType(arg, env)
 		}
@@ -1883,13 +1980,26 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 			}
 			return "void"
 		}
+		// F-0029: a bare call that lowering would hand to a private method named
+		// exactly like a built-in (same argument count, not an intrinsic
+		// lowering takes first) would replace the built-in, so refuse it. A count
+		// mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+		// own method and stays legal.
+		if _, ok := ir.BuiltinArity[id.Name]; (ok || id.Name == "merkleRootPoseidon2KB") && !ltLowersAsIntrinsic(id.Name, e.Args) {
+			for _, m := range tc.contract.Methods {
+				if m.Visibility == "private" && m.Name == id.Name && len(m.Params) == len(e.Args) {
+					tc.addError(fmt.Sprintf("Private method '%s' is named like a built-in function, so the call to '%s' is ambiguous; rename the method.", id.Name, id.Name))
+					break
+				}
+			}
+		}
 		// GK-BUG-006: the raw witness-assisted Groth16 marker is a compile
 		// error. Stack lowering refuses it too, for --ir input.
 		if id.Name == "assertGroth16WitnessAssisted" {
 			tc.addError("assertGroth16WitnessAssisted() is refused: the raw witness-assisted Groth16 verifier never " +
 				"sees the public inputs, so it accepts an honest proof of any statement the spender chooses (GK-BUG-006). " +
 				"Call assertGroth16WitnessAssistedWithMSM() instead and bind the statement with pinnedPublicInputs in the " +
-				"vk.json or groth16PublicInput(i) assertions in the method body")
+				"vk.json or groth16PublicInput(i) assertions in the method body, for slots 0, 2 and 3")
 			for _, arg := range e.Args {
 				tc.inferExprType(arg, env)
 			}
@@ -1942,7 +2052,7 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 		// function" error.
 		if id.Name == "groth16Verify" {
 			tc.addError("groth16Verify() is not a lowerable builtin — use bn254MultiPairing4() with explicit proof preparation, " +
-				"or open the method body with assertGroth16WitnessAssistedWithMSM(), bind the statement with groth16PublicInput(i) " +
+				"or open the method body with assertGroth16WitnessAssistedWithMSM(), bind slots 0, 2 and 3 with groth16PublicInput(i) " +
 				"assertions or vk.json pinnedPublicInputs, and compile with CompileOptions.Groth16WAVKey set. " +
 				"See integration/go/contracts/Groth16Verifier.runar.go and RollupGroth16WAMSM.runar.go for reference patterns.")
 			for _, arg := range e.Args {
@@ -2044,6 +2154,10 @@ func (tc *typeChecker) checkCallArgs(funcName string, sig funcSig, args []Expres
 		}
 		if len(args) >= 2 {
 			tc.inferExprType(args[1], env)
+			// F-0484: the message is not compiled, so a check written here would be lost.
+			if _, ok := args[1].(ByteStringLiteral); !ok {
+				tc.addError("assert() message must be a string literal")
+			}
 		}
 		return sig.returnType
 	}
@@ -2421,6 +2535,7 @@ func loopMayRunTwice(s ForStmt) bool {
 // accesses use a "prop:<name>" namespace. Returns "" when the
 // expression has no traceable affine origin.
 func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
+	expr = bareThisAsProperty(expr)
 	if id, ok := expr.(Identifier); ok {
 		// Reached only for an identifier with no recorded alias (F-0129:
 		// aliased identifiers resolve through affineOriginsOfExpr first).
@@ -2433,6 +2548,19 @@ func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 		return "prop:" + pa.Property
 	}
 	return ""
+}
+
+// bareThisAsProperty turns a member read of the name `this` into the property
+// access it denotes (F-0254). On surfaces whose receiver is spelled
+// differently, a scalar `this.x` is a MemberExpr, yet lowering reads the same
+// property, so the affine rule must see one origin for both spellings.
+func bareThisAsProperty(expr Expression) Expression {
+	if m, ok := expr.(MemberExpr); ok {
+		if id, ok := m.Object.(Identifier); ok && id.Name == "this" {
+			return PropertyAccessExpr{Property: m.Property}
+		}
+	}
+	return expr
 }
 
 // snapshotAffineAliases copies the alias map (F-0129). Aliases follow
@@ -2462,7 +2590,7 @@ func (tc *typeChecker) snapshotAffineAliases() map[string][]string {
 // Anything else carries none. Mirrors affineOriginsOfExpr in the TS
 // reference 03-typecheck.ts.
 func (tc *typeChecker) affineOriginsOfExpr(expr Expression, env *typeEnv) []string {
-	switch e := expr.(type) {
+	switch e := bareThisAsProperty(expr).(type) {
 	case Identifier:
 		if aliased, exists := tc.affineAliases[e.Name]; exists {
 			return append([]string(nil), aliased...)

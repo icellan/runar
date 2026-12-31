@@ -778,8 +778,9 @@ module RunarCompiler
       # bn254_g1_affine_add returns (-(px+qx), -py) -- ON the curve and NOT
       # P + Q, so assert(bn254G1OnCurve(r)) cannot catch it. Fail closed
       # instead. The condition is (py + qy mod p != 0) OR (px == qx), so
-      # general addition, doubling, P == -Q and all-zero operands keep their
-      # answers. Builtin entry point only: the Groth16 MSM path keeps its bytes.
+      # general addition, doubling and P == -Q keep their answers. O + Q and
+      # Q + O pass too (y == 0 only at O) and bn254_g1_save_identity_sum answers
+      # them. Builtin entry point only: the Groth16 MSM path keeps its bytes.
       #
       # Byte-identical to `bn254G1OmegaCollisionVerify` in
       # compilers/go/codegen/bn254.go.
@@ -815,6 +816,62 @@ module RunarCompiler
         t.to_top("_notinf")
         t.raw_block(%w[ry _notinf], "ry",
                     ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_MUL")) })
+      end
+
+      # F-0084: the point at infinity as an OPERAND of the bn254G1Add builtin.
+      # Reads px/py/qx/qy WITHOUT consuming them. Runs after the infinity flag and
+      # before the affine add, which consumes them.
+      #
+      # O is the all-zero blob, and this codegen produces it itself (P + (-P), and
+      # bn254G1ScalarMul for k = 0 mod r). The unified slope has no case for it: O + Q
+      # gave a point that is not on the curve. The coordinates of O are 0, so when an
+      # operand is O the plain integer sum (px + qx, py + qy) IS the other operand,
+      # already in [0, p); O + O gives O.
+      #
+      # _bothfin = (px OR py) AND (qx OR qy); _idx and _idy hold that sum if
+      # _bothfin is 0, else 0; _notinf is ANDed with _bothfin, so the infinity mask
+      # drops the slope result and exactly one term is nonzero.
+      #
+      # Builtin entry point only: the Groth16 MSM path keeps its bytes.
+      # Byte-identical to `bn254G1SaveIdentitySum` in compilers/go/codegen/bn254.go.
+      #
+      # @param t [BN254Tracker]
+      def self.bn254_g1_save_identity_sum(t)
+        t.copy_to_top("px", "_id_px")
+        t.copy_to_top("py", "_id_py")
+        t.raw_block(%w[_id_px _id_py], "_pfin", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_BOOLOR")) })
+        t.copy_to_top("qx", "_id_qx")
+        t.copy_to_top("qy", "_id_qy")
+        t.raw_block(%w[_id_qx _id_qy], "_qfin", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_BOOLOR")) })
+        t.raw_block(%w[_pfin _qfin], "_bothfin", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_BOOLAND")) })
+        [%w[px qx _idx], %w[py qy _idy]].each do |p_name, q_name, result_name|
+          t.copy_to_top(p_name, "_id_p")
+          t.copy_to_top(q_name, "_id_q")
+          t.raw_block(%w[_id_p _id_q], "_id_sum", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_ADD")) })
+          t.copy_to_top("_bothfin", "_id_bf")
+          t.raw_block(%w[_id_sum _id_bf], result_name, lambda { |e|
+            e.call(make_stack_op(op: "opcode", code: "OP_NOT"))
+            e.call(make_stack_op(op: "opcode", code: "OP_MUL"))
+          })
+        end
+        t.to_top("_notinf")
+        t.to_top("_bothfin")
+        t.raw_block(%w[_notinf _bothfin], "_notinf", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_BOOLAND")) })
+      end
+
+      # Adds the values the identity sum saved to rx and ry, consuming them. Runs
+      # after the infinity mask. No reduction: one term of each sum is 0 and the other
+      # is in [0, p). Byte-identical to `bn254G1AddIdentitySum` in
+      # compilers/go/codegen/bn254.go.
+      #
+      # @param t [BN254Tracker]
+      def self.bn254_g1_add_identity_sum(t)
+        t.to_top("rx")
+        t.to_top("_idx")
+        t.raw_block(%w[rx _idx], "rx", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_ADD")) })
+        t.to_top("ry")
+        t.to_top("_idy")
+        t.raw_block(%w[ry _idy], "ry", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_ADD")) })
       end
 
       # @param t [BN254Tracker]
@@ -1309,7 +1366,44 @@ module RunarCompiler
         t.raw_block(%w[_cc_xok _cc_yok], "", and_verify)
       end
 
-      # Add two BN254 G1 points.
+      # F-0063, the BN254 twin of the R-157 gate on ecMul: the base point of the
+      # scalar ladder must be ON the curve or be the all-zero O. ABORTS otherwise.
+      # Reads both coordinates WITHOUT consuming them.
+      #
+      # The ladder computes ((k mod r) + 3r)*P, and +3r is a no-op only when ord(P)
+      # divides r. An off-curve P lies on another curve y^2 = x^3 + b', so the ladder
+      # returned a different point, and for P = (x, 0) it returned O for every k. O is
+      # exempt because the builtins produce it and it is not on the curve; k*O is O.
+      #
+      # The caller checks first that x and y are in [0, p), so x == 0 AND y == 0 is
+      # exactly the all-zero blob.
+      # Byte-identical to `bn254EmitPointGate` in compilers/go/codegen/bn254.go.
+      def self.bn254_emit_point_gate(t, x_name, y_name)
+        # lhs = y^2
+        t.copy_to_top(y_name, "_pg_y")
+        bn254_field_sqr(t, "_pg_y", "_pg_y2")
+        # rhs = x^3 + 3
+        t.copy_to_top(x_name, "_pg_x")
+        bn254_field_sqr(t, "_pg_x", "_pg_x2")
+        t.copy_to_top(x_name, "_pg_xc")
+        bn254_field_mul(t, "_pg_x2", "_pg_xc", "_pg_x3")
+        t.push_int("_pg_three", 3)
+        bn254_field_add(t, "_pg_x3", "_pg_three", "_pg_rhs")
+        t.raw_block(%w[_pg_y2 _pg_rhs], "_pg_on", ->(e) { e.call(make_stack_op(op: "opcode", code: "OP_NUMEQUAL")) })
+        # isO = NOT (x OR y)
+        t.copy_to_top(x_name, "_pg_xz")
+        t.copy_to_top(y_name, "_pg_yz")
+        t.raw_block(%w[_pg_xz _pg_yz], "_pg_isO", lambda { |e|
+          e.call(make_stack_op(op: "opcode", code: "OP_BOOLOR"))
+          e.call(make_stack_op(op: "opcode", code: "OP_NOT"))
+        })
+        t.raw_block(%w[_pg_on _pg_isO], "", lambda { |e|
+          e.call(make_stack_op(op: "opcode", code: "OP_BOOLOR"))
+          e.call(make_stack_op(op: "opcode", code: "OP_VERIFY"))
+        })
+      end
+
+      # Add two BN254 G1 points. The all-zero O is the identity.
       # Stack in: [point_a, point_b] (b on top)
       # Stack out: [result_point]
       #
@@ -1327,8 +1421,11 @@ module RunarCompiler
         # The flag must be computed BEFORE the add: bn254_g1_affine_add
         # consumes px/py/qx/qy.
         bn254_g1_infinity_flag(t)
+        # F-0084: an operand that is O gives the other operand.
+        bn254_g1_save_identity_sum(t)
         bn254_g1_affine_add(t)
         bn254_g1_mask_infinity(t)
+        bn254_g1_add_identity_sum(t)
         bn254_compose_point(t, "rx", "ry", "_result")
         t.pop_prime_cache
       end
@@ -1336,6 +1433,8 @@ module RunarCompiler
       # Scalar multiplication P * k on BN254 G1.
       # Stack in: [point, scalar] (scalar on top)
       # Stack out: [result_point]
+      #
+      # ABORTS unless the point is on the curve or is the all-zero O.
       #
       # Uses 255-iteration double-and-add with Jacobian coordinates.
       # k' = k + 3*r guarantees bit 255 is set (r is the curve order).
@@ -1378,6 +1477,8 @@ module RunarCompiler
         bn254_decompose_point(t, "_pt", "ax", "ay")
         # R-141: the ladder's base point must be canonical.
         bn254_emit_coord_canon_verify(t, "ax", "ay")
+        # F-0063: it must also be on the curve, or be O.
+        bn254_emit_point_gate(t, "ax", "ay")
 
         # Reduce first: the +3r trick below is only sound for k in [0, r-1],
         # and the scalar is caller input.

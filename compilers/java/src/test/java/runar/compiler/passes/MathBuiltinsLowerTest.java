@@ -304,11 +304,11 @@ class MathBuiltinsLowerTest {
     }
 
     /* ================================================================== */
-    /* gcd(a, b) — 256 iterations + final OP_DROP                          */
+    /* gcd(a, b) — 256 iterations + final OP_NOT OP_VERIFY (F-0049)        */
     /* ================================================================== */
 
     @Test
-    void gcdEmits256IterationsAndFinalDrop() {
+    void gcdEmits256IterationsAndFinalZeroCheck() {
         List<StackOp> ops = compileSingleCall(
             "Bigint r = gcd(this.a, this.b); assertThat(r >= Bigint.ZERO);"
         );
@@ -324,9 +324,12 @@ class MathBuiltinsLowerTest {
         // Both operands are abs'd up front: 2 OP_ABS at top level.
         assertEquals(2, countOpcode(ops, "OP_ABS"),
             "gcd must emit exactly 2 OP_ABS (one per operand)");
-        // Trailing drop.
-        long dropCount = ops.stream().filter(op -> op instanceof DropOp).count();
-        assertTrue(dropCount >= 1, "gcd must emit a final DROP for the trailing zero");
+        // The last round is followed by OP_NOT OP_VERIFY: abort unless the
+        // last remainder is zero.
+        int lastIf = -1;
+        for (int i = 0; i < ops.size(); i++) if (ops.get(i) instanceof IfOp) lastIf = i;
+        assertEquals("OP_NOT", ((OpcodeOp) ops.get(lastIf + 1)).code());
+        assertEquals("OP_VERIFY", ((OpcodeOp) ops.get(lastIf + 2)).code());
     }
 
     /* ================================================================== */

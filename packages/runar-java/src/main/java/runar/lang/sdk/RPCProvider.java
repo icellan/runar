@@ -5,8 +5,10 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 /**
  * Bitcoin-Core / SV-Node compatible JSON-RPC {@link Provider}. Parity with
@@ -93,6 +95,8 @@ public final class RPCProvider implements Provider {
                 "RPCProvider.listUtxos(" + address + ")"
             );
         }
+        // F-0198: only a bare P2PKH is funding.
+        utxos.removeIf(u -> !ScriptUtils.isBareP2PKHScript(u.scriptHex()));
         return utxos;
     }
 
@@ -197,7 +201,43 @@ public final class RPCProvider implements Provider {
     // JSON-RPC plumbing (package-private for tests)
     // ------------------------------------------------------------------
 
+    /** localhost, 127.0.0.0/8 or [::1], and an optional port. */
+    private static final Pattern LOOPBACK_AUTHORITY = Pattern.compile(
+        "(?:localhost|127(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}"
+            + "|\\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\\])(?::[0-9]*)?",
+        Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Refuses to send the user and password over plain http, which is not
+     * encrypted, to any host but a loopback one (F-0073). Everything before the
+     * first {@code /} counts as the host, so a {@code ?}, {@code #}, backslash
+     * or {@code @} in it cannot hide another host.
+     *
+     * <p>Not a {@link ProviderException}: {@link #getUtxo} reads some of those
+     * as "no such output".
+     */
+    private static void checkRpcUrl(String url, boolean hasCredentials) {
+        int i = url.indexOf("://");
+        String scheme = i < 0 ? "http" : url.substring(0, i).toLowerCase(Locale.ROOT);
+        String rest = i < 0 ? url : url.substring(i + 3);
+        int slash = rest.indexOf('/');
+        String authority = slash < 0 ? rest : rest.substring(0, slash);
+        if (authority.indexOf('@') >= 0) {
+            throw new IllegalArgumentException("RPCProvider: refusing a node URL with credentials in the URL; "
+                + "pass user and password to RPCProvider instead");
+        }
+        if (!scheme.equals("http") && !scheme.equals("https")) {
+            throw new IllegalArgumentException("RPCProvider: unsupported URL scheme '" + scheme
+                + "://' (only http:// and https:// are supported)");
+        }
+        if (scheme.equals("http") && hasCredentials && !LOOPBACK_AUTHORITY.matcher(authority).matches()) {
+            throw new IllegalArgumentException("RPCProvider: refusing to send RPC credentials over plaintext http to "
+                + "non-loopback host '" + authority + "'; use an https:// URL or tunnel the node to localhost");
+        }
+    }
+
     Object rpcCall(String method, List<?> params) {
+        checkRpcUrl(url, !user.isEmpty() || !pass.isEmpty());
         long id = rpcId.incrementAndGet();
         String body = encodeRpcRequest(id, method, params);
         Map<String, String> headers = new HashMap<>();

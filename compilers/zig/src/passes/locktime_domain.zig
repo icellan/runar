@@ -369,7 +369,7 @@ const lowerer_first = [_][]const u8{
 };
 
 /// True when the lowerer emits the intrinsic for this bare call, not a private helper.
-fn lowersAsIntrinsic(name: []const u8, args: []const Expression) bool {
+pub fn lowersAsIntrinsic(name: []const u8, args: []const Expression) bool {
     for (lowerer_first) |n| {
         if (!std.mem.eql(u8, n, name)) continue;
         if (std.mem.eql(u8, name, "toByteString")) return args.len == 1 and args[0] == .literal_bytes;

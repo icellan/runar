@@ -47,7 +47,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { callInIgnoredMemberMessage, checkReturnType, declaredReturnType, DECORATOR_NOT_SUPPORTED, makeDiagnostic, missingInitializerMessage, METHOD_NAMED_CONSTRUCTOR, methodWithoutBodyMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -157,6 +157,14 @@ export function parse(source: string, fileName?: string): ParseResult {
   const result = parseDispatch(source, fileName);
   // N-115: `10n > i` is `i < 10n`; every later pass sees the canonical form.
   if (result.contract) normalizeLoopConditions(result.contract);
+  // F-0284: later passes drop a method named `constructor` by name.
+  if (result.contract && !result.errors.some((e) => e.severity === 'error')) {
+    for (const m of result.contract.methods) {
+      if (m.name === 'constructor') {
+        result.errors.push(makeDiagnostic(METHOD_NAMED_CONSTRUCTOR, 'error', m.sourceLocation));
+      }
+    }
+  }
   return result;
 }
 
@@ -173,14 +181,15 @@ export function unsupportedExtensionMessage(fileName: string): string {
  * `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
  * `\n` only, so a lone CR after a comment hid the next statement (a
  * `checkSig` assert vanished from the script) while an editor showed it on
- * its own line; the seven tiers disagreed per format. `.runar.py` is absent
- * (X-0006: a lone CR is a line break there) and so is `.runar.go` (N-439 /
- * N-440: a lone CR inside a backtick raw literal is discarded; open for a
- * user decision). The same list and message are in all seven tiers.
+ * its own line; the seven tiers disagreed per format. On `.runar.go` three
+ * tiers compiled the text behind the comment, a public method included; a lone
+ * CR inside a backtick raw literal, which Go discards, is refused there too
+ * (F-0263, user decision). `.runar.py` is absent (X-0006: a lone CR is a line
+ * break there). The same list and message are in all seven tiers.
  */
-const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java'];
-/** X-0008: the two surfaces where a lone CR is allowed but the separators are not. */
-const LONE_CR_EXEMPT_SURFACES = ['.runar.py', '.runar.go'];
+const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java', '.runar.go'];
+/** X-0008: the surface where a lone CR is allowed but the separators are not. */
+const LONE_CR_EXEMPT_SURFACES = ['.runar.py'];
 
 function parseDispatch(source: string, fileName?: string): ParseResult {
   const errors: CompilerDiagnostic[] = [];
@@ -205,10 +214,10 @@ function parseDispatch(source: string, fileName?: string): ParseResult {
 
   // X-0007: a lone CR is refused before any tokenizer sees it (see
   // loneCarriageReturnMessage). Not on `.runar.py` (X-0006 reads it as a line
-  // break) or `.runar.go` (N-439/N-440: discarded inside a raw literal).
+  // break).
   // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-  // every surface, `.runar.py` and `.runar.go` included (same scan, same
-  // position rule; the lone-CR part stays off there).
+  // every surface, `.runar.py` included (same scan, same position rule; the
+  // lone-CR part stays off there).
   const loneCrAllowed = LONE_CR_EXEMPT_SURFACES.some((ext) => lower.endsWith(ext));
   if (loneCrAllowed || LONE_CR_SURFACES.some((ext) => lower.endsWith(ext))) {
     const lone = loneCarriageReturnMessage(source, loneCrAllowed);
@@ -397,10 +406,17 @@ function parseTsSurface(source: string, file: string, errors: CompilerDiagnostic
     };
   } else {
     constructorNode = parseConstructor(ctors[0]!, file, errors);
+    // F-0284: the others (`public 'constructor'()` is one too) were dropped.
+    for (const extra of ctors.slice(1)) {
+      errors.push(makeDiagnostic('duplicate constructor', 'error', locFromNode(extra, file)));
+    }
   }
 
   // Extract methods
   const methods = parseMethods(contractClass, file, errors);
+
+  // F-0269: the getters above skip every other member kind.
+  reportUnsupportedMembers(contractClass, file, errors);
 
   // N-199 (R75): a directive in the class body that no member reads.
   reportLostDirectives(contractClass, file, errors);
@@ -431,9 +447,10 @@ function parseProperties(
 
   for (const prop of cls.getProperties()) {
     // F-0176: a quoted, numeric or computed name is refused. `'count'`
-    // became a second state field next to `count`.
+    // became a second state field next to `count`. The type check refuses a
+    // `#name` (F-0987), which a static property does not reach.
     const nameKind = prop.getNameNode().getKind();
-    if (nameKind !== SyntaxKind.Identifier && nameKind !== SyntaxKind.PrivateIdentifier) {
+    if (nameKind !== SyntaxKind.Identifier && (nameKind !== SyntaxKind.PrivateIdentifier || prop.isStatic())) {
       errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(prop, file)));
       continue;
     }
@@ -467,7 +484,12 @@ function parseProperties(
     // F-0176: a `static` property is not a contract property (it lives on
     // the class, and `this.x` does not read it). It is dropped after its type
     // and initializer are checked, as the six other tiers do.
-    if (prop.isStatic()) continue;
+    if (prop.isStatic()) {
+      if (initExpr && mayHoldCheck(initExpr)) {
+        errors.push(makeDiagnostic(callInIgnoredMemberMessage(`static property '${name}'`), 'error', locFromNode(prop, file)));
+      }
+      continue;
+    }
 
     result.push({
       kind: 'property',
@@ -537,6 +559,13 @@ function parseMethods(
   const result: MethodNode[] = [];
 
   for (const method of cls.getMethods()) {
+    // As for properties. `'super'` hid from the rule on that name, and a bare
+    // super(...) dropped the method's asserts.
+    const nameKind = method.getNameNode().getKind();
+    if (nameKind !== SyntaxKind.Identifier && nameKind !== SyntaxKind.PrivateIdentifier) {
+      errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(method, file)));
+      continue;
+    }
     result.push(parseMethod(method, file, errors));
   }
 
@@ -546,6 +575,10 @@ function parseMethods(
   for (const accessor of [...cls.getGetAccessors(), ...cls.getSetAccessors()]) {
     if (accessor.hasModifier(SyntaxKind.PublicKeyword)) {
       errors.push(makeDiagnostic(publicAccessorMessage(accessor.getName()), 'error', locFromNode(accessor, file)));
+    } else if (accessor.getNameNode().getKind() !== SyntaxKind.Identifier) {
+      errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(accessor, file)));
+    } else if (mayHoldCheck(accessor)) {
+      errors.push(makeDiagnostic(callInIgnoredMemberMessage(`accessor '${accessor.getName()}'`), 'error', locFromNode(accessor, file)));
     }
   }
 
@@ -734,6 +767,42 @@ function reportLostDirectives(cls: ClassDeclaration, file: string, errors: Compi
   lost.sort((a, b) => a.pos - b.pos);
   for (const { pos, directive } of lost) {
     errors.push(makeDiagnostic(lostDirectiveMessage(directive), 'error', locFromPos(text, pos, file)));
+  }
+}
+
+/** Whether `node` is or contains a call, `new`, tagged template or `throw`. */
+function mayHoldCheck(node: Node): boolean {
+  return [node, ...node.getDescendants()].some((n) =>
+    n.isKind(SyntaxKind.CallExpression) || n.isKind(SyntaxKind.NewExpression) ||
+    n.isKind(SyntaxKind.TaggedTemplateExpression) || n.isKind(SyntaxKind.ThrowStatement));
+}
+
+/**
+ * F-0269: refuse every member kind the contract AST has no place for (a
+ * `static { }` block, an index signature), so no code is dropped in silence.
+ * Likewise a method without a body, which `getMethods` leaves out, and a decorator.
+ * Default-deny over the raw member list. Accessors are handled by
+ * `parseMethods` (F-0255); a lone `;` is not a member.
+ */
+function reportUnsupportedMembers(cls: ClassDeclaration, file: string, errors: CompilerDiagnostic[]): void {
+  const sf = cls.getSourceFile();
+  const refuse = (message: string, node: ts.Node) =>
+    errors.push(makeDiagnostic(message, 'error', locFromPos(sf.getFullText(), node.getStart(sf.compilerNode), file)));
+  // By node kind: `ts.getDecorators` reads none where a decorator is not valid
+  // (a constructor), but the parser keeps it there without a syntax error.
+  for (const d of cls.getDescendantsOfKind(SyntaxKind.Decorator)) refuse(DECORATOR_NOT_SUPPORTED, d.compilerNode);
+  for (const member of cls.compilerNode.members) {
+    if (ts.isMethodDeclaration(member) && !member.body) {
+      refuse(methodWithoutBodyMessage(member.name.getText(sf.compilerNode)), member);
+    }
+    if (
+      ts.isPropertyDeclaration(member) || ts.isConstructorDeclaration(member) ||
+      ts.isMethodDeclaration(member) || ts.isAccessor(member) || ts.isSemicolonClassElement(member)
+    ) continue;
+    const kind = ts.isClassStaticBlockDeclaration(member) ? 'static initializer block'
+      : ts.isIndexSignatureDeclaration(member) ? 'index signature'
+      : ts.SyntaxKind[member.kind]!;
+    refuse(unsupportedClassMemberMessage(kind), member);
   }
 }
 
@@ -1369,49 +1438,9 @@ function parseForUpdate(
 ): Statement {
   const loc = locFromNode(node, file);
 
-  // i++ or i--
-  if (node.isKind(SyntaxKind.PostfixUnaryExpression)) {
-    const postfix = node.asKindOrThrow(SyntaxKind.PostfixUnaryExpression);
-    const operand = parseExpression(postfix.getOperand(), file, errors);
-    const op = postfix.getOperatorToken();
-
-    if (op === SyntaxKind.PlusPlusToken) {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand, prefix: false, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    } else {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand, prefix: false, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    }
-  }
-
-  // ++i or --i
-  if (node.isKind(SyntaxKind.PrefixUnaryExpression)) {
-    const prefix = node.asKindOrThrow(SyntaxKind.PrefixUnaryExpression);
-    const operand = parseExpression(prefix.getOperand(), file, errors);
-    const op = prefix.getOperatorToken();
-
-    if (op === SyntaxKind.PlusPlusToken) {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand, prefix: true, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    } else {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand, prefix: true, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    }
-  }
-
-  // i += 1 etc. -- parse as expression statement
+  // Every update form goes through the ordinary expression converter, which
+  // tells `++` / `--` apart from the non-mutating operators (F-0270). The
+  // validator then refuses an update the loop model cannot represent.
   const expr = parseExpression(node, file, errors);
   return {
     kind: 'expression_statement',

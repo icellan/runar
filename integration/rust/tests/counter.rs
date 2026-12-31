@@ -177,21 +177,19 @@ fn test_counter_wrong_state() {
         .expect("deploy failed");
 
     // Claim count=99 instead of 1 — hashOutputs mismatch
-    let mut wrong_state = HashMap::new();
-    wrong_state.insert("count".to_string(), SdkValue::Int(99));
-
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "increment",
-        &[],
-        &mut provider,
-        &*signer,
-        Some(&CallOptions {
-            new_state: Some(wrong_state),
-            ..Default::default()
-        }),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 99, 1, |provider, count| {
+        let state = HashMap::from([("count".to_string(), SdkValue::Int(count))]);
+        contract.call(
+            "increment",
+            &[],
+            provider,
+            &*signer,
+            Some(&CallOptions {
+                new_state: Some(state),
+                ..Default::default()
+            }),
+        )
+    });
 }
 
 #[test]
@@ -200,32 +198,34 @@ fn test_counter_underflow() {
     skip_if_no_node();
 
     let artifact = compile_contract("examples/ts/stateful-counter/Counter.runar.ts");
-    let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(0)]);
     let mut provider = create_provider();
     let (signer, _wallet) = create_funded_wallet(&mut provider);
 
-    contract
-        .deploy(&mut provider, &*signer, &DeployOptions {
-            satoshis: 5000,
-            change_address: None,
-            ..Default::default()
-        })
-        .expect("deploy failed");
-
-    // count=0, decrement -> assert(count > 0) fails
-    let mut bad_state = HashMap::new();
-    bad_state.insert("count".to_string(), SdkValue::Int(-1));
-
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "decrement",
-        &[],
-        &mut provider,
-        &*signer,
-        Some(&CallOptions {
-            new_state: Some(bad_state),
-            ..Default::default()
-        }),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // Both spends claim the honest count - 1 as the next state, so the
+    // continuation is right and only assert(count > 0) can refuse 0.
+    // The input is fixed at deploy, so each spend deploys its own contract.
+    let deploy = |provider: &mut LoggingRPCProvider, value: i64| {
+        let mut contract = RunarContract::new(artifact.clone(), vec![SdkValue::Int(value)]);
+        contract
+            .deploy(provider, &*signer, &DeployOptions {
+                satoshis: 5000,
+                change_address: None,
+                ..Default::default()
+            })
+            .expect("deploy failed");
+        (contract, value)
+    };
+    assert_only_change_rejected_deployed(&mut provider, 0, 1, deploy, |provider, (mut contract, count)| {
+        let new_state = HashMap::from([("count".to_string(), SdkValue::Int(count - 1))]);
+        contract.call(
+            "decrement",
+            &[],
+            provider,
+            &*signer,
+            Some(&CallOptions {
+                new_state: Some(new_state),
+                ..Default::default()
+            }),
+        )
+    });
 }

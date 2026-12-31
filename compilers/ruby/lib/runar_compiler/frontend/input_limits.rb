@@ -105,8 +105,8 @@ module RunarCompiler
       private_constant :SEPARATOR_BYTES, :SEPARATOR_OR_LONE_CR_BYTES
 
       # The shared diagnostic for the first refused character in +source+, or
-      # nil: a lone CR (X-0007; not when +lone_cr_allowed+, i.e. on .runar.py
-      # and .runar.go) or one of the X-0008 separators. Line is 1 + the number
+      # nil: a lone CR (X-0007; not when +lone_cr_allowed+, i.e. on .runar.py)
+      # or one of the X-0008 separators. Line is 1 + the number
       # of "\n" before it; column is 1 + the bytes between the last "\n" and
       # it. One byte scan; the binary view is only taken when a candidate byte
       # is present.
@@ -142,8 +142,8 @@ module RunarCompiler
 
       # X-0007 / X-0008 refusal for the per-format entries of the lone-CR
       # surfaces (Frontend.parse_ts, parse_sol, parse_move, parse_rust,
-      # parse_ruby, parse_zig, parse_java), which Compiler._parse_source also
-      # guards: like the size guard (N-136), a direct call must not get around
+      # parse_ruby, parse_zig, parse_java, parse_go), which
+      # Compiler._parse_source also guards: like the size guard (N-136), a direct call must not get around
       # it. Nil when there is nothing to refuse.
       def self.lone_cr_guard_result(source, lone_cr_allowed = false)
         lone = line_break_guard_message(source, lone_cr_allowed)
@@ -152,8 +152,8 @@ module RunarCompiler
         ParseResult.new(errors: [Diagnostic.new(message: lone, severity: Severity::ERROR)])
       end
 
-      # X-0008 refusal for Frontend.parse_go and parse_python: the separators
-      # only, a lone CR stays allowed there.
+      # X-0008 refusal for Frontend.parse_python: the separators only, a lone
+      # CR stays allowed there.
       def self.separator_guard_result(source)
         lone_cr_guard_result(source, true)
       end

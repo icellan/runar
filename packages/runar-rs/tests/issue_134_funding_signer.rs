@@ -49,6 +49,8 @@ fn trivial_artifact() -> RunarArtifact {
         anf: None,
         unsound_primitives: None,
         pq_pub_key_params: None,
+        script_code_params: None,
+        script_code_paths: None,
             lean_certificate: None,
     }
 }
@@ -66,9 +68,9 @@ fn input0_script_sig(tx_hex: &str) -> String {
     tx_hex[off..off + script_len * 2].to_string()
 }
 
-/// Deploy the trivial contract, funding from a single coin DISCOVERED under
-/// the method signer's address but LOCKED to whichever key actually owns it —
-/// the real-world shape issue #134 is about. Returns the deploy tx hex.
+/// Deploy the trivial contract, funding from a single coin that belongs to
+/// whichever key signs the funding inputs (F-0072: that key's address is where
+/// the SDK looks). Returns the deploy tx hex.
 ///
 /// The coin's script is NOT irrelevant: the old fixture locked it to a hash
 /// nobody holds ("76a914" + "11"*20 + "88ac"), which built an unspendable
@@ -80,7 +82,7 @@ fn deploy_tx(funding_signer: Option<FundingSigner>) -> (String, String, String) 
     let funding_pub = funding_ls.get_public_key().unwrap();
 
     let mut provider = MockProvider::testnet();
-    let address = method_signer.get_address().unwrap();
+    let address = if funding_signer.is_some() { funding_ls.get_address() } else { method_signer.get_address() }.unwrap();
     provider.add_utxo(&address, Utxo {
         txid: "a1".repeat(32),
         output_index: 0,
@@ -92,7 +94,7 @@ fn deploy_tx(funding_signer: Option<FundingSigner>) -> (String, String, String) 
     contract
         .deploy(&mut provider, &method_signer, &DeployOptions {
             satoshis: 1_000,
-            change_address: None,
+            change_address: funding_signer.as_ref().map(|_| address.clone()),
             funding_signer,
             acknowledge_unsound: vec![],
         })

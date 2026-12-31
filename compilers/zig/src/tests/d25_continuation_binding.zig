@@ -116,7 +116,7 @@ test "D25 class 1: defaults every continuation method to SINGLE|FORKID and drops
     const r = try ok(a, counter("", ""), "Counter.runar.ts");
     try std.testing.expectEqual(@as(?i64, 0x43), abiMode(r.artifact, "increment"));
     try std.testing.expectEqual(@as(?i64, 0x43), abiMode(r.artifact, "decrement"));
-    try expectStateFields(r.artifact, &.{"count"});
+    try expectStateFields(r.artifact, &.{ "count", FIELD });
     try std.testing.expectEqualStrings("_newAmount,txPreimage", try paramNames(a, method(r.artifact, "increment")));
 }
 

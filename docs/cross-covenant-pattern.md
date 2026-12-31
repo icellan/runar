@@ -19,6 +19,7 @@ Unlocking Script (provided by the spender):
   [referencedOutput] [other args...] [method selector]
 
 Covenant Logic:
+  0. checkSig(sig, this.owner)                          // decides who may spend; the steps below do not
   1. hash256(referencedOutput) === this.expectedDigest  // byte-authenticate against the precommitted digest
   2. stateRoot = substr(referencedOutput, offset, 32)       // extract data
   3. ... use stateRoot in business logic ...
@@ -41,10 +42,14 @@ class BridgeCovenant extends StatefulSmartContract {
 
 ### Step 2: Accept referenced output as a parameter
 
-Public methods receive the serialized output data from the spender:
+Public methods receive the serialized output data from the spender. The output
+data is public, so the method also needs something that decides who may spend.
+Here that is a signature by a key fixed at construction (`readonly owner:
+PubKey`):
 
 ```typescript
 public withdraw(
+  sig: Sig,
   referencedOutput: ByteString,   // from the state covenant's tx
   amount: bigint,
   recipient: ByteString,
@@ -56,6 +61,9 @@ public withdraw(
 ### Step 3: Verify and extract
 
 ```typescript
+// Only the owner can spend
+assert(checkSig(sig, this.owner));
+
 // Byte-authenticate the supplied bytes against the precommitted digest
 const outputHash = hash256(referencedOutput);
 assert(outputHash === this.stateCovenantScriptHash);
@@ -65,6 +73,14 @@ const stateRoot = substr(referencedOutput, stateRootOffset, 32n);
 ```
 
 ## Security Properties
+
+- **The hash check authorizes nobody.** The referenced bytes and everything
+  extracted from them are public. A method that checks only them can be spent by
+  anyone, to any output. `CrossCovenantRef` therefore requires the owner's
+  signature first. That signature also binds the outputs, but only under
+  `ALL|FORKID` (0x41): the contract does not pin the sighash flag, and under
+  `NONE`, `SINGLE` or `ANYONECANPAY` other people can change the parts of the
+  transaction the flag leaves out.
 
 - **Byte authentication**: The hash comparison proves the supplied bytes equal
   the bytes the digest was computed over. An attacker cannot substitute
@@ -120,9 +136,9 @@ naming a public allowlisted key, with any amount and status 1, and the
 verifier accepts it. Treat the encoded key as a revocation key, not as proof
 that the attestor minted or approved the token. Binding issuance to the
 attestor needs an extra check (for example, walking back to a genesis output
-the attestor signed), which the example does not have. The example is also
-exercised only under the interpreter: its compiled script is never executed
-(see `docs/testing-guide.md`, "UNCOVERED").
+the attestor signed), which the example does not have. The
+compiled scripts of the pair run on the `@bsv/sdk` script engine in
+`tests/f0917-companion-verifier-spend.test.ts`.
 
 ## Use in BSV-EVM
 
@@ -168,7 +184,7 @@ witness-bridge pattern above, packaged.
 > parsing the authenticated current transaction, selecting the input, fetching
 > and hashing its parent tx, matching the outpoint txid, bounds-checking vout
 > and extracting that output's script — a v2-sized change, and one this repo
-> already ships as a hand-written pattern in `companion-verifier` (interpreter-tested only).
+> already ships as a hand-written pattern in `companion-verifier`.
 > Renaming the symbol at v1 would break every downstream caller and every
 > surface parser without changing the emitted script by one byte.
 

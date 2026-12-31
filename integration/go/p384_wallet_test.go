@@ -127,6 +127,7 @@ func TestP384Verify_WrongSigFails(t *testing.T) {
 	kp2 := runar.P384Keygen()
 	badSig := runar.P384Sign(testMsg, kp2.SK)
 	badSigHex := hex.EncodeToString(badSig)
+	goodSigHex := hex.EncodeToString(runar.P384Sign(testMsg, kp1.SK))
 	pubKey1Hex := hex.EncodeToString([]byte(p384PubKey1))
 
 	artifact, err := helpers.CompileSourceStringToSDKArtifact(
@@ -158,11 +159,10 @@ func TestP384Verify_WrongSigFails(t *testing.T) {
 	}
 
 	// Call must fail because the P-384 signature is from a different keypair.
-	_, _, callErr := contract.Call("spend", []interface{}{badSigHex, pubKey1Hex}, provider, signer, nil)
-	if callErr == nil {
-		t.Fatal("expected call to fail with wrong P-384 signature, but it succeeded")
-	}
-	t.Logf("correctly rejected bad P-384 signature: %v", callErr)
+	helpers.AssertOnlyChangeRejected(t, provider, badSigHex, goodSigHex, func(sigHex string) error {
+		_, _, err := contract.Call("spend", []interface{}{sigHex, pubKey1Hex}, provider, signer, nil)
+		return err
+	})
 }
 
 // ---------------------------------------------------------------------------

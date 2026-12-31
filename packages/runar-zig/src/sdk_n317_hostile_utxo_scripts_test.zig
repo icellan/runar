@@ -90,6 +90,7 @@ test "N-317: hostile UTXO scripts are rejected without aborting the listing" {
             (if (ok) "match" else "no_match")
         else |err| switch (err) {
             error.MalformedScript => "malformed",
+            error.OutOfMemory => return err,
         };
         if (!std.mem.eql(u8, got, c.get("matches").?.string)) {
             std.debug.print("N-317 {s}: want {s}, got {s}\n", .{ c.get("name").?.string, c.get("matches").?.string, got });

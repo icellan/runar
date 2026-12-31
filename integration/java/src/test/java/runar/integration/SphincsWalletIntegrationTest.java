@@ -7,9 +7,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import runar.integration.helpers.ContractCompiler;
+import runar.integration.helpers.HybridSpend;
 import runar.integration.helpers.IntegrationBase;
 import runar.integration.helpers.IntegrationWallet;
 import runar.integration.helpers.RpcProvider;
+import runar.lang.runtime.SlhDsa;
 import runar.lang.sdk.RunarArtifact;
 import runar.lang.sdk.RunarContract;
 
@@ -18,24 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * SPHINCSWallet integration test — Hybrid ECDSA + SLH-DSA-SHA2-128s
- * contract. <strong>Compile + deploy + Java-surface parity coverage
- * only;</strong> the full SLH-DSA spend round-trip is intentionally
- * deferred for the Java tier — see the {@code [†]} footnote in
- * {@code integration/README.md} for the rationale.
+ * contract. The two-pass spend is built by hand ({@link HybridSpend}) and
+ * signed with the Java SDK's own FIPS 205 {@link SlhDsa}.
  *
- * <p>The compiled SPHINCSWallet artifact is bit-for-bit identical to the
- * TS-sourced version (verified by {@link #javaSurfaceMatches()}), and
- * the on-chain SLH-DSA verification path is fully exercised by the
- * Go / Python / Ruby / Zig / Rust spend tests in the same conformance
- * row. A Java spend test would require either Java-side SLH-DSA keygen
- * (BouncyCastle ships SPHINCS+ round-3, not FIPS 205 SLH-DSA, so direct
- * substitution diverges from the Bitcoin Script verifier the Rúnar
- * codegen targets) or shelling out to another SDK to produce a valid
- * signature.
- *
- * <p>Ported from {@code integration/python/test_sphincs_wallet.py},
- * which similarly does compile + deploy plus an explicit signature path
- * via the optional {@code slh-dsa} PyPI package.
+ * <p>Ported from {@code integration/python/test_sphincs_wallet.py}.
  */
 class SphincsWalletIntegrationTest extends IntegrationBase {
 
@@ -94,6 +82,14 @@ class SphincsWalletIntegrationTest extends IntegrationBase {
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 50_000L);
         assertNotNull(out.txid());
         assertEquals(64, out.txid().length());
+    }
+
+    @Test
+    @DisplayName("spend: the node accepts both signatures and rejects an ECDSA signature the SLH-DSA key never authorised")
+    void unauthorisedEcdsaRejected() {
+        SlhDsa.KeyPair kp = SlhDsa.keygen(SlhDsa.SHA2_128s, null);
+        HybridSpend.assertOnlyChangeRejected(
+            rpc, SOURCE, kp.pk, msg -> SlhDsa.sign(SlhDsa.SHA2_128s, msg, kp.sk));
     }
 
     @Test

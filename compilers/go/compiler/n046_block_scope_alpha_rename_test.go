@@ -139,6 +139,7 @@ func n046Shapes() []n046Shape {
     const $L = len(destination) > 0n;
     assert($L);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }`)},
 		{"inlined helper local reusing a caller parameter name", "sig", n046Payout(`  public withdraw(sig: Sig, destination: ByteString) {
     this.pay(destination);
@@ -149,6 +150,7 @@ func n046Shapes() []n046Shape {
     const $L = len(destination);
     assert($L > 0n);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }`)},
 	}
 }

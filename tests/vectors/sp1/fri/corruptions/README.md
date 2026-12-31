@@ -59,7 +59,7 @@ decoder hits EOF before the verifier runs. On-chain there is no decoder, so
 the documented push-and-hash binding really is the detection point; it is
 asserted directly against `EmitProofBlobBindingHash`.
 
-**`bad_vk` — no fixture, but the binding it would test now exists.**
+**`bad_vk` — no fixture, though the transcript absorb it would test now exists.**
 `minimal-guest` is a raw Plonky3 proof with no SP1 outer wrapper, so it has no
 verifying key and no VK hash to corrupt. The PoC parameter set encodes this
 (`SP1VKeyHashByteSize: 0`), at which the compiler drops the `sp1VKeyHash`
@@ -75,43 +75,35 @@ therefore proved "some SP1 program executed", not "THIS program executed",
 contradicting `Sp1FriVerifierPoc.runar.go:48-50`.
 
 `SP1VKeyHashByteSize > 0` now absorbs the contract's readonly `Sp1VKeyHash`
-property — a locking-script constant the spender cannot supply — at the head
-of the transcript.
-`compilers/go/compiler.TestSp1FriVerifier_VerifyingKeyBindsTheProgram` is the
-standing proof: one compiled covenant, one unlocking script, many spliced
-verifying keys, and the accept/reject decision tracks the key. What is still
-missing for a `bad_vk/` FIXTURE is only item 1 of `bad_vk/README.md` — a proof
-that is actually SP1-wrapped. See `bad_vk/README.md`. The closest
-fixture-based coverage remains `wrong_program/`.
+property, a locking-script constant the spender cannot supply, at the head of
+the transcript. While the body is fail-closed no verifying key is accepted, so
+`compilers/go/compiler.TestSp1FriVerifier_VkBindingIsReachableFromParams` shows
+only that the absorb emits code, not that the decision tracks the key. A
+`bad_vk/` fixture also needs a proof that is actually SP1-wrapped; see
+`bad_vk/README.md`. The closest fixture-based coverage remains `wrong_program/`.
 
 ## On-chain coverage is narrower than off-chain — KNOWN GAP
 
-The fixtures are replayed at two levels, and the two levels disagree.
+The fixtures are replayed at two levels. v1 refuses `verifySP1FRI` (F-007), so
+the tests lower the PoC covenant through a test-only path, and the emitted body
+is fail-closed (`OP_0 OP_VERIFY`).
 
 | | off-chain reference (`sp1fri.Verify`) | compiled locking script |
 |---|---|---|
-| `bad_merkle` | rejects | **ACCEPTS** |
-| `bad_folding` | rejects | **ACCEPTS** |
-| `bad_final_poly` | rejects | **ACCEPTS** |
-| `wrong_public_values` | rejects | rejects (`OP_VERIFY failed`) |
-| `wrong_program` | rejects | rejects (`OP_VERIFY failed`) |
-| `truncated` | rejects (decoder) | rejects (push-and-hash) |
-| canonical fixture | accepts | accepts |
+| `bad_merkle` | rejects | rejects, by the abort only |
+| `bad_folding` | rejects | rejects, by the abort only |
+| `bad_final_poly` | rejects | rejects, by the abort only |
+| `wrong_public_values` | rejects | rejects |
+| `wrong_program` | rejects | rejects |
+| `truncated` | rejects (decoder) | rejects |
+| canonical fixture | accepts | rejects |
 
-`EmitFullSP1FriVerifierBody` samples each FRI query index and immediately
-drops it — its own Step 10 comment says *"For the deployable verifier we
-sample-and-drop"*. The input-batch MMCS verify, the FRI fold chain and the
-final-poly Horner equality are therefore never emitted. Only transcript-bound
-checks (the commit-phase and query-phase grinding witnesses) reach the script,
-which is exactly why the two transcript-divergence corruptions are caught and
-the three Merkle corruptions are not.
-
-**At the PoC parameter set a spender can supply forged Merkle openings and the
-covenant will accept.** Soundness currently rests on the Fiat-Shamir
-transcript, not on the proof. This is pinned — not skipped — by
-`TestSp1FriVerifier_OnChainRejectsCorruptions`, which asserts the present
-behaviour and fails with an ACTION REQUIRED message the moment the missing
-emission lands.
+Because the honest proof is rejected too, no on-chain rejection here shows that
+an individual check works. `EmitFullSP1FriVerifierBody` samples each FRI query
+index and drops it, so the input-batch MMCS verify, the FRI fold chain and the
+final-poly Horner equality are never emitted. The Steps 6/7 out-of-domain
+constraint check is not emitted either. All four must land before the abort can
+be removed; see `docs/sp1-fri-verifier.md`.
 
 ## Consumed by
 

@@ -20,6 +20,10 @@ D27 (error, same family and placement), PER PATH: in such a method a state
 write that no later addOutput on its path observes (a write after the path's
 last addOutput) is dead on chain: the script commits only the values its
 addOutput calls carry. D18 wins when a method has both.
+
+F-0163 (error, same placement), PER PATH: in such a method a path that declares a
+raw or data output and reaches no addOutput names no input, so two UTXOs could
+share its output list. It holds under every sighash mode. D18 and D27 win over it.
 """
 
 from __future__ import annotations
@@ -73,6 +77,18 @@ def dead_state_write_message(method: str) -> str:
         "outputs (addOutput/addRawOutput) commits only the values passed to its addOutput() calls, so on that path the "
         "write never reaches the chain and a caller that tracks the final state builds a continuation the script "
         "refuses. Pass the new value to addOutput(...) instead, or remove the write"
+    )
+
+
+def unbound_output_message(method: str) -> str:
+    """F-0163: the shared error text."""
+    return (
+        f"method '{method}' declares a raw or data output on a path that reaches no addOutput(): such an output does "
+        "not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied "
+        "by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under "
+        "every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. "
+        "Calling addOutput() on the path fixes it only in a "
+        "contract that also has a method with a compiler-made continuation"
     )
 
 
@@ -134,11 +150,15 @@ def continuation_verdict(contract, method, effects: MethodEffects) -> str | None
     """D18 + D27 (source path), per path, in a method that declares a state
     output somewhere (so it gets no auto-continuation): 'dropped' when some
     path writes state and reaches no addOutput, else 'dead-write' when some
-    path writes state after its last addOutput. Mirrors continuationVerdict /
-    SourcePaths in continuation-rules.ts."""
+    path writes state after its last addOutput, else 'unbound-output'
+    (F-0163).
+    Mirrors continuationVerdict / SourcePaths in continuation-rules.ts."""
     if not effects.has_state_output:
         return None
-    return verdict(_SourcePaths(contract).exits(method.body))
+    v = verdict(_SourcePaths(contract).exits(method.body))
+    if v is not None:
+        return v
+    return "unbound-output" if paths_dropped(_SourcePaths(contract, unbound=True).exits(method.body)) else None
 
 
 def _callee_name(callee) -> tuple[str | None, bool]:
@@ -151,7 +171,10 @@ def _callee_name(callee) -> tuple[str | None, bool]:
 
 
 class _SourcePaths:
-    def __init__(self, contract) -> None:
+    def __init__(self, contract, unbound: bool = False) -> None:
+        # F-0163: W marks a raw or data output instead of a state write, so
+        # paths_dropped reads "such an output, and no addOutput".
+        self.unbound = unbound
         self.mutable = {p.name for p in contract.properties if not p.readonly}
         self.privates = {m.name: m for m in contract.methods if m.visibility != "public"}
         self.helper_exits: dict[str, frozenset[int]] = {}
@@ -292,6 +315,8 @@ class _SourcePaths:
         return states, _NONE
 
     def _writes_mutable(self, target) -> bool:
+        if self.unbound:
+            return False
         t = target
         while isinstance(t, IndexAccessExpr):
             t = t.object
@@ -313,6 +338,8 @@ class _SourcePaths:
             name, member = _callee_name(e.callee)
             if member and name == "addOutput":
                 return add_output(s)
+            if self.unbound and member and name in ("addRawOutput", "addDataOutput"):
+                return write(s)
             if name is not None and name in self.privates:
                 # A helper not yet computed is on a cycle: {0}.
                 return compose(s, self.helper_exits.get(name, _FRESH))

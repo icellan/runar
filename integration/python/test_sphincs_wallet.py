@@ -36,15 +36,18 @@ Script Size
     verifications and Merkle tree path checks within the Bitcoin Script VM.
 
 Test Approach
-    Deployment tests use hash commitments of test keys. Full spending tests
-    require raw transaction construction (two-pass signing: ECDSA first, then
-    SLH-DSA over the ECDSA sig). The Go integration suite (TestSLHDSA_ValidSpend)
-    implements the complete two-pass spending flow.
+    Deployment tests use hash commitments of test keys. The spend test builds the
+    transaction by hand (two-pass signing: ECDSA first, then SLH-DSA over the
+    ECDSA sig) and signs with the ``slh-dsa`` PyPI package.
 """
 
 import pytest
 
-from conftest import compile_contract, create_provider, create_funded_wallet, _hash160
+from conftest import (
+    assert_only_change_rejected, compile_contract, create_provider, create_funded_wallet,
+    deploy_hybrid_and_sign, _hash160,
+)
+from runar import slh_keygen
 from runar.sdk import RunarContract, DeployOptions
 
 
@@ -122,3 +125,22 @@ class TestSPHINCSWallet:
 
         # Contract is deployed with correct hash commitments
         assert contract.get_utxo() is not None
+
+    def test_spend_accepted_unauthorised_ecdsa_rejected(self):
+        """The attack the contract stops: a valid ECDSA signature the SLH-DSA
+        key holder never authorised. The SLH-DSA signature is genuine but covers
+        different bytes, so only verifySLHDSA_SHA2_128s can refuse the spend.
+        The honest signature is then accepted."""
+        provider = create_provider()
+        wallet = create_funded_wallet(provider)
+        kp = slh_keygen("sha2_128s")
+
+        ecdsa_sig, unlock = deploy_hybrid_and_sign(
+            provider, wallet, "examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts", kp.pk,
+        )
+        other = bytes([ecdsa_sig[0] ^ 0xFF]) + ecdsa_sig[1:]
+
+        def spend(message):
+            provider.broadcast(unlock(kp.sign(message)))
+
+        assert_only_change_rejected(provider, spend, bad=other, good=ecdsa_sig)

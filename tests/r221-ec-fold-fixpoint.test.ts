@@ -48,6 +48,7 @@ import {
   findRubyBinary,
   findJavaBinary,
 } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -87,6 +88,7 @@ const TIERS: Tier[] = [
 ];
 
 const available = TIERS.filter((t) => t.binary !== null && existsSync(t.cwd));
+requireAllCompilers(TIERS.filter((t) => !available.includes(t)).map((t) => t.id));
 
 /** fold-ON (the shipped default): no --disable-constant-folding. */
 function hexOf(tier: Tier, src: string): string {

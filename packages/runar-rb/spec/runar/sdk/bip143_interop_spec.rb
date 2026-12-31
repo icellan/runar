@@ -65,7 +65,7 @@ RSpec.describe 'Runar::SDK BIP-143 cross-tier interop' do
     end
   end
 
-  # F-137: LocalSigner's pure-Ruby backend (the only one that runs in this
+  # F-137: LocalSigner's pure-Ruby code (the only signing code in this
   # tier, see R-213 in local_signer.rb) signed via BIP143.bip143_sighash, a
   # second preimage builder that never got the issue-#123 fix: it digested
   # every prevout / sequence / output whatever the sighash flags said. Only
@@ -77,11 +77,9 @@ RSpec.describe 'Runar::SDK BIP-143 cross-tier interop' do
   # signer's digest equals the TS (@bsv/sdk) reference digestHex, and the
   # signer's full signature (RFC-6979, priv=1, so deterministic) is
   # byte-identical to the TS sigHex.
-  # Does not prove: anything about the never-taken bsv-sdk gem backend, or
-  # that the node accepts the signature (the fixture is TS + Go go-sdk
+  # Does not prove: that the node accepts the signature (the fixture is TS + Go go-sdk
   # cross-checked, not broadcast).
   it 'LocalSigner signs every scenario byte-identically to the TS reference' do
-    stub_const('Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE', false)
     signer = Runar::SDK::LocalSigner.new(fixture['signer_priv_hex'])
     expect(signer.get_public_key).to eq(fixture['signer_pub_hex'])
 

@@ -36,6 +36,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, assert_body_nes
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    METHOD_NAMED_CONSTRUCTOR,
     UNTERMINATED_STRING_LITERAL,
     dangling_ruby_method_directive_message,
     lex_error,
@@ -44,6 +45,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     static_method_message,
     unexpected_class_body_token_message,
     unexpected_token_after_class_message,
+    host_precedence_message,
     unsupported_statement_message,
     with_lex_errors,
 )
@@ -124,6 +126,14 @@ TOK_DO = 69
 
 # N-053: the tokens that can begin an expression and are not already a
 # statement form of their own (mirrors the TS reference's RB_EXPRESSION_START).
+# F-0217: Ruby keywords that this parser has no token for. None of them can
+# start a statement as a name; a property of that name made `begin` or
+# `break` a statement without effect.
+_RB_RESERVED_STATEMENT_WORDS = frozenset({
+    "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+    "retry", "then", "undef", "until", "when", "while", "yield",
+})
+
 _RB_EXPR_START_KINDS = frozenset({
     TOK_NUMBER, TOK_STRING, TOK_HEXSTRING, TOK_TRUE, TOK_FALSE, TOK_NIL,
     TOK_LPAREN, TOK_LBRACKET, TOK_MINUS, TOK_TILDE, TOK_BANG, TOK_NOT,
@@ -216,7 +226,6 @@ _SPECIAL_NAMES: dict[str, str] = {
     "extract_amount": "extractAmount",
     "extract_version": "extractVersion",
     "extract_sequence": "extractSequence",
-    "extract_nsequence": "extractNSequence",
     "extract_hash_prevouts": "extractHashPrevouts",
     "extract_hash_sequence": "extractHashSequence",
     "extract_outpoint": "extractOutpoint",
@@ -585,7 +594,8 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 val_chars: list[str] = []
                 while pos < len(line) and line[pos] != "'":
                     if line[pos] == "\\" and pos + 1 < len(line):
-                        pos += 1  # skip backslash
+                        val_chars.append(line[pos])  # F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1
                         val_chars.append(line[pos])
                         pos += 1
                     else:
@@ -606,7 +616,8 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 val_chars = []
                 while pos < len(line) and line[pos] != '"':
                     if line[pos] == "\\" and pos + 1 < len(line):
-                        pos += 1  # skip backslash
+                        val_chars.append(line[pos])  # F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1
                         val_chars.append(line[pos])
                         pos += 1
                     else:
@@ -985,6 +996,8 @@ class _RbParser:
                     # N-093: the constructor is not a spending entry point.
                     for _ in pending_sighash:
                         self._errors.append(lost_directive_message("@sighash"))
+                    if constructor is not None:
+                        self._errors.append("duplicate constructor")
                     constructor = method
                 else:
                     sighash = resolve_native_sighash(
@@ -1294,6 +1307,11 @@ class _RbParser:
 
         is_public = pending_visibility == "public"
         method_name = self._declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor":
+            self._errors.append(
+                f"{self._file}:{name_tok.line}:{name_tok.col}: {METHOD_NAMED_CONSTRUCTOR}"
+            )
 
         return MethodNode(
             name=method_name,
@@ -1394,9 +1412,23 @@ class _RbParser:
             if self._peek().kind in (TOK_END, TOK_ELSIF, TOK_ELSE, TOK_EOF):
                 break
 
+            reported = len(self._errors)
             stmt = self._parse_statement()
             if stmt is not None:
                 stmts.append(stmt)
+            # F-0217: a statement ends at its line break or at a block closer. Without
+            # this, `x = 0 if false` left the modifier `if` to open a block that a later
+            # `end` closed, with the statements between them as its body. Not reported
+            # when the statement already was.
+            nxt = self._peek()
+            if len(self._errors) == reported and nxt.kind not in (
+                TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF
+            ):
+                self._errors.append(
+                    f"{self._file}:{nxt.line}:{nxt.col}: {unsupported_statement_message(nxt.value)}"
+                )
+                while self._peek().kind not in (TOK_NEWLINE, TOK_EOF):
+                    self._advance()
             self._skip_newlines()
         self._block_depth -= 1
 
@@ -1424,7 +1456,7 @@ class _RbParser:
             return self._parse_super_call(loc)
         if kind == TOK_IVAR:
             return self._parse_ivar_statement(loc)
-        if kind == TOK_IDENT:
+        if kind == TOK_IDENT and self._peek().value not in _RB_RESERVED_STATEMENT_WORDS:
             return self._parse_ident_statement(loc)
 
         # N-053: a token that can begin an expression begins an expression
@@ -1434,7 +1466,7 @@ class _RbParser:
         if kind in _RB_EXPR_START_KINDS:
             return ExpressionStmt(expr=self._parse_expression(), source_location=loc)
         tok = self._advance()
-        self._errors.append(unsupported_statement_message(tok.value))
+        self._errors.append(f"{self._file}:{tok.line}:{tok.col}: {unsupported_statement_message(tok.value)}")
         return None
 
     def _parse_assert_statement(self, loc: SourceLocation) -> Statement:
@@ -1450,7 +1482,7 @@ class _RbParser:
             and open_tok.col == kw.col + len("assert")
         ):
             self._advance()
-            expr = self._parse_expression()
+            expr = self._parse_strict_expression()
             self._expect(TOK_RPAREN, ")")
         else:
             # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
@@ -1689,7 +1721,7 @@ class _RbParser:
         self._advance()  # 'return'
         value: Expression | None = None
         if self._peek().kind not in (TOK_NEWLINE, TOK_END, TOK_EOF):
-            value = self._parse_expression()
+            value = self._parse_strict_expression()
         return ReturnStmt(value=value, source_location=loc)
 
     def _parse_super_call(self, loc: SourceLocation) -> Statement:
@@ -1698,7 +1730,7 @@ class _RbParser:
         self._expect(TOK_LPAREN, "(")
         args: list[Expression] = []
         while self._peek().kind not in (TOK_RPAREN, TOK_EOF):
-            args.append(self._parse_expression())
+            args.append(self._parse_strict_expression())
             if not self._match(TOK_COMMA):
                 break
         self._expect(TOK_RPAREN, ")")
@@ -1722,20 +1754,20 @@ class _RbParser:
         # ``@var[i] = expr`` is recognised as an assignment statement.
         while self._peek().kind == TOK_LBRACKET:
             self._advance()  # '['
-            index = self._parse_expression()
+            index = self._parse_strict_expression()
             self._expect(TOK_RBRACKET, "]")
             target = IndexAccessExpr(object=target, index=index)
 
         # Simple assignment: @var = expr | @var[i] = expr
         if self._match(TOK_ASSIGN):
-            value = self._parse_assigned_value()
+            value = self._parse_strict_expression()
             return AssignmentStmt(target=target, value=value, source_location=loc)
 
         # Compound assignment: @var += expr, @var -= expr, etc.
         op_kind = self._peek().kind
         if op_kind in _COMPOUND_OPS:
             self._advance()
-            right = self._parse_assigned_value()
+            right = self._parse_strict_expression()
             value = BinaryExpr(op=_COMPOUND_OPS[op_kind], left=target, right=right)
             return AssignmentStmt(target=target, value=value, source_location=loc)
 
@@ -1755,7 +1787,7 @@ class _RbParser:
         if self._peek_ahead(1).kind == TOK_ASSIGN:
             self._advance()  # consume ident
             self._advance()  # consume '='
-            value = self._parse_assigned_value()
+            value = self._parse_strict_expression()
             camel_name = self._declare(raw_name)
 
             if camel_name in self._declared_locals:
@@ -1780,14 +1812,14 @@ class _RbParser:
 
         # Simple assignment (e.g. ``a.b = expr``)
         if self._match(TOK_ASSIGN):
-            value = self._parse_assigned_value()
+            value = self._parse_strict_expression()
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
         # Compound assignment
         op_kind = self._peek().kind
         if op_kind in _COMPOUND_OPS:
             self._advance()
-            right = self._parse_assigned_value()
+            right = self._parse_strict_expression()
             value = BinaryExpr(op=_COMPOUND_OPS[op_kind], left=expr, right=right)
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
@@ -1818,11 +1850,33 @@ class _RbParser:
             self._check_keyword_mix(start, self._pos, strict)
         return expr
 
-    def _parse_assigned_value(self) -> Expression:
-        """X-0030: parse an assignment right-hand side (rule R1 of
-        _check_keyword_mix)."""
+    def _parse_strict_expression(self) -> Expression:
+        """X-0030: parse an expression that may not hold an ``or`` / ``and``
+        at its depth 0: an assignment right-hand side (rule R1 of
+        _check_keyword_mix), a ``return`` value, or an argument or index parsed
+        on its own (rule R5)."""
         self._kw_strict_next = True
         return self._parse_expression()
+
+    def _paren_touches(self, i: int) -> bool:
+        """Whether token i is a ``(`` right after token i-1 on the same line,
+        as in ``f(`` and ``not(``."""
+        if i < 1 or i >= len(self._tokens) or self._tokens[i].kind != TOK_LPAREN:
+            return False
+        word = self._tokens[i - 1]
+        return word.line == self._tokens[i].line and word.col + len(word.value) == self._tokens[i].col
+
+    def _not_needs_parens(self, i: int) -> bool:
+        """Whether Ruby refuses the ``not`` at token i unless a ``(`` touches
+        it (rule R6 of _check_keyword_mix)."""
+        prev = self._tokens[i - 1].kind
+        if prev == TOK_LBRACKET:
+            # After a value the `[` is an index, not an array literal.
+            return self._tokens[i - 2].kind not in (
+                TOK_IDENT, TOK_IVAR, TOK_NUMBER, TOK_STRING, TOK_HEXSTRING,
+                TOK_TRUE, TOK_FALSE, TOK_NIL, TOK_RPAREN, TOK_RBRACKET,
+            )
+        return prev in (TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION, TOK_COLON, TOK_COMMA)
 
     def _check_keyword_mix(self, start: int, end: int, strict: bool) -> None:
         """X-0030: refuse a keyword ``or`` / ``and`` / ``not`` wherever this
@@ -1844,11 +1898,26 @@ class _RbParser:
           before the next ``or`` / ``and`` (``not b || d`` is
           ``not (b || d)``).
 
+        And, because Ruby itself gives a SyntaxError:
+
+        - R5: an ``or`` / ``and`` directly in call parentheses
+          (``f(b or d)``; not ``f (b or d)``), in ``[...]``, or in a
+          ``return`` value;
+        - R6: a ``not`` right after ``||``, ``&&``, ``?``, ``:``, ``,`` or the
+          ``[`` of an array literal, unless ``(`` touches it
+          (``b || not(d)`` is Ruby);
+        - R7: a second ``==`` / ``!=`` in one comparison (``b == d == e``).
+
+        And, because Ruby reads ``not(x) == y`` as ``(!x) == y``:
+
+        - R8: a ``not`` whose ``(`` touches it, when an operator follows the
+          matching ``)``.
+
         The earliest offending token is reported with the X-0029 sentence."""
 
-        def fresh() -> dict:
-            return {"first_kw": -1, "saw_or": False, "and_after_or": -1,
-                    "saw_sym": False, "pending_not": -1, "not_hit": -1}
+        def fresh(in_strict: bool) -> dict:
+            return {"strict": in_strict, "saw_eq": False, "first_kw": -1, "saw_or": False, "and_after_or": -1,
+                    "saw_sym": False, "pending_not": -1, "not_hit": -1, "not_at": -1}
 
         best = -1
 
@@ -1857,27 +1926,40 @@ class _RbParser:
             if i >= 0 and (best < 0 or i < best):
                 best = i
 
-        def judge(g: dict, depth0: bool) -> None:
-            if depth0 and strict:
-                take(g["first_kw"])
-            if g["saw_sym"]:
+        def judge(g: dict) -> None:
+            if g["strict"] or g["saw_sym"]:
                 take(g["first_kw"])
             take(g["and_after_or"])
             take(g["not_hit"])
 
-        stack = [fresh()]
+        stack = [fresh(strict)]
         i = start
         while i < end and i < len(self._tokens):
             g = stack[-1]
             kind = self._tokens[i].kind
-            if kind in (TOK_LPAREN, TOK_LBRACKET):
-                stack.append(fresh())
+            if kind == TOK_LPAREN:
+                stack.append(fresh(self._paren_touches(i) and self._tokens[i - 1].kind == TOK_IDENT))
+                if self._paren_touches(i) and self._tokens[i - 1].kind == TOK_NOT:
+                    stack[-1]["not_at"] = i - 1
+            elif kind == TOK_LBRACKET:
+                stack.append(fresh(True))
             elif kind in (TOK_RPAREN, TOK_RBRACKET):
                 if len(stack) > 1:
-                    judge(stack.pop(), False)
+                    judge(stack.pop())
+                    if i + 1 < end and self._tokens[i + 1].kind not in (
+                        TOK_RPAREN, TOK_RBRACKET, TOK_COMMA, TOK_OR, TOK_AND, TOK_PIPEPIPE,
+                        TOK_AMPAMP, TOK_QUESTION, TOK_COLON,
+                    ):
+                        take(g["not_at"])
             elif kind == TOK_COMMA:
-                judge(g, len(stack) == 1)
-                stack[-1] = fresh()
+                judge(g)
+                stack[-1] = fresh(g["strict"])
+            elif kind in (TOK_EQEQ, TOK_NOTEQ):
+                if g["saw_eq"]:
+                    take(i)
+                g["saw_eq"] = True
+            elif kind == TOK_COLON:
+                g["saw_eq"] = False
             elif kind in (TOK_OR, TOK_AND):
                 if g["first_kw"] < 0:
                     g["first_kw"] = i
@@ -1886,17 +1968,21 @@ class _RbParser:
                 elif g["saw_or"] and g["and_after_or"] < 0:
                     g["and_after_or"] = i
                 g["pending_not"] = -1
+                g["saw_eq"] = False
             elif kind == TOK_NOT:
                 if g["pending_not"] < 0:
                     g["pending_not"] = i
+                if self._not_needs_parens(i) and not self._paren_touches(i + 1):
+                    take(i)
             elif kind in (TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION):
                 g["saw_sym"] = True
+                g["saw_eq"] = False
                 if g["pending_not"] >= 0 and g["not_hit"] < 0:
                     g["not_hit"] = g["pending_not"]
             i += 1
         while stack:
             g = stack.pop()
-            judge(g, not stack)
+            judge(g)
         if best >= 0:
             t = self._tokens[best]
             self._errors.append(
@@ -1948,6 +2034,13 @@ class _RbParser:
             return UnaryExpr(op="!", operand=operand, source_location=op_loc)
         return self._parse_bitwise_or()
 
+    def _refuse_precedence(self, expr: str) -> None:
+        """F-0296: refuse ``expr`` at the operator the parser is on."""
+        tok = self._peek()
+        self._errors.append(
+            f"{self._file}:{tok.line}:{tok.col}: {host_precedence_message('.runar.rb', 'Ruby', expr)}"
+        )
+
     def _parse_bitwise_or(self) -> Expression:
         start = self._loc()
         left = self._parse_bitwise_xor()
@@ -1959,7 +2052,12 @@ class _RbParser:
 
     def _parse_bitwise_xor(self) -> Expression:
         start = self._loc()
+        at = self._pos
         left = self._parse_bitwise_and()
+        # F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        # there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        if self._tokens[at - 1].kind == TOK_PIPE and self._peek().kind == TOK_CARET:
+            self._refuse_precedence("a | b ^ c")
         while self._peek().kind == TOK_CARET:
             self._advance()
             right = self._parse_bitwise_and()
@@ -2090,7 +2188,11 @@ class _RbParser:
         return self._parse_power()
 
     def _parse_power(self) -> Expression:
+        at = self._pos
         base = self._parse_postfix()
+        # F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        if self._tokens[at - 1].kind == TOK_TILDE and self._peek().kind == TOK_STARSTAR:
+            self._refuse_precedence("~a ** b")
         # ``**`` is right-associative and maps to ``pow(base, exp)``
         if self._peek().kind == TOK_STARSTAR:
             self._advance()
@@ -2134,10 +2236,9 @@ class _RbParser:
                         )
                 else:
                     # Property access
-                    if isinstance(expr, Identifier) and expr.name == "this":
-                        expr = PropertyAccessExpr(property=prop_name)
-                    else:
-                        expr = MemberExpr(object=expr, property=prop_name)
+                    # F-0254: ``@x`` is the contract property; ``this`` is an
+                    # ordinary name in Ruby and is never folded into the receiver.
+                    expr = MemberExpr(object=expr, property=prop_name)
                 continue
 
             # Function call: ``expr(args...)``

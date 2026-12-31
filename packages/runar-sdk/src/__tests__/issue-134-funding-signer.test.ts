@@ -8,6 +8,8 @@
  * DeployOptions.fundingSigner; the funding-input loops use
  * `fundingSigner ?? signer`, while the method's own Sig args keep the
  * connected signer. Default (unset) => connected signer => zero behaviour change.
+ * F-0072: the coin is looked up at the funding signer's address, and
+ * changeAddress is required.
  */
 import { describe, it, expect } from 'vitest';
 import { compile } from 'runar-compiler';
@@ -87,14 +89,14 @@ const COUNTER_SRC = `
   }
 `;
 
-async function fundingCoinUnderMethodAddress(
+async function addFundingCoin(
   provider: MockProvider,
-  methodSigner: LocalSigner,
+  lookupSigner: LocalSigner,
   fundingScript: string,
   satoshis: number,
   txidSeed: string,
 ) {
-  const address = await methodSigner.getAddress();
+  const address = await lookupSigner.getAddress();
   provider.addUtxo(address, { txid: txidSeed.repeat(32), outputIndex: 0, satoshis, script: fundingScript });
 }
 
@@ -105,7 +107,7 @@ describe('#134 — deploy() funding inputs honor fundingSigner', () => {
     const fundingScript = buildP2PKHScript(await fundingSigner.getPublicKey());
 
     const provider = new MockProvider('testnet', { validateBroadcasts: false });
-    await fundingCoinUnderMethodAddress(provider, methodSigner, fundingScript, 100_000, 'a1');
+    await addFundingCoin(provider, methodSigner, fundingScript, 100_000, 'a1');
 
     const contract = new RunarContract(TRIVIAL_ARTIFACT, []);
     await contract.deploy(provider, methodSigner, { satoshis: 1_000 });
@@ -124,10 +126,12 @@ describe('#134 — deploy() funding inputs honor fundingSigner', () => {
     const fundingScript = buildP2PKHScript(await fundingSigner.getPublicKey());
 
     const provider = new MockProvider('testnet', { validateBroadcasts: false });
-    await fundingCoinUnderMethodAddress(provider, methodSigner, fundingScript, 100_000, 'a1');
+    await addFundingCoin(provider, fundingSigner, fundingScript, 100_000, 'a1');
 
     const contract = new RunarContract(TRIVIAL_ARTIFACT, []);
-    await contract.deploy(provider, methodSigner, { satoshis: 1_000, fundingSigner });
+    await contract.deploy(provider, methodSigner, {
+      satoshis: 1_000, fundingSigner, changeAddress: await fundingSigner.getAddress(),
+    });
     const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
 
     expect(trySpend(deployTx, 0, fundingScript, 100_000)).toEqual({ valid: true });
@@ -143,12 +147,12 @@ describe('#134 — call() funding inputs honor fundingSigner', () => {
 
     // ---- without fundingSigner: funding input signed by methodSigner ----
     const provA = new MockProvider('testnet', { validateBroadcasts: false });
-    await fundingCoinUnderMethodAddress(provA, methodSigner, fundingScript, 100_000, 'b2');
+    await addFundingCoin(provA, methodSigner, fundingScript, 100_000, 'b2');
     const contractA = new RunarContract(artifact, [0n]);
     await contractA.deploy(provA, methodSigner, { satoshis: 1_000 });
     // The deploy spent coin b2; the call needs a coin of its own (it used to
     // re-spend b2, a double spend). 100_000 sats outranks the deploy's change.
-    await fundingCoinUnderMethodAddress(provA, methodSigner, fundingScript, 100_000, 'c3');
+    await addFundingCoin(provA, methodSigner, fundingScript, 100_000, 'c3');
     await contractA.call('increment', [], provA, methodSigner);
     const callTxA = Transaction.fromHex(provA.getBroadcastedTxs()[1]!);
     expect(callTxA.inputs.length).toBe(2); // 1 contract + 1 funding
@@ -158,11 +162,13 @@ describe('#134 — call() funding inputs honor fundingSigner', () => {
 
     // ---- with fundingSigner: funding input signed by fundingSigner ----
     const provB = new MockProvider('testnet', { validateBroadcasts: false });
-    await fundingCoinUnderMethodAddress(provB, methodSigner, fundingScript, 100_000, 'b2');
+    await addFundingCoin(provB, methodSigner, fundingScript, 100_000, 'b2');
     const contractB = new RunarContract(artifact, [0n]);
     await contractB.deploy(provB, methodSigner, { satoshis: 1_000 });
-    await fundingCoinUnderMethodAddress(provB, methodSigner, fundingScript, 100_000, 'c3');
-    await contractB.call('increment', [], provB, methodSigner, { fundingSigner });
+    await addFundingCoin(provB, fundingSigner, fundingScript, 100_000, 'c3');
+    await contractB.call('increment', [], provB, methodSigner, {
+      fundingSigner, changeAddress: await fundingSigner.getAddress(),
+    });
     const callTxB = Transaction.fromHex(provB.getBroadcastedTxs()[1]!);
     expect(trySpend(callTxB, 1, fundingScript, 100_000)).toEqual({ valid: true });
   });

@@ -14,7 +14,7 @@ import static runar.lang.Builtins.sha256Compress;
  * <p>The {@code sha256Compress} intrinsic performs one round of SHA-256
  * block compression (FIPS 180-4 Section 6.2.2): takes a 32-byte state and
  * a 64-byte block, producing a new 32-byte state. The compiled script is
- * ~74 KB (64 rounds of bit manipulation using OP_LSHIFT, OP_RSHIFT,
+ * ~23 KB (64 rounds of bit manipulation using OP_LSHIFT, OP_RSHIFT,
  * OP_AND, OP_XOR).
  *
  * <p>For a single-block message (≤55 bytes), the caller pads per FIPS

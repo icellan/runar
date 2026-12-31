@@ -12,27 +12,40 @@
 // - Bridge covenant reading state covenant's state root
 // - Side-chain anchor verifying main-chain commitments
 // - Oracle covenant referencing price feed covenant's data
+//
+// Only the owner can spend: every method needs a signature by the owner key. Everything else the methods check
+// is public data, so without the signature anyone could take the funds. An ALL|FORKID signature commits to every
+// output, so a published witness cannot be reused in a transaction that pays someone else.
+//
+// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY, anyone
+// who sees the spend can change the parts of the transaction the flag leaves out.
 module CrossCovenantRef {
-    use runar::types::{ByteString, Sha256};
-    use runar::crypto::{hash256};
+    use runar::types::{ByteString, Sha256, PubKey, Sig};
+    use runar::crypto::{hash256, check_sig};
     use runar::bytes::{substr, bin2num};
 
     struct CrossCovenantRef {
         // hash256 digest of the complete referenced-output bytes (not of the locking script alone).
         source_script_hash: Sha256,
+        owner: PubKey,
     }
 
     // Verify a referenced output and extract a 32-byte state root from it.
     //
+    // sig: The owner's signature over the spending transaction (ALL|FORKID)
     // referencedOutput: The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
     // expectedStateRoot: The state root we expect to find in the referenced output
     // stateRootOffset: Byte offset from byte 0 of the hashed bytes (not script-relative) where the state root starts
     public fun verify_and_extract(
         contract: &CrossCovenantRef,
+        sig: Sig,
         referenced_output: ByteString,
         expected_state_root: ByteString,
         state_root_offset: bigint
     ) {
+        // Only the owner can spend.
+        assert!(check_sig(sig, contract.owner), 0);
+
         // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         let output_hash: Sha256 = hash256(referenced_output);
         assert!(output_hash == contract.source_script_hash, 0);
@@ -46,17 +59,22 @@ module CrossCovenantRef {
 
     // Verify a referenced output and extract a numeric value from it.
     //
+    // sig: The owner's signature over the spending transaction (ALL|FORKID)
     // referencedOutput: The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
     // expectedValue: The numeric value we expect to find
     // valueOffset: Byte offset from byte 0 of the hashed bytes (not script-relative)
     // valueLen: Length in bytes of the numeric value
     public fun verify_and_extract_numeric(
         contract: &CrossCovenantRef,
+        sig: Sig,
         referenced_output: ByteString,
         expected_value: bigint,
         value_offset: bigint,
         value_len: bigint
     ) {
+        // Only the owner can spend.
+        assert!(check_sig(sig, contract.owner), 0);
+
         let output_hash: Sha256 = hash256(referenced_output);
         assert!(output_hash == contract.source_script_hash, 0);
 

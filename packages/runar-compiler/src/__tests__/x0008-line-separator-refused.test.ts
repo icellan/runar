@@ -34,8 +34,8 @@ import {
  * separator x {after a comment, after a statement, at EOF, as first char} is
  * refused with the shared diagnostic at the right position; the LF copy of
  * every example still compiles to its script; a lone CR keeps its X-0007
- * message on the seven CR-refusing surfaces, and stays allowed on `.go` (raw
- * literal, N-440) and `.py` (X-0006); the first offending character wins; the
+ * message on the eight CR-refusing surfaces (`.go` since F-0263), and stays
+ * allowed on `.py` (X-0006); the first offending character wins; the
  * exported per-format parse functions refuse directly.
  * What it does NOT prove: the other six tiers (their own x0008 tests and
  * conformance/negatives/x0008-line-separator-parity.test.ts cover them).
@@ -111,8 +111,8 @@ describe('X-0008: line separators are refused on all nine surfaces', () => {
     // Lone CR first: its X-0007 message; separator first: this one.
     expect(compile('a\rb\u0085', { fileName: 'X.runar.move' }).diagnostics.map((d) => d.message)).toEqual([crMsg(1, 2)]);
     expect(compile('a\u0085b\r', { fileName: 'X.runar.move' }).diagnostics.map((d) => d.message)).toEqual([msg(0x85, 1, 2)]);
-    // On .go / .py a lone CR is allowed, so the separator after it is reported.
-    expect(compile('a\rb\u2029', { fileName: 'X.runar.go' }).diagnostics.map((d) => d.message)).toEqual([msg(0x2029, 1, 4)]);
+    expect(compile('a\rb\u2029', { fileName: 'X.runar.go' }).diagnostics.map((d) => d.message)).toEqual([crMsg(1, 2)]);
+    // On .py a lone CR is allowed, so the separator after it is reported.
     expect(compile('a\rb\u000b', { fileName: 'X.runar.py' }).diagnostics.map((d) => d.message)).toEqual([msg(0x0b, 1, 4)]);
   });
 
@@ -126,10 +126,9 @@ describe('X-0008: line separators are refused on all nine surfaces', () => {
     'type Bare struct {\n\trunar.SmartContract\n\tExpected runar.ByteString `runar:"readonly"`\n}\n\n' +
     `func (c *Bare) Check() {\n\tx := runar.HexToBytes(${lit})\n\trunar.Assert(x == c.Expected)\n}\n`;
 
-  it('.go: a lone CR in a raw literal is still discarded (N-440); a separator there is refused', () => {
+  it('.go: a separator in a raw literal is refused, as a lone CR there is (F-0263)', () => {
     const g = compile(goBare('`41\r42`'), { fileName: 'Bare.runar.go' });
-    expect(g.success, JSON.stringify(g.diagnostics.map((d) => d.message))).toBe(true);
-    expect(g.scriptHex).toBe('0241420087');
+    expect(g.diagnostics.map((d) => d.message)).toEqual([crMsg(11, 27)]);
     const s = compile(goBare('`41\u202842`'), { fileName: 'Bare.runar.go' });
     expect(s.diagnostics.map((d) => d.message)).toEqual([msg(0x2028, 11, 27)]);
   });

@@ -210,19 +210,19 @@ for (const { name } of TIERS) {
     it('honest set(5, true) is ACCEPTED and commits count = 5', async () => {
       const v = await spend(artifact, STATE, 5n, true);
       expect(v.accepted, v.error).toBe(true);
-      expect(v.state).toEqual({ count: 5n });
+      expect(v.state).toEqual({ count: 5n, _spentOutpointHash: expect.any(String) });
     });
 
     it('CONTROL set(7, false) skips the arm, is ACCEPTED and commits count = 7', async () => {
       const v = await spend(artifact, STATE, 7n, false);
       expect(v.accepted, v.error).toBe(true);
-      expect(v.state).toEqual({ count: 7n });
+      expect(v.state).toEqual({ count: 7n, _spentOutpointHash: expect.any(String) });
     });
 
     it('CONTROL on-chain count = 7: honest set(5, true) is ACCEPTED (guard reads the argument, not the state)', async () => {
       const v = await spend(artifact, 7n, 5n, true);
       expect(v.accepted, v.error).toBe(true);
-      expect(v.state).toEqual({ count: 5n });
+      expect(v.state).toEqual({ count: 5n, _spentOutpointHash: expect.any(String) });
     });
   });
 }

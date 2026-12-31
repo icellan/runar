@@ -22,6 +22,7 @@ from runar_compiler.frontend.ast_nodes import (
     ReturnStmt, Expression, Statement, is_primitive_type,
 )
 from runar_compiler.frontend.parser_dispatch import ParseResult
+from runar_compiler.frontend.constructor_writes import INIT_EXPORTED_MESSAGE, INIT_STATEMENT_MESSAGE
 from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
@@ -1041,9 +1042,10 @@ class _GoParser:
                 func = self._parse_func_decl()
                 if func is not None:
                     funcs.append(func)
+            elif self.check_ident("const") or self.check_ident("var"):
+                self._skip_ignored_decl(self.advance())
             else:
-                # Skip unknown top-level declarations
-                self.advance()
+                self._refuse_non_declaration()
         self._report_stray_directives()
         self._check_runar_qualified_capture([go_name for _, go_name, _ in funcs])
 
@@ -1058,6 +1060,11 @@ class _GoParser:
             if recv_type is not None and recv_type != contract_name:
                 self.add_error(go_foreign_receiver_message(go_name, recv_type, contract_name))
                 continue
+            if method.name == "init" and go_name != "init" and not method.params:
+                self.errors.append(Diagnostic(
+                    message=INIT_EXPORTED_MESSAGE,
+                    severity=Severity.ERROR, loc=method.source_location))
+                continue
             methods.append(method)
 
         # Extract init() method as property initializers, if present.
@@ -1066,11 +1073,15 @@ class _GoParser:
         for m in methods:
             if m.name == "init" and len(m.params) == 0:
                 for stmt in m.body:
+                    prop = None
                     if isinstance(stmt, AssignmentStmt) and isinstance(stmt.target, PropertyAccessExpr):
-                        for prop in properties:
-                            if prop.name == stmt.target.property:
-                                prop.initializer = stmt.value
-                                break
+                        prop = next((p for p in properties if p.name == stmt.target.property), None)
+                    if prop is None:
+                        self.errors.append(Diagnostic(
+                            message=INIT_STATEMENT_MESSAGE,
+                            severity=Severity.ERROR, loc=stmt.source_location))
+                    else:
+                        prop.initializer = stmt.value
             else:
                 final_methods.append(m)
         methods = final_methods
@@ -1135,7 +1146,7 @@ class _GoParser:
                 self.advance()
         else:
             # Single import: import "path" or import name "path"
-            if self.check(TOK_IDENT):
+            if self.check(TOK_IDENT) or self.check(TOK_DOT):
                 self.advance()  # alias
             if self.check(TOK_STRING):
                 self.advance()  # path
@@ -1146,18 +1157,22 @@ class _GoParser:
         Returns (contractName, parentClass, properties, location of the
         `struct` keyword) if a contract struct is found, or None otherwise.
         """
-        self.expect_ident("type")
+        type_tok = self.advance()
+        if self.check(TOK_LPAREN):
+            self._skip_ignored_decl(type_tok)
+            return None
         name_tok = self.expect(TOK_IDENT)
         type_name = name_tok.value
 
         struct_loc = self.loc()
         if not self.match_ident("struct"):
             # Not a struct -- skip to end of declaration
-            self._skip_to_semicolon_or_brace()
+            self._skip_ignored_decl(type_tok)
             return None
 
         self.expect(TOK_LBRACE)
 
+        self._refuse_other_embeds()
         parent_class = ""
         first_base: str | None = None  # F-0742
         properties: list[PropertyNode] = []
@@ -1190,6 +1205,18 @@ class _GoParser:
                 self.skip_semicolons()
                 continue
 
+            # F-0273: a pointer embedding of a base is refused, not read as the
+            # base with its `*` skipped. It counts as the base from here on, so
+            # the refusal is the only diagnostic for it.
+            ahead = self.tokens[self.pos:self.pos + 4]
+            if ([t.kind for t in ahead] == [TOK_STAR, TOK_IDENT, TOK_DOT, TOK_IDENT] and ahead[1].value == "runar"
+                    and ahead[3].value in ("SmartContract", "StatefulSmartContract", "UnsafeSmartContract")):
+                self.errors.append(Diagnostic(
+                    message=go_pointer_base_message(ahead[3].value), severity=Severity.ERROR, loc=field_loc))
+                parent_class = ahead[3].value
+                self.pos += 4
+                continue
+
             # Regular field: Name Type `tag`
             if self.check(TOK_IDENT):
                 # Parse field names (Go allows: Name1, Name2 Type)
@@ -1209,14 +1236,28 @@ class _GoParser:
                 # spelling of the `@embedAlways` directive -- in any order.
                 readonly = False
                 embed_always = False
-                if self.check(TOK_BACKTICK_STRING):
-                    tag_tok = self.advance()
-                    runar_tag = re.search(r'(?:^|\s)runar:"([^"]*)"', tag_tok.value)
-                    options = [o.strip() for o in runar_tag.group(1).split(",")] if runar_tag else []
-                    if "readonly" in options:
-                        readonly = True
-                    if "embedAlways" in options:
-                        embed_always = True
+                # F-0425: any other tag is refused. A misspelled key or option
+                # used to be dropped, which made the field mutable state.
+                if self.check(TOK_STRING):
+                    # F-0425: a double-quoted tag is refused: the compilers read it differently.
+                    self.errors.append(Diagnostic(
+                        message="unsupported struct tag: a contract field's tag must be written in backquotes",
+                        severity=Severity.ERROR, loc=self.loc()))
+                    self.advance()
+                elif self.check(TOK_BACKTICK_STRING):
+                    tag_loc = self.loc()
+                    tag = self.advance().value
+                    runar_tag = re.fullmatch(r'\s*runar:"([^"]*)"\s*', tag)
+                    options = {o.strip() for o in runar_tag.group(1).split(",")} if runar_tag else {""}
+                    # `runar:""` spells a mutable field.
+                    if options <= {"readonly", "embedAlways"} or (runar_tag and options == {""} and "," not in tag):
+                        readonly = "readonly" in options
+                        embed_always = "embedAlways" in options
+                    else:
+                        self.errors.append(Diagnostic(
+                            message=f"unsupported struct tag `{tag}` "
+                                    '(expected runar:"readonly", runar:"embedAlways" or both in one tag)',
+                            severity=Severity.ERROR, loc=tag_loc))
 
                 for fname in field_names:
                     prop_name = self.declare(fname)
@@ -1241,6 +1282,72 @@ class _GoParser:
             return None
 
         return (type_name, parent_class, properties, struct_loc)
+
+    def _refuse_other_embeds(self) -> None:
+        """F-0273: refuse every embedded field of a contract struct that is not
+        exactly ``runar.<Base>`` by value. A stateful base under a second import
+        name compiled as a stateless contract. The parser is at the first token
+        of the body and does not move. A struct without a base is left alone: it
+        is not the contract (F-010)."""
+        toks = self.tokens
+        eof = Token(TOK_EOF, "", 0, 0)
+
+        def tok(i: int) -> Token:
+            return toks[i] if i < len(toks) else eof
+
+        def breaks(i: int) -> bool:
+            # A field ends where Go puts a `;`: at the line break after such a token.
+            return tok(i).line > tok(i - 1).line and tok(i - 1).kind in (
+                TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_BACKTICK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+
+        def ends(i: int) -> bool:
+            return tok(i).kind in (TOK_EOF, TOK_SEMICOLON, TOK_RBRACE, TOK_STRING, TOK_BACKTICK_STRING) or breaks(i)
+
+        def is_base(i: int) -> bool:
+            return tok(i).value == "runar" and tok(i + 1).kind == TOK_DOT and tok(i + 2).value in (
+                "SmartContract", "StatefulSmartContract", "UnsafeSmartContract")
+
+        refused: list[Token] = []
+        has_base = False
+        i = self.pos
+        while tok(i).kind not in (TOK_RBRACE, TOK_EOF):
+            if tok(i).kind == TOK_SEMICOLON:
+                i += 1
+                continue
+            embedded = True  # or no field at all
+            if tok(i).kind in (TOK_STRING, TOK_BACKTICK_STRING):
+                embedded = False  # the tag of an embedded base
+            elif tok(i).kind == TOK_STAR and is_base(i + 1):
+                has_base, embedded = True, False  # go_pointer_base_message
+            elif tok(i).kind == TOK_IDENT and tok(i + 1).kind == TOK_DOT:
+                has_base = has_base or is_base(i)
+                embedded = not is_base(i) or not ends(i + 3)
+            elif tok(i).kind == TOK_IDENT:
+                # `Name[int]` is embedded, `Name [2]int` is not.
+                end = i + 1
+                if tok(end).kind == TOK_LBRACKET and not breaks(end):
+                    while tok(end).kind not in (TOK_RBRACKET, TOK_RBRACE, TOK_EOF):
+                        end += 1
+                    if tok(end).kind == TOK_RBRACKET:
+                        end += 1
+                embedded = ends(end)
+            if embedded:
+                refused.append(tok(i))
+            depth = 0
+            while tok(i).kind != TOK_EOF:
+                if embedded and is_base(i):
+                    has_base = True  # `(runar.<Base>)`
+                if tok(i).kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                    depth += 1
+                elif tok(i).kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                    depth -= 1
+                i += 1
+                if depth <= 0 and (tok(i).kind in (TOK_SEMICOLON, TOK_RBRACE, TOK_EOF) or breaks(i)):
+                    break
+        if has_base:
+            for t in refused:
+                self.errors.append(Diagnostic(message=_GO_EMBEDDED_FIELD, severity=Severity.ERROR,
+                                              loc=SourceLocation(file=self.file_name, line=t.line, column=t.col)))
 
     def _is_embed_field(self) -> bool:
         """Look ahead to check if the current position is an embedded type field.
@@ -1582,11 +1689,76 @@ class _GoParser:
                 self.advance()
         self.skip_semicolons()
 
-    def _skip_to_semicolon_or_brace(self) -> None:
-        """Skip tokens until a semicolon or opening brace."""
-        while not self.check(TOK_SEMICOLON) and not self.check(TOK_LBRACE) and not self.check(TOK_EOF):
+    def _skip_ignored_decl(self, first: Token) -> None:
+        """F-0256: consume the rest of one package-scope ``const`` / ``var`` /
+        non-contract ``type`` declaration (``first`` is its keyword), up to a
+        ``;`` or a line break where Go inserts one. A declaration that starts
+        inside it means that it is unfinished: that is refused, or the
+        declaration would vanish with it."""
+        prev = first
+        depth = 0
+        while True:
+            tok = self.peek()
+            complete = prev is not first and prev.kind in (
+                TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_BACKTICK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+            if depth == 0 and complete and tok.line > prev.line:
+                return
+            closes = tok.kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+            if tok.kind == TOK_EOF or (depth == 0 and (closes or tok.kind == TOK_SEMICOLON)):
+                if depth > 0 or not complete:
+                    self._refuse_unfinished_decl(first)
+                return
+            if self._starts_func_decl() or (
+                depth == 0 and tok.kind == TOK_IDENT and tok.value in ("type", "const", "var", "import", "package")
+            ):
+                self._refuse_unfinished_decl(first)
+                return
+            if tok.kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                depth += 1
+            elif closes:
+                depth -= 1
+            prev = self.advance()
+
+    def _starts_func_decl(self) -> bool:
+        """F-0256: at ``func Name`` or ``func (...) Name(``, which only a
+        declaration has."""
+        if not self.check_ident("func"):
+            return False
+        toks = self.tokens
+        i = self.pos + 1
+        if i < len(toks) and toks[i].kind == TOK_LPAREN:
+            depth = 0
+            while True:
+                if i >= len(toks) or toks[i].kind == TOK_EOF:
+                    return False
+                if toks[i].kind == TOK_LPAREN:
+                    depth += 1
+                elif toks[i].kind == TOK_RPAREN:
+                    depth -= 1
+                i += 1
+                if depth == 0:
+                    break
+            return i + 1 < len(toks) and toks[i].kind == TOK_IDENT and toks[i + 1].kind == TOK_LPAREN
+        return i < len(toks) and toks[i].kind == TOK_IDENT
+
+    def _refuse_unfinished_decl(self, first: Token) -> None:
+        self.errors.append(Diagnostic(
+            message=f"unexpected {self.peek().value or 'end of file'} in the {first.value} declaration at line {first.line}",
+            severity=Severity.ERROR, loc=self.loc()))
+
+    def _refuse_non_declaration(self) -> None:
+        """F-0256: the current token begins no top-level declaration. Report
+        it, as go/parser does, and resume at the next one. It used to be
+        skipped, so a stray ``}`` ended a method early and the statements
+        after it, a signature check included, vanished."""
+        self.errors.append(Diagnostic(
+            message=f"expected declaration, found {self.peek().value}",
+            severity=Severity.ERROR, loc=self.loc()))
+        self.advance()
+        while not self.check(TOK_EOF) and not (
+            self.check(TOK_IDENT) and self.peek().value in ("func", "type", "const", "var")
+        ):
             self.advance()
-        self.skip_semicolons()
 
     # -- Block and statement parsing -----------------------------------------
 
@@ -1858,6 +2030,7 @@ class _GoParser:
     ) -> Statement | None:
         """Parse an expression statement, assignment, short var decl, or inc/dec."""
         target_tok = self.peek()
+        target_pos = self.pos
         expr = self._parse_expression()
         if expr is None:
             self.advance()
@@ -1867,6 +2040,15 @@ class _GoParser:
 
         # Short variable declaration: name := expr
         if self.match(TOK_COLONEQ):
+            # F-0718: only a name may stand on the left. `c.Count := x` became
+            # a declaration with an empty name, dropping the state write.
+            if self.pos - 1 != target_pos + 1 or target_tok.kind != TOK_IDENT:
+                self.errors.append(
+                    lex_error(
+                        "the left side of := must be an identifier",
+                        self.file_name, target_tok.line, target_tok.col,
+                    )
+                )
             init = self._parse_expression()
             name = ""
             if isinstance(expr, Identifier):
@@ -2345,25 +2527,26 @@ class _GoParser:
         same `array_literal` ANF node.
         """
         saved_pos = self.pos
-        self.expect(TOK_LBRACKET)
+        open_tok = self.expect(TOK_LBRACKET)
         # Try to recognise the composite-literal head: `[ <number>? ] <type>+ {`.
         composite = False
         if self.check(TOK_NUMBER) or self.check(TOK_RBRACKET):
-            if self.check(TOK_NUMBER):
-                self.advance()
+            # The declared lengths, outermost first (None: `[]`).
+            dims: list[int | None] = [self._take_array_dim()]
             if self.check(TOK_RBRACKET):
                 self.advance()  # consume ']'
                 # Consume any additional `[N]` dims for multi-dim arrays.
                 while self.check(TOK_LBRACKET):
                     dim_saved = self.pos
                     self.advance()
-                    if self.check(TOK_NUMBER):
-                        self.advance()
+                    dim = self._take_array_dim()
                     if not self.check(TOK_RBRACKET):
                         self.pos = dim_saved
                         break
                     self.advance()
+                    dims.append(dim)
                 # Consume the element type: `*T`, `T`, or `runar.T`.
+                elem_start = self.pos
                 if self.check(TOK_STAR):
                     self.advance()
                 if self.check(TOK_IDENT):
@@ -2376,7 +2559,14 @@ class _GoParser:
                             break
                 if self.check(TOK_LBRACE):
                     composite = True
-                    return self._parse_go_brace_literal()
+                    spelled = "".join(t.value for t in self.tokens[elem_start:self.pos])
+                    lit = self._parse_go_brace_literal()
+                    problem = _go_array_literal_problem(lit, dims, spelled)
+                    if problem is not None:
+                        self.errors.append(Diagnostic(
+                            message=problem, severity=Severity.ERROR,
+                            loc=SourceLocation(file=self.file_name, line=open_tok.line, column=open_tok.col)))
+                    return lit
         if not composite:
             self.pos = saved_pos
             self.expect(TOK_LBRACKET)
@@ -2388,7 +2578,11 @@ class _GoParser:
         self.expect(TOK_RBRACKET)
         return ArrayLiteralExpr(elements=elements)
 
-    def _parse_go_brace_literal(self) -> Expression:
+    def _take_array_dim(self) -> int | None:
+        """The length in a composite literal's ``[N]``, consumed; None for ``[]``."""
+        return int(self.advance().value) if self.check(TOK_NUMBER) else None
+
+    def _parse_go_brace_literal(self) -> ArrayLiteralExpr:
         """Parse `{e, e, …}` — the body of a Go composite literal. Nested
         `{ … }` bodies are recursively parsed for multi-dim arrays.
         """
@@ -2464,6 +2658,47 @@ def go_predeclared_shadow_message(name: str) -> str:
     )
 
 
+def go_array_literal_count_message(declared: int, listed: int) -> str:
+    """F-0271 / F-0278 / F-0280 -- the type of an array composite literal is
+    checked against its elements, then dropped (``ArrayLiteralExpr`` holds the
+    elements only). Every tier's .runar.go parser emits these verbatim."""
+    return (
+        f"array literal type declares length {declared} but the literal lists {listed}; "
+        "list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)"
+    )
+
+
+GO_ARRAY_LITERAL_NESTING_MESSAGE = (
+    "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal"
+)
+
+
+def go_array_literal_element_type_message(spelled: str) -> str:
+    return f"unsupported array literal element type '{spelled}' in .runar.go source"
+
+
+def _go_array_literal_problem(lit: ArrayLiteralExpr, dims: list[int | None], spelled: str) -> str | None:
+    """The diagnostic for a composite literal that does not match its type, or None."""
+    # Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+    if spelled not in _GO_NATIVE_TYPE_MAP and spelled.removeprefix("runar.") not in _GO_TYPE_MAP:
+        return go_array_literal_element_type_message(spelled)
+    return _go_array_literal_mismatch(lit, dims)
+
+
+def _go_array_literal_mismatch(lit: ArrayLiteralExpr, dims: list[int | None]) -> str | None:
+    """Compares a literal with the declared lengths, outermost first."""
+    if dims[0] is not None and dims[0] != len(lit.elements):
+        return go_array_literal_count_message(dims[0], len(lit.elements))
+    for el in lit.elements:
+        nested = isinstance(el, ArrayLiteralExpr)
+        if nested != (len(dims) > 1):
+            return GO_ARRAY_LITERAL_NESTING_MESSAGE
+        problem = _go_array_literal_mismatch(el, dims[1:]) if nested else None
+        if problem is not None:
+            return problem
+    return None
+
+
 def go_receiver_shadow_message(name: str, receiver: str) -> str:
     """F-0272 -- every tier's .runar.go parser emits this verbatim."""
     return (
@@ -2486,6 +2721,21 @@ def go_second_base_message(first: str, second: str) -> str:
         f"a second Rúnar base embedding 'runar.{second}' (after 'runar.{first}'); "
         "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract "
         "or runar.UnsafeSmartContract"
+    )
+
+
+# F-0273 -- every tier's .runar.go parser emits this verbatim.
+_GO_EMBEDDED_FIELD = (
+    "embedded field in a contract struct is not supported in .runar.go source; "
+    "embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar"
+)
+
+
+def go_pointer_base_message(base: str) -> str:
+    """F-0273 -- every tier's .runar.go parser emits this verbatim."""
+    return (
+        f"pointer embedding '*runar.{base}' is not supported in .runar.go source; "
+        f"embed the base by value: runar.{base}"
     )
 
 
@@ -2549,12 +2799,11 @@ def parse_go(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
-    # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-    # allowed on this surface).
-    from runar_compiler.frontend.parser_dispatch import separator_guard_result
-    sep = separator_guard_result(source)
-    if sep is not None:
-        return sep
+    # X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_go_tokens(source, file_name, lex)), lex

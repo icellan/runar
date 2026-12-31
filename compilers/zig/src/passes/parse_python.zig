@@ -299,6 +299,12 @@ fn tokenizeRawLex(allocator: Allocator, source: []const u8, unterminated: *?lex_
                 const open_line = line;
                 while (i + 2 < source.len) {
                     if (source[i] == quote and source[i + 1] == quote and source[i + 2] == quote) break;
+                    // F-0216: a backslash escapes the next character, so an
+                    // escaped quote never closes the string (CPython).
+                    if (source[i] == '\\') {
+                        i += 1;
+                        col += 1;
+                    }
                     if (source[i] == '\n') {
                         line += 1;
                         col = 0;
@@ -836,11 +842,20 @@ const Parser = struct {
     /// last; the caller copies them onto the call node it builds, as
     /// parse_ts.zig does (N-463).
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0254: where the last primary was a source-level `this`, else null.
+    /// `this` is an ordinary name on this surface, but the receiver has the
+    /// same spelling in this tier's AST; see `refuseBareThisTarget`.
+    bare_this_loc: ?types.SourceLocation = null,
+    /// The method being parsed declares an untyped `this`, which the validator
+    /// refuses; see `types.hasUntypedThisParam`. False in a constructor.
+    this_is_untyped_param: bool = false,
     file_name: []const u8,
     /// N-492: parenthesised-primary positions, for operand locations.
     operand_locs: operand_loc.OperandLocs(Token) = .{},
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
+    /// F-0916: the first `<`-class operator of the comparison parsed last.
+    last_relational: ?Token = null,
     nest_error: ?[]const u8 = null,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
@@ -872,7 +887,11 @@ const Parser = struct {
     /// N-046: `name = value` is an assignment when the method already bound
     /// `name`, otherwise a declaration.
     fn bindLocal(self: *Parser, name: []const u8, raw_name: []const u8, type_info: ?RunarType, type_name: []const u8, value: Expression, loc: types.SourceLocation) Statement {
-        if (self.declared_locals.contains(name)) {
+        // F-0466: `self` is the receiver, never a local. The peers' type checkers
+        // refuse the write to an undeclared name; this one checks reads only.
+        const is_receiver = std.mem.eql(u8, raw_name, "self");
+        if (is_receiver) self.addErrorAtLoc(loc, "Undefined variable 'self'");
+        if (is_receiver or self.declared_locals.contains(name)) {
             return .{ .assign = .{ .target = name, .value = value, .source_loc = loc, .target_is_property = false } };
         }
         // F-0035: a block-local declaration that shadows a parameter is refused.
@@ -1061,8 +1080,12 @@ const Parser = struct {
     /// Skip `from ... import ...` and `import ...` statements.
     fn skipImports(self: *Parser) void {
         while (self.checkIdent("from") or self.checkIdent("import")) {
+            var name: []const u8 = "";
             while (self.current.kind != .newline and self.current.kind != .eof) {
-                _ = self.bump();
+                if (self.checkIdent("as") and types.pyImportAliasRenames(name, self.tokenizer.peek().text)) {
+                    self.addError(types.py_import_alias);
+                }
+                name = self.bump().text;
             }
             self.skipNewlines();
         }
@@ -1113,18 +1136,25 @@ const Parser = struct {
             self.skipNewlines();
             if (self.current.kind == .dedent or self.current.kind == .eof) break;
 
-            // Decorators: @public (any others make a private method). N-050: a
-            // method may carry several (`@public @staticmethod`), so read them all.
+            // Decorators: @public. N-050: a method may carry several (`@public
+            // @staticmethod`), so read them all. F-0425: any other one is
+            // refused, not dropped: a misspelled `@public` made the method
+            // private, so the script lost that spending path.
             if (self.current.kind == .at_sign) {
                 var decorator: []const u8 = "";
                 var any_public = false;
                 var any_static = false;
+                var unknown: std.ArrayListUnmanaged(Token) = .empty;
                 var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
                 while (self.current.kind == .at_sign) {
                     _ = self.bump(); // consume '@'
+                    const dec_tok = self.current;
                     decorator = if (self.current.kind == .ident) self.bump().text else "";
-                    if (std.mem.eql(u8, decorator, "public")) any_public = true;
-                    if (std.mem.eql(u8, decorator, "staticmethod") or std.mem.eql(u8, decorator, "classmethod")) any_static = true;
+                    if (std.mem.eql(u8, decorator, "public")) {
+                        any_public = true;
+                    } else if (std.mem.eql(u8, decorator, "staticmethod") or std.mem.eql(u8, decorator, "classmethod")) {
+                        any_static = true;
+                    } else unknown.append(self.allocator, dec_tok) catch @panic("out of memory");
                     // N-093: `@public(sighash="FLAGS")` is the native
                     // spelling of the `@sighash` directive.
                     if (std.mem.eql(u8, decorator, "public") and self.current.kind == .lparen) {
@@ -1143,11 +1173,16 @@ const Parser = struct {
                     if (is_init) {
                         // N-303: the TS reference decides "constructor" from the
                         // name alone; decorators on __init__ are ignored.
+                        if (constructor != null) self.addError("duplicate constructor");
                         const ctor_method = self.parsePyConstructorMethod(properties.items);
                         constructor = self.methodToConstructor(ctor_method);
                         // N-093: the constructor is not a spending entry point.
                         if (sighash_specs.items.len > 0) self.addErrorAtLoc(def_loc, sighash_directive.LOST_SIGHASH_ERROR);
                         continue;
+                    }
+                    for (unknown.items) |t| {
+                        const msg = std.fmt.allocPrint(self.allocator, "unsupported decorator @{s} (expected @public)", .{t.text}) catch @panic("out of memory");
+                        self.addErrorAtLoc(self.tokenSourceLoc(t), msg);
                     }
                     var method = self.parsePyMethod(if (any_public) "public" else "private");
                     if (sighash_directive.resolveNativeSighash(self.allocator, method.name, method.is_public, sighash_specs.items)) |r| switch (r) {
@@ -1166,6 +1201,7 @@ const Parser = struct {
                 // Peek ahead to see if it is __init__
                 const next_tok = self.tokenizer.peek();
                 if (std.mem.eql(u8, next_tok.text, "__init__")) {
+                    if (constructor != null) self.addError("duplicate constructor");
                     const ctor_method = self.parsePyConstructorMethod(properties.items);
                     constructor = self.methodToConstructor(ctor_method);
                 } else {
@@ -1293,7 +1329,7 @@ const Parser = struct {
             fa_elem = typeNodeToRunarType(inner);
             if (inner == .fixed_array_type) {
                 fa_nested_len = inner.fixed_array_type.length;
-                fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                fa_leaf = types.fixedArrayLeaf(inner);
             }
         }
 
@@ -1311,6 +1347,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, type_node),
             .fixed_array_depth = types.fixedArrayDepth(type_node),
         };
     }
@@ -1389,6 +1426,7 @@ const Parser = struct {
 
         const params = self.parsePyParams();
         self.method_params = params;
+        self.this_is_untyped_param = false;
 
         // Optional return type: -> Type
         if (self.match(.arrow)) {
@@ -1410,6 +1448,7 @@ const Parser = struct {
         // `super().__init__(...)` call, so nothing is silently discarded.
         var body: std.ArrayListUnmanaged(Statement) = .empty;
         var super_loc: ?types.SourceLocation = null;
+        var super_first = false; // F-0776
 
         for (m.body) |stmt| {
             switch (stmt) {
@@ -1419,6 +1458,7 @@ const Parser = struct {
                     const expr = stmt_expr.expr;
                     if (self.isSuperInitCall(expr)) {
                         super_loc = stmt_expr.source_loc;
+                        if (body.items.len == 0) super_first = true;
                         if (self.extractSuperInitArgs(expr)) |args| {
                             for (args) |arg| super_args.append(self.allocator, arg) catch {};
                         }
@@ -1427,6 +1467,7 @@ const Parser = struct {
                     // Also handle super() call pattern (already converted)
                     if (self.isSuperCall(expr)) {
                         super_loc = stmt_expr.source_loc;
+                        if (body.items.len == 0) super_first = true;
                         if (self.extractSuperArgs(expr)) |args| {
                             for (args) |arg| super_args.append(self.allocator, arg) catch {};
                         }
@@ -1449,6 +1490,7 @@ const Parser = struct {
             .super_args = super_args.items,
             .assignments = assignments.items,
             .super_loc = super_loc,
+            .super_not_first = !super_first,
             .body = body.items,
         };
     }
@@ -1544,6 +1586,7 @@ const Parser = struct {
 
         const params = self.parsePyParams();
         self.method_params = params;
+        self.this_is_untyped_param = types.hasUntypedThisParam(params);
 
         // Optional return type: -> Type. N-331 refuses an unknown name. `None`
         // is Python's spelling of "returns nothing". D12 FE-F4: the declared
@@ -1815,6 +1858,9 @@ const Parser = struct {
             return null;
         }
         const var_tok = self.bump();
+        if (std.mem.eql(u8, var_tok.text, "self")) { // F-0466
+            self.addErrorAtLoc(self.tokenSourceLoc(var_tok), "'self' is the contract and cannot be a loop variable");
+        }
         const var_name = self.declare(var_tok.text);
         // F-0428: Python keeps the loop variable bound after the loop; Rúnar
         // scopes it to the body. A loop variable that names an existing local
@@ -2013,6 +2059,20 @@ const Parser = struct {
 
     /// `raw_name` is the source spelling of an identifier target (F-0035), or
     /// "" when the target is not a single identifier token.
+    /// F-0254: a source-level `this` is not the receiver on this surface (`self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        if (self.this_is_untyped_param) return;
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn buildAssignment(self: *Parser, target: Expression, raw_name: []const u8, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
@@ -2203,10 +2263,46 @@ const Parser = struct {
         return left;
     }
 
+    /// F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+    /// comparison operators on one level; this parser folds left over two
+    /// levels. A second comparison operator in one unparenthesised comparison
+    /// is refused. noteRelational and noteEquality run before every token of
+    /// their loops.
+    fn noteRelational(self: *Parser, first: ?Token) ?Token {
+        switch (self.current.kind) {
+            .lt, .lt_eq, .gt, .gt_eq => {},
+            else => {
+                self.last_relational = first;
+                return first;
+            },
+        }
+        if (first == null) return self.current;
+        self.refuseChain(self.current);
+        return first;
+    }
+
+    fn noteEquality(self: *Parser, count: usize) usize {
+        const rel = self.last_relational;
+        self.last_relational = null;
+        const is_eq = self.current.kind == .eq_eq or self.current.kind == .not_eq;
+        if (is_eq and (count > 0 or rel != null)) {
+            self.refuseChain(self.current);
+        } else if (count > 0) {
+            if (rel) |r| self.refuseChain(r);
+        }
+        return if (is_eq) count + 1 else count;
+    }
+
+    fn refuseChain(self: *Parser, t: Token) void {
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, t.line, t.col, lex_diag.PY_CHAINED_COMPARISON }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     fn parseEquality(self: *Parser) ?Expression {
         const left_start = self.current;
         var left = self.parseComparison() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
+        var count = self.noteEquality(0);
         while (self.current.kind == .eq_eq or self.current.kind == .not_eq) {
             // Python == maps to === in Rúnar, != maps to !==
             const op: BinOperator = if (self.current.kind == .eq_eq) .eq else .neq;
@@ -2220,6 +2316,7 @@ const Parser = struct {
             // `(` included), as the TS reference locates it; `===` / `!==` type
             // errors anchor here.
             left.binary_op.loc = left_loc;
+            count = self.noteEquality(count);
         }
         return left;
     }
@@ -2228,6 +2325,7 @@ const Parser = struct {
         const left_start = self.current;
         var left = self.parseShift() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
+        var first = self.noteRelational(null);
         while (self.current.kind == .lt or self.current.kind == .lt_eq or
             self.current.kind == .gt or self.current.kind == .gt_eq)
         {
@@ -2244,6 +2342,7 @@ const Parser = struct {
             const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinaryExpr(op, left, left_loc, right, right_loc) orelse return null;
             left_loc = self.operandLocFrom(left_start);
+            first = self.noteRelational(first);
         }
         return left;
     }
@@ -2404,6 +2503,7 @@ const Parser = struct {
                         .identifier => |id| {
                             if (std.mem.eql(u8, id, "self") or std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                if (self.bare_this_loc) |loc| self.refuseBareThisTarget(expr, loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }
@@ -2440,6 +2540,7 @@ const Parser = struct {
     }
 
     fn parsePrimary(self: *Parser) ?Expression {
+        self.bare_this_loc = null;
         return switch (self.current.kind) {
             .number => blk: {
                 const tok = self.bump();
@@ -2480,7 +2581,10 @@ const Parser = struct {
                     types.refusePyNoneValue(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(tok));
                     break :blk Expression{ .literal_int = 0 };
                 }
-                if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "this" };
+                // F-0466: `self.` becomes the receiver `this` in parsePostfix; a
+                // bare `self` is not a value and stays an undefined name.
+                if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "self" };
+                if (std.mem.eql(u8, name, "this")) self.bare_this_loc = self.tokenSourceLoc(tok);
                 if (std.mem.eql(u8, name, "super")) break :blk Expression{ .identifier = "super" };
 
                 // bytes.fromhex("dead") pattern
@@ -2963,6 +3067,36 @@ test "python parse integer division" {
     }
 }
 
+test "F-0216 python escaped quote does not close a triple-quoted string" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head =
+        \\from runar import SmartContract, PubKey, Sig, public, assert_, check_sig
+        \\
+        \\class T(SmartContract):
+        \\    pk: PubKey
+        \\
+        \\    def __init__(self, pk: PubKey):
+        \\        super().__init__(pk)
+        \\        self.pk = pk
+        \\
+        \\    @public
+        \\    def unlock(self, sig: Sig):
+        \\
+    ;
+    const check = "        assert_(check_sig(sig, self.pk))\n";
+    inline for (.{
+        "        \"\"\"a \\\"\"\" \"\"\"\n",
+        "        \"\"\"a\n        b \\\"\"\"\n        \"\"\"\n",
+    }) |doc| {
+        const r = parsePython(arena.allocator(), head ++ doc ++ check ++ "        \"\"\"# end\"\"\"\n", "T.runar.py");
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+        try std.testing.expectEqual(@as(usize, 1), r.contract.?.methods[0].body.len);
+    }
+    const open = parsePython(arena.allocator(), head ++ "        \"\"\"a \\\"\"\"\n" ++ check, "T.runar.py");
+    try std.testing.expect(open.errors.len > 0);
+}
+
 test "python byte string to hex" {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -2991,4 +3125,28 @@ fn loopStartLiteral(expr: types.Expression) ?i64 {
         },
         else => null,
     };
+}
+
+// F-0916: Python reads `a == b == c` as `a == b and b == c`. A second comparison
+// operator in one unparenthesised comparison is refused.
+// All tiers: conformance/negatives/f0916-py-chained-comparison-parity.test.ts.
+test "F-0916: a chained comparison is refused (.runar.py)" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head = "from runar import SmartContract, Bigint, public, assert_\n\nclass T(SmartContract):\n    k: Bigint\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n\n    @public\n    def unlock(self, a: bool, b: bool, c: bool, n: Bigint):\n        assert_(n == self.k)\n        assert_(";
+    const tail = ")\n";
+    inline for (.{
+        .{ "a == b == c", "T.runar.py:13:23: chained comparison: Python reads " },
+        .{ "a == n < 3", "T.runar.py:13:23: chained comparison: Python reads " },
+        .{ "1 < n == a", "T.runar.py:13:22: chained comparison: Python reads " },
+        .{ "1 < n < 3", "T.runar.py:13:22: chained comparison: Python reads " },
+        .{ "a == (b == c) == a", "T.runar.py:13:30: chained comparison: Python reads " },
+        .{ "(a == b) == c", "" },
+        .{ "a == (n < 3)", "" },
+        .{ "a == b and b == c or 1 < n", "" },
+    }) |row| {
+        const r = parsePython(arena.allocator(), head ++ row[0] ++ tail, "T.runar.py");
+        try std.testing.expectEqual(@as(usize, if (row[1].len == 0) 0 else 1), r.errors.len);
+        if (row[1].len != 0) try std.testing.expect(std.mem.startsWith(u8, r.errors[0], row[1]));
+    }
 }

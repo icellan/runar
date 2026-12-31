@@ -64,6 +64,25 @@ def _unwrap_fixed_array_leaf(type_str: str) -> str:
     return current
 
 
+def _check_fixed_array_shape(value, dims: list[int], label: str) -> None:
+    """Refuse a FixedArray value whose length differs from the declared one at
+    any depth (F-0450). The leaves are written by position, so such a value
+    would shift or drop elements without a sign."""
+    if not dims:
+        return
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(
+            f"serialize_state: state field '{label}' must be a list of {dims[0]} elements, "
+            f"got {type(value).__name__}"
+        )
+    if len(value) != dims[0]:
+        raise ValueError(
+            f"serialize_state: state field '{label}' must have {dims[0]} elements, got {len(value)}"
+        )
+    for i, elem in enumerate(value):
+        _check_fixed_array_shape(elem, dims[1:], f'{label}[{i}]')
+
+
 def _flatten_nested(value, dims: list[int]) -> list:
     """Flatten a nested Python list of depth ``len(dims)`` to a flat leaf list."""
     if not dims:
@@ -120,6 +139,8 @@ def serialize_state(fields: list[StateField], values: dict) -> str:
             names = fa['syntheticNames']
             leaf_type = _unwrap_fixed_array_leaf(field.type)
             dims = _parse_fixed_array_dims(field.type)
+            if arr is not None:
+                _check_fixed_array_shape(arr, dims, field.name)
             flat_from_arr = _flatten_nested(arr, dims) if isinstance(arr, (list, tuple)) else None
             for i, synth_name in enumerate(names):
                 if synth_name in values:

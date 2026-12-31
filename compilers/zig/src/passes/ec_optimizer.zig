@@ -69,12 +69,22 @@ pub fn optimize(allocator: Allocator, program: types.ANFProgram) !types.ANFProgr
     // iff a rewrite fired in ANY method; otherwise the bodies are returned as
     // copies, dead bindings included.
     var fired = false;
+    // F-0253: a method whose slots an asm() span reads by position stays as
+    // written: a rewrite moves the last use of its operands.
+    var positional = try dce.positionalMethods(allocator, program);
+    defer positional.deinit();
     const new_methods = try allocator.alloc(types.ANFMethod, program.methods.len);
     for (program.methods, 0..) |method, i| {
+        if (positional.contains(method.name)) {
+            new_methods[i] = method;
+            new_methods[i].body = try allocator.dupe(types.ANFBinding, method.body);
+            continue;
+        }
         new_methods[i] = try optimizeMethod(allocator, method, program.properties, &fired);
     }
     if (fired) {
         for (new_methods, 0..) |*method, i| {
+            if (positional.contains(method.name)) continue; // F-0253
             const optimized_body = try dce.eliminateDeadBindingsInMethod(allocator, method.*);
             allocator.free(method.body);
             method.body = optimized_body;
@@ -86,6 +96,18 @@ pub fn optimize(allocator: Allocator, program: types.ANFProgram) !types.ANFProgr
             var candidates = std.StringHashMap(void).init(allocator);
             defer candidates.deinit();
             for (program.methods[i].body) |b| try dce.collectRefs(b.value, &candidates);
+            // F-0225: a helper a fusion minted, orphaned by a later sweep, is
+            // a candidate too: no source name is lost with it.
+            var before = std.StringHashMap(void).init(allocator);
+            defer before.deinit();
+            try collectUsedNames(&before, program.methods[i], program.properties);
+            var after = std.StringHashMap(void).init(allocator);
+            defer after.deinit();
+            try collectUsedNames(&after, method.*, program.properties);
+            var names = after.keyIterator();
+            while (names.next()) |n| {
+                if (!before.contains(n.*)) try candidates.put(n.*, {});
+            }
             const pruned = try dce.eliminateDeadBindingsAmongInMethod(allocator, method.*, &candidates);
             allocator.free(method.body);
             method.body = pruned;

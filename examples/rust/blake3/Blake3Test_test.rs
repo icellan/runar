@@ -1,5 +1,7 @@
-#[path = "Blake3Test.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Blake3Test.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

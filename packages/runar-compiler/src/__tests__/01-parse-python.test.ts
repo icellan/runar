@@ -767,7 +767,7 @@ def standalone_function():
 `;
       const result = parsePythonSource(py, 'bad.runar.py');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain('Expected class declaration');
     });
 
     it('produces error for unknown parent class', () => {
@@ -781,7 +781,7 @@ class C(SomeOtherClass):
 `;
       const result = parsePythonSource(py, 'bad.runar.py');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("unknown parent class: 'SomeOtherClass', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract");
     });
   });
 

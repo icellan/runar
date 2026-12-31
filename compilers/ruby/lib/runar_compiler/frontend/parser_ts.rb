@@ -69,7 +69,7 @@ module RunarCompiler
       TOK_ARROW        = 45  # =>
 
       # A single token produced by the tokenizer.
-      Token = Struct.new(:kind, :value, :line, :col, :offset, keyword_init: true)
+      Token = Struct.new(:kind, :value, :line, :col, :offset, :template, keyword_init: true)
     end
 
     # -----------------------------------------------------------------------
@@ -314,7 +314,7 @@ module RunarCompiler
           else
             lex << Frontend.lex_error(UNTERMINATED_STRING_LITERAL, file_name, tick_line, start_col)
           end
-          tokens << Token.new(kind: TOK_STRING, value: val, line: line, col: start_col)
+          tokens << Token.new(kind: TOK_STRING, value: val, line: line, col: start_col, template: true)
           next
         end
 
@@ -489,6 +489,13 @@ module RunarCompiler
           add_error("line #{tok.line}: expected '#{value}', got #{tok.value.inspect}")
         end
         tok
+      end
+
+      # Whether a line break separates the next token from the last one read.
+      # F-0218: TypeScript allows none before a postfix `++` / `--` or between
+      # `return` and its value; there it ends the statement.
+      def on_new_line?
+        @pos > 0 && peek.line > @tokens[@pos - 1].line
       end
 
       def check(kind)
@@ -816,7 +823,12 @@ module RunarCompiler
             @errors << Diagnostic.new(message: Frontend.public_accessor_message(accessor_name),
                                       severity: Severity::ERROR, loc: location)
           end
+          start = @pos
           skip_accessor_rest(location, accessor_name)
+          if visibility != "public" && may_hold_check?(start)
+            @errors << Diagnostic.new(message: Frontend.call_in_ignored_member_message("accessor '#{accessor_name}'"),
+                                      severity: Severity::ERROR, loc: location)
+          end
           return nil
         end
 
@@ -866,11 +878,16 @@ module RunarCompiler
 
           # Parse optional initializer: = value
           initializer = nil
+          start = @pos
           if check(TOK_ASSIGN)
             advance # consume '='
             initializer = parse_expression
           end
 
+          if is_static && may_hold_check?(start)
+            @errors << Diagnostic.new(message: Frontend.call_in_ignored_member_message("static property '#{member_name}'"),
+                                      severity: Severity::ERROR, loc: location)
+          end
           skip_semicolons
 
           # Not a method: keep the pre-N-050 handling of a static member
@@ -928,6 +945,38 @@ module RunarCompiler
                                   severity: Severity::ERROR, loc: location)
         skip_to_next_member
         nil
+      end
+
+      # The tokens after which a <tt>(</tt> groups or belongs to a statement.
+      BEFORE_GROUPING = [
+        TOK_LPAREN, TOK_LBRACE, TOK_LBRACKET, TOK_SEMICOLON, TOK_COMMA, TOK_COLON, TOK_QUESTION, TOK_ARROW,
+        TOK_ASSIGN, TOK_PLUSEQ, TOK_MINUSEQ, TOK_STAREQ, TOK_PERCENTEQ,
+        TOK_EQEQ, TOK_NOTEQ, TOK_EQEQEQ, TOK_NOTEQEQ, TOK_LT, TOK_LTEQ, TOK_GTEQ, TOK_LSHIFT,
+        TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_PERCENT, TOK_TILDE, TOK_AMP, TOK_PIPE, TOK_CARET, TOK_AMPAMP, TOK_PIPEPIPE
+      ].freeze
+      BEFORE_GROUPING_WORDS = %w[if for while switch catch return typeof void].freeze
+
+      # Whether the tokens from +start+ to the current one are not provably free of
+      # a call, +new+ and +throw+: only a <tt>(</tt> after a token no callee ends
+      # with passes. A template or a regular expression (any <tt>/</tt>) can hide a call.
+      def may_hold_check?(start)
+        grouping = true
+        type_args = false
+        after_dot = false
+        @tokens[start...@pos].each do |tok|
+          word = tok.kind == TOK_IDENT && !after_dot ? tok.value : ""
+          return true if (tok.kind == TOK_LPAREN && !grouping) || [TOK_SLASH, TOK_SLASHEQ].include?(tok.kind) ||
+                         %w[new throw].include?(word) || tok.template
+
+          if [TOK_GT, TOK_RSHIFT].include?(tok.kind)
+            grouping = !type_args # `f<T>(`
+          elsif tok.kind != TOK_BANG # `f!(` calls, `= !(` does not
+            grouping = BEFORE_GROUPING.include?(tok.kind) || BEFORE_GROUPING_WORDS.include?(word)
+          end
+          type_args ||= [TOK_LT, TOK_LSHIFT].include?(tok.kind)
+          after_dot = tok.kind == TOK_DOT
+        end
+        false
       end
 
       # Skip one bracket group of a get/set accessor; the current token is its
@@ -1727,7 +1776,7 @@ module RunarCompiler
         expect_ident("return")
 
         value = nil
-        if !check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF)
+        if !check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF) && !on_new_line?
           value = parse_expression
         end
 
@@ -2023,11 +2072,11 @@ module RunarCompiler
             expr = CallExpr.new(callee: expr, args: args)
 
           # Postfix ++
-          elsif match(TOK_PLUSPLUS)
+          elsif !on_new_line? && match(TOK_PLUSPLUS)
             expr = IncrementExpr.new(operand: expr, prefix: false)
 
           # Postfix --
-          elsif match(TOK_MINUSMINUS)
+          elsif !on_new_line? && match(TOK_MINUSMINUS)
             expr = DecrementExpr.new(operand: expr, prefix: false)
 
           # TypeScript 'as' type assertion -- skip the type, return expression

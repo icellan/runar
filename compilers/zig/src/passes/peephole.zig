@@ -17,8 +17,8 @@ const max_iterations = 100;
 /// N-343: instructions read by `runOnePassWithLocs`, summed over every pass of
 /// every call. A work counter for tests (src/tests/n343_composite_nesting_work.zig)
 /// that bound the optimizer's total work by the size of the program; nothing
-/// in the compiler reads it.
-pub var ops_visited: usize = 0;
+/// in the compiler reads it. Per thread, so concurrent compiles do not race.
+pub threadlocal var ops_visited: usize = 0;
 
 // ============================================================================
 // Matching helpers

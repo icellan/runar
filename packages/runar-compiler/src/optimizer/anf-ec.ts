@@ -17,7 +17,9 @@ import type {
   Call,
   LoadConst,
 } from '../ir/index.js';
-import { collectRefsFromValue, eliminateDeadBindings, eliminateDeadBindingsAmong } from './dce.js';
+import {
+  collectRefsFromValue, eliminateDeadBindings, eliminateDeadBindingsAmong, positionalMethods,
+} from './dce.js';
 
 // ---------------------------------------------------------------------------
 // EC constants
@@ -794,7 +796,11 @@ function optimizeMethodEC(method: ANFMethod, properties: readonly { name: string
  * then eliminates dead bindings. Always-on, runs before stack lowering.
  */
 export function optimizeEC(program: ANFProgram): ANFProgram {
-  const optimizedMethods = program.methods.map(m => optimizeMethodEC(m, program.properties));
+  // F-0253: a method whose slots an asm() span reads by position stays as
+  // written: a rewrite moves the last use of its operands.
+  const positional = positionalMethods(program);
+  const optimizedMethods = program.methods.map(
+    m => (positional.has(m.name) ? m : optimizeMethodEC(m, program.properties)));
 
   // Check if anything changed
   const anyChanged = optimizedMethods.some(
@@ -817,9 +823,15 @@ export function optimizeEC(program: ANFProgram): ANFProgram {
   // unequal depths (the N-446 hazard). Prune nested scopes with the same
   // candidate rule the constant folder's prune uses: only names referenced
   // before this pass ran.
-  const candidates = program.methods.map((m) => {
+  const candidates = program.methods.map((m, i) => {
     const refs = new Set<string>();
     for (const bnd of m.body) collectRefsFromValue(bnd.value, refs);
+    // F-0225: a helper a fusion minted, orphaned by a later sweep, is a
+    // candidate too: no source name is lost with it.
+    const before = collectUsedNames(m, program.properties);
+    for (const n of collectUsedNames(optimizedMethods[i]!, program.properties)) {
+      if (!before.has(n)) refs.add(n);
+    }
     return refs;
   });
   let out = eliminateDeadBindingsAmong(pruned, candidates);
@@ -865,8 +877,10 @@ function removeGateSubsumedEcCalls(
   program: ANFProgram,
   candidates: ReadonlyArray<ReadonlySet<string>>,
 ): ANFProgram {
+  const positional = positionalMethods(program);
   let anyChanged = false;
   const methods = program.methods.map((method, mi) => {
+    if (positional.has(method.name)) return method; // F-0253
     const cands = candidates[mi]!;
     const valueMap = new ValueMap(collectReboundNames(method));
     const refs = new Set<string>();

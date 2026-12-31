@@ -1,9 +1,10 @@
 //! Transaction construction for contract method invocation.
 
 use super::types::Utxo;
+use super::script_utils::try_build_p2pkh_script;
 use super::deployment::{
     to_little_endian_32, to_little_endian_64, encode_varint, reverse_hex,
-    build_p2pkh_script_from_address,
+    check_change_script, check_fee_rate,
 };
 
 /// A contract output specification (script + satoshis).
@@ -108,6 +109,7 @@ pub fn build_call_transaction_ext(
     fee_rate: Option<i64>,
     options: Option<&CallTxOptions>,
 ) -> Result<(String, usize, i64), String> {
+    check_fee_rate("buildCallTransaction", fee_rate)?;
     let extra_contract_inputs = options
         .and_then(|o| o.additional_contract_inputs.as_ref())
         .map(|v| v.as_slice())
@@ -171,7 +173,7 @@ pub fn build_call_transaction_ext(
         outputs_size += 34; // P2PKH change
     }
     let estimated_size = 10 + inputs_size + outputs_size;
-    let rate = fee_rate.filter(|&r| r > 0).unwrap_or(100);
+    let rate = fee_rate.filter(|&r| r >= 0).unwrap_or(100);
     let fee = (estimated_size * rate + 999) / 1000;
 
     let change = total_input - contract_output_sats - fee;
@@ -263,10 +265,11 @@ pub fn build_call_transaction_ext(
         let actual_change_script = if let Some(cs) = change_script {
             cs.to_string()
         } else if let Some(addr) = change_address {
-            build_p2pkh_script_from_address(addr)
+            try_build_p2pkh_script(addr)?
         } else {
             String::new()
         };
+        check_change_script("buildCallTransaction", &actual_change_script)?;
         tx.push_str(&to_little_endian_64(change));
         tx.push_str(&encode_varint((actual_change_script.len() / 2) as u64));
         tx.push_str(&actual_change_script);
@@ -297,7 +300,8 @@ fn varint_byte_size(n: usize) -> i64 {
 /// unlocking-script byte length (with correct varint prefix size) and the
 /// actual locking-script byte length for the new contract output, plus
 /// `num_funding_inputs` P2PKH funding inputs and a single P2PKH change
-/// output. Fee rate is in sat/KB (default 100, i.e. 0.1 sat/byte).
+/// output. Fee rate is in sat/KB (`None` gives 100, i.e. 0.1 sat/byte; 0 is a
+/// valid rate). A negative rate counts as 100, see `estimate_deploy_fee`.
 pub fn estimate_call_fee(
     locking_script_byte_len: usize,
     unlocking_script_byte_len: usize,
@@ -308,7 +312,7 @@ pub fn estimate_call_fee(
     const P2PKH_OUTPUT_SIZE: i64 = 34;
     const TX_OVERHEAD: i64 = 10;
 
-    let rate = fee_rate.filter(|&r| r > 0).unwrap_or(100);
+    let rate = fee_rate.filter(|&r| r >= 0).unwrap_or(100);
     let contract_input_size = 32 + 4
         + varint_byte_size(unlocking_script_byte_len)
         + unlocking_script_byte_len as i64
@@ -324,6 +328,24 @@ pub fn estimate_call_fee(
         + contract_output_size
         + change_output_size;
     (tx_size * rate + 999) / 1000
+}
+
+/// What a terminal call may always burn as fee (F-0071).
+pub const TERMINAL_FEE_FLOOR_SATS: i64 = 50_000;
+/// Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+const TERMINAL_FEE_MULTIPLE: i64 = 10;
+
+/// The highest fee a terminal call with `terminal_outputs` may pay without
+/// `CallOptions::allow_high_fee` (F-0071). Identical in all seven SDKs:
+///
+///   max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+///
+/// The estimate is the one the builders use (size times sat/KB). A provider rate
+/// below the 100 sat/KB default does not lower the bound, so a caller who pays
+/// the default rate for a large script is never refused.
+pub fn terminal_fee_bound(tx_size_bytes: usize, fee_rate: i64) -> i64 {
+    let estimate = (tx_size_bytes as i64).saturating_mul(fee_rate.max(100)).saturating_add(999) / 1000;
+    TERMINAL_FEE_FLOOR_SATS.max(estimate.saturating_mul(TERMINAL_FEE_MULTIPLE))
 }
 
 // ---------------------------------------------------------------------------
@@ -781,8 +803,8 @@ mod tests {
         let with_default = estimate_call_fee(1, 1, 0, None);
         let with_explicit = estimate_call_fee(1, 1, 0, Some(100));
         assert_eq!(with_default, with_explicit);
-        // Non-positive rate should also fall back to 100.
-        assert_eq!(estimate_call_fee(1, 1, 0, Some(0)), with_default);
+        assert_eq!(estimate_call_fee(1, 1, 0, Some(0)), 0);
+        // A negative rate falls back to 100; the builders refuse it.
         assert_eq!(estimate_call_fee(1, 1, 0, Some(-1)), with_default);
     }
 

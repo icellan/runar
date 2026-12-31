@@ -39,6 +39,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findJavaBinary } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -78,6 +79,7 @@ function hexOf(relPath: string): string {
 }
 
 const javaAvailable = findJavaBinary() !== null;
+requireAllCompilers(javaAvailable ? [] : ['java']);
 const maybe = javaAvailable ? it : it.skip;
 
 describe('R-277: the webapp contract copy still means what the reference means', () => {

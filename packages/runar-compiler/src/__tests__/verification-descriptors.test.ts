@@ -162,11 +162,9 @@ describe('artifact schema accepts the descriptor fields', () => {
     expect(artifact.templateDigest).toBeDefined();
     // Round-trip through canonical JSON (bigints → plain integers) — the
     // on-disk shape the schema validator sees. Same pattern as
-    // artifact-schema.test.ts. `anf` is stripped: the ANF sub-schema has a
-    // PRE-EXISTING gap for this contract's add_output shape that is
-    // unrelated to the descriptor fields under test here.
-    const { anf: _anf, ...rest } = artifact;
-    const plain = JSON.parse(canonicalJsonStringify(rest));
+    // artifact-schema.test.ts. The whole artifact is validated, `anf` included.
+    expect(artifact.anf).toBeDefined();
+    const plain = JSON.parse(canonicalJsonStringify(artifact));
     const result = validateArtifact(plain);
     expect(result.valid, JSON.stringify((result as { errors?: unknown }).errors)).toBe(true);
   });

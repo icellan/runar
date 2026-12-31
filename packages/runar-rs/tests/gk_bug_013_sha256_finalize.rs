@@ -7,7 +7,9 @@
 //!
 //! Proves: -24, -1 and i64::MIN panic with the shared "msgBitLen must be in
 //! [0, 2^64)" diagnostic naming the value; 24 still yields the FIPS 180-4
-//! SHA-256("abc") digest; the largest multiple of 8 in i64 is accepted.
+//! SHA-256("abc") digest; the largest i64 length a 3-byte tail can have is
+//! accepted. F-0389: a length that is not 8*len(remaining) plus a multiple of 512
+//! panics too, as the compiled script aborts.
 //! Does not prove: the other six tiers (each has its own gk-bug-013 test).
 
 use std::panic;
@@ -63,6 +65,17 @@ fn gk_bug_013_refuses_negative_bit_len() {
 }
 
 #[test]
+fn f0389_refuses_a_length_the_tail_cannot_have() {
+    for bit_len in [0i64, 8, 23, 25, 32, 512, i64::MAX & !7] {
+        let msg = panic_text(bit_len)
+            .unwrap_or_else(|| panic!("sha256_finalize(IV, abc, {bit_len}) returned a digest; want a refusal"));
+        let want = format!("msgBitLen must be 8 * remaining length plus a multiple of 512, got {bit_len}");
+        assert!(msg.contains(&want), "sha256_finalize(IV, abc, {bit_len}) panicked with {msg:?}; want {want:?}");
+    }
+    assert_eq!(panic_text(512 + 24), None);
+}
+
+#[test]
 fn gk_bug_013_accepts_top_of_i64() {
-    assert_eq!(panic_text(i64::MAX & !7), None);
+    assert_eq!(panic_text(i64::MAX - 511 + 24), None);
 }

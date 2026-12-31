@@ -1,7 +1,7 @@
 //! N-111 -- the native Zig EC builtins must apply the compiled script's
 //! operand gates: ecAdd / ecNegate: 64 bytes and x, y < p (R-117), off-curve
 //! operands and O accepted; ecMul: on-curve or the all-zero identity O
-//! (R-157); ecEncodeCompressed: width only. Rows come from the shared
+//! (R-157); ecEncodeCompressed: as ecAdd (F-0044). Rows come from the shared
 //! on-chain file fixtures/n111-ec-operand-gates-onchain.json, every row
 //! executed on @bsv/sdk Spend.validate by
 //! packages/runar-testing/src/__tests__/n111-ec-operand-gates-onchain.test.ts.
@@ -16,9 +16,10 @@
 //! row, the on-chain value or an abort error; for every ecPointX / ecPointY
 //! VALUE row, the full 256-bit on-chain coordinate (N-182: they return
 //! BigintBig = u256, no longer the low 8 bytes as i64).
-//! Does NOT prove: the ecPointX / ecPointY ABORT rows (width 63 / 65) -- their
-//! width check is a panic with no `*Checked` variant, untestable in-process;
-//! inputs outside the file; the script itself.
+//! Does NOT prove: the ecPointX / ecPointY ABORT rows (width 63 / 65, a
+//! coordinate >= p) -- those checks are panics with no `*Checked` variant,
+//! untestable in-process; builtins_n173_panic_text_test.zig runs one of each
+//! kind out of process. Also not: inputs outside the file; the script itself.
 
 const std = @import("std");
 const builtins = @import("builtins.zig");

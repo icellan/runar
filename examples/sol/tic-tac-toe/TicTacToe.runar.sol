@@ -17,6 +17,10 @@ pragma runar ^0.1.0;
 /// 3. Players alternate calling move (non-terminal) or
 ///    moveAndWin / moveAndTie (terminal).
 /// 4. Either player can propose cancel (requires both signatures).
+///
+/// No timeout: if a player stops playing, the pot stays locked until both
+/// players sign cancel. For real money, add a deadline after which the waiting
+/// player is paid.
 contract TicTacToe is StatefulSmartContract {
     PubKey immutable playerX;
     bigint immutable betAmount;
@@ -65,6 +69,9 @@ contract TicTacToe is StatefulSmartContract {
         require(this.status == 1);
         require(checkSig(sig, player));
         this.assertCorrectPlayer(player);
+        // The ninth mark must go through moveAndWin or moveAndTie, which pay out. A full
+        // board leaves no legal move, so only cancel could free the pot.
+        require(this.countOccupied() < 8);
         this.placeMove(position);
         if (this.turn == 1) {
             this.turn = 2;

@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>Proves: for every {@code cases} and {@code wideCases} row both Java
  * runtimes return the on-chain value, or throw where the script aborts (never a
  * value) — including clamp with lo &gt; hi, log2 of n &lt;= 0 (0, not an error)
- * and saturating at 64, and gcd's partial remainder after 256 Euclid steps.
+ * and saturating at 64, and gcd aborting past 256 Euclid steps (F-0049).
  * Booleans are compared as script numbers (true == 1, false == 0).
  *
  * <p>Does not prove: inputs outside the file, or the script itself (the oracle).

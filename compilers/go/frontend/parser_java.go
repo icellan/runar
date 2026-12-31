@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
 	"strings"
@@ -42,7 +43,36 @@ func ParseJava(source []byte, fileName string) *ParseResult {
 	if res := loneCRGuardResult(source); res != nil {
 		return res
 	}
+	if msg := javaUnicodeEscapeMessage(source); msg != "" {
+		return directiveGuardResult(msg)
+	}
 	return withNestingLimit(func() *ParseResult { return parseJavaSurface(source, fileName) })
+}
+
+// javaUnicodeEscapeMessage: javac turns `\uXXXX` into its character before it looks for comments, strings
+// or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+// after `//` was code in the Java tier and a comment in the other six. Every tier
+// refuses such an escape anywhere in the source, on the raw text. A backslash
+// starts one only if an even number of backslashes stands directly before it.
+// Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+// the last `\n` and it.
+// "" when there is none.
+func javaUnicodeEscapeMessage(source []byte) string {
+	for i := 0; i+1 < len(source); i++ {
+		if source[i] != '\\' {
+			continue
+		}
+		if source[i+1] == '\\' {
+			i++
+			continue
+		}
+		if source[i+1] == 'u' {
+			line := 1 + bytes.Count(source[:i], []byte("\n"))
+			col := i - bytes.LastIndexByte(source[:i], '\n')
+			return fmt.Sprintf(`unicode escape (\u) at line %d, column %d is not allowed in a .runar.java source file; write the character itself`, line, col)
+		}
+	}
+	return ""
 }
 
 func parseJavaSurface(source []byte, fileName string) *ParseResult {
@@ -446,6 +476,10 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 					case '0':
 						val.WriteRune(0)
 					default:
+						// F-0458: an escape this lexer does not decode keeps
+						// its backslash, so no reader takes its letters for
+						// digits.
+						val.WriteRune('\\')
 						val.WriteRune(esc)
 					}
 					pos += 2
@@ -522,6 +556,8 @@ type javaParser struct {
 	// recogniseLiteralCall is folding was written with identifiers and dots
 	// alone. Set by parsePostfix immediately before each call.
 	calleeIsNameChain bool
+	// hexStringPos is F-0426: position of the string token the current call reads as hex, or -1.
+	hexStringPos int
 	fileName string
 	errors   []Diagnostic
 
@@ -812,6 +848,14 @@ func (p *javaParser) checkBarePropertyAssignments(c *ContractNode) {
 		p.errors = append(p.errors, Diagnostic{Message: BareJavaPropertyAssignmentMsg(name), Severity: SeverityError, Loc: &l})
 	}
 	checkTarget := func(e Expression, sc scope, loc SourceLocation) {
+		// F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+		for {
+			ia, ok := e.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			e = ia.Object
+		}
 		if id, ok := e.(Identifier); ok && props[id.Name] && !shadowed(sc, id.Name) {
 			report(id.Name, loc)
 		}
@@ -1043,7 +1087,8 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 				sighashLoc = &l
 			}
 			args := p.javaAnnotationArgs(start, p.pos)
-			if len(args) == 3 && args[1].kind == javaTokString {
+			// An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+			if len(args) == 3 && args[1].kind == javaTokString && !strings.ContainsAny(args[1].value, "\\\t\n\r") {
 				sighashSpecs = append(sighashSpecs, nativeSighashSpec(args[1].value))
 			} else {
 				sighashSpecs = append(sighashSpecs, nil)
@@ -1665,6 +1710,21 @@ func (p *javaParser) parseStatementInner() Statement {
 		return nil
 	}
 
+	// F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+	// (javac reads it as an AssertTree, a JVM runs it only under -ea). It used
+	// to parse as a call to the builtin `assert` (`assert (c);`) or as a local
+	// of type `assert` (`assert c;`). Refuse it and skip to the `;`.
+	if p.current().kind == javaTokIdent && p.current().value == "assert" {
+		p.addError(JavaAssertStatementMsg)
+		for p.current().kind != javaTokSemi && p.current().kind != javaTokRBrace && p.current().kind != javaTokEOF {
+			p.advance()
+		}
+		if p.current().kind == javaTokSemi {
+			p.advance()
+		}
+		return nil
+	}
+
 	// Possibly a typed local var decl: `Type name = init;`
 	if p.isVariableDeclStart() {
 		return p.parseVariableDecl(loc)
@@ -2150,6 +2210,7 @@ func (p *javaParser) parsePostfix() Expression {
 		case javaTokLParen:
 			// Method call
 			p.advance()
+			p.markIntrinsicString(expr, nameChain)
 			var args []Expression
 			for p.current().kind != javaTokRParen && p.current().kind != javaTokEOF {
 				args = append(args, p.parseExpression())
@@ -2182,6 +2243,26 @@ func (p *javaParser) parsePostfix() Expression {
 		default:
 			return expr
 		}
+	}
+}
+
+// markIntrinsicString is F-0426: it notes the string at the current token as hex
+// when the call of callee consumes it: the first argument of a bare `asm(`, or
+// the only argument of `X.fromHex(`, which recogniseLiteralCall folds or refuses.
+// Decided on the parsed callee: `this.asm` and `(this).fromHex` are the
+// contract's own methods.
+func (p *javaParser) markIntrinsicString(callee Expression, nameChain bool) {
+	p.hexStringPos = -1
+	if p.pos+1 >= len(p.tokens) {
+		return
+	}
+	id, isID := callee.(Identifier)
+	isAsm := isID && id.Name == "asm" && nameChain
+	me, isMember := callee.(MemberExpr)
+	isFromHex := isMember && me.Property == "fromHex"
+	next := p.tokens[p.pos+1].kind
+	if (next == javaTokRParen && (isAsm || isFromHex)) || (next == javaTokComma && isAsm) {
+		p.hexStringPos = p.pos
 	}
 }
 
@@ -2452,6 +2533,11 @@ func (p *javaParser) parsePrimary() Expression {
 		return BigIntLiteral{Value: bi}
 
 	case javaTokString:
+		// F-0426: a string literal is only the argument of fromHex or the body
+		// of asm; Java reads any other as text, never as hex bytes.
+		if p.pos != p.hexStringPos {
+			p.addErrorAt(javaBareStringMsg, t)
+		}
 		p.advance()
 		return ByteStringLiteral{Value: t.value, SourceLocation: SourceLocation{File: p.fileName, Line: t.line, Column: t.col}}
 
@@ -2605,8 +2691,9 @@ func (p *javaParser) parseNewExpression() Expression {
 			// F-0757: the argument list must close here.
 			p.expect(javaTokRParen)
 			bi := new(big.Int)
-			cleaned := strings.ReplaceAll(raw, "_", "")
-			if _, ok := bi.SetString(cleaned, radix); !ok {
+			// F-0458: with an explicit base SetString takes one optional sign
+			// and digits only, as java.math.BigInteger does; `_` is refused.
+			if _, ok := bi.SetString(raw, radix); !ok {
 				p.addErrorAt(fmt.Sprintf("cannot parse 'new BigInteger(%q, %d)'", raw, radix), newTok)
 				return BigIntLiteral{Value: big.NewInt(0)}
 			}

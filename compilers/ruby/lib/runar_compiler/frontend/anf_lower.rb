@@ -14,6 +14,7 @@ require "set"
 require_relative "../ir/types"
 require_relative "../ir/loader"
 require_relative "ast_nodes"
+require_relative "array_locals"
 require_relative "sighash_directive"
 require_relative "typecheck"
 require_relative "validator"
@@ -268,6 +269,7 @@ module RunarCompiler
       contract.constructor.params.each do |p|
         ctor_ctx.register_param_type(p.name, _type_node_to_string(p.type))
       end
+      ctor_ctx.array_plan = ArrayLocals.plan(contract.constructor.body)
       ctor_ctx.lower_statements(contract.constructor.body)
       result << IR::ANFMethod.new(
         name: "constructor",
@@ -416,6 +418,7 @@ module RunarCompiler
           end
 
           # Lower the developer's method body
+          method_ctx.array_plan = ArrayLocals.plan(method.body)
           method_ctx.lower_statements(method.body)
 
           # Determine state continuation type.
@@ -520,7 +523,7 @@ module RunarCompiler
               # Single-output continuation: build raw output bytes, then
               # splice in any declared data outputs, then concat with
               # change, then hash.
-              # D25: a "bind" contract first records the spent outpoint in
+              # D25: a bound contract first records the spent outpoint in
               # its hidden last state field, so this continuation differs
               # from every other input's and no two inputs can share one
               # output list.
@@ -586,6 +589,7 @@ module RunarCompiler
             _emit_embed_always_preservation(method_ctx, embed_fields)
             embed_injected = true
           end
+          method_ctx.array_plan = ArrayLocals.plan(method.body)
           method_ctx.lower_statements(method.body)
           augmented = _lower_params(
             method.params.reject { |p| _is_stateful_context_param(p) }
@@ -612,7 +616,7 @@ module RunarCompiler
     end
     private_class_method :_lower_methods
 
-    # D25: +sha256(extractOutpoint(txPreimage))+, the value a "bind" contract
+    # D25: +sha256(extractOutpoint(txPreimage))+, the value a bound contract
     # stores in its hidden last state field in every continuation it makes
     # (mirrors +emitOutpointBinding+ in stateful-scaffold.ts). Returns the
     # hash's binding name.
@@ -765,8 +769,18 @@ module RunarCompiler
         # local). Copied by value into sub-contexts, so the rename ends with the
         # declaring block.
         @scope_renames = {}
+        # Method name => properties it writes; see +props_written_by+.
+        @props_written_by = {}
         # N-046: source names of the loop variables in scope.
         @loop_vars = Set.new
+        # How the array locals of the body being lowered are bound (see
+        # array_locals.rb).
+        @array_plan = ArrayLocals.empty_plan
+        # Array locals bound element by element: binding name => element count.
+        @scalar_arrays = {}
+        # The other array locals in scope, by binding name. They have no stack
+        # slot.
+        @slotless_arrays = Set.new
         @current_source_loc = nil
         # Param substitution stack used when inlining a private method's body
         # directly into this context. Mirrors TS / Go reference compilers'
@@ -807,6 +821,9 @@ module RunarCompiler
       # walks method.body and does NOT recurse, so an +if+ its recogniser accepts
       # is only actually REWRITTEN at method top level.
       attr_accessor :nested
+
+      # How the array locals of the body being lowered are bound (ArrayLocals).
+      attr_accessor :array_plan
 
       # R-072. +requireOutputP2PKH+ emits its
       # +hash256(_serialisedOutputs) === extractOutputHash(txPreimage)+
@@ -856,6 +873,12 @@ module RunarCompiler
         @contract.methods.find do |m|
           m.name == name && m.name != "constructor" && m.visibility != "public"
         end
+      end
+
+      # The properties a call to +name+ writes, in contract declaration order.
+      # @return [Array<String>]
+      def props_written_by(name)
+        @props_written_by[name] ||= Frontend._props_written_by(get_private_method(name), @contract)
       end
 
       # Refuse a call to a private method whose argument count does not match
@@ -953,6 +976,7 @@ module RunarCompiler
           emit_named(binding_name, Frontend._make_load_const_string("@ref:#{arg_refs[i]}"))
         end
         start_index = @bindings.size
+        @array_plan = ArrayLocals.plan(method.body, reassigned.map { |i| method.params[i].name })
         lower_statements(method.body)
         leave_inlined_scope(caller_scope)
         end_index = @bindings.size
@@ -1049,7 +1073,7 @@ module RunarCompiler
         @local_aliases.fetch(local_name, "")
       end
 
-      # D25: the contract carries the hidden spent-outpoint field ("bind" class).
+      # D25: the contract carries the hidden spent-outpoint field.
       def binds_outpoint?
         @contract.properties.any? { |p| p.name == ContinuationBinding::TWIN_BINDING_FIELD }
       end
@@ -1148,16 +1172,21 @@ module RunarCompiler
       # N-047: an inlined private helper's body is its own lexical scope: none
       # of the caller's renames apply inside it, and none of its locals outlive
       # it. Returns the state leave_inlined_scope restores.
+      # F-0622: that state includes the location of the caller's statement.
       def enter_inlined_scope
-        saved = [@scope_renames, @local_names.dup, @local_aliases.dup, @loop_vars.dup]
+        saved = [@scope_renames, @local_names.dup, @local_aliases.dup, @loop_vars.dup,
+                 @array_plan, @scalar_arrays, @slotless_arrays, @current_source_loc]
         @scope_renames = {}
+        @scalar_arrays = {}
+        @slotless_arrays = Set.new
         @method_scope.inlined_bodies << {}
         saved
       end
 
       def leave_inlined_scope(saved)
         @method_scope.inlined_binding_names.merge!(@method_scope.inlined_bodies.pop)
-        @scope_renames, @local_names, @local_aliases, @loop_vars = saved
+        @scope_renames, @local_names, @local_aliases, @loop_vars,
+          @array_plan, @scalar_arrays, @slotless_arrays, @current_source_loc = saved
       end
 
       # N-016: the binding a write to the bare identifier +name+ rebinds -- the
@@ -1267,6 +1296,9 @@ module RunarCompiler
         # value, so a rename made inside it ends with it.
         sub.instance_variable_set(:@scope_renames, @scope_renames.dup)
         sub.instance_variable_set(:@loop_vars, @loop_vars.dup)
+        sub.array_plan = @array_plan
+        sub.instance_variable_set(:@scalar_arrays, @scalar_arrays.dup)
+        sub.instance_variable_set(:@slotless_arrays, @slotless_arrays.dup)
         # Deep-copy the inlined-param alias stack. +_inline_private_method_call+
         # pushes the caller's argument refs onto the CURRENT context before
         # lowering the private body; without this, an if arm / loop body /
@@ -1285,6 +1317,7 @@ module RunarCompiler
         # registrations propagate up from if/else branches. Mirrors Go
         # subContext.methodScope sharing.
         sub.instance_variable_set(:@method_scope, @method_scope)
+        sub.instance_variable_set(:@props_written_by, @props_written_by)
         # R-072: the hashOutputs commitment flag is inherited by VALUE -- a
         # parent commitment dominates this block, but one emitted inside it must
         # not flow back out to a sibling arm.
@@ -1393,6 +1426,9 @@ module RunarCompiler
               emit(Frontend._make_load_const_string("@ref:#{ref}"))
             end
           end
+        else
+          # F-0529: a statement kind this pass does not know used to vanish.
+          raise ArgumentError, "ANF lowering: cannot lower a statement of type #{stmt.class}"
         end
 
         @current_source_loc = nil
@@ -1402,11 +1438,9 @@ module RunarCompiler
       # Expression lowering (the core ANF conversion)
       # -----------------------------------------------------------------
 
-      # @param expr [Expression, nil]
+      # @param expr [Expression]
       # @return [String] the binding name
       def lower_expr_to_ref(expr)
-        return emit(Frontend._make_load_const_int(0)) if expr.nil?
-
         case expr
         when BigIntLiteral
           emit(Frontend._make_load_const_int(expr.value))
@@ -1523,25 +1557,167 @@ module RunarCompiler
           element_refs = expr.elements.map { |elem| lower_expr_to_ref(elem) }
           emit(IR::ANFValue.new(kind: "array_literal").tap { |v| v.elements = element_refs })
         else
-          emit(Frontend._make_load_const_int(0))
+          # F-0529: a missing expression, or a kind this pass does not know,
+          # used to become the number 0.
+          raise ArgumentError, "ANF lowering: cannot lower an expression of type #{expr.class}"
         end
       end
 
       private
 
+      # The binding of element +i+ of a scalar array local. No identifier can
+      # spell it.
+      # @return [String]
+      def _array_element_name(array, i)
+        "#{array}@e#{i}"
+      end
+
+      # The current refs of a scalar array local's elements.
+      # @return [Array<String>]
+      def _array_element_refs(array)
+        Array.new(@scalar_arrays[array]) do |i|
+          name = _array_element_name(array, i)
+          current = get_local_alias(name)
+          current.empty? ? name : current
+        end
+      end
+
+      # The binding a bare identifier names, or nil if it names a parameter (or
+      # +expr+ is no identifier).
+      # @return [String, nil]
+      def _local_binding(expr)
+        return nil unless expr.is_a?(Identifier)
+
+        renamed = @scope_renames[expr.name]
+        return renamed unless renamed.nil?
+        return nil if !get_param_alias(expr.name).nil? || param?(expr.name)
+
+        local_name(expr.name)
+      end
+
+      # The binding of +expr+ if it names a scalar array local.
+      # @return [String, nil]
+      def _scalar_array_of(expr)
+        binding = _local_binding(expr)
+        @scalar_arrays.key?(binding) ? binding : nil
+      end
+
+      # Whether +expr+ is an array value that gets no stack slot.
+      # @return [Boolean]
+      def _slotless_array?(expr)
+        return true if expr.is_a?(ArrayLiteralExpr)
+
+        binding = _local_binding(expr)
+        @scalar_arrays.key?(binding) || @slotless_arrays.include?(binding)
+      end
+
+      # The element refs of an array value, or nil if they are not known here.
+      # @return [Array<String>, nil]
+      def _lower_array_elements(expr)
+        if expr.is_a?(ArrayLiteralExpr)
+          _refuse_read_before_increment(expr.elements)
+          return expr.elements.map { |e| lower_expr_to_ref(e) }
+        end
+        array = _scalar_array_of(expr)
+        array.nil? ? nil : _array_element_refs(array)
+      end
+
+      # Bind each element of a scalar array local.
+      def _bind_array_elements(array, refs)
+        refs.each_with_index do |ref, i|
+          name = _array_element_name(array, i)
+          add_local(name)
+          emit_named(name, Frontend._make_load_const_string("@ref:#{ref}"))
+        end
+        @scalar_arrays[array] = refs.length
+      end
+
+      # Lower the value bound to the local +name+. An array that holds locals
+      # reassigned before it is read gets copies of them.
+      # @return [String]
+      def _lower_array_value(name, value)
+        copied = @array_plan.snapshots[name]
+        refs = copied.nil? ? nil : _lower_array_elements(value)
+        return lower_expr_to_ref(value) if refs.nil?
+
+        refs = refs.each_with_index.map do |ref, i|
+          source = value.is_a?(ArrayLiteralExpr) ? value.elements[i] : value
+          next ref unless source.is_a?(Identifier) && copied.include?(source.name)
+
+          emit(Frontend._make_load_const_string("@ref:#{ref}"))
+        end
+        emit(IR::ANFValue.new(kind: "array_literal").tap { |v| v.elements = refs })
+      end
+
+      # Lower +target = value+ for the scalar array local bound as +array+.
+      def _assign_scalar_array(array, stmt)
+        value = stmt.value
+        if value.is_a?(TernaryExpr)
+          # `k = c ? a : b` is `if (c) { k = a; } else { k = b; }`.
+          assign = lambda do |v|
+            [AssignmentStmt.new(target: stmt.target, value: v, source_location: stmt.source_location)]
+          end
+          _lower_if_statement(IfStmt.new(
+                                condition: value.condition,
+                                then: assign.call(value.consequent),
+                                else_: assign.call(value.alternate),
+                                source_location: stmt.source_location
+                              ))
+          return
+        end
+        refs = _lower_array_elements(value)
+        if refs.nil?
+          raise ArgumentError, "Array local '#{array[/\A[^@]*/]}' is assigned a value whose " \
+                               "elements are not known at compile time: assign an array literal or another array local"
+        end
+        _bind_array_elements(array, refs)
+      end
+
+      # The element count of an array local is fixed at compile time, so a nested
+      # block may not change it for the code after the block.
+      def _require_same_array_lengths(block)
+        inner_counts = block.instance_variable_get(:@scalar_arrays)
+        @scalar_arrays.sort.each do |array, count|
+          inner = inner_counts[array]
+          next if inner.nil? || inner == count
+
+          raise ArgumentError, "Array local '#{array[/\A[^@]*/]}' has #{count} element(s) before a " \
+                               "conditional or loop that assigns it #{inner}: the number of elements must be the " \
+                               "same on every path"
+        end
+      end
+
       # @param stmt [VariableDeclStmt]
       def _lower_variable_decl(stmt)
-        value_ref = lower_expr_to_ref(stmt.init)
+        if @array_plan.scalar.include?(stmt.name)
+          refs = _lower_array_elements(stmt.init)
+          unless refs.nil?
+            array = declare_local(stmt.name)
+            add_local(array)
+            _bind_array_elements(array, refs)
+            return
+          end
+        end
+        value_ref = _lower_array_value(stmt.name, stmt.init)
+        slotless = _slotless_array?(stmt.init)
         # N-046 / N-047: a declaration reusing an enclosing binding's name is
         # alpha-renamed (see declare_local).
         binding_name = declare_local(stmt.name)
         add_local(binding_name)
+        @slotless_arrays << binding_name if slotless
         emit_named(binding_name, Frontend._make_load_const_string("@ref:#{value_ref}"))
       end
 
       # @param stmt [AssignmentStmt]
       def _lower_assignment(stmt)
-        value_ref = lower_expr_to_ref(stmt.value)
+        if stmt.target.is_a?(Identifier)
+          target = local_target(stmt.target.name)
+          return _assign_scalar_array(target, stmt) if @scalar_arrays.key?(target)
+
+          value_ref = _lower_array_value(stmt.target.name, stmt.value)
+        else
+          value_ref = lower_expr_to_ref(stmt.value)
+        end
 
         # this.x = expr -> update_prop
         if stmt.target.is_a?(PropertyAccessExpr)
@@ -1555,8 +1731,9 @@ module RunarCompiler
           return
         end
 
-        # For other targets, lower the target expression
-        lower_expr_to_ref(stmt.target)
+        # F-0529: any other target used to be lowered as a read, dropping the
+        # write. The type checker refuses one from source (F-0034).
+        raise ArgumentError, "ANF lowering: cannot assign to a target of type #{stmt.target.class}"
       end
 
       # @param stmt [IfStmt]
@@ -1574,6 +1751,8 @@ module RunarCompiler
           else_ctx.lower_statements(stmt.else_, reads_after)
         end
         sync_counter(else_ctx)
+        _require_same_array_lengths(then_ctx)
+        _require_same_array_lengths(else_ctx)
 
         # 2026-04-30 audit finding F2: when a branch contains output
         # intrinsics, append a cat-chain inside each branch so the
@@ -1608,7 +1787,15 @@ module RunarCompiler
         #
         # Fix: give both arms the SAME result set in the SAME order by appending
         # an explicit rebind of every merged local to each arm.
+        #
+        # A local an arm reassigns only inside a NESTED +if+ changes on that arm
+        # just the same (X-0032), so it is appended when something reads it after this
+        # +if+. An arm that emits outputs has no second result to give, so there the
+        # nested names stay out and stack lowering refuses what it cannot represent.
         merged_locals = collect_branch_merged_locals(then_ctx, else_ctx)
+        unless branch_has_outputs
+          merged_locals += collect_nested_merged_locals(then_ctx, else_ctx, reads_after, merged_locals)
+        end
 
         if branch_has_outputs
           reason = Frontend._branch_output_rejection_reason(
@@ -1628,8 +1815,8 @@ module RunarCompiler
         # writes, in contract declaration order -- so all seven tiers derive
         # the same list from the same source. results[0] is the deepest slot.
         arm_props = []
-        Frontend._collect_updated_props(then_ctx.bindings, arm_props)
-        Frontend._collect_updated_props(else_ctx.bindings, arm_props)
+        Frontend._collect_updated_props(then_ctx.bindings, self, arm_props)
+        Frontend._collect_updated_props(else_ctx.bindings, self, arm_props)
         result_names = merged_locals.dup
         @contract.properties.each do |p|
           result_names << p.name if arm_props.include?(p.name)
@@ -1723,6 +1910,10 @@ module RunarCompiler
         end)
 
         if branch_has_outputs
+          # F-0251: the concats above were minted after the arms' counters were
+          # synced. Sync again so no later temporary reuses one of their names.
+          sync_counter(then_ctx)
+          sync_counter(else_ctx)
           # Register the if's value once with the parent's continuation
           # tracker. CRITICAL: pick the right tracker. If either
           # branch produces a STATE output, the parent must take the
@@ -1751,7 +1942,8 @@ module RunarCompiler
         if !declares_results && then_ctx.bindings.any? && else_ctx.bindings.any?
           then_last = then_ctx.bindings.last
           else_last = else_ctx.bindings.last
-          if then_last.name == else_last.name && local?(then_last.name)
+          if then_last.name == else_last.name && local?(then_last.name) &&
+             !@slotless_arrays.include?(then_last.name)
             set_local_alias(then_last.name, if_name)
           end
         end
@@ -1770,6 +1962,10 @@ module RunarCompiler
         last_rebind_order = lambda do |branch|
           last_index = {}
           branch.bindings.each_with_index do |b, i|
+            # An array without a slot has nothing to merge, and nothing reads it
+            # after the +if+ (array_locals.rb would have made it scalar).
+            next if @slotless_arrays.include?(b.name)
+
             # N-360: a reassigned parameter merges like a local (by its slot name).
             last_index[b.name] = i if local?(b.name) || param_slot?(b.name)
           end
@@ -1780,6 +1976,42 @@ module RunarCompiler
           merged << name unless merged.include?(name)
         end
         merged
+      end
+
+      # X-0032: the locals an arm reassigns only inside an +if+ nested in it, at any
+      # depth, and that are read after this +if+. In the order their first nested
+      # reassignment appears, then-arm first.
+      #
+      # Left out of the results, such a local's new value was one of the slots the
+      # stack lowerer trims as dead, and later reads took an earlier copy.
+      #
+      # Only live names are listed: one nothing reads again needs no result, and
+      # listing it would grow the script for nothing.
+      #
+      # What a loop body assigns directly is not listed, also in a nested arm: stack
+      # lowering updates that slot in place (F-0130).
+      def collect_nested_merged_locals(then_ctx, else_ctx, reads_after, direct_locals)
+        nested = []
+        visit = lambda do |bindings, in_nested_arm|
+          (bindings || []).each do |b|
+            if b.value.kind == "if"
+              visit.call(b.value.then, true)
+              visit.call(b.value.else_, true)
+            elsif b.value.kind == "loop"
+              visit.call(b.value.body, false)
+            elsif in_nested_arm &&
+                  (local?(b.name) || param_slot?(b.name)) &&
+                  !@slotless_arrays.include?(b.name) &&
+                  reads_after.include?(b.name.split("@", 2).first) &&
+                  !direct_locals.include?(b.name) &&
+                  !nested.include?(b.name)
+              nested << b.name
+            end
+          end
+        end
+        visit.call(then_ctx.bindings, false)
+        visit.call(else_ctx.bindings, false)
+        nested
       end
 
       # @param stmt [ForStmt]
@@ -1824,6 +2056,7 @@ module RunarCompiler
         end
         body_ctx.lower_statements(stmt.body, body_reads)
         sync_counter(body_ctx)
+        _require_same_array_lengths(body_ctx)
 
         # N-006 backstop for R-127 (mirrors Go's F-005 fix). An output
         # intrinsic in the body registered its ref on body_ctx, which is
@@ -1852,6 +2085,12 @@ module RunarCompiler
 
         # 'this' is not a value in ANF
         return emit(Frontend._make_load_const_string("@this")) if name == "this"
+
+        # An array local bound element by element is rebuilt where it is read.
+        array = _scalar_array_of(id_node)
+        unless array.nil?
+          return emit(IR::ANFValue.new(kind: "array_literal").tap { |v| v.elements = _array_element_refs(array) })
+        end
 
         # N-046 / N-047: a declaration that shadowed an enclosing binding is
         # the innermost binding of its name, ahead of params and param aliases.
@@ -2171,7 +2410,7 @@ module RunarCompiler
           arg_refs = _lower_args(flattened)
           satoshis = arg_refs[0]
           state_values = arg_refs[1..]
-          # D25: a "bind" contract's hidden last state field is the spent outpoint.
+          # D25: a bound contract's hidden last state field is the spent outpoint.
           state_values << Frontend._emit_outpoint_binding(self) if binds_outpoint?
           ref = emit(IR::ANFValue.new(kind: "add_output").tap do |v|
             v.satoshis = satoshis
@@ -2219,7 +2458,7 @@ module RunarCompiler
           arg_refs = _lower_args(flattened)
           satoshis = arg_refs[0]
           state_values = arg_refs[1..]
-          # D25: a "bind" contract's hidden last state field is the spent outpoint.
+          # D25: a bound contract's hidden last state field is the spent outpoint.
           state_values << Frontend._emit_outpoint_binding(self) if binds_outpoint?
           ref = emit(IR::ANFValue.new(kind: "add_output").tap do |v|
             v.satoshis = satoshis
@@ -2836,7 +3075,7 @@ module RunarCompiler
       # 3. INV-B: a property write leaves a slot the parent can still name,
       #    wherever in the arm it sits.
       written_props = []
-      arms.each { |_, branch_ctx, _| _collect_updated_props(branch_ctx.bindings, written_props) }
+      arms.each { |_, branch_ctx, _| _collect_updated_props(branch_ctx.bindings, branch_ctx, written_props) }
       unless written_props.empty?
         return "assigns contract properties (#{written_props.join(', ')}) inside the branch"
       end
@@ -2855,18 +3094,24 @@ module RunarCompiler
 
     # Append every property name an ANF binding list assigns, including the ones
     # nested inside an +if+ arm or a +loop+ body -- a nested write is just as
-    # much a named slot the enclosing arm leaves behind.
-    def self._collect_updated_props(bindings, out)
+    # much a named slot the enclosing arm leaves behind -- and the ones a private
+    # method called from it makes, itself or through the methods it calls. Stack
+    # lowering inlines that method into the arm, so its writes are slots of the
+    # arm too: left out of the declared results, the trim to them dropped the new
+    # value and the continuation committed to the old one.
+    def self._collect_updated_props(bindings, ctx, out)
       bindings.each do |binding|
         value = binding.value
         case value.kind
         when "update_prop"
           out << value.name unless out.include?(value.name)
         when "if"
-          _collect_updated_props(value.then || [], out)
-          _collect_updated_props(value.else_ || [], out)
+          _collect_updated_props(value.then || [], ctx, out)
+          _collect_updated_props(value.else_ || [], ctx, out)
         when "loop"
-          _collect_updated_props(value.body || [], out)
+          _collect_updated_props(value.body || [], ctx, out)
+        when "method_call"
+          out.concat(ctx.props_written_by(value.method) - out)
         end
       end
     end
@@ -3020,6 +3265,16 @@ module RunarCompiler
       _body_mutates_state(method.body, mutable_props, contract, [].to_set)
     end
     private_class_method :_method_mutates_state
+
+    # The properties +method+ writes, itself or through the private methods it
+    # calls, in contract declaration order.
+    def self._props_written_by(method, contract)
+      return [] if method.nil?
+
+      contract.properties.reject(&:readonly).map(&:name).select do |name|
+        _body_mutates_state(method.body, [name].to_set, contract, [].to_set)
+      end
+    end
 
     # @param stmts [Array<Statement>]
     # @param mutable_props [Set<String>]

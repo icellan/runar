@@ -64,6 +64,10 @@ class TestF0755PartialFixedArrayBake < Minitest::Test
   def build_program(source, file_name)
     parse_result = RunarCompiler.send(:_parse_source, source, file_name)
     assert_empty parse_result.errors.map(&:format_message)
+    # The one part of pass 2 the compiled program depends on: it binds the
+    # continuation to its input (D25), which compile_from_program requires
+    # (F-0251). The rest of pass 2 refuses a FixedArray constructor parameter.
+    assert_empty RunarCompiler::Frontend::ContinuationBinding.resolve(parse_result.contract)
     # Pass 3b, as the pipeline runs it, so the FixedArray is expanded into leaves.
     expanded = RunarCompiler.send(:_expand_fixed_arrays, parse_result.contract)
     assert_empty expanded.error_strings
@@ -72,7 +76,7 @@ class TestF0755PartialFixedArrayBake < Minitest::Test
 
   def test_baking_one_leaf_of_a_fixed_array_is_refused_at_the_bake_step
     program = build_program(BOARD_SRC, "Board.runar.ts")
-    assert_equal %w[board__0 board__1 board__2], program.properties.map(&:name)
+    assert_equal %w[board__0 board__1 board__2 _spentOutpointHash], program.properties.map(&:name)
     err = assert_raises(RunarCompiler::CompilationError) do
       RunarCompiler.send(:_apply_constructor_args, program, { "board__0" => 7 })
     end

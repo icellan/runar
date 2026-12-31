@@ -22,6 +22,8 @@ pub const DeployError = error{
     BuildFailed,
     /// An address string that is not a decodable Base58Check P2PKH address (N-043).
     InvalidAddress,
+    /// A negative fee rate. 0 is a valid rate.
+    InvalidFeeRate,
 };
 
 /// Result of building a deploy transaction.
@@ -46,6 +48,7 @@ pub fn buildDeployTransaction(
     fee_rate: i64,
 ) !DeployResult {
     if (utxos.len == 0) return DeployError.NoUtxos;
+    if (fee_rate < 0) return DeployError.InvalidFeeRate;
 
     // F-0639: checked, because these amounts come from the caller and the
     // provider; an overflow used to panic (Debug, ReleaseSafe) or wrap.
@@ -183,7 +186,9 @@ pub fn selectUtxos(
 }
 
 /// EstimateDeployFee estimates the fee for a deploy transaction.
-/// Fee rate is in satoshis per KB (0 defaults to 100).
+/// Fee rate is in satoshis per KB; 0 is a valid rate. A negative rate counts as
+/// 100 here: this function returns a plain number, and the transaction builders
+/// refuse the rate.
 ///
 /// `extra_input_bytes` (finding C2) is the serialized byte size of any NON-P2PKH
 /// inputs this fee must also cover — e.g. a contract/covenant input spent in the
@@ -200,7 +205,7 @@ pub fn estimateDeployFee(
     extra_input_bytes: i64,
     extra_output_bytes: i64,
 ) i64 {
-    const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
+    const rate: i64 = if (fee_rate_in >= 0) fee_rate_in else 100;
     const inputs_size: i64 = std.math.add(i64, @as(i64, @intCast(num_inputs * p2pkh_input_size)), extra_input_bytes) catch return std.math.maxInt(i64);
     const contract_output_size: i64 = @intCast(8 + varIntByteSize(locking_script_byte_len) + locking_script_byte_len);
     const change_output_size: i64 = @intCast(p2pkh_output_size);
@@ -259,7 +264,7 @@ pub fn buildP2PKHScript(allocator: std.mem.Allocator, address: []const u8) ![]u8
     return hex_buf;
 }
 
-fn isHex(s: []const u8) bool {
+pub fn isHex(s: []const u8) bool {
     for (s) |c| {
         if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')))
             return false;

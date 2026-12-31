@@ -96,9 +96,12 @@ export function sha256Compress(_state: ByteString, _block: ByteString): ByteStri
 
 /**
  * Finalize a partial SHA-256 hash.
- * Takes the intermediate state, remaining message bytes (< 64 bytes),
+ * Takes the intermediate state, remaining message bytes (0 to 119 bytes),
  * and the total message bit length. Applies SHA-256 padding and runs
  * the final 1-2 compression rounds.
+ *
+ * The script aborts unless the bit length is `8 * len(remaining)` plus 512 for
+ * each block already compressed into the state. It cannot check that count.
  */
 export function sha256Finalize(_state: ByteString, _remaining: ByteString, _msgBitLen: bigint): ByteString {
   return compilerStub('sha256Finalize');
@@ -168,7 +171,8 @@ export function cat(_a: ByteString, _b: ByteString): ByteString {
 
 /**
  * Extract a substring.
- * Compiles to: `OP_SUBSTR` (if available) or `OP_SPLIT + OP_SPLIT + OP_NIP`.
+ * Compiles to: `<start> OP_SPLIT OP_NIP <len> OP_SPLIT OP_DROP`. Aborts if
+ * `start` or `len` is negative or goes past the end.
  *
  * @param data  - Source byte string.
  * @param start - Zero-based byte offset.
@@ -244,8 +248,8 @@ export function bin2num(_data: ByteString): bigint {
 }
 
 /**
- * Convert an integer to its minimal-encoding byte-string representation.
- * Alias used in some contract idioms; compiles similarly to `num2bin`.
+ * Convert a number to a byte string of a given byte length (little-endian).
+ * Another name for {@link num2bin}. Compiles to: `OP_NUM2BIN`
  */
 export function int2str(_value: bigint, _byteLen: bigint): ByteString {
   return compilerStub('int2str');
@@ -286,6 +290,16 @@ export function assert(condition: boolean, message?: string): asserts condition 
   if (!condition) {
     throw new Error(message ?? 'assert failed');
   }
+}
+
+/**
+ * Fail the script unless `condition` is true. Despite the name it does not end
+ * the method: the statements after it still run.
+ * Compiles to: `OP_VERIFY`, the same as `assert`. A public method cannot end
+ * with it.
+ */
+export function exit(_condition: boolean): void {
+  return compilerStub('exit');
 }
 
 // ---------------------------------------------------------------------------
@@ -396,7 +410,9 @@ export function sqrt(_n: bigint): bigint {
 }
 
 /**
- * Greatest common divisor via Euclidean algorithm (bounded iterations).
+ * Greatest common divisor via Euclidean algorithm, bounded to 256 rounds. The
+ * script aborts when the operands need more; every pair of which one operand is
+ * below 2^177 fits (F-0049).
  */
 export function gcd(_a: bigint, _b: bigint): bigint {
   return compilerStub('gcd');
@@ -466,9 +482,10 @@ export function verifyRabinSig(
  * Public key size: 64 bytes — `pubSeed(32) || pkRoot(32)`.
  * Estimated script size: ~12 KB.
  *
- * One-time use: each keypair can securely sign only one message.
- * This is a natural fit for Bitcoin's UTXO model where each output is spent
- * exactly once.
+ * SECURITY: a WOTS+ key must never sign twice. Two signatures under one key
+ * can be enough for a third party to forge another, and the script cannot
+ * detect reuse. Fund a locking script only once and never re-sign a pending
+ * spend; no compiler or SDK enforces this.
  *
  * @param msg    - The message to verify.
  * @param sig    - WOTS+ signature (2,144 bytes).
@@ -531,6 +548,9 @@ export function verifyWOTSPlus(
 /**
  * Verify an SLH-DSA-SHA2-128s (SPHINCS+) signature.
  * NIST FIPS 205, 128-bit security, small signatures (7,856 bytes).
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_128s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_128s');
@@ -539,6 +559,9 @@ export function verifySLHDSA_SHA2_128s(_msg: ByteString, _sig: ByteString, _pubk
 /**
  * Verify an SLH-DSA-SHA2-128f (SPHINCS+) signature.
  * NIST FIPS 205, 128-bit security, fast signatures (17,088 bytes).
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_128f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_128f');
@@ -551,6 +574,9 @@ export function verifySLHDSA_SHA2_128f(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-192s signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_192s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_192s');
@@ -563,6 +589,9 @@ export function verifySLHDSA_SHA2_192s(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-192f signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_192f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_192f');
@@ -575,6 +604,9 @@ export function verifySLHDSA_SHA2_192f(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-256s signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_256s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_256s');
@@ -587,6 +619,9 @@ export function verifySLHDSA_SHA2_256s(_msg: ByteString, _sig: ByteString, _pubk
  * NOT FIPS 205 conformant: FIPS 205 hashes this parameter set with SHA-512,
  * which Bitcoin Script cannot express (no OP_SHA512, #137). A standard
  * SLH-DSA-SHA2-256f signature will not verify here.
+ *
+ * Verifies the FIPS 205 internal interface: `msg` is hashed as given, so a
+ * standard pure-mode signature over `msg` does not verify.
  */
 export function verifySLHDSA_SHA2_256f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return compilerStub('verifySLHDSA_SHA2_256f');
@@ -628,15 +663,9 @@ export function ecNegate(_p: Point): Point {
 }
 
 /**
- * Check if a point lies on the secp256k1 curve: y² ≡ x³ + 7 (mod p).
- *
- * SECURITY — this checks only the curve equation, NOT coordinate canonicity.
- * A coordinate in `[p, 2²⁵⁶)` is reduced mod p by the field arithmetic, so a
- * non-canonical encoding of a valid point passes `ecOnCurve` while having
- * different raw bytes than its canonical form. If you gate an attacker-supplied
- * `Point` and later hash or compare its RAW bytes (rather than the reduced
- * point), also assert each coordinate is canonical (0 ≤ x, y < `EC_P`) with
- * `within(...)` to close the malleability surface.
+ * Check if a point lies on the secp256k1 curve: y² ≡ x³ + 7 (mod p), and that
+ * both coordinates are canonical (x < p, y < p). A non-canonical encoding of a
+ * valid point gives `false`, so each point that passes has one encoding.
  */
 export function ecOnCurve(_p: Point): boolean {
   return compilerStub('ecOnCurve');
@@ -652,6 +681,7 @@ export function ecModReduce(_value: bigint, _mod: bigint): bigint {
 
 /**
  * Encode a point as a 33-byte compressed public key (02/03 prefix + x).
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function ecEncodeCompressed(_p: Point): ByteString {
   return compilerStub('ecEncodeCompressed');
@@ -667,6 +697,7 @@ export function ecMakePoint(_x: bigint, _y: bigint): Point {
 
 /**
  * Extract the x-coordinate from a Point as a bigint.
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function ecPointX(_p: Point): bigint {
   return compilerStub('ecPointX');
@@ -674,6 +705,7 @@ export function ecPointX(_p: Point): bigint {
 
 /**
  * Extract the y-coordinate from a Point as a bigint.
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function ecPointY(_p: Point): bigint {
   return compilerStub('ecPointY');
@@ -723,6 +755,7 @@ export function p256OnCurve(_p: P256Point): boolean {
 
 /**
  * Encode a P-256 point as a 33-byte compressed public key (02/03 prefix + x).
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function p256EncodeCompressed(_p: P256Point): ByteString {
   return compilerStub('p256EncodeCompressed');
@@ -783,6 +816,7 @@ export function p384OnCurve(_p: P384Point): boolean {
 
 /**
  * Encode a P-384 point as a 49-byte compressed public key (02/03 prefix + x).
+ * Aborts unless x < p and y < p. Does not check that the point is on the curve.
  */
 export function p384EncodeCompressed(_p: P384Point): ByteString {
   return compilerStub('p384EncodeCompressed');
@@ -1075,6 +1109,10 @@ export function bn254FieldNeg(_a: bigint): bigint {
 
 /**
  * BN254 G1 point addition.
+ *
+ * The point at infinity O is 64 zero bytes: `P + O` is `P`, and `P + (-P)` is
+ * O. There is no on-curve check on the operands; use {@link bn254G1OnCurve} on
+ * a point that the spender supplies.
  */
 export function bn254G1Add(_p1: Point, _p2: Point): Point {
   return compilerStub('bn254G1Add');
@@ -1082,6 +1120,10 @@ export function bn254G1Add(_p1: Point, _p2: Point): Point {
 
 /**
  * BN254 G1 scalar multiplication.
+ *
+ * The script fails unless the point is on the curve or is the point at
+ * infinity O (64 zero bytes). The scalar is reduced modulo the curve order;
+ * `0 * P` and `k * O` are O.
  */
 export function bn254G1ScalarMul(_p: Point, _s: bigint): Point {
   return compilerStub('bn254G1ScalarMul');
@@ -1108,6 +1150,10 @@ export function bn254G1OnCurve(_p: Point): boolean {
 /**
  * BN254 optimal-ate pairing of one (G1, G2) pair. G1 is a Point; the G2 point
  * is passed as its four Fp limbs (x0, x1, y0, y1).
+ *
+ * No compiler accepts a call: the result is twelve Fp limbs, which no Rúnar
+ * type can hold, so the Go compiler refuses it (F-0159), and the others do not
+ * support it. Use {@link bn254MultiPairing4} to check a pairing equation.
  */
 export function bn254Pairing(
   _p: Point, _qx0: bigint, _qx1: bigint, _qy0: bigint, _qy1: bigint,

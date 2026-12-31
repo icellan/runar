@@ -76,17 +76,17 @@ end
 
 RSpec.describe StateCovenant do
   it 'starts with initial state' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     expect(c.state_root).to eq(GENESIS_STATE_ROOT)
     expect(c.block_number).to eq(0)
   end
 
   it 'advances state with valid proof' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     expect {
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
@@ -97,12 +97,12 @@ RSpec.describe StateCovenant do
   end
 
   it 'chains multiple advances (0 -> 1 -> 2 -> 3)' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     pre = GENESIS_STATE_ROOT
     (1..3).each do |block|
       args = build_advance_args(pre, block)
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
@@ -112,12 +112,26 @@ RSpec.describe StateCovenant do
     end
   end
 
-  it 'rejects wrong pre-state root' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+  it 'rejects a signature by another key, with a valid proof (F-0200)' do
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     expect {
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        Runar::TestKeys::BOB.test_sig, args[:new_state_root], args[:new_block_number],
+        args[:batch_data_hash], args[:pre_state_root],
+        args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
+        args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
+      )
+    }.to raise_error(RuntimeError, 'runar: assertion failed')
+    expect(c.state_root).to eq(GENESIS_STATE_ROOT)
+  end
+
+  it 'rejects wrong pre-state root' do
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
+    args = build_advance_args(GENESIS_STATE_ROOT, 1)
+    expect {
+      c.advance_state(
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], 'ff' * 32,
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
@@ -135,28 +149,28 @@ RSpec.describe StateCovenant do
     args = build_advance_args(mismatched, 1)
     advance = lambda do |covenant|
       covenant.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
       )
     end
 
-    control = StateCovenant.new(mismatched, 0, VERIFYING_KEY_HASH)
+    control = StateCovenant.new(mismatched, 0, VERIFYING_KEY_HASH, mock_pub_key)
     expect { advance.call(control) }.not_to raise_error
 
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     expect { advance.call(c) }.to raise_error(RuntimeError)
     expect(c.state_root).to eq(GENESIS_STATE_ROOT)
     expect(c.block_number).to eq(0)
   end
 
   it 'rejects non-increasing block number' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 5, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 5, VERIFYING_KEY_HASH, mock_pub_key)
     args = build_advance_args(GENESIS_STATE_ROOT, 3)
     expect {
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
@@ -165,11 +179,11 @@ RSpec.describe StateCovenant do
   end
 
   it 'rejects invalid Baby Bear proof' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     expect {
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], 99_999,
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
@@ -178,11 +192,11 @@ RSpec.describe StateCovenant do
   end
 
   it 'rejects invalid Merkle proof (wrong leaf)' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     expect {
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         args[:batch_data_hash], args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         'aa' * 32, args[:merkle_proof], args[:merkle_index]
@@ -191,11 +205,11 @@ RSpec.describe StateCovenant do
   end
 
   it 'rejects wrong batch data hash' do
-    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH, mock_pub_key)
     args = build_advance_args(GENESIS_STATE_ROOT, 1)
     expect {
       c.advance_state(
-        args[:new_state_root], args[:new_block_number],
+        mock_sig, args[:new_state_root], args[:new_block_number],
         'bb' * 32, args[:pre_state_root],
         args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
         args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]

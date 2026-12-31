@@ -236,6 +236,8 @@ class TestMathBuiltinsCodegen < Minitest::Test
                     "gcd must unroll ≥ 256 OP_TUCK ops, got #{op_tuck_count}"
     assert_operator op_mod_count, :>=, 256,
                     "gcd must unroll ≥ 256 OP_MOD ops, got #{op_mod_count}"
+    # F-0049: abort unless the last remainder is zero.
+    assert_includes asm, 'OP_MOD OP_ENDIF OP_NOT OP_VERIFY'
   end
 
   # -- divmod: returns quotient, drops remainder ----------------------------

@@ -1,7 +1,8 @@
 {
   "state": {
     "expectedHash": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-    "count": "1n"
+    "count": "1n",
+    "_spentOutpointHash": "6db65fd59fd356f6729140571b5bcd6bb3b83492a16e1bf0a3884442fc3c8a0e"
   },
   "dataOutputs": [],
   "rawOutputs": []

@@ -6,6 +6,12 @@ import (
 	runar "github.com/icellan/runar/packages/runar-go"
 )
 
+// The owner of every contract in this file, and her signature.
+var (
+	owner    = runar.Alice.PubKey
+	ownerSig = runar.SignTestMessage(runar.Alice.PrivKey)
+)
+
 func TestConvergenceProof_ValidDelta(t *testing.T) {
 	token := int64(42)
 	oA := int64(100)
@@ -15,8 +21,8 @@ func TestConvergenceProof_ValidDelta(t *testing.T) {
 	rB := runar.EcMulGen(token + oB)
 	deltaO := oA - oB
 
-	c := &ConvergenceProof{RA: rA, RB: rB}
-	c.ProveConvergence(deltaO) // should not panic
+	c := &ConvergenceProof{RA: rA, RB: rB, Owner: owner}
+	c.ProveConvergence(ownerSig, deltaO) // should not panic
 }
 
 // assertionFailed is the panic value runar.Assert raises on a false condition.
@@ -95,8 +101,8 @@ func TestConvergenceProof_WrongDelta(t *testing.T) {
 		t.Fatal("fixture error: a wrong delta must change the expected point")
 	}
 
-	c := &ConvergenceProof{RA: rA, RB: rB}
-	mustRefuse(t, "wrong delta", func() { c.ProveConvergence(wrongDelta) })
+	c := &ConvergenceProof{RA: rA, RB: rB, Owner: owner}
+	mustRefuse(t, "wrong delta", func() { c.ProveConvergence(ownerSig, wrongDelta) })
 }
 
 func TestConvergenceProof_DifferentTokens(t *testing.T) {
@@ -116,8 +122,8 @@ func TestConvergenceProof_DifferentTokens(t *testing.T) {
 		t.Fatal("fixture error: different tokens must not cancel in the subtraction")
 	}
 
-	c := &ConvergenceProof{RA: rA, RB: rB}
-	mustRefuse(t, "different tokens", func() { c.ProveConvergence(deltaO) })
+	c := &ConvergenceProof{RA: rA, RB: rB, Owner: owner}
+	mustRefuse(t, "different tokens", func() { c.ProveConvergence(ownerSig, deltaO) })
 }
 
 func TestConvergenceProof_LargerScalars(t *testing.T) {
@@ -129,12 +135,21 @@ func TestConvergenceProof_LargerScalars(t *testing.T) {
 	rB := runar.EcMulGen(token + oB)
 	deltaO := oA - oB
 
-	c := &ConvergenceProof{RA: rA, RB: rB}
-	c.ProveConvergence(deltaO)
+	c := &ConvergenceProof{RA: rA, RB: rB, Owner: owner}
+	c.ProveConvergence(ownerSig, deltaO)
 }
 
 func TestConvergenceProof_Compile(t *testing.T) {
 	if err := runar.CompileCheck("ConvergenceProof.runar.go"); err != nil {
 		t.Fatalf("Rúnar compile check failed: %v", err)
 	}
+}
+
+// F-0201: the delta is valid; only the signature is by another key.
+func TestConvergenceProof_WrongSigner(t *testing.T) {
+	c := &ConvergenceProof{RA: runar.EcMulGen(142), RB: runar.EcMulGen(79), Owner: owner}
+	c.ProveConvergence(ownerSig, 63) // control
+	mustRefuse(t, "signed by Bob", func() {
+		c.ProveConvergence(runar.SignTestMessage(runar.Bob.PrivKey), 63)
+	})
 }

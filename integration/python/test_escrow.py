@@ -15,7 +15,7 @@ for both required roles so both auto-computed signatures match.
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions
@@ -124,53 +124,57 @@ class TestEscrow:
         assert len(call_txid) == 64
 
     def test_release_wrong_signer_rejected(self):
-        """release with wrong signer should be rejected (checkSig fails)."""
+        """release needs BOTH the seller and the arbiter signature.
+
+        One signer produces both signatures. Making it neither party left both
+        checkSig guards failing, so the second was never shown to matter. Each
+        half here gets exactly one of the two keys wrong.
+        """
         artifact = compile_contract("examples/ts/escrow/Escrow.runar.ts")
 
         provider = create_provider()
-        buyer = create_wallet()
-        # Deploy with seller=arbiter=walletA
-        wallet_a = create_funded_wallet(provider)
-        wallet_b = create_funded_wallet(provider)
+        other = create_wallet()
+        signer_wallet = create_funded_wallet(provider)
+        stranger = create_wallet()
 
-        contract = RunarContract(artifact, [
-            buyer["pubKeyHex"],
-            wallet_a["pubKeyHex"],
-            wallet_a["pubKeyHex"],
-        ])
+        # The keys are constructor arguments, so each spend deploys its own contract.
+        def deploy(keys):
+            first_key, arbiter_key = keys
+            contract = RunarContract(artifact, [other["pubKeyHex"], first_key, arbiter_key])
+            contract.deploy(provider, signer_wallet["signer"], DeployOptions(satoshis=5000))
+            return contract
 
-        contract.deploy(provider, wallet_a["signer"], DeployOptions(satoshis=5000))
+        def spend(_keys, contract):
+            contract.call("release", [None, None], provider, signer_wallet["signer"])
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
-            contract.call(
-                "release", [None, None], provider, wallet_b["signer"],
-            )
+        mine, theirs = signer_wallet["pubKeyHex"], stranger["pubKeyHex"]
+        assert_only_change_rejected(provider, spend, bad=(theirs, mine), good=(mine, mine), deploy=deploy)  # seller signature
+        assert_only_change_rejected(provider, spend, bad=(mine, theirs), good=(mine, mine), deploy=deploy)  # arbiter signature
 
     def test_refund_wrong_signer_rejected(self):
-        """refund with wrong signer should be rejected (checkSig fails)."""
+        """refund needs BOTH the buyer and the arbiter signature.
+
+        One signer produces both signatures. Making it neither party left both
+        checkSig guards failing, so the second was never shown to matter. Each
+        half here gets exactly one of the two keys wrong.
+        """
         artifact = compile_contract("examples/ts/escrow/Escrow.runar.ts")
 
         provider = create_provider()
-        seller = create_wallet()
-        # Deploy with buyer=arbiter=walletA
-        wallet_a = create_funded_wallet(provider)
-        wallet_b = create_funded_wallet(provider)
+        other = create_wallet()
+        signer_wallet = create_funded_wallet(provider)
+        stranger = create_wallet()
 
-        contract = RunarContract(artifact, [
-            wallet_a["pubKeyHex"],
-            seller["pubKeyHex"],
-            wallet_a["pubKeyHex"],
-        ])
+        # The keys are constructor arguments, so each spend deploys its own contract.
+        def deploy(keys):
+            first_key, arbiter_key = keys
+            contract = RunarContract(artifact, [first_key, other["pubKeyHex"], arbiter_key])
+            contract.deploy(provider, signer_wallet["signer"], DeployOptions(satoshis=5000))
+            return contract
 
-        contract.deploy(provider, wallet_a["signer"], DeployOptions(satoshis=5000))
+        def spend(_keys, contract):
+            contract.call("refund", [None, None], provider, signer_wallet["signer"])
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
-            contract.call(
-                "refund", [None, None], provider, wallet_b["signer"],
-            )
+        mine, theirs = signer_wallet["pubKeyHex"], stranger["pubKeyHex"]
+        assert_only_change_rejected(provider, spend, bad=(theirs, mine), good=(mine, mine), deploy=deploy)  # buyer signature
+        assert_only_change_rejected(provider, spend, bad=(mine, theirs), good=(mine, mine), deploy=deploy)  # arbiter signature

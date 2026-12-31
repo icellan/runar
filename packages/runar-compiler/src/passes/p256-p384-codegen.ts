@@ -14,7 +14,7 @@
  */
 
 import type { StackOp } from '../ir/index.js';
-import { ECTracker, emitPointLenVerify, emitPointLengthGate, emitAffineInfinitySelect } from './ec-codegen.js';
+import { ECTracker, assertArmsMatchDeclaredResult, emitPointLenVerify, emitPointLengthGate, emitAffineInfinitySelect } from './ec-codegen.js';
 
 // ===========================================================================
 // P-256 constants (secp256r1 / NIST P-256)
@@ -431,7 +431,8 @@ function cEmitCanonicityGuard(t: ECTracker, xName: string, yName: string, c: Cur
  *
  * `cEmitCanonicityGuard` above is the FLAG form, for the on-curve predicates.
  * This is the abort form, and it is called only from `pNNNAdd` / `pNNNMul` /
- * `pNNNNegate` — never from `cEmitVerifyECDSA`'s path, where `decompressPubKey`
+ * `pNNNNegate` and the encoders (F-0044) —
+ * never from `cEmitVerifyECDSA`'s path, where `decompressPubKey`
  * and `cEmitSigRangeGate` have already decided, for reasons recorded in their
  * own docstrings, that attacker-chosen bytes must make a total boolean builtin
  * return false rather than abort the script.
@@ -451,6 +452,20 @@ function cEmitCoordCanonVerify(t: ECTracker, xName: string, yName: string, c: Cu
     e({ op: 'opcode', code: 'OP_BOOLAND' });
     e({ op: 'opcode', code: 'OP_VERIFY' });
   });
+}
+
+/**
+ * F-0044 — gate the point on TOS, aborting form: right width, x < p and y < p.
+ * Checks a copy, so the point stays in place for the caller. The a = -3 twin
+ * of `emitPointCanonVerify` in ec-codegen.ts; see that docstring.
+ */
+function cEmitPointCanonVerify(emit: (op: StackOp) => void, c: CurveParams): void {
+  const t = new ECTracker(['_pt'], emit);
+  t.copyToTop('_pt', '_pcv');
+  cDecomposePoint(t, '_pcv', '_pcv_x', '_pcv_y', c);
+  cEmitCoordCanonVerify(t, '_pcv_x', '_pcv_y', c);
+  t.drop();
+  t.drop();
 }
 
 // ===========================================================================
@@ -981,6 +996,7 @@ function cEmitMul(
     // buildJacobianAddOrDoubleInline for why, and for what it costs not to.
     if (bit === 0) buildJacobianAddOrDoubleInline(addEmit, t, c);
     else buildJacobianAddAffineInline(addEmit, t, c);
+    assertArmsMatchDeclaredResult(addOps, [], null);
     emit({ op: 'if', then: addOps, else: [] });
   }
 
@@ -1685,7 +1701,8 @@ export function emitP256EncodeCompressed(emit: (op: StackOp) => void): void {
   // appended byte flipped the sign of the compressed encoding. Width is now
   // verified AND the parity byte is read from a fixed offset. See
   // emitEcEncodeCompressed in ec-codegen.ts for the full argument.
-  emitPointLenVerify(emit, 64);
+  // F-0044: the coordinates are verified too, by the same gate.
+  cEmitPointCanonVerify(emit, P256_PARAMS);
   // Split at 32: [x_bytes, y_bytes]
   emit({ op: 'push', value: 32n });
   emit({ op: 'opcode', code: 'OP_SPLIT' });
@@ -1832,7 +1849,8 @@ export function emitP384EncodeCompressed(emit: (op: StackOp) => void): void {
   // appended byte flipped the sign of the compressed encoding. Width is now
   // verified AND the parity byte is read from a fixed offset. See
   // emitEcEncodeCompressed in ec-codegen.ts for the full argument.
-  emitPointLenVerify(emit, 96);
+  // F-0044: the coordinates are verified too, by the same gate.
+  cEmitPointCanonVerify(emit, P384_PARAMS);
   // Split at 48: [x_bytes, y_bytes]
   emit({ op: 'push', value: 48n });
   emit({ op: 'opcode', code: 'OP_SPLIT' });

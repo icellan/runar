@@ -9,27 +9,16 @@ import * as path from 'node:path';
 /**
  * Run contract tests.
  *
- * Discovers test files matching the given pattern (or defaults to
- * `tests/**\/*.test.ts`) and executes them using vitest.
+ * Runs vitest in the current directory. `pattern` is vitest's own file filter
+ * (a substring of the path, not a glob); without one, vitest runs every test
+ * file it finds, wherever the project keeps them (F-0475).
  */
 export async function testCommand(pattern?: string): Promise<void> {
-  const defaultPattern = 'tests/**/*.test.ts';
-  const testPattern = pattern ?? defaultPattern;
-
-  console.log(`Running tests matching: ${testPattern}`);
+  console.log(pattern === undefined ? 'Running tests' : `Running tests matching: ${pattern}`);
   console.log('');
 
-  // Verify that test files exist
   const cwd = process.cwd();
-  const testsDir = path.join(cwd, 'tests');
-
-  if (!fs.existsSync(testsDir) && !pattern) {
-    console.error(
-      'No tests/ directory found. Create test files in tests/ or specify a pattern.',
-    );
-    process.exitCode = 1;
-    return;
-  }
+  const vitestArgs = pattern === undefined ? ['run'] : ['run', pattern];
 
   // Determine which test runner to use. We prefer vitest (which is listed
   // as a dev dependency in runar projects), but fall back to a simple
@@ -37,10 +26,10 @@ export async function testCommand(pattern?: string): Promise<void> {
   const vitestPath = resolveExecutable('vitest', cwd);
 
   if (vitestPath) {
-    runWithVitest(vitestPath, testPattern, cwd);
+    runWithVitest(vitestPath, vitestArgs, cwd);
   } else {
     // Fall back: try npx vitest
-    runWithNpxVitest(testPattern, cwd);
+    runWithNpxVitest(vitestArgs, cwd);
   }
 }
 
@@ -60,13 +49,13 @@ function resolveExecutable(name: string, cwd: string): string | null {
  */
 function runWithVitest(
   vitestPath: string,
-  pattern: string,
+  vitestArgs: string[],
   cwd: string,
 ): void {
   try {
-    // argv array, no shell: `pattern` is user input and must never be
+    // argv array, no shell: the pattern is user input and must never be
     // interpreted by a shell (F-166).
-    execFileSync(vitestPath, ['run', pattern], {
+    execFileSync(vitestPath, vitestArgs, {
       cwd,
       stdio: 'inherit',
       env: { ...process.env },
@@ -80,9 +69,9 @@ function runWithVitest(
 /**
  * Run tests via npx vitest as a fallback.
  */
-function runWithNpxVitest(pattern: string, cwd: string): void {
+function runWithNpxVitest(vitestArgs: string[], cwd: string): void {
   try {
-    execFileSync('npx', ['vitest', 'run', pattern], {
+    execFileSync('npx', ['vitest', ...vitestArgs], {
       cwd,
       stdio: 'inherit',
       env: { ...process.env },

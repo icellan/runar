@@ -72,6 +72,8 @@ const OWNER = testKey('alice');
 const DEPLOY_SATS = 100_000;
 
 const CTOR = [0x1234567890abcdefn, -1000000007n, 3n];
+/** The hidden `_spentOutpointHash` field, last in the state, as deployed. */
+const ZERO_32 = '00'.repeat(32);
 const STATE0 = 'efcdab9078563412' + '07ca9a3b00000080' + '0300000000000000';
 const NEXT_KEY = 0x0badc0ffee123456n;
 const NEXT_SIG = -42n;
@@ -212,17 +214,17 @@ for (const tier of TIERS) {
       it('deploys the hand-derived layout; rotate ACCEPTED twice, state carried through', async () => {
         const s = await deploy(artifact);
         const deployed = s.prevTx.outputs[0]!.lockingScript.toHex();
-        expect(deployed.endsWith('6a' + STATE0), `deployed state tail: ${deployed.slice(-60)}`).toBe(true);
+        expect(deployed.endsWith('6a' + STATE0 + ZERO_32), `deployed state tail: ${deployed.slice(-60)}`).toBe(true);
 
         const r1 = await rotate(s);
         expect(r1.accepted, `honest rotate must be accepted: ${r1.error}`).toBe(true);
-        expect(r1.continuation!.endsWith('6a' + STATE1)).toBe(true);
-        expect(s.contract.state).toEqual({ oracleKey: NEXT_KEY, lastSig: NEXT_SIG, count: 4n });
+        expect(r1.continuation!.slice(0, -64).endsWith('6a' + STATE1)).toBe(true);
+        expect(s.contract.state).toEqual({ oracleKey: NEXT_KEY, lastSig: NEXT_SIG, count: 4n, _spentOutpointHash: expect.any(String) });
 
         // The next spend reads the continuation the SDK just wrote.
         const r2 = await rotate(s);
         expect(r2.accepted, `second rotate must be accepted: ${r2.error}`).toBe(true);
-        expect(r2.continuation!.endsWith('6a' + STATE2)).toBe(true);
+        expect(r2.continuation!.slice(0, -64).endsWith('6a' + STATE2)).toBe(true);
       }, 120_000);
 
       const PRE_FIX: { label: string; state: Record<string, unknown> }[] = [
@@ -248,7 +250,7 @@ describe('F-035 — the locking script all seven SDKs agree on (sdk-output state
     const dir = join(SDK_OUTPUT, 'tests', 'state-rabin');
     const input = JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8')) as { artifact: RunarArtifact };
     const golden = readFileSync(join(dir, 'expected-locking.hex'), 'utf8').trim();
-    expect(golden.endsWith('6a' + STATE0)).toBe(true);
+    expect(golden.endsWith('6a' + STATE0 + ZERO_32)).toBe(true);
 
     const s = await deploy(input.artifact);
     expect(s.prevTx.outputs[0]!.lockingScript.toHex()).toBe(golden);
@@ -256,6 +258,6 @@ describe('F-035 — the locking script all seven SDKs agree on (sdk-output state
     // the post-state itself; hand it the hand-derived one.
     const r = await rotate(s, { oracleKey: NEXT_KEY, lastSig: NEXT_SIG, count: 4n });
     expect(r.accepted, `rotate on the seven-SDK locking script must be accepted: ${r.error}`).toBe(true);
-    expect(r.continuation!.endsWith('6a' + STATE1)).toBe(true);
+    expect(r.continuation!.slice(0, -64).endsWith('6a' + STATE1)).toBe(true);
   }, 120_000);
 });

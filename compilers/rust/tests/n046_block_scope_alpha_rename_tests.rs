@@ -170,6 +170,7 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
     const $L = len(destination) > 0n;
     assert($L);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }"#,
             ),
         ),
@@ -186,6 +187,7 @@ fn shapes() -> Vec<(&'static str, &'static str, String)> {
     const $L = len(destination);
     assert($L > 0n);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }"#,
             ),
         ),

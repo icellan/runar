@@ -8,6 +8,7 @@ use crate::codegen::emit::{
     CodePartLenSlot, CodeSepIndexSlot, ConstructorSlot, RawScriptSpan, SourceMapping,
 };
 use crate::ir::{ANFProgram, ANFProperty, ANFSyntheticArrayLevel};
+use crate::script_code_params::{script_code_params, ScriptCodeParam, ScriptCodePath};
 
 // ---------------------------------------------------------------------------
 // ABI types
@@ -86,7 +87,11 @@ pub struct StateField {
     /// absent.
     #[serde(rename = "ctorParamIndex", skip_serializing_if = "Option::is_none")]
     pub ctor_param_index: Option<usize>,
-    #[serde(rename = "initialValue", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "initialValue",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::ir::serialize_initial_value"
+    )]
     pub initial_value: Option<serde_json::Value>,
     #[serde(rename = "fixedArray", skip_serializing_if = "Option::is_none")]
     pub fixed_array: Option<FixedArrayAbiInfo>,
@@ -238,6 +243,14 @@ pub struct RunarArtifact {
     /// public key, with the exact byte length each needs. Omitted when empty.
     #[serde(rename = "pqPubKeyParams", skip_serializing_if = "Vec::is_empty", default)]
     pub pq_pub_key_params: Vec<PqPubKeyParam>,
+    /// F-0204: which part of the locking script each Sig / SigHashPreimage
+    /// param is checked against. Absent when empty.
+    #[serde(rename = "scriptCodeParams", skip_serializing_if = "Vec::is_empty", default)]
+    pub script_code_params: Vec<ScriptCodeParam>,
+    /// F-0204: which Sig params of a method one path checks together, for the
+    /// methods whose Sig params cover different parts. Absent when empty.
+    #[serde(rename = "scriptCodePaths", skip_serializing_if = "Vec::is_empty", default)]
+    pub script_code_paths: Vec<ScriptCodePath>,
     #[serde(rename = "buildTimestamp")]
     pub build_timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -444,6 +457,7 @@ pub fn assemble_artifact(
     } else {
         None
     };
+    let (script_code_params, script_code_paths) = script_code_params(program, code_separator_indices.len());
     let cs_indices = if code_separator_indices.is_empty() {
         None
     } else {
@@ -505,6 +519,8 @@ pub fn assemble_artifact(
         code_separator_indices: cs_indices,
         raw_script_spans,
         pq_pub_key_params,
+        script_code_params,
+        script_code_paths,
         build_timestamp: now,
         anf,
         lean_certificate: None,

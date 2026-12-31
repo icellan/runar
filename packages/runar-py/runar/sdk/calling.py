@@ -3,6 +3,7 @@
 from __future__ import annotations
 from runar.sdk.types import Utxo
 from runar.sdk.deployment import (
+    fee_for_size,
     _to_le32, _to_le64, _encode_varint, _reverse_hex,
     _varint_byte_size, build_p2pkh_script,
 )
@@ -101,8 +102,7 @@ def build_call_transaction(
         outputs_size += 34  # P2PKH change
 
     estimated_size = 10 + inputs_size + outputs_size
-    rate = max(1, fee_rate)
-    fee = (estimated_size * rate + 999) // 1000
+    fee = fee_for_size(estimated_size, fee_rate)
 
     change = total_input - contract_output_sats - fee
 
@@ -253,8 +253,27 @@ def estimate_call_fee(
         contract_output_size +
         change_output_size
     )
-    rate = max(1, fee_rate)
-    return (tx_size * rate + 999) // 1000
+    return fee_for_size(tx_size, fee_rate)
+
+
+# What a terminal call may always burn as fee (F-0071).
+TERMINAL_FEE_FLOOR_SATS = 50_000
+# Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+TERMINAL_FEE_MULTIPLE = 10
+
+
+def terminal_fee_bound(tx_size_bytes: int, fee_rate: int) -> int:
+    """The highest fee a terminal call with ``terminal_outputs`` may pay without
+    ``CallOptions.allow_high_fee`` (F-0071). Identical in all seven SDKs:
+
+        max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+
+    The estimate is the one the builders use (size times sat/KB). A provider rate
+    below the 100 sat/KB default does not lower the bound, so a caller who pays
+    the default rate for a large script is never refused.
+    """
+    estimate = max(fee_for_size(tx_size_bytes, fee_rate), fee_for_size(tx_size_bytes, 100))
+    return max(TERMINAL_FEE_FLOOR_SATS, TERMINAL_FEE_MULTIPLE * estimate)
 
 
 def insert_unlocking_script(tx_hex: str, input_index: int, unlock_script: str) -> str:

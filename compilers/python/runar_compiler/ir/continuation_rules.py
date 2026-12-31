@@ -11,7 +11,8 @@ StatefulSmartContract programs after the N-101 scaffolding check.
 
 D27 rides the same walk: a path whose last ``add_output`` is followed by an
 ``update_prop`` is refused with D18's sibling text (D18 wins in a method that
-has both).
+has both). F-0163 is a second walk: a path that reaches an ``add_raw_output`` /
+``add_data_output`` and no ``add_output`` is refused, under every sighash mode.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from runar_compiler.frontend.continuation_rules import (
     compose,
     dead_state_write_message,
     dropped_continuation_message,
+    paths_dropped,
+    unbound_output_message,
     verdict,
     write,
 )
@@ -39,6 +42,8 @@ def dropped_continuation_error(program: ANFProgram) -> str | None:
             return dropped_continuation_message(m.name)
         if v == "dead-write":
             return dead_state_write_message(m.name)
+        if v == "unbound-output":
+            return unbound_output_message(m.name)
     return None
 
 
@@ -66,7 +71,14 @@ def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
 
     if not declares(method.body, set()):
         return None
+    found = verdict(_exits(method, privates, False))
+    if found is not None:
+        return found
+    return "unbound-output" if paths_dropped(_exits(method, privates, True)) else None
 
+
+def _exits(method: ANFMethod, privates: dict[str, ANFMethod], unbound: bool) -> frozenset[int]:
+    """Exit states of an ANF method body. ``unbound``: see _SourcePaths."""
     exits_of: dict[str, frozenset[int]] = {}
     in_progress: set[str] = set()
 
@@ -75,7 +87,9 @@ def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
         for b in bindings or []:
             v = b.value
             if v.kind == "update_prop":
-                s = write(s)
+                s = s if unbound else write(s)
+            elif v.kind in ("add_raw_output", "add_data_output"):
+                s = write(s) if unbound else s
             elif v.kind == "add_output":
                 s = add_output(s)
             elif v.kind == "method_call":
@@ -99,4 +113,4 @@ def _verdict(method: ANFMethod, privates: dict[str, ANFMethod]) -> str | None:
                 s = s | run(v.body, s)
         return s
 
-    return verdict(run(method.body, frozenset({0})))
+    return run(method.body, frozenset({0}))

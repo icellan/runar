@@ -2,7 +2,7 @@
 
 Rúnar's canonical input format is TypeScript (`.runar.ts`). In addition, eight **experimental** alternative input formats are available. All formats compile through the same pipeline and produce identical Bitcoin Script output for equivalent contracts.
 
-Every one of the seven compilers (TypeScript, Go, Rust, Python, Zig, Ruby, Java) parses all nine formats. That is the frontend-parity invariant in [CLAUDE.md](../../CLAUDE.md), and CI enforces it with the all-tier parser-only matrix (`conformance/runner/index.ts --parser-only`): every compiler parses every (fixture, format) pair. The one recorded exception is `FixedArray<T, N>` on the Java surface, which javac cannot parse; fixtures that use it carry a `parserSkip` entry for `.runar.java` (see [java.md](./java.md)).
+Every one of the seven compilers (TypeScript, Go, Rust, Python, Zig, Ruby, Java) parses all nine formats. That is the frontend-parity invariant in [CLAUDE.md](../../CLAUDE.md), and CI enforces it with the all-tier parser-only matrix (`conformance/runner/index.ts --parser-only`): every compiler parses every (fixture, format) pair. The recorded exceptions are constructs a surface cannot express: `FixedArray<T, N>` on the Java surface (`.runar.java`), which javac cannot parse (see [java.md](./java.md)), and the conditional expression `c ? a : b` on the four surfaces that have none (`.runar.move`, `.runar.go`, `.runar.rs`, `.runar.zig`). Fixtures that need either one list those surfaces in `parserSkip`.
 
 ---
 
@@ -50,7 +50,7 @@ All formats parse into the same `ContractNode` AST. From that point forward, the
 | Stateless contracts | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | Stateful contracts | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | `addOutput` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Ternary expressions | Yes | No (use `if`) | Yes | Yes | No (use if/else) | Yes | No (use if/else) | Yes | Yes |
+| Ternary expressions | Yes | No (use `if`) | Yes | No (use if/else) | Yes | Yes | No (use if/else) | No (use if/else) | Yes |
 | `FixedArray<T, N>` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No (javac parse error) |
 | Learning curve (from TS) | None | Medium | Low | Medium | Low | Low | Medium | Medium | Low |
 
@@ -70,7 +70,7 @@ Each compiler has a native format (the one written in its own language), and eve
 | Ruby (`compilers/ruby`) | `.runar.rb` | the other eight |
 | Java (`compilers/java`) | `.runar.java` | the other eight |
 
-Frontend parity has no exceptions at the parser level; Stack-IR and hex parity are scoped per fixture (see the second invariant in [CLAUDE.md](../../CLAUDE.md) and `conformance/README.md`).
+The parser-level exceptions are the `parserSkip` cases listed at the top of this page; ANF IR and hex parity are scoped per fixture (see the second invariant in [CLAUDE.md](../../CLAUDE.md) and `conformance/README.md`).
 
 ---
 
@@ -111,4 +111,4 @@ All non-TypeScript formats are **experimental**. This means:
 3. Error messages from alternative parsers may be less precise than the TypeScript parser.
 4. The conformance suite parses every fixture in all nine formats with all seven compilers, but edge-case coverage may lag behind the TypeScript parser for newly added language features.
 
-The underlying compilation pipeline (validate through emit) is the same regardless of input format and is fully stable.
+Every input format goes through the same pipeline (validate through emit). Output equality across formats and compilers is tested on the conformance corpus; it is not proven for every source.

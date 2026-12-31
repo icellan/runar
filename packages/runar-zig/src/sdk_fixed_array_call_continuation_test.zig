@@ -28,9 +28,9 @@
 //!
 //! Zig has NO ScriptVM (see CLAUDE.md), so the proof is a byte assertion on the
 //! built continuation output, cross-checked against the TypeScript SDK driven
-//! over the SAME artifact: TS deploys 864 bytes (905 before D25) ending `6a` + 32 zero bytes and
-//! calls `bump(0)` to a 864-byte continuation ending `6a 0100000000000000` + 24
-//! zero bytes.
+//! over the SAME artifact: TS deploys 921 bytes ending `6a` + 64 zero bytes and
+//! calls `bump(0)` to a 921-byte continuation ending `6a 0100000000000000` + 24
+//! zero bytes + the 32-byte `_spentOutpointHash`.
 //!
 //! The embedded artifact is `examples/ts/fixed-array-write/ArrayWrite.runar.ts`
 //! (`table: FixedArray<bigint, 4>`, `public bump(i)` doing `this.table[i]++`)
@@ -117,11 +117,10 @@ fn parseOutputs(allocator: std.mem.Allocator, tx_hex: []const u8) ![]ParsedOutpu
     return outs;
 }
 
-/// The 4 leaf words of the `table` state section, i.e. the last 32 bytes of the
-/// contract's locking script. `byteLength` is 32 and `tailOffset` is -32, so the
-/// section is exactly the script's tail.
+/// The 4 leaf words of `table`: 32 bytes, followed only by the hidden 32-byte
+/// `_spentOutpointHash`, so `tailOffset` is -64.
 fn stateTail(script_hex: []const u8) []const u8 {
-    return script_hex[script_hex.len - 64 ..];
+    return script_hex[script_hex.len - 128 .. script_hex.len - 64];
 }
 
 // ---------------------------------------------------------------------------
@@ -156,13 +155,13 @@ test "FixedArray call(): the continuation commits the POST-call state, not the p
     const deploy_txid = try contract.deploy(prov.provider(), deployer.signer(), .{ .satoshis = 1000 });
     defer allocator.free(deploy_txid);
 
-    // Deploy anchor: 864 bytes (905 before D25: bump is now SINGLE|FORKID, no change params) ending in OP_RETURN + 4 zero words — the value
-    // the other six tiers agree on for this fixture.
+    // Deploy anchor: 921 bytes ending in OP_RETURN + 4 zero words + the zero
+    // `_spentOutpointHash` — the value the other six tiers agree on for this fixture.
     {
         const txs = prov.getBroadcastedTxs();
         const outs = try parseOutputs(allocator, txs[0]);
         defer allocator.free(outs);
-        try std.testing.expectEqual(@as(usize, 864), outs[0].script.len / 2);
+        try std.testing.expectEqual(@as(usize, 921), outs[0].script.len / 2);
         try std.testing.expectEqualStrings(ZERO_WORD ** 4, stateTail(outs[0].script));
     }
 
@@ -173,7 +172,8 @@ test "FixedArray call(): the continuation commits the POST-call state, not the p
 
     // (1) The SDK's own view of the state must have advanced. Regrouped, as the
     // user-facing grouped FixedArray value — `[1, 0, 0, 0]`, not `[0, 0, 0, 0]`.
-    try std.testing.expectEqual(@as(usize, 1), contract.state.len);
+    // The hidden `_spentOutpointHash` is the second field.
+    try std.testing.expectEqual(@as(usize, 2), contract.state.len);
     try std.testing.expect(contract.state[0] == .array_value);
     const table = contract.state[0].array_value;
     try std.testing.expectEqual(@as(usize, 4), table.len);
@@ -192,12 +192,12 @@ test "FixedArray call(): the continuation commits the POST-call state, not the p
     try std.testing.expect(outs.len >= 1);
 
     const cont = outs[0].script;
-    try std.testing.expectEqual(@as(usize, 864), cont.len / 2);
+    try std.testing.expectEqual(@as(usize, 921), cont.len / 2);
     // TypeScript, driven over this same artifact, ends its continuation
-    // `...6a 0100000000000000` + 24 zero bytes.
+    // `...6a 0100000000000000` + 24 zero bytes + the hash field.
     try std.testing.expectEqualStrings(ONE_WORD ++ ZERO_WORD ** 3, stateTail(cont));
-    // The state section is the last thing after the final OP_RETURN.
-    try std.testing.expectEqualStrings("6a" ++ ONE_WORD ++ ZERO_WORD ** 3, cont[cont.len - 66 ..]);
+    // The state section starts right after the final OP_RETURN.
+    try std.testing.expectEqualStrings("6a" ++ ONE_WORD ++ ZERO_WORD ** 3, cont[cont.len - 130 .. cont.len - 64]);
 }
 
 test "FixedArray call(): a second bump of the same slot accumulates on chain" {

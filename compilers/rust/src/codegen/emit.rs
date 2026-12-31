@@ -104,6 +104,35 @@ pub struct EmitResult {
     pub raw_script_spans: Vec<RawScriptSpan>,
 }
 
+/// Number of script opcodes in a raw byte span, a push with its data counting
+/// as one. This is the parse every script interpreter does, so it is what the
+/// source map's opcode index has to agree with (F-0197). The span may be any
+/// bytes: a push whose length or data runs past the end of the span counts as
+/// one opcode and takes the rest of it.
+fn count_opcodes(bytes: &[u8]) -> usize {
+    let mut count = 0;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let op = bytes[i];
+        i += 1;
+        count += 1;
+        // OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+        let len_bytes = match op {
+            0x01..=0x4b => {
+                i += op as usize;
+                continue;
+            }
+            0x4c => 1,
+            0x4d => 2,
+            0x4e => 4,
+            _ => continue,
+        };
+        let data_len = bytes[i..].iter().take(len_bytes).rev().fold(0usize, |n, b| (n << 8) | *b as usize);
+        i = i.saturating_add(len_bytes).saturating_add(data_len);
+    }
+    count
+}
+
 // ---------------------------------------------------------------------------
 // Emit context
 // ---------------------------------------------------------------------------
@@ -224,6 +253,9 @@ impl EmitContext {
     /// about the opacity. A `RawScriptSpan` capturing the span's offset,
     /// length, and declared stack-effect arities is recorded so the static
     /// analyzer can treat the span as one opaque stack-effect step.
+    ///
+    /// The source map gets one entry for the span, at its first opcode; the
+    /// opcode index then moves past every opcode in the span (F-0197).
     fn emit_raw_bytes(&mut self, bytes: &[u8], in_arity: usize, out_arity: usize) {
         if bytes.is_empty() {
             return;
@@ -232,7 +264,7 @@ impl EmitContext {
         self.record_source_mapping();
         self.append_hex(&hex::encode(bytes));
         self.asm_parts.push(format!("<raw {} bytes>", bytes.len()));
-        self.opcode_index += 1;
+        self.opcode_index += count_opcodes(bytes);
         self.raw_script_spans.push(RawScriptSpan {
             offset,
             length: bytes.len(),
@@ -1955,5 +1987,50 @@ mod tests {
             "7e0288ac7e7c58807c7e67007b7577687eaa7b820128947f7701207f75877777",
         );
         assert_eq!(hex, expected);
+    }
+
+    // F-0197: the source map's opcode index counted a whole raw byte span (the
+    // checkPreimage binding block, an asm() body) as one opcode, while every
+    // consumer counts script opcodes, so every later mapping pointed too early.
+    //
+    // What this proves: the op after a raw span gets the index of the opcode it is
+    // in the script, for pushes of every encoding and for truncated bodies. The
+    // same table is in all seven tiers.
+    // What it does not prove: the other tiers, or the line/column of a mapping.
+    #[test]
+    fn f0197_raw_span_advances_opcode_index_per_opcode() {
+        let loc = |line| Some(crate::ir::SourceLocation { file: "C.runar.ts".to_string(), line, column: 1 });
+        for (span, count) in [
+            ("51", 1usize),
+            ("515293", 3usize),
+            ("004f75", 3usize),
+            ("0351525375", 2usize), // direct push whose data looks like opcodes
+            ("4c02515175", 2usize),
+            ("4d0200515175", 2usize),
+            ("4e02000000515175", 2usize),
+            ("055151", 1usize), // truncated pushes run to the end of the span
+            ("514c", 2usize),
+            ("4d01", 1usize),
+            ("4dffff51", 1usize),
+            ("4e0000", 1usize),
+            ("4effffffff51", 1usize),
+        ] {
+            let method = StackMethod {
+                name: "m".to_string(),
+                ops: vec![
+                    StackOp::RawBytes { bytes: hex::decode(span).unwrap(), in_arity: 0, out_arity: 0 },
+                    StackOp::Opcode("OP_ADD".to_string()),
+                ],
+                max_stack_depth: 0,
+                source_locs: vec![loc(1), loc(2)],
+                uses_code_part: false,
+                needs_code_separator: false,
+            };
+            let result = emit_method(&method).expect("emit");
+            assert_eq!(result.script_hex, format!("{span}93"));
+            // One mapping for the whole span, at its first opcode.
+            let got: Vec<_> = result.source_map.iter().map(|m| (m.opcode_index, m.line)).collect();
+            assert_eq!(got, [(0, 1), (count, 2)], "{span}");
+        }
     }
 }

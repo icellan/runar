@@ -2,8 +2,9 @@
 
 # ConvergenceProof integration test -- stateless contract using EC point operations.
 #
-# The contract verifies that R_A - R_B = deltaO * G on secp256k1, proving two
-# OPRF submissions share the same underlying token without revealing it.
+# The contract verifies that R_A - R_B = deltaO * G on secp256k1. That two OPRF
+# submissions share an underlying token follows only if the surrounding protocol
+# guarantees where the two points and deltaO come from; see the contract header.
 #
 # We verify compilation, deployment, and spending (valid + invalid deltaO).
 
@@ -36,10 +37,10 @@ RSpec.describe 'ConvergenceProof' do # rubocop:disable RSpec/DescribeClass
     artifact  = compile_contract('examples/ts/convergence-proof/ConvergenceProof.runar.ts')
     test_data = generate_convergence_test_data
 
-    contract = Runar::SDK::RunarContract.new(artifact, [test_data[:r_a], test_data[:r_b]])
-
     provider = create_provider
     wallet   = create_funded_wallet(provider)
+
+    contract = Runar::SDK::RunarContract.new(artifact, [test_data[:r_a], test_data[:r_b], wallet[:pub_key_hex]])
 
     txid, _count = contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
     expect(txid).to be_truthy
@@ -50,16 +51,16 @@ RSpec.describe 'ConvergenceProof' do # rubocop:disable RSpec/DescribeClass
     artifact  = compile_contract('examples/ts/convergence-proof/ConvergenceProof.runar.ts')
     test_data = generate_convergence_test_data
 
-    contract = Runar::SDK::RunarContract.new(artifact, [test_data[:r_a], test_data[:r_b]])
-
     provider = create_provider
     wallet   = create_funded_wallet(provider)
+
+    contract = Runar::SDK::RunarContract.new(artifact, [test_data[:r_a], test_data[:r_b], wallet[:pub_key_hex]])
 
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
     call_txid, _count = contract.call(
       'proveConvergence',
-      [test_data[:delta_o]],
+      [nil, test_data[:delta_o]],
       provider, wallet[:signer]
     )
     expect(call_txid).to be_truthy
@@ -70,17 +71,17 @@ RSpec.describe 'ConvergenceProof' do # rubocop:disable RSpec/DescribeClass
     artifact  = compile_contract('examples/ts/convergence-proof/ConvergenceProof.runar.ts')
     test_data = generate_convergence_test_data
 
-    contract = Runar::SDK::RunarContract.new(artifact, [test_data[:r_a], test_data[:r_b]])
-
     provider = create_provider
     wallet   = create_funded_wallet(provider)
 
+    contract = Runar::SDK::RunarContract.new(artifact, [test_data[:r_a], test_data[:r_b], wallet[:pub_key_hex]])
+
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: test_data[:wrong_delta], good: test_data[:delta_o]) do |delta|
       contract.call(
         'proveConvergence',
-        [test_data[:wrong_delta]],
+        [nil, delta],
         provider, wallet[:signer]
       )
     end

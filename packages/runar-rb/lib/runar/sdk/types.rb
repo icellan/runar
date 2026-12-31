@@ -131,7 +131,8 @@ module Runar
                   :script, :asm, :state_fields, :constructor_slots,
                   :code_sep_index_slots, :code_part_len_slots,
                   :build_timestamp, :code_separator_index, :code_separator_indices,
-                  :anf, :unsound_primitives, :pq_pub_key_params, :lean_certificate
+                  :anf, :unsound_primitives, :pq_pub_key_params, :script_code_params,
+                  :script_code_paths, :lean_certificate
 
       def initialize(
         version: '',
@@ -160,6 +161,18 @@ module Runar
         # public key ({'index','name','scheme','length'} hashes). nil when the
         # artifact predates the field (the SDK then walks +anf+ instead).
         pq_pub_key_params: nil,
+        # F-0204: which part of the locking script each Sig and SigHashPreimage
+        # param is checked against ({'method','param','separator'} hashes).
+        # separator is the position in code_separator_indices of the last
+        # OP_CODESEPARATOR executed before the check, -1 = none (the whole
+        # script), -2 = more than one part (no single digest covers the param).
+        # nil when the artifact predates the field (call and prepare_call then
+        # infer it as before).
+        script_code_params: nil,
+        # F-0204: for a method whose Sig params cover different parts, the Sig
+        # params that one path checks together ({'method','params'} hashes; no
+        # params: not known).
+        script_code_paths: nil,
         lean_certificate: nil
       )
         @version                = version
@@ -179,6 +192,8 @@ module Runar
         @anf                    = anf
         @unsound_primitives     = Array(unsound_primitives)
         @pq_pub_key_params      = pq_pub_key_params
+        @script_code_params     = script_code_params
+        @script_code_paths      = script_code_paths
         @lean_certificate       = lean_certificate
       end
 
@@ -269,6 +284,8 @@ module Runar
           anf:                    hash['anf'],
           unsound_primitives:     Array(hash['unsoundPrimitives']),
           pq_pub_key_params:      hash['pqPubKeyParams']&.map(&:dup),
+          script_code_params:     hash['scriptCodeParams']&.map(&:dup),
+          script_code_paths:      hash['scriptCodePaths']&.map(&:dup),
           lean_certificate:       LeanCertificate.from_hash(hash['leanCertificate'])
         )
       end
@@ -285,9 +302,10 @@ module Runar
                                keyword_init: true) do
       def initialize(satoshis: 10_000, change_address: '', funding_signer: nil,
                      acknowledge_unsound: [])
-        # funding_signer (#134): signs the P2PKH funding inputs when the deploy
-        # funding UTXOs are owned by a different key than the connected deploy
-        # signer. nil → the connected signer (zero behaviour change).
+        # funding_signer (#134): the signer whose coins fund the deploy. The SDK
+        # looks up the funding UTXOs at this signer's address and signs those
+        # inputs with it. change_address is then required: the SDK does not guess
+        # who gets the change (F-0072). nil → the connected signer.
         super
       end
     end
@@ -324,6 +342,7 @@ module Runar
       :max_funding_inputs,
       :funding_signer,
       :fee_utxo,
+      :allow_high_fee,
       keyword_init: true
     ) do
       def initialize(
@@ -353,11 +372,13 @@ module Runar
         # outputs + fee would need more inputs than this, the call raises rather
         # than silently sweeping the wallet. nil → no cap.
         max_funding_inputs: nil,
-        # Signer for the P2PKH funding (and terminal fee) inputs (#134). When
-        # the funding/fee UTXOs are owned by a different key than the connected
-        # method signer, set this so those inputs are signed by their real
-        # owner. The method's own Sig args are still signed by the connected
-        # signer. nil → the connected signer (zero behaviour change).
+        # The signer whose coins fund the call (#134). The SDK looks up the
+        # funding UTXOs at this signer's address and signs those inputs (and
+        # fee_utxo) with it. change_address is then required, unless
+        # terminal_outputs is set: that call has no change output (F-0072). The
+        # covenant of a stateful method pays the change to that address too, so
+        # change_pub_key is not needed. The method's own Sig args are still
+        # signed by the connected signer. nil → the connected signer.
         funding_signer: nil,
         # A single plain P2PKH UTXO added to a terminal call tx purely to pay
         # the miner fee (#118). A true terminal method pays out the full
@@ -366,7 +387,13 @@ module Runar
         # The fee input is added BEFORE the OP_PUSH_TX preimage is computed (so
         # hashPrevouts covers it) and consumed entirely as fee -- no change
         # output. Signed with funding_signer || signer. nil → no fee input.
-        fee_utxo: nil
+        fee_utxo: nil,
+        # F-0071: a call with terminal_outputs has no change output, so all
+        # input value above the outputs is miner fee. The call is refused when
+        # that fee is above max(50,000 sats, 10 * the fee estimate at the
+        # provider's rate, or at 100 sat/KB if that is higher). Set this to pay
+        # such a fee on purpose.
+        allow_high_fee: false
       )
         super
       end
@@ -416,6 +443,9 @@ module Runar
       :has_multi_output,
       :contract_outputs,
       :code_sep_idx,
+      # Like code_sep_idx, for the script part the user Sigs cover (-1 = the
+      # whole script).
+      :sig_sep_idx,
       # Pre-resolved intent-intrinsic witness hex (PUSHDATA-encoded
       # `_prevOutScript_*` followed by `_serialisedOutputs`, ABI order).
       # Empty when the method has no auto-injected intent params.
@@ -454,6 +484,7 @@ module Runar
         has_multi_output: false,
         contract_outputs: [],
         code_sep_idx: -1,
+        sig_sep_idx: -1,
         state_before: nil,
         state_after: nil
       )

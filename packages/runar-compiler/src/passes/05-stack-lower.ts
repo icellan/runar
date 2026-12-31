@@ -285,6 +285,11 @@ class StackMap {
     return n;
   }
 
+  /** Whether a slot has no name. */
+  hasUnnamed(): boolean {
+    return this.slots.includes(null);
+  }
+
   /** Remove a value at a given position from bottom (used after ROLL). */
   removeAtDepth(depthFromTop: number): string | null {
     const index = this.slots.length - 1 - depthFromTop;
@@ -372,30 +377,27 @@ function computeLastUses(
   // enclosing scope's array metadata is seeded first; without it an element
   // reached only through the outer array had no last-use here and was
   // consumed at its first read.
+  //
+  // Followed in binding order: a name bound to a second array keeps the first
+  // one's elements alive for the reads before that.
   const arrayElems = new Map<string, string[]>(inheritedArrays ?? []);
-  for (const b of bindings) {
-    if (b.value.kind === 'array_literal') {
-      arrayElems.set(b.name, [...b.value.elements]);
-    } else if (
+
+  for (let i = 0; i < bindings.length; i++) {
+    const { name, value } = bindings[i]!;
+    const refs = collectRefs(value);
+    // If this binding is itself an array_literal, do NOT advance its
+    // elements' last-use to here — defer to the array's consumer.
+    if (value.kind === 'array_literal') {
+      arrayElems.set(name, [...value.elements]);
+      continue;
+    }
+    if (value.kind === 'load_const' && typeof value.value === 'string' && value.value.startsWith('@ref:')) {
       // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus the
       // alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS. Without
       // following it the elements got no last-use at all and were consumed
       // at the first checkMultiSig, so a second read failed.
-      b.value.kind === 'load_const' &&
-      typeof b.value.value === 'string' &&
-      b.value.value.startsWith('@ref:')
-    ) {
-      const elems = arrayElems.get(b.value.value.slice(5));
-      if (elems) arrayElems.set(b.name, [...elems]);
-    }
-  }
-
-  for (let i = 0; i < bindings.length; i++) {
-    const refs = collectRefs(bindings[i]!.value);
-    // If this binding is itself an array_literal, do NOT advance its
-    // elements' last-use to here — defer to the array's consumer.
-    if (bindings[i]!.value.kind === 'array_literal') {
-      continue;
+      const elems = arrayElems.get(value.value.slice(5));
+      if (elems) arrayElems.set(name, [...elems]);
     }
     for (const ref of refs) {
       lastUse.set(ref, i);
@@ -558,6 +560,104 @@ function flattenNestedLoopBodies(body: ANFBinding[]): ANFBinding[] {
     }
   }
   return flat;
+}
+
+/**
+ * F-0032: which names a binding sequence reads and rebinds, path by path.
+ *
+ * The two arms of an `if` are alternatives: a rebinding in one arm only is not
+ * on every path, and a read in one arm does not see the other arm's
+ * rebinding. A loop body counts as run once, which gives the same three sets as
+ * running it any larger number of times; a loop with a zero count binds
+ * nothing (its reads are still counted, as `collectRefs` counts them).
+ */
+interface NameFlow {
+  /** Read on some path before that path rebinds the name. */
+  readFirst: Set<string>;
+  /** Rebound on every path. */
+  alwaysBound: Set<string>;
+  /** Read on some path and not rebound after that read. */
+  readLast: Set<string>;
+}
+
+function nameFlow(bindings: ANFBinding[]): NameFlow {
+  const readFirst = new Set<string>();
+  const alwaysBound = new Set<string>();
+  const readLast = new Set<string>();
+  const append = (f: NameFlow): void => {
+    for (const n of f.readFirst) if (!alwaysBound.has(n)) readFirst.add(n);
+    for (const n of f.alwaysBound) {
+      alwaysBound.add(n);
+      readLast.delete(n);
+    }
+    for (const n of f.readLast) readLast.add(n);
+  };
+  const none: Set<string> = new Set();
+  for (const { name, value } of bindings) {
+    if (value.kind === 'if') {
+      const cond = new Set([value.cond]);
+      append({ readFirst: cond, alwaysBound: none, readLast: cond });
+      const t = nameFlow(value.then);
+      const e = nameFlow(value.else);
+      append({
+        readFirst: new Set([...t.readFirst, ...e.readFirst]),
+        alwaysBound: new Set([...t.alwaysBound].filter((n) => e.alwaysBound.has(n))),
+        readLast: new Set([...t.readLast, ...e.readLast]),
+      });
+    } else if (value.kind === 'loop') {
+      const f = nameFlow(value.body);
+      append(value.count > 0 ? f : { ...f, alwaysBound: none });
+    } else {
+      const refs = new Set(collectRefs(value));
+      append({ readFirst: refs, alwaysBound: none, readLast: refs });
+    }
+    append({ readFirst: none, alwaysBound: new Set([name]), readLast: none });
+  }
+  return { readFirst, alwaysBound, readLast };
+}
+
+/**
+ * F-0032: for each of `names`, the index of the last binding of `bindings`
+ * that rebinds it on every path, or -1.
+ */
+function lastRebinds(names: ReadonlySet<string>, bindings: ANFBinding[]): Map<string, number> {
+  const last = new Map<string, number>();
+  if (names.size === 0) return last;
+  for (const n of names) last.set(n, -1);
+  bindings.forEach((b, i) => {
+    for (const n of nameFlow([b]).alwaysBound) if (names.has(n)) last.set(n, i);
+  });
+  return last;
+}
+
+/**
+ * F-0032: the names whose LAST read in a loop body can consume the value the
+ * lap ends with: the read is not followed by a rebinding on some path.
+ *
+ * `computeLastUses` knows nothing past the end of the body, so that read ROLLs
+ * the slot away. When the next lap or the code after the loop still reads the
+ * name, it finds the slot of an EARLIER value under the same name:
+ * `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)` checked `e`
+ * against the value `acc` had before the loop, byte-identically in all seven
+ * tiers. `lowerLoop` keeps such a slot when the value is live at the end of
+ * the lap.
+ *
+ * `x + x` is left out: a name read by both operands is copied for each of them
+ * (`operandConsume`), so its slot survives anyway.
+ */
+function lastReadsReachingEnd(body: ANFBinding[]): Set<string> {
+  const reaching = new Set<string>();
+  const decided = new Set<string>();
+  for (let i = body.length - 1; i >= 0; i--) {
+    const v = body[i]!.value;
+    const f = nameFlow([body[i]!]);
+    for (const n of f.readLast) {
+      if (!decided.has(n) && !(v.kind === 'bin_op' && v.left === v.right)) reaching.add(n);
+    }
+    for (const n of f.alwaysBound) decided.add(n);
+    for (const n of collectRefs(v)) decided.add(n);
+  }
+  return reaching;
 }
 
 function collectRefs(value: ANFValue): string[] {
@@ -745,6 +845,14 @@ function inlinedHelperNames(method: ANFMethod): string[] {
   return [...names];
 }
 
+/** Marks an output of an `asm()` span that an inlined helper left on the stack. */
+const SPAN_OUTPUT_SUFFIX = '#@asm';
+
+const ARM_OUTPUT_MESSAGE =
+  'an asm() span in an arm of an `if` leaves an output below a later value of that arm. ' +
+  'A conditional leaves at most one value, so the output would be dropped and a later ' +
+  'asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.';
+
 /**
  * {@link helperOuterReads} memo, shared by every lowering context of one
  * contract: branch-arm contexts share the contract's `privateMethods` map, so
@@ -876,7 +984,7 @@ class LoweringContext {
   private outerProtectedRefs: Set<string> | null = null;
   /**
    * F-0130: also set on the arms of an `if` without results that is nested
-   * in such an arm (it then carries the enclosing results).
+   * in such an arm (its own, empty, results apply).
    *
    * F-0130: set on the arm of an `if` that declares results. How often the
    * parent holds each name, and the declared results. `null` everywhere else,
@@ -890,6 +998,43 @@ class LoweringContext {
    * binds can also name a slot of the CALLER that is live across the call.
    */
   private inInlinedHelper = false;
+  /**
+   * True when the public method being lowered reaches an `asm()` span that pops
+   * slots (`raw_script` with `in_arity` above 0), in every arm context too. Such
+   * a span finds its operands by position, so an inlined helper may leave only
+   * its result. See `dropHelperLeftovers`.
+   */
+  slotsReadByPosition = false;
+  /**
+   * Names of slots that hold an output of an `asm()` span, in the method being
+   * lowered. A call or an `if` whose result is such a slot adds its own name,
+   * so the output is still known after it was renamed.
+   */
+  private spanOutputs = new Set<string>();
+  /**
+   * Names of the slots that `asm()` spans popped in this context, without the
+   * own slots of inlined helpers. `lowerIf` keeps those the arm inherited.
+   */
+  private spanPops: (string | null)[] = [];
+  /**
+   * While helpers are inlined in this context: the name a slot had in the body
+   * the context lowers, or null for a slot that one of the helpers owns. A name
+   * that is not in the map stands for itself.
+   */
+  private slotOrigins: ReadonlyMap<string, string | null> = new Map();
+  /** How many outputs of `asm()` spans helpers left; numbers the next one. */
+  private helperOutputs = 0;
+  /**
+   * F-0032: enclosing-loop locals whose value at the end of the sequence being
+   * lowered is read again, by the next lap or after the loop. `lastUses` does
+   * not say so for a name the sequence does not read last, so `lowerIf` checks
+   * this map before it lets a stale copy of such a name win. The value is the
+   * index of the last binding that rebinds the name (`lastRebinds`). Emits
+   * nothing.
+   */
+  private liveAtEnd: ReadonlyMap<string, number> = new Map();
+  /** In an `if` arm: how often the parent held each name when the arm began. */
+  private parentCounts: ReadonlyMap<string, number> = new Map();
   /** True when executing inside an if-branch. update_prop skips old-value
    *  removal so that the same-property detection in lowerIf can handle it. */
   private _insideBranch = false;
@@ -900,7 +1045,8 @@ class LoweringContext {
   /** Tracks the element refs of array literal bindings for checkMultiSig. */
   private arrayElements: Map<string, string[]> = new Map();
   /** Tracks constant values by binding name (for compile-time constant extraction). */
-  private constValues: Map<string, bigint | string | boolean> = new Map();
+  /** The binding list being lowered; `lowerBindingTask`'s index points into it. */
+  private currentBody: ANFBinding[] = [];
 
   /**
    * Method params whose names collide with a mutable property. Maps the param
@@ -1662,6 +1808,9 @@ class LoweringContext {
       }
     }
     if (drainDepths.length === 0) return;
+    if (this.slotsReadByPosition && drainDepths.some((d) => this.isSpanOutput(this.stackMap.peekAtDepth(d)))) {
+      throw new Error(ARM_OUTPUT_MESSAGE);
+    }
     drainDepths.sort((a, b) => b - a);
     for (const depth of drainDepths) {
       if (depth === 1) {
@@ -1713,6 +1862,16 @@ class LoweringContext {
     if (arm === null || arm.results.includes(name)) return;
     const held = arm.parentCounts.get(name) ?? 0;
     if (held === 0) return;
+    this.dropSupersededSlots(name, held);
+  }
+
+  /**
+   * `name` has just been bound, on top of the stack: drop the slots under it
+   * that carry the same name, shallowest first, until `held` are left. Emits
+   * nothing when `held` is undefined or `name` is not on top.
+   */
+  private dropSupersededSlots(name: string, held: number | undefined): void {
+    if (held === undefined) return;
     if (this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== name) return;
     for (;;) {
       let count = 0;
@@ -1899,7 +2058,9 @@ class LoweringContext {
         // Terminal if: propagate terminalAssert into both branches
         yield this.lowerIfTask(binding.name, binding.value.cond, binding.value.then, binding.value.else, binding.value.results ?? [], i, lastUses, true);
       } else {
+        this.currentBody = bindings;
         yield this.lowerBindingTask(binding, i, lastUses);
+        if (i < bindings.length - 1) this.refuseUnreadResult(binding, lastUses);
       }
       this.currentSourceLoc = undefined;
     }
@@ -1912,6 +2073,10 @@ class LoweringContext {
     lastUses: Map<string, number>,
   ): LowerTask {
     const { name, value } = binding;
+    const bindsArray = value.kind === 'array_literal' || (value.kind === 'load_const'
+      && typeof value.value === 'string' && value.value.startsWith('@ref:')
+      && this.arrayElements.has(value.value.slice(5)));
+    this.forgetArrays(name, bindsArray);
 
     switch (value.kind) {
       case 'load_param':
@@ -1937,6 +2102,7 @@ class LoweringContext {
         break;
       case 'if':
         yield this.lowerIfTask(name, value.cond, value.then, value.else, value.results ?? [], bindingIndex, lastUses);
+        for (const n of collectDeepBindingNames([...value.then, ...value.else])) this.forgetArrays(n, false);
         break;
       case 'loop':
         yield this.lowerLoopTask(name, value.count, value.body, value.iterVar, value.start, value.step, bindingIndex, lastUses);
@@ -2003,13 +2169,58 @@ class LoweringContext {
     const bytes = decodeHexBytes(bytesHex);
     this.emitOp({ op: 'raw_bytes', bytes, in_arity: inArity, out_arity: outArity });
     for (let i = 0; i < inArity; i++) {
-      this.stackMap.pop();
+      this.noteSpanPop(this.stackMap.pop());
     }
     for (let i = 0; i < outArity; i++) {
-      const slotName = outArity === 1 ? bindingName : `${bindingName}.${i}`;
+      const slotName = outArity === 1 ? bindingName : `${bindingName}#${i}`;
       this.stackMap.push(slotName);
+      this.spanOutputs.add(slotName);
     }
     this.trackDepth();
+  }
+
+  /** An `asm()` span popped the slot `name`. */
+  private noteSpanPop(name: string | null): void {
+    const origin = name === null ? null : this.slotOrigins.get(name);
+    if (name === null || origin !== null) this.spanPops.push(origin ?? name);
+  }
+
+  /**
+   * An arm of an `if` in a method whose slots are read by position: the slots of
+   * the enclosing scope (`parent`) that its `asm()` spans popped, sorted, and how
+   * many span outputs it leaves.
+   */
+  private armSpanEffect(parent: StackMap): { pops: string[]; outputs: number } {
+    const pops = this.spanPops
+      .filter((n) => (n === null ? parent.hasUnnamed() : parent.has(n)))
+      .map((n) => n ?? '');
+    let outputs = 0;
+    for (const n of new Set(this.slotNames())) {
+      if (this.isSpanOutput(n)) outputs += Math.max(0, this.stackMap.count(n!) - parent.count(n!));
+    }
+    return { pops: pops.sort(), outputs };
+  }
+
+  /**
+   * OP_ENDIF needs the same slots from both arms. Where only one arm has an
+   * `asm()` span that pops a slot of the enclosing scope or leaves an output, the
+   * other would have to drop that slot or push a made-up output, and the next
+   * span would pop a value the source never put there. Refuse instead.
+   */
+  private refuseUnequalSpanEffects(thenCtx: LoweringContext, elseCtx: LoweringContext): void {
+    const a = thenCtx.armSpanEffect(this.stackMap);
+    const b = elseCtx.armSpanEffect(this.stackMap);
+    if (a.outputs > 1 || b.outputs > 1) throw new Error(ARM_OUTPUT_MESSAGE);
+    if (a.outputs !== b.outputs || a.pops.join('\u0000') !== b.pops.join('\u0000')) {
+      throw new Error(
+        'the arms of an `if` have asm() spans with different effects on the stack: only one arm ' +
+        'leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` ' +
+        'counts as an arm that does neither). The other path would get an operand the source does ' +
+        'not have. Give both arms spans with the same effect, or move the span out of the `if`.',
+      );
+    }
+    for (const n of thenCtx.spanPops) this.noteSpanPop(n);
+    this.helperOutputs = Math.max(thenCtx.helperOutputs, elseCtx.helperOutputs);
   }
 
   /** Whether `ref` is used after `currentIndex`. */
@@ -2232,13 +2443,22 @@ class LoweringContext {
     }
     this.pushValue(value);
     this.stackMap.push(bindingName);
-    // Track constant values for compile-time extraction (e.g., Merkle depth)
-    this.constValues.set(bindingName, value);
   }
 
-  /** Look up a compile-time constant value by binding name. Returns null if not a constant. */
-  private getConstantValue(bindingName: string): bigint | string | boolean | null {
-    return this.constValues.get(bindingName) ?? null;
+  /**
+   * F-0404: the integer literal `ref` holds at `bindingIndex` of the body being
+   * lowered, or null. The last binding of the name before that index must be
+   * that literal, and nothing nested in between may bind the name. A name bound
+   * only outside the body (a parameter, an enclosing scope, the caller of an
+   * inlined helper) has no literal here.
+   */
+  private literalIntAt(ref: string, bindingIndex: number): bigint | null {
+    for (let i = bindingIndex - 1; i >= 0; i--) {
+      const { name, value } = this.currentBody[i]!;
+      if (name === ref) return value.kind === 'load_const' && typeof value.value === 'bigint' ? value.value : null;
+      if (bindsNested(value, ref)) return null;
+    }
+    return null;
   }
 
   private pushValue(value: string | bigint | boolean): void {
@@ -2703,6 +2923,21 @@ class LoweringContext {
     for (const [name, len] of parent.arrayLengths) this.arrayLengths.set(name, len);
   }
 
+  /**
+   * `name` is bound again, here or in an arm of a conditional that just ended:
+   * an array holding it as an element now names the wrong value, and an array
+   * called `name` is gone unless this binding replaces it (`bindsArray`). Pass 4
+   * never leaves such an array to be read; if one is, the read is refused.
+   */
+  private forgetArrays(name: string, bindsArray: boolean): void {
+    for (const [array, elems] of this.arrayElements) {
+      if (elems.includes(name) || (array === name && !bindsArray)) {
+        this.arrayElements.delete(array);
+        this.arrayLengths.delete(array);
+      }
+    }
+  }
+
   private lowerArrayLiteral(
     bindingName: string,
     elements: string[],
@@ -2916,19 +3151,45 @@ class LoweringContext {
     // this call must survive the helper's body: protect it exactly as lowerIf
     // protects a parent-scope ref still needed after the `if`. One whose last
     // caller use IS this call may be consumed by the helper's own last read.
+    const callerSlots = this.slotsReadByPosition ? this.slotNames().slice(0, this.stackMap.depth - args.length) : [];
     const prevProtected = this.outerProtectedRefs;
     const protectedRefs = new Set(prevProtected ?? []);
     for (const n of this.helperReads(method)) {
       if ((lastUses.get(n) ?? -1) > bindingIndex && this.stackMap.has(n)) protectedRefs.add(n);
     }
-    this.outerProtectedRefs = protectedRefs.size > 0 ? protectedRefs : prevProtected;
+    // An enclosing `if` protects names of its own scope. A parameter or local of
+    // the helper that shares one gives up its slot at its last read as always;
+    // kept, it would be an operand of the next `asm()` span.
+    if (this.slotsReadByPosition) for (const n of hidden.own) protectedRefs.delete(n);
+    this.outerProtectedRefs = protectedRefs.size > 0 || this.slotsReadByPosition ? protectedRefs : prevProtected;
     // F-0130: the helper's own bindings are not rebindings of the caller's
     // names, even where they share one. See `dropRebindPredecessors`.
     const prevDeclaredArm = this.declaredArm;
     const prevInInlinedHelper = this.inInlinedHelper;
     this.declaredArm = null;
     this.inInlinedHelper = true;
+    const prevLiveAtEnd = this.liveAtEnd;
+    this.liveAtEnd = new Map(); // F-0032: caller names
+    // The helper's arrays and the caller's share no names either way.
+    const callerArrays = [this.arrayElements, this.arrayLengths] as const;
+    this.arrayElements = new Map();
+    this.arrayLengths = new Map();
+    // The caller's own bindings, for its `@ref:` aliases after the call: with
+    // the helper's names left here, each of them was copied and the original
+    // stayed on the stack.
+    const prevLocalBindings = this.localBindings;
+    const prevSpanOutputs = this.spanOutputs;
+    this.spanOutputs = new Set();
+    const prevOrigins = this.slotOrigins;
+    const origins = new Map(prevOrigins);
+    for (const n of hidden.names) origins.set(n + hidden.suffix, prevOrigins.has(n) ? prevOrigins.get(n)! : n);
+    for (const n of hidden.own) origins.set(n, null);
+    this.slotOrigins = origins;
     yield this.lowerBindingsTask(method.body);
+    this.localBindings = prevLocalBindings;
+    const topIsSpanOutput = this.leavesSpanOutput();
+    [this.arrayElements, this.arrayLengths] = callerArrays;
+    this.liveAtEnd = prevLiveAtEnd;
     this.inInlinedHelper = prevInInlinedHelper;
     this.declaredArm = prevDeclaredArm;
     this.outerProtectedRefs = prevProtected;
@@ -2937,6 +3198,10 @@ class LoweringContext {
     // identified here, by position, before any renaming below.
     const resultOnTop = method.body.length > 0 && this.stackMap.depth > 0 &&
       this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
+    if (this.slotsReadByPosition) this.dropHelperLeftovers(callerSlots, resultOnTop);
+    this.spanOutputs = prevSpanOutputs;
+    this.slotOrigins = prevOrigins;
+    if (resultOnTop && topIsSpanOutput) this.spanOutputs.add(bindingName);
 
     // X-0004 / X-0005: what the helper left below its result under a name it
     // hid from the caller (an unread parameter, an unread local) must not
@@ -2991,7 +3256,7 @@ class LoweringContext {
    * can never confuse its hidden slots with the outer call's. Only names
    * change: no opcode is emitted. With no shared name nothing is renamed.
    */
-  private hideCallerSlots(method: ANFMethod, argCount: number): { names: Set<string>; suffix: string } {
+  private hideCallerSlots(method: ANFMethod, argCount: number): { names: Set<string>; own: Set<string>; suffix: string } {
     const helperNames = new Set(inlinedHelperNames(method));
     const params = new Set(method.params.map((p) => p.name));
     const exempt = new Set([...this.helperReads(method), ...this._properties.map((p) => p.name)]);
@@ -3009,7 +3274,69 @@ class LoweringContext {
       this.stackMap.renameAtDepth(d, n + suffix);
       names.add(n);
     }
-    return { names, suffix };
+    const own = new Set([...helperNames].filter((n) => params.has(n) || !exempt.has(n)));
+    return { names, own, suffix };
+  }
+
+  /** Whether the slot `name` holds an output of an `asm()` span. */
+  private isSpanOutput(name: string | null): boolean {
+    return name !== null && (name.endsWith(SPAN_OUTPUT_SUFFIX) || this.spanOutputs.has(name));
+  }
+
+  /** Whether the top slot, the result an `if` arm or a helper leaves, is a span output. */
+  private leavesSpanOutput(): boolean {
+    return this.stackMap.depth > 0 && this.isSpanOutput(this.stackMap.peekAtDepth(0));
+  }
+
+  /** The slot names, bottom first. */
+  private slotNames(): (string | null)[] {
+    return Array.from({ length: this.stackMap.depth }, (_u, i) => this.stackMap.peekAtDepth(this.stackMap.depth - 1 - i));
+  }
+
+  /**
+   * Drop what an inlined helper leaves on the stack besides its result: an
+   * unread parameter or local. Everywhere else the method epilogue removes it,
+   * but an `asm()` span in the caller would pop it as if it were a value the
+   * caller computed. The outputs of a span in the helper stay: leaving them
+   * there is what the span declares. Each gets a name no other slot has: the same
+   * helper called again must not look like the output of the first call.
+   *
+   * `callerSlots` are the slots below the helper's arguments when its body
+   * started. The body can consume some of them; what is left of them is still
+   * at the bottom, in the same order.
+   */
+  private dropHelperLeftovers(callerSlots: (string | null)[], resultOnTop: boolean): void {
+    const slots = this.slotNames();
+    let own = 0;
+    for (let c = 0; own < slots.length; own++) {
+      while (c < callerSlots.length && callerSlots[c] !== slots[own]) c++;
+      if (c++ >= callerSlots.length) break;
+    }
+    const end = slots.length - (resultOnTop ? 1 : 0);
+    for (let i = own; i < end; i++) {
+      const depth = slots.length - 1 - i;
+      const n = slots[i] ?? '';
+      if (n.endsWith(SPAN_OUTPUT_SUFFIX)) continue;
+      if (this.isSpanOutput(n)) this.stackMap.renameAtDepth(depth, `${n}#${++this.helperOutputs}${SPAN_OUTPUT_SUFFIX}`);
+      else this.dropSlotAtDepth(depth);
+    }
+  }
+
+  /**
+   * The call or `if` `b` has just been lowered as a statement: refuse it when it
+   * left a value on top that nothing reads (a returned value that is not used, or
+   * the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+   * span would pop it as an operand. An output of a span is meant to stay.
+   */
+  private refuseUnreadResult(b: ANFBinding, lastUses: Map<string, number>): void {
+    if (!this.slotsReadByPosition || (b.value.kind !== 'method_call' && b.value.kind !== 'if')) return;
+    if (lastUses.has(b.name) || this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== b.name) return;
+    if (this.leavesSpanOutput()) return;
+    throw new Error(
+      'nothing reads the value that a call or an `if` leaves here, and an asm() span in this method ' +
+      'pops its operands by position, so it could pop that value. To pass it to the span, assign it: ' +
+      '`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with.',
+    );
   }
 
   /** Physically remove the stack slot `depth` places below the top. */
@@ -3173,6 +3500,12 @@ class LoweringContext {
       if (this.stackMap.has(name)) protectedRefs.add(name);
     }
 
+    // F-0032: names an enclosing loop reads again although nothing after this
+    // `if` in its body does, unless the rest of the body rebinds them.
+    const liveAfter = new Set<string>();
+    for (const [n, last] of this.liveAtEnd) if (last <= bindingIndex) liveAfter.add(n);
+    const readLater = (n: string): boolean => protectedRefs.has(n) || liveAfter.has(n);
+
     // Snapshot parent stackMap names before branches run
     const preIfNames = this.stackMap.namedSlots();
 
@@ -3201,21 +3534,24 @@ class LoweringContext {
     // F-0130: see `dropRebindPredecessors`. An `if` that declares results
     // trims its arms down to them, so its arms get the rule. An `if` WITHOUT
     // results nested in such an arm gets it too, against its own parent's
-    // counts and with the enclosing results: whatever its arms leave behind
-    // flows straight into the enclosing arm's trim. Every other `if` keeps its
-    // existing paths.
+    // counts: whatever its arms leave behind flows straight into the enclosing
+    // arm's trim, results of the enclosing `if` included. Every other `if`
+    // keeps its existing paths.
     let declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
-    const enclosingResults = results.length > 0 ? results : this.declaredArm?.results;
-    if (enclosingResults !== undefined && !terminalAssert && !this.inInlinedHelper) {
-      const parentCounts = new Map<string, number>();
-      for (let d = 0; d < this.stackMap.depth; d++) {
-        const n = this.stackMap.peekAtDepth(d);
-        if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
-      }
-      declaredArm = { parentCounts, results: enclosingResults };
+    const parentCounts = new Map<string, number>();
+    for (let d = 0; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
+    }
+    if ((results.length > 0 || this.declaredArm !== null) && !terminalAssert && !this.inInlinedHelper) {
+      declaredArm = { parentCounts, results };
     }
     thenCtx.declaredArm = declaredArm;
     thenCtx.inInlinedHelper = this.inInlinedHelper;
+    thenCtx.slotsReadByPosition = this.slotsReadByPosition;
+    thenCtx.helperOutputs = this.helperOutputs;
+    thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings); // F-0032
+    thenCtx.parentCounts = parentCounts;
     yield thenCtx.lowerBindingsTask(thenBindings, terminalAssert, this.arrayElements);
 
     thenCtx.drainBranchPrivateResidue(preIfNames);
@@ -3266,6 +3602,10 @@ class LoweringContext {
     elseCtx._insideBranch = true;
     elseCtx.declaredArm = declaredArm; // F-0130, see thenCtx
     elseCtx.inInlinedHelper = this.inInlinedHelper;
+    elseCtx.slotsReadByPosition = this.slotsReadByPosition;
+    elseCtx.helperOutputs = this.helperOutputs;
+    elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings); // F-0032
+    elseCtx.parentCounts = parentCounts;
     yield elseCtx.lowerBindingsTask(elseBindings, terminalAssert, this.arrayElements);
 
     elseCtx.drainBranchPrivateResidue(preIfNames);
@@ -3281,6 +3621,8 @@ class LoweringContext {
       elseCtx.stackMap.pop();
       elseCtx.stackMap.push(null);
     }
+
+    if (this.slotsReadByPosition && !terminalAssert) this.refuseUnequalSpanEffects(thenCtx, elseCtx);
 
     // Balance stack between branches so both end at the same depth.
     // When addOutput is inside an if-then with no else, the then-branch
@@ -3345,11 +3687,31 @@ class LoweringContext {
     const elseCounts = countNames(elseCtx.stackMap);
     const consumedNames: string[] = [];
     const elseConsumedNames: string[] = [];
+    // An arm can also hold MORE copies of a name than the parent: two
+    // conditionals in a row that rebind it leave a slot each. The sibling
+    // then drops every copy beyond the ones the other arm still has, not one
+    // per slot the other arm lost. The same number unless the arm has extras.
     for (const [name, held] of preIfCounts) {
-      const thenLost = Math.max(0, held - (thenCounts.get(name) ?? 0));
-      const elseLost = Math.max(0, held - (elseCounts.get(name) ?? 0));
-      for (let i = 0; i < thenLost - elseLost; i++) consumedNames.push(name);
-      for (let i = 0; i < elseLost - thenLost; i++) elseConsumedNames.push(name);
+      const inThen = thenCounts.get(name) ?? 0;
+      const inElse = elseCounts.get(name) ?? 0;
+      if (inThen < Math.min(held, inElse)) {
+        for (let i = inThen; i < inElse; i++) consumedNames.push(name);
+      } else if (inElse < Math.min(held, inThen)) {
+        for (let i = inElse; i < inThen; i++) elseConsumedNames.push(name);
+      }
+    }
+
+    // F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+    // sibling, its live value. That is only right for a name nothing reads
+    // again. Checked rather than assumed. Emits no opcodes.
+    for (const name of [...consumedNames, ...elseConsumedNames]) {
+      if (readLater(name)) {
+        throw new Error(
+          `Internal codegen error: one arm of the conditional gives up a slot of ` +
+          `'${name}', which is read after it, so the other arm would lose the live ` +
+          `value and keep an earlier copy. binding='${bindingName}'.`,
+        );
+      }
     }
 
     // The depths to drop, shallowest occurrences first for a name listed more
@@ -3494,7 +3856,7 @@ class LoweringContext {
           const doomed = ctx.stackMap.peekAtDepth(nDeclared);
           if (
             doomed !== null &&
-            protectedRefs.has(doomed) &&
+            readLater(doomed) &&
             !results.includes(doomed) &&
             ctx.stackMap.count(doomed) > 1
           ) {
@@ -3537,6 +3899,34 @@ class LoweringContext {
               `binding='${bindingName}'.`,
             );
           }
+        }
+      }
+    }
+
+    // Besides its value, an arm can leave unread locals of a private method
+    // called there: the last one is on top when the method returns nothing, and
+    // one named like a leftover of an earlier call is not drained. When the arms
+    // leave different ones, phase 3 or the depth check after OP_ENDIF refuses, so
+    // drop them. The value is the slot named like the arm's last binding. When
+    // only one arm has one, the conditional has no value: drop that slot too. A
+    // slot of a property is state, which no use list names: leave it to the checks.
+    if (nDeclared === 0 && !terminalAssert && !this.slotsReadByPosition &&
+        thenBindings.length > 0 && elseBindings.length > 0) {
+      const armCounts = countNames(thenCtx.stackMap);
+      let base = this.stackMap.depth;
+      for (const [name, held] of preIfCounts) base -= Math.max(0, held - (armCounts.get(name) ?? 0));
+      const extras = ({ stackMap: m }: LoweringContext): (string | null)[] =>
+        Array.from({ length: Math.max(0, m.depth - base) }, (_u, d) => m.peekAtDepth(d));
+      const a = extras(thenCtx);
+      const b = extras(elseCtx);
+      const differ = a.length !== b.length || (a.length >= 2 && a.some((n, d) => n === null || n !== b[d]));
+      const keep = a[0] === thenBindings[thenBindings.length - 1]!.name
+        && b[0] === elseBindings[elseBindings.length - 1]!.name ? 1 : 0;
+      if (differ && (keep === 1 || !lastUses.has(bindingName))
+        && ![...a.slice(keep), ...b.slice(keep)]
+          .some((n) => n !== null && (readLater(n) || this._properties.some((p) => p.name === n)))) {
+        for (const ctx of [thenCtx, elseCtx]) {
+          while (ctx.stackMap.depth > base + keep) ctx.dropSlotAtDepth(keep);
         }
       }
     }
@@ -3720,7 +4110,7 @@ class LoweringContext {
     const refuseStaleFallbackAdopt = (): void => {
       for (const ctx of [thenCtx, elseCtx]) {
         const top = ctx.stackMap.depth > 0 ? ctx.stackMap.peekAtDepth(0) : null;
-        if (top !== null && top !== bindingName && protectedRefs.has(top) && this.stackMap.has(top)) {
+        if (top !== null && top !== bindingName && readLater(top) && this.stackMap.has(top)) {
           throw new Error(
             `conditional reassigns local '${top}' only inside a nested conditional ` +
             `of one arm, so '${top}' is not among the values the conditional merges ` +
@@ -3801,26 +4191,18 @@ class LoweringContext {
         const windowSize = nDeclared + sinkBelow;
         // F-0031: the lift is only sound for slots the results do not shadow.
         // `x = x + 1n` copies `x` when the name is read again later, so the
-        // previous value stays behind as a dead slot still NAMED `x`. Lifting
-        // that slot puts it above the adopted result `x`, names resolve to
-        // their shallowest slot, and every later read of `x` takes the stale
-        // value: the script accepts what the source rejects. Refuse instead.
-        // Emits no opcodes, so it moves no bytes; some correctly compiling
-        // programs are now refused (n512 lists the measured ones).
+        // previous value stays behind as a dead slot still NAMED `x`. Lifted
+        // above the adopted result `x` it would win every later read. Leave the
+        // results on top then: `this.stackMap` already describes that layout,
+        // and an enclosing arm rolls its inherited slots back into its parent's
+        // order itself (`alignInheritedLayout`, #178).
+        let resultShadowed = false;
         for (let d = nDeclared; d < windowSize; d++) {
           const dead = this.stackMap.peekAtDepth(d);
-          if (dead !== null && results.includes(dead)) {
-            throw new Error(
-              `conditional reassigns local '${dead}' while an earlier copy of it is still ` +
-              `on the stack, and restoring the stack order after the conditional would ` +
-              `make every later read of '${dead}' take that stale copy. Refusing rather ` +
-              `than emit a script that checks the wrong value: assign the value computed ` +
-              `before the conditional to a new local instead of reassigning '${dead}';` +
-              ` when the conditional is nested, that reassignment of '${dead}' may be earlier in the enclosing branch.`,
-            );
-          }
+          if (dead !== null && results.includes(dead)) resultShadowed = true;
         }
-        for (let j = 0; j < sinkBelow; j++) {
+        const lifts = resultShadowed ? 0 : sinkBelow;
+        for (let j = 0; j < lifts; j++) {
           this.emitOp({ op: 'push', value: BigInt(windowSize - 1) });
           this.stackMap.push(null);
           this.emitOp({ op: 'roll', depth: windowSize - 1 });
@@ -3995,6 +4377,11 @@ class LoweringContext {
       );
     }
 
+    if (this.stackMap.depth > 0 && this.stackMap.peekAtDepth(0) === bindingName
+      && (thenCtx.leavesSpanOutput() || elseCtx.leavesSpanOutput())) {
+      this.spanOutputs.add(bindingName);
+    }
+
     this.trackDepth();
 
     // Track max depth from sub-contexts
@@ -4055,6 +4442,37 @@ class LoweringContext {
       if (name !== _iterVar) outerRefs.add(name);
     }
 
+    // F-0032: the body's rebound locals whose value is still read once a lap
+    // ends, by the next lap (`liveMid`) or after the last one (`liveFinal`).
+    // What the enclosing scope reads is asked precisely: a read that comes
+    // after a rebinding there does not see this loop's value.
+    const flow = nameFlow(body);
+    const enclosing = loopBindingIndex === undefined ? [] : this.currentBody;
+    const after = nameFlow(enclosing.slice((loopBindingIndex ?? 0) + 1));
+    const liveMid = new Set<string>();
+    const liveFinal = new Set<string>();
+    for (const n of deepBodyBindingNames) {
+      if (n === _iterVar) continue;
+      const readAfterLoop = after.readFirst.has(n) || (!after.alwaysBound.has(n) &&
+        (this.liveAtEnd.has(n) || (enclosingLastUses?.get(n) ?? -1) >= enclosing.length));
+      if (readAfterLoop) liveFinal.add(n);
+      if (readAfterLoop || flow.readFirst.has(n)) liveMid.add(n);
+    }
+    const endOfMidLap = lastRebinds(liveMid, body);
+    const endOfFinalLap = lastRebinds(liveFinal, body);
+    const reaching = lastReadsReachingEnd(body);
+    // A name `collectLoopCarriedRebinds` already protects keeps the slot each
+    // rebinding shadows, as it always did. For the others the superseded slot
+    // is dropped at the rebinding, so that a later `if` cannot pick a stale
+    // copy. An arm goes on holding the name as often as its parent does: the
+    // reconcile in `lowerIf` counts same-named slots.
+    const dropSuperseded = new Map<string, number>();
+    for (const n of reaching) {
+      if (!outerRefs.has(n) && (liveFinal.has(n) || (count > 1 && liveMid.has(n)))) {
+        dropSuperseded.set(n, Math.max(1, this.parentCounts.get(n) ?? 0));
+      }
+    }
+
     // F-081: an outer array_literal binding is metadata only — its ELEMENTS
     // are the stack slots. Protecting the array name protects nothing, so
     // the first iteration consumed the elements and the second failed with
@@ -4105,6 +4523,10 @@ class LoweringContext {
           lastUses.set(refName, body.length);
         }
       }
+      const live = isFinalIteration ? liveFinal : liveMid;
+      for (const n of reaching) if (live.has(n)) lastUses.set(n, body.length);
+      const prevLiveAtEnd = this.liveAtEnd;
+      this.liveAtEnd = isFinalIteration ? endOfFinalLap : endOfMidLap;
 
       // F-259: each body binding's ops carry that binding's own location (a
       // binding without one keeps the loop's). The iteration-variable push
@@ -4112,10 +4534,15 @@ class LoweringContext {
       const loopLoc = this.currentSourceLoc;
       for (let j = 0; j < body.length; j++) {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
+        this.currentBody = body;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
+        this.refuseUnreadResult(body[j]!, lastUses);
         this.dropRebindPredecessors(body[j]!.name); // F-0130
+        this.dropSupersededSlots(body[j]!.name, dropSuperseded.get(body[j]!.name)); // F-0032
         this.currentSourceLoc = loopLoc;
       }
+
+      this.liveAtEnd = prevLiveAtEnd;
 
       // Clean up the iteration variable if it was not consumed by the body.
       // The body may not reference _iterVar at all, leaving it on the stack.
@@ -6294,7 +6721,7 @@ class LoweringContext {
 
   /**
    * Lower gcd(a, b) — Euclidean algorithm.
-   * Bounded to 256 iterations.
+   * Bounded to 256 iterations; aborts when they do not reach b == 0 (F-0049).
    * Algorithm: while (b != 0) { temp = b; b = a % b; a = temp; } return a;
    */
   private lowerGcd(
@@ -6338,8 +6765,10 @@ class LoweringContext {
         else: undefined,
       });
     }
-    // Stack: result 0 (or result if b was already 0)
-    this.emitOp({ op: 'drop' }); // drop the 0
+    // Stack: a b. b != 0 means 256 rounds were not enough, and a is a partial
+    // remainder, not the gcd: abort (F-0049).
+    this.emitOp({ op: 'opcode', code: 'OP_NOT' });    // a (b==0)
+    this.emitOp({ op: 'opcode', code: 'OP_VERIFY' }); // a
 
     this.stackMap.push(bindingName);
     this.trackDepth();
@@ -7016,8 +7445,8 @@ class LoweringContext {
 
     // Extract depth constant from ANF binding
     const depthArg = args[3]!;
-    const depthValue = this.getConstantValue(depthArg);
-    if (depthValue === null || typeof depthValue !== 'bigint') {
+    const depthValue = this.literalIntAt(depthArg, bindingIndex);
+    if (depthValue === null) {
       throw new Error(
         `${func}: depth (4th argument) must be a compile-time constant integer literal. ` +
         `Got a runtime value for '${depthArg}'.`,
@@ -7030,8 +7459,8 @@ class LoweringContext {
 
     // Remove depth value from the real stack FIRST (it's consumed at compile time).
     // Must happen before bringing the 3 runtime args to top, otherwise the stackMap
-    // and real stack get out of sync.
-    if (this.stackMap.has(depthArg)) {
+    // and real stack get out of sync. A depth binding that is read again stays.
+    if (this.stackMap.has(depthArg) && this.operandConsume(depthArg, args, bindingIndex, lastUses)) {
       this.bringToTop(depthArg, true);
       this.emitOp({ op: 'drop' });
       this.stackMap.pop();
@@ -7288,6 +7717,107 @@ function hexToBytes(hex: string): Uint8Array {
 export const bakedPropPushOrigin = new WeakMap<StackOp, string>();
 
 /**
+ * Refuse a method that uses the array a private method returned.
+ *
+ * An array has no stack slot: only the body that builds it knows the names of its
+ * elements. Such a call used to reach checkMultiSig when a temporary of the caller
+ * happened to have the name of an array in the helper, which could be another array
+ * than the returned one: the wrong keys could sign. A call whose result is ignored
+ * is legal.
+ */
+function refuseReturnedArrays(program: ANFProgram, privateMethods: ReadonlyMap<string, ANFMethod>): void {
+  // The private methods whose last binding is an array. Repeated until it stops
+  // growing, for a method that returns the result of another one.
+  const returning = new Set<string>();
+  for (let size = -1; size !== returning.size;) {
+    size = returning.size;
+    for (const [name, method] of privateMethods) {
+      if (!returning.has(name) && endsInArray(method.body, returning)) returning.add(name);
+    }
+  }
+  if (returning.size === 0) return;
+
+  // N-264: explicit work lists, here and in endsInArray, not recursion.
+  type Work = { method: string; body: readonly ANFBinding[]; outer: ReadonlyMap<string, string> };
+  const work: Work[] = program.methods
+    .filter((m) => m.isPublic && m.name !== 'constructor')
+    .reverse()
+    .map((m) => ({ method: m.name, body: m.body, outer: new Map() }));
+  const seen = new Set<string>();
+  for (let next = work.pop(); next; next = work.pop()) {
+    const { method, body, outer } = next;
+    const results = new Map(outer); // binding -> the private method whose array it is
+    for (const { name, value } of body) {
+      const helper = results.size === 0 ? undefined
+        : collectRefs(value).map((r) => results.get(r)).find((h) => h !== undefined);
+      if (helper !== undefined) {
+        throw new Error(
+          `method '${method}' uses the array that private method '${helper}' returns, but the elements of a ` +
+          `returned array are not known at compile time: build the array in the method that uses it`,
+        );
+      }
+      results.delete(name);
+      if (value.kind === 'if') {
+        work.push({ method, body: value.then, outer: new Map(results) }, { method, body: value.else, outer: new Map(results) });
+        const helper = helperArrayAtEnd(value, returning);
+        if (helper !== undefined) results.set(name, helper);
+      } else if (value.kind === 'loop') {
+        work.push({ method, body: value.body, outer: new Map(results) });
+      } else if (value.kind === 'method_call') {
+        if (returning.has(value.method)) results.set(name, value.method);
+        const callee = privateMethods.get(value.method);
+        if (callee && !seen.has(value.method)) {
+          seen.add(value.method);
+          work.push({ method: value.method, body: callee.body, outer: new Map() });
+        }
+      }
+    }
+  }
+}
+
+/** The private method whose array is the value of an arm of `value`, as in `c ? this.mk() : [a, b]`. */
+function helperArrayAtEnd(value: ANFValue, returning: ReadonlySet<string>): string | undefined {
+  const work = [value];
+  for (let next = work.pop(); next; next = work.pop()) {
+    if (next.kind === 'method_call' && returning.has(next.method)) return next.method;
+    if (next.kind !== 'if') continue;
+    for (const arm of [next.else, next.then]) {
+      if (arm.length > 0) work.push(arm[arm.length - 1]!.value);
+    }
+  }
+  return undefined;
+}
+
+/** Whether the last binding of `body` can be an array; `returning` are the methods that return one. */
+function endsInArray(body: readonly ANFBinding[], returning: ReadonlySet<string>): boolean {
+  /** Binding `i` of `body`, which is an arm of the binding at `up`. */
+  type At = { body: readonly ANFBinding[]; i: number; up: At | null };
+  const work: At[] = [{ body, i: body.length - 1, up: null }];
+  const seen = new Set<ANFBinding>();
+  for (let at = work.pop(); at; at = work.pop()) {
+    const binding = at.body[at.i];
+    if (!binding || seen.has(binding)) continue;
+    seen.add(binding);
+    const { value } = binding;
+    if (value.kind === 'array_literal') return true;
+    if (value.kind === 'method_call' && returning.has(value.method)) return true;
+    if (value.kind === 'if') {
+      work.push({ body: value.then, i: value.then.length - 1, up: at }, { body: value.else, i: value.else.length - 1, up: at });
+    } else if (value.kind === 'load_const' && typeof value.value === 'string' && value.value.startsWith('@ref:')) {
+      const target = value.value.slice(5);
+      for (let scope: At | null = at; scope; scope = scope.up) {
+        let i = scope.i - 1;
+        while (i >= 0 && scope.body[i]!.name !== target) i--;
+        if (i < 0) continue;
+        work.push({ body: scope.body, i, up: scope.up });
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Lower an ANF program to Stack IR.
  *
  * For each method, parameters are assumed to already be on the stack
@@ -7304,6 +7834,7 @@ export function lowerToStack(program: ANFProgram): StackProgram {
       privateMethods.set(method.name, method);
     }
   }
+  refuseReturnedArrays(program, privateMethods);
 
   // R-010 / CL-BUG-091: OP_CODESEPARATOR placement is a CONTRACT-level
   // decision, taken before any method is lowered.
@@ -7714,7 +8245,9 @@ function onlyVerifiedParam(
  * type is fixed-width (`fixedWidthStateBytes`), except a `PubKey` whose value
  * only ever reaches checkSig / checkMultiSig / hash160. That exemption keeps
  * a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte digest
- * consume such a key without copying its bytes anywhere. `Sig` is never
+ * consume such a key without copying its bytes anywhere. A raw_script (asm)
+ * takes its operands by stack position, so one with inputs that the method
+ * reaches ends the exemption for all its keys (F-0408). `Sig` is never
  * gated (variable-width DER). Mirrored by `paramWidthGate?` in
  * runar-verification/RunarVerification/Pipeline.lean.
  */
@@ -7725,8 +8258,200 @@ function paramNeedsWidthGate(
   privateMethods: Map<string, ANFMethod>,
 ): boolean {
   if (fixedWidthStateBytes(type) === undefined) return false;
-  if (type === 'PubKey') return !onlyVerifiedParam(name, method, privateMethods);
+  if (type === 'PubKey') {
+    return !onlyVerifiedParam(name, method, privateMethods)
+      || popsSlots(method, privateMethods);
+  }
   return true;
+}
+
+/** Whether `method` reaches an `asm()` span that pops stack slots. */
+function popsSlots(method: ANFMethod, privateMethods: Map<string, ANFMethod>): boolean {
+  return someReachableBinding(method.body, privateMethods, (b) => b.value.kind === 'raw_script' && b.value.in_arity > 0);
+}
+
+/**
+ * F-0408: the first use of a PubKey parameter that `paramNeedsWidthGate` does
+ * not see, or null.
+ *
+ * The gate follows `load_param` bindings, which is how every frontend reads a
+ * parameter. `--ir` input can also name the parameter's slot directly, or read
+ * it through a name some method on the way gave it (an inlined helper's
+ * undeclared `load_param` finds whatever slot carries that name). This walk
+ * follows the key by name through every method it reaches and ignores order
+ * and rebinding, so it can see too many uses, never too few.
+ *
+ * A key named like a mutable property waits under `__param_<name>` (issue
+ * #130), so there the name itself means the state slot, not the key.
+ */
+function hiddenKeyUse(
+  method: ANFMethod,
+  key: string,
+  privateMethods: ReadonlyMap<string, ANFMethod>,
+  properties: ANFProperty[],
+): { method: string; binding: string } | null {
+  /** The methods the key may be live in, each with the names that may hold it. */
+  const own = properties.some((p) => p.name === key && !p.readonly) ? [] : [key];
+  const reached: Array<{ m: ANFMethod; names: Set<string> }> = [{ m: method, names: new Set(own) }];
+  /** Those names over all methods: what an undeclared read may find. */
+  const anywhere = new Set(own);
+  const returning = new Set<string>();
+  let changed = true;
+  const add = (set: Set<string>, name: string): void => {
+    if (!set.has(name)) {
+      set.add(name);
+      changed = true;
+    }
+  };
+  const reach = (m: ANFMethod): Set<string> => {
+    let entry = reached.find((r) => r.m === m);
+    if (!entry) {
+      entry = { m, names: new Set() };
+      reached.push(entry);
+      changed = true;
+    }
+    return entry.names;
+  };
+  /** May a slot some other method named `name`, or a hidden one (`__param_k`, `k#@1`), hold the key? */
+  const outerHolds = (name: string): boolean => {
+    const slot = name.split('#')[0]!.replace(/^__param_/, '');
+    return slot === key || anywhere.has(slot) || anywhere.has(name);
+  };
+  /** Does a `load_param` / `load_prop` of `name` in `m` yield the key? */
+  const readHolds = (v: ANFValue & { name: string }, m: ANFMethod, names: Set<string>): boolean => {
+    const prop = v.kind === 'load_prop' ? properties.find((p) => p.name === v.name) : undefined;
+    if (prop) return !prop.readonly && anywhere.has(v.name);
+    if (m.params.some((p) => p.name === v.name)) return names.has(v.name) || (m === method && v.name === key);
+    if (outerHolds(v.name)) add(names, v.name);
+    return names.has(v.name);
+  };
+  /** Does the operand `ref` in `m` yield the key? */
+  const refHolds = (ref: string, m: ANFMethod, names: Set<string>): boolean =>
+    names.has(ref) || (outerHolds(ref) && (ref.includes('#') || !leavesSlot(ref, m, privateMethods, new Set())));
+  const refsHold = (v: ANFValue, m: ANFMethod, names: Set<string>): boolean =>
+    directRefs(v).some((r) => refHolds(r, m, names));
+  /** Does the last binding of `bs`, its value, hold the key? */
+  const tailHolds = (bs: ANFBinding[], m: ANFMethod, names: Set<string>): boolean =>
+    bs.length > 0 && refHolds(bs[bs.length - 1]!.name, m, names);
+
+  /** One pass over a block; the name of the first binding that uses the key. */
+  const walk = (bs: ANFBinding[], m: ANFMethod, names: Set<string>): string | null => {
+    for (const b of bs) {
+      const v = b.value;
+      let holds = false;
+      if (v.kind === 'load_param' || v.kind === 'load_prop') {
+        holds = readHolds(v, m, names);
+      } else if (v.kind === 'load_const' || v.kind === 'array_literal') {
+        holds = refsHold(v, m, names);
+      } else if (v.kind === 'method_call' && !names.has(v.object) && privateMethods.has(v.method)) {
+        const callee = privateMethods.get(v.method)!;
+        const calleeNames = reach(callee);
+        for (let i = 0; i < v.args.length && i < callee.params.length; i++) {
+          if (!refHolds(v.args[i]!, m, names)) continue;
+          add(calleeNames, callee.params[i]!.name);
+          add(anywhere, callee.params[i]!.name);
+        }
+        holds = returning.has(callee.name);
+      } else if (v.kind === 'get_state_script') {
+        if (properties.some((p) => !p.readonly && anywhere.has(p.name))) return b.name;
+      } else if (!(v.kind === 'call' && PUBKEY_VERIFY_FUNCS.has(v.func)) && refsHold(v, m, names)) {
+        return b.name;
+      }
+      if (v.kind === 'if') {
+        const use = walk(v.then, m, names) ?? walk(v.else, m, names);
+        if (use !== null) return use;
+        holds = tailHolds(v.then, m, names) || tailHolds(v.else, m, names);
+      } else if (v.kind === 'loop') {
+        const use = walk(v.body, m, names);
+        if (use !== null) return use;
+        holds = tailHolds(v.body, m, names);
+      }
+      if (holds) {
+        add(names, b.name);
+        add(anywhere, b.name);
+      }
+    }
+    return null;
+  };
+
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < reached.length; i++) {
+      const { m, names } = reached[i]!;
+      const use = walk(m.body, m, names);
+      if (use !== null) return { method: m.name, binding: use };
+      if (tailHolds(m.body, m, names)) add(returning, m.name);
+    }
+  }
+  return null;
+}
+
+/**
+ * Does every binding of `name` in `m` leave a stack slot of that name? One that
+ * leaves none (an assert, an array literal, a call of a helper without a result)
+ * still satisfies the IR scope rule, and an operand naming it then finds an
+ * outer slot. A name no binding of `m` has is a parameter or a loop iterator,
+ * which has a slot. `seen` holds the names already being checked.
+ */
+function leavesSlot(
+  name: string,
+  m: ANFMethod,
+  privateMethods: ReadonlyMap<string, ANFMethod>,
+  seen: Set<string>,
+): boolean {
+  const id = `${m.name}\n${name}`;
+  if (seen.has(id)) return true;
+  seen.add(id);
+  const tail = (bs: ANFBinding[], of: ANFMethod): boolean =>
+    bs.length > 0 && leavesSlot(bs[bs.length - 1]!.name, of, privateMethods, seen);
+  return flattenBindings(m.body).every((b) => {
+    if (b.name !== name) return true;
+    const v = b.value;
+    switch (v.kind) {
+      case 'load_const': return directRefs(v).every((r) => leavesSlot(r, m, privateMethods, seen));
+      case 'call': return !['assert', 'exit', 'super'].includes(v.func);
+      case 'if': return (v.results ?? []).length === 0 && tail(v.then, m) && tail(v.else, m);
+      case 'method_call': {
+        const callee = privateMethods.get(v.method);
+        return callee !== undefined && tail(callee.body, callee);
+      }
+      case 'raw_script': return v.out_arity === 1;
+      case 'assert':
+      case 'update_prop':
+      case 'deserialize_state':
+      case 'array_literal':
+      case 'loop':
+        return false;
+      default: return true;
+    }
+  });
+}
+
+/**
+ * F-0408: refuse an `--ir` program whose script leaves out the width gate of a
+ * PubKey parameter and still copies the parameter somewhere. Run on the ANF
+ * that was lowered, where the gate was decided. The source path does not run
+ * it: the frontends read a parameter's value through `load_param`.
+ * Shared diagnostic, 7 tiers.
+ */
+export function assertIrPubKeyWidthGates(program: ANFProgram): void {
+  const privateMethods = new Map(
+    program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => [m.name, m]),
+  );
+  for (const m of program.methods) {
+    if (!m.isPublic || m.name === 'constructor') continue;
+    for (const p of m.params) {
+      if (p.type !== 'PubKey' || paramNeedsWidthGate(p.name, p.type, m, privateMethods)) continue;
+      const use = hiddenKeyUse(m, p.name, privateMethods, program.properties);
+      if (use !== null) {
+        throw new Error(
+          `IR validation: method '${m.name}': PubKey parameter '${p.name}' is used by binding '${use.binding}' of method '${use.method}' ` +
+          'outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; ' +
+          'its width gate (#180/#213) would be left out',
+        );
+      }
+    }
+  }
 }
 
 /**
@@ -7853,6 +8578,14 @@ function containsOutputIntrinsic(bindings: ANFBinding[]): boolean {
   });
 }
 
+/** True if an `if` arm or loop body inside `value`, at any depth, binds `name`, or a loop iterates it. */
+function bindsNested(value: ANFValue, name: string): boolean {
+  const binds = (body: ANFBinding[]): boolean => body.some((b) => b.name === name || bindsNested(b.value, name));
+  if (value.kind === 'if') return binds(value.then) || binds(value.else);
+  if (value.kind === 'loop') return value.iterVar === name || binds(value.body);
+  return false;
+}
+
 function methodUsesCodePart(bindings: ANFBinding[]): boolean {
   for (const b of bindings) {
     // R-287: `add_data_output` belongs here too. The five non-TS/Rust tiers
@@ -7941,6 +8674,7 @@ function lowerMethod(
   }
 
   const ctx = new LoweringContext(paramNames, properties, privateMethods);
+  ctx.slotsReadByPosition = popsSlots(method, privateMethods);
   // R-010: when the emitter places the script-level separator, `checkPreimage`
   // must NOT emit a per-method one — a later separator would win and re-narrow
   // `scriptCode`, undoing the `_codePart` authentication.

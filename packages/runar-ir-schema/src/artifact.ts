@@ -57,6 +57,7 @@ export interface ABI {
 // ---------------------------------------------------------------------------
 
 export interface SourceMapping {
+  /** 0-based index of the opcode in the script; opcodes inside a raw span count too (F-0197). */
   opcodeIndex: number;
   sourceFile: string;
   line: number;
@@ -313,6 +314,35 @@ export interface PqPubKeyParam {
 }
 
 /**
+ * F-0204 / F-0250: which part of the locking script the checkSig /
+ * checkMultiSig / checkPreimage that reads a public method's param covers.
+ * `separator` is the position in `codeSeparatorIndices` of the
+ * OP_CODESEPARATOR in force there, -1 for the whole script (no separator ran
+ * yet), or -2 when every path checks the param against more than one part. A
+ * method whose part depends on the path taken has no entry. Key order (method,
+ * param, separator) is identical in all seven compilers.
+ */
+export interface ScriptCodeParam {
+  method: string;
+  param: string;
+  separator: number;
+}
+
+/**
+ * F-0204: Sig params of a public method that one path through it checks
+ * together. Listed only for a method with `scriptCodeParams` entries whose Sig
+ * params cover different parts of the script, without the sets that contain a
+ * smaller one. When every listed path holds two Sigs an SDK signs that cover
+ * different parts, no digest satisfies a spend and the SDK refuses. No `params`:
+ * nothing is known. Key order (method, params) is identical in all seven
+ * compilers.
+ */
+export interface ScriptCodePath {
+  method: string;
+  params: string[];
+}
+
+/**
  * Proof-carrying compilation certificate attached by `runar compile --verify-lean`.
  * Records the exact zero-compiler-axiom Lean 4 theorem that certified byte-for-byte
  * script parity and observational semantics preservation for `script`.
@@ -431,6 +461,22 @@ export interface RunarArtifact {
    * when there are none.
    */
   pqPubKeyParams?: PqPubKeyParam[];
+
+  /**
+   * F-0204 / F-0250: the script part each Sig / SigHashPreimage param is
+   * checked against, in method then param order. Absent when the script has no
+   * OP_CODESEPARATOR, and for a StatefulSmartContract whose separators follow
+   * the public-method order. An SDK treats an artifact without the field as
+   * before the field existed.
+   */
+  scriptCodeParams?: ScriptCodeParam[];
+
+  /**
+   * F-0204: which Sig params of a method one path checks together, for the
+   * methods whose Sig params cover different parts. In method order, then by
+   * the params' positions. Absent when there is no such method.
+   */
+  scriptCodePaths?: ScriptCodePath[];
 
   /**
    * Proof-carrying Lean 4 translation-validation certificate attached when

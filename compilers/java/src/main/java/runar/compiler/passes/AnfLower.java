@@ -357,6 +357,7 @@ public final class AnfLower {
             for (ParamNode p : contract.constructor().params()) {
                 ctx.registerParamType(p.name(), typeToString(p.type()));
             }
+            ctx.arrayPlan = arrayPlanOf(contract.constructor().body(), List.of());
             ctx.lowerStatements(contract.constructor().body());
             out.add(new AnfMethod(
                 "constructor",
@@ -495,6 +496,7 @@ public final class AnfLower {
                 }
 
                 // Developer's method body
+                ctx.arrayPlan = arrayPlanOf(method.body(), List.of());
                 ctx.lowerStatements(method.body());
 
                 // Continuation-hash construction
@@ -563,7 +565,7 @@ public final class AnfLower {
                         String eqRef = ctx.emit(new BinOp("===", hashRef, outputHashRef, "bytes"));
                         ctx.emit(new Assert(eqRef, true));
                     } else {
-                        // D25: a 'bind' contract first records the spent
+                        // D25: a bound contract first records the spent
                         // outpoint in its hidden last state field, so this
                         // continuation differs from every other input's and no
                         // two inputs can share one output list.
@@ -621,6 +623,7 @@ public final class AnfLower {
                     emitEmbedAlwaysPreservation(ctx, embedFields);
                     embedInjected = true;
                 }
+                ctx.arrayPlan = arrayPlanOf(method.body(), List.of());
                 ctx.lowerStatements(method.body());
                 List<AnfParam> privAugmented = new ArrayList<>();
                 for (AnfParam ap : lowerParams(method.params())) {
@@ -659,6 +662,16 @@ public final class AnfLower {
 
     /** N-016: suffix of the binding name of a local that shadows a property. */
     private static final String SHADOW_LOCAL_SUFFIX = "@local";
+
+    /** The plan for one body's array locals. */
+    private static ArrayLocals.Plan arrayPlanOf(List<Statement> body, List<String> boundParams) {
+        return ArrayLocals.plan(body, boundParams, LowerCtx::collectExpressionReads, AnfLower::branchEndsWithReturn);
+    }
+
+    /** The binding of element {@code i} of a scalar array local. No identifier can spell it. */
+    private static String arrayElementName(String array, int i) {
+        return array + "@e" + i;
+    }
 
     /**
      * N-016 / N-046: the source spelling of a local's binding name (undoes
@@ -850,6 +863,12 @@ public final class AnfLower {
         Map<String, String> scopeRenames = new HashMap<>();
         // N-046: source names of the loop variables in scope.
         final Set<String> loopVars = new HashSet<>();
+        /** How the array locals of the body being lowered are bound. */
+        ArrayLocals.Plan arrayPlan = ArrayLocals.Plan.EMPTY;
+        /** Array locals bound element by element: binding name to element count. */
+        Map<String, Integer> scalarArrays = new java.util.TreeMap<>();
+        /** The other array locals in scope, by binding name. They have no stack slot. */
+        Set<String> slotlessArrays = new HashSet<>();
         // GAP-002: source location of the AST statement currently being
         // lowered. Stamped onto every AnfBinding the helpers below emit so
         // the artifact's sourceMap survives all the way to Emit.
@@ -1061,6 +1080,8 @@ public final class AnfLower {
                 emitNamed(bindingName, makeLoadConstString("@ref:" + argRefs.get(i)));
             }
             int startIndex = bindings.size();
+            arrayPlan = arrayPlanOf(method.body(),
+                reassigned.stream().map(i -> method.params().get(i).name()).toList());
             lowerStatements(method.body());
             leaveInlinedScope(callerScope);
             int endIndex = bindings.size();
@@ -1184,7 +1205,12 @@ public final class AnfLower {
             Map<String, String> scopeRenames,
             Set<String> localNames,
             Map<String, String> localAliases,
-            Set<String> loopVars
+            Set<String> loopVars,
+            ArrayLocals.Plan arrayPlan,
+            Map<String, Integer> scalarArrays,
+            Set<String> slotlessArrays,
+            // F-0622: the caller's statement goes on after the helper returns.
+            runar.compiler.ir.ast.SourceLocation currentSourceLoc
         ) {}
 
         /**
@@ -1197,8 +1223,14 @@ public final class AnfLower {
                 scopeRenames,
                 new HashSet<>(localNames),
                 new HashMap<>(localAliases),
-                new HashSet<>(loopVars));
+                new HashSet<>(loopVars),
+                arrayPlan,
+                scalarArrays,
+                slotlessArrays,
+                currentSourceLoc);
             scopeRenames = new HashMap<>();
+            scalarArrays = new java.util.TreeMap<>();
+            slotlessArrays = new HashSet<>();
             methodScope.inlinedBodies.push(new HashSet<>());
             return saved;
         }
@@ -1212,6 +1244,10 @@ public final class AnfLower {
             localAliases.putAll(saved.localAliases());
             loopVars.clear();
             loopVars.addAll(saved.loopVars());
+            arrayPlan = saved.arrayPlan();
+            scalarArrays = saved.scalarArrays();
+            slotlessArrays = saved.slotlessArrays();
+            currentSourceLoc = saved.currentSourceLoc();
         }
 
         /**
@@ -1316,6 +1352,9 @@ public final class AnfLower {
             // variables by value, so a rename made inside it ends with it.
             sub.scopeRenames = new HashMap<>(this.scopeRenames);
             sub.loopVars.addAll(this.loopVars);
+            sub.arrayPlan = this.arrayPlan;
+            sub.scalarArrays.putAll(this.scalarArrays);
+            sub.slotlessArrays.addAll(this.slotlessArrays);
             // Deep-copy the inlined-param alias stack. inlinePrivateMethodCall
             // pushes the caller's argument refs onto the CURRENT context before
             // lowering the private body; without this, an if arm / loop body /
@@ -1474,7 +1513,7 @@ public final class AnfLower {
         }
 
         /** Collect every identifier an expression reads. */
-        private void collectExpressionReads(Expression expr, Set<String> out) {
+        private static void collectExpressionReads(Expression expr, Set<String> out) {
             if (expr == null) {
                 return;
             }
@@ -1563,17 +1602,148 @@ public final class AnfLower {
             }
         }
 
+        /** The current refs of a scalar array local's elements. */
+        private List<String> arrayElementRefs(String array) {
+            List<String> refs = new ArrayList<>();
+            for (int i = 0; i < scalarArrays.get(array); i++) {
+                String name = arrayElementName(array, i);
+                String alias = getLocalAlias(name);
+                refs.add(alias != null ? alias : name);
+            }
+            return refs;
+        }
+
+        /**
+         * The binding a bare identifier names, or {@code null} if it names a
+         * parameter (or {@code expr} is no identifier).
+         */
+        private String localBinding(Expression expr) {
+            if (!(expr instanceof Identifier id)) return null;
+            String renamed = scopeRenames.get(id.name());
+            if (renamed != null) return renamed;
+            if (getParamAlias(id.name()) != null || isParam(id.name())) return null;
+            return localName(id.name());
+        }
+
+        /** The binding of {@code expr} if it names a scalar array local, else {@code null}. */
+        private String scalarArrayOf(Expression expr) {
+            String binding = localBinding(expr);
+            return binding != null && scalarArrays.containsKey(binding) ? binding : null;
+        }
+
+        /** Whether {@code expr} is an array value that gets no stack slot. */
+        private boolean isSlotlessArray(Expression expr) {
+            if (expr instanceof ArrayLiteralExpr) return true;
+            String binding = localBinding(expr);
+            return binding != null && (scalarArrays.containsKey(binding) || slotlessArrays.contains(binding));
+        }
+
+        /** The element refs of an array value, or {@code null} if they are not known here. */
+        private List<String> lowerArrayElements(Expression expr) {
+            if (expr instanceof ArrayLiteralExpr literal) {
+                refuseReadBeforeIncrement(literal.elements());
+                List<String> refs = new ArrayList<>();
+                for (Expression e : literal.elements()) refs.add(lowerExprToRef(e));
+                return refs;
+            }
+            String array = scalarArrayOf(expr);
+            return array == null ? null : arrayElementRefs(array);
+        }
+
+        /** Bind each element of a scalar array local. */
+        private void bindArrayElements(String array, List<String> refs) {
+            for (int i = 0; i < refs.size(); i++) {
+                String name = arrayElementName(array, i);
+                addLocal(name);
+                emitNamed(name, makeLoadConstString("@ref:" + refs.get(i)));
+            }
+            scalarArrays.put(array, refs.size());
+        }
+
+        /**
+         * Lower the value bound to the local {@code name}. An array that holds
+         * locals reassigned before it is read gets copies of them.
+         */
+        private String lowerArrayValue(String name, Expression value) {
+            Set<String> copied = arrayPlan.snapshots().get(name);
+            List<String> refs = copied == null ? null : lowerArrayElements(value);
+            if (refs == null) return lowerExprToRef(value);
+            for (int i = 0; i < refs.size(); i++) {
+                Expression source = value instanceof ArrayLiteralExpr literal ? literal.elements().get(i) : value;
+                if (source instanceof Identifier id && copied.contains(id.name())) {
+                    refs.set(i, emit(makeLoadConstString("@ref:" + refs.get(i))));
+                }
+            }
+            return emit(new ArrayLiteral(refs));
+        }
+
+        /** Lower {@code target = value} for the scalar array local bound as {@code array}. */
+        private void assignScalarArray(String array, AssignmentStatement stmt) {
+            if (stmt.value() instanceof TernaryExpr t) {
+                // `k = c ? a : b` is `if (c) { k = a; } else { k = b; }`.
+                lowerIfStatement(new IfStatement(
+                    t.condition(),
+                    List.of(new AssignmentStatement(stmt.target(), t.consequent(), stmt.sourceLocation())),
+                    List.of(new AssignmentStatement(stmt.target(), t.alternate(), stmt.sourceLocation())),
+                    stmt.sourceLocation()));
+                return;
+            }
+            List<String> refs = lowerArrayElements(stmt.value());
+            if (refs == null) {
+                throw new IllegalStateException("Array local '" + sourceLocalName(array)
+                    + "' is assigned a value whose elements are not known at compile time: "
+                    + "assign an array literal or another array local");
+            }
+            bindArrayElements(array, refs);
+        }
+
+        /**
+         * The element count of an array local is fixed at compile time, so a
+         * nested block may not change it for the code after the block.
+         */
+        private void requireSameArrayLengths(LowerCtx block) {
+            for (Map.Entry<String, Integer> e : scalarArrays.entrySet()) {
+                Integer inner = block.scalarArrays.get(e.getKey());
+                if (inner != null && !inner.equals(e.getValue())) {
+                    throw new IllegalStateException("Array local '" + sourceLocalName(e.getKey()) + "' has "
+                        + e.getValue() + " element(s) before a conditional or loop that assigns it " + inner
+                        + ": the number of elements must be the same on every path");
+                }
+            }
+        }
+
         void lowerVariableDecl(VariableDeclStatement stmt) {
-            String valueRef = lowerExprToRef(stmt.init());
+            if (arrayPlan.scalar().contains(stmt.name())) {
+                List<String> refs = lowerArrayElements(stmt.init());
+                if (refs != null) {
+                    String array = declareLocal(stmt.name());
+                    addLocal(array);
+                    bindArrayElements(array, refs);
+                    return;
+                }
+            }
+            String valueRef = lowerArrayValue(stmt.name(), stmt.init());
+            boolean slotless = isSlotlessArray(stmt.init());
             // N-046 / N-047: a declaration reusing an enclosing binding's name
             // is alpha-renamed (see declareLocal).
             String bindingName = declareLocal(stmt.name());
             addLocal(bindingName);
+            if (slotless) slotlessArrays.add(bindingName);
             emitNamed(bindingName, makeLoadConstString("@ref:" + valueRef));
         }
 
         void lowerAssignment(AssignmentStatement stmt) {
-            String valueRef = lowerExprToRef(stmt.value());
+            String valueRef;
+            if (stmt.target() instanceof Identifier id) {
+                String target = localTarget(id.name());
+                if (scalarArrays.containsKey(target)) {
+                    assignScalarArray(target, stmt);
+                    return;
+                }
+                valueRef = lowerArrayValue(id.name(), stmt.value());
+            } else {
+                valueRef = lowerExprToRef(stmt.value());
+            }
             if (stmt.target() instanceof PropertyAccessExpr pa) {
                 emit(new UpdateProp(pa.property(), valueRef));
                 return;
@@ -1582,8 +1752,13 @@ public final class AnfLower {
                 emitNamed(localTarget(id.name()), makeLoadConstString("@ref:" + valueRef));
                 return;
             }
-            // Fallback
-            lowerExprToRef(stmt.target());
+            // F-0529: any other target used to be lowered as a read, dropping the
+            // write. The type checker refuses one from source (F-0034).
+            throw new IllegalStateException("ANF lowering: cannot assign to a target of type " + typeName(stmt.target()));
+        }
+
+        private static String typeName(Object node) {
+            return node == null ? "null" : node.getClass().getSimpleName();
         }
 
         void lowerIfStatement(IfStatement stmt) {
@@ -1602,6 +1777,8 @@ public final class AnfLower {
                 elseCtx.lowerStatements(stmt.elseBody(), readsAfter);
             }
             syncCounter(elseCtx);
+            requireSameArrayLengths(thenCtx);
+            requireSameArrayLengths(elseCtx);
 
             // 2026-04-30 audit finding F2: when a branch contains
             // output intrinsics, append a cat-chain inside each
@@ -1636,7 +1813,16 @@ public final class AnfLower {
             //
             // Fix: give both arms the SAME result set in the SAME order by
             // appending an explicit rebind of every merged local to each arm.
+            //
+            // A local an arm reassigns only inside a NESTED `if` changes on that arm
+            // just the same (X-0032), so it is appended when something reads it after this
+            // `if`. An arm that emits outputs has no second result to give, so there the
+            // nested names stay out and stack lowering refuses what it cannot represent.
             List<String> mergedLocals = collectBranchMergedLocals(thenCtx, elseCtx);
+            if (!branchHasOutputs) {
+                mergedLocals.addAll(
+                    collectNestedMergedLocals(thenCtx, elseCtx, readsAfter, mergedLocals));
+            }
 
             if (branchHasOutputs) {
                 String reason = branchOutputRejectionReason(
@@ -1753,6 +1939,10 @@ public final class AnfLower {
                 declaresResults ? List.copyOf(resultNames) : null));
 
             if (branchHasOutputs) {
+                // F-0251: the concats above were minted after the arms' counters were
+                // synced. Sync again so no later temporary reuses one of their names.
+                syncCounter(thenCtx);
+                syncCounter(elseCtx);
                 // Register the if's value once with the parent's
                 // continuation tracker. CRITICAL: pick the right
                 // tracker. If either branch produces a STATE output,
@@ -1784,7 +1974,8 @@ public final class AnfLower {
                 && !thenCtx.bindings.isEmpty() && !elseCtx.bindings.isEmpty()) {
                 AnfBinding thenLast = thenCtx.bindings.get(thenCtx.bindings.size() - 1);
                 AnfBinding elseLast = elseCtx.bindings.get(elseCtx.bindings.size() - 1);
-                if (thenLast.name().equals(elseLast.name()) && isLocal(thenLast.name())) {
+                if (thenLast.name().equals(elseLast.name()) && isLocal(thenLast.name())
+                    && !slotlessArrays.contains(thenLast.name())) {
                     setLocalAlias(thenLast.name(), ifName);
                 }
             }
@@ -1811,10 +2002,58 @@ public final class AnfLower {
             return merged;
         }
 
+        /**
+         * X-0032: the locals an arm reassigns only inside an {@code if} nested in it, at any
+         * depth, and that are read after this {@code if}. In the order their first nested
+         * reassignment appears, then-arm first.
+         *
+         * <p>Left out of the results, such a local's new value was one of the slots the
+         * stack lowerer trims as dead, and later reads took an earlier copy.
+         *
+         * <p>Only live names are listed: one nothing reads again needs no result, and
+         * listing it would grow the script for nothing.
+         *
+         * What a loop body assigns directly is not listed, also in a nested arm: stack
+         * lowering updates that slot in place (F-0130).
+         */
+        private List<String> collectNestedMergedLocals(
+            LowerCtx thenCtx, LowerCtx elseCtx, Set<String> readsAfter, List<String> directLocals
+        ) {
+            List<String> nested = new ArrayList<>();
+            collectNestedMergedLocals(thenCtx.bindings, false, readsAfter, directLocals, nested);
+            collectNestedMergedLocals(elseCtx.bindings, false, readsAfter, directLocals, nested);
+            return nested;
+        }
+
+        private void collectNestedMergedLocals(
+            List<AnfBinding> bindings, boolean inNestedArm, Set<String> readsAfter,
+            List<String> directLocals, List<String> nested
+        ) {
+            for (AnfBinding b : bindings) {
+                String name = b.name();
+                if (b.value() instanceof If ifv) {
+                    collectNestedMergedLocals(ifv.thenBranch(), true, readsAfter, directLocals, nested);
+                    collectNestedMergedLocals(ifv.elseBranch(), true, readsAfter, directLocals, nested);
+                } else if (b.value() instanceof Loop loop) {
+                    collectNestedMergedLocals(loop.body(), false, readsAfter, directLocals, nested);
+                } else if (inNestedArm
+                    && (isLocal(name) || isParamSlot(name))
+                    && !slotlessArrays.contains(name)
+                    && readsAfter.contains(sourceLocalName(name))
+                    && !directLocals.contains(name)
+                    && !nested.contains(name)) {
+                    nested.add(name);
+                }
+            }
+        }
+
         private List<String> lastRebindOrder(LowerCtx branch) {
             LinkedHashMap<String, Integer> lastIndex = new LinkedHashMap<>();
             for (int i = 0; i < branch.bindings.size(); i++) {
                 String name = branch.bindings.get(i).name();
+                // An array without a slot has nothing to merge, and nothing
+                // reads it after the `if` (ArrayLocals would have made it scalar).
+                if (slotlessArrays.contains(name)) continue;
                 // N-360: a reassigned parameter merges like a local (by its slot name).
                 if (isLocal(name) || isParamSlot(name)) {
                     lastIndex.put(name, i);
@@ -1990,7 +2229,12 @@ public final class AnfLower {
         /**
          * Append every property name an ANF binding list assigns, including the
          * ones nested inside an {@code if} arm or a {@code loop} body — a nested
-         * write is just as much a named slot the enclosing arm leaves behind.
+         * write is just as much a named slot the enclosing arm leaves behind —
+         * and the ones a private method called from it makes, itself or through
+         * the methods it calls. Stack lowering inlines that method into the arm,
+         * so its writes are slots of the arm too: left out of the declared
+         * results, the trim to them dropped the new value and the continuation
+         * committed to the old one.
          */
         private void collectUpdatedProps(List<AnfBinding> bindings, List<String> out) {
             for (AnfBinding binding : bindings) {
@@ -2004,6 +2248,10 @@ public final class AnfLower {
                     collectUpdatedProps(ifValue.elseBranch(), out);
                 } else if (value instanceof Loop loopValue) {
                     collectUpdatedProps(loopValue.body(), out);
+                } else if (value instanceof MethodCall call) {
+                    for (String name : propsWrittenBy(call.method(), contract)) {
+                        if (!out.contains(name)) out.add(name);
+                    }
                 }
             }
         }
@@ -2062,6 +2310,7 @@ public final class AnfLower {
             }
             bodyCtx.lowerStatements(stmt.body(), bodyReads);
             syncCounter(bodyCtx);
+            requireSameArrayLengths(bodyCtx);
 
             // N-006 backstop for R-127 (mirrors Go's F-005 fix). An output
             // intrinsic in the body registered its ref on bodyCtx, which is
@@ -2108,9 +2357,6 @@ public final class AnfLower {
         // -----------------------------------------------------------
 
         String lowerExprToRef(Expression expr) {
-            if (expr == null) {
-                return emit(makeLoadConstInt(BigInteger.ZERO));
-            }
             if (expr instanceof BigIntLiteral bi) {
                 return emit(makeLoadConstInt(bi.value()));
             }
@@ -2235,7 +2481,8 @@ public final class AnfLower {
                 }
                 return emit(new ArrayLiteral(elementRefs));
             }
-            return emit(makeLoadConstInt(BigInteger.ZERO));
+            // F-0529: a missing expression used to become the number 0.
+            throw new IllegalStateException("ANF lowering: cannot lower an expression of type " + typeName(expr));
         }
 
         private String lowerIdentifier(Identifier id) {
@@ -2243,6 +2490,12 @@ public final class AnfLower {
 
             if ("this".equals(name)) {
                 return emit(makeLoadConstString("@this"));
+            }
+
+            // An array local bound element by element is rebuilt where it is read.
+            String array = scalarArrayOf(id);
+            if (array != null) {
+                return emit(new ArrayLiteral(arrayElementRefs(array)));
             }
 
             // N-046 / N-047: a declaration that shadowed an enclosing binding is
@@ -2553,7 +2806,7 @@ public final class AnfLower {
                 List<String> argRefs = lowerArgs(flatArgs);
                 String satoshis = argRefs.get(0);
                 List<String> stateValues = new ArrayList<>(argRefs.subList(1, argRefs.size()));
-                // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+                // D25: a bound contract's hidden last state field is the spent outpoint.
                 if (ContinuationBinding.bindsOutpoint(contract)) stateValues.add(emitOutpointBinding(this));
                 String ref = emit(new AddOutput(satoshis, stateValues, ""));
                 addOutputRefs.add(ref);
@@ -2981,6 +3234,22 @@ public final class AnfLower {
         }
         if (mutable.isEmpty()) return false;
         return bodyMutatesState(method.body(), mutable, contract, new HashSet<>());
+    }
+
+    /**
+     * The properties a call to {@code name} writes, itself or through the
+     * private methods it calls, in contract declaration order.
+     */
+    private static List<String> propsWrittenBy(String name, ContractNode contract) {
+        List<String> written = new ArrayList<>();
+        MethodNode target = lookupPrivateMethod(contract, name);
+        if (target == null) return written;
+        for (PropertyNode p : contract.properties()) {
+            if (!p.readonly() && bodyMutatesState(target.body(), Set.of(p.name()), contract, new HashSet<>())) {
+                written.add(p.name());
+            }
+        }
+        return written;
     }
 
     private static boolean bodyMutatesState(

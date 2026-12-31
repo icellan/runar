@@ -182,5 +182,5 @@ def test_update_prop_on_mutable_property_still_accepted() -> None:
         b["value"]["kind"] == "update_prop" and b["value"]["name"] == "count"
         for m in payload["methods"] if m["name"] == "increment" for b in m["body"]
     )
-    assert payload["properties"] == [{"name": "count", "readonly": False, "type": "bigint"}]
+    assert payload["properties"][0] == {"name": "count", "readonly": False, "type": "bigint"}
     load_ir(json.dumps(payload))

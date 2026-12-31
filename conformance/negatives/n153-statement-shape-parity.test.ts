@@ -171,7 +171,7 @@ const POSITIVE: Array<[string, string, string, string]> = [
   ['move `;;`', 'Disc.runar.move', move(';;'), '5177'],
   ['move `self.check(x);;`', 'Disc.runar.move', move('self.check(x);;'), '76009d5177'],
   ['move `if (...) { ; };`', 'Disc.runar.move', move('if (x == self.t) { ; };'), '009c636851'],
-  ['go `y := c.check(x); _ = y`', 'Disc.runar.go', go('y := c.check(x)\n\t_ = y'), '76009d76517777'],
+  ['go `y := c.check(x); _ = y`', 'Disc.runar.go', go('y := c.check(x)\n\t_ = y'), '76009d5177'],
   ['go `y := x + 1; _ = y; _ = y`', 'Disc.runar.go', go('y := x + 1\n\t_ = y\n\t_ = y'), '8b767c517777'],
   ['go `_ = x`', 'Disc.runar.go', go('_ = x'), '5177'],
   ['go `_ = c.T`', 'Disc.runar.go', go('_ = c.T'), '00517777'],

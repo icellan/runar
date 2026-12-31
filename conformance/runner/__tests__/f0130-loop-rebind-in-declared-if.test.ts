@@ -55,8 +55,8 @@ import { isCiEnv } from '../../env.js';
 // each FIXED and NESTED_FIXED shape to a script that, run on ScriptVM (@bsv/sdk `Spend`),
 // accepts the value the source computes and rejects that value plus one, on
 // both paths; that the tiers agree byte for byte on every shape; that the
-// already-correct shapes keep the exact bytes the pre-fix compiler emitted
-// (stateless ones are executed too, stateful ones are compile-only); that the
+// already-correct shapes keep the exact bytes the pre-fix compiler emitted,
+// except the three in NOW_HEX (stateless ones are executed too, stateful ones are compile-only); that the
 // correct shapes whose bytes the fix does move still execute correctly; and
 // that the out-of-scope shapes at the bottom are refused or compiled
 // correctly, never compiled wrong.
@@ -66,11 +66,9 @@ import { isCiEnv } from '../../env.js';
 // report); the eight non-TS source formats (the change is in stack lowering,
 // after every parser); stateful execution (a TS-only spend of the stateful
 // variant is in packages/runar-testing/src/__tests__/
-// f0130-loop-rebind-in-declared-if-vm.test.ts). It does not fix the three
+// f0130-loop-rebind-in-declared-if-vm.test.ts). It does not fix the
 // neighbouring defects it pins or leaves alone: an `if` with code in both
-// arms and no declared results is still refused; a local a loop body assigns
-// and then reads again in the same iteration still loses its value after the
-// loop (in any loop, `if` or not; this is F-0032); a private helper's
+// arms and no declared results is still refused; a private helper's
 // parameter or local named like a caller's local can still shadow it; and the
 // defect itself is NOT fixed when the `if` sits inside a private helper.
 
@@ -292,6 +290,30 @@ const FIXED: Record<string, Shape> = {
     if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = this.s(acc); } } else { b = 4n; }
     acc = acc * 100n + b * 10n + x;`,
     cases: [[true, 247n], [false, 47n]],
+  },
+  // The body reads the assigned local once more in the same lap. The loop
+  // consumed the new slot there, so these were refused until F-0032.
+  AssignedThenReadInLoop: {
+    body: `    let b = 0n;
+    let d = 0n;
+    if (c) { for (let i = 0n; i < 2n; i++) { b = i + 5n; assert(b > 0n); } } else { d = 1n; }
+    acc = b * 10n + d;`,
+    cases: [[true, 60n], [false, 1n]],
+  },
+  CarriedAssignedThenReadInLoop: {
+    body: `    let b = 0n;
+    let d = 0n;
+    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; assert(b > 0n); } } else { d = 1n; }
+    acc = acc * 100n + b * 10n + d;`,
+    cases: [[true, 220n], [false, 1n]],
+  },
+  AssignedThenReadIntoThirdLocal: {
+    body: `    let b = 0n;
+    let x = 0n;
+    let d = 0n;
+    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; x += b; } } else { d = 1n; }
+    acc = acc * 1000n + b * 100n + x * 10n + d;`,
+    cases: [[true, 2230n], [false, 1n]],
   },
 };
 
@@ -526,14 +548,8 @@ const STATEFUL_UNCHANGED: Record<string, string> = {
 /**
  * Out of scope, held to "refused or correct, never compiled wrong":
  *
- *   - the same loop under an `if` that declares NO results but has code in
- *     both arms. Refused before and after (stack-imbalanced arms).
- *   - a local the loop body assigns and then reads once more in the same
- *     iteration. That read consumes the new slot, in any loop, with or without
- *     an `if`: a separate defect. Under a declared-results `if` it used to
- *     compile to a script that checked the stale value; the superseded slot is
- *     now gone as well, so the later read finds nothing and the compiler
- *     refuses.
+ * the same loop under an `if` that declares NO results but has code in both
+ * arms. Refused before and after (stack-imbalanced arms).
  */
 const REFUSED_OR_CORRECT: Record<string, Shape> = {
   NoResultsElseAsserts: {
@@ -547,28 +563,6 @@ const REFUSED_OR_CORRECT: Record<string, Shape> = {
     if (c) { ${RB(2)} } else { ${RB(1, 3)} }
     acc = acc * 10n + b;`,
     cases: [[true, 22n], [false, 33n]],
-  },
-  AssignedThenReadInLoop: {
-    body: `    let b = 0n;
-    let d = 0n;
-    if (c) { for (let i = 0n; i < 2n; i++) { b = i + 5n; assert(b > 0n); } } else { d = 1n; }
-    acc = b * 10n + d;`,
-    cases: [[true, 60n], [false, 1n]],
-  },
-  CarriedAssignedThenReadInLoop: {
-    body: `    let b = 0n;
-    let d = 0n;
-    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; assert(b > 0n); } } else { d = 1n; }
-    acc = acc * 100n + b * 10n + d;`,
-    cases: [[true, 220n], [false, 1n]],
-  },
-  AssignedThenReadIntoThirdLocal: {
-    body: `    let b = 0n;
-    let x = 0n;
-    let d = 0n;
-    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; x += b; } } else { d = 1n; }
-    acc = acc * 1000n + b * 100n + x * 10n + d;`,
-    cases: [[true, 2230n], [false, 1n]],
   },
 };
 /**
@@ -623,6 +617,9 @@ const NESTED_FIXED: Record<string, string> = {
   TwoInnerIfsInOneArm: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n;')} } if (p > 1n) { ${F(2, 'a = a + i;')} } } else { d = 1n; }`,
   UseAfterInnerIfInOuterArm: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n;')} } a = a + x; } else { d = 1n; }`,
   TwoMergedLocalsNoElseInnerLoop: `if (c) { b = 1n; d = 2n; if (p > 0n) { ${F(2, 'x = i + 10n;')} } }`,
+  // Read again in the same lap: refused until F-0032.
+  InnerAssignedThenRead: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n; a = a + x;')} } } else { d = 1n; }`,
+  InnerResultAssignedThenRead: `if (c) { if (p > 0n) { ${F(3, 'd = i + 10n; x = d + 1n; a = a + x;')} } } else { d = 1n; }`,
 };
 
 /** Correct before and after, same bytes: there is no enclosing declared `if`, or no stale slot. */
@@ -651,15 +648,9 @@ const NESTED_MOVED_STILL_CORRECT: Record<string, string> = {
 };
 
 /**
- * The F-0032 form (a local assigned and then read again in the same lap, live
- * after the `if`) under the nested `if`: wrong before, refused now.
+ * Bytes every tier emitted before the fix (default folding). The two stateful contracts
+ * with a default continuation were re-stamped when it gained `_spentOutpointHash`.
  */
-const NESTED_REFUSED_OR_CORRECT: Record<string, string> = {
-  InnerAssignedThenRead: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n; a = a + x;')} } } else { d = 1n; }`,
-  InnerResultAssignedThenRead: `if (c) { if (p > 0n) { ${F(3, 'd = i + 10n; x = d + 1n; a = a + x;')} } } else { d = 1n; }`,
-};
-
-/** Bytes every tier emitted before the fix (default folding). */
 const PRE_FIX_HEX: Record<string, string> = {
   LoopOnlyNoElse:
     '787600877c51879b69007b6300517b7c937751517b7c937752517b7c9377687c9c',
@@ -700,9 +691,9 @@ const PRE_FIX_HEX: Record<string, string> = {
   LoopLocalFeedsOutputNoElse:
     '61ab54797600877c51879b6952798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686857798252947b7c7f82599d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758258947f778100567a6300517b7c937751517b7c937752517b7c937702e8035779016a7e527958807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670068567a7b7c9d547a547a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa7b820128947f7701207f75877777',
   LoopLocalShadowsWrittenProperty:
-    '61ab53797600877c51879b697676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f82599d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758258947f77810000567a6300517b7c937751517b7c937752517b7c937752798b76776752795293767768537a757b7b7c93547a9d78820134947f77587f758153797ca269588078537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f758777',
+    '61ab53797600877c51879b697676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f8201299d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820128947f77587f7c817c0000577a6300517b7c937751517b7c937752517b7c937753798b76776753795293767768547a75537a537a537a7c93557a9d5279820134947f77587f758154797ca269527901447f7701247f75a8777c58807c8201209d7e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f758777',
   PropertyWrittenInLoop:
-    '61ab53797600877c51879b697676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f82599d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758258947f778100557a630052798b7751788b7752788b776778767668547a7576577aa2695479820134947f77587f758156797ca26958805479567a7c7558806b5579016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa547a820128947f7701207f758777777777',
+    '61ab53797600877c51879b697676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f8201299d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820128947f77587f7c817c00567a630053798b7751788b7752788b77675279767668557a7576587aa2695579820134947f77587f758157797ca269557901447f7701247f75a8557a757c58807c8201209d7e5479567a7c7558806b5579016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa547a820128947f7701207f758777777777',
   P2_NoOuterIfPlain:
     '52797600877c51879b695254547a635a5b67787668537a750330d82e01647b7c95937b93537a9c7777',
   P3_NoOuterIfCarried:
@@ -717,6 +708,31 @@ const PRE_FIX_HEX: Record<string, string> = {
     '52797600877c51879b6954537a637c00a0635a5b677676687b757677675176537a7577687c7503f8d82e7c937c9c',
   DeclaredInOuterLoopInnerUndeclared:
     '52797600877c51879b6952540055796353797ca063007b7c9352938b7c6876675152797c93767b7577687c7551557a63537a7ca063007b7c9352938b7c6876675152797c9376557a757b7577687c750330d82e0164537a7c95937c937c9c',
+};
+
+/**
+ * Some of those moved. Three with X-0032: the first two reassign a local inside an `if`
+ * nested in an arm, which is a result of the outer `if` now, and the third drops
+ * the superseded slot of a result inside the nested arm. Executed below.
+ *
+ * The HelperOwnIf shapes moved when the caller got its own binding set back after
+ * a private call: it no longer copies `r` and leaves the original behind.
+ */
+const NOW_HEX: Record<string, string> = {
+  ElseIfChainLoop:
+    '787600877c51879b690000537a630051537a7c937751517b7c937752517b7c9377787b7c6752790164a06351767767520051547a7c937751517b7c937752517b7c937778537a537a7b77687c7576687c755a52797c957c937b9c77',
+  ReadBackUnderIfInLoop:
+    '787600877c51879b690000537a630000a0635152797c93766e7b757b75676e687b757b755100a0635152797c93766e7b757b75676e687b757b7576527967547653797b7568537a757b755a787c957b937b9c77',
+  InnerRebindsOuterResultOnly:
+    '52797600877c51879b6954537a637c00a0635a775b776876675176537a7577687c7503f8d82e7c937c9c',
+  HelperOwnIfNoCallerTemp:
+    '787600877c51879b69007b00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c937b9c77',
+  HelperOwnIfOneCallerTemp:
+    '787600877c51879b6900788b537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c93935279948c7b9c77',
+  HelperOwnIfTwoCallerTemps:
+    '787600877c51879b6900788b5279529393537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c939352799452799453947b9c77',
+  HelperOwnIfThreeCallerTemps:
+    '787600877c51879b6900788b52795293935279539393537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c939352799452799452799456947b9c77',
 };
 
 function write(name: string, source: string): string {
@@ -821,10 +837,11 @@ describe('F-0130: a local rebound in a loop inside an if arm survives the if (al
   for (const [name, shape] of Object.entries(UNCHANGED)) {
     it(`the pre-fix bytes of ${name} are correct`, () => {
       expectCorrect(PRE_FIX_HEX[name]!, shape);
+      if (NOW_HEX[name]) expectCorrect(NOW_HEX[name]!, shape);
     });
     for (const tier of available) {
       it(`${tier.id} keeps the pre-fix bytes of ${name}`, () => {
-        expect(hexOf(tier, name, stateless(name, shape.body))).toBe(PRE_FIX_HEX[name]);
+        expect(hexOf(tier, name, stateless(name, shape.body))).toBe(NOW_HEX[name] ?? PRE_FIX_HEX[name]);
       }, SPAWN_TIMEOUT);
     }
   }
@@ -864,20 +881,11 @@ describe('F-0130: a local rebound in a loop inside an if arm survives the if (al
   for (const [name, body] of Object.entries(NESTED_UNCHANGED)) {
     it(`the pre-fix bytes of nested ${name} are correct`, () => {
       expectCorrect(PRE_FIX_HEX[name]!, weightedShape(body));
+      if (NOW_HEX[name]) expectCorrect(NOW_HEX[name]!, weightedShape(body));
     });
     for (const tier of available) {
       it(`${tier.id} keeps the pre-fix bytes of nested ${name}`, () => {
-        expect(hexOf(tier, name, weighted(name, body))).toBe(PRE_FIX_HEX[name]);
-      }, SPAWN_TIMEOUT);
-    }
-  }
-
-  for (const [name, body] of Object.entries(NESTED_REFUSED_OR_CORRECT)) {
-    for (const tier of available) {
-      it(`${tier.id} refuses nested ${name} or compiles it correctly`, () => {
-        const file = write(name, weighted(name, body));
-        if (judge(tier, file).verdict === 'rejected') return;
-        expectCorrect(compileHex(tier, file), weightedShape(body));
+        expect(hexOf(tier, name, weighted(name, body))).toBe(NOW_HEX[name] ?? PRE_FIX_HEX[name]);
       }, SPAWN_TIMEOUT);
     }
   }

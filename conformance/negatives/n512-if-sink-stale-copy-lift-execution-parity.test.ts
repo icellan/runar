@@ -8,7 +8,7 @@ import {
   CONSENSUS_SPEND_CONTEXT,
   newConsensusSpend,
 } from '../../packages/runar-testing/src/consensus-spend.js';
-import { Tier, buildSourceTiers, compileHex, judge } from './tier-harness.js';
+import { Tier, buildSourceTiers, compileHex } from './tier-harness.js';
 import { isCiEnv } from '../env.js';
 
 /**
@@ -24,32 +24,25 @@ import { isCiEnv } from '../env.js';
  * see it: for `M12` below with (a=0, b=1, e=true) the script accepted
  * (ex, ey) = (3, 4) and rejected the (8, 4) the source computes.
  *
- * The fix refuses at the lift: it emits no opcodes, so it moves no bytes. It is
- * NOT free: some correctly compiling programs are now refused, because the
- * check fires on any lifted slot that carries a result's name, whether or not
- * that name is read again before it is rebound. The measured ones are pinned
- * below as KNOWN over-refusals.
+ * F-0031 first closed this by refusing at the lift. The tiers now lower these
+ * shapes: when a slot under the results carries a result's name, the results
+ * stay on top and nothing is lifted. The stack map describes that layout, and
+ * an enclosing arm rolls its inherited slots back into order itself (#178).
  *
  * Oracle: `@bsv/sdk` Spend under consensus rules, minimal pushes.
  *
- * What this proves: for each trigger shape, every available tier's CLI, fold
- * OFF and ON, either refuses with the shared diagnostic or emits bytes that, on
- * the real interpreter, accept exactly the (ex, ey) the source computes and
- * nothing else in 0..20 x 0..20, for both branch directions. A tier that
- * compiles the shape to the old bytes fails. For each near-miss control, every
- * tier still emits the bytes the TS reference emitted before the fix (pinned by
- * digest), and those bytes execute correctly.
- * It also proves, on bytes pinned from the compiler before the fix: that the
- * two ordinary 6b shapes (one if/else, one nested if) were miscompiled, and
- * that the three KNOWN over-refusals were compiled correctly, so refusing them
- * is a cost of this fix and not a repair. And it pins one KNOWN-OPEN
- * miscompile that this refusal does not reach (see the last describe).
- * What it does NOT prove: that the trigger shapes compile (they are refused,
- * not lowered correctly, so the brief's "accepts (8, 4)" half holds only
- * vacuously); anything about a dead copy the sink does not lift; stateful
- * contracts; or any shape not listed below. The refusal boundary is wider
- * than the listed shapes and has not been characterised: the lists are the
- * measured set, not the whole set.
+ * What this proves: for each trigger shape, every available tier, fold OFF and
+ * ON, compiles to bytes that, on the real interpreter, accept exactly the
+ * (ex, ey) the source computes and nothing else in 0..21 x 0..21, for both
+ * branch directions. For each near-miss control, every tier still emits the
+ * bytes the TS reference emitted before the fix (pinned by digest), and those
+ * bytes execute correctly.
+ * It also proves, on bytes pinned from the compiler before the fix, that the
+ * two ordinary 6b shapes (one if/else, one nested if) were miscompiled. The
+ * three former over-refusals (correct before F-0031, refused by it) and the
+ * former residual (closed by X-0032) must compile and execute as the source.
+ * What it does NOT prove: anything about stateful contracts, or a shape not
+ * listed below.
  */
 
 /** Minimal push of a small non-negative script number. */
@@ -172,7 +165,7 @@ const CONTROLS: (Shape & { sha: string })[] = [
     sha: '531c275fcbee8483',
   },
   {
-    // The rewrite the diagnostic recommends: the value computed before each
+    // The rewrite F-0031's refusal recommended: the value computed before each
     // conditional goes to a new local instead of back into `x`.
     name: 'M12 rewritten with a new local before each if',
     src: contract('Renamed', `let x = a; let y = b;
@@ -191,8 +184,7 @@ const CONTROLS: (Shape & { sha: string })[] = [
 type Pinned = Shape & { pre: string };
 
 /**
- * Ordinary shapes from the review (6b) that miscompiled before the fix and are
- * refused now. Neither needs two sequential ifs; the nested one has no
+ * Ordinary shapes from the review (6b) that miscompiled before the fix. Neither needs two sequential ifs; the nested one has no
  * reassignment before the outer conditional at all.
  */
 const ORDINARY_TRIGGERS: (Pinned & { wrong: string })[] = [
@@ -217,11 +209,10 @@ const ORDINARY_TRIGGERS: (Pinned & { wrong: string })[] = [
 ];
 
 /**
- * KNOWN over-refusals (review 6a). These compiled CORRECTLY before the fix
- * (their pre-fix bytes are executed below) and every tier refuses them now:
- * the lifted dead copy carries a result's name, but that name is overwritten,
- * or never read, before the stale copy could be observed. Written "refuse OR
- * execute correctly" so that a correct lowering can take them back.
+ * Former over-refusals (review 6a). These compiled CORRECTLY before F-0031
+ * (their pre-fix bytes are executed below) and were refused by it: the lifted
+ * dead copy carries a result's name, but that name is overwritten, or never
+ * read, before the stale copy could be observed.
  */
 const OVER_REFUSALS: Pinned[] = [
   {
@@ -251,15 +242,17 @@ const OVER_REFUSALS: Pinned[] = [
 ];
 
 /**
- * The rewrites the diagnostic recommends for the two ordinary shapes: the
+ * The rewrites F-0031's refusal recommended for the two ordinary shapes: the
  * reassignment that precedes the conditional (for the nested shape, the one
  * earlier in the enclosing branch) goes to a new local. Both compile, and
  * every tier must emit `pre` and it must execute as the source. `pre` is the
  * Python tier's output before the fix, so these also show the rewrite was
  * never touched by the refusal. Exception: the if/else shape's bytes moved
  * later, with main's #315 (f816c56e0), which sinks its results one slot less.
+ * The nested shape's bytes moved when X-0032 was lowered instead of refused
+ * (`y` is now a result of the outer `if`): `now` holds what every tier emits.
  */
-const REWRITES: Pinned[] = [
+const REWRITES: (Pinned & { now?: string })[] = [
   {
     name: 'the if/else shape with the earlier value in a new local',
     withF: true,
@@ -275,17 +268,18 @@ const REWRITES: Pinned[] = [
     if (e) { const y1 = y * 2n; if (f) { x = x + y1; y = y1 + 1n; } else { y = y1; } x = x + 1n; }`),
     ref: (a, b, e, f) => { let x = a, y = b; if (e) { y *= 2n; if (f) { x += y; y++; } x++; } return [x, y]; },
     pre: '53797600877c51879b6952797600877c51879b69557a557a557a6352787c95557a6352797893517b7c936e7b757b756776537978537a757b75687b757b755152797c9367547a7578687b75537a9d7c9c',
+    now: '53797600877c51879b6952797600877c51879b69557a557a557a6352787c95557a6352797893517b7c936e7b757b756776537978537a757b75687b757b755152797c937652797b75676e567a75687b757b75537a7b7c9d7c9c',
   },
 ];
 
 /**
  * Formerly KNOWN-OPEN, NOT closed by F-0031 (review answer 3); closed by X-0032.
  * Same root cause, a dead slot that keeps the local's name, reached by another
- * route: the outer conditional declares only `x`, the lifted slot is `y`, so
- * the refusal above cannot see it. For (a=0, b=1, e=false, f=true) the source
+ * route: the outer conditional declared only `x`, and the lifted slot was `y`.
+ * For (a=0, b=1, e=false, f=true) the source
  * computes (0, 4); the pre-X-0032 script accepts (0, 2), the value of the
- * FIRST assignment to y in the nested arm. X-0032 refuses it with its own
- * diagnostic (see `expectX0032Refusal`).
+ * FIRST assignment to y in the nested arm. `y` is now a result of the outer
+ * conditional too.
  */
 const KNOWN_OPEN: Pinned = {
   name: 'if/else whose else arm nests an if that reassigns y twice',
@@ -297,29 +291,6 @@ const KNOWN_OPEN: Pinned = {
 };
 
 const INPUTS: [bigint, bigint][] = [[0n, 1n], [1n, 2n]];
-const DIAG =
-  /conditional reassigns local '[xy]' while an earlier copy of it is still on the stack|ConditionalReassignsLocalOverStaleCopy/;
-/** The whole sentence every tier but Zig prints, for the local it names. */
-const sentence = (v: string) =>
-  `conditional reassigns local '${v}' while an earlier copy of it is still on the stack, ` +
-  `and restoring the stack order after the conditional would make every later read of '${v}' ` +
-  `take that stale copy. Refusing rather than emit a script that checks the wrong value: ` +
-  `assign the value computed before the conditional to a new local instead of reassigning '${v}'; ` +
-  `when the conditional is nested, that reassignment of '${v}' may be earlier in the enclosing branch.`;
-
-/**
- * A refusal is the shared diagnostic and nothing else. Every tier but Zig
- * prints the identical sentence (Zig's lowerer is an error enum; the name is
- * its diagnostic), so a tier whose wording drifts, or a stale binary, fails.
- */
-function expectSharedRefusal(tierId: string, diag: string): void {
-  expect(diag).toMatch(DIAG);
-  expect(diag).not.toMatch(/internal|depth mismatch/i);
-  if (tierId === 'zig') return;
-  const named = /conditional reassigns local '([xy])'/.exec(diag)![1]!;
-  expect(diag.replace(/\s+/g, ' ')).toContain(sentence(named));
-}
-
 function accepts(lockingHex: string, unlockingHex: string): boolean {
   try {
     return newConsensusSpend({
@@ -334,12 +305,12 @@ function accepts(lockingHex: string, unlockingHex: string): boolean {
   }
 }
 
-/** Every (ex, ey) in 0..20 x 0..20 the script accepts for (a, b, e[, f]). */
+/** Every (ex, ey) in 0..21 x 0..21 the script accepts for (a, b, e[, f]). */
 function accepted(hex: string, a: bigint, b: bigint, e: boolean, f?: boolean): string[] {
   const out: string[] = [];
   const fPush = f === undefined ? '' : f ? '51' : '00';
-  for (let x = 0n; x <= 20n; x++) {
-    for (let y = 0n; y <= 20n; y++) {
+  for (let x = 0n; x <= 21n; x++) {
+    for (let y = 0n; y <= 21n; y++) {
       const unlocking = pushNum(a) + pushNum(b) + (e ? '51' : '00') + fPush + pushNum(x) + pushNum(y);
       if (accepts(hex, unlocking)) out.push(`(${x},${y})`);
     }
@@ -361,7 +332,7 @@ function cases(s: Shape): { a: bigint; b: bigint; e: boolean; f?: boolean; label
     for (const e of [true, false]) {
       for (const f of s.withF ? [true, false] : [undefined]) {
         const [x, y] = s.ref(a, b, e, f);
-        const xs = x === null ? Array.from({ length: 21 }, (_, i) => BigInt(i)) : [x];
+        const xs = x === null ? Array.from({ length: 22 }, (_, i) => BigInt(i)) : [x];
         out.push({
           a, b, e, f,
           label: `a=${a} b=${b} e=${e}` + (f === undefined ? '' : ` f=${f}`),
@@ -413,14 +384,8 @@ describe('N-512 the post-ENDIF sink never lifts a dead copy above its result —
     for (const mode of MODES) {
       describe(`trigger: ${s.name} (${mode.label})`, () => {
         for (const tier of TIERS) {
-          it(`${tier.id} refuses with the shared diagnostic, or emits bytes that execute as the source`, () => {
-            const file = write(`T${i}.runar.ts`, s.src);
-            const { verdict, diag } = judge(mode.tier(tier), file);
-            if (verdict === 'accepted') {
-              expectExecutesAsSource(compileHex(mode.tier(tier), file), s);
-              return;
-            }
-            expectSharedRefusal(tier.id, diag);
+          it(`${tier.id} emits bytes that execute as the source`, () => {
+            expectExecutesAsSource(compileHex(mode.tier(tier), write(`T${i}.runar.ts`, s.src)), s);
           }, 240_000);
         }
       });
@@ -450,24 +415,15 @@ describe('N-512 the post-ENDIF sink never lifts a dead copy above its result —
   }
 });
 
-/** Refuse with the shared diagnostic, or emit bytes that execute as the source. */
-function refuseOrExecute(
-  group: string,
-  shapes: Pinned[],
-  expectRefusal: (tierId: string, diag: string) => void = expectSharedRefusal,
-): void {
+/** Every tier compiles the shapes to bytes that execute as the source. */
+function executesInEveryTier(group: string, shapes: Pinned[]): void {
   for (const [i, s] of shapes.entries()) {
     for (const mode of MODES) {
       describe(`${group}: ${s.name} (${mode.label})`, () => {
         for (const tier of TIERS) {
-          it(`${tier.id} refuses with the shared diagnostic, or emits bytes that execute as the source`, () => {
+          it(`${tier.id} emits bytes that execute as the source`, () => {
             const file = write(`${group.replace(/\W+/g, '')}${i}.runar.ts`, s.src);
-            const { verdict, diag } = judge(mode.tier(tier), file);
-            if (verdict === 'accepted') {
-              expectExecutesAsSource(compileHex(mode.tier(tier), file), s);
-              return;
-            }
-            expectRefusal(tier.id, diag);
+            expectExecutesAsSource(compileHex(mode.tier(tier), file), s);
           }, 240_000);
         }
       });
@@ -475,7 +431,7 @@ function refuseOrExecute(
   }
 }
 
-describe('N-512 ordinary shapes the same lift miscompiled (review 6b) — refused, seven tiers', () => {
+describe('N-512 ordinary shapes the same lift miscompiled (review 6b), seven tiers', () => {
   for (const s of ORDINARY_TRIGGERS) {
     it(`${s.name}: the bytes emitted before the fix do NOT execute as the source`, () => {
       expect(executesAsSource(s.pre, s)).toBe(false);
@@ -485,27 +441,28 @@ describe('N-512 ordinary shapes the same lift miscompiled (review 6b) — refuse
       expect(s.ref(0n, 1n, true, true).join(',')).not.toBe(s.wrong.slice(1, -1));
     });
   }
-  refuseOrExecute('ordinary trigger', ORDINARY_TRIGGERS);
+  executesInEveryTier('ordinary trigger', ORDINARY_TRIGGERS);
 });
 
-describe('N-512 KNOWN over-refusals: correct before the fix, refused now (review 6a)', () => {
+describe('N-512 former over-refusals: correct before F-0031, refused by it (review 6a)', () => {
   for (const s of OVER_REFUSALS) {
     it(`${s.name}: the bytes emitted before the fix execute as the source`, () => {
       expectExecutesAsSource(s.pre, s);
     });
   }
-  refuseOrExecute('known over-refusal', OVER_REFUSALS);
+  executesInEveryTier('former over-refusal', OVER_REFUSALS);
 });
 
-describe('N-512 the rewrite the diagnostic recommends compiles and executes as the source', () => {
+describe('N-512 the rewrite the F-0031 refusal recommended compiles and executes as the source', () => {
   for (const [i, s] of REWRITES.entries()) {
     it(`${s.name}: the pinned bytes execute as the source`, () => {
       expectExecutesAsSource(s.pre, s);
+      if (s.now) expectExecutesAsSource(s.now, s);
     });
     for (const mode of MODES) {
       for (const tier of TIERS) {
         it(`${s.name}: ${tier.id} emits the pinned bytes (${mode.label})`, () => {
-          expect(compileHex(mode.tier(tier), write(`R${i}.runar.ts`, s.src))).toBe(s.pre);
+          expect(compileHex(mode.tier(tier), write(`R${i}.runar.ts`, s.src))).toBe(s.now ?? s.pre);
         }, 240_000);
       }
     }
@@ -513,34 +470,9 @@ describe('N-512 the rewrite the diagnostic recommends compiles and executes as t
 });
 
 /**
- * X-0032 refusal, and nothing else. This shape is refused by X-0032's check
- * (a local reassigned only in a nested conditional), not by F-0031's, so it is
- * matched against X-0032's own sentence here. The file-level `DIAG` /
- * `expectSharedRefusal` stay F-0031-only, so no F-0031 trigger or known
- * over-refusal above can pass on an X-0032 refusal. Zig's lowerer is an error
- * enum; its name is the diagnostic.
- */
-const X0032_DIAG =
-  /conditional reassigns local '[xy]' only inside a nested conditional|ConditionalReassignsLocalOnlyInNestedConditional/;
-const x0032Sentence = (v: string) =>
-  `conditional reassigns local '${v}' only inside a nested conditional of one arm, so '${v}' ` +
-  `is not among the values the conditional merges and its new value would be discarded in ` +
-  `favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: ` +
-  `also assign '${v}' directly in that arm, after the nested conditional.`;
-function expectX0032Refusal(tierId: string, diag: string): void {
-  expect(diag).toMatch(X0032_DIAG);
-  expect(diag).not.toMatch(/internal|depth mismatch/i);
-  if (tierId === 'zig') return;
-  const named = /conditional reassigns local '([xy])'/.exec(diag)![1]!;
-  expect(diag.replace(/\s+/g, ' ')).toContain(x0032Sentence(named));
-}
-
-/**
- * Formerly KNOWN-OPEN; closed by X-0032. The two rows that compile nothing are
- * the proof that the refusal is a repair and not an over-refusal: the
- * reference model, and the pre-X-0032 bytes (identical in every tier) that
- * accept (0, 2) and reject the (0, 4) the source computes. Every tier must now
- * refuse with X-0032's sentence, or emit bytes that execute as the source.
+ * Formerly KNOWN-OPEN; refused by X-0032, compiled now. The first two rows
+ * compile nothing: the reference model, and the pre-X-0032 bytes (identical in
+ * every tier) that accept (0, 2) and reject the (0, 4) the source computes.
  */
 describe('N-512 former residual (closed by X-0032): a dead slot named y shadowed the live y by another route', () => {
   it('the reference model gives (0, 4) for a=0 b=1 e=false f=true', () => {
@@ -552,5 +484,5 @@ describe('N-512 former residual (closed by X-0032): a dead slot named y shadowed
     expect(executesAsSource(KNOWN_OPEN.pre, KNOWN_OPEN)).toBe(false);
   });
 
-  refuseOrExecute('former residual', [KNOWN_OPEN], expectX0032Refusal);
+  executesInEveryTier('former residual', [KNOWN_OPEN]);
 });

@@ -35,14 +35,15 @@ type P2PKH struct {
 }
 ```
 
-- Embed `runar.SmartContract` or `runar.StatefulSmartContract` as the first field (anonymous embed).
+- Embed `runar.SmartContract` or `runar.StatefulSmartContract` as the first field (anonymous embed). Embed it by value: a pointer embedding (`*runar.SmartContract`) is refused, and a named field of a base type (`Base runar.SmartContract`) does not make the struct a contract. The contract struct embeds nothing else: a base under another import name, a type alias or a helper struct is refused.
 - Properties are struct fields with `runar.Type` types.
 - The `runar:"readonly"` struct tag marks immutable properties.
 - Fields without the `readonly` tag are mutable (stateful).
+- `runar:"..."` with the options `readonly` and `embedAlways` is the only tag a contract field may carry; `runar:""` means the same as no tag. Any other key or option is refused, so a misspelled `readonly` cannot turn a field into state. The tag must be written in backquotes; a double-quoted tag is refused.
 
 ### Property Initializers
 
-Properties can have default values using a private `init()` method on the struct. The `init()` method must be unexported (lowercase), take no parameters, and contain only `self.Property = value` assignments with literal values:
+Properties can have default values using a private `init()` method on the struct. The `init()` method must be unexported (lowercase), take no parameters, and contain only `self.Property = value` assignments with literal values. Any other statement in it is a compile error. An exported `Init()` without parameters is a compile error too, because Rúnar gives both spellings the same name; an exported `Init` with parameters is a normal public method:
 
 ```go
 type GameBoard struct {
@@ -290,6 +291,10 @@ source: ...`, at the literal's opening quote. Still legal: the empty string `""`
 not a ByteString value. The argument of `runar.HexToBytes` is read with Go's
 string-literal rules (escapes decoded, a backtick literal verbatim) and the
 decoded text must be hex.
+
+A lone carriage return (`\r` without `\n` after it) is refused anywhere in the
+file, comments and backtick literals included. Go accepts it and ignores it
+there, but an editor may show it as a line break. Use `\n` or `\r\n` line endings.
 
 ### Integers wider than int64
 
@@ -607,22 +612,18 @@ type Escrow struct {
     Arbiter runar.PubKey `runar:"readonly"`
 }
 
-func (c *Escrow) ReleaseBySeller(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Seller))
+func (c *Escrow) Release(sellerSig runar.Sig, arbiterSig runar.Sig) {
+    runar.Assert(runar.CheckSig(sellerSig, c.Seller))
+    runar.Assert(runar.CheckSig(arbiterSig, c.Arbiter))
 }
 
-func (c *Escrow) ReleaseByArbiter(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Arbiter))
-}
-
-func (c *Escrow) RefundToBuyer(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Buyer))
-}
-
-func (c *Escrow) RefundByArbiter(sig runar.Sig) {
-    runar.Assert(runar.CheckSig(sig, c.Arbiter))
+func (c *Escrow) Refund(buyerSig runar.Sig, arbiterSig runar.Sig) {
+    runar.Assert(runar.CheckSig(buyerSig, c.Buyer))
+    runar.Assert(runar.CheckSig(arbiterSig, c.Arbiter))
 }
 ```
+
+Each path needs two signatures, so no single party can spend alone. The contract does not enforce who is paid. The three keys must be distinct and independently controlled; the contract does not check it. There is no timeout: if the arbiter's key is lost, or the other parties refuse to sign, the funds stay locked.
 
 ### Auction
 
@@ -643,7 +644,7 @@ func (c *Auction) Bid(bidder runar.PubKey, bidAmount int64) {
     runar.Assert(bidAmount > c.HighestBid)
     // The bid must be paid into the pot (continuation = prior pot + bid).
     runar.Assert(runar.ContinuationAmount() >= runar.ExtractAmount(c.TxPreimage)+bidAmount)
-    runar.Assert(runar.ExtractLocktime(c.TxPreimage) < c.Deadline)
+    // No deadline check: nLockTime is a not-before only, so "bid before T" cannot be enforced.
 
     c.HighestBidder = bidder
     c.HighestBid = bidAmount
@@ -653,6 +654,8 @@ func (c *Auction) Close(sig runar.Sig) {
     runar.Assert(runar.CheckSig(sig, c.Auctioneer))
     runar.Assert(runar.ExtractLocktime(c.TxPreimage) >= c.Deadline)
     runar.Assert(runar.ExtractLocktime(c.TxPreimage) < 500000000)
+    // Without a non-final sequence consensus ignores nLockTime.
+    runar.Assert(runar.ExtractSequence(c.TxPreimage) != 4294967295)
 }
 ```
 
@@ -691,10 +694,14 @@ type CovenantVault struct {
     MinAmount int64       `runar:"readonly"`
 }
 
-func (c *CovenantVault) Spend(sig runar.Sig, amount int64, txPreimage runar.SigHashPreimage) {
+func (c *CovenantVault) Spend(sig runar.Sig, txPreimage runar.SigHashPreimage) {
     runar.Assert(runar.CheckSig(sig, c.Owner))
     runar.Assert(runar.CheckPreimage(txPreimage))
-    runar.Assert(amount >= c.MinAmount)
+
+    // The only allowed output: MinAmount satoshis to Recipient.
+    p2pkhScript := runar.Cat(runar.Cat(runar.HexToBytes("1976a914"), c.Recipient), runar.HexToBytes("88ac"))
+    expectedOutput := runar.Cat(runar.Num2Bin(c.MinAmount, 8), p2pkhScript)
+    runar.Assert(runar.Hash256(expectedOutput) == runar.ExtractOutputHash(txPreimage))
 }
 ```
 
@@ -709,7 +716,7 @@ type FungibleToken struct {
     runar.StatefulSmartContract
     Owner   runar.PubKey      `runar:""`
     Balance int64
-    TokenId runar.ByteString  `runar:"readonly"`
+    TokenId runar.ByteString  `runar:"readonly,embedAlways"`
 }
 
 func (c *FungibleToken) Transfer(sig runar.Sig, to runar.PubKey, amount int64, outputSatoshis int64) {
@@ -726,12 +733,9 @@ func (c *FungibleToken) Send(sig runar.Sig, to runar.PubKey, outputSatoshis int6
     c.AddOutput(outputSatoshis, to, c.Balance)
 }
 
-func (c *FungibleToken) Merge(sig runar.Sig, totalBalance int64, outputSatoshis int64) {
-    runar.Assert(runar.CheckSig(sig, c.Owner))
-    runar.Assert(totalBalance >= c.Balance)
-    c.AddOutput(outputSatoshis, c.Owner, totalBalance)
-}
 ```
+
+`merge` is left out of this snippet: it must authenticate the other input's balance against its parent transaction, and a balance passed as a plain argument can be any number. The [`token-ft` example](../../examples/go/token-ft/FungibleTokenExample.runar.go) does this through the companion's parent transaction. Supply is not fixed either: the constructor is permissionless and nothing binds a UTXO to a genesis transaction. The `embedAlways` tag option keeps the unread `tokenId` in the locking script.
 
 ### SimpleNFT
 
@@ -743,8 +747,8 @@ import runar "github.com/icellan/runar/packages/runar-go"
 type SimpleNFT struct {
     runar.StatefulSmartContract
     Owner    runar.PubKey     `runar:""`
-    TokenId  runar.ByteString `runar:"readonly"`
-    Metadata runar.ByteString `runar:"readonly"`
+    TokenId  runar.ByteString `runar:"readonly,embedAlways"`
+    Metadata runar.ByteString `runar:"readonly,embedAlways"`
 }
 
 func (c *SimpleNFT) Transfer(sig runar.Sig, newOwner runar.PubKey, outputSatoshis int64) {
@@ -768,7 +772,7 @@ Go uses PascalCase for exported identifiers. The parser converts to camelCase fo
 | `PubKeyHash` (field) | `pubKeyHash` (property) |
 | `HighestBidder` (field) | `highestBidder` (property) |
 | `Unlock` (method) | `unlock` (method) |
-| `ReleaseBySeller` (method) | `releaseBySeller` (method) |
+| `Release` (method) | `release` (method) |
 
 Unexported identifiers (lowercase first letter) are kept as-is.
 
@@ -783,4 +787,4 @@ The constructor is auto-generated from the struct fields. The parser creates a c
 2. Calls `super(...)` with all parameters.
 3. Assigns each parameter to the corresponding property.
 
-Properties with defaults (set via the `init()` method) are excluded from the constructor parameters. There is no explicit constructor syntax in the Go format.
+Properties with defaults (set via the `init()` method) are excluded from the constructor parameters. There is no explicit constructor syntax in the Go format. A method named `Constructor` (or `constructor`) is refused: its Rúnar name is the reserved name of the constructor.

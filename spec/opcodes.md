@@ -84,7 +84,7 @@ Means: `b` is on top, `a` is below it. The operation consumes both and pushes `a
 | `0x67` | `OP_ELSE` | `( -- )` | Execute if the preceding OP_IF/OP_NOTIF was not taken |
 | `0x68` | `OP_ENDIF` | `( -- )` | End conditional block |
 | `0x69` | `OP_VERIFY` | `(cond -- )` | Fail script if top is falsy; otherwise remove top |
-| `0x6a` | `OP_RETURN` | `( -- )` | Mark transaction output as unspendable. Immediately fails script |
+| `0x6a` | `OP_RETURN` | `( -- )` | Ends script execution. It does not fail the script by itself: success is decided by the top stack item at that point. Inside an `OP_IF` branch the conditional must still be closed by `OP_ENDIF`, or the script fails. Stateful locking scripts place their state after it |
 
 ### 3.1 Rúnar Mapping
 
@@ -301,7 +301,7 @@ Rúnar selects the appropriate opcode based on the operand types determined duri
 | `hash256(data)` | `OP_HASH256` |
 | `checkSig(sig, pubKey)` | `OP_CHECKSIG` |
 | `assert(checkSig(...))` | `OP_CHECKSIGVERIFY` (fused) |
-| `checkMultiSig(sigs, pubKeys)` | `OP_CHECKMULTISIG` |
+| `checkMultiSig(sigs, pubKeys)` | `OP_CHECKMULTISIG` (each entry of `pubKeys` counts as a separate key, also when two entries are the same) |
 
 ### 7.2 OP_CHECKSIG Details
 
@@ -419,12 +419,6 @@ The **OP_PUSH_TX** pattern is not a single opcode but a technique using existing
 3. The locking script uses a known public key and constructs a signature that signs the same sighash.
 4. `OP_CHECKSIG` verifies the signature, which implicitly verifies the preimage is correct.
 
-Alternatively (more commonly in BSV):
-
-1. The preimage is provided.
-2. The contract hashes it with `OP_SHA256` and checks that the sighash matches.
-3. The contract then parses the preimage to extract transaction data (outputs, amounts, etc.).
-
 ### 11.2 Preimage Structure (BIP143 / BSV Sighash)
 
 The sighash preimage for BSV (with SIGHASH_FORKID) has this structure:
@@ -478,10 +472,10 @@ All EC operations are built on secp256k1 field arithmetic over `F_p` where `p = 
 | `ecNegate(p)` | `OP_SPLIT` (extract y), `PUSH p`, `OP_SWAP`, `OP_SUB` | ~1.1 KB |
 | `ecOnCurve(p)` | Range-check `x < p`, `y < p`, then compute `y^2` and `x^3 + 7` and compare mod p | ~800 B |
 | `ecModReduce(v, m)` | `OP_MOD` with negative correction | ~10 B |
-| `ecEncodeCompressed(p)` | Extract x, compute parity of y, prefix with 02/03 | ~20 B |
+| `ecEncodeCompressed(p)` | Verify `x < p`, `y < p` on a copy, extract x, compute parity of y, prefix with 02/03 | ~570 B |
 | `ecMakePoint(x, y)` | `OP_NUM2BIN` (32 bytes each), `OP_CAT` | ~550 B |
-| `ecPointX(p)` | `PUSH 0`, `PUSH 32`, `OP_SPLIT`, `OP_DROP`, `OP_BIN2NUM` | ~240 B |
-| `ecPointY(p)` | `PUSH 32`, `OP_SPLIT`, `OP_NIP`, `OP_BIN2NUM` | ~240 B |
+| `ecPointX(p)` | `PUSH 32`, `OP_SPLIT`, decode both halves, verify `x < p`, `y < p`, `OP_DROP` | ~550 B |
+| `ecPointY(p)` | `PUSH 32`, `OP_SPLIT`, decode both halves, verify `x < p`, `y < p`, `OP_NIP` | ~550 B |
 
 ### 12.3 Jacobian Coordinate Optimization
 
@@ -491,9 +485,10 @@ The loop runs **257** iterations, not 256, because the ladder multiplies `k + 3n
 
 ---
 
-## 13. Chronicle Extensions (Future)
+## 13. Chronicle Opcode Policy and Possible Extensions
 
-The following notes document potential future opcodes or extensions that may be available on Chronicle (BSV-derived chains) but are **not part of BSV consensus as of this specification**.
+Section 13.1 describes the policy Rúnar compiles for today. Section 13.2 lists opcodes that are only proposals and are
+**not part of BSV consensus as of this specification**.
 
 ### 13.1 Chronicle, not pre-Genesis BSV
 
@@ -585,7 +580,7 @@ Rúnar's IR is designed to be opcode-agnostic at the ANF level. The `check_preim
 | `ecNegate(p)` | `OP_SPLIT`, `OP_SUB` | — |
 | `ecOnCurve(p)` | Synthesized (field arithmetic) | — |
 | `ecModReduce(v, m)` | `OP_MOD`, `OP_ADD`, `OP_MOD` | — |
-| `ecEncodeCompressed(p)` | `OP_SPLIT`, `OP_MOD`, `OP_CAT` | — |
+| `ecEncodeCompressed(p)` | `OP_LESSTHAN`, `OP_VERIFY`, `OP_SPLIT`, `OP_MOD`, `OP_CAT` | — |
 | `ecMakePoint(x, y)` | `OP_NUM2BIN`, `OP_CAT` | — |
-| `ecPointX(p)` | `OP_SPLIT`, `OP_DROP`, `OP_BIN2NUM` | — |
-| `ecPointY(p)` | `OP_SPLIT`, `OP_NIP`, `OP_BIN2NUM` | — |
+| `ecPointX(p)` | `OP_SPLIT`, `OP_BIN2NUM`, `OP_LESSTHAN`, `OP_VERIFY`, `OP_DROP` | — |
+| `ecPointY(p)` | `OP_SPLIT`, `OP_BIN2NUM`, `OP_LESSTHAN`, `OP_VERIFY`, `OP_NIP` | — |

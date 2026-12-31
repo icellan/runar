@@ -9,14 +9,14 @@ import (
 )
 
 // X-0007: a lone carriage return (\r not followed by \n) is refused on the
-// .runar.ts/.sol/.move/.rs/.zig/.rb/.java surfaces by ParseSource, before any
-// tokenizer runs, with the diagnostic every tier shares. Line = 1 + the LFs
+// .runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go surfaces by ParseSource, before any
+// tokenizer runs (.runar.go since F-0263), with the diagnostic every tier shares. Line = 1 + the LFs
 // before the CR; column = 1 + the UTF-8 bytes since the last LF.
 //
-// What this proves: the guard fires for each of those seven surfaces (and for
+// What this proves: the guard fires for each of those eight surfaces (and for
 // no file name, which means .runar.ts), reports the first lone CR at the right
-// position, and stays silent on CRLF, on .runar.go and .runar.py (out of scope:
-// N-439/N-440 and X-0006) and on an unknown extension.
+// position, and stays silent on CRLF, on .runar.py (X-0006: a line break there)
+// and on an unknown extension.
 // What it does NOT prove: end-to-end compiles or the other tiers (see
 // conformance/negatives/x0007-lone-cr-parity.test.ts), or the per-format Parse*
 // functions called directly instead of through ParseSource.
@@ -25,7 +25,7 @@ func x0007Msg(line, col int) string {
 	return fmt.Sprintf(`lone carriage return (\r not followed by \n) at line %d, column %d is not allowed in a source file; use \n or \r\n line endings`, line, col)
 }
 
-var x0007Exts = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"}
+var x0007Exts = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go"}
 
 func TestX0007LoneCrRefused(t *testing.T) {
 	type tc struct {
@@ -37,6 +37,8 @@ func TestX0007LoneCrRefused(t *testing.T) {
 		{"X.runar.move", "// é\r", 1, 6},
 		{"X.runar.java", "x\r\r\ny\r", 1, 2},
 		{"", "// c\rclass X {}", 1, 5},
+		// F-0263: inside a backtick string too, where Go discards the CR.
+		{"X.runar.go", "package p\nvar x = `a\rb`", 2, 11},
 	}
 	for _, ext := range x0007Exts {
 		cases = append(cases, tc{"X" + ext, "\r", 1, 1}, tc{"X" + ext, "a // c\rb", 1, 7}, tc{"X" + strings.ToUpper(ext), "a\rb", 1, 2})
@@ -53,7 +55,6 @@ func TestX0007LoneCrRefused(t *testing.T) {
 func TestX0007GuardSilent(t *testing.T) {
 	type tc struct{ file, src string }
 	cases := []tc{
-		{"X.runar.go", "a // c\rb"},
 		{"X.runar.py", "a  # c\rb"},
 		{"X.txt", "\r"},
 	}
@@ -70,7 +71,8 @@ func TestX0007GuardSilent(t *testing.T) {
 }
 
 // TestX0007DirectEntriesRefuse: the exported per-format parsers (Parse,
-// ParseSolidity, ParseMove, ParseRustMacro, ParseRuby, ParseZig, ParseJava)
+// ParseSolidity, ParseMove, ParseRustMacro, ParseRuby, ParseZig, ParseJava,
+// ParseGoContract)
 // carry the lone-CR guard too, as they carry the size guard (F-177). Called
 // directly on each format's P2PKH with `  // c\r` (`  # c\r` for .rb) in place
 // of the line break between the hash160 assert and the checkSig assert, each
@@ -89,6 +91,7 @@ func TestX0007DirectEntriesRefuse(t *testing.T) {
 		{"zig/p2pkh/P2PKH.runar.zig", "//", ParseZig},
 		{"ruby/p2pkh/P2PKH.runar.rb", "#", ParseRuby},
 		{"java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java", "//", ParseJava},
+		{"go/p2pkh/P2PKH.runar.go", "//", ParseGoContract},
 	}
 	for _, e := range entries {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", e.rel))

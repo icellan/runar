@@ -97,16 +97,28 @@ const SRC = `
   }
 `;
 
-// tag is non-trivial so its 3-byte script push is larger than the 1-byte OP_0
-// placeholder — this expansion shifts method index 1's OP_CODESEPARATOR.
+// A contract that writes state has one separator, at byte 1, before every
+// constructor slot. Without mutable fields each method has its own, so method
+// index 1's comes after the `tag` slot of method index 0 (F-1198).
+const TWO_SEPARATORS = `
+  class TwoSeparators extends StatefulSmartContract {
+    readonly tag: bigint;
+    constructor(tag: bigint) { super(tag); this.tag = tag; }
+    public one(x: bigint): void { assert(x === this.tag); }
+    public two(x: bigint): void { assert(x === this.tag + 1n); }
+  }
+`;
+
+// tag's 3-byte push is larger than the 1-byte OP_0 placeholder, so it moves
+// every byte after the slot.
 const TAG = 500n;
 const COUNT = 10n;
 
-async function deployRestorable() {
-  const artifact = compileSource(SRC, 'Restorable.runar.ts');
+async function deployRestorable(source = SRC, args = [TAG, COUNT]) {
+  const artifact = compileSource(source, 'Restorable.runar.ts');
   const provider = new MockProvider('testnet');
   const { signer } = await setupWallet(provider, SIGNER_KEY, 500_000);
-  const contract = new RunarContract(artifact, [TAG, COUNT]);
+  const contract = new RunarContract(artifact, args);
   await contract.deploy(provider, signer, {});
   const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
   const out = deployTx.outputs[0]!;
@@ -116,39 +128,41 @@ async function deployRestorable() {
     satoshis: out.satoshis!,
     script: out.lockingScript.toHex(),
   };
-  // M-1: `utxo.txid` is the deploy tx's REAL txid, whereas `broadcast()`
-  // registered the deploy tx's outputs under MockProvider's deterministic
-  // FAKE txid — so the outpoint the restored contract spends was unknown to
-  // the provider, and the call broadcast below skipped both value
-  // conservation and the fee floor. Register it explicitly so the broadcast
-  // is actually validated, not merely acked.
+  // M-1: the provider validates the call broadcast below (script, value
+  // conservation, fee floor) only when it knows this outpoint. `broadcast()`
+  // registers the deploy tx's outputs under their real txid; this line does not
+  // depend on that.
   provider.addUtxo('restored-contract', utxo);
   return { artifact, provider, signer, deployTx, utxo };
 }
 
 describe('#132 — computeOpPushTxWithCodeSep byte-walks the real code script', () => {
   it('OP_PUSH_TX offset is independent of constructorArgs when _codeScript is set', async () => {
-    const { artifact, provider, signer, deployTx, utxo } = await deployRestorable();
-
-    // A real spending tx for method index 1 (bumpTwo) to feed the preimage.
-    const txSource = RunarContract.fromUtxo(artifact, utxo);
-    txSource.connect(provider, signer);
-    await txSource.call('bumpTwo', [], provider, signer);
-    const spendTx = Transaction.fromHex(provider.getBroadcastedTxs().at(-1)!);
+    const { artifact, deployTx, utxo } = await deployRestorable(TWO_SEPARATORS, [TAG]);
 
     // Contract A: real restored args (paramIndex 0 = tag = 500n).
     const contractReal = RunarContract.fromUtxo(artifact, utxo);
     // Contract B: same real _codeScript, but forced placeholder args, exactly
-    // the pre-#119 restore condition. adjustCodeSepOffset would compute a zero
-    // shift for the tag slot and pick the wrong OP_CODESEPARATOR offset.
+    // the pre-#119 restore condition.
     const contractPlaceholder = RunarContract.fromUtxo(artifact, utxo);
-    (contractPlaceholder as unknown as { constructorArgs: unknown[] }).constructorArgs = [0n, 0n];
+    (contractPlaceholder as unknown as { constructorArgs: unknown[] }).constructorArgs = [0n];
 
-    const real = contractReal.computeOpPushTxWithCodeSep(spendTx, 0, utxo.script, utxo.satoshis, 1);
-    const placeholder = contractPlaceholder.computeOpPushTxWithCodeSep(spendTx, 0, utxo.script, utxo.satoshis, 1);
+    // Precondition: the args decide what the template path answers, and only the
+    // real ones give the separator's true offset.
+    type Adjust = { adjustCodeSepOffset(base: number): number };
+    const template = artifact.codeSeparatorIndices![1]!;
+    const offset = (contractReal as unknown as Adjust).adjustCodeSepOffset(template);
+    expect((contractPlaceholder as unknown as Adjust).adjustCodeSepOffset(template)).not.toBe(offset);
+    expect(utxo.script.slice(offset * 2, offset * 2 + 2)).toBe('ab');
+
+    // Any transaction will do: only the scriptCode part of the preimage matters.
+    const real = contractReal.computeOpPushTxWithCodeSep(deployTx, 0, utxo.script, utxo.satoshis, 1);
+    const placeholder = contractPlaceholder.computeOpPushTxWithCodeSep(deployTx, 0, utxo.script, utxo.satoshis, 1);
 
     // The BIP-143 preimage embeds the scriptCode trimmed at the codesep offset,
     // so equal preimages <=> equal offsets <=> offset independent of the args.
+    expect(real.preimageHex).toContain(utxo.script.slice((offset + 1) * 2));
+    expect(real.preimageHex).not.toContain(utxo.script.slice(offset * 2));
     expect(placeholder.preimageHex).toBe(real.preimageHex);
     expect(placeholder.sigHex).toBe(real.sigHex);
   });

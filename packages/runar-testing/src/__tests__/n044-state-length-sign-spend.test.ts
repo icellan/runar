@@ -247,14 +247,14 @@ for (const tier of TIERS) {
           expect(a.accepted, `annotate must be accepted: ${a.error}`).toBe(true);
           const w = await call(s, 'withdraw', [null], OWNER);
           expect(w.accepted, `owner's withdraw must be accepted: ${w.error}`).toBe(true);
-          expect(s.contract.state).toEqual({ memo: memoOf(len), owner: OWNER.pubKey, balance: BALANCE });
+          expect(s.contract.state).toEqual({ memo: memoOf(len), owner: OWNER.pubKey, balance: BALANCE, _spentOutpointHash: expect.any(String) });
         }, 120_000);
       }
 
       // The state section after OP_RETURN for memo = 'ab'.repeat(10):
-      // <frame(memo)> || owner(33) || balance(8 LE).
+      // <frame(memo)> || owner(33) || balance(8 LE) || _spentOutpointHash(32).
       const MEMO10 = 'ab'.repeat(10);
-      const tail = OWNER.pubKey + 'e803000000000000';
+      const tail = OWNER.pubKey + 'e803000000000000' + '00'.repeat(32);
       const withState = (sdk: string, state: string) => sdk.slice(0, findLastOpReturn(sdk) + 2) + state;
 
       it('a well-formed 0x4e (PUSHDATA4) frame is read -> owner withdraw ACCEPTED', async () => {

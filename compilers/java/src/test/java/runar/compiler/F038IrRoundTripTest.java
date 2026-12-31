@@ -72,6 +72,36 @@ class F038IrRoundTripTest {
         assertEquals("StatefulSmartContract", stringField(rt.viaIr, "parentClass"));
     }
 
+    /**
+     * F-0631: an add_raw_output is legal only in a StatefulSmartContract, so
+     * the class is proven even when the IR omits parentClass. RawPay has no
+     * mutable property, so nothing but parentClass tells the artifact writer it
+     * is stateful. The SDK spend is in conformance/ir-roundtrip.
+     */
+    @Test
+    void irWithoutParentClassKeepsAProvenStatefulClass() throws IOException {
+        RoundTrip rt = roundTrip(repo().resolve("conformance/ir-roundtrip/RawPay.runar.ts"));
+        String stripped = rt.ir.replaceFirst("\"parentClass\"\\s*:\\s*\"StatefulSmartContract\"\\s*,", "");
+        assertTrue(!stripped.contains("parentClass"), stripped);
+        Path dir = Files.createTempDirectory("f0631-java");
+        Path irFile = dir.resolve("p.ir.json");
+        Path out = dir.resolve("out.json");
+        try {
+            Files.writeString(irFile, stripped);
+            Result r = runCli("--ir", irFile.toString(), "--emit-artifact", out.toString());
+            assertEquals(0, r.exit, r.stderr);
+            String artifact = Files.readString(out);
+            assertEquals("StatefulSmartContract", stringField(artifact, "parentClass"));
+            assertEquals(stringField(rt.direct, "script"), stringField(artifact, "script"));
+            assertTrue(artifact.contains("\"isTerminal\""), "claim lost isTerminal");
+            assertTrue(artifact.contains("\"anf\""), "the --ir artifact has no anf");
+        } finally {
+            Files.deleteIfExists(irFile);
+            Files.deleteIfExists(out);
+            Files.deleteIfExists(dir);
+        }
+    }
+
     // -- loader validation (shared diagnostics) -------------------------------
 
     private static final String CONTROL = """

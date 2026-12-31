@@ -4,14 +4,14 @@
  * profile, which only the implementation enforces.
  *
  * What the code does: merge walks `otherParentTx` (the companion's parent
- * transaction) to its output 0. Before the walk it asserts that the parent has
- * 1 to 3 inputs (`inCount >= 1`, `inCount <= 3`) and, for each input it skips,
- * that the unlocking-script length byte is below 253 (`sl < 253`, a one-byte
- * varint). A parent with 0 or more than 3 inputs, or with an unlocking script of
- * 253 bytes or more in any input, fails the walk and the merge cannot be spent.
+ * transaction) to the companion output. It asserts that this is output 0 or 1,
+ * that the parent has 1 to 3 inputs (`inCount >= 1`, `inCount <= 3`) and, for
+ * each input it skips, that the unlocking-script length is one byte or 0xfd +
+ * LE16 (`sl <= 253`; F-0229 raised the limit from 252 to 65535 bytes). Any other
+ * parent fails the walk and the merge cannot be spent.
  *
  * Proves: (1) the TypeScript merge body still asserts exactly that profile
- * (inCount in 1..3 and three per-input `sl < 253` bounds), so the documented
+ * (inCount in 1..3 and three per-input `sl <= 253` bounds), so the documented
  * numbers match the code; (2) the merge reference in the TypeScript, Solidity-like
  * and Zig sources states the supported parent input-count range and the
  * unlocking-script size limit.
@@ -49,15 +49,17 @@ const SOURCES = [
 ];
 
 describe('F-1016: FungibleToken merge documents the supported parent profile', () => {
-  it('the TypeScript merge body asserts 1..3 parent inputs and a per-input script length below 253', () => {
+  it('the TypeScript merge body asserts 1..3 parent inputs and a per-input script length varint of at most 0xfd', () => {
     const src = read(SOURCES[0]!);
     const merge = src.slice(src.indexOf('public merge('));
     expect(merge).toMatch(/assert\(inCount >= 1n\)/);
     expect(merge).toMatch(/assert\(inCount <= 3n\)/);
-    expect(merge.match(/assert\(sl < 253n\)/g)).toHaveLength(3);
+    expect(merge.match(/assert\(sl <= 253n\)/g)).toHaveLength(3);
+    expect(merge.match(/assert\(sl >= 253n\)/g)).toHaveLength(3);
+    expect(merge).toMatch(/assert\(companionVout <= 1n\)/);
   });
 
-  // The same limits hold in every port: each walks the parent with inCount 1..3 and sl < 253.
+  // The same limits hold in every port: each walks the parent with inCount 1..3 and sl <= 253.
   for (const [path, lang] of [
     ['examples/go/token-ft/FungibleTokenExample.runar.go', 'go'],
     ['examples/rust/token-ft/FungibleTokenExample.runar.rs', 'rs'],
@@ -65,11 +67,12 @@ describe('F-1016: FungibleToken merge documents the supported parent profile', (
     ['examples/ruby/token-ft/FungibleTokenExample.runar.rb', 'rb'],
     ['examples/move/token-ft/FungibleTokenExample.runar.move', 'move'],
   ] as const) {
-    it(`${path}: the walk asserts the documented 1..3 / < 253 bounds (${lang})`, () => {
+    it(`${path}: the walk asserts the documented 1..3 / <= 253 bounds (${lang})`, () => {
       const src = read(path);
       expect(src).toMatch(/inCount\b[^\n]*>=[^\n]*\b1\b|in_count\b[^\n]*>=[^\n]*\b1\b|InCount\b[^\n]*>=[^\n]*\b1\b/);
       expect(src).toMatch(/(inCount|in_count|InCount)\b[^\n]*<=[^\n]*\b3\b/);
-      expect(src.match(/\b(sl|script_len|sl_)\b[^\n]*<[^\n]*\b253\b|\b(sl|slen)\b[^\n]*<[^\n]*253/g)?.length ?? 0).toBeGreaterThanOrEqual(1);
+      expect(src.match(/\bsl\b[^\n]*<=[^\n]*\b253\b/g)).toHaveLength(3);
+      expect(src.match(/\bsl\b[^\n]*>=[^\n]*\b253\b/g)).toHaveLength(3);
     });
   }
 
@@ -77,16 +80,26 @@ describe('F-1016: FungibleToken merge documents the supported parent profile', (
     const src = read('examples/java/src/main/java/runar/examples/token-ft/FungibleTokenExample.runar.java');
     expect(src).toMatch(/inCount\.ge\(Bigint\.ONE\)/);
     expect(src).toMatch(/inCount\.le\(Bigint\.of\(3\)\)/);
-    expect(src.match(/sl\.lt\(Bigint\.of\(253\)\)/g)).toHaveLength(3);
+    expect(src.match(/sl\.le\(Bigint\.of\(253\)\)/g)).toHaveLength(3);
   });
 
   for (const path of SOURCES) {
     it(`${path}: merge reference states the profile`, () => {
       const text = normalize(read(path));
       expect(text).toMatch(
-        /supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes/,
+        /supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes/,
       );
       expect(text).toMatch(/any other parent fails the walk/);
+    });
+  }
+
+  // h11 review: only the TypeScript source and the library copy stated these.
+  for (const path of [...SOURCES, 'packages/runar-lang/src/tokens/fungible.ts']) {
+    it(`${path}: states the limits of the walk and that origin is not checked`, () => {
+      const text = normalize(read(path)).replace(/[`*]|\{@code (\w+)\}/g, '$1');
+      expect(text).toMatch(/a companion in output 1 needs an output 0 with a script of 253 to 65535 bytes/);
+      expect(text).toMatch(/In both cases send the token to yourself first/);
+      expect(text).toMatch(/Anyone can deploy this script with any token ?id and any balance/i);
     });
   }
 });

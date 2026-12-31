@@ -81,7 +81,7 @@ describe('PropertyShadow — compiled script on the Spend engine', () => {
   it('bump(9) with target 10, count 4 is ACCEPTED and commits count 13 (pre-fix: 18)', async () => {
     const v = await spend(10n, 4n, 9n);
     expect(v.ok, v.error).toBe(true);
-    expect(v.state).toEqual({ count: 13n });
+    expect(v.state).toEqual({ count: 13n, _spentOutpointHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
   it('bump(5) with target 10 is REJECTED (the pre-fix script accepted it)', async () => {

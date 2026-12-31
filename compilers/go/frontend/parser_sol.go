@@ -482,8 +482,9 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 		p.match(solTokSemicolon)
 	}
 
-	// Skip import statements
+	// F-0424: an import is refused. The compilers do not read the file it names.
 	for p.checkIdent("import") {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, p.peek().line, p.peek().col))
 		for !p.check(solTokSemicolon) && !p.check(solTokEOF) {
 			p.advance()
 		}
@@ -521,6 +522,10 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 			method := p.parseFunction()
 			methods = append(methods, method)
 		} else if p.checkIdent("constructor") {
+			if constructor != nil {
+				loc := p.loc()
+				p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+			}
 			ctor := p.parseSolConstructor(properties)
 			constructor = &ctor
 		} else {
@@ -533,6 +538,9 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 	}
 
 	p.expect(solTokRBrace)
+	if t := p.peek(); t.kind != solTokEOF {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, t.line, t.col))
+	}
 
 	if constructor == nil {
 		// Only non-initialized properties become constructor params
@@ -750,11 +758,16 @@ func (p *solParser) parseSolConstructor(properties []PropertyNode) MethodNode {
 	// Process body statements: rename _-prefixed identifiers and convert bare
 	// identifier assignments to property access (e.g., pubKeyHash = _pk →
 	// this.pubKeyHash = pk) to match validator expectations
+	// A local hides the property of the same name from its declaration on.
+	locals := make(map[string]bool)
 	for _, stmt := range body {
+		if decl, ok := stmt.(VariableDeclStmt); ok {
+			locals[decl.Name] = true
+		}
 		fixed := solRenameIdentifiersInStmt(stmt, renameMap)
 		// Convert bare identifier assignments targeting a property name to PropertyAccessExpr
 		if assign, ok := fixed.(AssignmentStmt); ok {
-			if ident, ok := assign.Target.(Identifier); ok && propNames[ident.Name] {
+			if ident, ok := assign.Target.(Identifier); ok && propNames[ident.Name] && !locals[ident.Name] {
 				assign.Target = PropertyAccessExpr{Property: ident.Name}
 				fixed = assign
 			}
@@ -1020,6 +1033,7 @@ func (p *solParser) parseFunction() MethodNode {
 	// native spelling of the `@sighash` directive; FLAGS must be identifiers
 	// separated by `|`, any other token makes the spelling malformed.
 	visibility := "private"
+	sawVisibility := false
 	var sighashSpecs []*string
 	var pendingRet TypeNode
 	for p.checkIdent("public") || p.checkIdent("private") || p.checkIdent("external") ||
@@ -1031,8 +1045,15 @@ func (p *solParser) parseFunction() MethodNode {
 			sighashSpecs = append(sighashSpecs, p.parseSighashFlagTokens())
 			continue
 		}
-		if tok.value == "public" || tok.value == "external" {
-			visibility = "public"
+		switch tok.value {
+		case "public", "external", "private", "internal":
+			if sawVisibility {
+				p.errors = append(p.errors, lexDiag(SolSecondVisibilityMsg, p.fileName, tok.line, tok.col))
+			}
+			sawVisibility = true
+			if tok.value == "public" || tok.value == "external" {
+				visibility = "public"
+			}
 		}
 		// Skip 'returns (Type)' clause
 		if tok.value == "returns" {
@@ -1252,9 +1273,10 @@ func (p *solParser) parseSolRequire(loc SourceLocation) Statement {
 	p.expectIdent("require")
 	p.expect(solTokLParen)
 	expr := p.parseSolExpression()
-	// Skip optional error message parameter
-	if p.match(solTokComma) {
-		// Consume and discard error message
+	if p.check(solTokComma) {
+		p.errors = append(p.errors, lexDiag(SolRequireArgsMsg, p.fileName, p.peek().line, p.peek().col))
+	}
+	for p.match(solTokComma) {
 		p.parseSolExpression()
 	}
 	p.expect(solTokRParen)

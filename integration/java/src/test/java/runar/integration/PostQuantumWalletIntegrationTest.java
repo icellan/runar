@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import runar.integration.helpers.ContractCompiler;
+import runar.integration.helpers.HybridSpend;
 import runar.integration.helpers.IntegrationBase;
 import runar.integration.helpers.IntegrationWallet;
 import runar.integration.helpers.RpcProvider;
@@ -19,9 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * PostQuantumWallet integration test -- Hybrid ECDSA + WOTS+ contract.
- * Deploy-only coverage; the full two-pass WOTS spend flow requires raw
- * transaction construction (covered by Go {@code TestWOTS_ValidSpend}
- * and not yet wired through the Java SDK's generic {@code call()}).
+ * The two-pass spend is built by hand ({@link HybridSpend}); the SDK's
+ * generic {@code call()} cannot drive it.
  *
  * <p>Ported from {@code integration/python/test_post_quantum_wallet.py}.
  */
@@ -76,6 +76,16 @@ class PostQuantumWalletIntegrationTest extends IntegrationBase {
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 10_000L);
         assertNotNull(out.txid());
         assertEquals(64, out.txid().length());
+    }
+
+    @Test
+    @DisplayName("spend: the node accepts both signatures and rejects an ECDSA signature the WOTS+ key never authorised")
+    void unauthorisedEcdsaRejected() {
+        byte[] seed = new byte[32]; seed[0] = 0x42;
+        byte[] pubSeed = new byte[32]; pubSeed[0] = 0x01;
+        byte[][] kp = MockCrypto.wotsKeygenDeterministic(seed, pubSeed);
+        HybridSpend.assertOnlyChangeRejected(
+            rpc, SOURCE, kp[1], msg -> MockCrypto.wotsSign(msg, kp[0], pubSeed));
     }
 
     @Test

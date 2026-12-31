@@ -42,6 +42,7 @@ RabinSig RabinPubKey
 
 - Represents arbitrary-precision integers.
 - Encoded as Bitcoin Script numbers (little-endian, sign-magnitude, minimal encoding).
+- All Bitcoin Script numbers are little-endian (sign-magnitude), and hex of contract bytes is in Script order: the number `256n` is `0001`, not `0100`. This rule is about numbers. Fixed-format values keep their own order; a `Point`, for example, is big-endian `x` then `y`.
 - Script numbers in BSV have a configurable maximum size; by default the consensus limit is large (post-Genesis BSV removed the 4-byte restriction).
 - Supports arithmetic, comparison, and bitwise operations.
 
@@ -78,6 +79,7 @@ RabinSig RabinPubKey
 - No character encoding semantics -- purely binary data.
 - Constructed via `toByteString('hex...')`.
 - Supports concatenation (`+` operator maps to `OP_CAT`), slicing (via built-in functions `split(data, index)`, `left(data, len)`, `right(data, len)`, `substr(data, start, len)`), and length (`len()`).
+- `data[i]` reads the byte at index `i` as an unsigned `bigint`; the script fails when there is none. A byte cannot be assigned.
 
 ### 2.2 Domain Types
 
@@ -133,6 +135,10 @@ Two exceptions:
   standard `OP_DUP OP_HASH160 <pkh> OP_EQUALVERIFY OP_CHECKSIG` template. Any other
   use (`cat`, a comparison, an output, a state write, another built-in) makes the
   parameter gated at exactly 33 bytes. An unused `PubKey` parameter is not gated.
+
+  `asm()` with `in_arity` above 0 takes its operands by stack position, so any of
+  them may be a key: when the method, or a private helper it calls, contains one,
+  every `PubKey` parameter of the method is gated.
 
   The analysis is deliberately conservative (fail closed), so it gates some keys
   that only ever reach a signature check:
@@ -224,13 +230,19 @@ FixedArray<T, N>    where T : Type, N : positive integer literal
 |---|---|---|
 | Index read | `arr[i]` | `T` |
 | Index write | `arr[i] = val` | `void` |
-| Length | `arr.length` | `bigint` (compile-time constant) |
+
+There is no length operation. A `FixedArray` local or parameter is rejected, and the elements of an array returned by a
+private method cannot be read, so keep arrays in contract properties.
 
 #### Example
 
 ```typescript
-const keys: FixedArray<PubKey, 3> = [pk1, pk2, pk3];
-const first: PubKey = keys[0n];
+// inside a stateful contract (in a stateless one, declare `readonly limits`)
+limits: FixedArray<bigint, 3> = [10n, 20n, 30n];   // property
+
+public check(x: bigint) {
+  assert(x < this.limits[0n]);
+}
 ```
 
 ---
@@ -334,6 +346,15 @@ let result = checkSig(sig, pk);   // inferred: boolean
     e1 : ByteString    e2 : ByteString
     ─────────────────────────────────────
     e1 + e2 : ByteString
+
+                    Index
+    e : FixedArray<T, N>    i : bigint
+    ──────────────────────────────────
+    e[i] : T
+
+    e : ByteString    i : bigint
+    ────────────────────────────
+    e[i] : bigint
 ```
 
 ### 3.3 Overloaded `+` Operator
@@ -540,9 +561,10 @@ private method:
 extractAmount() needs a checked SigHashPreimage: its argument must be a SigHashPreimage parameter (one a public method must assert with checkPreimage()) or the implicit txPreimage of a StatefulSmartContract; any other value is not bound to the spending transaction, so every field an extractor reads from it is unverified
 ```
 
-`extractPrevOutputScript(index, script)` is not a preimage extractor: it takes
-an input index and a script, and checks the script against the implicit
-`txPreimage` itself.
+`extractPrevOutputScript(index, expectedHash)` is not a preimage extractor. It
+reads no input and no preimage: it asserts that a spender-supplied witness
+hashes to `expectedHash` and returns that witness. `index` only names the
+witness parameter (`spec/grammar.md`, "Intent intrinsics").
 
 **The IR path (D15).** `--ir` / `compileFromANF` skip validate and typecheck,
 so every tier's IR loader re-derives these rules from the ANF: a property
@@ -727,6 +749,12 @@ For each method:
   observes): the script commits only the values its `addOutput` calls carry,
   so the write never reaches the chain (docs/language-reference.md, "A state
   write after the last addOutput"). D18 is reported instead when both apply.
+- F-0163: in the same kind of method, refuse a path that declares an
+  `addRawOutput` / `addDataOutput` and reaches no `addOutput`: such an output
+  names no input, so two UTXOs of the contract could share that output list
+  (docs/language-reference.md, "An output list that names no input"). A
+  signature check does not exempt it, and neither does any sighash mode. D18 and
+  D27 are reported instead when they apply.
 - D26: in every public method (stateless or stateful), refuse a path that
   compares a locktime read (`extractLocktime` through locals, helper
   parameters and arithmetic; not `currentBlockHeight()`, which asserts its own
@@ -784,12 +812,20 @@ const h = helper(pk);  // OK: PubKey widens to ByteString
 ### 9.3 FixedArray
 
 ```typescript
-const arr: FixedArray<bigint, 3> = [1n, 2n, 3n];
-const sum: bigint = arr[0n] + arr[1n] + arr[2n];
+import { StatefulSmartContract, assert } from 'runar-lang';
+import type { FixedArray } from 'runar-lang';
 
-// Nested arrays:
-const matrix: FixedArray<FixedArray<bigint, 2>, 2> = [[1n, 2n], [3n, 4n]];
-const val: bigint = matrix[0n][1n];  // 2n
+export class Table extends StatefulSmartContract {
+  values: FixedArray<bigint, 3> = [1n, 2n, 3n];
+  grid: FixedArray<FixedArray<bigint, 2>, 2> = [[1n, 2n], [3n, 4n]];
+
+  constructor() { super(); }
+
+  public check(sum: bigint) {
+    assert(this.values[0n] + this.values[1n] + this.values[2n] === sum);
+    assert(this.grid[0n][1n] === 2n);
+  }
+}
 ```
 
 ### 9.4 Stateful Contract Types

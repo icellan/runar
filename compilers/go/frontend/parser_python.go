@@ -132,6 +132,9 @@ type pyParser struct {
 	pos      int
 	errors   []Diagnostic
 
+	// lastRelational is F-0916: the first `<`-class operator of the comparison parsed last.
+	lastRelational *pyToken
+
 	// nest is F-213 measure (A): parse nesting.
 	nest nestingCounter
 
@@ -203,10 +206,15 @@ func (p *pyParser) restoreLocals(saved map[string]bool) {
 	}
 }
 
+// pySelfLoopVariable is the F-0466 refusal of `for self in ...`.
+const pySelfLoopVariable = "'self' is the contract and cannot be a loop variable"
+
 // bindLocal (N-046) returns the statement for `name = init`: an assignment
 // when the method already bound name, otherwise a declaration.
 func (p *pyParser) bindLocal(name string, rawName string, typ TypeNode, init Expression, loc SourceLocation) Statement {
-	if p.declaredLocals[name] {
+	// F-0466: `self` is the receiver, never a local. Left as an assignment to a
+	// name nothing declares, it is refused by the type checker.
+	if rawName == "self" || p.declaredLocals[name] {
 		return AssignmentStmt{Target: Identifier{Name: name}, Value: init, SourceLocation: loc}
 	}
 	// F-0035: a block-local declaration that shadows a parameter is refused.
@@ -329,6 +337,12 @@ func (p *pyParser) tokenizeRaw(source string) []pyToken {
 				for i+2 < len(source) {
 					if source[i] == quote && source[i+1] == quote && source[i+2] == quote {
 						break
+					}
+					// F-0216: a backslash escapes the next character, so an
+					// escaped quote never closes the string (CPython).
+					if source[i] == '\\' {
+						i++
+						col++
 					}
 					if source[i] == '\n' {
 						line++
@@ -1061,6 +1075,9 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 	// Skip "from ... import ..." or "import ..." statements
 	for p.checkIdent("from") || p.checkIdent("import") {
 		for !p.check(pyTokNewline) && !p.check(pyTokEOF) {
+			if p.checkIdent("as") && p.pos+1 < len(p.tokens) && pyImportAliasRenames(p.tokens[p.pos-1].value, p.tokens[p.pos+1].value) {
+				p.addError(fmt.Sprintf("line %d: %s", p.peek().line, PyImportAliasMsg))
+			}
 			p.advance()
 		}
 		p.skipNewlines()
@@ -1100,13 +1117,17 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 			break
 		}
 
-		// Decorators: @public (any others make a private method). N-050: a
-		// method may carry several (`@public @staticmethod`), so read them all.
+		// Decorators: @public. N-050: a method may carry several (`@public
+		// @staticmethod`), so read them all. F-0425: any other one is refused,
+		// not dropped: a misspelled `@public` made the method private, so the
+		// script lost that spending path.
 		if p.check(pyTokAt) {
 			var decorators []string
+			var decoratorLocs []SourceLocation
 			var sighashSpecs []*string
 			for p.check(pyTokAt) {
 				p.advance()
+				decoratorLocs = append(decoratorLocs, p.loc())
 				decoratorTok := p.expect(pyTokIdent)
 				decorators = append(decorators, decoratorTok.value)
 				// N-093: `@public(sighash="FLAGS")` is the native spelling of
@@ -1148,9 +1169,18 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 				if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].value == "__init__" {
 					// N-303: the TS reference decides "constructor" from the
 					// name alone; decorators on __init__ are ignored.
+					if constructor != nil {
+						loc := p.loc()
+						p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+					}
 					ctor := p.parsePyConstructor(properties)
 					constructor = &ctor
 					continue
+				}
+				for i, d := range decorators {
+					if d != "public" && d != "staticmethod" && d != "classmethod" {
+						p.errors = append(p.errors, Diagnostic{Message: fmt.Sprintf("unsupported decorator @%s (expected @public)", d), Severity: SeverityError, Loc: &decoratorLocs[i]})
+					}
 				}
 				method := p.parsePyMethod(visibility)
 				sighashType, sighashErr := resolveNativeSighash(method.Name, visibility == "public", sighashSpecs)
@@ -1170,6 +1200,10 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 		if p.checkIdent("def") {
 			// Check if it's __init__
 			if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].value == "__init__" {
+				if constructor != nil {
+					loc := p.loc()
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				ctor := p.parsePyConstructor(properties)
 				constructor = &ctor
 			} else {
@@ -1745,6 +1779,10 @@ func (p *pyParser) parsePyFor(loc SourceLocation) Statement {
 	p.expectIdent("for")
 
 	varTok := p.expect(pyTokIdent)
+	if varTok.value == "self" {
+		varLoc := SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}
+		p.errors = append(p.errors, Diagnostic{Message: pySelfLoopVariable, Severity: SeverityError, Loc: &varLoc})
+	}
 	varName := p.idents.declare(varTok.value, pyConvertName(varTok.value))
 	// F-0428: Python keeps the loop variable bound after the loop; Rúnar
 	// scopes it to the body. A loop variable that names an existing local or
@@ -2030,10 +2068,52 @@ func (p *pyParser) parsePyBitwiseAnd() Expression {
 	return left
 }
 
+// noteRelational and noteEquality are F-0916. Python reads `a == b == c` as
+// `a == b and b == c`, with all comparison operators on one level; this parser
+// folds left over two levels. A second comparison operator in one
+// unparenthesised comparison is refused. Each runs before every token of its
+// loop.
+func (p *pyParser) noteRelational(first *pyToken) *pyToken {
+	t := p.peek()
+	switch t.kind {
+	case pyTokLt, pyTokLtEq, pyTokGt, pyTokGtEq:
+	default:
+		p.lastRelational = first
+		return first
+	}
+	if first != nil {
+		p.refuseChain(t)
+		return first
+	}
+	return &t
+}
+
+func (p *pyParser) noteEquality(count int) int {
+	rel := p.lastRelational
+	p.lastRelational = nil
+	t := p.peek()
+	isEq := t.kind == pyTokEqEq || t.kind == pyTokNotEq
+	if isEq && (count > 0 || rel != nil) {
+		p.refuseChain(t)
+	} else if count > 0 && rel != nil {
+		p.refuseChain(*rel)
+	}
+	if isEq {
+		count++
+	}
+	return count
+}
+
+func (p *pyParser) refuseChain(t pyToken) {
+	p.errors = append(p.errors, lexDiag(pyChainedComparisonMsg, p.fileName, t.line, t.col))
+}
+
 func (p *pyParser) parsePyEquality() Expression {
 	start := p.loc()
 	left := p.parsePyComparison()
+	count := 0
 	for {
+		count = p.noteEquality(count)
 		if p.match(pyTokEqEq) {
 			right := p.parsePyComparison()
 			left = BinaryExpr{Op: "===", Left: left, Right: right, SourceLocation: start} // Map == to ===
@@ -2050,7 +2130,9 @@ func (p *pyParser) parsePyEquality() Expression {
 func (p *pyParser) parsePyComparison() Expression {
 	start := p.loc()
 	left := p.parsePyShift()
+	var first *pyToken
 	for {
+		first = p.noteRelational(first)
 		if p.match(pyTokLt) {
 			right := p.parsePyShift()
 			left = BinaryExpr{Op: "<", Left: left, Right: right, SourceLocation: start}

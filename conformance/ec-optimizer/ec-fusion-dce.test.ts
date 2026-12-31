@@ -48,8 +48,12 @@ const FIXTURE = join(__dirname, 'EcFusionDce.runar.ts');
 // sha256 of the hex string every tier must emit, both fold modes.
 // PR B (#180/#213): re-pinned, +46 B (3816690 -> 3816736): the entry width gate on
 // the Point param `p` of the seven methods that take one (3 x 6 B + 4 x 7 B).
-const EXPECTED_HEX_SHA256 = 'f12041fc7ec190719729369979741a16c03f7881f679c3bd3cefa33311fba699';
-const EXPECTED_BYTES = 3816736;
+// F-0044: re-pinned, +2456 B (3816736 -> 3819192): the coordinate check in
+// 8 ecPointX / ecPointY calls (307 B each).
+// F-0225: re-pinned, -4 B (3819192 -> 3819188): the dead scalars of fusions that
+// a later sweep replaced.
+const EXPECTED_HEX_SHA256 = '3afc5d879a46a0771a5b0262946b1751f4d95891e1f2e69f058603ff0642876f';
+const EXPECTED_BYTES = 3819188;
 
 type FoldMode = 'fold-on' | 'fold-off';
 const FOLD_MODES: FoldMode[] = ['fold-on', 'fold-off'];

@@ -79,10 +79,10 @@ pub const TxOutput = struct {
 pub const DeployOptions = struct {
     satoshis: i64,
     change_address: ?[]const u8 = null,
-    /// Signer for the P2PKH funding inputs (issue #134). When the funding UTXOs
-    /// are owned by a different key than the connected deploy signer, set this so
-    /// the funding inputs are signed by their real owner. Defaults to the
-    /// connected signer (zero behaviour change).
+    /// The signer whose coins fund the deploy (issue #134). The SDK looks up the
+    /// funding UTXOs at this signer's address and signs those inputs with it.
+    /// `change_address` is then required: the SDK does not guess who gets the
+    /// change (F-0072). Defaults to the connected signer.
     funding_signer: ?@import("sdk_signer.zig").Signer = null,
     /// Builtins the caller accepts despite the compiler not claiming they are
     /// sound (R-062). Required — naming each one — when the artifact declares
@@ -95,7 +95,8 @@ pub const CallOptions = struct {
     satoshis: i64 = 0,
     change_address: ?[]const u8 = null,
     /// Override the public key (hex) whose hash160 is the covenant's `_changePKH`
-    /// (stateful methods). Defaults to the signer's public key. When
+    /// (stateful methods). Defaults to the signer's public key, or with
+    /// `funding_signer` to the key hash of `change_address`. When
     /// `change_address` is set it must be the P2PKH address of this key (N-426).
     change_pub_key: ?[]const u8 = null,
     new_state: ?[]const StateValue = null,
@@ -140,6 +141,12 @@ pub const CallOptions = struct {
     /// terminal P2PKH funding-input path as `funding_utxos`; the covenant's
     /// output assertions are untouched.
     fee_utxo: ?UTXO = null,
+    /// F-0071: a call with `terminal_outputs` has no change output, so all input
+    /// value above the outputs is miner fee. The call fails with
+    /// `error.TerminalFeeTooHigh` when that fee is above max(50,000 sats, 10 *
+    /// the fee estimate at the provider's rate, or at 100 sat/KB if that is
+    /// higher). Set this to pay such a fee on purpose.
+    allow_high_fee: bool = false,
     /// Additional contract UTXOs to include as inputs (e.g. `merge` on a
     /// fungible token spends two contract UTXOs into one). Each entry is
     /// unlocked with the same method + arg shape as the primary call;
@@ -167,11 +174,13 @@ pub const CallOptions = struct {
     /// or custom relative-locktime scenarios. Threaded through the non-terminal
     /// and terminal call-tx build sites.
     sequence: ?u32 = null,
-    /// Signer for the P2PKH funding (and terminal fee) inputs (issue #134). When
-    /// the funding/fee UTXOs are owned by a different key than the connected
-    /// method signer, set this so those inputs are signed by their real owner.
-    /// The method's own `Sig` args are still signed by the connected signer.
-    /// Defaults to the connected signer (zero behaviour change).
+    /// The signer whose coins fund the call (issue #134). The SDK looks up the
+    /// funding UTXOs at this signer's address and signs those inputs (and
+    /// `fee_utxo`) with it. `change_address` is then required, unless
+    /// `terminal_outputs` is set: that call has no change output (F-0072). The
+    /// covenant of a stateful method pays the change to that address too, so
+    /// `change_pub_key` is not needed. The method's own `Sig` args are still
+    /// signed by the connected signer. Defaults to the connected signer.
     funding_signer: ?@import("sdk_signer.zig").Signer = null,
     /// Cap the number of P2PKH funding inputs added to a non-terminal call tx
     /// (issue #133). Funding is chosen by smallest-sufficient, largest-first
@@ -216,6 +225,17 @@ pub const TerminalOutput = struct {
 /// abi.constructor.params, `scheme` the verifier builtin, `length` the exact
 /// public-key byte length it needs.
 pub const PqPubKeyParam = struct { index: usize, name: []const u8, scheme: []const u8, length: usize };
+
+/// One `scriptCodeParams` entry (F-0204): which part of the locking script a Sig
+/// or SigHashPreimage param is checked against. `separator` is the position in
+/// `code_separator_indices` of the last OP_CODESEPARATOR executed before the
+/// check, -1 = none (the whole script), -2 = more than one part (no single
+/// digest covers the param).
+pub const ScriptCodeParam = struct { method: []const u8, param: []const u8, separator: i32 };
+
+/// One `scriptCodePaths` entry (F-0204): Sig params that one path through `method`
+/// checks together. No `params`: not known.
+pub const ScriptCodePath = struct { method: []const u8, params: []const []const u8 };
 
 /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
 pub const LeanCertificate = struct {
@@ -265,6 +285,13 @@ pub const RunarArtifact = struct {
     /// public key, with the exact byte length each needs. Null when the
     /// artifact predates the field (the SDK then walks `anf_json` instead).
     pq_pub_key_params: ?[]PqPubKeyParam = null,
+    /// F-0204: the script part each Sig / SigHashPreimage param covers. Null when
+    /// the artifact predates the field (`call` and `prepareCall` then infer it
+    /// as before).
+    script_code_params: ?[]ScriptCodeParam = null,
+    /// F-0204: for a method whose Sig params cover different parts, the Sig
+    /// params that one path checks together.
+    script_code_paths: ?[]ScriptCodePath = null,
     lean_certificate: ?LeanCertificate = null,
 
     pub fn isStateful(self: *const RunarArtifact) bool {
@@ -308,6 +335,21 @@ pub const RunarArtifact = struct {
                 a.free(e.scheme);
             }
             a.free(pq);
+        }
+        if (self.script_code_params) |params| {
+            for (params) |e| {
+                a.free(e.method);
+                a.free(e.param);
+            }
+            a.free(params);
+        }
+        if (self.script_code_paths) |paths| {
+            for (paths) |e| {
+                a.free(e.method);
+                for (e.params) |p| a.free(p);
+                a.free(e.params);
+            }
+            a.free(paths);
         }
         if (self.lean_certificate) |*lc| lc.deinit(a);
         self.* = .{ .allocator = a };
@@ -446,6 +488,78 @@ pub const RunarArtifact = struct {
                     n += 1;
                 }
                 artifact.pq_pub_key_params = entries;
+            }
+        }
+
+        // F-0204: the script part each Sig / SigHashPreimage param covers.
+        if (root.get("scriptCodeParams")) |sc_val| {
+            if (sc_val == .array) {
+                const items = sc_val.array.items;
+                var entries = try allocator.alloc(ScriptCodeParam, items.len);
+                var n: usize = 0;
+                errdefer {
+                    for (entries[0..n]) |e| {
+                        allocator.free(e.method);
+                        allocator.free(e.param);
+                    }
+                    allocator.free(entries);
+                }
+                for (items) |item| {
+                    if (item != .object) return error.InvalidArtifact;
+                    const mt = item.object.get("method") orelse return error.InvalidArtifact;
+                    const pr = item.object.get("param") orelse return error.InvalidArtifact;
+                    const sp = item.object.get("separator") orelse return error.InvalidArtifact;
+                    if (mt != .string or pr != .string or sp != .integer) return error.InvalidArtifact;
+                    const separator = std.math.cast(i32, sp.integer) orelse return error.InvalidArtifact;
+                    const method = try allocator.dupe(u8, mt.string);
+                    errdefer allocator.free(method);
+                    entries[n] = .{
+                        .method = method,
+                        .param = try allocator.dupe(u8, pr.string),
+                        .separator = separator,
+                    };
+                    n += 1;
+                }
+                artifact.script_code_params = entries;
+            }
+        }
+
+        // F-0204: which Sig params one path checks together.
+        if (root.get("scriptCodePaths")) |sp_val| {
+            if (sp_val == .array) {
+                const items = sp_val.array.items;
+                var entries = try allocator.alloc(ScriptCodePath, items.len);
+                var n: usize = 0;
+                errdefer {
+                    for (entries[0..n]) |e| {
+                        allocator.free(e.method);
+                        for (e.params) |p| allocator.free(p);
+                        allocator.free(e.params);
+                    }
+                    allocator.free(entries);
+                }
+                for (items) |item| {
+                    if (item != .object) return error.InvalidArtifact;
+                    const mt = item.object.get("method") orelse return error.InvalidArtifact;
+                    const ps = item.object.get("params") orelse return error.InvalidArtifact;
+                    if (mt != .string or ps != .array) return error.InvalidArtifact;
+                    const method = try allocator.dupe(u8, mt.string);
+                    errdefer allocator.free(method);
+                    const names = try allocator.alloc([]const u8, ps.array.items.len);
+                    var k: usize = 0;
+                    errdefer {
+                        for (names[0..k]) |p| allocator.free(p);
+                        allocator.free(names);
+                    }
+                    for (ps.array.items) |p| {
+                        if (p != .string) return error.InvalidArtifact;
+                        names[k] = try allocator.dupe(u8, p.string);
+                        k += 1;
+                    }
+                    entries[n] = .{ .method = method, .params = names };
+                    n += 1;
+                }
+                artifact.script_code_paths = entries;
             }
         }
 
@@ -1045,11 +1159,9 @@ pub const EMPTY_SIG: StateValue = .empty_sig;
 // Mirrors Go `PreparedCall`, Rust `PreparedCall`, Java `PreparedCall`,
 // Python `PreparedCall`, Ruby `PreparedCall`. The opaque fields (after
 // the public coordination surface) are an intentionally-narrow subset of
-// what the corresponding Ruby/Go structs carry — Zig's prepareCall
-// initially supports stateless contracts only, where the only opaque
-// state needed at finalize time is the resolved-args list, the contract
-// utxo, and the prepared tx hex. Stateful prepareCall lands in a
-// follow-up alongside its OP_PUSH_TX preimage convergence.
+// what the corresponding Ruby/Go structs carry. They serve both stateless and
+// stateful calls; the stateful ones (preimage, state before and after, and so
+// on) stay empty for a stateless contract.
 
 pub const PreparedCall = struct {
     /// Tx hex with 72-byte zero-filled placeholders at every Sig slot.

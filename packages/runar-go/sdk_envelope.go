@@ -55,6 +55,8 @@ const MaxWireNesting = 100
 // bounded by MaxEnvelopeFieldBytes (4 MiB) and the finished document by
 // MaxEnvelopePayloadBytes (16 MiB).
 
+// CanonicalJSON returns the RFC 8785 text of value. An integer outside
+// -(2^53-1)..2^53-1 is an error: pass a larger value as a string (F-0056).
 func CanonicalJSON(value any) (string, error) {
 	var out []byte
 	out, err := canonicalAppend(out, value, make(map[uintptr]bool), 1)
@@ -65,7 +67,60 @@ func CanonicalJSON(value any) (string, error) {
 	if len(out) > MaxEnvelopePayloadBytes {
 		return "", fmt.Errorf("canonical JSON: output exceeds %d bytes (actual %d)", MaxEnvelopePayloadBytes, len(out))
 	}
-	return string(out), nil
+	text := string(out)
+	if hasUnsafeIntegerToken(text) {
+		return "", fmt.Errorf("canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire; pass it as a string")
+	}
+	return text, nil
+}
+
+// maxSafeIntegerDigits is 2^53-1.
+const maxSafeIntegerDigits = "9007199254740991"
+
+// hasUnsafeIntegerToken reports whether JSON text holds an integer token outside
+// -(2^53-1)..2^53-1 (I-JSON, RFC 7493 section 2.2). An integer token is an
+// optional '-' and digits, with no fraction and no exponent; digits inside a
+// string do not count. The text must be valid JSON. F-0056.
+func hasUnsafeIntegerToken(text string) bool {
+	n := len(text)
+	for i := 0; i < n; {
+		c := text[i]
+		if c == '"' {
+			i++
+			for i < n && text[i] != '"' {
+				if text[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++
+			continue
+		}
+		if c != '-' && (c < '0' || c > '9') {
+			i++
+			continue
+		}
+		if c == '-' {
+			i++
+		}
+		start := i
+		for i < n && text[i] >= '0' && text[i] <= '9' {
+			i++
+		}
+		end := i
+		for i < n && strings.IndexByte("0123456789+-.eE", text[i]) >= 0 {
+			i++
+		}
+		if i > end {
+			continue // a fraction or an exponent: not an integer token
+		}
+		digits := text[start:end]
+		if len(digits) > len(maxSafeIntegerDigits) ||
+			(len(digits) == len(maxSafeIntegerDigits) && digits > maxSafeIntegerDigits) {
+			return true
+		}
+	}
+	return false
 }
 
 // canonicalAppend serialises value. depth is the 1-based nesting level of the
@@ -182,9 +237,8 @@ var jsonNumberToken = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]
 //     through appendFloat, exactly like a float64 leaf (+-Inf on overflow is
 //     refused; underflow to zero emits 0).
 //   - an integer token: its digits are emitted exactly, as Go's int64/uint64
-//     arms do, with "-0" written "0". Integers beyond 2^53 therefore stay exact
-//     here (as in the Python/Java/Ruby tiers) while TS rounds them to a double;
-//     that integer-domain policy is a separate cross-tier item, not decided here.
+//     arms do, with "-0" written "0". CanonicalJSON refuses the document when
+//     such an integer lies outside -(2^53-1)..2^53-1 (F-0056).
 func appendJSONNumber(out []byte, n json.Number) ([]byte, error) {
 	s := string(n)
 	if !jsonNumberToken.MatchString(s) {
@@ -648,7 +702,7 @@ const (
 //
 // 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
 // so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-// also far above what the wire needs: the deepest of the 211 checked-in
+// also far above what the wire needs: the deepest of the 213 checked-in
 // conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
 // tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
 // bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -827,9 +881,11 @@ func VerifyEnvelope(opts VerifyEnvelopeOpts) VerifyEnvelopeResult {
 		return VerifyEnvelopeResult{OK: false, Reason: ReasonBadJSON}
 	}
 
-	// 4. Inner-payload nonce/expiresAt must match outer fields.
+	// 4. Inner-payload nonce/expiresAt must match outer fields. F-0056: no
+	// integer anywhere in the payload may lie outside -(2^53-1)..2^53-1, where
+	// TypeScript reads a rounded value and the other tiers the exact one.
 	innerNonce, innerExpiresAt, ok := readNonceExpiresAt(parsed)
-	if !ok || innerNonce != env.Nonce || innerExpiresAt != env.ExpiresAt {
+	if !ok || hasUnsafeIntegerToken(env.Payload) || innerNonce != env.Nonce || innerExpiresAt != env.ExpiresAt {
 		return VerifyEnvelopeResult{OK: false, Reason: ReasonEnvelopeMismatch, Data: parsed}
 	}
 

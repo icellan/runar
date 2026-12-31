@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   compile,
+  parseGoSource,
   parseJavaSource,
   parseMoveSource,
   parseRubySource,
@@ -13,7 +14,7 @@ import {
 
 /**
  * X-0007 — a lone carriage return (`\r` not followed by `\n`) is refused in a
- * `.runar.ts/.sol/.move/.rs/.zig/.rb/.java` source, before any tokenizer runs.
+ * `.runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go` source, before any tokenizer runs.
  *
  * Before the fix a lone CR after a `//` or `#` comment made most surface
  * tokenizers read the next line as part of the comment, so P2PKH's
@@ -23,15 +24,18 @@ import {
  * all seven tiers. Line = 1 + the LFs before the CR; column = 1 + the UTF-8
  * bytes between the last LF and the CR.
  *
- * Out of scope here: `.runar.py` (X-0006: a lone CR is a line break) and
- * `.runar.go` (N-439/N-440: a lone CR inside a backtick raw literal is
- * discarded; the rest of `.go` is open for a user decision).
+ * F-0263: `.runar.go` follows the same rule, inside a backtick raw literal too
+ * (N-439/N-440 used to discard the CR there, as Go does). Python, Ruby and Java
+ * ended a `//` comment at the CR, so the hidden text compiled as code.
  *
- * What this proves (reference tier, fold ON and OFF): for each of the seven
+ * Out of scope here: `.runar.py` (X-0006: a lone CR is a line break).
+ *
+ * What this proves (reference tier, fold ON and OFF): for each of the eight
  * formats the comment-CR, statement-CR, CR-at-EOF and CR-as-first-byte P2PKH
  * variants are refused with the shared diagnostic at the right position; the
- * LF and CRLF copies still compile to the P2PKH script; `.go` and `.py`
- * sources with a lone CR are not touched by the guard.
+ * LF and CRLF copies still compile to the P2PKH script; a `.go`
+ * backtick literal with a lone CR is refused; a `.py` source with one is not
+ * touched by the guard.
  * The exported per-format parse functions (`parseSolSource` and peers) carry
  * the same guard, as they carry the size guard (R-146): called directly on the
  * comment-CR P2PKH they refuse with the shared diagnostic and return no
@@ -55,6 +59,7 @@ const FORMATS: Array<[string, string, string]> = [
   ['zig', 'zig/p2pkh/P2PKH.runar.zig', '//'],
   ['rb', 'ruby/p2pkh/P2PKH.runar.rb', '#'],
   ['java', 'java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java', '//'],
+  ['go', 'go/p2pkh/P2PKH.runar.go', '//'],
 ];
 
 const bytes = (s: string): number => Buffer.byteLength(s, 'utf8');
@@ -76,7 +81,7 @@ function variants(src: string, cm: string): Array<[string, string, number, numbe
   ];
 }
 
-describe('X-0007: a lone CR is refused on the seven non-Python, non-Go surfaces', () => {
+describe('X-0007: a lone CR is refused on the eight non-Python surfaces', () => {
   for (const disableConstantFolding of [false, true]) {
     const mode = disableConstantFolding ? 'fold OFF' : 'fold ON';
     for (const [fmt, rel, cm] of FORMATS) {
@@ -114,14 +119,20 @@ describe('X-0007: a lone CR is refused on the seven non-Python, non-Go surfaces'
     expect(r.diagnostics.map((d) => d.message)).toEqual([msg(1, 5)]);
   });
 
-  it('.runar.go and .runar.py are not touched by the guard', () => {
-    const go =
+  it('.runar.go: a lone CR in a backtick string is refused, a CRLF copy compiles (F-0263)', () => {
+    const go = (lit: string): string =>
       'package contract\n\nimport runar "github.com/icellan/runar/packages/runar-go"\n\n' +
       'type Bare struct {\n\trunar.SmartContract\n\tExpected runar.ByteString `runar:"readonly"`\n}\n\n' +
-      'func (c *Bare) Check() {\n\tx := runar.HexToBytes(`41\r42`)\n\trunar.Assert(x == c.Expected)\n}\n';
-    const g = compile(go, { fileName: 'Bare.runar.go' });
-    expect(g.success, JSON.stringify(g.diagnostics.map((d) => d.message))).toBe(true);
-    expect(g.scriptHex).toBe('0241420087');
+      `func (c *Bare) Check() {\n\tx := runar.HexToBytes(\`${lit}\`)\n\trunar.Assert(x == c.Expected)\n}\n`;
+    const g = compile(go('41\r42'), { fileName: 'Bare.runar.go' });
+    expect(g.success, `compiled to ${g.scriptHex}`).toBe(false);
+    expect(g.diagnostics.map((d) => d.message)).toEqual([msg(11, 27)]);
+    const crlf = compile(go('4142').replace(/\n/g, '\r\n'), { fileName: 'Bare.runar.go' });
+    expect(crlf.success, JSON.stringify(crlf.diagnostics.map((d) => d.message))).toBe(true);
+    expect(crlf.scriptHex).toBe('0241420087');
+  });
+
+  it('.runar.py is not touched by the guard', () => {
     const py =
       'from runar import SmartContract, PubKey, Sig, public, assert_, check_sig\n\n' +
       'class Escrow(SmartContract):\n    owner: PubKey\n\n' +
@@ -142,6 +153,7 @@ describe('X-0007: the exported per-format parse functions refuse a lone CR too',
     ['zig', parseZigSource],
     ['rb', parseRubySource],
     ['java', parseJavaSource],
+    ['go', parseGoSource],
   ];
   for (const [fmt, fn] of DIRECT) {
     const [, rel, cm] = FORMATS.find(([f]) => f === fmt)!;

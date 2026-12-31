@@ -48,8 +48,8 @@ use super::ast::{
 };
 use super::diagnostic::{
     dangling_ruby_method_directive_message, lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
-    unexpected_token_after_class_message, unsupported_statement_message,
-    UNTERMINATED_STRING_LITERAL,
+    host_precedence_message, unexpected_token_after_class_message, unsupported_statement_message,
+    METHOD_NAMED_CONSTRUCTOR, UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -215,7 +215,6 @@ fn map_builtin_name(name: &str) -> String {
         "sha256_compress" => return "sha256Compress".to_string(),
         "sha256_finalize" => return "sha256Finalize".to_string(),
         // Transaction intrinsics
-        "extract_nsequence" => return "extractNSequence".to_string(),
         "extract_hash_prevouts" => return "extractHashPrevouts".to_string(),
         "extract_hash_sequence" => return "extractHashSequence".to_string(),
         "extract_outpoint" => return "extractOutpoint".to_string(),
@@ -442,6 +441,14 @@ fn rb_token_text(tok: &Token) -> String {
 /// Returns the tokens and, index for index, the (1-based line, 1-based
 /// column — the AST convention; codegen/emit.rs converts) where each one
 /// starts (F-337).
+/// F-0217: Ruby keywords that this parser has no token for. None of them can
+/// start a statement as a name; a property of that name made `begin` or
+/// `break` a statement without effect.
+const RB_RESERVED_STATEMENT_WORDS: [&str; 16] = [
+    "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+    "retry", "then", "undef", "until", "when", "while", "yield",
+];
+
 fn tokenize(
     source: &str,
     file: &str,
@@ -773,7 +780,8 @@ fn tokenize(
                 let mut val = String::new();
                 while pos < chars.len() && chars[pos] != '\'' {
                     if chars[pos] == '\\' && pos + 1 < chars.len() {
-                        pos += 1; // skip backslash
+                        val.push(chars[pos]); // F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1;
                         val.push(chars[pos]);
                         pos += 1;
                     } else {
@@ -799,7 +807,8 @@ fn tokenize(
                 let mut val = String::new();
                 while pos < chars.len() && chars[pos] != '"' {
                     if chars[pos] == '\\' && pos + 1 < chars.len() {
-                        pos += 1; // skip backslash
+                        val.push(chars[pos]); // F-0426: an escape keeps its backslash (never read as a hex digit)
+                        pos += 1;
                         val.push(chars[pos]);
                         pos += 1;
                     } else {
@@ -964,17 +973,22 @@ struct RbParser<'a> {
 /// X-0030: one parenthesis/bracket group of `check_keyword_mix`.
 #[derive(Clone, Copy)]
 struct RbKwGroup {
+    /// An `or` / `and` directly in this group is refused.
+    strict: bool,
+    saw_eq: bool,
     first_kw: Option<usize>,
     saw_or: bool,
     and_after_or: Option<usize>,
     saw_sym: bool,
     pending_not: Option<usize>,
     not_hit: Option<usize>,
+    /// The `not` whose `(` opened this group and touches it.
+    not_at: Option<usize>,
 }
 
 impl RbKwGroup {
-    fn new() -> Self {
-        RbKwGroup { first_kw: None, saw_or: false, and_after_or: None, saw_sym: false, pending_not: None, not_hit: None }
+    fn new(strict: bool) -> Self {
+        RbKwGroup { strict, saw_eq: false, first_kw: None, saw_or: false, and_after_or: None, saw_sym: false, pending_not: None, not_hit: None, not_at: None }
     }
 }
 
@@ -1260,6 +1274,9 @@ impl<'a> RbParser<'a> {
                     // N-093: the constructor is not a spending entry point.
                     for _ in &pending_sighash {
                         self.errors.push(lost_directive_message("@sighash"));
+                    }
+                    if constructor.is_some() {
+                        self.errors.push("duplicate constructor".to_string());
                     }
                     constructor = Some(method);
                 } else {
@@ -1671,6 +1688,10 @@ impl<'a> RbParser<'a> {
 
         let is_public = pending_visibility.as_ref() == Some(&Visibility::Public);
         let method_name = self.idents.declare(&raw_name, snake_to_camel(&raw_name));
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(format!("{}:{}:{}: {}", def_loc.file, def_loc.line, def_loc.column, METHOD_NAMED_CONSTRUCTOR));
+        }
 
         MethodNode {
             return_type: None,
@@ -1743,8 +1764,29 @@ impl<'a> RbParser<'a> {
                 break;
             }
 
+            let reported = self.errors.len();
             if let Some(stmt) = self.parse_statement() {
                 stmts.push(stmt);
+            }
+            // F-0217: a statement ends at its line break or at a block closer. Without
+            // this, `x = 0 if false` left the modifier `if` to open a block that a later
+            // `end` closed, with the statements between them as its body. Not reported
+            // when the statement already was.
+            if self.errors.len() == reported
+                && !matches!(self.peek(), Token::Newline | Token::Eof | Token::End | Token::Else | Token::Elsif)
+            {
+                let (line, col) = self.pos_at(self.pos);
+                let text = rb_token_text(self.peek());
+                self.errors.push(format!(
+                    "{}:{}:{}: {}",
+                    self.file,
+                    line,
+                    col - 1,
+                    unsupported_statement_message(&text)
+                ));
+                while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+                    self.advance();
+                }
             }
             self.skip_newlines();
         }
@@ -1788,7 +1830,15 @@ impl<'a> RbParser<'a> {
             Token::Ivar(_) => Some(self.parse_ivar_statement()),
 
             // Variable declaration or expression statement
-            Token::Ident(_) => Some(self.parse_ident_statement()),
+            Token::Ident(ref name) if !RB_RESERVED_STATEMENT_WORDS.contains(&name.as_str()) => {
+                Some(self.parse_ident_statement())
+            }
+            Token::Ident(name) => {
+                let (line, col) = self.pos_at(self.pos);
+                self.advance();
+                self.errors.push(format!("{}:{}:{}: {}", self.file, line, col - 1, unsupported_statement_message(&name)));
+                None
+            }
 
             // N-053: a token that can begin an expression begins an
             // expression statement (a private helper's last one is its
@@ -1833,7 +1883,7 @@ impl<'a> RbParser<'a> {
         let open = self.pos_at(self.pos);
         let expr = if *self.peek() == Token::LParen && open.0 == kw.0 && open.1 == kw.1 + "assert".len() {
             self.advance();
-            let e = self.parse_expression();
+            let e = self.parse_strict_expression();
             self.expect(&Token::RParen);
             e
         } else {
@@ -2121,7 +2171,7 @@ impl<'a> RbParser<'a> {
             && *self.peek() != Token::End
             && *self.peek() != Token::Eof
         {
-            Some(self.parse_expression())
+            Some(self.parse_strict_expression())
         } else {
             None
         };
@@ -2137,7 +2187,7 @@ impl<'a> RbParser<'a> {
         self.expect(&Token::LParen);
         let mut args = Vec::new();
         while *self.peek() != Token::RParen && *self.peek() != Token::Eof {
-            args.push(self.parse_expression());
+            args.push(self.parse_strict_expression());
             if !self.match_tok(&Token::Comma) {
                 break;
             }
@@ -2175,7 +2225,7 @@ impl<'a> RbParser<'a> {
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::LBracket {
             self.advance();
-            let index = self.parse_expression();
+            let index = self.parse_strict_expression();
             self.expect(&Token::RBracket);
             if !self.grow(&mut dt, &target, &[&index]) { break; }
             target = Expression::IndexAccess {
@@ -2186,7 +2236,7 @@ impl<'a> RbParser<'a> {
 
         // Simple assignment: @var = expr  |  @var[i] = expr
         if self.match_tok(&Token::Eq) {
-            let value = self.parse_assigned_value();
+            let value = self.parse_strict_expression();
             return Statement::Assignment {
                 target,
                 value,
@@ -2206,7 +2256,7 @@ impl<'a> RbParser<'a> {
 
         if let Some(bin_op) = compound_op {
             self.advance();
-            let rhs = self.parse_assigned_value();
+            let rhs = self.parse_strict_expression();
             let value = Expression::BinaryExpr {
                 operand_type: Default::default(),
                 op: bin_op,
@@ -2247,7 +2297,7 @@ impl<'a> RbParser<'a> {
         {
             self.advance(); // consume ident
             self.advance(); // consume '='
-            let value = self.parse_assigned_value();
+            let value = self.parse_strict_expression();
             let camel_name = self.idents.declare(&raw_name, snake_to_camel(&raw_name));
 
             if self.declared_locals.contains(&camel_name) {
@@ -2279,7 +2329,7 @@ impl<'a> RbParser<'a> {
 
         // Simple assignment (e.g. a.b = expr)
         if self.match_tok(&Token::Eq) {
-            let value = self.parse_assigned_value();
+            let value = self.parse_strict_expression();
             return Statement::Assignment {
                 target: expr,
                 value,
@@ -2299,7 +2349,7 @@ impl<'a> RbParser<'a> {
 
         if let Some(bin_op) = compound_op {
             self.advance();
-            let rhs = self.parse_assigned_value();
+            let rhs = self.parse_strict_expression();
             let value = Expression::BinaryExpr {
                 operand_type: Default::default(),
                 op: bin_op,
@@ -2347,11 +2397,38 @@ impl<'a> RbParser<'a> {
         expr
     }
 
-    /// X-0030: parse an assignment right-hand side (rule R1 of
-    /// `check_keyword_mix`).
-    fn parse_assigned_value(&mut self) -> Expression {
+    /// X-0030: parse an expression that may not hold an `or` / `and` at its
+    /// depth 0: an assignment right-hand side (rule R1 of
+    /// `check_keyword_mix`), a `return` value, or an argument or index parsed
+    /// on its own (rule R5).
+    fn parse_strict_expression(&mut self) -> Expression {
         self.kw_strict_next = true;
         self.parse_expression()
+    }
+
+    /// Whether token `i` is a `(` right after token `i - 1` (of `len`
+    /// characters) on the same line, as in `f(` and `not(`.
+    fn paren_touches(&self, i: usize, len: usize) -> bool {
+        if i < 1 || self.tokens.get(i) != Some(&Token::LParen) {
+            return false;
+        }
+        let word = self.pos_at(i - 1);
+        self.pos_at(i) == (word.0, word.1 + len)
+    }
+
+    /// Whether Ruby refuses the `not` at token `i` unless a `(` touches it
+    /// (rule R6 of `check_keyword_mix`).
+    fn not_needs_parens(&self, i: usize) -> bool {
+        match self.tokens[i - 1] {
+            Token::OrOr | Token::AndAnd | Token::Question | Token::Colon | Token::Comma => true,
+            // After a value the `[` is an index, not an array literal.
+            Token::LBracket => !matches!(
+                self.tokens[i - 2],
+                Token::Ident(_) | Token::Ivar(_) | Token::NumberLit(_) | Token::StringLit(_) | Token::HexStringLit(_)
+                    | Token::TrueLit | Token::FalseLit | Token::NilLit | Token::RParen | Token::RBracket
+            ),
+            _ => false,
+        }
     }
 
     /// X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
@@ -2369,6 +2446,15 @@ impl<'a> RbParser<'a> {
     ///     group's first keyword (`b || d and e`, `b or d ? e : f`);
     ///   - R4: a `not` followed in its group by `||`, `&&` or `?` before the
     ///     next `or` / `and` (`not b || d` is `not (b || d)`).
+    /// And, because Ruby itself gives a SyntaxError:
+    ///   - R5: an `or` / `and` directly in call parentheses (`f(b or d)`; not
+    ///     `f (b or d)`), in `[...]`, or in a `return` value;
+    ///   - R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an
+    ///     array literal, unless `(` touches it (`b || not(d)` is Ruby);
+    ///   - R7: a second `==` / `!=` in one comparison (`b == d == e`).
+    /// And, because Ruby reads `not(x) == y` as `(!x) == y`:
+    ///   - R8: a `not` whose `(` touches it, when an operator follows the
+    ///     matching `)`.
     /// The earliest offending token is reported with the X-0029 sentence.
     fn check_keyword_mix(&mut self, start: usize, end: usize, strict: bool) {
         let mut best: Option<usize> = None;
@@ -2379,33 +2465,57 @@ impl<'a> RbParser<'a> {
                 }
             }
         };
-        let judge = |best: &mut Option<usize>, g: &RbKwGroup, depth0: bool| {
-            if depth0 && strict {
-                take(best, g.first_kw);
-            }
-            if g.saw_sym {
+        let judge = |best: &mut Option<usize>, g: &RbKwGroup| {
+            if g.strict || g.saw_sym {
                 take(best, g.first_kw);
             }
             take(best, g.and_after_or);
             take(best, g.not_hit);
         };
-        let mut stack = vec![RbKwGroup::new()];
+        let mut stack = vec![RbKwGroup::new(strict)];
         let mut i = start;
         while i < end && i < self.tokens.len() {
-            let depth0 = stack.len() == 1;
             match self.tokens[i] {
-                Token::LParen | Token::LBracket => stack.push(RbKwGroup::new()),
+                Token::LParen => {
+                    let before = i.checked_sub(1).map(|p| &self.tokens[p]);
+                    let mut g = RbKwGroup::new(
+                        matches!(before, Some(Token::Ident(name)) if self.paren_touches(i, name.len())),
+                    );
+                    if before == Some(&Token::Not) && self.paren_touches(i, "not".len()) {
+                        g.not_at = Some(i - 1);
+                    }
+                    stack.push(g);
+                }
+                Token::LBracket => stack.push(RbKwGroup::new(true)),
                 Token::RParen | Token::RBracket => {
                     if stack.len() > 1 {
                         let g = stack.pop().unwrap();
-                        judge(&mut best, &g, false);
+                        judge(&mut best, &g);
+                        let ends_operand = matches!(
+                            self.tokens.get(i + 1),
+                            Some(
+                                Token::RParen | Token::RBracket | Token::Comma | Token::Or | Token::And
+                                    | Token::OrOr | Token::AndAnd | Token::Question | Token::Colon
+                            )
+                        );
+                        if i + 1 < end && !ends_operand {
+                            take(&mut best, g.not_at);
+                        }
                     }
                 }
                 Token::Comma => {
                     let g = *stack.last().unwrap();
-                    judge(&mut best, &g, depth0);
-                    *stack.last_mut().unwrap() = RbKwGroup::new();
+                    judge(&mut best, &g);
+                    *stack.last_mut().unwrap() = RbKwGroup::new(g.strict);
                 }
+                Token::EqEq | Token::NotEq => {
+                    let g = stack.last_mut().unwrap();
+                    if g.saw_eq {
+                        take(&mut best, Some(i));
+                    }
+                    g.saw_eq = true;
+                }
+                Token::Colon => stack.last_mut().unwrap().saw_eq = false,
                 Token::Or | Token::And => {
                     let g = stack.last_mut().unwrap();
                     if g.first_kw.is_none() {
@@ -2417,16 +2527,21 @@ impl<'a> RbParser<'a> {
                         g.and_after_or = Some(i);
                     }
                     g.pending_not = None;
+                    g.saw_eq = false;
                 }
                 Token::Not => {
                     let g = stack.last_mut().unwrap();
                     if g.pending_not.is_none() {
                         g.pending_not = Some(i);
                     }
+                    if self.not_needs_parens(i) && !self.paren_touches(i + 1, "not".len()) {
+                        take(&mut best, Some(i));
+                    }
                 }
                 Token::OrOr | Token::AndAnd | Token::Question => {
                     let g = stack.last_mut().unwrap();
                     g.saw_sym = true;
+                    g.saw_eq = false;
                     if g.pending_not.is_some() && g.not_hit.is_none() {
                         g.not_hit = g.pending_not;
                     }
@@ -2436,7 +2551,7 @@ impl<'a> RbParser<'a> {
             i += 1;
         }
         while let Some(g) = stack.pop() {
-            judge(&mut best, &g, stack.is_empty());
+            judge(&mut best, &g);
         }
         if let Some(at) = best {
             let (line, col) = self.pos_at(at);
@@ -2533,6 +2648,18 @@ impl<'a> RbParser<'a> {
         }
     }
 
+    /// F-0296: refuse `expr` at the operator the parser is on.
+    fn refuse_precedence(&mut self, expr: &str) {
+        let (line, col) = self.pos_at(self.pos);
+        self.errors.push(format!(
+            "{}:{}:{}: {}",
+            self.file,
+            line,
+            col - 1,
+            host_precedence_message(".runar.rb", "Ruby", expr)
+        ));
+    }
+
     fn parse_bit_or(&mut self) -> Expression {
         let start = self.loc();
         let mut left = self.parse_bit_xor();
@@ -2554,7 +2681,13 @@ impl<'a> RbParser<'a> {
 
     fn parse_bit_xor(&mut self) -> Expression {
         let start = self.loc();
+        let at = self.pos;
         let mut left = self.parse_bit_and();
+        // F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        // there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        if *self.peek() == Token::BitXor && self.tokens.get(at.wrapping_sub(1)) == Some(&Token::BitOr) {
+            self.refuse_precedence("a | b ^ c");
+        }
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::BitXor {
             self.advance();
@@ -2847,7 +2980,12 @@ impl<'a> RbParser<'a> {
 
     /// `**` is right-associative and maps to pow() call.
     fn parse_power(&mut self) -> Expression {
+        let at = self.pos;
         let base = self.parse_postfix();
+        // F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        if *self.peek() == Token::DoubleStar && self.tokens.get(at.wrapping_sub(1)) == Some(&Token::Tilde) {
+            self.refuse_precedence("~a ** b");
+        }
 
         if *self.peek() == Token::DoubleStar {
             self.advance();
@@ -2912,16 +3050,13 @@ impl<'a> RbParser<'a> {
                         }
                     } else {
                         // Property access
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
-                            expr = Expression::PropertyAccess { property: prop, source_location: None };
-                            dt = DepthTracker::new();
-                        } else {
-                            if !self.grow(&mut dt, &expr, &[]) { break; }
-                            expr = Expression::MemberExpr {
-                                object: Box::new(expr),
-                                property: prop,
-                            };
-                        }
+                        // F-0254: `@x` is the contract property; `this` is an ordinary
+                        // name in Ruby and is never folded into the receiver.
+                        if !self.grow(&mut dt, &expr, &[]) { break; }
+                        expr = Expression::MemberExpr {
+                            object: Box::new(expr),
+                            property: prop,
+                        };
                     }
                 }
                 Token::LParen => {

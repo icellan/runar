@@ -1,5 +1,7 @@
-#[path = "FunctionPatterns.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "FunctionPatterns.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::*;

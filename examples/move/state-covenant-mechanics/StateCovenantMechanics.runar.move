@@ -1,7 +1,8 @@
 // StateCovenantMechanics -- A stateful UTXO chain covenant that guards a state root.
 //
 // Demonstrates a state-continuation covenant: each spend advances the state by providing a new state root, a block
-// number and a batch-data hash. It does NOT verify a proof. advance_state checks exactly four things: the block number
+// number and a batch-data hash. It does NOT verify a proof. advance_state checks exactly five things: the owner's
+// signature verifies, the block number
 // strictly increases, the claimed pre-state root equals the current state root, the readonly verifying_key_hash is 32
 // bytes long, and batch_data_hash equals hash256(pre_state_root || new_state_root).
 //
@@ -16,24 +17,36 @@
 // Readonly property (baked into locking script at compile time):
 //   - verifying_key_hash: a commitment baked into the locking script; its only use here is the 32-byte length check in
 //     advance_state, which keeps the readonly property live (it is not a Merkle root in this fixture).
+//
+// Only the owner can advance the state: advance_state needs a signature by the owner key. The other checks do
+// not show that the new state root is correct; the owner vouches for it.
+//
+// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+// put in another state root.
 module StateCovenantMechanics {
-    use runar::types::{ByteString};
+    use runar::types::{ByteString, PubKey, Sig};
+    use runar::crypto::{check_sig};
 
     resource struct StateCovenantMechanics {
         state_root: &mut ByteString,
         block_number: &mut bigint,
         verifying_key_hash: ByteString,  // readonly -- baked into script at deploy time
+        owner: PubKey,
     }
 
-    // Advance the covenant state. Runs the four checks below and updates state root
+    // Advance the covenant state. Runs the five checks below and updates state root
     // and block number.
     public fun advance_state(
         contract: &mut StateCovenantMechanics,
+        sig: Sig,
         new_state_root: ByteString,
         new_block_number: bigint,
         batch_data_hash: ByteString,
         pre_state_root: ByteString
     ) {
+        // Only the owner can advance the state.
+        assert!(check_sig(sig, contract.owner), 0);
+
         // 1. Block number must strictly increase
         assert!(new_block_number > contract.block_number, 0);
 

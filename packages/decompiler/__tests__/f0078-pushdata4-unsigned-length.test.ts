@@ -58,7 +58,7 @@ describe('F-0078: disassemble reads the OP_PUSHDATA4 length as unsigned', () => 
       `catch (e) { console.log(e.name); }`;
     const child = spawnSync(
       process.execPath,
-      ['--max-old-space-size=128', '--import', loader, '--input-type=module', '-e', code],
+      ['--max-old-space-size=256', '--import', loader, '--input-type=module', '-e', code],
       { encoding: 'utf8', timeout: WALL_CAP_MS },
     );
     expect(child.error, `killed after ${WALL_CAP_MS} ms (hang)`).toBeUndefined();

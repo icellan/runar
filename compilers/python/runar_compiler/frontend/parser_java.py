@@ -26,6 +26,8 @@ divergence. The parser is only ever invoked for .runar.java inputs by
 
 from __future__ import annotations
 
+import re
+
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 
 from runar_compiler.frontend.ast_nodes import (
@@ -49,7 +51,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -714,6 +716,10 @@ class _JavaParser:
             return
 
         def check_target(e, scope: list[set[str]], loc) -> None:
+            # F-1388: ``count[0] = ...`` writes through its root, so follow
+            # the index chain.
+            while isinstance(e, IndexAccessExpr):
+                e = e.object
             if isinstance(e, Identifier) and e.name in props \
                     and not any(e.name in s for s in scope):
                 self.errors.append(Diagnostic(
@@ -887,7 +893,8 @@ class _JavaParser:
         embed_loc: SourceLocation | None = next((r[2] for r in records if r[0] == "EmbedAlways"), None)
         sighash_recs = [r for r in records if r[0] == "Sighash"]
         sighash_specs: list[str | None] = [
-            args[1].value if len(args) == 3 and args[1].kind == TOK_STRING else None
+            # An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+            args[1].value if len(args) == 3 and args[1].kind == TOK_STRING and not re.search(r"[\\\t\n\r]", args[1].value) else None
             for _, args, _ in sighash_recs
         ]
         sighash_loc: SourceLocation | None = sighash_recs[0][2] if sighash_recs else None
@@ -1245,6 +1252,18 @@ class _JavaParser:
         # N-053: an empty statement `;` is a no-op, as in the TS reference.
         if tok.kind == TOK_SEMI:
             self.advance()
+            return None
+
+        # F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        # (it used to parse as a call to the builtin `assert`). Refuse it and
+        # skip to the `;`.
+        if tok.kind == TOK_IDENT and tok.value == "assert":
+            self.errors.append(Diagnostic(
+                message=JAVA_ASSERT_STATEMENT, severity=Severity.ERROR, loc=self.loc()))
+            while not (self.check(TOK_SEMI) or self.check(TOK_RBRACE) or self.check(TOK_EOF)):
+                self.advance()
+            if self.check(TOK_SEMI):
+                self.advance()
             return None
 
         # Block → flatten single block to its statements sequence. The Java
@@ -1918,9 +1937,8 @@ class _JavaParser:
                         radix = r
                     # F-0757: the argument list must close here.
                     self.expect(TOK_RPAREN, "')'")
-                    cleaned = str_tok.value.replace("_", "")
                     try:
-                        value = int(cleaned, radix)
+                        value = _biginteger_value(str_tok.value, radix)
                     except ValueError as exc:
                         raise _JavaParseError(
                             f"line {type_tok.line}:{type_tok.col}: cannot parse "
@@ -1963,6 +1981,19 @@ class _JavaParser:
             f"line {type_tok.line}:{type_tok.col}: only `new T[]{{ ... }}` is supported in "
             f"{self.file_name}"
         )
+
+
+def _biginteger_value(text: str, radix: int) -> int:
+    """The value of ``new BigInteger(text, radix)``, or ``ValueError``.
+
+    F-0458: one optional sign, then ASCII digits of the radix, as
+    java.math.BigInteger reads the string. ``int()`` on its own also takes white
+    space, ``_``, non-ASCII digits and a prefix that matches the radix.
+    """
+    digits = text[1:] if text[:1] in ("+", "-") else text
+    if not digits or not all(ch.isascii() and ch.isalnum() and int(ch, 36) < radix for ch in digits):
+        raise ValueError(f"expected an optional sign and digits of radix {radix}")
+    return int(text, radix)
 
 
 # ---------------------------------------------------------------------------
@@ -2041,6 +2072,29 @@ def _compare_to_receiver_arg(e: Expression):
 # ---------------------------------------------------------------------------
 
 
+# javac turns `\uXXXX` into its character before it looks for comments, strings
+# or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+# after `//` was code in the Java tier and a comment in the other six. Every tier
+# refuses such an escape anywhere in the source, on the raw text. A backslash
+# starts one only if an even number of backslashes stands directly before it.
+# Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+# the last `\n` and it.
+_UNICODE_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\)u")
+
+
+def _unicode_escape_message(source: str) -> str | None:
+    m = _UNICODE_ESCAPE.search(source)
+    if m is None:
+        return None
+    i = m.start(1)
+    line = 1 + source.count("\n", 0, i)
+    col = len(source[source.rfind("\n", 0, i) + 1:i].encode("utf-8", "surrogatepass")) + 1
+    return (
+        f"unicode escape (\\u) at line {line}, column {col} is not allowed in a .runar.java "
+        "source file; write the character itself"
+    )
+
+
 def parse_java(source: str, file_name: str) -> ParseResult:
     """F-011: run the parser below and keep its tokenizer's diagnostics."""
     # DoS-bound size guard, enforced at every exported parser entry, not
@@ -2052,6 +2106,9 @@ def parse_java(source: str, file_name: str) -> ParseResult:
     lone_cr = lone_cr_guard_result(source)
     if lone_cr is not None:
         return lone_cr
+    escape = _unicode_escape_message(source)
+    if escape is not None:
+        return ParseResult(errors=[Diagnostic(message=escape, severity=Severity.ERROR)])
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_java_tokens(source, file_name, lex)), lex

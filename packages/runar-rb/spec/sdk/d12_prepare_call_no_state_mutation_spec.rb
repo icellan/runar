@@ -87,10 +87,10 @@ RSpec.describe 'D12: prepare_call does not mutate tracked state' do
         utxo_before = contract.get_utxo.to_h
         provider.fail_on = which
         expect { contract.call('bump', [7]) }.to raise_error(/503|ECONNRESET/)
-        expect(contract.get_state).to eq('n' => 0)
+        expect(contract.get_state).to eq('n' => 0, '_spentOutpointHash' => '00' * 32)
         expect(contract.get_utxo.to_h).to eq(utxo_before)
         contract.call('bump', [7])
-        expect(contract.get_state).to eq('n' => 1)
+        expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
       end
     end
   end
@@ -99,9 +99,9 @@ RSpec.describe 'D12: prepare_call does not mutate tracked state' do
     Dir.mktmpdir do |dir|
       contract, = deploy_d12_gate(dir)
       contract.prepare_call('bump', [7])
-      expect(contract.get_state).to eq('n' => 0)
+      expect(contract.get_state).to eq('n' => 0, '_spentOutpointHash' => '00' * 32)
       contract.call('bump', [7])
-      expect(contract.get_state).to eq('n' => 1)
+      expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
     end
   end
 
@@ -110,13 +110,13 @@ RSpec.describe 'D12: prepare_call does not mutate tracked state' do
       contract, provider = deploy_d12_gate(dir)
       a = contract.prepare_call('bump', [7])
       b = contract.prepare_call('bump', [7])
-      expect(contract.get_state).to eq('n' => 0)
+      expect(contract.get_state).to eq('n' => 0, '_spentOutpointHash' => '00' * 32)
       contract.finalize_call(a, {})
-      expect(contract.get_state).to eq('n' => 1)
+      expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
       utxo_after = contract.get_utxo.to_h
       provider.refuse = true
       expect { contract.finalize_call(b, {}) }.to raise_error(StandardError)
-      expect(contract.get_state).to eq('n' => 1)
+      expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
       expect(contract.get_utxo.to_h).to eq(utxo_after)
     end
   end

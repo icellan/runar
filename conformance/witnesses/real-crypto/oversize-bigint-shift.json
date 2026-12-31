@@ -13,7 +13,10 @@
       "expect": "accept",
       "note": "the load-bearing pin: out 0 -> -35993612646875135, the 7-byte non-minimal on-chain result, not the -2305843009213694209 native BigInt would give.",
       "expectedState": {
-        "out": "-35993612646875135n"
+        "out": "-35993612646875135n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -25,7 +28,10 @@
       "expect": "accept",
       "note": "re-spend from the value the previous spend committed. The shift result is deployed as an 8-byte sign-magnitude state field and spent again, so the continuation this fixture builds is proven SPENDABLE and not just constructible — the failure mode NEW-004 actually cost. Idempotent by construction (the method ignores the prior state), which is what makes the round-trip the only variable.",
       "expectedState": {
-        "out": "-35993612646875135n"
+        "out": "-35993612646875135n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -38,7 +44,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "e15f007fff4abedfe1e8e4a749e9dd107335624bb363cbbefd2f13aadd993a93",
-    "expected-ir.json": "ae27413b1d61b29645c63a97aeb6ddac071d452e6cd835e79f40c7bb2a2966ae"
+    "expected-script.hex": "5d3437d18187236cad2bae378904236cb25f936a06b29345fe890c734e6b7566",
+    "expected-ir.json": "02e35f3517e295b98f8dce79b4acc0dbd3e55ab84ce90a6b0e56551e9690fcdb"
   }
 }

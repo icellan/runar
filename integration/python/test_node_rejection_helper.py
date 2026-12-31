@@ -125,3 +125,48 @@ def test_genuine_script_refusal_passes(node):
     with conftest.assert_node_rejected(p):
         p.broadcast("00")
     assert p.broadcast_log == [(conftest.NODE_REJECTED, SCRIPT_FAILURE)]
+
+
+# assert_only_change_rejected (F-0259): the rejection only counts if the same
+# spend with the one input corrected is accepted. The stub answers by the raw
+# tx it is handed, which stands for the input under test.
+
+def _paired_node(node, monkeypatch, verdicts):
+    p = node({})
+
+    def broadcast(raw):
+        kind, detail = verdicts[raw]
+        p.broadcast_log.append((kind, detail))
+        if kind != conftest.ACCEPTED:
+            raise RuntimeError(detail)
+        return detail
+
+    monkeypatch.setattr(p, "broadcast", broadcast)
+    return p
+
+
+def test_pair_with_a_refused_control_fails(node, monkeypatch):
+    refused = (conftest.NODE_REJECTED, SCRIPT_FAILURE)
+    p = _paired_node(node, monkeypatch, {"bad": refused, "good": refused})
+    with pytest.raises(pytest.fail.Exception, match="control must be accepted"):
+        conftest.assert_only_change_rejected(p, p.broadcast, bad="bad", good="good")
+
+
+def test_pair_whose_control_never_broadcasts_fails(node, monkeypatch):
+    p = _paired_node(node, monkeypatch, {"bad": (conftest.NODE_REJECTED, SCRIPT_FAILURE)})
+    with pytest.raises(pytest.fail.Exception, match="never had a spend accepted"):
+        conftest.assert_only_change_rejected(
+            p, lambda v: p.broadcast(v) if v == "bad" else None, bad="bad", good="good")
+
+
+def test_pair_whose_negative_is_accepted_fails(node, monkeypatch):
+    ok = (conftest.ACCEPTED, TXID)
+    p = _paired_node(node, monkeypatch, {"bad": ok, "good": ok})
+    with pytest.raises(pytest.fail.Exception, match="ACCEPTED"):
+        conftest.assert_only_change_rejected(p, p.broadcast, bad="bad", good="good")
+
+
+def test_pair_refused_then_accepted_passes(node, monkeypatch):
+    p = _paired_node(node, monkeypatch, {
+        "bad": (conftest.NODE_REJECTED, SCRIPT_FAILURE), "good": (conftest.ACCEPTED, TXID)})
+    conftest.assert_only_change_rejected(p, p.broadcast, bad="bad", good="good")

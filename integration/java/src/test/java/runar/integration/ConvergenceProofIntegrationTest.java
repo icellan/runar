@@ -1,6 +1,7 @@
 package runar.integration;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.DisplayName;
@@ -21,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 /**
  * End-to-end regtest tests for {@code ConvergenceProof} -- a stateless
  * contract using EC point operations. Verifies R_A - R_B = deltaO * G
- * on secp256k1, proving two OPRF submissions share an underlying token.
+ * on secp256k1. That two OPRF submissions share an underlying token follows
+ * only if the surrounding protocol guarantees where the two points and deltaO
+ * come from; see the contract header.
  *
  * <p>Ported from {@code integration/python/test_convergence_proof.py}.
  */
@@ -51,7 +54,7 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
         String[] td = testData();
 
-        RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
+        RunarContract contract = new RunarContract(a, List.of(td[0], td[1], wallet.pubKeyHex()));
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 5_000L);
         assertEquals(64, out.txid().length());
     }
@@ -64,11 +67,11 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
         String[] td = testData();
 
-        RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
+        RunarContract contract = new RunarContract(a, List.of(td[0], td[1], wallet.pubKeyHex()));
         contract.deploy(provider, wallet.signer(), 5_000L);
 
         RunarContract.CallOutcome call = contract.call(
-            "proveConvergence", List.of(new BigInteger(td[2])), null, provider, wallet.signer()
+            "proveConvergence", Arrays.asList(null, new BigInteger(td[2])), null, provider, wallet.signer()
         );
         assertNotNull(call.txid());
     }
@@ -81,17 +84,13 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
         String[] td = testData();
 
-        RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
+        RunarContract contract = new RunarContract(a, List.of(td[0], td[1], wallet.pubKeyHex()));
         contract.deploy(provider, wallet.signer(), 5_000L);
 
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
+        NodeRejection.assertOnlyChangeRejected(provider, new BigInteger(td[3]), new BigInteger(td[2]), delta ->
             contract.call(
-                "proveConvergence", List.of(new BigInteger(td[3])), null, provider, wallet.signer()
-            ),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+                "proveConvergence", Arrays.asList(null, delta), null, provider, wallet.signer()
+            ));
     }
 
     @Test

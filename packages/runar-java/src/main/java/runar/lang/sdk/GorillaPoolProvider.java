@@ -103,7 +103,7 @@ public final class GorillaPoolProvider implements Provider {
     public List<UTXO> listUtxos(String address) {
         String op = "GorillaPool getUtxos";
         HttpTransport.Response resp = transport.send(
-            "GET", baseUrl + "/txos/address/" + address + "/unspent", null, null);
+            "GET", baseUrl + "/txos/address/" + ScriptUtils.requirePathAddress(address) + "/unspent", null, null);
         requireOk(resp, op);
         Object parsed = parseJson(resp.body(), op);
         if (!(parsed instanceof List<?> entries)) {
@@ -141,7 +141,8 @@ public final class GorillaPoolProvider implements Provider {
                 script, InputLimits.MAX_SCRIPT_BYTES,
                 "GorillaPoolProvider.listUtxos(" + address + ")"
             );
-            utxos.add(new UTXO(txid, vout, sats, script));
+            // F-0198: only a bare P2PKH is funding.
+            if (ScriptUtils.isBareP2PKHScript(script)) utxos.add(new UTXO(txid, vout, sats, script));
         }
         return utxos;
     }
@@ -205,24 +206,13 @@ public final class GorillaPoolProvider implements Provider {
     private static RawResponse jdkGetBytes(String url) {
         java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
             .uri(java.net.URI.create(url))
-            .timeout(java.time.Duration.ofMinutes(10))
             .GET()
             .build();
-        try {
-            java.net.http.HttpResponse<byte[]> resp = RAW_CLIENT.send(
-                req, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
-            return new RawResponse(resp.statusCode(), resp.body() == null ? new byte[0] : resp.body());
-        } catch (java.io.IOException ioe) {
-            throw new ProviderException("HTTP GET " + url + " failed: " + ioe.getMessage(), ioe);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new ProviderException("HTTP GET " + url + " interrupted", ie);
-        }
+        java.net.http.HttpResponse<byte[]> resp = HttpTransport.JdkHttpTransport.exchange(
+            req, java.net.http.HttpResponse.BodyHandlers.ofByteArray(),
+            HttpTransport.JdkHttpTransport.MAX_RESPONSE_BYTES, HttpTransport.JdkHttpTransport.DEADLINE);
+        return new RawResponse(resp.statusCode(), resp.body() == null ? new byte[0] : resp.body());
     }
-
-    private static final java.net.http.HttpClient RAW_CLIENT = java.net.http.HttpClient.newBuilder()
-        .connectTimeout(java.time.Duration.ofSeconds(30))
-        .build();
 
     /**
      * N-025: fetches {@code /tx/{txid}/raw} (binary), refuses a body that does
@@ -258,7 +248,7 @@ public final class GorillaPoolProvider implements Provider {
 
     /** N-025: {@code /bsv20/{address}/tick/{tick}} (BSV20Txo[]). */
     public List<UTXO> getBSV20Utxos(String address, String tick) {
-        return getTokenUtxos(baseUrl + "/bsv20/" + address + "/tick/" + urlEncode(tick), "getBSV20Utxos");
+        return getTokenUtxos(baseUrl + "/bsv20/" + ScriptUtils.requirePathAddress(address) + "/tick/" + urlEncode(tick), "getBSV20Utxos");
     }
 
     /** N-025: as {@link #getBSV20Balance} but matched on {@code id} ({@code <txid>_<vout>}). */
@@ -268,13 +258,13 @@ public final class GorillaPoolProvider implements Provider {
 
     /** N-025: {@code /bsv20/{address}/id/{id}} (BSV20Txo[]); id is {@code <txid>_<vout>}. */
     public List<UTXO> getBSV21Utxos(String address, String id) {
-        return getTokenUtxos(baseUrl + "/bsv20/" + address + "/id/" + urlEncode(id), "getBSV21Utxos");
+        return getTokenUtxos(baseUrl + "/bsv20/" + ScriptUtils.requirePathAddress(address) + "/id/" + urlEncode(id), "getBSV21Utxos");
     }
 
     private String getTokenBalance(String address, String field, String key, String op) {
         String what = "GorillaPool " + op;
         HttpTransport.Response resp = transport.send(
-            "GET", baseUrl + "/bsv20/" + address + "/balance", null, null);
+            "GET", baseUrl + "/bsv20/" + ScriptUtils.requirePathAddress(address) + "/balance", null, null);
         requireOk(resp, what);
         Object parsed = parseJson(resp.body(), what);
         if (!(parsed instanceof List<?> rows)) {

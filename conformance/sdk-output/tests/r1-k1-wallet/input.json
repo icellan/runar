@@ -112,6 +112,18 @@
         "inArity": 1,
         "outArity": 1
       }
+    ],
+    "scriptCodeParams": [
+      {
+        "method": "spendR1",
+        "param": "txPreimage",
+        "separator": 0
+      },
+      {
+        "method": "recoverK1",
+        "param": "k1Sig",
+        "separator": -1
+      }
     ]
   },
   "constructorArgs": [

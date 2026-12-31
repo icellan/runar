@@ -13,7 +13,9 @@ import type { Signer } from '../signers/signer.js';
 import type { TransactionData, UTXO } from '../types.js';
 import { buildP2PKHScript } from '../script-utils.js';
 import {
+  Hash,
   Transaction,
+  Utils,
   type WalletClient,
   type WalletInterface,
   type Broadcaster,
@@ -73,6 +75,21 @@ function checkArcAccepted(json: unknown, localTxid: string): string {
     throw new Error(`WalletProvider: ARC reported txid ${r.txid} but the transaction sent has txid ${localTxid}`);
   }
   return localTxid;
+}
+
+/**
+ * F-0584: refuse `rawHex` unless it is non-empty hex whose reversed double
+ * SHA-256 is `txid`. The overlay service is untrusted, and the cache can be
+ * filled by a path that did not check. `source` names where the bytes are from.
+ */
+function verifyRawTxTxid(txid: string, rawHex: string, source: string): void {
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(rawHex)) {
+    throw new Error(`WalletProvider: ${source} for tx ${txid} is not a non-empty hex string`);
+  }
+  const got = Utils.toHex(Hash.hash256(Utils.toArray(rawHex, 'hex')).reverse());
+  if (got !== txid.toLowerCase()) {
+    throw new Error(`WalletProvider: txid mismatch: ${source} hashes to ${got}, requested ${txid}`);
+  }
 }
 
 /**
@@ -194,27 +211,43 @@ export class WalletProvider<W extends WalletInterface = WalletClient> implements
   }
 
   /**
-   * Fetch raw tx hex: local cache → overlay → throw.
+   * Fetch raw tx hex: local cache → overlay → throw. The bytes must hash to
+   * `txid` whichever they came from, and an overlay failure other than a 404 is
+   * reported as what it is (F-0584).
    *
    * Protected so subclasses can supply parents from another source (their
    * own index, a node RPC, …); the EF assembly in `broadcastTx` dispatches
-   * through the override.
+   * through the override. An override is responsible for its own txid check.
    */
   protected async fetchRawTx(txid: string): Promise<string> {
     const cached = this.txCache.get(txid);
-    if (cached) return cached;
+    if (cached !== undefined) {
+      verifyRawTxTxid(txid, cached, 'the cached raw tx');
+      return cached;
+    }
 
     if (this.overlayUrl) {
-      const resp = await fetch(`${this.overlayUrl}/api/tx/${txid}/hex`);
+      let resp: Response;
+      try {
+        resp = await fetch(`${this.overlayUrl}/api/tx/${txid}/hex`);
+      } catch (e) {
+        throw new Error(
+          `WalletProvider: overlay request failed for tx ${txid}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
       if (resp.ok) {
         const hex = (await resp.text()).trim();
+        verifyRawTxTxid(txid, hex, 'the overlay answer');
         this.txCache.set(txid, hex);
         return hex;
+      }
+      if (resp.status !== 404) {
+        throw new Error(`WalletProvider: overlay returned HTTP ${resp.status} for tx ${txid}`);
       }
     }
 
     throw new Error(
-      `WalletProvider: could not fetch parent tx ${txid} (not in cache${this.overlayUrl ? ', overlay returned error' : ''})`,
+      `WalletProvider: could not fetch parent tx ${txid} (not in cache${this.overlayUrl ? ', not found in overlay' : ''})`,
     );
   }
 
@@ -379,6 +412,7 @@ export class WalletProvider<W extends WalletInterface = WalletClient> implements
           `given via cacheTx().`,
       );
     }
+    verifyRawTxTxid(txid, cached, 'the cached raw tx');
 
     let tx: Transaction;
     try {

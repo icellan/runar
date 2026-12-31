@@ -17,6 +17,7 @@ package runar
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"fmt"
 )
 
 const (
@@ -88,9 +89,25 @@ func wotsAllDigits(msgHash []byte) []int {
 	return append(msg, csum...)
 }
 
+// wotsCheckLen panics unless b is exactly wotsN bytes (F-0552). The callers
+// return no error, like SLHKeygen and SLHSign.
+func wotsCheckLen(what string, b []byte) {
+	if len(b) != wotsN {
+		panic(fmt.Sprintf("%s must be %d bytes, got %d", what, wotsN, len(b)))
+	}
+}
+
 // WotsKeygen generates a WOTS+ keypair.
 // If seed is nil, random keys are generated. If pubSeed is nil, a random one is used.
+// Otherwise each must be exactly 32 bytes, or it panics: a longer seed used to
+// lose its tail and a shorter one was zero-padded, so two seeds gave one key.
 func WotsKeygen(seed, pubSeed []byte) WOTSKeyPair {
+	if seed != nil {
+		wotsCheckLen("WotsKeygen: seed", seed)
+	}
+	if pubSeed != nil {
+		wotsCheckLen("WotsKeygen: pubSeed", pubSeed)
+	}
 	ps := pubSeed
 	if ps == nil {
 		ps = make([]byte, wotsN)
@@ -130,8 +147,16 @@ func WotsKeygen(seed, pubSeed []byte) WOTSKeyPair {
 	return WOTSKeyPair{SK: sk, PK: pk, PubSeed: ps}
 }
 
-// WotsSign signs a message with WOTS+.
+// WotsSign signs a message with WOTS+. It panics unless sk has 67 elements of
+// 32 bytes and pubSeed is 32 bytes.
 func WotsSign(msg []byte, sk [][]byte, pubSeed []byte) []byte {
+	if len(sk) != wotsLen {
+		panic(fmt.Sprintf("WotsSign: sk must have %d elements, got %d", wotsLen, len(sk)))
+	}
+	for i, x := range sk {
+		wotsCheckLen(fmt.Sprintf("WotsSign: sk[%d]", i), x)
+	}
+	wotsCheckLen("WotsSign: pubSeed", pubSeed)
 	msgHash := sha256.Sum256(msg)
 	digits := wotsAllDigits(msgHash[:])
 

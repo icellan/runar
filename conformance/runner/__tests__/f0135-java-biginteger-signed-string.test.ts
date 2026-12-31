@@ -37,7 +37,9 @@ import { isCiEnv } from '../../env.js';
 //     -100, so the oracle can tell the bug from the fix.
 //
 // Known open divergences in OTHER tiers, excluded from the strict assertions
-// below and NOT fixed by F-0135 (reported to the dispatcher):
+// below and NOT fixed by F-0135 (reported to the dispatcher). F-0458 has since
+// closed the string-form ones (the signed refusals of zig and ts, "" and " 5"):
+// see conformance/negatives/f0458-java-biginteger-string-digits-parity.test.ts.
 //   - zig: `new BigInteger(s, radix)` used to ignore radix ("100",16 compiled
 //     as 100) and refuse hex digits; F-0190 fixed that, so the zig rows of the
 //     radix cases now run like every other tier's (locally they fail until

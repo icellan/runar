@@ -48,7 +48,8 @@ func PubKeyFromPrivKey(privKeyHex string) PubKey {
 
 // ecdsaVerify performs real ECDSA verification.
 // sig is the DER-encoded signature (raw bytes), optionally followed by one
-// sighash type byte (the OP_CHECKSIG convention), which is dropped.
+// sighash type byte (the OP_CHECKSIG convention), which is dropped. A high S is
+// refused, as OP_CHECKSIG does (F-0137); the signed envelope has its own path.
 // pubkey is the compressed public key (raw bytes).
 // msgHash is the 32-byte message digest to verify against.
 func ecdsaVerify(sig, pubkey, msgHash []byte) bool {
@@ -62,11 +63,19 @@ func ecdsaVerify(sig, pubkey, msgHash []byte) bool {
 	if err != nil {
 		return false
 	}
+	if !isLowS(parsedSig.S) {
+		return false
+	}
 	parsedPK, err := ec.ParsePubKey(pubkey)
 	if err != nil {
 		return false
 	}
 	return parsedSig.Verify(msgHash, parsedPK)
+}
+
+// isLowS reports 1 <= s <= (n-1)/2, BIP62's low-S rule for secp256k1.
+func isLowS(s *big.Int) bool {
+	return s.Sign() > 0 && s.Cmp(new(big.Int).Rsh(ec.S256().N, 1)) <= 0
 }
 
 // hexDecode decodes a hex string to raw bytes. Panics on invalid hex.
@@ -136,8 +145,7 @@ func checkSigEncodingError(sig, pubkey []byte) string {
 		// checks R, which is not an encoding rule.
 		rLen := int(der[3])
 		s := new(big.Int).SetBytes(der[6+rLen:])
-		halfOrder := new(big.Int).Rsh(ec.S256().N, 1)
-		if s.Sign() < 1 || s.Cmp(halfOrder) > 0 {
+		if !isLowS(s) {
 			return "the signature does not have a low S value"
 		}
 	}

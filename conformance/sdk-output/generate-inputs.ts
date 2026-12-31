@@ -112,6 +112,7 @@ const TEST_SPECS: TestSpec[] = [
     constructorArgs: [
       { type: 'Point', value: POINT },
       { type: 'Point', value: POINT },
+      { type: 'PubKey', value: PK },
     ],
   },
   {
@@ -128,6 +129,7 @@ const TEST_SPECS: TestSpec[] = [
     source: 'examples/ts/cross-covenant/CrossCovenantRef.runar.ts',
     constructorArgs: [
       { type: 'Sha256', value: HASH32 },
+      { type: 'PubKey', value: PK },
     ],
   },
   {
@@ -312,6 +314,7 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'ByteString', value: HASH32 },
       { type: 'bigint', value: '0' },
       { type: 'ByteString', value: HASH32 },
+      { type: 'PubKey', value: PK },
     ],
   },
   {
@@ -319,6 +322,13 @@ const TEST_SPECS: TestSpec[] = [
     source: 'examples/ts/stateful-counter/Counter.runar.ts',
     constructorArgs: [
       { type: 'bigint', value: '0' },
+    ],
+  },
+  // F-1420: `data[i]` on a ByteString, in a stateful contract.
+  {
+    name: 'bytestring-index',
+    constructorArgs: [
+      { type: 'bigint', value: '7' },
     ],
   },
   // N-179 (N-038): a stateful method declared `@sighash SINGLE|FORKID`, whose
@@ -405,6 +415,38 @@ const TEST_SPECS: TestSpec[] = [
     source: 'conformance/sdk-output/contracts/StatefulFlagInitializer.runar.ts',
     constructorArgs: [{ type: 'bigint', value: '7' }],
   },
+  // F-0447: bigint state INITIALIZERS above 2^53, scalar and in a FixedArray.
+  // An SDK that reads an initialValue through a double deploys a neighbour.
+  {
+    name: 'state-initializer-above-2p53',
+    source: 'conformance/sdk-output/contracts/StateInitializerAbove2p53.runar.ts',
+    constructorArgs: [],
+  },
+  // F-0251: an `if` arm with three outputs, the shape whose joining
+  // temporaries the ANF lowering of all seven compilers used to name twice.
+  {
+    name: 'branch-three-outputs',
+    source: 'conformance/sdk-output/contracts/BranchThreeOutputs.runar.ts',
+    constructorArgs: [{ type: 'bigint', value: '7' }],
+  },
+  // A key array reassigned in an `if`: the compilers used to drop the
+  // assignment and check the old keys.
+  {
+    name: 'branch-array-keys',
+    source: 'conformance/sdk-output/contracts/BranchArrayKeys.runar.ts',
+    constructorArgs: [
+      { type: 'PubKey', value: '02' + '11'.repeat(32) },
+      { type: 'PubKey', value: '03' + '22'.repeat(32) },
+      { type: 'PubKey', value: '02' + '33'.repeat(32) },
+      { type: 'PubKey', value: '03' + '44'.repeat(32) },
+    ],
+  },
+  // F-0450: a NESTED FixedArray state field (2 rows of 3), written row by row.
+  {
+    name: 'state-nested-fixed-array',
+    source: 'conformance/sdk-output/contracts/NestedFixedArrayState.runar.ts',
+    constructorArgs: [],
+  },
   // F-0182: a constructor-seeded state field must be seeded from the argument
   // at `stateFields[].ctorParamIndex`, never from `index` (a declaration
   // position that counts initialized properties) nor by name (the parameter
@@ -463,7 +505,8 @@ const TEST_SPECS: TestSpec[] = [
   // sees, so the combination is only decidable here — in the SDK.
   //
   // MessageBoard has a ByteString state field, so its pin is an EQUALITY pin
-  // (9c) on the deployed code-part length: 1312 bytes (1355 before D25: `post`
+  // (9c) on the deployed code-part length: 1337 bytes (1312 before `post`'s
+  // continuation carried _spentOutpointHash; 1355 before D25: `post`
   // is mutate-only, so it commits under SIGHASH_SINGLE with no change segment
   // or `_changePKH` gate; 1348 before PR B's
   // #213 entry width gate on `post`'s `_changePKH` grew it by 7; 1360 before the C=1
@@ -471,7 +514,7 @@ const TEST_SPECS: TestSpec[] = [
   // unsigned 32-bit extractor zero-pad grew MessageBoard by 6, 1310 before
   // F-024's continuation value check grew its `post` method by 16, 1326 before
   // N-044's unsigned PUSHDATA reader + PUSHDATA4 writer grew it by 34). Attaching a
-  // 23-byte envelope makes the real code part 1335, every honest spend fails OP_VERIFY,
+  // 23-byte envelope makes the real code part 1360, every honest spend fails OP_VERIFY,
   // and the funds are locked. Both escape routes are closed (the truncated code
   // part dies on clause 8b), so refusal is the only safe verdict.
   {
@@ -483,7 +526,7 @@ const TEST_SPECS: TestSpec[] = [
     ],
     inscription: { contentType: 'text/plain', data: '6869' },
     expectRefusal: {
-      pattern: 'pins SIZE\\(_codePart\\) == 1312',
+      pattern: 'pins SIZE\\(_codePart\\) == 1337',
       reason:
         'MessageBoard pins its deployed code-part length exactly; a 23-byte ' +
         'ordinals envelope lands inside the code part and breaks the pin, so ' +
@@ -505,6 +548,7 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'ByteString', value: HASH32 },
       { type: 'bigint', value: '0' },
       { type: 'ByteString', value: HASH32 },
+      { type: 'PubKey', value: PK },
     ],
     inscription: { contentType: 'text/plain', data: '6869' },
   },

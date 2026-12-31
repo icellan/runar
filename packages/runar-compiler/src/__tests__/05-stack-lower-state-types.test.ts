@@ -72,19 +72,22 @@ function compileToStack(source: string): StackProgram {
 
 function buildStateful(propType: string): string {
   // A minimal stateful contract that mutates a single property of the
-  // given type. The compiler auto-injects checkPreimage + state
-  // continuation, exercising serialize_state (computeStateBytes /
+  // given type. The compiler auto-injects checkPreimage and the output
+  // check, exercising serialize_state (computeStateBytes /
   // computeStateOutputHash) and deserialize_state for `propType`.
   //
   // We seed the mutation with a `load_prop` followed by a store, which
   // forces deserialize_state to emit a field extractor so the body can
-  // read the property.
+  // read the property. addOutput under the default ALL keeps the property
+  // the only state field (no `_spentOutpointHash`), which is the path the
+  // tests below look at.
   return `
     class S extends StatefulSmartContract {
       v: ${propType};
       constructor(v: ${propType}) { super(v); this.v = v; }
       public update(newV: ${propType}, txPreimage: SigHashPreimage) {
         this.v = newV;
+        this.addOutput(1000n, this.v);
       }
     }
   `;
@@ -291,9 +294,9 @@ describe('Pass 5: Stack Lower — multiple variable-length (ByteString) state fi
   // state fields" > "compiles a contract with multiple ByteString state
   // fields" (MultiBS) is guarded ONLY by `not.toThrow()`. A single mutable
   // ByteString field already gets its own N-044 exact-consumption check
-  // (line 4199) and its own `push_codesep_index` test — MultiBS, with two,
+  // and its own `push_codesep_index` test — MultiBS, with two,
   // exercises the SEPARATE multi-property decode loop (05-stack-lower.ts
-  // lowerDeserializeState, lines ~4206-4264) and nothing in the suite checks
+  // `lowerDeserializeState`) and nothing in the suite checks
   // that loop's output.
   it('compiles a contract with multiple ByteString state fields', () => {
     expect(() => compileToStack(MULTI_BYTESTRING_SOURCE)).not.toThrow();
@@ -304,7 +307,7 @@ describe('Pass 5: Stack Lower — multiple variable-length (ByteString) state fi
     // not — verified by hand: in `lowerDeserializeState`'s multi-property
     // loop (05-stack-lower.ts), replace the
     // `this.emitAssertStateConsumed();` call in the LAST-property
-    // variable-length branch (around line 4248) with
+    // variable-length branch with
     // `this.emitOp({ op: 'drop' }); this.stackMap.pop();` (same net stack
     // effect, so the pass still compiles — removing the call outright throws,
     // because `emitAssertStateConsumed`'s own stack-map bookkeeping is no
@@ -315,7 +318,7 @@ describe('Pass 5: Stack Lower — multiple variable-length (ByteString) state fi
     // above stays green and this one goes red (`findAssertStateConsumed`
     // returns -1). Reverting brings this test back to green. The
     // single-ByteString-field case (`MsgStore` tests above) is unaffected
-    // either way — it goes through a different call site (line 4199).
+    // either way — it goes through a different call site.
     const ops = findMethodOps(compileToStack(MULTI_BYTESTRING_SOURCE), 'update');
     expect(findAssertStateConsumed(ops), 'push 0 OP_EQUALVERIFY (N-044 exact-consumption check on the last field)').toBeGreaterThanOrEqual(0);
   });

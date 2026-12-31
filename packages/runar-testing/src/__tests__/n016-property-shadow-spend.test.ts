@@ -257,7 +257,7 @@ for (const tier of TIERS) {
     it('honest bump(3) with on-chain count = 5 is ACCEPTED and commits count = 8', async () => {
       const v = await spend(stateful, [5n], 'bump', [3n]);
       expect(v.accepted, v.error).toBe(true);
-      expect(v.state).toEqual({ count: 8n });
+      expect(v.state).toEqual({ count: 8n, _spentOutpointHash: expect.any(String) });
     });
   });
 }
@@ -394,7 +394,7 @@ describeNative(ALL_NATIVE, 'N-016 would-be fixture `property-shadow` — seven-t
     it(`[${tier.name}] honest bump(9) with target = 10, count = 4 is ACCEPTED and commits count = 13`, async () => {
       const v = await spend(artifact, [10n, 4n], 'bump', [9n]);
       expect(v.accepted, v.error).toBe(true);
-      expect(v.state).toEqual({ count: 13n });
+      expect(v.state).toEqual({ count: 13n, _spentOutpointHash: expect.any(String) });
     });
 
     it(`[${tier.name}] ATTACK bump(5) with target = 10 is REJECTED (5 + 1 != 10)`, async () => {

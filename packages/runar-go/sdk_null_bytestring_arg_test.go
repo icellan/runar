@@ -17,38 +17,50 @@ import (
 	"testing"
 )
 
-// makeArtifactWithByteStringParam builds a stateful artifact whose single
-// public method takes (sig Sig, <byteStringParamName> ByteString).
-func makeArtifactWithByteStringParam(byteStringParamName string) *RunarArtifact {
-	abi := ABI{
-		Constructor: ABIConstructor{Params: []ABIParam{{Name: "count", Type: "bigint"}}},
-		Methods: []ABIMethod{
-			{
-				Name:     "move",
-				IsPublic: true,
-				Params: []ABIParam{
-					{Name: "sig", Type: "Sig"},
-					{Name: byteStringParamName, Type: "ByteString"},
-					{Name: "_changePKH", Type: "Ripemd160"},
-					{Name: "_changeAmount", Type: "bigint"},
-					{Name: "txPreimage", Type: "SigHashPreimage"},
-				},
-			},
-		},
+const nullByteStringArgSrc = `import { StatefulSmartContract, assert, checkSig, hash256, extractAmount, extractHashPrevouts } from 'runar-lang';
+import type { PubKey, Sig, ByteString } from 'runar-lang';
+class NullByteStringArg extends StatefulSmartContract {
+  count: bigint;
+  readonly owner: PubKey;
+  constructor(count: bigint, owner: PubKey) { super(count, owner); this.count = count; this.owner = owner; }
+  public move(sig: Sig, memo: ByteString) {
+    assert(checkSig(sig, this.owner));
+    assert(memo === 'deadbeef');
+    this.count++;
+  }
+  public merge(sig: Sig, memo: ByteString) {
+    assert(checkSig(sig, this.owner));
+    assert(memo === 'deadbeef');
+    this.addOutput(extractAmount(this.txPreimage), this.count + 1n);
+  }
+  public sweep(sig: Sig, allPrevouts: ByteString) {
+    assert(checkSig(sig, this.owner));
+    assert(hash256(allPrevouts) === extractHashPrevouts(this.txPreimage));
+    this.count++;
+  }
+}`
+
+// deployNullByteStringArg deploys the compiled contract through the validating
+// MockProvider, so a call that succeeds is a spend its script accepts.
+func deployNullByteStringArg(t *testing.T) (*RunarContract, *MockProvider, Signer) {
+	t.Helper()
+	art := d12Compile(t, "NullByteStringArg", nullByteStringArgSrc)
+	provider, signer := d25Funded(t)
+	pubKey, err := signer.GetPublicKey()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return makeArtifact("ab51", abi, func(a *RunarArtifact) {
-		a.ContractName = "NullByteStringArgTest"
-		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
-		csi := 0
-		a.CodeSeparatorIndex = &csi
-	})
+	contract := NewRunarContract(art, []interface{}{int64(0), pubKey})
+	if _, _, err := contract.Deploy(provider, signer, DeployOptions{Satoshis: 50_000}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	return contract, provider, signer
 }
 
 // A nil ByteString arg for an ordinary user param must fail loudly at build
 // time, naming the parameter — not silently become the prevouts stub.
 func TestNilByteStringArg_RejectedForNonPrevoutsParam(t *testing.T) {
-	art := makeArtifactWithByteStringParam("memo")
-	contract, provider, signer := setupContractAndDeploy(t, art)
+	contract, provider, signer := deployNullByteStringArg(t)
 
 	_, err := contract.PrepareCall("move", []interface{}{nil, nil}, provider, signer, nil)
 	if err == nil {
@@ -62,28 +74,25 @@ func TestNilByteStringArg_RejectedForNonPrevoutsParam(t *testing.T) {
 // The documented `allPrevouts` auto-compute path must keep working: nil there
 // is the SDK's own sentinel, not a caller mistake.
 func TestNilByteStringArg_AllPrevoutsStillAutoResolves(t *testing.T) {
-	art := makeArtifactWithByteStringParam("allPrevouts")
-	contract, provider, signer := setupContractAndDeploy(t, art)
+	contract, provider, signer := deployNullByteStringArg(t)
 
-	if _, err := contract.PrepareCall("move", []interface{}{nil, nil}, provider, signer, nil); err != nil {
+	if _, _, err := contract.Call("sweep", []interface{}{nil, nil}, provider, signer, nil); err != nil {
 		t.Fatalf("nil allPrevouts must still auto-resolve, got: %v", err)
 	}
 }
 
 // nil for a Sig param is the auto-sign sentinel and must stay accepted.
 func TestNilSigArg_StillAutoSigns(t *testing.T) {
-	art := makeArtifactWithByteStringParam("memo")
-	contract, provider, signer := setupContractAndDeploy(t, art)
+	contract, provider, signer := deployNullByteStringArg(t)
 
-	if _, err := contract.PrepareCall("move", []interface{}{nil, "deadbeef"}, provider, signer, nil); err != nil {
+	if _, _, err := contract.Call("move", []interface{}{nil, "deadbeef"}, provider, signer, nil); err != nil {
 		t.Fatalf("nil Sig arg must still auto-sign, got: %v", err)
 	}
 }
 
 // The same rule applies to the per-input args of additional contract inputs.
 func TestNilByteStringArg_RejectedForAdditionalContractInputArgs(t *testing.T) {
-	art := makeArtifactWithByteStringParam("memo")
-	contract, provider, signer := setupContractAndDeploy(t, art)
+	contract, provider, signer := deployNullByteStringArg(t)
 
 	extra := UTXO{
 		Txid:        strings.Repeat("cc", 32),
@@ -95,7 +104,7 @@ func TestNilByteStringArg_RejectedForAdditionalContractInputArgs(t *testing.T) {
 		AdditionalContractInputs:    []*UTXO{&extra},
 		AdditionalContractInputArgs: [][]interface{}{{nil, nil}},
 	}
-	_, err := contract.PrepareCall("move", []interface{}{nil, "deadbeef"}, provider, signer, opts)
+	_, err := contract.PrepareCall("merge", []interface{}{nil, "deadbeef"}, provider, signer, opts)
 	if err == nil {
 		t.Fatal("expected a nil ByteString arg in AdditionalContractInputArgs to be rejected")
 	}

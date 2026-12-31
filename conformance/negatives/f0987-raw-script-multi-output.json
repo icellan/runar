@@ -1,0 +1,33 @@
+{
+  "description": "F-0987 -- contracts where a raw_script leaves two or three values on the stack, and the script every compiler tier must emit for them. The unlocking scripts in accept and reject say what the last assert compares. Run by f0987-raw-script-multi-output-parity.test.ts.",
+  "cases": [
+    {
+      "name": "source: a value read below the two outputs of an asm()",
+      "source": "import { UnsafeSmartContract, asm, assert } from 'runar-lang';\nclass RawMulti extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(a: bigint, k: bigint) {\n    const m = a + 3n;\n    asm({ body: '5152', in_arity: 0, out_arity: 2 });\n    assert(m === k);\n  }\n}\n",
+      "scriptHex": "7c53935152537a537a7c9c7777",
+      "accept": ["5457"],
+      "reject": ["5451", "5452", "5456"]
+    },
+    {
+      "name": "--ir: two outputs beside a constant named like the first output (m.0)",
+      "ir": {"contractName": "RawMulti", "parentClass": "UnsafeSmartContract", "properties": [], "methods": [{"name": "constructor", "params": [], "body": [{"name": "t0", "value": {"kind": "call", "func": "super", "args": []}}], "isPublic": false}, {"name": "unlock", "params": [{"name": "a", "type": "bigint"}, {"name": "k", "type": "bigint"}], "body": [{"name": "m.0", "value": {"kind": "load_const", "value": 3}}, {"name": "q", "value": {"kind": "load_param", "name": "a"}}, {"name": "m", "value": {"kind": "raw_script", "bytes": "5152", "in_arity": 0, "out_arity": 2}}, {"name": "w", "value": {"kind": "bin_op", "op": "+", "left": "q", "right": "m.0"}}, {"name": "k0", "value": {"kind": "load_param", "name": "k"}}, {"name": "e", "value": {"kind": "bin_op", "op": "===", "left": "w", "right": "k0"}}, {"name": "f", "value": {"kind": "assert", "value": "e"}}], "isPublic": true}]},
+      "scriptHex": "537b51527b537a93537a9c7777",
+      "accept": ["5457"],
+      "reject": ["5455", "5456"]
+    },
+    {
+      "name": "--ir: one input, three outputs",
+      "ir": {"contractName": "RawMulti", "parentClass": "UnsafeSmartContract", "properties": [], "methods": [{"name": "constructor", "params": [], "body": [{"name": "t0", "value": {"kind": "call", "func": "super", "args": []}}], "isPublic": false}, {"name": "unlock", "params": [{"name": "a", "type": "bigint"}, {"name": "k", "type": "bigint"}, {"name": "z", "type": "bigint"}], "body": [{"name": "m", "value": {"kind": "raw_script", "bytes": "7676", "in_arity": 1, "out_arity": 3}}, {"name": "q", "value": {"kind": "load_param", "name": "a"}}, {"name": "o", "value": {"kind": "load_const", "value": 1}}, {"name": "w", "value": {"kind": "bin_op", "op": "+", "left": "q", "right": "o"}}, {"name": "k0", "value": {"kind": "load_param", "name": "k"}}, {"name": "e", "value": {"kind": "bin_op", "op": "===", "left": "w", "right": "k0"}}, {"name": "f", "value": {"kind": "assert", "value": "e"}}], "isPublic": true}]},
+      "scriptHex": "7676547a8b547a9c777777",
+      "accept": ["545559"],
+      "reject": ["545a59", "545459"]
+    },
+    {
+      "name": "--ir: two outputs in a private helper, a constant named m.0 in the caller",
+      "ir": {"contractName": "RawMulti", "parentClass": "UnsafeSmartContract", "properties": [], "methods": [{"name": "constructor", "params": [], "body": [{"name": "t0", "value": {"kind": "call", "func": "super", "args": []}}], "isPublic": false}, {"name": "h", "isPublic": false, "params": [{"name": "x", "type": "bigint"}], "body": [{"name": "m", "value": {"kind": "raw_script", "bytes": "5152", "in_arity": 0, "out_arity": 2}}, {"name": "x0", "value": {"kind": "load_param", "name": "x"}}, {"name": "r", "value": {"kind": "bin_op", "op": "+", "left": "x0", "right": "x0"}}]}, {"name": "unlock", "params": [{"name": "a", "type": "bigint"}, {"name": "k", "type": "bigint"}], "body": [{"name": "m.0", "value": {"kind": "load_const", "value": 3}}, {"name": "q", "value": {"kind": "load_param", "name": "a"}}, {"name": "self", "value": {"kind": "load_const", "value": "@this"}}, {"name": "s", "value": {"kind": "method_call", "object": "self", "method": "h", "args": ["q"]}}, {"name": "w", "value": {"kind": "bin_op", "op": "+", "left": "s", "right": "m.0"}}, {"name": "k0", "value": {"kind": "load_param", "name": "k"}}, {"name": "e", "value": {"kind": "bin_op", "op": "===", "left": "w", "right": "k0"}}, {"name": "f", "value": {"kind": "assert", "value": "e"}}], "isPublic": true}]},
+      "scriptHex": "537b51527b767693547a93547a9c777777",
+      "accept": ["545b"],
+      "reject": ["5459", "545a"]
+    }
+  ]
+}

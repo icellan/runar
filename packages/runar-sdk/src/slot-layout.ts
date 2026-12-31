@@ -188,16 +188,20 @@ interface Substitution {
  * descriptor (wrong offsets for this script) would otherwise be spliced
  * over silently, yielding wrong layouts and a wrong template hash.
  */
-function assertPlaceholderByte(
+export function assertPlaceholderByte(
   artifact: RunarArtifact,
   byteOffset: number,
   slotKind: string,
   slotLabel: string,
+  caller = 'resolveSlotLayout',
 ): void {
-  const byteHex = artifact.script.slice(byteOffset * 2, byteOffset * 2 + 2);
+  // A negative or fractional offset would make `slice` read some other byte.
+  const byteHex = Number.isInteger(byteOffset) && byteOffset >= 0
+    ? artifact.script.slice(byteOffset * 2, byteOffset * 2 + 2)
+    : '';
   if (byteHex !== '00') {
     throw new Error(
-      `resolveSlotLayout: ${slotKind} ${slotLabel} expects an OP_0 placeholder ` +
+      `${caller}: ${slotKind} ${slotLabel} expects an OP_0 placeholder ` +
         `(0x00) at byteOffset ${byteOffset} of the template script, found ` +
         `${byteHex === '' ? 'end-of-script' : `0x${byteHex}`} — ` +
         `the descriptor does not match this artifact's script (corrupted or ` +

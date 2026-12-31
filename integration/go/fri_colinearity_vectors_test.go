@@ -169,3 +169,87 @@ func TestFRI_Vectors_Accept(t *testing.T) {
 		})
 	}
 }
+
+// friFold returns g(x^2) = (f(x) + f(-x))/2 + alpha*(f(x) - f(-x))/(2x) in
+// F_p[X]/(X^4 - 11), without using the contract's builtins.
+func friFold(prime uint64, v friVector) [4]uint64 {
+	p := new(big.Int).SetUint64(prime)
+	n := func(x uint64) *big.Int { return new(big.Int).SetUint64(x) }
+	inv2 := new(big.Int).ModInverse(n(2), p)
+	inv2x := new(big.Int).ModInverse(new(big.Int).Mul(n(2), n(v.X)), p)
+	var g [4]*big.Int
+	for i := range g {
+		g[i] = new(big.Int).Add(n(v.FX[i]), n(v.FNegX[i]))
+		g[i].Mul(g[i], inv2)
+	}
+	for i := range v.Alpha {
+		for j := range v.FX {
+			term := new(big.Int).Sub(n(v.FX[j]), n(v.FNegX[j]))
+			term.Mul(term, n(v.Alpha[i])).Mul(term, inv2x)
+			if i+j >= 4 {
+				term.Mul(term, n(11))
+			}
+			g[(i+j)%4].Add(g[(i+j)%4], term)
+		}
+	}
+	var out [4]uint64
+	for i := range g {
+		out[i] = g[i].Mod(g[i], p).Uint64()
+	}
+	return out
+}
+
+// TestFRI_Vectors_Reject broadcasts every vector TestFRI_Vectors_Accept skips
+// (F-0310). The node must refuse the vector's g(x^2) and then accept the same
+// spend of the same output with the right one.
+func TestFRI_Vectors_Reject(t *testing.T) {
+	vf := loadFRIVectors(t, "fri_colinearity.json")
+
+	artifact, err := helpers.CompileSourceStringToSDKArtifact(friColinearitySource, "FRIColinearityCheck.runar.ts", map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+
+	rejects := 0
+	for i, vec := range vf.Vectors {
+		right := friFold(vf.Prime, vec)
+		if vec.Expected == "accept" {
+			if right != vec.ExpectedGX2 {
+				t.Fatalf("premise: friFold disagrees with accept vector %d", i)
+			}
+			continue
+		}
+		rejects++
+		t.Run(fmt.Sprintf("%d_%s", i, vec.Description), func(t *testing.T) {
+			wallet := helpers.NewWallet()
+			helpers.RPCCall("importaddress", wallet.Address, "", false)
+			if _, err := helpers.FundWallet(wallet, 0.5); err != nil {
+				t.Fatalf("fund: %v", err)
+			}
+			provider := helpers.NewBatchRPCProvider()
+			defer provider.MineAll()
+			signer, err := helpers.SDKSignerFromWallet(wallet)
+			if err != nil {
+				t.Fatalf("signer: %v", err)
+			}
+			contract := runar.NewRunarContract(artifact, []interface{}{})
+			if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 200000}); err != nil {
+				t.Fatalf("deploy: %v", err)
+			}
+
+			helpers.AssertOnlyChangeRejected(t, provider, vec.ExpectedGX2, right, func(g [4]uint64) error {
+				args := []interface{}{new(big.Int).SetUint64(vec.X)}
+				for _, ext4 := range [][4]uint64{vec.FX, vec.FNegX, vec.Alpha, g} {
+					for _, limb := range ext4 {
+						args = append(args, new(big.Int).SetUint64(limb))
+					}
+				}
+				_, _, err := contract.Call("verify", args, provider, signer, nil)
+				return err
+			})
+		})
+	}
+	if rejects == 0 {
+		t.Fatal("the vector file holds no reject vectors")
+	}
+}

@@ -26,8 +26,8 @@ RSpec.describe 'N-038 — SIGHASH_SINGLE stateful call vector' do
   # rubocop:enable RSpec/DescribeClass
   N038_VECTOR = File.expand_path('../../../../conformance/sdk-call/sighash-single-stateful.json', __dir__)
 
-  def n038_vector
-    JSON.parse(File.read(N038_VECTOR))
+  def n038_vector(name = 'sighash-single-stateful')
+    JSON.parse(File.read(File.expand_path("../#{name}.json", N038_VECTOR)))
   end
 
   def n038_utxo(h)
@@ -66,30 +66,34 @@ RSpec.describe 'N-038 — SIGHASH_SINGLE stateful call vector' do
     [unlocks, outs]
   end
 
-  it 'pushes the TS reference input-0 unlocking bytes, keeps the change output and tracks state' do
-    v = n038_vector
-    exp = v['expected']
-    artifact = Runar::SDK::RunarArtifact.from_hash(v['artifact'])
-    bump = artifact.abi.methods.find { |m| m.name == 'bump' }
-    expect(bump.params.map(&:name)).to eq(exp['methodParams'])
-    expect(exp['methodParams']).to eq(['txPreimage'])
+  # The mutate-only counter runs twice: with the compiler's hidden _spentOutpointHash
+  # state field, and as an artifact compiled before that field existed.
+  %w[sighash-single-stateful mutate-only-counter mutate-only-counter-without-outpoint-field].each do |name|
+    it "#{name}: pushes the TS reference input-0 unlocking bytes, keeps the change output and tracks state" do
+      v = n038_vector(name)
+      exp = v['expected']
+      artifact = Runar::SDK::RunarArtifact.from_hash(v['artifact'])
+      bump = artifact.abi.methods.find { |m| m.name == v['method'] }
+      expect(bump.params.map(&:name)).to eq(exp['methodParams'])
+      expect(exp['methodParams']).not_to include('_changePKH')
 
-    signer = Runar::SDK::LocalSigner.new(v['privKeyHex'])
-    expect(signer.get_public_key).to eq(v['pubKeyHex'])
-    provider = Runar::SDK::MockProvider.new(network: 'testnet')
-    provider.add_utxo(signer.get_address, n038_utxo(v['fundingUtxo']))
-    contract_utxo = n038_utxo(v['contractUtxo'])
-    provider.add_contract_utxo(contract_utxo.script, contract_utxo)
+      signer = Runar::SDK::LocalSigner.new(v['privKeyHex'])
+      expect(signer.get_public_key).to eq(v['pubKeyHex'])
+      provider = Runar::SDK::MockProvider.new(network: 'testnet')
+      provider.add_utxo(signer.get_address, n038_utxo(v['fundingUtxo']))
+      contract_utxo = n038_utxo(v['contractUtxo'])
+      provider.add_contract_utxo(contract_utxo.script, contract_utxo)
 
-    contract = Runar::SDK::RunarContract.from_utxo(artifact, contract_utxo)
-    contract.call(v['method'], v['args'], provider, signer)
-    unlocks, outs = n038_parse_tx(provider.get_broadcasted_txs.last)
+      contract = Runar::SDK::RunarContract.from_utxo(artifact, contract_utxo)
+      contract.call(v['method'], v['args'], provider, signer)
+      unlocks, outs = n038_parse_tx(provider.get_broadcasted_txs.last)
 
-    expect(unlocks[0]).to eq(exp['input0UnlockingHex'])
-    expect(outs.length).to eq(exp['outputCount'])
-    expect(outs[0]).to eq([exp['output0']['satoshis'], exp['output0']['scriptHex']])
-    expect(outs[1][0]).to be > 0
-    expect(contract.get_state['count']).to eq(Integer(exp['newCount']))
+      expect(unlocks[0]).to eq(exp['input0UnlockingHex'])
+      expect(outs.length).to eq(exp['outputCount'])
+      expect(outs[0]).to eq([exp['output0']['satoshis'], exp['output0']['scriptHex']])
+      expect(outs[1][0]).to be > 0
+      expect(contract.get_state['count']).to eq(Integer(exp['newCount']))
+    end
   end
 
   it 'typed codegen treats the SINGLE method (no _changePKH, no isTerminal) as non-terminal' do

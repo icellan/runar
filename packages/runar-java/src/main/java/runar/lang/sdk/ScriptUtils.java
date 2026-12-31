@@ -369,6 +369,19 @@ public final class ScriptUtils {
      *     expects (F-238)
      */
     public static boolean matchesArtifact(RunarArtifact artifact, String scriptHex) {
+        return matchTemplate(artifact, scriptHex, false);
+    }
+
+    /**
+     * True when the SDK could have deployed {@code scriptHex} from {@code artifact}
+     * (F-0308): what {@code matchesArtifact} accepts, in either hex case, and the
+     * same with one inscription envelope at the end of the code part.
+     */
+    static boolean isDeployedFromArtifact(RunarArtifact artifact, String scriptHex) {
+        return matchTemplate(artifact, scriptHex.toLowerCase(java.util.Locale.ROOT), true);
+    }
+
+    private static boolean matchTemplate(RunarArtifact artifact, String scriptHex, boolean allowInscription) {
         // N-317: refuse anything that is not whole bytes of hex up front, so
         // no reader below sees a partial byte and every tier makes the same call.
         if (!isHexBytes(scriptHex)) {
@@ -390,7 +403,8 @@ public final class ScriptUtils {
         // N-316: compare literally only when the template has no slot of ANY kind.
         if (artifact.constructorSlots().isEmpty() && artifact.codeSepIndexSlots().isEmpty()
             && artifact.codePartLenSlots().isEmpty()) {
-            return codeHex.equals(template) && !missingState;
+            return codeHex.startsWith(template)
+                && tailAllowed(codeHex.substring(template.length()), allowInscription) && !missingState;
         }
 
         java.util.TreeSet<Integer> offsets = new java.util.TreeSet<>();
@@ -418,8 +432,9 @@ public final class ScriptUtils {
             codePos = elemOffset + decodePushData(code, elemOffset).hexCharsConsumed();
             elems.put(byteOffset, code.substring(elemOffset, codePos));
         }
-        if (!(code.length() - codePos == template.length() - templatePos
-            && segmentMatches(template, code, lenFields, deployedLen, templatePos, template.length(), codePos))) {
+        if (!(code.length() - codePos >= template.length() - templatePos
+            && segmentMatches(template, code, lenFields, deployedLen, templatePos, template.length(), codePos)
+            && tailAllowed(code.substring(codePos + template.length() - templatePos), allowInscription))) {
             return false;
         }
 
@@ -468,9 +483,34 @@ public final class ScriptUtils {
         return true;
     }
 
+    /** {@code tail} is what follows the template in the code part. */
+    private static boolean tailAllowed(String tail, boolean allowInscription) {
+        return tail.isEmpty() || (allowInscription && Inscription.isExactlyOneEnvelope(tail));
+    }
+
     /** OP_0, a data push, OP_1NEGATE or OP_1..OP_16: what encodeArg can write. */
     static boolean isPushOpcode(int opcode) {
         return opcode <= 0x4f || (opcode >= 0x51 && opcode <= 0x60);
+    }
+
+    /**
+     * True when {@code scriptHex} is exactly a 25-byte P2PKH script. Providers list
+     * only such outputs as funding (F-0198): an ordinal or token output also pays
+     * the address, and spending it as a fee input destroys the inscription or token.
+     */
+    static boolean isBareP2PKHScript(String scriptHex) {
+        return scriptHex.matches("(?i)76a914[0-9a-f]{40}88ac");
+    }
+
+    /**
+     * F-1712: {@code address}, when it can be part of a request path as it is.
+     * Only the characters are checked, not the Base58Check sum.
+     */
+    static String requirePathAddress(String address) {
+        if (address == null || !address.matches("[0-9A-Za-z]+")) {
+            throw new IllegalArgumentException("address must be ASCII letters and digits only, got " + address);
+        }
+        return address;
     }
 
     /** True when {@code hex} is an even-length string of hex digits (N-317). */
@@ -536,6 +576,14 @@ public final class ScriptUtils {
         return "changeAddress " + changeAddress + " does not match the change key the covenant enforces "
             + "(hash160 of changePubKey, or of the signer's key when changePubKey is unset); "
             + "pass changePubKey for that address";
+    }
+
+    /** F-0072: refuse a fundingSigner without a changeAddress. */
+    static void requireChangeAddress(String where, Signer fundingSigner, String changeAddress) {
+        if (fundingSigner != null && (changeAddress == null || changeAddress.isEmpty())) {
+            throw new IllegalArgumentException(where + ": fundingSigner is set without changeAddress. "
+                + "The funding signer's coins pay for this transaction, so name the address that gets the change");
+        }
     }
 
     public static boolean isHex(String s) {

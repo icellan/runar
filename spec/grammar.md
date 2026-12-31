@@ -134,8 +134,16 @@ PropertyAssignment
 ### Rules
 
 - The constructor MUST call `super(...)` as its first statement.
+- `super(...)` in a method is a compile error.
 - The `super(...)` call MUST pass **all** declared properties that have no declaration initializer, in declaration order.
-- Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) need not be passed to `super(...)` or assigned: the initializer is its value. The compilers do not yet reject passing it or assigning it anyway; a constructor assignment to such a property is dropped without a diagnostic, so do not write one.
+- Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) need not be passed to `super(...)` or assigned: the initializer is its value. It may still be given one: `this.x = p;`, with `p` a constructor parameter, makes the argument the value and the initializer unused.
+- The constructor body is not compiled into the locking script. The only statement in it that sets a value is a top-level `this.x = p;` where `p` is a constructor parameter. Every other write to a property or to a constructor parameter is a compile error in all seven compilers: a literal or computed value over an initializer (`x: bigint = 0n` with `this.x = 5n;`), a compound assignment, `++` or `--`, an array element, a write under `if` or `for`, a value other than a parameter for a property that also receives its argument, and a write in a contract method the constructor calls. Give the property a literal initializer, or pass the value as a constructor argument.
+- `init()` on `.runar.go` and `.runar.rs` holds initializers, not a constructor body. Any statement in it other than `property = value` for a declared property is a compile error.
+- A constructor adds no output: `addOutput`, `addRawOutput` or `addDataOutput` in it, or in a contract method it calls, is a compile error.
+- A contract has at most one constructor: a second one (`constructor`, `__init__`, `initialize`, `init` on `.runar.zig`, or the class name on `.runar.java`) is a compile error.
+- An `assert` in a constructor, or in a contract method it calls, is a compile error: it would not check the deployment arguments. Check them before deploying, or assert the condition in a public method.
+- A call to any built-in other than `super(...)` in a constructor, or in a contract method it calls, is a compile error, whether or not its value is used: `safediv(1n, k)` there would check nothing. Compute or check the value before deploying. Property initializers (§4) are not affected.
+- A local variable in a constructor is accepted and has no effect on the locking script.
 - The constructor defines the contract's deployment parameters -- the values passed become the locking script.
 
 ---
@@ -291,15 +299,18 @@ property of a contract class. They are **not** permitted as:
 - method parameters
 - constructor parameters
 - local variables (`let` / `const`)
-- method return types
 
-The validator rejects all four uses with a source-located error. If a
+The validator rejects these three uses with a source-located error. A private method's declared
+return type is not rejected, but the elements of an array it returns cannot be read, so do not use
+`FixedArray` as a return type either. If a
 caller needs to pass N elements to a method, the caller must pass them
 as N individual scalar parameters.
 
-**Initializer:** optional. If present, the initializer must be an
-array literal with exactly `N` elements, each of which is a literal
-value of the element type (or, for nested `FixedArray<FixedArray<T,
+**Initializer:** required. A `FixedArray` cannot be a constructor
+parameter, so without an initializer the property has no deploy-time
+value, which is a compile error. The initializer must be an array
+literal with exactly `N` elements, each of which is a literal value of
+the element type (or, for nested `FixedArray<FixedArray<T,
 M>, N>`, a nested array literal of the correct shape). Function-call
 initializers are rejected. A mismatched length is a compile error.
 
@@ -307,7 +318,7 @@ initializers are rejected. A mismatched length is a compile error.
 // ok: literal initializer
 board: FixedArray<bigint, 3> = [0n, 0n, 0n];
 
-// ok: no initializer — must then be assigned in the constructor
+// error: no initializer, so no deploy-time value
 data: FixedArray<ByteString, 2>;
 
 // error: length mismatch
@@ -318,6 +329,10 @@ bad: FixedArray<bigint, 3> = [0n, hash(x), 0n];
 ```
 
 **Indexing semantics:**
+
+`data[i]` on a `ByteString` is the unsigned value, 0 to 255, of the byte at index `i`, and its type is `bigint`. The same holds for every type of the `ByteString` family (`PubKey`, `Sha256`, `Point`, ...). The script fails when there is no byte at `i`: when `i` is negative, or equal to or greater than the length. A byte is read-only: `data[i] = v`, `data[i] += v` and `data[i]++` are compile errors. For the byte as a `ByteString`, use `substr(data, i, 1n)`. A value of any other type cannot be indexed.
+
+The rest of this section is about `FixedArray`.
 
 - `this.arr[K]` where `K` is a bigint literal in `[0, N)` lowers to a
   direct field access. The emitted Bitcoin Script is identical to a
@@ -336,6 +351,10 @@ bad: FixedArray<bigint, 3> = [0n, hash(x), 0n];
 - Nested literal-index chains are supported: `this.grid[0][1]` lowers
   to a direct access on `grid__0__1`. Runtime indexing on a nested
   `FixedArray` is not supported in v1 and is a compile error.
+- Only elements are writable. In a method, assigning the property as a whole
+  (`this.arr = [a, b]`, `this.arr = c ? [a, b] : [d, e]`, `this.arr =
+  this.other`) or a whole sub-array (`this.grid[0] = [a, b]`) is a compile
+  error; write each element.
 
 **Internal lowering.** The `expand-fixed-arrays` pass rewrites every
 `FixedArray` property into `N` scalar sibling properties
@@ -442,7 +461,7 @@ ReturnStatement
   - The comparison direction MUST agree with the update: `<` / `<=` with `++`, `>` / `>=` with `--`. (`conformance/negatives/N42-loop-direction-mismatch.runar.ts`.)
   - The loop variable is read-only inside the loop body: `i = e`, `i += e`, `i++` and `--i` on it are refused, in any expression position and at any nesting depth. The trip count comes from the loop header alone and the loop variable is rebound on every lap, so a write to it could not change which laps run -- a lap the source skips would still execute. A body-local declaration of the same name, or a nested loop reusing it, is a different binding and stays writable. (`conformance/negatives/f0028-loop-variable-read-only.test.ts`.)
 - **Output intrinsics in a loop body**: `this.addOutput`, `this.addRawOutput` and `this.addDataOutput` MUST NOT be called inside a loop body, directly or through a private helper called there. A loop body lowers into its own scope whose declared outputs never reach the method's output list, so the state continuation would commit to fewer outputs than the transaction actually creates -- a covenant no shipped SDK can spend, whose successor is unspendable. Declare the outputs at the method's top level. (R-127; `conformance/negatives/N30-output-intrinsic-in-loop.runar.ts` is the seven-tier gate.)
-- **While loops, do-while loops**: **disallowed**.
+- **While loops, do-while loops**: **disallowed**. The one exception is a spelling: the Zig and Move surfaces have no counted `for`, so their parsers read a `while` over a declared induction variable, with a constant bound and a unit step, as a `for` loop. Every other `while` is refused.
 - **Switch statements**: **disallowed** (use if/else chains).
 - **Labeled statements, break, continue**: **disallowed**.
 - **Throw statements**: **disallowed** (use `assert(false)`).
@@ -467,7 +486,19 @@ LogicalOrExpression
     ;
 
 LogicalAndExpression
-    = EqualityExpression { '&&' EqualityExpression }
+    = BitwiseOrExpression { '&&' BitwiseOrExpression }
+    ;
+
+BitwiseOrExpression
+    = BitwiseXorExpression { '|' BitwiseXorExpression }
+    ;
+
+BitwiseXorExpression
+    = BitwiseAndExpression { '^' BitwiseAndExpression }
+    ;
+
+BitwiseAndExpression
+    = EqualityExpression { '&' EqualityExpression }
     ;
 
 EqualityExpression
@@ -475,11 +506,7 @@ EqualityExpression
     ;
 
 RelationalExpression
-    = BitwiseExpression { RelOp BitwiseExpression }
-    ;
-
-BitwiseExpression
-    = ShiftExpression { ( '&' | '|' | '^' ) ShiftExpression }
+    = ShiftExpression { RelOp ShiftExpression }
     ;
 
 ShiftExpression
@@ -520,6 +547,11 @@ ArgumentList
     = [ Expression { ',' Expression } ]
     ;
 ```
+
+Ruby and Zig group some bitwise operators differently: Ruby gives `^` and `|`
+one level, Zig gives `&`, `^` and `|` one level. The `.runar.rb` and
+`.runar.zig` surfaces refuse an unparenthesised mix that the two readings group
+differently, for example `a | b ^ c`.
 
 ### Expression Restrictions
 
@@ -610,8 +642,8 @@ Reserved words follow TypeScript conventions. Additionally, the following are re
 - All type names listed in section 8
 - All built-in function names (e.g., `assert`, `checkSig`, `hash256`, `hash160`)
 
-On every source format except `.runar.ts` a private method may not take the
-place of a built-in function it is named like. Names are compared ignoring case and underscores, so
+A private method may not take the place of a built-in function it is named like.
+Except on `.runar.ts`, names are compared ignoring case and underscores, so
 `_check_sig`, `checkSig` and `check_sig_` all count as `checkSig`. The refusal
 reads `Private method '<name>' is named like a built-in function`:
 
@@ -632,6 +664,14 @@ reads `Private method '<name>' is named like a built-in function`:
   a built-in is refused by the rule above instead.
 - `.runar.zig`, `.runar.rb`, `.runar.sol`, `.runar.java`: such a private method
   is refused where it is declared.
+- `.runar.ts`: a bare call `checkSig(...)` is refused when the contract has a
+  private method of exactly that name with as many parameters as the call has
+  arguments. (With any other parameter count the call is refused as an argument
+  count mismatch.) `this.checkSig(...)` names the contract's own method and
+  stays legal. A few built-ins are always compiled as the built-in, even when a
+  private method has the name, so a bare call of them is not refused: `assert`,
+  `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`,
+  `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal.
 
 ---
 
@@ -667,7 +707,9 @@ BuiltinFunction_Hash
 contract can verify a digest over data it never holds in full. `sha256Finalize`
 aborts unless `msgBitLen` is in [0, 2^64), the range its 8-byte length field can
 hold (GK-BUG-013: a negative or 2^64-or-larger value used to alias an honest
-length). BLAKE3 is single-block (0–64 B) — see `docs/language-reference.md`.
+length), and unless `msgBitLen - 8 * len(remaining)` is a non-negative multiple
+of 512, because a state exists only on a 64-byte block boundary (F-0389). The
+number of blocks behind `state` is not checked. BLAKE3 is single-block (0–64 B) — see `docs/language-reference.md`.
 
 ### Signature Verification
 
@@ -805,7 +847,7 @@ BuiltinFunction_Math
     | 'mulDiv'             /* mulDiv(a: bigint, b: bigint, c: bigint): bigint -- (a * b) / c */
     | 'percentOf'          /* percentOf(amount: bigint, bps: bigint): bigint -- (amount * bps) / 10000 */
     | 'sqrt'               /* sqrt(n: bigint): bigint -- integer square root */
-    | 'gcd'                /* gcd(a: bigint, b: bigint): bigint -- greatest common divisor */
+    | 'gcd'                /* gcd(a: bigint, b: bigint): bigint -- greatest common divisor; operands that need more than 256 Euclid rounds fail the script */
     | 'divmod'             /* divmod(a: bigint, b: bigint): bigint -- quotient */
     | 'log2'               /* log2(n: bigint): bigint -- exact floor(log2(n)) for every n > 0; n <= 0 fails the script */
     ;
@@ -848,6 +890,7 @@ BuiltinFunction_State
 BuiltinFunction_Intent
     = 'requireOutputP2PKH'      /* requireOutputP2PKH(outputIndex: bigint, pubKeyHash: ByteString, amount: bigint): void */
     | 'extractPrevOutputScript' /* extractPrevOutputScript(witnessSlot: bigint, expectedHash: ByteString): ByteString -- hash-preimage check on a caller-supplied string; does NOT read an input (W6) */
+                                /* also extractPrevOutputScript(witnessSlot: bigint, prefixHash: ByteString, prefixLen: bigint): ByteString -- checks a prefix only */
     | 'currentBlockHeight'      /* currentBlockHeight(): bigint */
     | 'continuationAmount'      /* continuationAmount(): bigint -- read-only _newAmount of the default continuation */
     ;
@@ -903,9 +946,10 @@ BuiltinConstant
 part of the Rúnar language in ALL SEVEN tiers. They deliberately do not list the
 EVM/STARK proof-system primitives — BabyBear (`bb*`), KoalaBear (`kb*`), BN254
 (`bn254*`) and Merkle (`merkleRoot*`), 35 names in total — which are **Go-only by
-project policy** (see CLAUDE.md). Those ship Stack-IR codegen in the Go
-reference compiler alone, their fixtures carry an explicit `"compilers": ["go"]`
-allowlist, and they are not a conformance target for the other six tiers. A
+project policy** (see CLAUDE.md). That scope is about
+conformance testing; other tiers may carry partial ports. The fixtures for these families carry an
+explicit `"compilers": ["go"]` allowlist, and the families are not a conformance target for the other
+six tiers. A
 contract that calls one is not portable Rúnar, so the language grammar does not
 define it.
 
@@ -944,6 +988,13 @@ a constraint on the transaction, which is what the index rule above adds.
 witness parameter, asserts `hash256` of that witness equals `expectedHash`, and
 returns the witness bytes. **`i` must be an integer literal** — the parameter
 name is built from it at compile time.
+
+The 3-argument form `extractPrevOutputScript(i, prefixHash, prefixLen)` asserts
+`hash256(substr(witness, 0, prefixLen)) == prefixHash` and still returns the
+whole witness. `prefixLen` must be an integer literal from 32 to 4 MiB. It is
+weaker than the 2-argument form: the bytes after `prefixLen` are not checked, so
+the spender chooses them freely. Do not trust anything read from that tail
+unless the contract checks it separately.
 
 **`i` is a label, not an input (W6 / GhostInput).** The emitted script contains
 no vin lookup, no parent transaction, no outpoint comparison and no input-count

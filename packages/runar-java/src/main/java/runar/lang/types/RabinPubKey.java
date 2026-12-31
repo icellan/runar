@@ -1,7 +1,6 @@
 package runar.lang.types;
 
 import java.math.BigInteger;
-import java.util.HexFormat;
 import java.util.Objects;
 
 /**
@@ -21,15 +20,6 @@ public final class RabinPubKey {
         return value;
     }
 
-    public static RabinPubKey fromHex(String hex) {
-        if (hex.isEmpty()) return new RabinPubKey(BigInteger.ZERO);
-        return new RabinPubKey(new BigInteger(1, HexFormat.of().parseHex(hex)));
-    }
-
-    public String toHex() {
-        return value.toString(16);
-    }
-
     @Override
     public boolean equals(Object o) {
         return o instanceof RabinPubKey that && this.value.equals(that.value);
@@ -42,6 +32,6 @@ public final class RabinPubKey {
 
     @Override
     public String toString() {
-        return "RabinPubKey(0x" + toHex() + ")";
+        return "RabinPubKey(0x" + value.toString(16) + ")";
     }
 }

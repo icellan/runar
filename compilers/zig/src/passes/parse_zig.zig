@@ -297,12 +297,19 @@ const Parser = struct {
     /// parse_ts.zig does (N-463). Both are only ever handed a list
     /// `parseArgList` just returned.
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0254: the method being parsed spells its receiver `this`.
+    this_is_receiver: bool = false,
     file_name: []const u8,
     /// N-492: parenthesised-primary positions, for operand locations.
     operand_locs: operand_loc.OperandLocs(Token) = .{},
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
+    /// F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an operator
+    /// that binds tighter here groups differently after one that binds looser.
+    /// This is the `|` or `^` whose right operand starts at the current token
+    /// (`.eof`: none); parseBitwiseAnd clears it.
+    bitwise_before: TokenKind = .eof,
     /// N-448: bare string literals refused so far, withdrawable by
     /// `exemptBareLiteral` (matched by the literal's bytes pointer).
     bare_pending: std.ArrayListUnmanaged(BarePending) = .empty,
@@ -310,12 +317,6 @@ const Parser = struct {
     /// statements an `init` implies (the super() call and the field writes)
     /// are anchored.
     ctor_loc: types.SourceLocation = .{ .file = "", .line = 1, .column = 1 },
-    /// F-0188: how many `parseBlock` calls are open.
-    block_depth: u32 = 0,
-    /// F-0188: the `block_depth` of a non-`pub` `fn init`'s own body while it
-    /// is being parsed (null otherwise). A `return .{ ... }` at exactly that
-    /// depth is the constructor's struct return, kept as before.
-    init_method_depth: ?u32 = null,
 
     const ParsedFieldType = struct {
         type_node: TypeNode,
@@ -627,9 +628,8 @@ const Parser = struct {
                     _ = self.bump();
                     const fn_name = self.expect(.ident) orelse continue;
                     if (std.mem.eql(u8, fn_name.text, "init")) {
-                        if (self.parseConstructor(properties.items)) |ctor| {
-                            constructor = ctor;
-                        }
+                        if (constructor != null) self.addError("duplicate constructor");
+                        if (self.parseConstructor(properties.items, true)) |ctor| constructor = ctor;
                     } else {
                         if (self.parseMethod(fn_name.text, true)) |m| methods.append(self.allocator, m) catch {};
                     }
@@ -642,7 +642,13 @@ const Parser = struct {
             if (self.current.kind == .kw_fn) {
                 _ = self.bump();
                 const fn_name = self.expect(.ident) orelse continue;
-                if (self.parseMethod(fn_name.text, false)) |m| methods.append(self.allocator, m) catch {};
+                // `init` is the constructor with or without `pub`, as in the
+                // six other tiers. Without `pub` it used to be a method here,
+                // and everything it assigned was dropped.
+                if (std.mem.eql(u8, fn_name.text, "init")) {
+                    if (constructor != null) self.addError("duplicate constructor");
+                    if (self.parseConstructor(properties.items, false)) |ctor| constructor = ctor;
+                } else if (self.parseMethod(fn_name.text, false)) |m| methods.append(self.allocator, m) catch {};
                 continue;
             }
 
@@ -659,6 +665,8 @@ const Parser = struct {
         }
 
         _ = self.expect(.rbrace); _ = self.expect(.semicolon);
+        // F-0424: the import, one contract struct, and nothing else.
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         if (parent_class == null) {
             self.addError("missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'");
@@ -788,7 +796,7 @@ const Parser = struct {
             fa_elem = typeNodeToRunarType(inner);
             if (inner == .fixed_array_type) {
                 fa_nested_len = inner.fixed_array_type.length;
-                fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                fa_leaf = types.fixedArrayLeaf(inner);
             }
         }
 
@@ -806,6 +814,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, parsed_type.type_node),
             .fixed_array_depth = types.fixedArrayDepth(parsed_type.type_node),
         };
     }
@@ -913,9 +922,15 @@ const Parser = struct {
 
     // ---- Constructor ----
 
-    fn parseConstructor(self: *Parser, properties: []const PropertyNode) ?ConstructorNode {
+    fn parseConstructor(self: *Parser, properties: []const PropertyNode, is_public: bool) ?ConstructorNode {
         const ctor_loc = self.currentSourceLoc();
         if (self.expect(.lparen) == null) return null;
+        // A receiver is not a constructor parameter (the six other tiers skip it).
+        if (self.current.kind == .kw_self) {
+            _ = self.bump();
+            if (self.current.kind == .colon) { _ = self.bump(); self.skipTypeAnnotation(); }
+            _ = self.expectListSeparator(.rparen);
+        }
         var params: std.ArrayListUnmanaged(ParamNode) = .empty;
         while (self.current.kind != .rparen and self.current.kind != .eof) {
             if (self.parseParam()) |p| params.append(self.allocator, p) catch {};
@@ -927,7 +942,7 @@ const Parser = struct {
         // `runar.Sighash(...)` return type on `init` would be dropped.
         if (self.parseSighashReturnType() != null) {
             self.addErrorAtLoc(ctor_loc, sighash_directive.LOST_SIGHASH_ERROR);
-        } else if (self.current.kind == .ident) _ = self.bump(); // return type
+        } else if (self.current.kind != .lbrace) _ = self.parseTypeNode(); // return type
         if (self.expect(.lbrace) == null) return null;
         var assignments: std.ArrayListUnmanaged(AssignmentNode) = .empty;
         var found_struct_return = false;
@@ -946,8 +961,20 @@ const Parser = struct {
                 // for parsePrimary, which refuses it at the `.`; this loop
                 // used to drop it, so `return . x;` compiled.
                 if (self.dotStartsBraceLiteral()) {
+                    const dot_loc = self.currentSourceLoc();
                     _ = self.bump();
+                    const first = assignments.items.len;
                     self.parseStructReturnAssignments(&assignments);
+                    // F-0188: a computed value is refused here for a non-`pub`
+                    // `init`. For `pub fn init`, and for a literal or a
+                    // property read in either, the validator refuses it.
+                    if (!is_public) for (assignments.items[first..]) |f| switch (f.value) {
+                        .identifier, .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {},
+                        else => {
+                            const msg = std.fmt.allocPrint(self.allocator, "field '{s}' of the struct return of a non-pub 'init' must be a name or a literal", .{f.target}) catch continue;
+                            self.addErrorAtLoc(dot_loc, msg);
+                        },
+                    };
                     found_struct_return = true;
                     _ = self.expect(.semicolon);
                     continue;
@@ -1062,36 +1089,25 @@ const Parser = struct {
         if (self.parseSighashReturnType()) |spec| {
             sighash_specs.append(self.allocator, spec) catch {};
         } else if (self.current.kind != .lbrace) {
-            // N-331 refuses an unknown name. `init` returns the contract
-            // struct itself, which is not a type to check. D12 FE-F4: the
-            // declared type is kept on the method for the type checker.
+            // N-331 refuses an unknown name. D12 FE-F4: the declared type is
+            // kept on the method for the type checker.
             const rt = self.parseTypeNode();
-            if (!std.mem.eql(u8, name, "init")) {
-                declared_return = types.declaredReturnTypeNode(rt);
-                declared_return_name = types.declaredReturnTypeName(self.allocator, rt);
-                const rt_unknown = types.spelledIfUnknown(typeNodeToRunarType(rt), typeNodeName(rt));
-                if (rt_unknown.len > 0) {
-                    self.addErrorFmt(lex_diag.UNKNOWN_RETURN_TYPE_FMT, .{ rt_unknown, name });
-                } else if (is_public and typeNodeToRunarType(rt) != .void) {
-                    // N-332: public methods return nothing.
-                    self.addErrorFmt(lex_diag.PUBLIC_RETURN_TYPE_FMT, .{name});
-                }
+            declared_return = types.declaredReturnTypeNode(rt);
+            declared_return_name = types.declaredReturnTypeName(self.allocator, rt);
+            const rt_unknown = types.spelledIfUnknown(typeNodeToRunarType(rt), typeNodeName(rt));
+            if (rt_unknown.len > 0) {
+                self.addErrorFmt(lex_diag.UNKNOWN_RETURN_TYPE_FMT, .{ rt_unknown, name });
+            } else if (is_public and typeNodeToRunarType(rt) != .void) {
+                // N-332: public methods return nothing.
+                self.addErrorFmt(lex_diag.PUBLIC_RETURN_TYPE_FMT, .{name});
             }
         }
         if (self.expect(.lbrace) == null) return null;
-        // F-0188: a non-`pub` `fn init` is the constructor (N-093 below);
-        // its top-level `return .{ ... }` stays the struct return.
-        const saved_init_depth = self.init_method_depth;
-        self.init_method_depth = if (std.mem.eql(u8, name, "init")) self.block_depth + 1 else null;
+        // F-0254: a private `fn helper(this: *T)` spells its receiver `this`.
+        self.this_is_receiver = !has_receiver and params.items.len > 0 and std.mem.eql(u8, params.items[0].name, "this");
         const body = self.parseBlock();
-        self.init_method_depth = saved_init_depth;
         var sighash_type: ?i32 = null;
-        if (std.mem.eql(u8, name, "init")) {
-            // N-093: a (non-`pub`) `fn init` is still the constructor's name,
-            // not a spending entry point (the TS reference checks the name
-            // before visibility).
-            if (sighash_specs.items.len > 0) self.addErrorAtLoc(method_loc, sighash_directive.LOST_SIGHASH_ERROR);
-        } else if (sighash_directive.resolveNativeSighash(self.allocator, name, is_public, sighash_specs.items)) |r| switch (r) {
+        if (sighash_directive.resolveNativeSighash(self.allocator, name, is_public, sighash_specs.items)) |r| switch (r) {
             .value => |v| sighash_type = v,
             .err => |e| self.addErrorAtLoc(method_loc, e),
         };
@@ -1121,8 +1137,6 @@ const Parser = struct {
     // ---- Statements ----
 
     fn parseBlock(self: *Parser) []Statement {
-        self.block_depth += 1;
-        defer self.block_depth -= 1;
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
             if (self.parseStatement()) |s| {
@@ -1480,39 +1494,7 @@ const Parser = struct {
         // with the check gone. Any other `.` after `return` is left for
         // parsePrimary, which refuses it (`return . x;` used to compile as
         // `return x;`).
-        //
-        // The one exception is a non-`pub` `fn init`, which parseMethod (not
-        // the init-body loop) parses: its top-level `return .{ ... }` is the
-        // constructor's struct return, accepted by all seven tiers, and is
-        // parsed as a field list (below). Nested deeper (under `if` /
-        // `while`) it is refused like everywhere else, as the six other
-        // tiers refuse it.
         if (self.dotStartsBraceLiteral()) {
-            if (self.init_method_depth) |d| {
-                if (d == self.block_depth) {
-                    // The literal is parsed with the `pub fn init`
-                    // field grammar (`.field = value`), so a non-field entry
-                    // is refused with ZIG_STRUCT_INIT_DOT as in the six other
-                    // tiers. In this tier a non-`pub` `fn init` is a method
-                    // and the literal is then discarded, so a value that
-                    // evaluates anything (a call, an operator) is refused too:
-                    // only a name, a property read or a literal is kept from
-                    // being dropped unseen.
-                    const dot_loc = self.currentSourceLoc();
-                    _ = self.bump();
-                    var fields: std.ArrayListUnmanaged(AssignmentNode) = .empty;
-                    self.parseStructReturnAssignments(&fields);
-                    for (fields.items) |f| switch (f.value) {
-                        .identifier, .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {},
-                        else => {
-                            const msg = std.fmt.allocPrint(self.allocator, "field '{s}' of the struct return of a non-pub 'init' must be a name or a literal", .{f.target}) catch continue;
-                            self.addErrorAtLoc(dot_loc, msg);
-                        },
-                    };
-                    _ = self.expect(.semicolon);
-                    return Statement{ .return_stmt = .{ .value = null, .source_loc = loc } };
-                }
-            }
             self.addError("'return .{ ... }' is only supported as the struct return of 'init'");
             _ = self.bump();
             self.skipStructLiteral();
@@ -1534,6 +1516,19 @@ const Parser = struct {
             if (d > 0) _ = self.bump();
         }
         if (self.current.kind == .rbrace) _ = self.bump();
+    }
+
+    /// F-0254: a source-level `this` is not the receiver on this surface (`self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
     }
 
     fn parseExpressionStatement(self: *Parser) ?Statement {
@@ -1654,11 +1649,15 @@ const Parser = struct {
         return left;
     }
 
+    fn refuseBitwiseMix(self: *Parser, expr: []const u8) void {
+        self.addErrorFmt(lex_diag.HOST_PRECEDENCE_FMT, .{ ".runar.zig", expr, "Zig" });
+    }
+
     fn parseBitwiseOr(self: *Parser) ?Expression {
         const left_start = self.current;
         var left = self.parseBitwiseXor() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
-        while (self.current.kind == .pipe) { _ = self.bump(); const right_start = self.current; const r = self.parseBitwiseXor() orelse return null; const right_loc = self.operandLocFrom(right_start);
+        while (self.current.kind == .pipe) { _ = self.bump(); self.bitwise_before = .pipe; const right_start = self.current; const r = self.parseBitwiseXor() orelse return null; const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinOp(.bitor, left, left_loc, r, right_loc) orelse return null; left_loc = self.operandLocFrom(left_start); }
         return left;
     }
@@ -1667,15 +1666,20 @@ const Parser = struct {
         const left_start = self.current;
         var left = self.parseBitwiseAnd() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
-        while (self.current.kind == .caret) { _ = self.bump(); const right_start = self.current; const r = self.parseBitwiseAnd() orelse return null; const right_loc = self.operandLocFrom(right_start);
+        while (self.current.kind == .caret) { _ = self.bump(); self.bitwise_before = .caret; const right_start = self.current; const r = self.parseBitwiseAnd() orelse return null; const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinOp(.bitxor, left, left_loc, r, right_loc) orelse return null; left_loc = self.operandLocFrom(left_start); }
         return left;
     }
 
     fn parseBitwiseAnd(self: *Parser) ?Expression {
         const left_start = self.current;
+        const before = self.bitwise_before;
+        self.bitwise_before = .eof;
         var left = self.parseEquality() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
+        if (before == .pipe and self.current.kind == .caret) self.refuseBitwiseMix("a | b ^ c");
+        if (before == .pipe and self.current.kind == .ampersand) self.refuseBitwiseMix("a | b & c");
+        if (before == .caret and self.current.kind == .ampersand) self.refuseBitwiseMix("a ^ b & c");
         while (self.current.kind == .ampersand) { _ = self.bump(); const right_start = self.current; const r = self.parseEquality() orelse return null; const right_loc = self.operandLocFrom(right_start);
             left = self.makeLocatedBinOp(.bitand, left, left_loc, r, right_loc) orelse return null; left_loc = self.operandLocFrom(left_start); }
         return left;
@@ -1759,6 +1763,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -1779,8 +1784,11 @@ const Parser = struct {
                     // Method call: obj.method(args)
                     _ = self.bump();
                     const args = self.parseArgList();
+                    // F-0466: `self.m(...)` is a call on the contract, named
+                    // `this` in the AST as for a property access below. Later
+                    // passes read any other `self` as an ordinary name.
                     const object_name = switch (expr) {
-                        .identifier => |id| id,
+                        .identifier => |id| if (std.mem.eql(u8, id, "self")) "this" else id,
                         .property_access => |pa| pa.property,
                         else => "unknown",
                     };
@@ -1812,11 +1820,13 @@ const Parser = struct {
                     // do. It used to take the previous member's name, so
                     // `p.this.pk` became `this.pk` and read the contract
                     // property.
+                    const was_self = expr == .identifier and std.mem.eql(u8, expr.identifier, "self");
                     const object_name = switch (expr) {
                         .identifier => |id| if (std.mem.eql(u8, id, "self")) "this" else id,
                         else => "unknown",
                     };
                     expr = .{ .property_access = .{ .object = object_name, .property = member } };
+                    if (!self.this_is_receiver and std.mem.eql(u8, object_name, "this") and !was_self) self.refuseBareThisTarget(expr, start_loc);
                 }
             } else if (self.current.kind == .lbracket) {
                 _ = self.bump();
@@ -2669,4 +2679,27 @@ fn writesCtxTxPreimage(target: Expression) bool {
     var node = target;
     while (node == .index_access) node = node.index_access.object;
     return node == .property_access and std.mem.eql(u8, node.property_access.property, "txPreimage");
+}
+
+// F-0296, F-0909: Ruby gives `^` and `|` one level, Zig gives `&`, `^` and `|`
+// one level, and Ruby binds `~` tighter than `**`. A mix that the shared ladder
+// groups differently is refused at its second operator; the rest still parses.
+// All tiers: conformance/negatives/f0296-rb-zig-bitwise-precedence-parity.test.ts.
+test "F-0296: a bitwise mix that Ruby or Zig groups differently is refused (.runar.zig)" {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const head = "const runar = @import(\"runar\");\n\npub const T = struct {\n    pub const Contract = runar.SmartContract;\n\n    k: runar.Bigint,\n\n    pub fn init(k: runar.Bigint) T {\n        return .{ .k = k };\n    }\n\n    pub fn unlock(self: *const T, a: runar.Bigint, b: runar.Bigint, c: runar.Bigint) void {\n        runar.assert((";
+    const tail = ") == self.k);\n    }\n};\n";
+    inline for (.{
+        .{ "a | b ^ c", "T.runar.zig:13:28: ambiguous operator precedence in .runar.zig: `a | b ^ c` groups differently in Zig " },
+        .{ "a | b & c", "T.runar.zig:13:28: ambiguous operator precedence in .runar.zig: `a | b & c` groups differently in Zig " },
+        .{ "a ^ b & c", "T.runar.zig:13:28: ambiguous operator precedence in .runar.zig: `a ^ b & c` groups differently in Zig " },
+        .{ "a & b ^ c", "" },
+        .{ "a ^ b | c", "" },
+        .{ "a | (b & c)", "" },
+    }) |row| {
+        const r = parseZig(arena.allocator(), head ++ row[0] ++ tail, "T.runar.zig");
+        try std.testing.expectEqual(@as(usize, if (row[1].len == 0) 0 else 1), r.errors.len);
+        if (row[1].len != 0) try std.testing.expect(std.mem.startsWith(u8, r.errors[0], row[1]));
+    }
 }

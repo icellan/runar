@@ -20,7 +20,7 @@ import (
 // previous results, which are pinned against independent literals.
 // What it does not prove: that the mock and script agree on every input (only
 // this boundary), nor anything about Bn254G1ScalarMul, which is a different
-// script primitive and is deliberately unguarded.
+// script primitive with its own gate (f0063_bn254_scalar_mul_gate_test.go).
 
 const n082OmegaHex = "30644e72e131a0295e6dd9e7e0acccb0c28f069fbb966e3de4bd44e5607cfd48"
 

@@ -42,6 +42,15 @@ pub const DEAD_STATE_WRITE_FMT =
     "write never reaches the chain and a caller that tracks the final state builds a continuation the script " ++
     "refuses. Pass the new value to addOutput(...) instead, or remove the write";
 
+/// F-0163: the shared error text (method name).
+pub const UNBOUND_OUTPUT_FMT =
+    "method '{s}' declares a raw or data output on a path that reaches no addOutput(): such an output does " ++
+    "not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied " ++
+    "by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under " ++
+    "every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. " ++
+    "Calling addOutput() on the path fixes it only in a " ++
+    "contract that also has a method with a compiler-made continuation";
+
 const MAX_DEPTH: u32 = @intCast(input_limits.MAX_CALL_DEPTH);
 
 const Pending = struct { stmts: []const Statement, params: []const ParamNode, depth: u32 };
@@ -241,8 +250,8 @@ pub fn deadWriteState(states: u8) bool {
     return false;
 }
 
-/// D18 / D27 verdict of a method's exit states: D18 wins when both apply.
-pub const Verdict = enum { none, dropped, dead_write };
+/// D18 / D27 / F-0163 verdict of a method, in that order of precedence.
+pub const Verdict = enum { none, dropped, dead_write, unbound_output };
 pub fn verdict(states: u8) Verdict {
     if (droppedState(states)) return .dropped;
     if (deadWriteState(states)) return .dead_write;
@@ -254,6 +263,9 @@ const Flow = struct { live: u8, returned: u8 };
 const Paths = struct {
     allocator: Allocator,
     contract: ContractNode,
+    /// F-0163: W marks a raw or data output instead of a state write, so
+    /// `droppedState` reads "such an output, and no addOutput".
+    unbound: bool = false,
     exits: std.StringHashMapUnmanaged(u8) = .empty,
     /// Set while collecting the helpers a body calls whose exits are unknown.
     missing: ?*std.ArrayListUnmanaged(MethodNode) = null,
@@ -266,6 +278,7 @@ const Paths = struct {
     }
 
     fn isMutable(p: *Paths, name: []const u8) bool {
+        if (p.unbound) return false;
         for (p.contract.properties) |prop| {
             if (!prop.readonly and std.mem.eql(u8, prop.name, name)) return true;
         }
@@ -355,10 +368,10 @@ const Paths = struct {
             .method_call => |mc| {
                 var s = states;
                 for (mc.args) |arg| s = p.expr(arg, params, s);
-                if (std.mem.eql(u8, mc.method, "addOutput") and
-                    (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self") or isStatefulContext(params, mc.object)))
-                {
-                    return addOutput(s);
+                if (std.mem.eql(u8, mc.object, "this") or isStatefulContext(params, mc.object)) {
+                    if (std.mem.eql(u8, mc.method, "addOutput")) return addOutput(s);
+                    if (p.unbound and (std.mem.eql(u8, mc.method, "addRawOutput") or
+                        std.mem.eql(u8, mc.method, "addDataOutput"))) return write(s);
                 }
                 if (p.lookupPrivate(mc.method)) |m| return p.helper(m, s);
                 return s;
@@ -423,14 +436,20 @@ const Paths = struct {
 /// D18 + D27, per path, in a method that declares a state output somewhere
 /// (any addOutput / addRawOutput, so it gets no auto-continuation): .dropped
 /// when some path writes state without reaching an addOutput, else
-/// .dead_write when some path writes state after its last addOutput.
+/// .dead_write when some path writes state after its last addOutput, else
+/// (F-0163) .unbound_output when some path declares a raw or data output and
+/// reaches no addOutput.
 pub fn continuationVerdict(method: MethodNode, contract: ContractNode) Verdict {
     if (!anf_lower.methodHasAddOutput(method, contract)) return .none;
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     var p: Paths = .{ .allocator = arena.allocator(), .contract = contract };
     p.prepare(method.body, method.params);
-    return verdict(p.bodyExits(method.body, method.params));
+    const v = verdict(p.bodyExits(method.body, method.params));
+    if (v != .none) return v;
+    var u: Paths = .{ .allocator = arena.allocator(), .contract = contract, .unbound = true };
+    u.prepare(method.body, method.params);
+    return if (droppedState(u.bodyExits(method.body, method.params))) .unbound_output else .none;
 }
 
 /// #199: the contract-level warning, when it applies (stateful contracts only).

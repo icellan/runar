@@ -359,7 +359,9 @@ const CORRECT_ARITY_FINGERPRINTS: &[(&str, usize, usize, u64)] = &[
     // GK-BUG-013: sha256Finalize 63952 -> 63953; the dropped 9th OP_NUM2BIN
     // byte (the msgBitLen sign / 2^64 byte) became <00> OP_EQUALVERIFY, so the
     // fingerprint moved too (was 0x47efde1184960a59).
-    ("sha256Finalize", 3, 63953, 0x3c5b5e955d67c2fe),
+    // F-0389: 63953 -> 63972; the 19 ops that check msgBitLen against
+    // len(remaining) (fingerprint was 0x3c5b5e955d67c2fe).
+    ("sha256Finalize", 3, 63972, 0x809538328bf1bedf),
     ("blake3Compress", 2, 10383, 0x66c78065fba52101),
     ("blake3Hash", 1, 10387, 0x1b9842224c29f196),
     // F-0166: 10 -> 12 top-level ops (<push 0x00> OP_CAT before OP_BIN2NUM reads the byte unsigned).
@@ -377,7 +379,8 @@ const CORRECT_ARITY_FINGERPRINTS: &[(&str, usize, usize, u64)] = &[
     ("pow", 2, 173, 0x902ca0077020ccea),
     ("mulDiv", 3, 8, 0x005f3b4b6679f2ff),
     ("percentOf", 2, 7, 0x1500fd62d3a9851e),
-    ("gcd", 2, 777, 0x5377409bb251c204),
+    // F-0049: 777 -> 778 top-level ops; the final OP_DROP became OP_NOT OP_VERIFY.
+    ("gcd", 2, 778, 0x5f9fa1ada8aadd30),
     ("divmod", 2, 10, 0x574b420e0160789c),
     // W1: 4 -> 6 top-level ops. The zero-pad (push 0x00, OP_CAT) before
     // OP_BIN2NUM, so the unsigned 32-bit nVersion field is not read as a

@@ -7,6 +7,7 @@ require 'digest'
 require_relative 'provider'
 require_relative 'types'
 require_relative 'errors'
+require_relative 'script_utils'
 require_relative 'gorillapool_provider'
 
 # WhatsOnChainProvider — HTTP-based BSV API provider.
@@ -88,6 +89,9 @@ module Runar
       # must be an output whose value equals the listed value. Any failure
       # raises; no UTXO is returned with an empty script.
       #
+      # Outputs whose script is not a bare P2PKH are left out (F-0198): they can
+      # be ordinals or tokens, which a fee input would destroy.
+      #
       # Note: WoC caps this legacy listing at about 1000 entries, so an
       # address holding more UTXOs is returned truncated.
       #
@@ -98,7 +102,7 @@ module Runar
         return [] unless entries.is_a?(Array)
 
         txs = {}
-        entries.map do |e|
+        entries.filter_map do |e|
           txid = e['tx_hash']
           tx_pos = e['tx_pos']
           value = e['value']
@@ -120,6 +124,8 @@ module Runar
             script, SDK::MAX_SCRIPT_BYTES,
             "WhatsOnChainProvider.get_utxos(#{address})"
           )
+          next unless ScriptUtils.bare_p2pkh_script?(script)
+
           Utxo.new(txid: txid, output_index: tx_pos, satoshis: value, script: script)
         end
       end

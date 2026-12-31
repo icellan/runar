@@ -50,10 +50,10 @@ func TestGroth16Verifier_Parse(t *testing.T) {
 		t.Errorf("expected contract name Groth16Verifier, got %s", result.Contract.Name)
 	}
 
-	// 15 readonly properties: AlphaG1, BetaNegG2{X0,X1,Y0,Y1},
-	// GammaNegG2{...}, DeltaNegG2{...}, IC0, IC1
-	if len(result.Contract.Properties) != 15 {
-		t.Errorf("expected 15 properties, got %d", len(result.Contract.Properties))
+	// 16 readonly properties: AlphaG1, BetaNegG2{X0,X1,Y0,Y1},
+	// GammaNegG2{...}, DeltaNegG2{...}, IC0, IC1, PublicInput
+	if len(result.Contract.Properties) != 16 {
+		t.Errorf("expected 16 properties, got %d", len(result.Contract.Properties))
 	}
 
 	// All properties must be readonly (stateless contract)
@@ -71,9 +71,10 @@ func TestGroth16Verifier_Parse(t *testing.T) {
 		t.Errorf("expected method name 'verify', got '%s'", result.Contract.Methods[0].Name)
 	}
 
-	// Verify method has 7 parameters: proofA, proofBX0..Y1, proofC, publicInput
-	if len(result.Contract.Methods[0].Params) != 7 {
-		t.Errorf("expected 7 params, got %d", len(result.Contract.Methods[0].Params))
+	// Verify method has 6 parameters: proofA, proofBX0..Y1, proofC. The public
+	// input is a readonly property, not a spend argument (F-1360).
+	if len(result.Contract.Methods[0].Params) != 6 {
+		t.Errorf("expected 6 params, got %d", len(result.Contract.Methods[0].Params))
 	}
 
 	t.Logf("Parse OK: %s — %d properties, %d methods, %d params",

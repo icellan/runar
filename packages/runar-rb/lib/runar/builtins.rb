@@ -8,6 +8,7 @@
 
 require 'digest'
 require_relative 'ecdsa'
+require_relative 'script_ops'
 require_relative 'rabin_sig'
 require_relative 'wots'
 require_relative 'slh_dsa'
@@ -81,6 +82,11 @@ module Runar
 
     # Real SLH-DSA (FIPS 205) signature verification. All 6 SHA-2 parameter
     # sets are implemented in Runar::SLHDSA. Inputs are hex-encoded strings.
+    #
+    # FIPS 205 conformance applies to the 128s/128f sets only. The
+    # 192s/192f/256s/256f sets are a SHA-256-only variant, not FIPS 205: FIPS 205
+    # hashes those sets with SHA-512, which Bitcoin Script cannot express (no
+    # OP_SHA512, #137), so a standard SLH-DSA-SHA2-192/256 signature will not verify.
     def verify_slh_dsa_sha2_128s(msg, sig, pubkey)
       Runar::SLHDSA.verify(Runar::SLHDSA::PARAM_SETS[:sha2_128s], msg, sig, pubkey)
     end
@@ -241,6 +247,12 @@ module Runar
       # pack('Q>') below would silently wrap anything else modulo 2^64.
       unless msg_bit_len.is_a?(Integer) && msg_bit_len >= 0 && msg_bit_len < (1 << 64)
         raise ArgumentError, "sha256Finalize: msgBitLen must be in [0, 2^64), got #{msg_bit_len}"
+      end
+      # F-0389: the state sits on a 64-byte block boundary, so the total length
+      # is 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+      excess = msg_bit_len - (8 * remaining_bytes.bytesize)
+      unless excess >= 0 && (excess % 512).zero?
+        raise ArgumentError, "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got #{msg_bit_len}"
       end
 
       # Append the 0x80 padding byte
@@ -639,8 +651,8 @@ module Runar
       x
     end
 
-    # The script unrolls exactly 256 Euclid steps and returns the partial
-    # remainder when they are not enough (N-030).
+    # The script unrolls exactly 256 Euclid steps and aborts when they do not
+    # reach a zero remainder (N-030, F-0049).
     def gcd(a, b)
       a = a.abs
       b = b.abs
@@ -649,6 +661,8 @@ module Runar
 
         a, b = b, a % b
       end
+      raise ArgumentError, 'gcd: operands need more than 256 Euclid rounds' unless b.zero?
+
       a
     end
 
@@ -741,7 +755,11 @@ module Runar
     # Convert an integer to a little-endian sign-magnitude hex string
     # of the specified byte length. This is Bitcoin Script's number encoding.
     # The sign bit is always in the MSB of the last byte.
+    # A negative size, or one too small for the number, raises: OP_NUM2BIN fails
+    # there, it does not truncate (F-0199).
     def num2bin(v, length)
+      v = Runar::ScriptOps.num2bin_operand(v)
+      raise ArgumentError, "num2bin: size #{length} is negative" if length < 0
       return '00' * length if v == 0
 
       negative = v < 0
@@ -755,10 +773,12 @@ module Runar
       if (result[-1] & 0x80) != 0
         result << 0x00
       end
+      if result.length > length
+        raise ArgumentError, "num2bin: #{v} needs #{result.length} bytes, not #{length}: " \
+                             'OP_NUM2BIN fails on a size too small for the number'
+      end
       # Pad to requested length
       result << 0 while result.length < length
-      # Truncate to requested length
-      result = result[0, length]
       # Place sign bit in the MSB of the last byte
       result[-1] |= 0x80 if negative
       result.map { |b| format('%02x', b) }.join
@@ -788,6 +808,7 @@ module Runar
     # OP_BIN2NUM OP_SIZE OP_NUM2BIN, so the result is minimal even for an
     # unlocking argument the spender padded. Use num2bin for a fixed width.
     def pack(v)
+      v = Runar::ScriptOps.num2bin_operand(v)
       # Magnitude bits plus the sign bit, rounded up to whole bytes.
       v.zero? ? '' : num2bin(v, (v.abs.bit_length / 8) + 1)
     end

@@ -185,3 +185,28 @@ func TestSha256Finalize_ChainedCompress120Bytes(t *testing.T) {
 	remaining := msgHex[128:]
 	deployAndVerifyFinalize(t, artifact, []interface{}{msgHex, firstBlock, remaining, int64(960)})
 }
+
+// The length goes into the padding, so 16 bits for the 3 bytes of "abc"
+// finalizes to a different digest than OP_SHA256 gives.
+func TestSha256Finalize_RejectsWrongBitLen(t *testing.T) {
+	artifact := getSha256FinalizeCrossArtifact(t)
+	wallet := helpers.NewWallet()
+	helpers.RPCCall("importaddress", wallet.Address, "", false)
+	if _, err := helpers.FundWallet(wallet, 1.0); err != nil {
+		t.Fatalf("fund: %v", err)
+	}
+	provider := helpers.NewBatchRPCProvider()
+	defer provider.MineAll()
+	signer, err := helpers.SDKSignerFromWallet(wallet)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	contract := runar.NewRunarContract(artifact, []interface{}{sha256Init})
+	if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 1000000}); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	helpers.AssertOnlyChangeRejected(t, provider, int64(16), int64(24), func(bits int64) error {
+		_, _, err := contract.Call("verify", []interface{}{"616263", bits}, provider, signer, nil)
+		return err
+	})
+}

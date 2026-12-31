@@ -41,6 +41,15 @@ func needHexChars(hexStr string, offset, chars int, what string) error {
 	return nil
 }
 
+// isBareP2PKHScript reports whether scriptHex is exactly a 25-byte P2PKH script.
+// Providers list only such outputs as funding (F-0198): an ordinal or token
+// output also pays the address, and spending it as a fee input destroys the
+// inscription or token.
+func isBareP2PKHScript(scriptHex string) bool {
+	s := strings.ToLower(scriptHex)
+	return len(s) == 50 && isHexBytes(s) && strings.HasPrefix(s, "76a914") && strings.HasSuffix(s, "88ac")
+}
+
 // isHexBytes reports whether s is an even-length string of hex digits (N-317).
 func isHexBytes(s string) bool {
 	if len(s)%2 != 0 {
@@ -333,6 +342,26 @@ func ExtractConstructorArgs(artifact *RunarArtifact, scriptHex string) (map[stri
 // Returns a *MalformedScriptError (F-238) if scriptHex is not a well-formed
 // sequence of push elements at the offsets the artifact expects.
 func MatchesArtifact(artifact *RunarArtifact, scriptHex string) (bool, error) {
+	return matchTemplate(artifact, scriptHex, false)
+}
+
+// requireDeployedFrom refuses a script that the SDK cannot have deployed from
+// artifact (F-0308). It allows what MatchesArtifact accepts, in either hex
+// case, and the same with one inscription envelope at the end of the code part
+// (WithInscription).
+func requireDeployedFrom(artifact *RunarArtifact, scriptHex, caller string) error {
+	ok, err := matchTemplate(artifact, strings.ToLower(scriptHex), true)
+	if err != nil {
+		return fmt.Errorf("%s: %w", caller, err)
+	}
+	if !ok {
+		return &MalformedScriptError{Message: fmt.Sprintf(
+			"%s: the script was not produced from the artifact %s", caller, artifact.ContractName)}
+	}
+	return nil
+}
+
+func matchTemplate(artifact *RunarArtifact, scriptHex string, allowInscription bool) (bool, error) {
 	// N-317: refuse anything that is not whole bytes of hex up front, so no
 	// reader below sees a partial byte and every tier makes the same call.
 	if !isHexBytes(scriptHex) {
@@ -353,11 +382,22 @@ func MatchesArtifact(artifact *RunarArtifact, scriptHex string) (bool, error) {
 	}
 
 	template := artifact.Script
+	// tail is what follows the template in the code part.
+	tailAllowed := func(tail string) bool {
+		if tail == "" {
+			return true
+		}
+		if !allowInscription {
+			return false
+		}
+		envelope := FindInscriptionEnvelope(tail)
+		return envelope != nil && envelope.StartHex == 0 && envelope.EndHex == len(tail)
+	}
 
 	// N-316: compare literally only when the template has no slot of ANY kind.
 	if len(artifact.ConstructorSlots) == 0 && len(artifact.CodeSepIndexSlots) == 0 &&
 		len(artifact.CodePartLenSlots) == 0 {
-		return codeHex == template && !missingState, nil
+		return strings.HasPrefix(codeHex, template) && tailAllowed(codeHex[len(template):]) && !missingState, nil
 	}
 
 	// Deduplicate placeholder offsets (constructor + codeSepIndex), ascending.
@@ -428,8 +468,8 @@ func MatchesArtifact(artifact *RunarArtifact, scriptHex string) (bool, error) {
 		codePos = elemOffset + totalHexChars
 	}
 
-	if !(len(codeHex)-codePos == len(template)-templatePos &&
-		segmentMatches(templatePos, len(template), codePos)) {
+	if !(segmentMatches(templatePos, len(template), codePos) &&
+		tailAllowed(codeHex[codePos+len(template)-templatePos:])) {
 		return false, nil
 	}
 

@@ -1272,7 +1272,8 @@ func bn254G1InfinityFlag(t *BN254Tracker) {
 // The condition is (py + qy mod p != 0) OR (px == qx), so every case the
 // builtin answers correctly keeps its answer: general addition (nonzero
 // denominator), doubling and P == -Q (px == qx; the latter is then masked to
-// the all-zero O by bn254G1MaskInfinity), and all-zero operands.
+// the all-zero O by bn254G1MaskInfinity). O + Q and Q + O with Q on the curve
+// pass too (y == 0 only at O), and bn254G1SaveIdentitySum answers them.
 //
 // Lives in the builtin entry point only, like the infinity mask. The Groth16
 // MSM bind shares bn254G1AffineAdd but cannot represent O at all, so it
@@ -1306,6 +1307,80 @@ func bn254G1MaskInfinity(t *BN254Tracker) {
 	t.toTop("_notinf")
 	t.rawBlock([]string{"ry", "_notinf"}, "ry", func(e func(StackOp)) {
 		e(StackOp{Op: "opcode", Code: "OP_MUL"})
+	})
+}
+
+// bn254G1SaveIdentitySum -- F-0084: the point at infinity as an OPERAND of the
+// bn254G1Add builtin. Reads px/py/qx/qy WITHOUT consuming them. Call it after
+// bn254G1InfinityFlag and before bn254G1AffineAdd, which consumes them.
+//
+// O is the all-zero blob, and this codegen produces it itself (P + (-P), and
+// bn254G1ScalarMul for k = 0 mod r). The unified slope has no case for it: for
+// O + Q it gives s = qx^2/qy and a point that is not on the curve. When at
+// least one operand is O, its coordinates are 0, so the plain integer sum
+// (px + qx, py + qy) IS the other operand, already in [0, p); O + O gives O.
+//
+//	_bothfin = (px OR py) AND (qx OR qy)     1 when neither operand is O
+//	_idx     = (px + qx) * NOT _bothfin      the answer if one is O, else 0
+//	_idy     = (py + qy) * NOT _bothfin
+//	_notinf  = _notinf AND _bothfin          drops the slope result if one is O
+//
+// bn254G1MaskInfinity then zeroes rx/ry and bn254G1AddIdentitySum adds the two
+// saved values, so exactly one term is nonzero. Both coordinates are tested:
+// only x == 0 AND y == 0 is O.
+//
+// It is in the builtin entry point only, for the reason given at
+// bn254G1InfinityFlag: bn254G1AffineAdd is shared with the Groth16 MSM bind.
+func bn254G1SaveIdentitySum(t *BN254Tracker) {
+	t.copyToTop("px", "_id_px")
+	t.copyToTop("py", "_id_py")
+	t.rawBlock([]string{"_id_px", "_id_py"}, "_pfin", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_BOOLOR"})
+	})
+	t.copyToTop("qx", "_id_qx")
+	t.copyToTop("qy", "_id_qy")
+	t.rawBlock([]string{"_id_qx", "_id_qy"}, "_qfin", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_BOOLOR"})
+	})
+	t.rawBlock([]string{"_pfin", "_qfin"}, "_bothfin", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_BOOLAND"})
+	})
+
+	saveSum := func(pName, qName, resultName string) {
+		t.copyToTop(pName, "_id_p")
+		t.copyToTop(qName, "_id_q")
+		t.rawBlock([]string{"_id_p", "_id_q"}, "_id_sum", func(e func(StackOp)) {
+			e(StackOp{Op: "opcode", Code: "OP_ADD"})
+		})
+		t.copyToTop("_bothfin", "_id_bf")
+		t.rawBlock([]string{"_id_sum", "_id_bf"}, resultName, func(e func(StackOp)) {
+			e(StackOp{Op: "opcode", Code: "OP_NOT"})
+			e(StackOp{Op: "opcode", Code: "OP_MUL"})
+		})
+	}
+	saveSum("px", "qx", "_idx")
+	saveSum("py", "qy", "_idy")
+
+	t.toTop("_notinf")
+	t.toTop("_bothfin")
+	t.rawBlock([]string{"_notinf", "_bothfin"}, "_notinf", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_BOOLAND"})
+	})
+}
+
+// bn254G1AddIdentitySum adds the values bn254G1SaveIdentitySum saved to rx and
+// ry, consuming them. Call it after bn254G1MaskInfinity. No reduction: one term
+// of each sum is 0 and the other is in [0, p).
+func bn254G1AddIdentitySum(t *BN254Tracker) {
+	t.toTop("rx")
+	t.toTop("_idx")
+	t.rawBlock([]string{"rx", "_idx"}, "rx", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_ADD"})
+	})
+	t.toTop("ry")
+	t.toTop("_idy")
+	t.rawBlock([]string{"ry", "_idy"}, "ry", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_ADD"})
 	})
 }
 
@@ -1483,7 +1558,53 @@ func bn254EmitCoordCanonVerify(t *BN254Tracker, xName, yName string) {
 	})
 }
 
-// EmitBN254G1Add adds two BN254 G1 points.
+// bn254EmitPointGate -- F-0063, the BN254 twin of ecEmitPointGate (R-157) in
+// ec.go: the base point of the scalar ladder must be ON the curve or be the
+// all-zero O. ABORTS otherwise. Reads xName/yName WITHOUT consuming them.
+//
+// The ladder computes ((k mod r) + 3r)*P. The +3r is a no-op only when ord(P)
+// divides r. G1 has cofactor 1, so that holds for every curve point and for no
+// other point: an off-curve P lies on another curve y^2 = x^3 + b' of unrelated
+// order, and the ladder returned a different point. For P = (x, 0), of order 2
+// there, it returned O for every k, so a check like s*G == R + e*P passed for
+// any e without the discrete log of P.
+//
+// O is exempt because the builtins produce it (k = 0 mod r, P + (-P)) and it is
+// not on the curve. k*O is O.
+//
+// The caller runs bn254EmitCoordCanonVerify first, so x and y are in [0, p) and
+// x == 0 AND y == 0 is exactly the all-zero blob.
+//
+// Only the builtin calls this. The Groth16 MSM ladder (emitG1ScalarMulNamed)
+// multiplies IC points that are constants of the verifying key.
+func bn254EmitPointGate(t *BN254Tracker, xName, yName string) {
+	// lhs = y^2
+	t.copyToTop(yName, "_pg_y")
+	bn254FieldSqr(t, "_pg_y", "_pg_y2")
+	// rhs = x^3 + 3
+	t.copyToTop(xName, "_pg_x")
+	bn254FieldSqr(t, "_pg_x", "_pg_x2")
+	t.copyToTop(xName, "_pg_xc")
+	bn254FieldMul(t, "_pg_x2", "_pg_xc", "_pg_x3")
+	t.pushInt("_pg_three", 3) // b = 3 for BN254
+	bn254FieldAdd(t, "_pg_x3", "_pg_three", "_pg_rhs")
+	t.rawBlock([]string{"_pg_y2", "_pg_rhs"}, "_pg_on", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_NUMEQUAL"})
+	})
+	// isO = NOT (x OR y)
+	t.copyToTop(xName, "_pg_xz")
+	t.copyToTop(yName, "_pg_yz")
+	t.rawBlock([]string{"_pg_xz", "_pg_yz"}, "_pg_isO", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_BOOLOR"})
+		e(StackOp{Op: "opcode", Code: "OP_NOT"})
+	})
+	t.rawBlock([]string{"_pg_on", "_pg_isO"}, "", func(e func(StackOp)) {
+		e(StackOp{Op: "opcode", Code: "OP_BOOLOR"})
+		e(StackOp{Op: "opcode", Code: "OP_VERIFY"})
+	})
+}
+
+// EmitBN254G1Add adds two BN254 G1 points. The all-zero O is the identity.
 // Stack in: [point_a, point_b] (b on top)
 // Stack out: [result_point]
 func EmitBN254G1Add(emit func(StackOp)) {
@@ -1499,8 +1620,11 @@ func EmitBN254G1Add(emit func(StackOp)) {
 	// The flag must be computed BEFORE the add: bn254G1AffineAdd consumes
 	// px/py/qx/qy.
 	bn254G1InfinityFlag(t)
+	// F-0084: an operand that is O gives the other operand.
+	bn254G1SaveIdentitySum(t)
 	bn254G1AffineAdd(t)
 	bn254G1MaskInfinity(t)
+	bn254G1AddIdentitySum(t)
 	bn254ComposePoint(t, "rx", "ry", "_result")
 	t.PopPrimeCache()
 }
@@ -1537,6 +1661,9 @@ func bn254EmitScalarReduce(t *BN254Tracker, kName, resultName string) {
 // Stack in: [point, scalar] (scalar on top)
 // Stack out: [result_point]
 //
+// ABORTS unless the point is on the curve or is the all-zero O
+// (bn254EmitPointGate).
+//
 // Uses 255-iteration double-and-add with Jacobian coordinates.
 // k' = k + 3*r guarantees bit 255 is set (r is the curve order).
 //
@@ -1561,6 +1688,8 @@ func EmitBN254G1ScalarMul(emit func(StackOp)) {
 	bn254DecomposePoint(t, "_pt", "ax", "ay")
 	// R-141: the ladder's base point must be canonical.
 	bn254EmitCoordCanonVerify(t, "ax", "ay")
+	// F-0063: it must also be on the curve, or be O.
+	bn254EmitPointGate(t, "ax", "ay")
 
 	// Reduce first: the +3r trick below is only sound for k in [0, r-1], and
 	// the scalar is caller input.

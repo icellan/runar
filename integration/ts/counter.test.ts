@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 import { readOnChainState } from './helpers/on-chain-state.js';
 
 describe('Counter', () => {
@@ -77,25 +77,29 @@ describe('Counter', () => {
     await contract.deploy(provider, signer, {});
 
     // Claim count=99 instead of 1 — hashOutputs mismatch
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 99n, good: 1n }, (count) =>
       contract.call('increment', [], provider, signer, {
-        newState: { count: 99n },
+        newState: { count },
       }),
     );
   });
 
   it('should reject decrement from zero (auto-computed state)', async () => {
     const artifact = compileContract('examples/ts/stateful-counter/Counter.runar.ts');
-    const contract = new RunarContract(artifact, [0n]);
 
     const provider = createProvider();
     const { signer } = await createFundedWallet(provider);
 
-    await contract.deploy(provider, signer, {});
+    // The initial count is the one input, so each spend deploys its own contract.
+    const deploy = async (count: bigint) => {
+      const contract = new RunarContract(artifact, [count]);
+      await contract.deploy(provider, signer, {});
+      return contract;
+    };
 
     // count=0, decrement → assert(count > 0) fails on-chain
     // Auto-computed state will be -1n, but the on-chain assert rejects
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 0n, good: 1n, deploy }, (_count, contract) =>
       contract.call('decrement', [], provider, signer),
     );
   });

@@ -14,7 +14,7 @@
 //! comment, after a statement, at EOF, as first char}, `parse_source` refuses
 //! with the shared diagnostic at the right position; each direct entry refuses
 //! the comment shape and returns no contract; the first offending character
-//! wins (a lone CR first keeps its X-0007 message; .go/.py still allow a lone
+//! wins (a lone CR first keeps its X-0007 message; .py still allows a lone
 //! CR); the LF copies still parse.
 //! What it does NOT prove: end-to-end compiles or the other tiers (see
 //! conformance/negatives/x0008-line-separator-parity.test.ts).
@@ -97,7 +97,7 @@ fn x0008_position() {
         (Some("X.runar.py"), "a\nb\u{1F600}\u{c}", msg(0x0c, 2, 6)),
         (Some("X.runar.move"), "a\rb\u{85}", cr_msg(1, 2)),
         (Some("X.runar.move"), "a\u{85}b\r", msg(0x85, 1, 2)),
-        (Some("X.runar.go"), "a\rb\u{2029}", msg(0x2029, 1, 4)),
+        (Some("X.runar.go"), "a\rb\u{2029}", cr_msg(1, 2)),
         (Some("X.runar.py"), "a\rb\u{b}", msg(0x0b, 1, 4)),
         (None, "// c\u{2028}class X {}", msg(0x2028, 1, 5)),
         (Some("X.RUNAR.GO"), "\u{b}", msg(0x0b, 1, 1)),

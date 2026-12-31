@@ -266,8 +266,8 @@ func TestPinnedPublicInputs_RejectsProofOfADifferentPinnedValue(t *testing.T) {
 
 // TestPinnedPublicInputs_StatefulContractPath: the Rúnar-source path
 // (CompileFromSource with Groth16WAVKey) reads the same vk.json, so a
-// contract that asserts on Groth16PublicInput(0) still compiles with that
-// slot pinned, and the pinned build is smaller.
+// contract that asserts on slots 0, 2 and 3 still compiles with those
+// slots pinned, and the pinned build is smaller.
 func TestPinnedPublicInputs_StatefulContractPath(t *testing.T) {
 	vkPath := sp1VKPath(t)
 	pubs := sp1PublicInputs(t)
@@ -288,6 +288,8 @@ type PinnedCheck struct {
 func (c *PinnedCheck) Advance(nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
 	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == 9)
 	c.Counter = nextCounter
 }
 `

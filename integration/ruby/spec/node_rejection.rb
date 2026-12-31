@@ -88,4 +88,38 @@ module NodeRejection
 
     error
   end
+
+  # Pairs a negative with an accepted control that differs in ONE input
+  # (F-0259). The block builds and broadcasts the spend from the one input under
+  # test: the node must refuse it for +bad+ and must then accept it for +good+.
+  # When the input is fixed at deploy time pass +deploy+, a callable run before
+  # the node is asked to refuse anything; its result is the block's second
+  # argument.
+  #
+  # The node reports every failing guard with the same text, so
+  # expect_node_rejected alone passes when the spend is refused for a reason the
+  # spec never meant (a malformed unlock, a second guard). The accepted control
+  # rules out everything the two spends share. It cannot rule out two guards
+  # that read the SAME input, so choose a +bad+ value that violates only the
+  # guard named by the spec.
+  def expect_only_change_rejected(provider, bad:, good:, deploy: nil)
+    args = ->(value) { deploy ? [value, deploy.call(value)] : [value] }
+
+    bad_args = args.call(bad)
+    expect_node_rejected(provider) { yield(*bad_args) }
+
+    good_args = args.call(good)
+    before = provider.broadcast_log.length
+    begin
+      yield(*good_args)
+    rescue StandardError => e
+      raise RSpec::Expectations::ExpectationNotMetError,
+            "the control must be accepted, or the rejection proves nothing: #{e.inspect}"
+    end
+    added = provider.broadcast_log[before..]
+    return if added.any? && added.last.first == :accepted
+
+    raise RSpec::Expectations::ExpectationNotMetError,
+          "the control never had a spend accepted by the node: #{added.inspect}"
+  end
 end

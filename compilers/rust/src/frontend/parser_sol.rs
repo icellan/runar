@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -551,8 +551,19 @@ impl<'a> SolParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_contract(&mut self) -> Option<ContractNode> {
-        // Skip any top-level pragmas, imports, or comments until we see 'contract'
+        // Skip to 'contract'. F-0424: only one pragma may stand there. An
+        // import is refused, because the compilers do not read the file it names.
+        let mut outside: Option<SourceLocation> = None;
+        let mut saw_pragma = false;
         while *self.peek() != Token::Contract && *self.peek() != Token::Eof {
+            if !saw_pragma && outside.is_none() && matches!(self.peek(), Token::Ident(n) if n == "pragma") {
+                saw_pragma = true;
+                while *self.peek() != Token::Semicolon && *self.peek() != Token::Eof {
+                    self.advance();
+                }
+            } else if outside.is_none() {
+                outside = Some(self.loc());
+            }
             self.advance();
         }
 
@@ -560,6 +571,10 @@ impl<'a> SolParser<'a> {
             self.errors
                 .push(Diagnostic::error("No 'contract' declaration found", None));
             return None;
+        }
+
+        if outside.is_some() {
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, outside));
         }
 
         // N-490: a synthesized constructor is anchored at the `contract` keyword.
@@ -601,6 +616,10 @@ impl<'a> SolParser<'a> {
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             match self.peek().clone() {
                 Token::Constructor => {
+                    let loc = self.loc();
+                    if constructor.is_some() {
+                        self.errors.push(Diagnostic::error("duplicate constructor", Some(loc)));
+                    }
                     constructor = Some(self.parse_constructor(&properties));
                 }
                 Token::Function => {
@@ -624,6 +643,10 @@ impl<'a> SolParser<'a> {
         }
 
         self.expect(&Token::RBrace);
+        if *self.peek() != Token::Eof {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, Some(loc)));
+        }
 
         // R-114: a `.runar.sol` with no constructor is VALID — synthesise one
         // from the declared properties, with super() first (CLAUDE.md,
@@ -878,7 +901,7 @@ impl<'a> SolParser<'a> {
         }
 
         // Build set of property names
-        let prop_names: std::collections::HashSet<String> =
+        let mut prop_names: std::collections::HashSet<String> =
             properties.iter().map(|p| p.name.clone()).collect();
 
         // Inject super(...) as first statement
@@ -901,6 +924,10 @@ impl<'a> SolParser<'a> {
         // property assignments to this.property assignments
         let mut fixed_body = Vec::new();
         for stmt in raw_body {
+            // A local hides the property of the same name from its declaration on.
+            if let Statement::VariableDecl { name, .. } = &stmt {
+                prop_names.remove(name);
+            }
             let renamed = sol_rename_identifiers_in_stmt(stmt, &rename_map);
             let fixed = sol_fix_property_assignment(renamed, &prop_names);
             fixed_body.push(fixed);
@@ -936,17 +963,30 @@ impl<'a> SolParser<'a> {
         // directive). FLAGS must be identifiers separated by `|`; any other
         // token makes the spelling malformed.
         let mut visibility = Visibility::Private;
+        let mut saw_visibility = false;
         let mut sighash_specs: Vec<Option<String>> = Vec::new();
         let mut pending_ret: Option<TypeNode> = None;
         loop {
-            match self.peek().clone() {
+            let token = self.peek().clone();
+            let is_visibility = match &token {
+                Token::Public | Token::Private => true,
+                Token::Ident(word) => word == "external" || word == "internal",
+                _ => false,
+            };
+            if is_visibility {
+                if saw_visibility {
+                    let loc = self.loc();
+                    self.errors.push(Diagnostic::error(SOL_SECOND_VISIBILITY, Some(loc)));
+                }
+                saw_visibility = true;
+            }
+            match token {
                 Token::Public => {
                     self.advance();
                     visibility = Visibility::Public;
                 }
                 Token::Private => {
                     self.advance();
-                    visibility = Visibility::Private;
                 }
                 Token::Ident(word) => {
                     match word.as_str() {
@@ -1311,6 +1351,14 @@ impl<'a> SolParser<'a> {
         self.advance(); // consume 'require'
         self.expect(&Token::LParen);
         let expr = self.parse_expression();
+        if *self.peek() == Token::Comma {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(SOL_REQUIRE_ARGS, Some(loc)));
+        }
+        while *self.peek() == Token::Comma {
+            self.advance();
+            self.parse_expression();
+        }
         self.expect(&Token::RParen);
         self.expect(&Token::Semicolon);
 

@@ -33,9 +33,8 @@ func ParseGoContract(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
-	// X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-	// allowed on this surface).
-	if res := separatorGuardResult(source); res != nil {
+	// X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+	if res := loneCRGuardResult(source); res != nil {
 		return res
 	}
 	// F-026: every number token, extended over the [0-9A-Za-z_] characters
@@ -337,8 +336,33 @@ func (p *goContractParser) reportStrayGoDirectives() {
 	}
 }
 
-// goRunarTagRE extracts the `runar` key of a struct tag (N-093).
-var goRunarTagRE = regexp.MustCompile(`(?:^|\s)runar:"([^"]*)"`)
+// goRunarTagRE matches a contract field's struct tag: one `runar` key (N-093).
+var goRunarTagRE = regexp.MustCompile(`^\s*runar:"([^"]*)"\s*$`)
+
+// goRunarTagOptions returns the options of a contract field's struct tag, or
+// false when the tag is anything but one `runar:"..."` key with known options
+// (F-0425). A misspelled key or option used to be dropped, which made the
+// field mutable state.
+func goRunarTagOptions(tag string) (readonly, embedAlways, ok bool) {
+	m := goRunarTagRE.FindStringSubmatch(tag)
+	if m == nil {
+		return false, false, false
+	}
+	if strings.TrimSpace(m[1]) == "" {
+		return false, false, true // `runar:""` spells a mutable field
+	}
+	for _, o := range strings.Split(m[1], ",") {
+		switch strings.TrimSpace(o) {
+		case "readonly":
+			readonly = true
+		case "embedAlways":
+			embedAlways = true
+		default:
+			return false, false, false
+		}
+	}
+	return readonly, embedAlways, true
+}
 
 // F-010 diagnostics — emitted verbatim by every tier's .runar.go parser
 // (TS reference: goNoContractMessage / goMultipleContractsMessage /
@@ -364,11 +388,41 @@ func goSecondBaseMessage(first, second string) string {
 		second, first)
 }
 
+// goPointerBaseMessage — F-0273: every tier's .runar.go parser emits this
+// verbatim at a pointer embedding of a base (TS reference:
+// goPointerBaseMessage in 01-parse-go.ts).
+func goPointerBaseMessage(base string) string {
+	return fmt.Sprintf("pointer embedding '*runar.%s' is not supported in .runar.go source; embed the base by value: runar.%s", base, base)
+}
+
+// goEmbeddedFieldMsg — F-0273: every tier's .runar.go parser emits this verbatim.
+const goEmbeddedFieldMsg = "embedded field in a contract struct is not supported in .runar.go source; " +
+	"embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar"
+
 // F-0277: array types in .runar.go source.
 func goSliceTypeMessage(spelled string) string {
 	return fmt.Sprintf("slice type '%s' is not supported in .runar.go source; use a fixed-length array [N]T", spelled)
 }
 const goArrayLengthMessage = "array length must be an integer literal in .runar.go source (a named or computed length is not supported)"
+
+// F-0271 / F-0278 / F-0280: the type of an array composite literal is checked
+// against its elements, then dropped (ArrayLiteralExpr holds the elements
+// only). Emitted verbatim by every tier's .runar.go parser (TS reference:
+// goArrayLiteral*Message in 01-parse-go.ts).
+func goArrayLiteralCountMessage(declared string, listed int) string {
+	return fmt.Sprintf("array literal type declares length %s but the literal lists %d; "+
+		"list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)", declared, listed)
+}
+
+const goArrayLiteralNestingMessage = "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal"
+
+func goArrayLiteralElementTypeMessage(spelled string) string {
+	return fmt.Sprintf("unsupported array literal element type '%s' in .runar.go source", spelled)
+}
+
+// goArrayLiteralKeyedMessage — F-0278, this tier only: the other tiers refuse
+// the `:` as a syntax error.
+const goArrayLiteralKeyedMessage = "keyed array literal elements are not supported in .runar.go source; list the elements in order"
 
 // goForInitMessage — F-0276: emitted by every tier that reads a .runar.go
 // for-loop initializer as a statement and would otherwise drop it.
@@ -556,36 +610,45 @@ func (p *goContractParser) extractContract() *ContractNode {
 			found := false
 			structParent := ""
 			firstBase := "" // F-0742: the first embedded base, to refuse a second one
+			// F-0273: the embedded fields that are not exactly runar.<Base>. They
+			// are refused if this is a contract struct.
+			var otherEmbeds []SourceLocation
 			for _, field := range structType.Fields.List {
-				if sel, ok := field.Type.(*ast.SelectorExpr); ok {
+				// F-0273: a named field of a base type is not an embedding.
+				if len(field.Names) != 0 {
+					continue
+				}
+				fieldType := field.Type
+				star, pointer := fieldType.(*ast.StarExpr)
+				if pointer {
+					fieldType = star.X
+				}
+				loc := p.locAt(p.fset.Position(field.Pos()))
+				base := ""
+				if sel, ok := fieldType.(*ast.SelectorExpr); ok {
 					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
-						switch sel.Sel.Name {
-						case "SmartContract", "StatefulSmartContract", "UnsafeSmartContract":
-							if len(field.Names) == 0 {
-								if firstBase != "" {
-									loc := p.locAt(p.fset.Position(field.Pos()))
-									p.errors = append(p.errors, MakeDiagnostic(goSecondBaseMessage(firstBase, sel.Sel.Name), SeverityError, &loc))
-								} else {
-									firstBase = sel.Sel.Name
-								}
-							}
-						}
-						switch sel.Sel.Name {
-						case "SmartContract":
-							structParent = "SmartContract"
-							found = true
-						case "StatefulSmartContract":
-							structParent = "StatefulSmartContract"
-							found = true
-						case "UnsafeSmartContract":
-							structParent = "UnsafeSmartContract"
-							found = true
-						}
+						base = sel.Sel.Name
 					}
 				}
+				if base != "SmartContract" && base != "StatefulSmartContract" && base != "UnsafeSmartContract" {
+					otherEmbeds = append(otherEmbeds, loc)
+					continue
+				}
+				if pointer {
+					p.errors = append(p.errors, MakeDiagnostic(goPointerBaseMessage(base), SeverityError, &loc))
+				} else if firstBase != "" {
+					p.errors = append(p.errors, MakeDiagnostic(goSecondBaseMessage(firstBase, base), SeverityError, &loc))
+				} else {
+					firstBase = base
+				}
+				structParent = base
+				found = true
 			}
 			if !found {
 				continue
+			}
+			for i := range otherEmbeds {
+				p.errors = append(p.errors, MakeDiagnostic(goEmbeddedFieldMsg, SeverityError, &otherEmbeds[i]))
 			}
 
 			// F-010: exactly one contract struct. The first one is the
@@ -610,7 +673,7 @@ func (p *goContractParser) extractContract() *ContractNode {
 					continue
 				}
 
-				for _, name := range field.Names {
+				for i, name := range field.Names {
 					propName := p.idents.declare(name.Name, goFieldToCamel(name.Name))
 					propType := p.resolveType(field.Type)
 
@@ -625,15 +688,22 @@ func (p *goContractParser) extractContract() *ContractNode {
 						if unq, err := strconv.Unquote(tagStr); err == nil {
 							tagStr = unq
 						}
-						if m := goRunarTagRE.FindStringSubmatch(tagStr); m != nil {
-							for _, o := range strings.Split(m[1], ",") {
-								switch strings.TrimSpace(o) {
-								case "readonly":
-									readonly = true
-								case "embedAlways":
-									embedAlways = true
-								}
-							}
+						quoted := strings.HasPrefix(field.Tag.Value, "\"")
+						var ok bool
+						readonly, embedAlways, ok = goRunarTagOptions(tagStr)
+						if quoted && i == 0 {
+							// F-0425: a double-quoted tag is refused: the compilers read it differently.
+							errLoc := p.locAt(p.fset.Position(field.Tag.Pos()))
+							p.errors = append(p.errors, Diagnostic{
+								Message:  "unsupported struct tag: a contract field's tag must be written in backquotes",
+								Severity: SeverityError, Loc: &errLoc,
+							})
+						} else if !ok && i == 0 {
+							errLoc := p.locAt(p.fset.Position(field.Tag.Pos()))
+							p.errors = append(p.errors, Diagnostic{
+								Message:  "unsupported struct tag `" + tagStr + "` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)",
+								Severity: SeverityError, Loc: &errLoc,
+							})
 						}
 					}
 
@@ -705,6 +775,9 @@ func (p *goContractParser) extractContract() *ContractNode {
 		body := p.extractStatements(funcDecl.Body)
 
 		pos := p.fset.Position(funcDecl.Pos())
+		if p.refuseExportedInit(funcDecl, methodName, params, p.locAt(pos)) {
+			continue
+		}
 		methods = append(methods, MethodNode{
 			Name:           methodName,
 			Params:         params,
@@ -746,6 +819,9 @@ func (p *goContractParser) extractContract() *ContractNode {
 		body := p.extractStatements(funcDecl.Body)
 
 		pos := p.fset.Position(funcDecl.Pos())
+		if p.refuseExportedInit(funcDecl, methodName, params, p.locAt(pos)) {
+			continue
+		}
 		methods = append(methods, MethodNode{
 			Name:           methodName,
 			Params:         params,
@@ -764,15 +840,20 @@ func (p *goContractParser) extractContract() *ContractNode {
 		if m.Name == "init" && len(m.Params) == 0 {
 			// Extract property assignments as initializers
 			for _, stmt := range m.Body {
+				applied := false
 				if assign, ok := stmt.(AssignmentStmt); ok {
 					if pa, ok := assign.Target.(PropertyAccessExpr); ok {
 						for i := range properties {
 							if properties[i].Name == pa.Property {
 								properties[i].Initializer = assign.Value
+								applied = true
 								break
 							}
 						}
 					}
+				}
+				if !applied {
+					p.errors = append(p.errors, Diagnostic{Message: InitStatementMessage, Severity: SeverityError, Loc: nestingStmtLoc(stmt)})
 				}
 			}
 		} else {
@@ -878,6 +959,90 @@ func (p *goContractParser) resolveType(expr ast.Expr) TypeNode {
 	return CustomType{Name: "unknown"}
 }
 
+// checkArrayLiteral reports an array composite literal whose elements do not
+// match its declared type: a wrong element count at any nesting level, braces
+// nested deeper or shallower than the type, a keyed element, a length that is
+// not an integer literal, or an element type Rúnar does not have. The AST node
+// keeps the elements only, so `[2]runar.Sig{s1}` used to compile as a
+// one-signature list, where Go has a second, empty signature. At most one
+// error per literal.
+func (p *goContractParser) checkArrayLiteral(lit *ast.CompositeLit, typ *ast.ArrayType) {
+	fail := func(msg string) {
+		loc := p.locAt(p.fset.Position(lit.Pos()))
+		p.errors = append(p.errors, MakeDiagnostic(msg, SeverityError, &loc))
+	}
+	// One entry per nesting level; nil where the source gives no length
+	// (`[]T`, `[...]T`).
+	var dims []*big.Int
+	var elem ast.Expr = typ
+	for {
+		at, ok := elem.(*ast.ArrayType)
+		if !ok {
+			break
+		}
+		elem = at.Elt
+		if at.Len == nil {
+			dims = append(dims, nil)
+			continue
+		}
+		if _, inferred := at.Len.(*ast.Ellipsis); inferred {
+			dims = append(dims, nil)
+			continue
+		}
+		var length *big.Int
+		if l, ok := at.Len.(*ast.BasicLit); ok && l.Kind == token.INT {
+			if v := parseIntLiteralGo(l.Value); v != nil {
+				length = v.Value
+			}
+		}
+		if length == nil {
+			fail(goArrayLengthMessage)
+			return
+		}
+		dims = append(dims, length)
+	}
+	// Go spellings only: resolveType also takes the Rúnar names bigint, boolean
+	// and void, which are not Go.
+	spelled := types.ExprString(elem)
+	_, known := p.resolveType(elem).(PrimitiveType)
+	switch strings.TrimPrefix(spelled, "runar.") {
+	case "bigint", "boolean", "void":
+		known = false
+	}
+	if !known {
+		fail(goArrayLiteralElementTypeMessage(spelled))
+		return
+	}
+	if msg := goArrayLiteralMismatch(lit, dims); msg != "" {
+		fail(msg)
+	}
+}
+
+// goArrayLiteralMismatch compares a literal with the declared lengths, outermost
+// first, and returns the diagnostic for the first mismatch or "".
+func goArrayLiteralMismatch(lit *ast.CompositeLit, dims []*big.Int) string {
+	for _, elt := range lit.Elts {
+		if _, keyed := elt.(*ast.KeyValueExpr); keyed {
+			return goArrayLiteralKeyedMessage
+		}
+	}
+	if dims[0] != nil && dims[0].Cmp(big.NewInt(int64(len(lit.Elts)))) != 0 {
+		return goArrayLiteralCountMessage(dims[0].String(), len(lit.Elts))
+	}
+	for _, elt := range lit.Elts {
+		inner, nested := elt.(*ast.CompositeLit)
+		if nested != (len(dims) > 1) {
+			return goArrayLiteralNestingMessage
+		}
+		if nested {
+			if msg := goArrayLiteralMismatch(inner, dims[1:]); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
+}
+
 func mapGoType(name string) TypeNode {
 	typeMap := map[string]string{
 		"Int":             "bigint",
@@ -925,6 +1090,16 @@ func (p *goContractParser) extractParams(fieldList *ast.FieldList) []ParamNode {
 		}
 	}
 	return params
+}
+
+// refuseExportedInit reports a parameterless func that is spelled `Init` but
+// lowers to the name of the init() hook. It returns true when it did (F-0093).
+func (p *goContractParser) refuseExportedInit(fd *ast.FuncDecl, methodName string, params []ParamNode, loc SourceLocation) bool {
+	if methodName != "init" || fd.Name.Name == "init" || len(params) != 0 {
+		return false
+	}
+	p.errors = append(p.errors, Diagnostic{Message: InitExportedMessage, Severity: SeverityError, Loc: &loc})
+	return true
 }
 
 // checkReturnTypes (N-331): a result whose type names something that is not
@@ -1464,7 +1639,11 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		// elided-length variant `[...]T{...}`. Only array-shaped
 		// composites are supported; struct composites are not valid
 		// Rúnar expressions.
-		if _, ok := e.Type.(*ast.ArrayType); ok || e.Type == nil {
+		at, typed := e.Type.(*ast.ArrayType)
+		if typed {
+			p.checkArrayLiteral(e, at)
+		}
+		if typed || e.Type == nil {
 			elements := make([]Expression, 0, len(e.Elts))
 			for _, elt := range e.Elts {
 				ex := p.convertExpression(elt)

@@ -82,6 +82,8 @@ fn or_checksig_artifact(pk_a_hex: &str, pk_b_hex: &str) -> RunarArtifact {
         anf: None,
         unsound_primitives: None,
         pq_pub_key_params: None,
+        script_code_params: None,
+        script_code_paths: None,
             lean_certificate: None,
     }
 }

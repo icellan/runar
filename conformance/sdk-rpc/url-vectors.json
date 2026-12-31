@@ -1,0 +1,195 @@
+{
+  "notes": "F-0073 / X-0001. When an RPCProvider may contact a node URL. The provider sends HTTP Basic credentials, so with credentials an http:// URL must name localhost, 127.0.0.0/8 or [::1]. Verdicts: allowed; plaintext = refused, the credentials would cross the network unencrypted; userinfo = refused, credentials in the URL; scheme = refused, not http or https. A URL with no scheme counts as http. The provider must refuse before it opens a connection. Ruby takes a host and a port instead of a URL and replays the vectors it can express.",
+  "vectors": [
+    {
+      "url": "http://localhost:18332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://LOCALHOST:18332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "HTTP://localhost:18332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://localhost",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://localhost:8332/wallet/w1",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://127.0.0.1:8332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://127.8.9.10:8332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://[::1]:8332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://[::1]",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "https://node.example:8332",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "HTTPS://node.example/rpc",
+      "credentials": true,
+      "verdict": "allowed"
+    },
+    {
+      "url": "http://node.example:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://10.0.0.5:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://0.0.0.0:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://128.0.0.1:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://[::2]:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://[fe80::1]:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://localhost.evil.example",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://127.0.0.1.evil.example",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://localhost?.evil.example:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://127.0.0.1#.evil.example:80",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://localhost\\.evil.example",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://[::1].evil.example:80",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://[::1]evil.example:80",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://[127.0.0.1]:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://127.0.0.256:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "node.example:8332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http:node.example",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://user:pass@localhost:8332",
+      "credentials": true,
+      "verdict": "userinfo"
+    },
+    {
+      "url": "http://localhost@evil.example",
+      "credentials": true,
+      "verdict": "userinfo"
+    },
+    {
+      "url": "https://user:pass@node.example",
+      "credentials": true,
+      "verdict": "userinfo"
+    },
+    {
+      "url": "http://user:pass@localhost:8332",
+      "credentials": false,
+      "verdict": "userinfo"
+    },
+    {
+      "url": "ftp://localhost:8332",
+      "credentials": true,
+      "verdict": "scheme"
+    },
+    {
+      "url": "ws://localhost:8332",
+      "credentials": true,
+      "verdict": "scheme"
+    },
+    {
+      "url": " http://localhost:8332",
+      "credentials": true,
+      "verdict": "scheme"
+    },
+    {
+      "url": "http://localho\u017ft:18332",
+      "credentials": true,
+      "verdict": "plaintext"
+    },
+    {
+      "url": "http://node.example:8332",
+      "credentials": false,
+      "verdict": "allowed"
+    }
+  ]
+}

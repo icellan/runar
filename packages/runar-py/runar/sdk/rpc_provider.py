@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from base64 import b64encode
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from runar.sdk.provider import Provider
 from runar.sdk.types import TransactionData, TxOutput, Utxo
 from runar.sdk.errors import assert_script_hex_under_limit
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
+from runar.sdk.script_utils import is_bare_p2pkh_script
 
 
 class RPCNodeError(RuntimeError):
@@ -32,6 +34,49 @@ class RPCNodeError(RuntimeError):
         self.message = message
 
 
+# localhost, 127.0.0.0/8 or [::1], and an optional port.
+_LOOPBACK_AUTHORITY = re.compile(
+    r'(?:localhost|127(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}'
+    r'|\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\])(?::[0-9]*)?',
+    # ASCII: without it IGNORECASE also folds U+017F (long s) to "s".
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _check_rpc_url(url: str, has_credentials: bool) -> None:
+    """Refuse to send the user and password over plain http, which is not
+    encrypted, to any host but a loopback one (F-0073). Everything before the
+    first ``/`` counts as the host, so a ``?``, ``#``, backslash or ``@`` in it
+    cannot hide another host.
+    """
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        scheme, rest = 'http', url
+    scheme = scheme.lower()
+    authority = rest.split('/', 1)[0]
+    if '@' in authority:
+        raise ValueError(
+            'RPCProvider: refusing a node URL with credentials in the URL; '
+            'pass user and password to RPCProvider instead'
+        )
+    if scheme not in ('http', 'https'):
+        raise ValueError(
+            f"RPCProvider: unsupported URL scheme '{scheme}://' (only http:// and https:// are supported)"
+        )
+    if scheme == 'http' and has_credentials and not _LOOPBACK_AUTHORITY.fullmatch(authority):
+        raise ValueError(
+            'RPCProvider: refusing to send RPC credentials over plaintext http to '
+            f"non-loopback host '{authority}'; use an https:// URL or tunnel the node to localhost"
+        )
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """urllib re-sends the Authorization header to a redirect target, on any host."""
+
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
 class RPCProvider(Provider):
     """Implements Provider by making JSON-RPC calls to a Bitcoin node."""
 
@@ -45,6 +90,7 @@ class RPCProvider(Provider):
         network: str = 'testnet',
     ):
         self._url = url
+        self._has_credentials = bool(user or password)
         self._auth = b64encode(f'{user}:{password}'.encode()).decode()
         self._auto_mine = auto_mine
         self._network = network
@@ -55,6 +101,7 @@ class RPCProvider(Provider):
         return cls(url, user, password, auto_mine=True, network='regtest')
 
     def _rpc_call(self, method: str, *params: object) -> object:
+        _check_rpc_url(self._url, self._has_credentials)
         body = json.dumps({
             'jsonrpc': '1.0',
             'id': 'runar',
@@ -71,8 +118,12 @@ class RPCProvider(Provider):
             },
         )
 
+        # An http proxy would see the credentials; https goes through a tunnel.
+        opener = build_opener(_NoRedirect)
+        if self._has_credentials and not self._url.lower().startswith('https:'):
+            opener = build_opener(_NoRedirect, ProxyHandler({}))
         try:
-            resp = urlopen(req, timeout=600)
+            resp = opener.open(req, timeout=600)
         except HTTPError as e:
             # Bitcoin RPC returns HTTP 500 for rejected transactions
             # but the response body contains the JSON-RPC error details
@@ -137,6 +188,11 @@ class RPCProvider(Provider):
         return txid
 
     def get_utxos(self, address: str) -> list[Utxo]:
+        """Return the bare P2PKH outputs of ``address``.
+
+        Any other output is left out (F-0198): it can be an ordinal or token,
+        which a fee input would destroy.
+        """
         result = self._rpc_call('listunspent', 0, 9999999, [address])
         if not isinstance(result, list):
             raise RuntimeError(
@@ -158,7 +214,7 @@ class RPCProvider(Provider):
                 u.script, MAX_SCRIPT_BYTES,
                 f"RPCProvider.get_utxos({address})",
             )
-        return utxos
+        return [u for u in utxos if is_bare_p2pkh_script(u.script)]
 
     def get_contract_utxo(self, script_hash: str) -> Utxo | None:
         return None

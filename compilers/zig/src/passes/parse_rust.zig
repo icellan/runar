@@ -27,6 +27,7 @@ const int_literal = @import("int_literal.zig");
 const const_reassign = @import("const_reassign.zig");
 const types = @import("../ir/types.zig");
 const loop_condition = @import("loop_condition.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const operand_loc = @import("operand_loc.zig");
 const identifier_collision = @import("identifier_collision.zig");
 
@@ -101,7 +102,8 @@ pub fn parseRust(allocator: Allocator, source: []const u8, file_name: []const u8
     while (guard <= source.len) : (guard += 1) {
         if (t.next().kind == .eof) break;
     }
-    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
+    const raw_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, RAW_STRING_MESSAGE, t.raw_string);
+    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, raw_errs, file_name, DECREMENT_MESSAGE, t.decrement), file_name, INCREMENT_MESSAGE, t.increment);
     // N-344: a `let` without `mut` cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
     return .{ .contract = r.contract, .errors = errs };
@@ -175,6 +177,11 @@ const Token = struct {
 // Tokenizer
 // ============================================================================
 
+/// F-0215 -- every tier's .runar.rs parser emits these verbatim.
+const INCREMENT_MESSAGE = "'++' is not supported in .runar.rs source; write x += 1 to increment";
+const DECREMENT_MESSAGE = "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice";
+const RAW_STRING_MESSAGE = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
+
 const Tokenizer = struct {
     source: []const u8,
     /// F-011: the first unterminated quoted literal, if any.
@@ -183,6 +190,11 @@ const Tokenizer = struct {
     unterminated_comment: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// X-0052: the first raw string literal, if any.
+    raw_string: ?lex_diag.Pos = null,
+    /// F-0215: the first `++` and the first `--`, refused wherever they stand.
+    increment: ?lex_diag.Pos = null,
+    decrement: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -313,6 +325,15 @@ const Tokenizer = struct {
         if (isIdentStart(c)) {
             while (self.pos < self.source.len and isIdentChar(self.source[self.pos])) _ = self.advance();
             const text = self.source[start..self.pos];
+            // X-0052: a raw string has no escapes, so read as an ordinary string
+            // `r"\"` ran on and the text of the next string became code.
+            if (std.mem.eql(u8, text, "r") or std.mem.eql(u8, text, "br") or std.mem.eql(u8, text, "cr")) {
+                var q = self.pos;
+                while (q < self.source.len and self.source[q] == '#') q += 1;
+                if (q < self.source.len and self.source[q] == '"' and self.raw_string == null) {
+                    self.raw_string = .{ .line = sl, .col = sc };
+                }
+            }
             // Check for assert! and assert_eq! macro syntax
             if (self.pos < self.source.len and self.source[self.pos] == '!') {
                 if (std.mem.eql(u8, text, "assert") or std.mem.eql(u8, text, "assert_eq")) {
@@ -381,6 +402,7 @@ const Tokenizer = struct {
                 break :blk .{ .kind = .plus_eq, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else if (c2 == '+') blk2: {
                 _ = self.advance();
+                if (self.increment == null) self.increment = .{ .line = sl, .col = sc };
                 break :blk2 .{ .kind = .plus_plus, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else .{ .kind = .plus, .text = t, .line = sl, .col = sc },
             '-' => if (c2 == '=') blk: {
@@ -388,6 +410,7 @@ const Tokenizer = struct {
                 break :blk .{ .kind = .minus_eq, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else if (c2 == '-') blk2: {
                 _ = self.advance();
+                if (self.decrement == null) self.decrement = .{ .line = sl, .col = sc };
                 break :blk2 .{ .kind = .minus_minus, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else if (c2 == '>') blk3: {
                 _ = self.advance();
@@ -569,6 +592,14 @@ const Parser = struct {
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
+    /// The text of the attribute parsed last, for the exact comparison with a
+    /// known attribute and for messages: names, `::` and parentheses, cut off
+    /// with ` ...` at anything else. The compact text skips the rest, so
+    /// `#[readonly = false]` read as `#[readonly]` (F-0425).
+    attr_text: std.ArrayListUnmanaged(u8) = .empty,
+    /// Whether `attr_text` is cut off, and whether it ends in a name.
+    attr_cut: bool = false,
+    attr_after_name: bool = false,
     /// F-026: the text of the one number token a unary minus has just
     /// licensed to be its negation-only minimum (`2147483648`, `128i8`).
     neg_allowed: ?[]const u8 = null,
@@ -673,6 +704,15 @@ const Parser = struct {
         return self.current.kind == .ident and std.mem.eql(u8, self.current.text, text);
     }
 
+    /// The current token is one of the words the other six tiers' lexers read as
+    /// a keyword, `self` included. This lexer has no keywords, so a declared name
+    /// has to be checked.
+    fn atKeyword(self: *const Parser) bool {
+        const words = [_][]const u8{ "use", "pub", "struct", "impl", "fn", "let", "mut", "if", "else", "for", "in", "return", "true", "false", "self" };
+        for (words) |w| if (self.checkIdent(w)) return true;
+        return false;
+    }
+
     fn matchIdent(self: *Parser, text: []const u8) bool {
         if (self.checkIdent(text)) {
             _ = self.bump();
@@ -706,12 +746,20 @@ const Parser = struct {
         var ctor_loc: types.SourceLocation = .{ .file = self.file_name, .line = 1, .column = 1 };
         // D10: where a `tx_preimage` field was declared, if one was.
         var tx_preimage_loc: ?types.SourceLocation = null;
+        // X-0052: the type each impl block names, checked once the contract is known.
+        var impl_types: std.ArrayListUnmanaged(ImplType) = .empty;
+        var depth: i64 = 0; // open brackets of the items being skipped
+        var outside_function = false;
 
         while (self.current.kind != .eof) {
             if (self.current.kind == .hash_bracket) {
                 const attr = self.parseAttribute();
 
-                if (std.mem.eql(u8, attr, "runar::contract") or std.mem.eql(u8, attr, "runar::stateful_contract") or std.mem.eql(u8, attr, "runar::unsafe_contract")) {
+                const text = self.attr_text.items;
+                if (std.mem.eql(u8, text, "runar::contract") or std.mem.eql(u8, text, "runar::stateful_contract") or std.mem.eql(u8, text, "runar::unsafe_contract")) {
+                    // X-0052: exactly one contract struct, at the top level.
+                    if (contract_name.len != 0) self.addError(SECOND_CONTRACT_MESSAGE);
+                    if (depth != 0) self.addError(NESTED_CONTRACT_MESSAGE);
                     if (std.mem.eql(u8, attr, "runar::stateful_contract")) {
                         parent_class = .stateful_smart_contract;
                     } else if (std.mem.eql(u8, attr, "runar::unsafe_contract")) {
@@ -745,15 +793,18 @@ const Parser = struct {
                             switch (field_attr.kind) {
                                 .embed_always => embed_always = true,
                                 .sighash => self.addErrorAtLoc(field_attr.loc, sighash_directive.LOST_SIGHASH_ERROR),
-                                .other => if (std.mem.eql(u8, field_attr.content, "readonly")) {
+                                .other => if (std.mem.eql(u8, self.attr_text.items, "readonly")) {
                                     readonly = true;
-                                },
+                                } else if (isCfgAttr(field_attr.content)) {
+                                    self.addError(UNSUPPORTED_CFG_MESSAGE);
+                                } else self.addErrorFmt(UNSUPPORTED_FIELD_ATTR_FMT, .{self.attr_text.items}),
                             }
                         }
 
                         // Skip optional `pub` visibility on fields
                         _ = self.matchIdent("pub");
 
+                        if (self.atKeyword()) self.addError("expected field name, got a keyword");
                         if (self.current.kind == .ident) {
                             const field_name_tok = self.bump();
                             if (self.expect(.colon) == null) continue;
@@ -784,7 +835,7 @@ const Parser = struct {
                                     fa_elem = types.typeNodeToRunarType(inner);
                                     if (inner == .fixed_array_type) {
                                         fa_nested_len = inner.fixed_array_type.length;
-                                        fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                                        fa_leaf = types.fixedArrayLeaf(inner);
                                     }
                                 }
                                 properties.append(self.allocator, .{
@@ -801,6 +852,7 @@ const Parser = struct {
                                     .fixed_array_element = fa_elem,
                                     .fixed_array_nested_length = fa_nested_len,
                                     .fixed_array_leaf = fa_leaf,
+                                    .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, field_type),
                                     .fixed_array_depth = types.fixedArrayDepth(field_type),
                                 }) catch {};
                             }
@@ -814,11 +866,32 @@ const Parser = struct {
                     // blocks are discovered directly. Emit a migration
                     // diagnostic; the `impl` branch below still parses the block.
                     self.addError("#[runar::methods] is no longer supported — write a bare 'impl ContractName { ... }' block instead");
+                } else if (std.mem.eql(u8, attr, "cfg(test)")) {
+                    // X-0052: conditional compilation decides what is in the contract.
+                    self.skipTestOnlyItem();
+                } else if (isCfgAttr(attr) and depth == 0) {
+                    self.addError(UNSUPPORTED_CFG_MESSAGE);
                 }
                 // Unknown attribute — skip
             } else if (self.checkIdent("impl")) {
-                self.parseImplBlock(&methods);
+                if (depth != 0) {
+                    self.addError(NESTED_IMPL_MESSAGE);
+                    _ = self.bump();
+                    continue;
+                }
+                self.parseImplBlock(&methods, &impl_types);
             } else {
+                switch (self.current.kind) {
+                    .lparen, .lbracket, .lbrace => depth += 1,
+                    .rparen, .rbracket, .rbrace => {
+                        if (depth == 0) self.addError(lex_diag.OUTSIDE_CONTRACT) else depth -= 1;
+                    },
+                    else => if (self.checkIdent("fn") or (self.checkIdent("self") and !outside_function)) {
+                        // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                        outside_function = true;
+                        self.addError(lex_diag.RUST_OUTSIDE_FUNCTION);
+                    },
+                }
                 _ = self.bump();
             }
         }
@@ -826,6 +899,12 @@ const Parser = struct {
         if (contract_name.len == 0) {
             self.addError("no Rúnar contract struct found in Rust source");
             return .{ .contract = null, .errors = self.errors.items };
+        }
+
+        for (impl_types.items) |t| {
+            if (std.mem.eql(u8, t.name, contract_name)) continue;
+            const msg = std.fmt.allocPrint(self.allocator, "impl block for '{s}' is not allowed in a contract file: only the contract struct '{s}' may have impl blocks; move it to another file", .{ t.name, contract_name }) catch continue;
+            self.addErrorAtLoc(t.loc, msg);
         }
 
         // Derive parent class from property mutability if not explicitly set
@@ -858,17 +937,17 @@ const Parser = struct {
                 }
                 // Extract assignments as property initializers
                 for (m.body) |stmt| {
-                    switch (stmt) {
-                        .assign => |assign| {
-                            for (properties.items, 0..) |_, pi| {
-                                if (std.mem.eql(u8, properties.items[pi].name, assign.target)) {
-                                    properties.items[pi].initializer = assign.value;
-                                    break;
+                    const applied = switch (stmt) {
+                        .assign => |assign| assign.target_is_property and assign.index_target == null and
+                            for (properties.items) |*prop| {
+                                if (std.mem.eql(u8, prop.name, assign.target)) {
+                                    prop.initializer = assign.value;
+                                    break true;
                                 }
-                            }
-                        },
-                        else => {},
-                    }
+                            } else false,
+                        else => false,
+                    };
+                    if (!applied) self.addErrorAtLoc(input_limits.stmtLoc(stmt) orelse self.currentSourceLoc(), constructor_writes.INIT_STATEMENT_MESSAGE);
                 }
             } else {
                 final_methods.append(self.allocator, m) catch {};
@@ -953,6 +1032,7 @@ const Parser = struct {
     /// compact text `parseAttribute` produces.
     fn parseDirectiveAttribute(self: *Parser) DirectiveAttribute {
         const loc = self.currentSourceLoc();
+        self.beginAttrText();
         _ = self.bump(); // consume #[
         var toks: std.ArrayListUnmanaged(Token) = .empty;
         var buf: std.ArrayListUnmanaged(u8) = .empty;
@@ -967,6 +1047,7 @@ const Parser = struct {
                     break;
                 }
             }
+            self.addAttrToken(t);
             toks.append(self.allocator, t) catch {};
             switch (t.kind) {
                 .ident => buf.appendSlice(self.allocator, t.text) catch {},
@@ -997,6 +1078,30 @@ const Parser = struct {
         return .{ .kind = .other, .content = buf.items, .loc = loc };
     }
 
+    /// Start `attr_text` for the attribute whose `#[` is the current token.
+    fn beginAttrText(self: *Parser) void {
+        self.attr_text = .empty;
+        self.attr_cut = false;
+        self.attr_after_name = false;
+    }
+
+    /// Add one token between the brackets of the attribute to `attr_text`.
+    fn addAttrToken(self: *Parser, t: Token) void {
+        if (self.attr_cut) return;
+        const name = t.kind == .ident;
+        const text: []const u8 = switch (t.kind) {
+            .colon_colon => "::",
+            .lparen => "(",
+            .rparen => ")",
+            else => if (name and !self.attr_after_name) t.text else blk: {
+                self.attr_cut = true;
+                break :blk if (self.attr_text.items.len == 0) "..." else " ...";
+            },
+        };
+        self.attr_after_name = name;
+        self.attr_text.appendSlice(self.allocator, text) catch @panic("out of memory");
+    }
+
     fn addErrorAtLoc(self: *Parser, loc: types.SourceLocation, msg: []const u8) void {
         const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), msg }) catch return;
         self.errors.append(self.allocator, f) catch {};
@@ -1004,10 +1109,12 @@ const Parser = struct {
 
     /// Consume an already-peeked #[ and collect the attribute text up to the matching ].
     fn parseAttribute(self: *Parser) []const u8 {
+        self.beginAttrText();
         _ = self.bump(); // consume #[
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         var depth: i32 = 1;
         while (depth > 0 and self.current.kind != .eof) {
+            if (self.current.kind != .rbracket or depth > 1) self.addAttrToken(self.current);
             switch (self.current.kind) {
                 .lbracket => {
                     depth += 1;
@@ -1100,15 +1207,71 @@ const Parser = struct {
     // Impl block parsing
     // ==================================================================
 
+    const ImplType = struct { name: []const u8, loc: types.SourceLocation };
+
+    // X-0052: which impl blocks may hold contract methods. Same sentences in
+    // all seven tiers.
+    const NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+    const SECOND_CONTRACT_MESSAGE = "more than one contract struct in the file: a contract file holds exactly one contract struct";
+    const NESTED_CONTRACT_MESSAGE = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
+    /// F-0425: an attribute the parser does not know is refused, not dropped. A
+    /// misspelled #[readonly] made the field mutable state, and with it the
+    /// contract a stateful one; a misspelled #[sighash(...)] lost the sighash
+    /// type.
+    const UNSUPPORTED_FIELD_ATTR_FMT = "unsupported attribute #[{s}] on a contract field (expected readonly or embed_always)";
+    const UNSUPPORTED_METHOD_ATTR_FMT = "unsupported attribute #[{s}] on a contract method (expected sighash)";
+    const UNSUPPORTED_CFG_MESSAGE = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+
+    /// Whether the attribute compiles its item conditionally.
+    fn isCfgAttr(attr: []const u8) bool {
+        return std.mem.startsWith(u8, attr, "cfg(") or std.mem.startsWith(u8, attr, "cfg_attr(");
+    }
+
+    /// X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+    /// contract, so its impl blocks and functions are not contract methods.
+    /// `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+    /// depth 0 can close a block operand (`{1} + {2}`). Any other item also
+    /// ends at the `}` of its body.
+    fn skipTestOnlyItem(self: *Parser) void {
+        const loc = self.currentSourceLoc();
+        var depth: usize = 0;
+        var item: enum { unknown, constant, semi, block } = .unknown;
+        while (self.current.kind != .eof) {
+            const kind = self.current.kind;
+            if (depth == 0 and item == .constant) {
+                const is_fn = self.checkIdent("fn") or self.checkIdent("unsafe") or self.checkIdent("async") or self.checkIdent("extern");
+                item = if (is_fn) .block else .semi;
+            } else if (depth == 0 and item == .unknown and kind != .hash_bracket and kind != .lparen and !self.checkIdent("pub")) {
+                if (self.checkIdent("const")) {
+                    item = .constant;
+                } else if (self.checkIdent("static") or self.checkIdent("use") or self.checkIdent("type")) {
+                    item = .semi;
+                } else {
+                    item = .block;
+                }
+            }
+            switch (kind) {
+                .lparen, .lbracket, .hash_bracket, .lbrace => depth += 1,
+                .rparen, .rbracket, .rbrace => {
+                    if (depth == 0) return; // the enclosing block ends
+                    depth -= 1;
+                },
+                else => {},
+            }
+            _ = self.bump();
+            if (depth == 0 and (kind == .semicolon or (kind == .rbrace and item != .semi))) return;
+        }
+        self.addErrorAtLoc(loc, "unterminated #[cfg(test)] item");
+    }
+
     /// Parse a bare `impl ContractName { ... }` block, appending its methods to
-    /// `methods`. The type name is consumed and discarded (unrelated `impl`
-    /// blocks merge the same way they did under the old `#[runar::methods]`
-    /// gate). `pub fn` marks a public spending entry point; bare `fn` is a
+    /// `methods` and its type name to `impl_types` (checked by the caller,
+    /// X-0052). `pub fn` marks a public spending entry point; bare `fn` is a
     /// private helper.
-    fn parseImplBlock(self: *Parser, methods: *std.ArrayListUnmanaged(MethodNode)) void {
+    fn parseImplBlock(self: *Parser, methods: *std.ArrayListUnmanaged(MethodNode), impl_types: *std.ArrayListUnmanaged(ImplType)) void {
+        const impl_loc = self.currentSourceLoc();
         _ = self.matchIdent("impl");
-        // Skip the type name.
-        if (self.current.kind == .ident) _ = self.bump();
+        if (self.current.kind == .ident) impl_types.append(self.allocator, .{ .name = self.bump().text, .loc = impl_loc }) catch {};
         if (self.expect(.lbrace) == null) return;
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
@@ -1116,16 +1279,27 @@ const Parser = struct {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
+            var unknown: std.ArrayListUnmanaged([]const u8) = .empty;
+            var test_only = false;
             while (self.current.kind == .hash_bracket) {
                 const method_attr = self.parseDirectiveAttribute();
                 switch (method_attr.kind) {
                     .sighash => sighash_specs.append(self.allocator, method_attr.flags) catch {},
                     .embed_always => self.addErrorAtLoc(method_attr.loc, sighash_directive.LOST_EMBED_ALWAYS_ERROR),
-                    .other => if (std.mem.eql(u8, method_attr.content, "public")) {
+                    .other => if (std.mem.eql(u8, self.attr_text.items, "public")) {
                         self.addError("#[public] is no longer supported — use 'pub fn' for public methods");
-                    },
+                    } else if (std.mem.eql(u8, method_attr.content, "cfg(test)")) {
+                        test_only = true;
+                    } else if (isCfgAttr(method_attr.content)) {
+                        self.addError(UNSUPPORTED_CFG_MESSAGE);
+                    } else unknown.append(self.allocator, self.attr_text.items) catch @panic("out of memory"),
                 }
             }
+            if (test_only) {
+                self.skipTestOnlyItem();
+                continue;
+            }
+            for (unknown.items) |attr| self.addErrorFmt(UNSUPPORTED_METHOD_ATTR_FMT, .{attr});
 
             var visibility_public = false;
             if (self.checkIdent("pub")) {
@@ -1160,6 +1334,7 @@ const Parser = struct {
 
         var raw_name: []const u8 = "unknown";
         var method_loc = self.currentSourceLoc();
+        if (self.atKeyword()) self.addError("expected function name, got a keyword");
         if (self.current.kind == .ident) {
             const name_tok = self.bump();
             raw_name = name_tok.text;
@@ -1195,6 +1370,7 @@ const Parser = struct {
                 continue;
             }
 
+            if (self.atKeyword()) self.addError("expected parameter name, got a keyword");
             if (self.current.kind == .ident) {
                 const param_name_tok = self.bump();
                 if (self.expect(.colon) == null) break;
@@ -1345,7 +1521,8 @@ const Parser = struct {
         _ = self.bump(); // consume 'let'
         const mutable = self.matchIdent("mut");
 
-        if (self.current.kind != .ident) {
+        // F-0466: a keyword, `self` included, is never a declared name.
+        if (self.current.kind != .ident or self.atKeyword()) {
             self.addError("expected variable name");
             return null;
         }
@@ -1417,6 +1594,7 @@ const Parser = struct {
         _ = self.bump(); // consume 'for'
 
         var var_name: []const u8 = "_i";
+        if (self.atKeyword()) self.addError("expected variable name, got a keyword");
         if (self.current.kind == .ident and !self.checkIdent("in")) {
             var_name = self.declare(self.bump().text);
         }
@@ -1619,6 +1797,19 @@ const Parser = struct {
         }
 
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
+    }
+
+    /// F-0254: a source-level `this` is not the receiver on this surface (`self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
@@ -1934,6 +2125,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -1985,6 +2177,7 @@ const Parser = struct {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
+                                if (std.mem.eql(u8, id, "this")) self.refuseBareThisTarget(expr, start_loc);
                             }
                         },
                         else => {

@@ -9,8 +9,10 @@
 // `examples/ts/private-helper-outputs/PrivateHelperOutputs.test.ts` for the
 // same three behaviours exercised through the interpreter instead.
 
-#[path = "PrivateHelperOutputs.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "PrivateHelperOutputs.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 

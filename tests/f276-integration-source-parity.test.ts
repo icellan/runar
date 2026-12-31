@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findJavaBinary, findRubyBinary } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -165,6 +166,10 @@ async function tsScriptHex(relPath: string): Promise<string> {
 
 const javaBinary = findJavaBinary();
 const rubyBinary = findRubyBinary();
+requireAllCompilers([
+  ...(javaBinary === null ? ['java'] : []),
+  ...(rubyBinary === null ? ['ruby'] : []),
+]);
 
 describe('F-276: native-compiler script hex matches the TS reference (offline)', () => {
   it('at least one of the two switched tiers (java, ruby) is built — a zero-tier run proves nothing', () => {

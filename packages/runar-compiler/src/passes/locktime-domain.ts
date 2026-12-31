@@ -490,7 +490,7 @@ const LOWERER_FIRST = new Set([
 // F-0175 lowerer-first: end
 
 /** True when the lowerer emits the intrinsic for this bare call, not a private helper. */
-function lowersAsIntrinsic(name: string, args: Expression[]): boolean {
+export function lowersAsIntrinsic(name: string, args: Expression[]): boolean {
   if (!LOWERER_FIRST.has(name)) return false;
   if (name === 'toByteString') return args.length === 1 && args[0]!.kind === 'bytestring_literal';
   if (name === 'checkPreimage') return args.length >= 1;

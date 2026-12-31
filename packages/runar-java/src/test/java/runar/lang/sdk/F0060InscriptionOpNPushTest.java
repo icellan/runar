@@ -10,19 +10,19 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * F-0060 (reader half): a 1-byte inscription field written as OP_1..OP_16 /
- * OP_1NEGATE must parse back. {@link Inscription#buildEnvelope} emits that
- * MINIMALDATA form for a 1-byte value in {0x01..0x10, 0x81} (TS, Rust, Python
- * and Ruby push the byte instead), and {@link Inscription#parseEnvelope} did
- * not decode it, so this tier could not read an envelope it had built itself.
+ * F-0060: a 1-byte inscription field is built as {@code 01 <byte>} in all seven
+ * SDKs and read back in that form and as OP_1..OP_16 / OP_1NEGATE. This tier, Go
+ * and Zig used to build the opcode form, which stays readable.
  *
  * <p>Proves: for each of the 17 values, an envelope whose data field or
  * content type field is the OP_N opcode parses to exactly what the
  * direct-push form parses to; OP_RESERVED (0x50) and OP_NOP (0x61) are still
- * not pushes; every 1-byte value 0x00..0xff this tier builds round-trips.
+ * not pushes; every 1-byte value 0x00..0xff this tier builds round-trips; the
+ * builder writes the listed bytes for a 1-byte field and at each change of push
+ * form.
  *
- * <p>Does not prove: which byte form the builder should emit (left open; no
- * builder bytes are asserted for these values). Java has no strip helper and
+ * <p>Does not prove: the other six SDKs (each asserts the same bytes). Java has
+ * no strip helper and
  * {@code fromUtxo} does not recover inscriptions, so neither is exercised.
  */
 class F0060InscriptionOpNPushTest {
@@ -75,6 +75,28 @@ class F0060InscriptionOpNPushTest {
             String b = String.format("%02x", i);
             assertEquals(new Inscription("text/plain", b),
                 Inscription.parseEnvelope(Inscription.buildEnvelope("text/plain", b)), b);
+        }
+    }
+
+    @Test
+    void builderPushesTheByte() {
+        for (String[] p : opN()) {
+            String b = p[1];
+            assertEquals(HEAD + CT + "00" + "01" + b + "68", Inscription.buildEnvelope("text/plain", b));
+            if (b.equals("81")) continue; // not a UTF-8 string, so not a content type
+            String ct = String.valueOf((char) Integer.parseInt(b, 16));
+            assertEquals(HEAD + "01" + b + "00" + DATA + "68", Inscription.buildEnvelope(ct, "6869"));
+        }
+    }
+
+    @Test
+    void builderPushForms() {
+        int[] lengths = {0, 2, 75, 76, 255, 256, 65535, 65536};
+        String[] prefixes = {"00", "02", "4b", "4c4c", "4cff", "4d0001", "4dffff", "4e00000100"};
+        for (int i = 0; i < lengths.length; i++) {
+            String data = "ab".repeat(lengths[i]);
+            assertEquals(HEAD + CT + "00" + prefixes[i] + data + "68",
+                Inscription.buildEnvelope("text/plain", data), lengths[i] + " bytes");
         }
     }
 }

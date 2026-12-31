@@ -10,7 +10,7 @@ import hashlib
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions
@@ -81,6 +81,7 @@ def build_call_args(tree_root, get_proof, pre_state_root: str, new_block_number:
     leaf, proof = get_proof(SC_LEAF_IDX)
 
     return [
+        None,                # sig: computed by the SDK
         new_state_root,      # newStateRoot
         new_block_number,    # newBlockNumber
         batch_data_hash,     # batchDataHash
@@ -98,10 +99,10 @@ def deploy_state_covenant():
     artifact = compile_contract('examples/ts/state-covenant/StateCovenant.runar.ts')
     (tree_root, get_proof), _leaves = _build_test_tree()
 
-    contract = RunarContract(artifact, [hex_zeros32(), 0, tree_root])
-
     provider = create_provider()
     wallet = create_funded_wallet(provider)
+
+    contract = RunarContract(artifact, [hex_zeros32(), 0, tree_root, wallet['pubKeyHex']])
 
     txid, _ = contract.deploy(provider, wallet['signer'], DeployOptions(satoshis=10000))
     assert txid
@@ -142,15 +143,14 @@ class TestStateCovenant:
         contract, wallet, tree_root, get_proof = deploy_state_covenant()
         provider = create_provider()
 
-        args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
-        # Replace preStateRoot (index 3) with a wrong value
-        args[3] = 'ff' + hex_zeros32()[2:]
-
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # build_call_args hashes the given pre-state root into batchDataHash, so
+        # the batch-hash guard holds for the wrong root too and only
+        # assert(preStateRoot === this.stateRoot) can refuse it.
+        def spend(pre_state_root):
+            args = build_call_args(tree_root, get_proof, pre_state_root, 1)
             contract.call('advanceState', args, provider, wallet['signer'])
+
+        assert_only_change_rejected(provider, spend, bad='ff' + hex_zeros32()[2:], good=hex_zeros32())
 
     def test_invalid_block_number_rejected(self):
         """Should reject non-increasing block number."""
@@ -161,42 +161,33 @@ class TestStateCovenant:
         args1 = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
         contract.call('advanceState', args1, provider, wallet['signer'])
 
-        # Try to advance to block 0 (not increasing)
-        pre = hex_state_root(1)
-        args2 = build_call_args(tree_root, get_proof, pre, 0)
-        args2[1] = 0  # force block number 0
-
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Staying on block 1 is not an increase; block 2 is.
+        def spend(block_number):
+            args2 = build_call_args(tree_root, get_proof, hex_state_root(1), block_number)
             contract.call('advanceState', args2, provider, wallet['signer'])
+
+        assert_only_change_rejected(provider, spend, bad=1, good=2)
 
     def test_invalid_babybear_proof_rejected(self):
         """Should reject invalid Baby Bear proof."""
         contract, wallet, tree_root, get_proof = deploy_state_covenant()
         provider = create_provider()
 
-        args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
-        args[6] = 99999  # wrong proofFieldC
-
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(proof_field_c):
+            args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
+            args[7] = proof_field_c
             contract.call('advanceState', args, provider, wallet['signer'])
+
+        assert_only_change_rejected(provider, spend, bad=99999, good=bb_mul_field(1000000, 2000000))
 
     def test_invalid_merkle_proof_rejected(self):
         """Should reject invalid Merkle proof."""
         contract, wallet, tree_root, get_proof = deploy_state_covenant()
         provider = create_provider()
 
-        args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
-        # wrong merkleLeaf
-        args[7] = 'aa' + hex_zeros32()[2:]
-
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(merkle_leaf):
+            args = build_call_args(tree_root, get_proof, hex_zeros32(), 1)
+            args[8] = merkle_leaf
             contract.call('advanceState', args, provider, wallet['signer'])
+
+        assert_only_change_rejected(provider, spend, bad='aa' + hex_zeros32()[2:], good=get_proof(SC_LEAF_IDX)[0])

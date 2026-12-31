@@ -14,8 +14,8 @@
  * (`codePart`, the script the contract was deployed as) was refused outright.
  *
  * Reachability: only through the `--ir` front door (and `compileFromANF`). On
- * the source path a zero-mutable contract that builds a continuation is a D25
- * 'bind' contract and gets the hidden mutable `_spentOutpointHash` field, so
+ * the source path a zero-mutable contract that builds a continuation gets the
+ * hidden mutable `_spentOutpointHash` field, so
  * the separator is correct there; a source call to either builtin is refused
  * by every typechecker (N-459). `computeStateOutputHash` is never emitted by
  * any frontend.
@@ -43,6 +43,7 @@
  * multi-output (`add_output`) path, which R-010 already covers.
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { compile, compileFromANF, lowerToStack } from 'runar-compiler';
 import type { ANFProgram } from 'runar-compiler';
 import { computeOpPushTxPreimage, encodePushData, encodeScriptNumber, serializeState } from 'runar-sdk';
@@ -73,12 +74,7 @@ function pushes6a(p: ANFProgram): boolean {
   return ops.includes('"bytes:6a"');
 }
 
-/**
- * Deploy `lockingHex`, then spend it with the given continuation output on the
- * real Spend engine. Witness layout as the TS SDK builds it for a stateful
- * SINGLE-mode method: `_codePart, x, _newAmount, txPreimage`.
- */
-function spend(lockingHex: string, codePartHex: string, continuationHex: string): boolean {
+function sourceTxOf(lockingHex: string): Transaction {
   const sourceTx = new Transaction();
   sourceTx.addInput({
     sourceTXID: '11'.repeat(32),
@@ -87,7 +83,16 @@ function spend(lockingHex: string, codePartHex: string, continuationHex: string)
     sequence: 0xffffffff,
   });
   sourceTx.addOutput({ lockingScript: LockingScript.fromHex(lockingHex), satoshis: DEPLOY_SATS });
+  return sourceTx;
+}
 
+/**
+ * Deploy `lockingHex`, then spend it with the given continuation output on the
+ * real Spend engine. Witness layout as the TS SDK builds it for a stateful
+ * SINGLE-mode method: `_codePart, x, _newAmount, txPreimage`.
+ */
+function spend(lockingHex: string, codePartHex: string, continuationHex: string): boolean {
+  const sourceTx = sourceTxOf(lockingHex);
   const tx = new Transaction();
   tx.addInput({
     sourceTransaction: sourceTx,
@@ -118,7 +123,7 @@ describe('F-0052: zero-mutable continuation builders emit no 0x6a', () => {
   const twin = twinAnf();
 
   it('anti-vacuity: the derived programs have no mutable property and call the builder', () => {
-    expect(twin.properties.filter((p) => !p.readonly).map((p) => p.name)).toEqual(['count']);
+    expect(twin.properties.filter((p) => !p.readonly).map((p) => p.name)).toEqual(['count', '_spentOutpointHash']);
     expect(builderFuncs(twin)).toContain('computeStateOutput');
     for (const hash of [false, true]) {
       const zm = zeroMutableIr(twin, hash);
@@ -133,12 +138,14 @@ describe('F-0052: zero-mutable continuation builders emit no 0x6a', () => {
     const r = compile(F52_TWIN_SOURCE, { fileName: 'F52Twin.runar.ts', disableConstantFolding: true });
     // The SDK's deploy: code part (no constructor slot for a mutable field)
     // then `6a || state`. The method adds 0 to count, so the honest
-    // continuation is the deployed script itself.
+    // continuation is the deployed script with the spent outpoint in its last field.
     const codePart = compileFromANF(twin).scriptHex;
     expect(r.artifact!.script).toBe(codePart);
-    const state = serializeState(r.artifact!.stateFields!, { count: COUNT });
-    const deployed = `${codePart}6a${state}`;
-    expect(spend(deployed, codePart, deployed)).toBe(true);
+    const stateWith = (h: string) => serializeState(r.artifact!.stateFields!, { count: COUNT, _spentOutpointHash: h });
+    const deployed = `${codePart}6a${stateWith('00'.repeat(32))}`;
+    const outpoint = Buffer.concat([Buffer.from(sourceTxOf(deployed).id('hex'), 'hex').reverse(), Buffer.alloc(4)]);
+    const state = stateWith(createHash('sha256').update(outpoint).digest('hex'));
+    expect(spend(deployed, codePart, `${codePart}6a${state}`)).toBe(true);
     // Near miss: the same continuation without its separator is refused.
     expect(spend(deployed, codePart, codePart + state)).toBe(false);
   });

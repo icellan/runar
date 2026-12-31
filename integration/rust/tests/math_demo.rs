@@ -328,15 +328,15 @@ fn test_math_wrong_state() {
         .expect("deploy failed");
 
     // Claim value=999 instead of 100
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "divideBy",
-        &[SdkValue::Int(10)],
-        &mut provider,
-        &*signer,
-        wrong_state(999).as_ref(),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 999, 100, |provider, value| {
+        contract.call(
+            "divideBy",
+            &[SdkValue::Int(10)],
+            provider,
+            &*signer,
+            wrong_state(value).as_ref(),
+        )
+    });
 }
 
 #[test]

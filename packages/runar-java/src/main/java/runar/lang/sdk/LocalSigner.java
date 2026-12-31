@@ -88,6 +88,9 @@ public final class LocalSigner implements Signer {
      * Both compressed (38-char decoded) and uncompressed (37-char decoded) forms
      * are accepted; the resulting signer always emits compressed public keys.
      *
+     * <p>{@link #address()} is encoded for the network of the WIF: a testnet WIF
+     * gives an {@code m...}/{@code n...} address (regtest uses the same one).
+     *
      * @throws IllegalArgumentException if the input is not a valid WIF for
      *         mainnet or testnet (bad checksum, wrong version, wrong length,
      *         or out-of-range scalar).
@@ -124,7 +127,8 @@ public final class LocalSigner implements Signer {
         }
         byte[] keyBytes = new byte[32];
         System.arraycopy(payload, 1, keyBytes, 0, 32);
-        return new LocalSigner(HexFormat.of().formatHex(keyBytes));
+        // F-0074: the version byte names the network, so the address keeps it.
+        return new LocalSigner(HexFormat.of().formatHex(keyBytes), version == 0xef ? "testnet" : "mainnet");
     }
 
     public static LocalSigner random(SecureRandom rng) {

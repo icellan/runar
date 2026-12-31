@@ -18,11 +18,11 @@ const types = @import("sdk_types.zig");
 //       init(allocator, artifact, args) / init(allocator, artifact)
 //       fromUtxo(allocator, artifact, utxo)
 //       fromTxId(allocator, artifact, txid, output_index, provider)
-//       deinit(allocator)
+//       deinit()
 //       connect(provider, signer)
 //       attachInscription(insc)
 //       getLockingScript()
-//       deploy(satoshis) — delegates to RunarContract.deploy
+//       deploy(options) — delegates to RunarContract.deploy
 //       one method per public ABI entry point
 //       prepare<Method> / finalize<Method> for any Sig-bearing method
 //       typed state accessors per state field
@@ -66,7 +66,7 @@ fn toStateValueExpr(allocator: std.mem.Allocator, name: []const u8, abi_type: []
 const ParamRole = enum {
     /// Visible to the user, passed through to the SDK args list.
     user_visible,
-    /// Hidden from the user; the SDK auto-fills (Sig / PubKey / SigHashPreimage on stateless).
+    /// Hidden from the user; the SDK auto-fills (Sig, and SigHashPreimage on stateless).
     hidden_in_args,
     /// Fully internal; never appears in user signature or SDK args list.
     internal,
@@ -115,6 +115,26 @@ fn capitalize(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
     return out;
 }
 
+fn checkName(name: []const u8) error{InvalidIdentifier}!void {
+    if (name.len == 0 or std.ascii.isDigit(name[0])) return error.InvalidIdentifier;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidIdentifier;
+    }
+}
+
+/// F-0451: the generator writes artifact names into source text unescaped, so
+/// a name that is not an identifier would become code in the generated file.
+fn checkCodegenNames(contract_name: []const u8, artifact: *const types.RunarArtifact) error{InvalidIdentifier}!void {
+    try checkName(contract_name);
+    for (artifact.abi.constructor.params) |p| try checkName(p.name);
+    for (artifact.abi.methods) |m| {
+        if (!m.is_public) continue;
+        try checkName(m.name);
+        for (m.params) |p| try checkName(p.name);
+    }
+    for (artifact.state_fields) |f| try checkName(f.name);
+}
+
 /// generateZig produces a Zig source file string that wraps the artifact's
 /// contract API with a typed wrapper struct + per-method helpers. Caller
 /// owns the returned slice.
@@ -123,6 +143,7 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
     errdefer out.deinit(allocator);
 
     const name = if (artifact.contract_name.len > 0) artifact.contract_name else "Contract";
+    try checkCodegenNames(name, artifact);
     const is_stateful = artifact.state_fields.len > 0;
 
     // --- Discover what to emit --------------------------------------------
@@ -161,6 +182,10 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
         try appendFmt(&out, allocator, "    change_address: ?[]const u8 = null,\n", .{});
         try appendFmt(&out, allocator, "    change_pub_key: ?[]const u8 = null,\n", .{});
         try appendFmt(&out, allocator, "    new_state: ?[]const sdk.StateValue = null,\n", .{});
+        // F-0991: the `prepare<Method>` wrappers share this struct, and
+        // `prepareCall` refuses a non-empty list.
+        try appendFmt(&out, allocator, "    /// For the call methods. A `prepare...` method refuses it with\n", .{});
+        try appendFmt(&out, allocator, "    /// `error.PrepareCallExtraOutputsUnsupported`.\n", .{});
         try appendFmt(&out, allocator, "    outputs: ?[]const OutputSpec = null,\n", .{});
         try appendFmt(&out, allocator, "}};\n\n", .{});
 
@@ -392,7 +417,7 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
 
 /// Emit the body of a method (or its prepareX peer). Builds a `[_]sdk.StateValue`
 /// list of *all* args the SDK call layer expects (with `.{ .int = 0 }` placeholders
-/// for Sig and PubKey, which the SDK auto-resolves), then dispatches to either
+/// for the params the SDK auto-resolves; a PubKey is user-visible), then dispatches to either
 /// `inner.call` or `inner.prepareCall`.
 fn emitMethodBody(
     allocator: std.mem.Allocator,
@@ -405,8 +430,8 @@ fn emitMethodBody(
 ) !void {
     _ = name;
     // Collect the SDK-args list — same set as the user signature, plus
-    // `.{ .int = 0 }` placeholders for Sig (auto-signed) and PubKey
-    // (auto-filled from signer).
+    // `.{ .int = 0 }` placeholders for Sig (auto-signed) and, on a stateless
+    // contract, SigHashPreimage.
     try appendFmt(out, allocator, "        var sdk_args = [_]sdk.StateValue{{\n", .{});
     for (m.params) |p| {
         const role = classifyParam(p, is_stateful);

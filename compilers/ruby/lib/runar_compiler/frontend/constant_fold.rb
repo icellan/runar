@@ -22,8 +22,7 @@ module RunarCompiler
       POW_FOLD_EXPONENT_LIMIT = 32
 
       # Unroll count of the emitted gcd loop (codegen/stack.rb). Past it the
-      # script returns a partial value, not the mathematical one, so the folder
-      # declines there (N-029). log2 is exact for every n > 0 since N-103.
+      # script aborts (F-0049), so the folder declines there (N-029). log2 is exact for every n > 0 since N-103.
       GCD_FOLD_ITERATIONS = 256
 
       # -----------------------------------------------------------------
@@ -267,7 +266,7 @@ module RunarCompiler
           return nil unless int_args.size == 2
           a, b = int_args[0].abs, int_args[1].abs
           # The script runs at most GCD_FOLD_ITERATIONS Euclid steps; if that
-          # is not enough it returns a partial remainder. Decline (N-029).
+          # is not enough it aborts (F-0049). Decline, so the abort survives (N-029).
           GCD_FOLD_ITERATIONS.times do
             break if b == 0
             a, b = b, a % b
@@ -703,10 +702,13 @@ module RunarCompiler
       # @param program [IR::ANFProgram]
       # @return [IR::ANFProgram]
       def self.fold_constants(program)
+        # F-0253: a fold drops reads of its operands, which moves the slots
+        # that a positional asm() span pops. Those methods are not folded.
+        positional = DCE.positional_methods(program)
         IR::ANFProgram.new(
           contract_name: program.contract_name,
           properties: program.properties.dup,
-          methods: program.methods.map { |m| fold_method(m) },
+          methods: program.methods.map { |m| positional.include?(m.name) ? m : fold_method(m) },
           parent_class: program.parent_class
         )
       end
@@ -725,7 +727,10 @@ module RunarCompiler
       # @return [IR::ANFProgram]
       def self.fold_constants_and_prune(program)
         folded = fold_constants(program)
+        positional = DCE.positional_methods(program)
         program.methods.zip(folded.methods).each do |before, after|
+          next if positional.include?(before.name) # F-0253
+
           candidates = Set.new
           before.body.each { |b| DCE.collect_refs(b.value, candidates) }
           DCE.eliminate_dead_bindings(after, candidates)

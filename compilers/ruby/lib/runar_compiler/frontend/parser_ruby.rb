@@ -191,7 +191,6 @@ module RunarCompiler
       "extract_amount"             => "extractAmount",
       "extract_version"            => "extractVersion",
       "extract_sequence"           => "extractSequence",
-      "extract_nsequence"          => "extractNSequence",
       "extract_hash_prevouts"      => "extractHashPrevouts",
       "extract_hash_sequence"      => "extractHashSequence",
       "extract_outpoint"           => "extractOutpoint",
@@ -561,7 +560,8 @@ module RunarCompiler
             val_chars = +""
             while pos < line.length && line[pos] != "'"
               if line[pos] == "\\" && pos + 1 < line.length
-                pos += 1 # skip backslash
+                val_chars << line[pos] # F-0426: an escape keeps its backslash (never read as a hex digit)
+                pos += 1
                 val_chars << line[pos]
                 pos += 1
               else
@@ -586,7 +586,8 @@ module RunarCompiler
             val_chars = +""
             while pos < line.length && line[pos] != '"'
               if line[pos] == "\\" && pos + 1 < line.length
-                pos += 1 # skip backslash
+                val_chars << line[pos] # F-0426: an escape keeps its backslash (never read as a hex digit)
+                pos += 1
                 val_chars << line[pos]
                 pos += 1
               else
@@ -993,6 +994,7 @@ module RunarCompiler
               pending_sighash.each do |p|
                 @errors << located_message(p[:loc], SighashDirective.lost_directive_message("@sighash"))
               end
+              @errors << located_message(method.source_location, "duplicate constructor") if constructor
               constructor = method
             else
               sighash = SighashDirective.resolve_native_sighash(
@@ -1302,6 +1304,10 @@ module RunarCompiler
 
         is_public = pending_visibility == "public"
         method_name = declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor"
+          @errors << "#{@file}:#{name_tok.line}:#{name_tok.col}: #{Frontend::METHOD_NAMED_CONSTRUCTOR}"
+        end
 
         MethodNode.new(
           name: method_name,
@@ -1386,6 +1392,14 @@ module RunarCompiler
       # Statements
       # -------------------------------------------------------------------
 
+      # F-0217: Ruby keywords that this parser has no token for. None of them can
+      # start a statement as a name; a property of that name made `begin` or
+      # `break` a statement without effect.
+      RB_RESERVED_STATEMENT_WORDS = %w[
+        alias begin break case ensure module next redo rescue
+        retry then undef until when while yield
+      ].freeze
+
       def parse_statements
         # Parse statements until +end+, +elsif+, +else+, or EOF.
         stmts = []
@@ -1397,8 +1411,19 @@ module RunarCompiler
           break if peek.kind == TOK_END || peek.kind == TOK_ELSIF ||
                    peek.kind == TOK_ELSE || peek.kind == TOK_EOF
 
+          reported = @errors.length
           stmt = parse_statement
           stmts << stmt unless stmt.nil?
+          # F-0217: a statement ends at its line break or at a block closer. Without
+          # this, `x = 0 if false` left the modifier `if` to open a block that a later
+          # `end` closed, with the statements between them as its body. Not reported
+          # when the statement already was.
+          nxt = peek
+          if @errors.length == reported &&
+             ![TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF].include?(nxt.kind)
+            @errors << "#{@file}:#{nxt.line}:#{nxt.col}: #{Frontend.unsupported_statement_message(nxt.value)}"
+            advance until peek.kind == TOK_NEWLINE || peek.kind == TOK_EOF
+          end
           skip_newlines
         end
         @block_depth -= 1
@@ -1421,7 +1446,9 @@ module RunarCompiler
         return parse_return_statement(current_loc)  if kind == TOK_RETURN
         return parse_super_call(current_loc)        if kind == TOK_SUPER
         return parse_ivar_statement(current_loc)    if kind == TOK_IVAR
-        return parse_ident_statement(current_loc)   if kind == TOK_IDENT
+        if kind == TOK_IDENT && !RB_RESERVED_STATEMENT_WORDS.include?(peek.value)
+          return parse_ident_statement(current_loc)
+        end
 
         # N-053: a token that can begin an expression begins an expression
         # statement (a private helper's last one is its implicit return
@@ -1444,7 +1471,7 @@ module RunarCompiler
         open_tok = peek
         if open_tok.kind == TOK_LPAREN && open_tok.line == kw.line && open_tok.col == kw.col + "assert".length
           advance
-          expr = parse_expression
+          expr = parse_strict_expression
           expect(TOK_RPAREN, ")")
         else
           # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
@@ -1708,7 +1735,7 @@ module RunarCompiler
         advance # 'return'
         value = nil
         if peek.kind != TOK_NEWLINE && peek.kind != TOK_END && peek.kind != TOK_EOF
-          value = parse_expression
+          value = parse_strict_expression
         end
         ReturnStmt.new(value: value, source_location: current_loc)
       end
@@ -1719,7 +1746,7 @@ module RunarCompiler
         expect(TOK_LPAREN, "(")
         args = []
         while peek.kind != TOK_RPAREN && peek.kind != TOK_EOF
-          args << parse_expression
+          args << parse_strict_expression
           break unless match_tok(TOK_COMMA)
         end
         expect(TOK_RPAREN, ")")
@@ -1746,7 +1773,7 @@ module RunarCompiler
         # split into an orphan read and a rogue rhs.
         while peek.kind == TOK_LBRACKET
           advance # '['
-          index = parse_expression
+          index = parse_strict_expression
           unless match_tok(TOK_RBRACKET)
             # Recover gracefully; parser will emit a diagnostic.
             break
@@ -1756,7 +1783,7 @@ module RunarCompiler
 
         # Simple assignment: @var = expr | @var[i] = expr
         if match_tok(TOK_ASSIGN)
-          value = parse_assigned_value
+          value = parse_strict_expression
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
 
@@ -1764,7 +1791,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_assigned_value
+          right = parse_strict_expression
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: target, right: right)
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
@@ -1786,7 +1813,7 @@ module RunarCompiler
         if peek_ahead(1).kind == TOK_ASSIGN
           advance # consume ident
           advance # consume '='
-          value = parse_assigned_value
+          value = parse_strict_expression
           camel_name = declare(raw_name)
 
           if @declared_locals.include?(camel_name)
@@ -1814,7 +1841,7 @@ module RunarCompiler
 
         # Simple assignment (e.g. +a.b = expr+)
         if match_tok(TOK_ASSIGN)
-          value = parse_assigned_value
+          value = parse_strict_expression
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
 
@@ -1822,7 +1849,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_assigned_value
+          right = parse_strict_expression
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: expr, right: right)
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
@@ -1854,11 +1881,35 @@ module RunarCompiler
         expr
       end
 
-      # X-0030: parse an assignment right-hand side (rule R1 of
-      # check_keyword_mix).
-      def parse_assigned_value
+      # X-0030: parse an expression that may not hold an `or` / `and` at its
+      # depth 0: an assignment right-hand side (rule R1 of check_keyword_mix),
+      # a `return` value, or an argument or index parsed on its own (rule R5).
+      def parse_strict_expression
         @kw_strict_next = true
         parse_expression
+      end
+
+      # Whether token i is a `(` right after token i-1 on the same line, as in
+      # `f(` and `not(`.
+      def paren_touches?(i)
+        paren = @tokens[i]
+        return false if i < 1 || paren.nil? || paren.kind != TOK_LPAREN
+
+        word = @tokens[i - 1]
+        word.line == paren.line && word.col + word.value.length == paren.col
+      end
+
+      # Whether Ruby refuses the `not` at token i unless a `(` touches it (rule
+      # R6 of check_keyword_mix).
+      def not_needs_parens?(i)
+        case @tokens[i - 1].kind
+        when TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION, TOK_COLON, TOK_COMMA then true
+        when TOK_LBRACKET
+          # After a value the `[` is an index, not an array literal.
+          ![TOK_IDENT, TOK_IVAR, TOK_NUMBER, TOK_STRING, TOK_HEXSTRING, TOK_TRUE, TOK_FALSE, TOK_NIL,
+            TOK_RPAREN, TOK_RBRACKET].include?(@tokens[i - 2].kind)
+        else false
+        end
       end
 
       # X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
@@ -1876,30 +1927,53 @@ module RunarCompiler
       #      group's first keyword (`b || d and e`, `b or d ? e : f`);
       #   R4: a `not` followed in its group by `||`, `&&` or `?` before the
       #      next `or` / `and` (`not b || d` is `not (b || d)`).
+      # And, because Ruby itself gives a SyntaxError:
+      #   R5: an `or` / `and` directly in call parentheses (`f(b or d)`; not
+      #      `f (b or d)`), in `[...]`, or in a `return` value;
+      #   R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an
+      #      array literal, unless `(` touches it (`b || not(d)` is Ruby);
+      #   R7: a second `==` / `!=` in one comparison (`b == d == e`).
+      # And, because Ruby reads `not(x) == y` as `(!x) == y`:
+      #   R8: a `not` whose `(` touches it, when an operator follows the
+      #      matching `)`.
       # The earliest offending token is reported with the X-0029 sentence.
       def check_keyword_mix(start, finish, strict)
-        fresh = -> { { first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false, pending_not: -1, not_hit: -1 } }
+        fresh = lambda do |in_strict|
+          { strict: in_strict, saw_eq: false, first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false,
+            pending_not: -1, not_hit: -1, not_at: -1 }
+        end
         best = -1
         take = ->(i) { best = i if i >= 0 && (best.negative? || i < best) }
-        judge = lambda do |g, depth0|
-          take.call(g[:first_kw]) if depth0 && strict
-          take.call(g[:first_kw]) if g[:saw_sym]
+        judge = lambda do |g|
+          take.call(g[:first_kw]) if g[:strict] || g[:saw_sym]
           take.call(g[:and_after_or])
           take.call(g[:not_hit])
         end
-        stack = [fresh.call]
+        stack = [fresh.call(strict)]
         i = start
         while i < finish && i < @tokens.length
           g = stack.last
           kind = @tokens[i].kind
           case kind
-          when TOK_LPAREN, TOK_LBRACKET
-            stack << fresh.call
+          when TOK_LPAREN
+            stack << fresh.call(paren_touches?(i) && @tokens[i - 1].kind == TOK_IDENT)
+            stack.last[:not_at] = i - 1 if paren_touches?(i) && @tokens[i - 1].kind == TOK_NOT
+          when TOK_LBRACKET
+            stack << fresh.call(true)
           when TOK_RPAREN, TOK_RBRACKET
-            judge.call(stack.pop, false) if stack.length > 1
+            if stack.length > 1
+              judge.call(stack.pop)
+              follow = [TOK_RPAREN, TOK_RBRACKET, TOK_COMMA, TOK_OR, TOK_AND, TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION, TOK_COLON]
+              take.call(g[:not_at]) if i + 1 < finish && !follow.include?(@tokens[i + 1].kind)
+            end
           when TOK_COMMA
-            judge.call(g, stack.length == 1)
-            stack[-1] = fresh.call
+            judge.call(g)
+            stack[-1] = fresh.call(g[:strict])
+          when TOK_EQEQ, TOK_NOTEQ
+            take.call(i) if g[:saw_eq]
+            g[:saw_eq] = true
+          when TOK_COLON
+            g[:saw_eq] = false
           when TOK_OR, TOK_AND
             g[:first_kw] = i if g[:first_kw].negative?
             if kind == TOK_OR
@@ -1908,18 +1982,18 @@ module RunarCompiler
               g[:and_after_or] = i
             end
             g[:pending_not] = -1
+            g[:saw_eq] = false
           when TOK_NOT
             g[:pending_not] = i if g[:pending_not].negative?
+            take.call(i) if not_needs_parens?(i) && !paren_touches?(i + 1)
           when TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION
             g[:saw_sym] = true
+            g[:saw_eq] = false
             g[:not_hit] = g[:pending_not] if g[:pending_not] >= 0 && g[:not_hit].negative?
           end
           i += 1
         end
-        until stack.empty?
-          g = stack.pop
-          judge.call(g, stack.empty?)
-        end
+        judge.call(stack.pop) until stack.empty?
         return if best.negative?
 
         t = @tokens[best]
@@ -1975,6 +2049,12 @@ module RunarCompiler
         parse_bitwise_or
       end
 
+      # F-0296: refuse +expr+ at the operator the parser is on.
+      def refuse_precedence(expr)
+        tok = peek
+        @errors << "#{@file}:#{tok.line}:#{tok.col}: #{Frontend.host_precedence_message('.runar.rb', 'Ruby', expr)}"
+      end
+
       def parse_bitwise_or
         start = loc
         left = parse_bitwise_xor
@@ -1988,7 +2068,11 @@ module RunarCompiler
 
       def parse_bitwise_xor
         start = loc
+        at = @pos
         left = parse_bitwise_and
+        # F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+        # there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+        refuse_precedence("a | b ^ c") if @tokens[at - 1].kind == TOK_PIPE && peek.kind == TOK_CARET
         while peek.kind == TOK_CARET
           advance
           right = parse_bitwise_and
@@ -2139,7 +2223,10 @@ module RunarCompiler
       end
 
       def parse_power
+        at = @pos
         base = parse_postfix
+        # F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+        refuse_precedence("~a ** b") if @tokens[at - 1].kind == TOK_TILDE && peek.kind == TOK_STARSTAR
         # +**+ is right-associative and maps to +pow(base, exp)+
         if peek.kind == TOK_STARSTAR
           advance
@@ -2186,11 +2273,9 @@ module RunarCompiler
               end
             else
               # Property access
-              if expr.is_a?(Identifier) && expr.name == "this"
-                expr = PropertyAccessExpr.new(property: prop_name)
-              else
-                expr = MemberExpr.new(object: expr, property: prop_name)
-              end
+              # F-0254: +@x+ is the contract property; +this+ is an ordinary name
+              # in Ruby and is never folded into the receiver.
+              expr = MemberExpr.new(object: expr, property: prop_name)
             end
             next
           end

@@ -172,6 +172,9 @@ func (p *WhatsOnChainProvider) Broadcast(tx *transaction.Transaction) (string, e
 // listed value. Any failure is an error; no UTXO is returned with an empty
 // script.
 //
+// Outputs whose script is not a bare P2PKH are left out (F-0198): they can be
+// ordinals or tokens, which a fee input would destroy.
+//
 // Note: WoC caps this legacy listing at about 1000 entries, so an address
 // holding more UTXOs is returned truncated.
 func (p *WhatsOnChainProvider) GetUtxos(address string) ([]UTXO, error) {
@@ -193,8 +196,8 @@ func (p *WhatsOnChainProvider) GetUtxos(address string) ([]UTXO, error) {
 	}
 
 	txs := make(map[string]*transaction.Transaction)
-	utxos := make([]UTXO, len(entries))
-	for i, e := range entries {
+	utxos := make([]UTXO, 0, len(entries))
+	for _, e := range entries {
 		tx, ok := txs[e.TxHash]
 		if !ok {
 			var err error
@@ -224,12 +227,15 @@ func (p *WhatsOnChainProvider) GetUtxos(address string) ([]UTXO, error) {
 		); err != nil {
 			return nil, err
 		}
-		utxos[i] = UTXO{
+		if !isBareP2PKHScript(scriptHex) {
+			continue
+		}
+		utxos = append(utxos, UTXO{
 			Txid:        e.TxHash,
 			OutputIndex: e.TxPos,
 			Satoshis:    e.Value,
 			Script:      scriptHex,
-		}
+		})
 	}
 	return utxos, nil
 }

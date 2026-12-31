@@ -13,7 +13,7 @@
     },
     {
       "file": "sdk_intent_witness_test.go",
-      "reason": "setupContractAndDeploy builds a synthetic OP_TRUE artifact and signs with NewMockSigner; the tests assert unlocking-script WIRE BYTES (auto-injected witness param filtering, prevOutScript/serialisedOutputs ordering) rather than spendability. Shared by sdk_null_bytestring_arg_test.go, which asserts PrepareCall argument-validation errors.",
+      "reason": "setupContractAndDeploy builds a synthetic OP_TRUE artifact and signs with NewMockSigner; the tests assert unlocking-script WIRE BYTES (auto-injected witness param filtering, prevOutScript/serialisedOutputs ordering) rather than spendability.",
       "category": "structure-only"
     },
     {

@@ -70,6 +70,34 @@ func (p *ANFProperty) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON writes the initial value as InitialValueToJSON does.
+func (p ANFProperty) MarshalJSON() ([]byte, error) {
+	type anfPropertyAlias ANFProperty
+	a := anfPropertyAlias(p)
+	a.InitialValue = InitialValueToJSON(a.InitialValue)
+	return json.Marshal(a)
+}
+
+// InitialValueToJSON gives the form of a property's initial value that goes
+// into JSON: an integer as BigIntToRawJSON encodes it, an array element by
+// element, anything else unchanged. F-0290: past 2^53 - 1 a bare number is
+// rounded by a reader that parses numbers as doubles, the TS SDK included.
+func InitialValueToJSON(v interface{}) interface{} {
+	switch val := v.(type) {
+	case *big.Int:
+		if val != nil {
+			return BigIntToRawJSON(val)
+		}
+	case []interface{}:
+		out := make([]interface{}, len(val))
+		for i, item := range val {
+			out[i] = InitialValueToJSON(item)
+		}
+		return out
+	}
+	return v
+}
+
 // fitsFloat64Exactly reports whether |v| <= 2^53-1, the range in which every
 // integer is exactly one float64.
 func fitsFloat64Exactly(v *big.Int) bool {

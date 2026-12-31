@@ -165,13 +165,14 @@ pub fn sourceSizeGuardErrors(allocator: std.mem.Allocator, source: []const u8) ?
 }
 
 /// X-0007: a lone carriage return (`\r` not followed by `\n`) is refused on
-/// .runar.ts/.sol/.move/.rs/.zig/.rb/.java. Most of their tokenizers ended a
+/// .runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go. Most of their tokenizers ended a
 /// `//` / `#` comment at `\n` only, so a lone CR after a comment hid the next
 /// statement (a checkSig assert vanished from the script) while an editor
 /// showed it on its own line; the seven tiers disagreed per format.
-/// `.runar.py` is exempt (X-0006: a line break there) and so is `.runar.go`
-/// (N-439/N-440: discarded inside a backtick raw literal; open for a user
-/// decision). Same rule and message in all seven tiers (TS reference:
+/// On `.runar.go` three tiers compiled the text behind the comment, a public
+/// method included; a lone CR inside a backtick raw literal, which Go discards,
+/// is refused there too (F-0263, user decision). `.runar.py` is exempt (X-0006:
+/// a line break there). Same rule and message in all seven tiers (TS reference:
 /// 01-parse.ts `LONE_CR_SURFACES`).
 pub const LONE_CR_FMT = "lone carriage return (\\r not followed by \\n) at line {d}, column {d} is not allowed in a source file; use \\n or \\r\\n line endings";
 /// Used only when formatting the positioned message runs out of memory.
@@ -186,7 +187,7 @@ pub const SEPARATOR_FMT = "line separator U+{X:0>4} at line {d}, column {d} is n
 pub const SEPARATOR_FALLBACK = "line separator is not allowed in a source file";
 
 /// The first refused character in `source`: a lone CR (`cp == null`; skipped
-/// when `lone_cr_allowed`, i.e. on .runar.py / .runar.go) or one of the
+/// when `lone_cr_allowed`, i.e. on .runar.py) or one of the
 /// X-0008 separators (`cp` its code point). line = 1 + the `\n` before it,
 /// column = 1 + the bytes between the last `\n` and it. One scan, no copy.
 /// Null when there is none.
@@ -208,9 +209,9 @@ pub fn lineBreakGuard(source: []const u8, lone_cr_allowed: bool) ?struct { line:
 /// X-0007 / X-0008 refusal as a one-element error list, or null when `source`
 /// has nothing to refuse. Used by `compiler_api.parseSource` and by the
 /// per-format entries (`parseTs`, `parseSol`, `parseMove`, `parseRust`,
-/// `parseRuby`, `parseZig`, `parseJava`; `parseGo` and `parsePython` through
+/// `parseRuby`, `parseZig`, `parseJava`, `parseGo`; `parsePython` through
 /// `separatorGuardErrors`): like the size guard (N-136), a direct call must
-/// not get around it. `lone_cr_allowed` for .runar.py / .runar.go.
+/// not get around it. `lone_cr_allowed` for .runar.py.
 pub fn lineBreakGuardErrors(allocator: std.mem.Allocator, source: []const u8, lone_cr_allowed: bool) ?[][]const u8 {
     const pos = lineBreakGuard(source, lone_cr_allowed) orelse return null;
     const fallback: [][]const u8 = if (pos.cp == null) lone_cr_fallback[0..] else separator_fallback[0..];
@@ -228,7 +229,7 @@ pub fn loneCrGuardErrors(allocator: std.mem.Allocator, source: []const u8) ?[][]
     return lineBreakGuardErrors(allocator, source, false);
 }
 
-/// The .runar.go / .runar.py guard: the separators only.
+/// The .runar.py guard: the separators only.
 pub fn separatorGuardErrors(allocator: std.mem.Allocator, source: []const u8) ?[][]const u8 {
     return lineBreakGuardErrors(allocator, source, true);
 }
@@ -343,7 +344,7 @@ pub fn exprTooDeep(e: types.Expression, level: u32) bool {
     }
 }
 
-fn stmtLoc(st: types.Statement) ?types.SourceLocation {
+pub fn stmtLoc(st: types.Statement) ?types.SourceLocation {
     return switch (st) {
         .const_decl => |d| d.source_loc,
         .let_decl => |d| d.source_loc,

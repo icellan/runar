@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_BARE_STRING, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -84,10 +84,40 @@ pub fn parse_java(source: &str, file_name: Option<&str>) -> ParseResult {
     if let Some(r) = super::parser::lone_cr_guard_result(source) {
         return r;
     }
+    if let Some(msg) = unicode_escape_message(source) {
+        return ParseResult { contract: None, errors: vec![Diagnostic::error(msg, None)], source_size_err: None };
+    }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
     // a debug build).
     super::input_limits::run_on_parse_stack(|| parse_java_on_parse_stack(source, file_name))
+}
+
+/// javac turns `\uXXXX` into its character before it looks for comments, strings
+/// or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+/// after `//` was code in the Java tier and a comment in the other six. Every tier
+/// refuses such an escape anywhere in the source, on the raw text. A backslash
+/// starts one only if an even number of backslashes stands directly before it.
+/// Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+/// the last `\n` and it.
+fn unicode_escape_message(source: &str) -> Option<String> {
+    let b = source.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        match (b[i], b[i + 1]) {
+            (b'\\', b'\\') => i += 1,
+            (b'\\', b'u') => {
+                let line = 1 + b[..i].iter().filter(|&&c| c == b'\n').count();
+                let col = i - b[..i].iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
+                return Some(format!(
+                    "unicode escape (\\u) at line {line}, column {col} is not allowed in a .runar.java source file; write the character itself"
+                ));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The body of [`parse_java`], on the parse stack segment.
@@ -551,6 +581,8 @@ struct JavaParser<'a> {
     contract_name: String,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// F-0426: position of the string token the current call reads as hex.
+    hex_string_pos: Option<usize>,
     /// F-0360 round 2: `>` tokens still owed by a `>>` that closed two
     /// header type-argument lists.
     pending_type_arg_closers: usize,
@@ -567,6 +599,7 @@ impl<'a> JavaParser<'a> {
             contract_name: String::new(),
             nest: NestingCounter::new(),
             pending_type_arg_closers: 0,
+            hex_string_pos: None,
         }
     }
 
@@ -643,6 +676,20 @@ impl<'a> JavaParser<'a> {
             column: self.current().col,
         };
         self.errors.push(Diagnostic::error(message, Some(loc)));
+    }
+
+    /// F-0426: note the string after the current `(` as hex when the call
+    /// consumes it: the first argument of a bare `asm(`, or the only argument of
+    /// `X.fromHex(`, which `promote_checked` folds or refuses. Decided on the
+    /// parsed callee: `this.asm` and `(this).fromHex` are the contract's own
+    /// methods.
+    fn mark_intrinsic_string(&mut self, is_asm: bool, is_from_hex: bool) {
+        let ok = match self.tokens.get(self.pos + 2).map(|t| &t.typ) {
+            Some(TokenType::RParen) => is_asm || is_from_hex,
+            Some(TokenType::Comma) => is_asm,
+            _ => false,
+        };
+        self.hex_string_pos = ok.then_some(self.pos + 1);
     }
 
     /// F-0363: `promote_literal_calls`, reporting a `fromHex("...")` whose
@@ -1080,7 +1127,8 @@ impl<'a> JavaParser<'a> {
             } else if name == "Sighash" {
                 sighash_loc.get_or_insert_with(|| at_loc.clone());
                 sighash_specs.push(match args.as_slice() {
-                    [TokenType::LParen, TokenType::StringLit(v), TokenType::RParen] => Some(v.clone()),
+                    // An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+                    [TokenType::LParen, TokenType::StringLit(v), TokenType::RParen] if !v.contains(['\\', '\t', '\n', '\r']) => Some(v.clone()),
                     _ => None,
                 });
             }
@@ -1477,6 +1525,17 @@ impl<'a> JavaParser<'a> {
             TokenType::For => {
                 self.advance();
                 self.parse_for_statement(loc)
+            }
+
+            // F-0789: the Java `assert` keyword statement is not Rúnar's
+            // assertion (it used to parse as a call to the builtin `assert`).
+            // Refuse it and skip to the `;`, which the block loop consumes.
+            TokenType::Ident(ref n) if n == "assert" => {
+                self.error(JAVA_ASSERT_STATEMENT);
+                while !matches!(self.current().typ, TokenType::Semi | TokenType::RBrace | TokenType::Eof) {
+                    self.advance();
+                }
+                None
             }
 
             TokenType::Return => {
@@ -2130,6 +2189,7 @@ impl<'a> JavaParser<'a> {
                     if !self.grow(&mut dt, &expr, &[]) { break; }
 
                     if matches!(self.current().typ, TokenType::LParen) {
+                        self.mark_intrinsic_string(false, prop == "fromHex");
                         let args = self.parse_call_args();
                         // The member node above is accounted; now the call.
                         let arg_refs: Vec<&Expression> = args.iter().collect();
@@ -2175,6 +2235,8 @@ impl<'a> JavaParser<'a> {
                     };
                 }
                 TokenType::LParen => {
+                    let is_asm = name_chain && matches!(&expr, Expression::Identifier { name, .. } if name == "asm");
+                    self.mark_intrinsic_string(is_asm, false);
                     let args = self.parse_call_args();
                     let arg_refs: Vec<&Expression> = args.iter().collect();
                     if !self.grow(&mut dt, &expr, &arg_refs) { break; }
@@ -2265,12 +2327,13 @@ impl<'a> JavaParser<'a> {
                 Some(Expression::BoolLiteral { value: false })
             }
             TokenType::StringLit(s) => {
-                // String literals are only legal as the argument to
-                // `<X>.fromHex("hex")` in the Rúnar subset. We accept them
-                // here as `ByteStringLiteral` and let the validator / type
-                // checker reject any free-standing string usage — matches
-                // the Go/Python/Ruby parser behaviour. `promote_literal_calls`
-                // unwraps the `fromHex(...)` wrapper after the postfix parse.
+                // A string literal is the argument of `<X>.fromHex("hex")`
+                // (`promote_literal_calls` unwraps it after the postfix parse)
+                // or the body of `asm("hex", ...)`. F-0426: Java reads any
+                // other as text, never as hex bytes, so it is refused.
+                if self.hex_string_pos != Some(self.pos) {
+                    self.error(JAVA_BARE_STRING);
+                }
                 let lit_loc = self.loc();
                 self.advance();
                 Some(Expression::ByteStringLiteral { value: s, source_location: Some(lit_loc) })
@@ -2385,7 +2448,6 @@ impl<'a> JavaParser<'a> {
                         }
                         // F-0757: the argument list must close here.
                         self.expect_tok(&TokenType::RParen);
-                        let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
                         // Parse the decimal/hex string into a full-precision
                         // BigInt. With the AST widened to `num_bigint::BigInt`,
                         // 256-bit constants (e.g. the secp256k1 group order
@@ -2393,7 +2455,7 @@ impl<'a> JavaParser<'a> {
                         // losslessly through ANF / Stack IR.
                         // An unparseable string is a diagnostic, never a
                         // silent 0 (F-0135), matching the Go tier's message.
-                        let value = match parse_radix_to_bigint(&cleaned, radix) {
+                        let value = match parse_radix_to_bigint(&raw, radix) {
                             Some(v) => v,
                             None => {
                                 self.error(format!(
@@ -2539,7 +2601,8 @@ impl<'a> JavaParser<'a> {
 ///
 /// Accepts what `java.math.BigInteger(String, int)` accepts: one optional
 /// leading `+` or `-`, then at least one digit of `radix` (2..=36). Anything
-/// else (empty, sign only, embedded sign, whitespace) is `None` (F-0135).
+/// else (empty, sign only, embedded sign, whitespace, `_`) is `None` (F-0135,
+/// F-0458).
 fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
     if !(2..=36).contains(&radix) {
         return None;
@@ -2891,6 +2954,12 @@ fn check_bare_property_assignments(contract: &ContractNode, errors: &mut Vec<Dia
 
     impl<'c> Walker<'c> {
         fn check_target(&mut self, e: &Expression, scope: &[HashSet<String>], loc: &SourceLocation) {
+            // F-1388: `count[0] = ...` writes through its root, so follow the
+            // index chain.
+            let mut e = e;
+            while let Expression::IndexAccess { object, .. } = e {
+                e = object;
+            }
             if let Expression::Identifier { name, .. } = e {
                 if self.props.contains(name.as_str()) && !scope.iter().any(|s| s.contains(name)) {
                     self.errors.push(Diagnostic::error(
@@ -3550,6 +3619,40 @@ mod tests {
         }
     }
 
+    // F-1388: the bare-property rule (N-023) looked only at an identifier target,
+    // so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+    // unshadowed property parsed without the diagnostic. Proves: the write target
+    // is followed through its index chain, with the N-023 shadowing rules, and
+    // bare indexed reads stay accepted. Does not prove: anything past the parser
+    // (validation or stack lowering refused these writes before this rule did).
+    #[test]
+    fn f1388_refuses_indexed_write_through_bare_property() {
+        for body in [
+            "count[0] = Bigint.ONE;",
+            "count[0][1] = Bigint.ONE;",
+            "count[0] += Bigint.ONE;",
+            "count[0]++;",
+            "--count[0];",
+            "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+            "assertThat((count[0]++).gt(Bigint.ZERO));",
+        ] {
+            let errs = bare_errors(&bare_counter(body, "", "count", BARE_DEFAULT_CTOR));
+            assert_eq!(errs, [BARE_JAVA_MSG], "{body}");
+        }
+        for (body, params) in [
+            ("this.count[0] = Bigint.ONE;", ""),
+            ("this.count[0]++;", ""),
+            ("Bigint count = this.count;\n        count[0] = Bigint.ONE;", ""),
+            ("count[0] = Bigint.ONE;", "Bigint count"),
+            ("for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", ""),
+            ("this.count = count[0];", ""),
+            ("this.count[count] = Bigint.ONE;", ""),
+        ] {
+            let errs = bare_errors(&bare_counter(body, params, "count", BARE_DEFAULT_CTOR));
+            assert!(errs.is_empty(), "{body}: expected no errors, got {errs:?}");
+        }
+    }
+
     // N-134: TS's ten compound assignment operators (+ - * / % & | ^ << >>)
     // lower `t op= e` to `t = t op e`, as a statement and in a for-header
     // update slot (where the loop rule, not the parser, refuses a non-unit
@@ -3769,6 +3872,101 @@ mod tests {
                 arg,
                 r.errors
             );
+        }
+    }
+
+    /// javac decodes a unicode escape before it reads comments; this lexer does
+    /// not. An escape is refused at its position in the raw text; an even run of
+    /// backslashes and a capital U are left alone. The other tiers:
+    /// conformance/negatives/java-unicode-escape-parity.test.ts.
+    #[test]
+    fn unicode_escape_is_refused() {
+        for (src, line, col) in [
+            (r"\u0041", 1, 1),
+            ("a\n// é\\u000a", 2, 6),
+            (r"// \\\u000a", 1, 6),
+            (r#""\uu0022""#, 1, 2),
+            (r"// c:\users", 1, 6),
+        ] {
+            let r = parse_java(src, Some("P.runar.java"));
+            let got: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(
+                got,
+                [format!("unicode escape (\\u) at line {line}, column {col} is not allowed in a .runar.java source file; write the character itself")],
+                "{src}"
+            );
+            assert!(r.contract.is_none());
+        }
+        for src in [r"// \\u000a", r"// \\\\u000a", r"// \U000a", r"/* \*/", r"\"] {
+            let r = parse_java(src, Some("P.runar.java"));
+            assert!(!r.errors.iter().any(|d| d.message.contains("unicode escape")), "{src}: {:?}", r.errors);
+        }
+    }
+
+    /// F-0458: the string is one optional sign and ASCII digits of the radix.
+    /// This tier dropped every `_` before it read the digits.
+    #[test]
+    fn f0458_big_integer_string_is_sign_and_digits() {
+        for arg in [
+            r#""0x10""#,
+            r#""0b11""#,
+            r#""0o17""#,
+            r#""12L""#,
+            r#""""#,
+            r#"" 16 ""#,
+            r#""1_6""#,
+            r#""_5""#,
+            r#""5_""#,
+            r#""0x1f", 16"#,
+            r#""0b101", 2"#,
+            r#""0o17", 8"#,
+            r#""f_f", 16"#,
+            r#""١٢""#,
+            r#""１２", 16"#,
+            r#""\b1", 16"#,
+        ] {
+            let r = f0135_parse(arg);
+            assert!(
+                r.errors.iter().any(|d| d.message.contains("cannot parse 'new BigInteger(")),
+                "new BigInteger({}) must be refused, got errors {:?}",
+                arg,
+                r.errors
+            );
+        }
+        for (arg, want) in [
+            (r#""16""#, "16"),
+            (r#""012""#, "12"),
+            (r#""+5""#, "5"),
+            (r#""-5""#, "-5"),
+            (r#""FF", 16"#, "255"),
+            (r#""0b1", 16"#, "177"),
+            (r#""-ff", 16"#, "-255"),
+            (r#""-101", 2"#, "-5"),
+            (r#""-z", 36"#, "-35"),
+            (r#""-123456789012345678901234567890""#, "-123456789012345678901234567890"),
+        ] {
+            assert_eq!(f0135_literal(arg).to_string(), want, "new BigInteger({})", arg);
+        }
+    }
+
+    /// F-0789: the refused `assert` statement is the only error, also as the
+    /// last statement of a block. `parse_block` advances one token after a
+    /// statement that yields `None`, so consuming the `;` too would swallow
+    /// the closing `}` and report the rest of the file as errors.
+    #[test]
+    fn f0789_assert_statement_is_one_error_and_does_not_swallow_the_block_end() {
+        for stmt in [
+            "assert(sig == sig);",
+            "if (true) { assert(sig == sig); }",
+            "assert sig == sig : \"m\";",
+        ] {
+            let src = P2PKH_SOURCE.replace(
+                "void unlock(Sig sig, PubKey pubKey) {",
+                &format!("void other(Sig sig) {{ {} }}\n@Public void unlock(Sig sig, PubKey pubKey) {{", stmt),
+            );
+            let r = parse_java(&src, Some("P2PKH.runar.java"));
+            let msgs: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(msgs, [JAVA_ASSERT_STATEMENT], "{}", stmt);
         }
     }
 }

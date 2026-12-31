@@ -96,6 +96,9 @@ type Opcode struct {
 	Size int
 	// Data holds the payload bytes for push opcodes; nil otherwise.
 	Data []byte
+	// DataLength is the payload length a push declares; Data is shorter when
+	// the script ends first.
+	DataLength int
 	// PushEncoding classifies push-style ops: "direct", "pushdata1",
 	// "pushdata2", "pushdata4", "opN", or "" for non-push.
 	PushEncoding string

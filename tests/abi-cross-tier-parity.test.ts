@@ -40,6 +40,7 @@ import {
   findRubyBinary,
   findJavaBinary,
 } from '../conformance/runner/runner.js';
+import { requireAllCompilers } from './require-all-compilers.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -108,6 +109,7 @@ function goldenParamNames(fixture: string, method: string): string[] {
 }
 
 const available = TIERS.filter((t) => t.binary !== null && existsSync(t.cwd));
+requireAllCompilers(TIERS.filter((t) => !available.includes(t)).map((t) => t.id));
 
 describe('artifact ABI params agree across tiers', () => {
   it('at least two native tiers are built (a one-tier run proves nothing)', () => {

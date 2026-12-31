@@ -287,6 +287,51 @@ class ContractSimulatorTest {
         assertEquals(0, sim.outputs().size());
     }
 
+    // --- F-0482: a failed call is a spend that never happened ---------------
+
+    /** Writes its state and an output before the assert that can fail. */
+    public static class WriteThenCheck extends StatefulSmartContract {
+        public BigInteger count;
+
+        public WriteThenCheck(BigInteger count) {
+            super(count);
+            this.count = count;
+        }
+
+        @Public
+        public void step(BigInteger x) {
+            this.count = this.count.add(BigInteger.ONE);
+            addOutput(BigInteger.valueOf(1000), this.count);
+            assertThat(x.signum() == 0);
+        }
+    }
+
+    @Test
+    void failedCallRestoresFieldsAndOutputs() {
+        WriteThenCheck c = new WriteThenCheck(BigInteger.ZERO);
+        ContractSimulator sim = ContractSimulator.stateful(c);
+        sim.call("step", BigInteger.ZERO);
+        assertThrows(AssertionError.class, () -> sim.call("step", BigInteger.ONE));
+        assertEquals(BigInteger.ONE, c.count);
+        assertEquals(1, sim.outputs().size());
+        sim.call("step", BigInteger.ZERO);
+        assertEquals(BigInteger.TWO, c.count);
+        assertEquals(2, sim.outputs().size());
+    }
+
+    /** The body succeeds; the preimage check after it refuses the spend. */
+    @Test
+    void refusedPreimageRestoresFieldsAndOutputs() {
+        Counter c = new Counter(BigInteger.ZERO);
+        ContractSimulator sim = ContractSimulator.stateful(c, counterArtifact());
+        Preimage honest = sim.preimageFor("increment", Preimage.builder().build());
+        Preimage forged = withHashOutputs(honest, new byte[32]);
+        assertThrows(AssertionError.class, () -> sim.callStateful("increment", forged));
+        assertEquals(BigInteger.ZERO, c.count);
+        assertEquals(0, sim.outputs().size());
+        assertDoesNotThrow(() -> sim.callStateful("increment", honest));
+    }
+
     /** Without an artifact there is no transaction to check against: refuse, never pass. */
     @Test
     void callStatefulWithoutArtifactRefuses() {

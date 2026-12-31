@@ -189,3 +189,68 @@ func TestF0701_ForwardedArgumentsKeepTheirBoundaries(t *testing.T) {
 		t.Fatalf("docker args = %q, want %q", calls, want)
 	}
 }
+
+// F-0211 (review): the settle scripts use opcodes that Chronicle re-enabled
+// (OP_2MUL). Without `chronicleactivationheight=1` the demo node may reject
+// every settle spend with a disabled opcode.
+//
+// These tests prove that `start` writes the setting into a new bitcoin.conf,
+// and that with an existing conf without it, `start` warns, leaves the file
+// alone and still runs the node. They do not prove what a real node does with
+// the setting.
+func TestF0211_StartActivatesChronicleInNewConf(t *testing.T) {
+	link, realDir := linkedScript(t, false)
+	fd := newFakeDocker(t)
+	got, out := fd.runScript(t, link, "0", "start")
+	if got != 0 {
+		t.Fatalf("exited %d: %s", got, out)
+	}
+	conf, err := os.ReadFile(filepath.Join(realDir, "regtest", "n1", "bitcoin.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(conf), "\nchronicleactivationheight=1\n") {
+		t.Fatalf("new bitcoin.conf does not activate Chronicle at height 1:\n%s", conf)
+	}
+	if strings.Contains(out, "WARNING") {
+		t.Fatalf("start warns about the conf it has just written: %s", out)
+	}
+}
+
+func TestF0211_StartWarnsAboutConfWithoutChronicle(t *testing.T) {
+	for name, tc := range map[string]struct {
+		conf string
+		warn bool
+	}{
+		"setting missing":     {"regtest=1\ngenesisactivationheight=1\n", true},
+		"setting commented":   {"regtest=1\n#chronicleactivationheight=1\n", true},
+		"other height":        {"regtest=1\nchronicleactivationheight=15000\n", true},
+		"setting present":     {"regtest=1\nchronicleactivationheight=1\n", false},
+		"present, no newline": {"regtest=1\nchronicleactivationheight=1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			link, realDir := linkedScript(t, false)
+			path := filepath.Join(realDir, "regtest", "n1", "bitcoin.conf")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tc.conf), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fd := newFakeDocker(t)
+			got, out := fd.runScript(t, link, "0", "start")
+			if got != 0 {
+				t.Fatalf("exited %d: %s", got, out)
+			}
+			if warned := strings.Contains(out, "WARNING") && strings.Contains(out, "chronicleactivationheight=1"); warned != tc.warn {
+				t.Fatalf("warned = %v, want %v (output %q)", warned, tc.warn, out)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != tc.conf {
+				t.Fatalf("existing bitcoin.conf was changed: %q, %v", after, err)
+			}
+			if calls := fd.calls(t); len(calls) != 1 || calls[0][0] != "run" {
+				t.Fatalf("want exactly one docker run, got %q", calls)
+			}
+		})
+	}
+}

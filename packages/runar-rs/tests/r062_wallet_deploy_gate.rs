@@ -71,6 +71,8 @@ fn artifact(script: &str, unsound: Option<Vec<String>>) -> RunarArtifact {
         anf: None,
         unsound_primitives: unsound,
         pq_pub_key_params: None,
+        script_code_params: None,
+        script_code_paths: None,
             lean_certificate: None,
     }
 }

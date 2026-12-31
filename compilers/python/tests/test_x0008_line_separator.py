@@ -14,7 +14,7 @@ What this proves: for the nine P2PKH examples x five separators x {after a
 comment, after a statement, at EOF, as first char}, ``parse_source`` refuses
 with the shared diagnostic at the right position; each direct entry refuses
 the comment shape and returns no contract; the first offending character wins
-(a lone CR first keeps its X-0007 message; .go/.py still allow a lone CR); the
+(a lone CR first keeps its X-0007 message; .py still allows a lone CR); the
 LF copies still parse.
 What it does NOT prove: end-to-end compiles or the other tiers (see
 conformance/negatives/x0008-line-separator-parity.test.ts).
@@ -91,7 +91,7 @@ def test_separator_refused_by_parse_source(module, func, rel, cm, sep):
         ("X.runar.py", "a\nb\U0001F600\u000c", msg(0x0C, 2, 6)),
         ("X.runar.move", "a\rb\u0085", cr_msg(1, 2)),
         ("X.runar.move", "a\u0085b\r", msg(0x85, 1, 2)),
-        ("X.runar.go", "a\rb\u2029", msg(0x2029, 1, 4)),
+        ("X.runar.go", "a\rb\u2029", cr_msg(1, 2)),
         ("X.runar.py", "a\rb\u000b", msg(0x0B, 1, 4)),
         (None, "// c\u2028class X {}", msg(0x2028, 1, 5)),
         ("X.RUNAR.GO", "\u000b", msg(0x0B, 1, 1)),

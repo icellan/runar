@@ -54,7 +54,50 @@ final class PathAnalyzer {
         }
     }
 
-    static PathResult analyze(List<OpStep> ops) {
+    /**
+     * Split the script at a top-level OP_RETURN, which ends execution: what follows
+     * is data the parser read as opcodes (spec §7.1). The depth rule is the one
+     * Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+     * it can follow any path's opcodes and be reported as unreachable.
+     *
+     * @return the opcodes up to and including the OP_RETURN, then the data
+     */
+    private static List<List<OpStep>> splitAtTopLevelReturn(List<OpStep> ops) {
+        int depth = 0;
+        for (int i = 0; i < ops.size(); i++) {
+            int b = ops.get(i).opcode;
+            if (b == Opcodes.OP_RETURN && depth == 0) {
+                return List.of(ops.subList(0, i + 1), withoutControlFlow(ops.subList(i + 1, ops.size())));
+            }
+            // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF.
+            if (b >= 0x63 && b <= 0x66) depth++;
+            else if (b == Opcodes.OP_ENDIF) depth--;
+        }
+        return List.of(ops, List.of());
+    }
+
+    private static List<OpStep> withoutControlFlow(List<OpStep> ops) {
+        List<OpStep> out = new ArrayList<>();
+        for (OpStep op : ops) {
+            int b = op.opcode;
+            if (b == Opcodes.OP_IF || b == Opcodes.OP_NOTIF
+                || b == Opcodes.OP_ELSE || b == Opcodes.OP_ENDIF) continue;
+            out.add(op);
+        }
+        return out;
+    }
+
+    /** Stack analysis of a path's opcodes followed by the unreachable data. */
+    private static StackAnalyzer.LinearResult analyzeStack(List<OpStep> collected, List<OpStep> data) {
+        List<OpStep> all = new ArrayList<>(collected);
+        all.addAll(data);
+        return StackAnalyzer.analyze(all, 0);
+    }
+
+    static PathResult analyze(List<OpStep> allOps) {
+        List<List<OpStep>> split = splitAtTopLevelReturn(allOps);
+        List<OpStep> ops = split.get(0);
+        List<OpStep> data = split.get(1);
         List<Finding> findings = new ArrayList<>();
         List<Branch> branches = new ArrayList<>();
         List<Frame> stack = new ArrayList<>();
@@ -105,33 +148,24 @@ final class PathAnalyzer {
             return new PathResult(List.of(), findings, true);
         }
 
-        // Side-tables: for each op-index of an IF/NOTIF, the matching
-        // elseIndex (or -1) and endifIndex. Also a map op-index → source-order
-        // position used to index into the choices vector.
-        int[] elseFor = new int[ops.size()];
-        int[] endifFor = new int[ops.size()];
-        int[] sourceOrderOf = new int[ops.size()];
-        Arrays.fill(elseFor, -1);
-        Arrays.fill(endifFor, -1);
-        Arrays.fill(sourceOrderOf, -1);
+        // Where the walk of a path goes when it does not simply step to the
+        // next opcode: from an IF/NOTIF not taken, past its ELSE or, with none,
+        // its ENDIF; from an ELSE reached at the end of a THEN body, past the
+        // ENDIF.
+        int[] skipTo = new int[ops.size()];
+        Arrays.setAll(skipTo, i -> i + 1);
         for (Branch br : branches) {
-            elseFor[br.ifIndex] = br.elseIndex;
-            endifFor[br.ifIndex] = br.endifIndex;
-        }
-        for (int k = 0; k < ifIndices.size(); k++) {
-            sourceOrderOf[ifIndices.get(k)] = k;
+            skipTo[br.ifIndex] = br.endifIndex + 1;
+            if (br.elseIndex >= 0) {
+                skipTo[br.ifIndex] = br.elseIndex + 1;
+                skipTo[br.elseIndex] = br.endifIndex + 1;
+            }
         }
 
         int numBranches = ifIndices.size();
         if (numBranches == 0) {
-            List<OpStep> collected = new ArrayList<>();
-            for (OpStep op : ops) {
-                int b = op.opcode;
-                if (b == Opcodes.OP_IF || b == Opcodes.OP_NOTIF
-                    || b == Opcodes.OP_ELSE || b == Opcodes.OP_ENDIF) continue;
-                collected.add(op);
-            }
-            StackAnalyzer.LinearResult lr = StackAnalyzer.analyze(collected, 0);
+            List<OpStep> collected = withoutControlFlow(ops);
+            StackAnalyzer.LinearResult lr = analyzeStack(collected, data);
             String desc = "linear (no branches)";
             for (Finding f : lr.findings) {
                 findings.add(f.withPath(desc));
@@ -174,9 +208,8 @@ final class PathAnalyzer {
                 choices.add(bit);
             }
             String desc = describePath(ops, ifIndices, choices);
-            List<OpStep> collected = collectPathOpcodes(
-                ops, choices, elseFor, endifFor, sourceOrderOf);
-            StackAnalyzer.LinearResult lr = StackAnalyzer.analyze(collected, 0);
+            List<OpStep> collected = collectPathOpcodes(ops, choices, skipTo);
+            StackAnalyzer.LinearResult lr = analyzeStack(collected, data);
             for (Finding f : lr.findings) {
                 perPathFindings.add(f.withPath(desc));
             }
@@ -267,51 +300,27 @@ final class PathAnalyzer {
      * collection algorithm here is traversal-order serial.
      */
     private static List<OpStep> collectPathOpcodes(
-        List<OpStep> ops, List<Boolean> choices,
-        int[] elseFor, int[] endifFor, int[] sourceOrderOf) {
+        List<OpStep> ops, List<Boolean> choices, int[] skipTo) {
         List<OpStep> out = new ArrayList<>();
-        int[] cursor = new int[]{0};
-        collectRange(out, ops, 0, ops.size(), choices, cursor,
-            elseFor, endifFor);
-        return out;
-    }
-
-    private static void collectRange(
-        List<OpStep> out, List<OpStep> ops, int from, int to,
-        List<Boolean> choices, int[] cursor,
-        int[] elseFor, int[] endifFor) {
-        int i = from;
-        while (i < to) {
+        int cursor = 0;
+        int i = 0;
+        while (i < ops.size()) {
             OpStep op = ops.get(i);
             int b = op.opcode;
             if (b == Opcodes.OP_IF || b == Opcodes.OP_NOTIF) {
-                boolean choice;
-                if (cursor[0] < choices.size()) {
-                    choice = choices.get(cursor[0]);
-                } else {
-                    choice = true; // defensive default per §7.4
-                }
-                cursor[0]++;
-                int elseI = elseFor[i];
-                int endifI = endifFor[i];
-                if (choice) {
-                    int thenEnd = (elseI >= 0) ? elseI : endifI;
-                    collectRange(out, ops, i + 1, thenEnd, choices, cursor,
-                        elseFor, endifFor);
-                } else {
-                    if (elseI >= 0) {
-                        collectRange(out, ops, elseI + 1, endifI, choices, cursor,
-                            elseFor, endifFor);
-                    }
-                }
-                i = endifI + 1;
-            } else if (b == Opcodes.OP_ELSE || b == Opcodes.OP_ENDIF) {
-                i++;
+                // A missing choice defaults to true, per §7.4.
+                boolean choice = cursor >= choices.size() || choices.get(cursor);
+                cursor++;
+                i = choice ? i + 1 : skipTo[i];
+            } else if (b == Opcodes.OP_ELSE) {
+                // Only a THEN body that ran leads here, so its ELSE body is skipped.
+                i = skipTo[i];
             } else {
-                out.add(op);
+                if (b != Opcodes.OP_ENDIF) out.add(op);
                 i++;
             }
         }
+        return out;
     }
 
     private static int flatDelta(List<OpStep> ops, int from, int to) {

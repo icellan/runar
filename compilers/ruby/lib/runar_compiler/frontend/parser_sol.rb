@@ -8,7 +8,7 @@
 # Solidity-like conventions used in Runar contracts:
 #   - +pragma runar ^0.1.0;+ (skipped)
 #   - +contract Name is SmartContract { ... }+
-#   - +stateful contract Name is StatefulSmartContract { ... }+
+#   - +contract Name is StatefulSmartContract { ... }+
 #   - +constructor(Type name, ...) { super(name, ...); }+
 #   - +function methodName(Type name, ...) public { ... }+
 #   - +immutable+ for readonly properties
@@ -464,17 +464,14 @@ module RunarCompiler
           match(TOK_SEMICOLON)
         end
 
-        # Skip import statements
+        # F-0424: an import is refused. The compilers do not read the file it names.
         while check_ident("import")
+          @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
           while !check(TOK_SEMICOLON) && !check(TOK_EOF)
             advance
           end
           match(TOK_SEMICOLON)
         end
-
-        # Optional 'stateful' keyword before 'contract'
-        # (not standard Solidity but supported in Runar .sol format)
-        is_stateful_keyword = match_ident("stateful")
 
         # contract Name is ParentClass {
         # N-490: a synthesized constructor is anchored at the `contract` keyword.
@@ -492,11 +489,6 @@ module RunarCompiler
           parent_class = parent_tok.value
         end
 
-        # If 'stateful' keyword was used, override parent class
-        if is_stateful_keyword && parent_class == "SmartContract"
-          parent_class = "StatefulSmartContract"
-        end
-
         unless %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(parent_class)
           raise "unknown parent class: '#{parent_class}', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract"
         end
@@ -511,6 +503,7 @@ module RunarCompiler
           if check_ident("function")
             methods << parse_function
           elsif check_ident("constructor")
+            add_error("duplicate constructor") if constructor
             constructor = parse_sol_constructor(properties)
           else
             # Try to parse as property: Type [immutable] name;
@@ -520,6 +513,7 @@ module RunarCompiler
         end
 
         expect(TOK_RBRACE)
+        @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col) unless check(TOK_EOF)
 
         # Auto-generate constructor if not explicitly defined
         if constructor.nil?
@@ -677,6 +671,8 @@ module RunarCompiler
         # 2. Convert bare property name assignments to this.property form
         prop_names = properties.map(&:name).to_set
         body.each do |stmt|
+          # A local hides the property of the same name from its declaration on.
+          prop_names.delete(stmt.name) if stmt.is_a?(VariableDeclStmt)
           stmt = Frontend.sol_rename_identifiers_in_stmt(stmt, rename_map) unless rename_map.empty?
           if stmt.is_a?(AssignmentStmt) && stmt.target.is_a?(Identifier)
             if prop_names.include?(stmt.target.name)
@@ -715,6 +711,7 @@ module RunarCompiler
         # in any order. FLAGS must be identifiers separated by +|+; any other
         # token makes the spelling malformed.
         visibility = "private"
+        saw_visibility = false
         sighash_specs = []
         pending_ret = nil
         while (check_ident("sighash") && peek_at(1).kind == TOK_LPAREN) ||
@@ -727,7 +724,11 @@ module RunarCompiler
             sighash_specs << parse_sighash_flag_tokens
             next
           end
-          visibility = "public" if tok.value == "public" || tok.value == "external"
+          if %w[public external private internal].include?(tok.value)
+            @errors << Frontend.lex_error(SOL_SECOND_VISIBILITY, @file_name, tok.line, tok.col) if saw_visibility
+            saw_visibility = true
+            visibility = "public" if tok.value == "public" || tok.value == "external"
+          end
           # Skip 'returns (Type)' clause
           if tok.value == "returns" && check(TOK_LPAREN)
             advance # (
@@ -905,10 +906,8 @@ module RunarCompiler
         expect_ident("require")
         expect(TOK_LPAREN)
         expr = parse_expression
-        # Skip optional error message parameter
-        if match(TOK_COMMA)
-          parse_expression
-        end
+        @errors << Frontend.lex_error(SOL_REQUIRE_ARGS, @file_name, peek.line, peek.col) if check(TOK_COMMA)
+        parse_expression while match(TOK_COMMA)
         expect(TOK_RPAREN)
         expect(TOK_SEMICOLON)
         ExpressionStmt.new(

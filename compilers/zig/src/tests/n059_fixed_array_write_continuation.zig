@@ -85,7 +85,7 @@ const SOL_SRC =
     \\contract Grid2x2 is StatefulSmartContract {
     \\    bigint[2][2] grid = [[0, 0], [0, 0]];
     \\
-    \\    constructor() {}
+    \\    constructor() { super(); }
     \\
     \\    function set01(bigint v) public {
     \\        this.grid[0][1] = v;

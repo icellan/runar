@@ -111,7 +111,9 @@ def test_every_emitted_property_key_is_declared_in_the_schema(tmp_path: Path) ->
 
 def test_expanded_leaves_carry_the_camel_case_chain(tmp_path: Path) -> None:
     props = _emit_ir(tmp_path, GRID_SRC)["properties"]
-    assert len(props) == 4, "expected 4 expanded leaves"
+    # The fifth property is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+    assert len(props) == 5, "expected 4 expanded leaves and the outpoint field"
+    props = props[:4]
 
     want = [(0, 0), (0, 1), (1, 0), (1, 1)]
     for i, prop in enumerate(props):
@@ -148,7 +150,7 @@ def test_self_ir_round_trip_still_regroups(tmp_path: Path) -> None:
     path = _write(tmp_path, GRID_SRC, "Grid2x2.runar.ts")
 
     from_source = compile_from_source(str(path))
-    assert [f.name for f in from_source.state_fields] == ["grid"], (
+    assert [f.name for f in from_source.state_fields] == ["grid", "_spentOutpointHash"], (
         "source mode no longer regroups the expanded leaves"
     )
 
@@ -157,7 +159,7 @@ def test_self_ir_round_trip_still_regroups(tmp_path: Path) -> None:
     ir_path.write_text(json.dumps(cli_main._anf_to_camel_dict(program)))
 
     from_ir = compile_from_ir(str(ir_path))
-    assert [f.name for f in from_ir.state_fields] == ["grid"], (
+    assert [f.name for f in from_ir.state_fields] == ["grid", "_spentOutpointHash"], (
         "Python could not read back an ANF it had just written: the FixedArray "
         "regrouping was lost, so the SDK sees four raw scalars instead of state.grid"
     )
@@ -183,13 +185,13 @@ def test_foreign_anf_with_the_settled_spelling_regroups(tmp_path: Path) -> None:
     ir_path = tmp_path / "foreign.json"
     ir_path.write_text(json.dumps(doc))
     artifact = compile_from_ir(str(ir_path))
-    assert [f.name for f in artifact.state_fields] == ["grid"]
+    assert [f.name for f in artifact.state_fields] == ["grid", "_spentOutpointHash"]
 
     # And the AST-marker spelling must NOT be honoured any more: a document
     # carrying only `__syntheticArrayChain` is, by the schema, a document with
     # an undeclared key and no chain.
-    for prop in doc["properties"]:
+    for prop in doc["properties"][:4]:
         prop["__syntheticArrayChain"] = prop.pop("syntheticArrayChain")
     stale = tmp_path / "stale.json"
     stale.write_text(json.dumps(doc))
-    assert [f.name for f in compile_from_ir(str(stale)).state_fields] != ["grid"]
+    assert [f.name for f in compile_from_ir(str(stale)).state_fields][0] != "grid"

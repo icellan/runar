@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { MAX_ARTIFACT_BYTES, readBoundedFile } from '../input-bounds.js';
 
 interface CodegenOptions {
   output?: string;
@@ -84,7 +85,9 @@ export async function codegenCommand(patterns: string[], options: CodegenOptions
 
   const { fn: generate, ext, nameStyle } = generators[options.lang]!;
 
-  let generated = 0;
+  // F-1748: generate every wrapper before writing any, so that one unusable
+  // artifact leaves the output directory as it was.
+  const wrappers: { outputPath: string; code: string }[] = [];
   for (const file of files) {
     const resolvedPath = path.resolve(file);
     if (!fs.existsSync(resolvedPath)) {
@@ -93,9 +96,9 @@ export async function codegenCommand(patterns: string[], options: CodegenOptions
       return;
     }
 
-    let artifact: Record<string, unknown>;
+    let artifact: any;
     try {
-      const json = fs.readFileSync(resolvedPath, 'utf8');
+      const json = readBoundedFile(resolvedPath, MAX_ARTIFACT_BYTES);
       artifact = JSON.parse(json);
     } catch (err) {
       console.error(`Error: failed to parse ${resolvedPath}: ${(err as Error).message}`);
@@ -103,28 +106,32 @@ export async function codegenCommand(patterns: string[], options: CodegenOptions
       return;
     }
 
-    const code = generate(artifact as any);
+    let code: string;
+    try {
+      code = generate(artifact);
+    } catch (err) {
+      console.error(`Error: ${resolvedPath} is not a usable artifact: ${(err as Error).message}`);
+      process.exitCode = 1;
+      return;
+    }
 
-    const contractName = (artifact as any).contractName ?? 'Contract';
+    const contractName = artifact.contractName ?? 'Contract';
     const outputDir = options.output
       ? path.resolve(options.output)
       : path.dirname(resolvedPath);
-
-    if (!fs.existsSync(outputDir)) {
-      fs.mkdirSync(outputDir, { recursive: true });
-    }
-
     const fileName = nameStyle === 'snake'
       ? `${toSnakeCase(contractName)}_contract${ext}`
       : `${contractName}Contract${ext}`;
-    const outputPath = path.join(outputDir, fileName);
-    fs.writeFileSync(outputPath, code, 'utf8');
-
-    console.log(`Generated: ${outputPath}`);
-    generated++;
+    wrappers.push({ outputPath: path.join(outputDir, fileName), code });
   }
 
-  if (generated > 1) {
-    console.log(`\n${generated} wrappers generated.`);
+  for (const { outputPath, code } of wrappers) {
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(outputPath, code, 'utf8');
+    console.log(`Generated: ${outputPath}`);
+  }
+
+  if (wrappers.length > 1) {
+    console.log(`\n${wrappers.length} wrappers generated.`);
   }
 }

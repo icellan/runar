@@ -9,6 +9,7 @@ pub mod codegen;
 pub mod frontend;
 pub mod ir;
 pub mod refusal;
+pub mod script_code_params;
 mod stateful_scaffold;
 
 use artifact::{assemble_artifact, RunarArtifact};
@@ -478,7 +479,7 @@ pub fn compile_from_source_str_with_options(
 
     // Pass 3b: Expand fixed-size array properties into scalar siblings.
     let expand_result = guarded_pass("expand fixed arrays", || {
-        // D25: a 'bind' contract gains its hidden spent-outpoint field here
+        // D25: a bound contract gains its hidden spent-outpoint field here
         // (after typecheck, so user-facing arity rules never see it).
         frontend::expand_fixed_arrays::expand_fixed_arrays(
             &frontend::continuation_binding::inject_continuation_binding(&contract),
@@ -622,7 +623,7 @@ pub fn compile_source_str_to_ir_collecting_warnings(
 
     // Pass 3b: Expand fixed-size array properties into scalar siblings.
     let expand_result = guarded_pass("expand fixed arrays", || {
-        // D25: a 'bind' contract gains its hidden spent-outpoint field here
+        // D25: a bound contract gains its hidden spent-outpoint field here
         // (after typecheck, so user-facing arity rules never see it).
         frontend::expand_fixed_arrays::expand_fixed_arrays(
             &frontend::continuation_binding::inject_continuation_binding(&contract),
@@ -1051,7 +1052,7 @@ pub fn compile_from_program_with_options(program: &ir::ANFProgram, opts: &Compil
 /// every program that did not come through this tier's own frontend (which
 /// already enforced them on the AST). The source path passes false: its ANF
 /// can nest far deeper than any IR input (N-264), and the rules are proven
-/// there already.
+/// there already. It has run the EC optimizer too, so that is skipped as well.
 fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, preimage_rules_apply: bool) -> Result<RunarArtifact, String> {
     // N-285: see compile_from_source_str_with_options.
     refusal::init();
@@ -1132,6 +1133,13 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     }
 
     let mut program = program.clone();
+    // F-0631: an inferred StatefulSmartContract is proven by its own nodes, so
+    // keep it. Without it a contract with no mutable property got an artifact
+    // with no parentClass, anf or isTerminal, and the SDK signed the wrong
+    // scriptCode. The other two inferred classes are guesses and stay absent.
+    if program.parent_class.is_empty() && parent_class == "StatefulSmartContract" {
+        program.parent_class = parent_class;
+    }
 
     // F-103: bake constructor args (validated first) on the IR / direct-program
     // entry points too, as the TS `compileFromANF` does. The source pipelines
@@ -1155,8 +1163,15 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     // Pass 4.5: EC optimization (in case we receive unoptimized ANF from IR).
     // Delegates internally to frontend::dce for dead-binding cleanup after any
     // EC rewrite; with no rewrite, no DCE runs (F-219).
-    let optimized = guarded_pass("ec optimization", || frontend::anf_optimize::optimize_ec(program))
-        .map_err(|e| e.message)?;
+    // F-0251: the source path has already run it. A second pass can rewrite
+    // what the first one's cleanup exposed, and then this route's script
+    // differs from the CLI route's and from every other tier's.
+    let optimized = if preimage_rules_apply {
+        guarded_pass("ec optimization", || frontend::anf_optimize::optimize_ec(program))
+            .map_err(|e| e.message)?
+    } else {
+        program
+    };
 
     // Pass 5: Stack lowering
     let mut stack_methods = lower_to_stack(&optimized)?;
@@ -1164,6 +1179,13 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
     if preimage_rules_apply {
         ir::ref_scope::assert_ir_unique_property_names(&optimized)?;
+        // F-0408: no PubKey parameter is copied while its width gate is left out.
+        codegen::stack::assert_ir_pubkey_width_gates(&optimized)?;
+        // F-0987: no local stands in for a property.
+        ir::ref_scope::assert_ir_local_names(&optimized)?;
+        ir::ref_scope::assert_ir_method_call_objects(&optimized)?;
+        // S5: no property write is missing from its if's results.
+        ir::ref_scope::assert_ir_if_results(&optimized)?;
     }
 
     // Peephole optimization — runs on Stack IR before emission. Uses the
@@ -1331,7 +1353,7 @@ pub fn compile_from_source_str_with_result(
 
     // Pass 3b: Expand fixed-size array properties into scalar siblings.
     let expand_result = match guarded_pass("expand fixed arrays", || {
-        // D25: a 'bind' contract gains its hidden spent-outpoint field here.
+        // D25: a bound contract gains its hidden spent-outpoint field here.
         frontend::expand_fixed_arrays::expand_fixed_arrays(
             &frontend::continuation_binding::inject_continuation_binding(contract),
         )

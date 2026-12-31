@@ -88,6 +88,11 @@ pub fn validate(contract: &ContractNode) -> ValidationResult {
         warnings.push(Diagnostic::warning(msg, None));
     }
 
+    // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+    for msg in super::multisig_repeated_key::repeated_multi_sig_key_warnings(contract) {
+        warnings.push(Diagnostic::warning(msg, None));
+    }
+
     ValidationResult { errors, warnings }
 }
 
@@ -222,8 +227,8 @@ fn surface_builtin_lookalike_key(name: &str, format: &str) -> String {
 /// their built-in before comparing (see `surface_builtin_lookalike_key`), so a
 /// helper spelled like an alias is refused the same way in every tier.
 ///
-/// `.runar.ts` is not covered: a private method named exactly like a built-in
-/// there is F-0029.
+/// `.runar.ts` is not covered here: names are exact there, and the type checker
+/// refuses the bare call a private method would capture (F-0029).
 fn check_builtin_captured_by_private_method(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
     // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
     let source_file = contract.source_file.to_ascii_lowercase();
@@ -678,6 +683,10 @@ fn validate_constructor(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
     }
 
     validate_constructor_slot_bijection(contract, errors);
+
+    for (message, loc) in super::constructor_writes::find_ignored_constructor_writes(contract) {
+        errors.push(Diagnostic::error(message, Some(loc)));
+    }
 }
 
 /// Enforce the NEW-002 invariant: every constructor parameter initialises

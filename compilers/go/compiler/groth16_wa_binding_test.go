@@ -556,32 +556,32 @@ func TestGroth16WAMSM_PublicInputAtOrderRRejected(t *testing.T) {
 // [0, r), as gnark (PublicInputNotInField) and SP1's Solidity verifier do.
 //
 // The contract is compiled through the real pipeline (CompileFromSource with
-// the synthetic VK). Its body is assert(groth16PublicInput(0) != 8): it
-// accepts every canonical value except 8, so a rejection of 7 + 3r or 7 − r
-// cannot come from the body — only from the binding preamble. Spends run on
-// the go-sdk interpreter:
+// the synthetic VK, with slots 0, 2 and 3 pinned as F-0043 requires). Its body
+// is assert(groth16PublicInput(1) != 8): it accepts every canonical value
+// except 8, so a rejection of 7 + 3r or 7 − r cannot come from the
+// body — only from the binding preamble. Spends run on the go-sdk interpreter:
 //
-//  1. canonical pub_0 = 7 (proof for 7) — accepted (control);
-//  2. pub_0 = 7 + 3r, same proof, SDK-derived prepared_inputs (≡ 7) —
+//  1. canonical pub_1 = 7 (proof for 7) — accepted (control);
+//  2. pub_1 = 7 + 3r, same proof, SDK-derived prepared_inputs (≡ 7) —
 //     rejected;
-//  3. pub_0 = 7 − r (negative, ≡ 7), same proof — rejected;
-//  4. canonical pub_0 = 8 with a VALID proof for 8 — rejected by the body,
+//  3. pub_1 = 7 − r (negative, ≡ 7), same proof — rejected;
+//  4. canonical pub_1 = 8 with a VALID proof for 8 — rejected by the body,
 //     which shows the body still reads and checks the value.
 //
 // Proves: the MSM-binding verifier refuses non-canonical representatives of
 // a public input that its MSM would otherwise bind, so the value the body
-// sees is the canonical witness value. Does NOT prove: slots 1–4 beyond
+// sees is the canonical witness value. Does NOT prove: the other slots beyond
 // sharing the same per-slot loop, rejection by a real node, or that the SDK
 // witness builders refuse such inputs (they do not; they reduce).
 func TestGroth16WAMSM_RejectsNonCanonicalPublicInput(t *testing.T) {
 	s := newSynthGroth16(t)
 
-	withPub0 := func(v *big.Int) []*big.Int {
+	withPub1 := func(v *big.Int) []*big.Int {
 		pubs := honestPublicInputs(t)
-		pubs[0] = v
+		pubs[1] = v
 		return pubs
 	}
-	canonical := withPub0(big.NewInt(7))
+	canonical := withPub1(big.NewInt(7))
 	proof := s.proofFor(canonical)
 	s.sanityCheck(t, proof, canonical)
 
@@ -596,16 +596,17 @@ type MSMCanonicalBody struct {
 
 func (c *MSMCanonicalBody) Verify() {
 	runar.AssertGroth16WitnessAssistedWithMSM()
-	runar.Assert(runar.Groth16PublicInput(0) != 8)
+	runar.Assert(runar.Groth16PublicInput(1) != 8)
 }
 `
 	srcPath := filepath.Join(t.TempDir(), "MSMCanonicalBody.runar.go")
 	if err := os.WriteFile(srcPath, []byte(src), 0o644); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
-	// R2-MSM-UNBOUND: `!= 8` binds no statement, so the vk.json pins slot 2
-	// (to the value every spend below uses) and the body keeps its shape.
-	pinnedVK := writePinnedVK(t, s.vkPath, map[int]*big.Int{2: canonical[2]})
+	// R2-MSM-UNBOUND: `!= 8` binds no statement, so the vk.json pins slots 0, 2
+	// and 3 (to the values every spend below uses). The probed values go in slot 1,
+	// which is not pinned: on a pinned slot the pin would refuse them first.
+	pinnedVK := writePinnedVK(t, s.vkPath, pinsFrom(canonical, 0, 2, 3))
 	art, err := CompileFromSource(srcPath, CompileOptions{Groth16WAVKey: pinnedVK})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
@@ -630,7 +631,7 @@ func (c *MSMCanonicalBody) Verify() {
 	// (1) Control.
 	canonW := build(proof, canonical)
 	if err := executeArtifactWithWitness(t, art, canonW); err != nil {
-		t.Fatalf("canonical spend (pub_0 = 7) rejected; harness broken: %v", err)
+		t.Fatalf("canonical spend (pub_1 = 7) rejected; harness broken: %v", err)
 	}
 
 	r := fr.Modulus()
@@ -644,26 +645,26 @@ func (c *MSMCanonicalBody) Verify() {
 	for _, nc := range nonCanonical {
 		// (2), (3): the witness carries the raw value, and the SDK binds it
 		// exactly as it binds 7 — so only a canonicity check can refuse it.
-		w := build(proof, withPub0(nc.v))
-		if w.PublicInputs[0].Cmp(nc.v) != 0 {
-			t.Fatalf("%s: witness must carry the raw pub_0, got %s", nc.name, w.PublicInputs[0])
+		w := build(proof, withPub1(nc.v))
+		if w.PublicInputs[1].Cmp(nc.v) != 0 {
+			t.Fatalf("%s: witness must carry the raw pub_1, got %s", nc.name, w.PublicInputs[1])
 		}
 		for i := 0; i < 2; i++ {
 			if w.PreparedInputs[i].Cmp(canonW.PreparedInputs[i]) != 0 {
-				t.Fatalf("%s: SDK premise broken: prepared_inputs differ from pub_0 = 7 at coord %d", nc.name, i)
+				t.Fatalf("%s: SDK premise broken: prepared_inputs differ from pub_1 = 7 at coord %d", nc.name, i)
 			}
 		}
 		if err := executeArtifactWithWitness(t, art, w); err == nil {
-			t.Fatalf("non-canonical public input accepted by the binding: pub_0 = %s (≡ 7 mod r) was spent; the verifier must reject pub_i outside [0, r)", nc.name)
+			t.Fatalf("non-canonical public input accepted by the binding: pub_1 = %s (≡ 7 mod r) was spent; the verifier must reject pub_i outside [0, r)", nc.name)
 		}
 	}
 
-	// (4) pub_0 = 8 with a valid proof for 8: the binding accepts it, the
+	// (4) pub_1 = 8 with a valid proof for 8: the binding accepts it, the
 	// body must not.
-	eight := withPub0(big.NewInt(8))
+	eight := withPub1(big.NewInt(8))
 	proof8 := s.proofFor(eight)
 	s.sanityCheck(t, proof8, eight)
 	if err := executeArtifactWithWitness(t, art, build(proof8, eight)); err == nil {
-		t.Fatal("pub_0 = 8 was accepted by a body asserting groth16PublicInput(0) != 8")
+		t.Fatal("pub_1 = 8 was accepted by a body asserting groth16PublicInput(1) != 8")
 	}
 }

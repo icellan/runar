@@ -16,6 +16,7 @@ const types = @import("../ir/types.zig");
 const anf_lower = @import("anf_lower.zig");
 const continuation_rules = @import("continuation_rules.zig");
 const locktime_domain = @import("locktime_domain.zig");
+const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
 const ContractNode = types.ContractNode;
@@ -824,6 +825,13 @@ fn isSubtype(actual: RunarType, expected: RunarType) bool {
     if (actual == .bigint and isBigintFamily(expected)) return true;
     // Both in bigint family -> compatible
     if (isBigintFamily(actual) and isBigintFamily(expected)) return true;
+    // Arrays compare element by element, as the TS reference does.
+    if (actual.elementOf()) |a| {
+        if (expected.elementOf()) |e| return isSubtype(a, e);
+        // This tier types a FixedArray without its element.
+        return expected == .fixed_array;
+    }
+    if (actual == .fixed_array and expected.elementOf() != null) return true;
     return false;
 }
 
@@ -831,11 +839,21 @@ fn isSubtype(actual: RunarType, expected: RunarType) bool {
 // Type environment (scoped symbol table)
 // ============================================================================
 
+/// A pass types the locals assigned so far, so only a copy that comes before
+/// the assignment costs another. The cap keeps checking linear in source size.
+const MAX_TYPING_PASSES = 16;
+
 const TypeEnv = struct {
     scopes: std.ArrayListUnmanaged(Scope) = .empty,
+    /// Per scope: the empty-array declarations, by their ordinal in the body.
+    ordinals: std.ArrayListUnmanaged(Ordinals) = .empty,
+    next_ordinal: usize = 0,
+    /// The type a later assignment gave each ordinal.
+    learned: std.AutoHashMapUnmanaged(usize, RunarType) = .empty,
     allocator: Allocator,
 
     const Scope = std.StringHashMapUnmanaged(RunarType);
+    const Ordinals = std.StringHashMapUnmanaged(usize);
 
     fn init(allocator: Allocator) !TypeEnv {
         var env = TypeEnv{ .allocator = allocator };
@@ -846,9 +864,14 @@ const TypeEnv = struct {
     fn deinit(self: *TypeEnv) void {
         for (self.scopes.items) |*scope| scope.deinit(self.allocator);
         self.scopes.deinit(self.allocator);
+        for (self.ordinals.items) |*o| o.deinit(self.allocator);
+        self.ordinals.deinit(self.allocator);
+        self.learned.deinit(self.allocator);
     }
 
     fn pushScope(self: *TypeEnv) !void {
+        try self.ordinals.append(self.allocator, .empty);
+        errdefer self.ordinals.items.len -= 1;
         try self.scopes.append(self.allocator, .empty);
     }
 
@@ -857,6 +880,9 @@ const TypeEnv = struct {
             var scope = self.scopes.items[self.scopes.items.len - 1];
             self.scopes.items.len -= 1;
             scope.deinit(self.allocator);
+            var ordinals = self.ordinals.items[self.ordinals.items.len - 1];
+            self.ordinals.items.len -= 1;
+            ordinals.deinit(self.allocator);
         }
     }
 
@@ -864,6 +890,23 @@ const TypeEnv = struct {
         const len = self.scopes.items.len;
         if (len == 0) return;
         self.scopes.items[len - 1].put(self.allocator, name, typ) catch {};
+        _ = self.ordinals.items[len - 1].remove(name);
+    }
+
+    /// A declaration with no annotation. An empty array takes the type an
+    /// earlier pass saw assigned to it. Every declaration takes an ordinal, so
+    /// that what one initializer types as does not renumber the others.
+    fn declare(self: *TypeEnv, name: []const u8, init_type: RunarType) void {
+        const ordinal = self.next_ordinal;
+        self.next_ordinal += 1;
+        if (init_type != RunarType.arrayOf(.unknown)) {
+            self.define(name, init_type);
+            return;
+        }
+        self.define(name, self.learned.get(ordinal) orelse init_type);
+        const len = self.scopes.items.len;
+        if (len == 0) return;
+        self.ordinals.items[len - 1].put(self.allocator, name, ordinal) catch {};
     }
 
     fn lookup(self: *const TypeEnv, name: []const u8) ?RunarType {
@@ -873,6 +916,15 @@ const TypeEnv = struct {
             if (self.scopes.items[i].get(name)) |t| return t;
         }
         return null;
+    }
+
+    /// Retype `name` in the scope that binds it.
+    fn update(self: *TypeEnv, name: []const u8, typ: RunarType) void {
+        const i = self.scopeIndexOf(name) orelse return;
+        self.scopes.items[i].put(self.allocator, name, typ) catch {};
+        if (self.ordinals.items[i].get(name)) |ordinal| {
+            self.learned.put(self.allocator, ordinal, typ) catch {};
+        }
     }
 
     /// Index of the innermost scope binding `name`, or null if none does.
@@ -1260,30 +1312,42 @@ const TypeChecker = struct {
                 out.append(self.allocator, .{ .name = p.name, .type_info = p.type_info }) catch return;
                 continue;
             }
+            // F-0467 / F-0210: the parsers record the leaf type and every
+            // level's length of a nested array.
             const nested = p.fixed_array_element == .fixed_array and p.fixed_array_nested_length > 0;
-            var i: u32 = 0;
-            while (i < p.fixed_array_length) : (i += 1) {
-                if (nested) {
-                    var j: u32 = 0;
-                    while (j < p.fixed_array_nested_length) : (j += 1) {
-                        const nm = std.fmt.allocPrint(self.allocator, "{s}__{d}__{d}", .{ p.name, i, j }) catch return;
-                        owned.append(self.allocator, nm) catch {
-                            self.allocator.free(nm);
-                            return;
-                        };
-                        // F-0467: the parsers record a two-level grid's leaf
-                        // type; deeper nesting stays `.unknown` (unchecked).
-                        const leaf: RunarType = if (p.fixed_array_leaf == .fixed_array) .unknown else p.fixed_array_leaf;
-                        out.append(self.allocator, .{ .name = nm, .type_info = leaf }) catch return;
-                    }
-                    continue;
-                }
-                const nm = std.fmt.allocPrint(self.allocator, "{s}__{d}", .{ p.name, i }) catch return;
-                owned.append(self.allocator, nm) catch {
-                    self.allocator.free(nm);
-                    return;
-                };
-                out.append(self.allocator, .{ .name = nm, .type_info = p.fixed_array_element }) catch return;
+            const leaf = if (nested) p.fixed_array_leaf else p.fixed_array_element;
+            var lengths: std.ArrayListUnmanaged(u32) = .empty;
+            defer lengths.deinit(self.allocator);
+            lengths.append(self.allocator, p.fixed_array_length) catch return;
+            if (nested) {
+                lengths.append(self.allocator, p.fixed_array_nested_length) catch return;
+                lengths.appendSlice(self.allocator, p.fixed_array_deeper_lengths) catch return;
+            }
+            self.appendArraySlots(out, owned, p.name, lengths.items, leaf) catch return;
+        }
+    }
+
+    /// The leaves of the array `name`, in declaration order. `lengths` holds
+    /// one length per level, outermost first.
+    fn appendArraySlots(
+        self: *TypeChecker,
+        out: *std.ArrayListUnmanaged(StateSlot),
+        owned: *std.ArrayListUnmanaged([]u8),
+        name: []const u8,
+        lengths: []const u32,
+        leaf: RunarType,
+    ) error{OutOfMemory}!void {
+        var i: u32 = 0;
+        while (i < lengths[0]) : (i += 1) {
+            const nm = try std.fmt.allocPrint(self.allocator, "{s}__{d}", .{ name, i });
+            owned.append(self.allocator, nm) catch |err| {
+                self.allocator.free(nm);
+                return err;
+            };
+            if (lengths.len > 1) {
+                try self.appendArraySlots(out, owned, nm, lengths[1..], leaf);
+            } else {
+                try out.append(self.allocator, .{ .name = nm, .type_info = leaf });
             }
         }
     }
@@ -1296,29 +1360,38 @@ const TypeChecker = struct {
     /// inside the root property's declared nesting. `this.arr[i][0] = v` on a
     /// 1-D `arr` indexes a bigint, which is not an lvalue; it used to compile
     /// with the write and the state continuation dropped. Refused here when
-    /// the root is a FixedArray property (`prop_array_depths`); any other
-    /// index root keeps the validator's N-002 diagnostic.
-    fn refuseOverIndexedTarget(self: *TypeChecker, target: types.IndexAccess, loc: ?types.SourceLocation) void {
+    /// the root is a FixedArray property (`prop_array_depths`). A byte `b[i]`
+    /// of a ByteString is not an lvalue either (F-1420): the validator refuses
+    /// `=` and `op=` on every other root first (N-002), and `++` / `--`, for
+    /// which `any_root` is set, are refused here.
+    fn refuseOverIndexedTarget(self: *TypeChecker, target: types.IndexAccess, loc: ?types.SourceLocation, any_root: bool) void {
         var depth: u32 = 1;
         var root = target.object;
         while (root == .index_access) {
             depth += 1;
             root = root.index_access.object;
         }
-        if (root != .property_access) return;
-        const name = root.property_access.property;
-        const nesting = self.prop_array_depths.get(name) orelse return;
-        if (depth > nesting) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+        const nesting = switch (root) {
+            .property_access => |pa| self.prop_array_depths.get(pa.property),
+            else => null,
+        };
+        if (nesting == null and !any_root) return;
+        if (depth > nesting orelse 0) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
     }
 
-    /// F-0467: the leaf type of a two-level index-chain write target
+    /// F-0467: the leaf type of an index-chain write target
     /// `this.<prop>[i][j]` (or the bare `<prop>[i][j]` some surfaces parse
     /// when no local or parameter shadows the name) on a nested FixedArray
-    /// property, or null when the chain is anything else. Deeper chains are
-    /// refused by `refuseOverIndexedTarget` or carry no recorded leaf type.
+    /// property, or null when the chain is anything else. F-0210: at any
+    /// depth, when the chain has one index per declared level.
     fn nestedWriteLeafType(self: *TypeChecker, target: types.IndexAccess, env: *TypeEnv) ?RunarType {
         if (target.object != .index_access) return null;
-        const root = target.object.index_access.object;
+        var levels: u32 = 1;
+        var root = target.object;
+        while (root == .index_access) {
+            levels += 1;
+            root = root.index_access.object;
+        }
         const name = switch (root) {
             .property_access => |pa| blk: {
                 if (!std.mem.eql(u8, pa.object, "this")) return null;
@@ -1330,6 +1403,7 @@ const TypeChecker = struct {
             },
             else => return null,
         };
+        if ((self.prop_array_depths.get(name) orelse 2) != levels) return null;
         return self.prop_leaf_types.get(name);
     }
 
@@ -1492,28 +1566,58 @@ const TypeChecker = struct {
 
     /// The body of `method` in a fresh environment of its parameters. Split
     /// out of `checkMethod` for the FE-F4 return-type inference scratch.
+    // `let p = []` takes its element type from a later assignment. A use may
+    // come before that assignment in the text and after it at run time (a loop),
+    // so the body is checked again with the types the pass learned, until it
+    // learns none. Loops are not re-checked on their own: that is exponential
+    // in their nesting depth.
     fn checkMethodBody(self: *TypeChecker, method: MethodNode) void {
-        var env = TypeEnv.init(self.allocator) catch return;
-        defer env.deinit();
-
-        self.consumed_values.clearRetainingCapacity();
-        self.clearAffineAliases();
-        self.stateful_ctx_params.clearRetainingCapacity();
-
-        for (method.params) |param| {
-            // N-453: not bound — see consumedParamIndices.
-            if (isStatefulContextParam(param)) {
-                self.stateful_ctx_params.put(self.allocator, param.name, {}) catch {};
-                continue;
-            }
-            env.define(param.name, param.type_info);
-        }
-
         const prev_method = self.current_method;
         self.current_method = method;
         defer self.current_method = prev_method;
-        self.current_return_types.clearRetainingCapacity();
-        self.checkStatements(method.body, &env);
+
+        var learned: std.AutoHashMapUnmanaged(usize, RunarType) = .empty;
+        defer learned.deinit(self.allocator);
+        const error_count = self.errors.items.len;
+        const loc_count = self.error_locs.items.len;
+        const sink_count = if (self.return_sink) |sink| sink.items.len else 0;
+
+        var pass: usize = 1;
+        while (true) : (pass += 1) {
+            const known = learned.count();
+            var env = TypeEnv.init(self.allocator) catch return;
+            defer env.deinit();
+            env.learned = learned;
+            learned = .empty;
+
+            self.consumed_values.clearRetainingCapacity();
+            self.clearAffineAliases();
+            self.stateful_ctx_params.clearRetainingCapacity();
+
+            for (method.params) |param| {
+                // N-453: not bound — see consumedParamIndices.
+                if (isStatefulContextParam(param)) {
+                    self.stateful_ctx_params.put(self.allocator, param.name, {}) catch {};
+                    continue;
+                }
+                env.define(param.name, param.type_info);
+            }
+
+            self.current_return_types.clearRetainingCapacity();
+            self.checkStatements(method.body, &env);
+
+            learned = env.learned;
+            env.learned = .empty;
+            if (learned.count() == known) break;
+            if (pass == MAX_TYPING_PASSES) {
+                self.addErrorAt(method.source_loc, "Method '{s}': too many empty arrays are copied before they are assigned; assign each before it is copied", .{method.name});
+                break;
+            }
+            for (self.errors.items[error_count..]) |msg| self.allocator.free(msg);
+            self.errors.shrinkRetainingCapacity(error_count);
+            self.error_locs.shrinkRetainingCapacity(loc_count);
+            if (self.return_sink) |sink| sink.shrinkRetainingCapacity(sink_count);
+        }
     }
 
     fn checkMethod(self: *TypeChecker, method: MethodNode) void {
@@ -1661,6 +1765,10 @@ const TypeChecker = struct {
             if (continuation == .dead_write) {
                 self.addError(continuation_rules.DEAD_STATE_WRITE_FMT, .{method.name});
             }
+            // F-0163: an output that names no input.
+            if (continuation == .unbound_output) {
+                self.addError(continuation_rules.UNBOUND_OUTPUT_FMT, .{method.name});
+            }
         }
 
         // D26: a lower-bound locktime gate needs an asserted domain pin on its
@@ -1671,6 +1779,13 @@ const TypeChecker = struct {
             locktime_domain.hasUnpinnedLocktimeGate(self.contract, method))
         {
             self.addError(locktime_domain.LOCKTIME_DOMAIN_FMT, .{method.name});
+        }
+        // A bare super(...) is the base-constructor call in every lowerer, so a
+        // method of that name never ran and its assert was dropped. Refused here,
+        // not in the validator, so that D26 above is still reported with it.
+        if (std.mem.eql(u8, method.name, "super")) {
+            self.addError("a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " ++
+                "the method, so the checks in it would be dropped. Rename the method", .{});
         }
         // currentBlockHeight() pins itself below 500000000, so a timestamp-
         // domain lower bound on it can never pass (locktime_domain.zig).
@@ -1695,6 +1810,15 @@ const TypeChecker = struct {
         for (stmts) |stmt| self.checkStatement(stmt, env);
     }
 
+    /// The six peer tiers' validators refuse a local declared as a FixedArray.
+    /// An undeclared one (`const k = [a, b]`) is legal and infers as `T[]`,
+    /// which the checkMultiSig arm accepts.
+    fn refuseArrayLocal(self: *TypeChecker, name: []const u8, declared: ?RunarType) void {
+        if (declared == .fixed_array) {
+            self.addError("Local variable '{s}' cannot be a FixedArray. Arrays are only allowed as contract properties.", .{name});
+        }
+    }
+
     fn checkStatement(self: *TypeChecker, stmt: Statement, env: *TypeEnv) void {
         // N-472: TS's `currentStmtLoc = stmt.sourceLocation ?? currentStmtLoc`.
         const stmt_loc: ?types.SourceLocation = switch (stmt) {
@@ -1710,6 +1834,7 @@ const TypeChecker = struct {
         if (stmt_loc != null) self.current_stmt_loc = stmt_loc;
         switch (stmt) {
             .const_decl => |decl| {
+                self.refuseArrayLocal(decl.name, decl.type_info);
                 const init_type = self.inferExprType(decl.value, env);
                 const decl_type = if (decl.type_info) |declared| blk: {
                     if (declared == .unknown) {
@@ -1723,12 +1848,13 @@ const TypeChecker = struct {
                     env.define(decl.name, declared);
                     break :blk declared;
                 } else blk: {
-                    env.define(decl.name, init_type);
+                    env.declare(decl.name, init_type);
                     break :blk init_type;
                 };
                 self.recordAffineAlias(decl.name, decl.value, decl_type, env);
             },
             .let_decl => |decl| {
+                self.refuseArrayLocal(decl.name, decl.type_info);
                 if (decl.value) |val| {
                     const init_type = self.inferExprType(val, env);
                     const decl_type = if (decl.type_info) |declared| blk: {
@@ -1743,7 +1869,7 @@ const TypeChecker = struct {
                         env.define(decl.name, declared);
                         break :blk declared;
                     } else blk: {
-                        env.define(decl.name, init_type);
+                        env.declare(decl.name, init_type);
                         break :blk init_type;
                     };
                     self.recordAffineAlias(decl.name, val, decl_type, env);
@@ -1777,7 +1903,7 @@ const TypeChecker = struct {
                 // keep doing so (see the N-019 tripwire at the bottom of this
                 // file) — so it is read off the declared property instead.
                 if (assign.index_target != null) {
-                    self.refuseOverIndexedTarget(assign.index_target.?.*, assign.source_loc);
+                    self.refuseOverIndexedTarget(assign.index_target.?.*, assign.source_loc, false);
                     _ = self.inferExprType(assign.index_target.?.index, env);
                     const elem_value_type = self.inferExprType(assign.value, env);
                     // Only a direct `this.<prop>[i] = v` is checkable here.
@@ -1798,7 +1924,7 @@ const TypeChecker = struct {
                             }
                         }
                     }
-                    // F-0467: a two-level chain (`this.g[i][j] = v`) on a
+                    // F-0467: a full chain (`this.g[i][j] = v`) on a
                     // nested FixedArray property is checked against the leaf
                     // type the parsers record, as the six peer tiers do.
                     if (self.nestedWriteLeafType(assign.index_target.?.*, env)) |leaf_type| {
@@ -1842,6 +1968,12 @@ const TypeChecker = struct {
                         types.runarTypeToString(value_type),
                         types.runarTypeToString(target_type),
                     });
+                }
+                // `let p = []` has no element type until an array is assigned to it.
+                if (!assign.target_is_property and target_type == RunarType.arrayOf(.unknown) and
+                    value_type != RunarType.arrayOf(.unknown) and value_type.elementOf() != null)
+                {
+                    env.update(assign.target, value_type);
                 }
             },
             .if_stmt => |if_s| {
@@ -1947,11 +2079,7 @@ const TypeChecker = struct {
                     // D12 FE-F4: the declared return type is enforced, strictly
                     // -- an unresolved value is not assignable to anything here.
                     if (self.current_method) |m| if (m.return_type) |declared| {
-                        // This tier types no array literal (`unknown`), where
-                        // TS types `T[]`; a literal returned as a declared
-                        // FixedArray is not an unresolved value.
-                        const array_ok = declared == .fixed_array and expr == .array_literal;
-                        if (!array_ok and (value_type == .unknown or !isSubtype(value_type, declared))) {
+                        if (value_type == .unknown or !isSubtype(value_type, declared)) {
                             self.addErrorAt(maybe_expr_r.source_loc, DECLARED_RETURN_MISMATCH_FMT, .{
                                 m.name,
                                 tsTypeName(value_type),
@@ -1975,7 +2103,10 @@ const TypeChecker = struct {
             .literal_bool => .boolean,
             .literal_bytes => .byte_string,
             .identifier => |name| {
-                if (std.mem.eql(u8, name, "this") or std.mem.eql(u8, name, "self")) return .unknown; // sentinel
+                // A bare `this`, also a parameter or local of that name, is `<this>`
+                // in every tier: nothing accepts it. It used to be `.unknown`,
+                // which everything accepts, so `this.count = this;` compiled.
+                if (std.mem.eql(u8, name, "this")) return .this_ref;
                 if (std.mem.eql(u8, name, "super")) return .unknown;
                 if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) return .boolean;
                 // The blank identifier. `_ = x` is the Go / Rust / Zig discard idiom and
@@ -2104,12 +2235,19 @@ const TypeChecker = struct {
                 if (!isBigintFamily(idx_type)) {
                     self.addError("array index must be bigint, got '{s}'", .{types.runarTypeToString(idx_type)});
                 }
-                _ = obj_type;
                 // D12 FE-F1: a FixedArray element read is typed as the
                 // array's element type, as the TS reference types `T[]`
                 // indexing, so a local bound to one (`const v = this.ks[i]`)
                 // keeps its type and `v === w` lowers from it.
-                return self.operandElementType(expr, env) orelse .unknown;
+                if (self.operandElementType(expr, env)) |elem| return elem;
+                // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+                if (isByteFamily(obj_type)) return .bigint;
+                // Only a ByteString and a FixedArray have elements: `n[0]`
+                // split the bytes of a number, and `this[0]` those of an empty
+                // placeholder.
+                if (obj_type != .unknown and obj_type != .fixed_array and obj_type.elementOf() == null)
+                    self.addError("Cannot index a value of type '{s}'", .{tsTypeName(obj_type)});
+                return .unknown;
             },
             .increment => |inc| {
                 if (isContinuationAmountCall(inc.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
@@ -2117,7 +2255,7 @@ const TypeChecker = struct {
                 // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
                 // incremented and never written back.
                 if (!types.isWritableTarget(inc.operand) and !isContinuationAmountCall(inc.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
-                if (inc.operand == .index_access) self.refuseOverIndexedTarget(inc.operand.index_access.*, null);
+                if (inc.operand == .index_access) self.refuseOverIndexedTarget(inc.operand.index_access.*, null, true);
                 // N-019: `inferOperandType`, not `inferExprType` — a FixedArray
                 // element read resolves to the array's declared element type
                 // here, the same way `checkBinaryExpr` resolves its operands.
@@ -2139,7 +2277,7 @@ const TypeChecker = struct {
                 // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
                 // incremented and never written back.
                 if (!types.isWritableTarget(dec.operand) and !isContinuationAmountCall(dec.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
-                if (dec.operand == .index_access) self.refuseOverIndexedTarget(dec.operand.index_access.*, null);
+                if (dec.operand == .index_access) self.refuseOverIndexedTarget(dec.operand.index_access.*, null, true);
                 const operand_type = self.inferOperandType(dec.operand, env);
                 if (!isBigintFamily(operand_type)) {
                     self.addError("-- operator requires bigint, got '{s}'", .{types.runarTypeToString(operand_type)});
@@ -2147,17 +2285,11 @@ const TypeChecker = struct {
                 return .bigint;
             },
             .array_literal => |elems| {
-                // F-216: compare every element to the first, the same way
-                // the six peer tiers' generic array-literal arm does
-                // (F-063). checkMultiSig's special case (below) only
-                // validates a Sig[]/PubKey[] array when the LITERAL
-                // appears directly at the call site; binding a
-                // heterogeneous literal to a local `const` first and
-                // passing the identifier bypassed that check entirely,
-                // because this arm used to infer elements for side
-                // effects only and return `.unknown` unconditionally with
-                // no cross-element comparison.
-                if (elems.len == 0) return .unknown;
+                // F-216: compare every element to the first, as the six peer
+                // tiers' generic array-literal arm does (F-063). The result is
+                // `T[]`, so a local bound to the literal keeps its element
+                // type. It used to be `.unknown`, which every check accepts.
+                if (elems.len == 0) return RunarType.arrayOf(.unknown);
                 const elem_type = self.inferExprType(elems[0], env);
                 for (elems[1..]) |elem| {
                     const et = self.inferExprType(elem, env);
@@ -2168,7 +2300,7 @@ const TypeChecker = struct {
                         });
                     }
                 }
-                return .unknown;
+                return RunarType.arrayOf(elem_type);
             },
         };
     }
@@ -2219,25 +2351,31 @@ const TypeChecker = struct {
     ///
     /// Only a `this.<prop>` base is resolved. A local that merely shares the
     /// array's name parses as `.identifier`, not `.property_access`, so
-    /// shadowing cannot borrow the property's element type. A two-level chain
+    /// shadowing cannot borrow the property's element type. A full chain
     /// (`this.grid[0][1]`) on a nested FixedArray property resolves to the
-    /// leaf type the parsers now record (`fixed_array_leaf`, D12 FE-F1);
-    /// deeper nesting stays `.unknown` (the R-073 residual gap).
+    /// leaf type the parsers now record (`fixed_array_leaf`, D12 FE-F1).
     fn operandElementType(self: *TypeChecker, expr: Expression, env: *TypeEnv) ?RunarType {
         const ia = switch (expr) {
             .index_access => |p| p.*,
             else => return null,
         };
         // D12 FE-F1: `this.grid[a][b]` on a nested FixedArray property is its
-        // leaf type, as TS types `T[][]` indexing twice.
+        // leaf type, as TS types `T[][]` indexing twice. F-0210: at any depth,
+        // when the chain has one index per declared level.
         if (ia.object == .index_access) {
-            const outer = ia.object.index_access.*;
-            const nested_base = switch (outer.object) {
+            var levels: u32 = 1;
+            var root = ia.object;
+            while (root == .index_access) {
+                levels += 1;
+                root = root.index_access.object;
+            }
+            const nested_base = switch (root) {
                 .property_access => |pa| pa,
                 else => return null,
             };
             if (!std.mem.eql(u8, nested_base.object, "this")) return null;
             if (env.lookup(nested_base.property) != null) return null;
+            if ((self.prop_array_depths.get(nested_base.property) orelse 2) != levels) return null;
             return self.prop_leaf_types.get(nested_base.property);
         }
         const base = switch (ia.object) {
@@ -2388,11 +2526,18 @@ const TypeChecker = struct {
     // Call expression type checking (direct calls)
     // ------------------------------------------------------------------
 
+    fn refuseSuperInMethod(self: *TypeChecker) void {
+        const m = self.current_method orelse return;
+        self.addError("super() is only valid in a constructor; method '{s}' calls it. In a method its arguments " ++
+            "would be evaluated and dropped. Remove the call", .{m.name});
+    }
+
     fn checkCallExpr(self: *TypeChecker, call: *const types.CallExpr, env: *TypeEnv) RunarType {
         const name = call.callee;
 
         // super() call
         if (std.mem.eql(u8, name, "super")) {
+            self.refuseSuperInMethod();
             for (call.args) |arg| _ = self.inferExprType(arg, env);
             return .void;
         }
@@ -2410,6 +2555,19 @@ const TypeChecker = struct {
                 if (std.mem.eql(u8, call.asm_return_type, "ByteString")) return .byte_string;
             }
             return .void;
+        }
+
+        // F-0029: a bare call that lowering would hand to a private method named
+        // exactly like a built-in (same argument count, not an intrinsic
+        // lowering takes first) would replace the built-in, so refuse it. A count
+        // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+        // own method and stays legal.
+        if (builtin_arity.isBuiltinName(name) and !locktime_domain.lowersAsIntrinsic(name, call.args)) {
+            for (self.contract.methods) |m| {
+                if (m.is_public or !std.mem.eql(u8, m.name, name) or m.params.len != call.args.len) continue;
+                self.addError("Private method '{s}' is named like a built-in function, so the call to '{s}' is ambiguous; rename the method.", .{ name, name });
+                break;
+            }
         }
 
         // Builtin function
@@ -2557,10 +2715,9 @@ const TypeChecker = struct {
                 const arg_type = self.inferExprType(arg, env);
                 if (i >= slots.items.len) continue;
                 const slot = slots.items[i];
-                // `.unknown` marks a leaf of a FixedArray nested deeper than
-                // two levels, whose scalar type this tier's AST does not
-                // record (F-0467: a two-level grid's slots now carry the
-                // parser-recorded `fixed_array_leaf` and are checked). The
+                // `.unknown` marks a slot whose scalar type is not a Rúnar
+                // type (every nested FixedArray leaf carries the
+                // parser-recorded `fixed_array_leaf`, F-0467 / F-0210). The
                 // ARITY is still checked for those slots — that is the part
                 // that decides how many values the continuation commits to —
                 // and only the per-slot type check is skipped, deliberately,
@@ -2654,7 +2811,7 @@ const TypeChecker = struct {
     }
 
     fn checkMethodCallExpr(self: *TypeChecker, mc: *const types.MethodCall, env: *TypeEnv) RunarType {
-        const is_this = std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self");
+        const is_this = std.mem.eql(u8, mc.object, "this");
         const is_stateful_ctx = self.stateful_ctx_params.get(mc.object) != null;
 
         if (is_this or is_stateful_ctx) {
@@ -2712,6 +2869,13 @@ const TypeChecker = struct {
             return .unknown;
         }
 
+        // `super().__init__(...)` on `.runar.py`
+        if (self.current_method != null and std.mem.eql(u8, mc.object, "super") and std.mem.eql(u8, mc.method, "constructor")) {
+            self.refuseSuperInMethod();
+            for (mc.args) |arg| _ = self.inferExprType(arg, env);
+            return .void;
+        }
+
         // Not this.method — reject
         self.addError("unknown function '{s}.{s}' -- only Runar built-in functions and contract methods are allowed", .{ mc.object, mc.method });
         for (mc.args) |arg| _ = self.inferExprType(arg, env);
@@ -2734,16 +2898,18 @@ const TypeChecker = struct {
                     self.addError("assert() condition must be boolean, got '{s}'", .{types.runarTypeToString(cond_type)});
                 }
             }
-            if (args.len >= 2) _ = self.inferExprType(args[1], env);
+            if (args.len >= 2) {
+                _ = self.inferExprType(args[1], env);
+                // F-0484: the message is not compiled, so a check written here would be lost.
+                if (args[1] != .literal_bytes) self.addError("assert() message must be a string literal", .{});
+            }
             return func_sig.return_type;
         }
 
         // checkMultiSig special case: arity 2, with arrays of Sig and
-        // PubKey. Zig's RunarType enum does not represent array types,
-        // so we walk literal array elements directly. 2026-04-30 audit
-        // finding F5: previously this branch only inferred types and
-        // skipped subtype validation, so `checkMultiSig([1n], [2n])`
-        // compiled cleanly.
+        // PubKey. An argument's type is its array type, whether it is written
+        // here or bound to a local first. A FixedArray property is refused
+        // here: this tier does not type its element.
         if (std.mem.eql(u8, func_name, "checkMultiSig")) {
             if (args.len != 2) {
                 self.addError("checkMultiSig() expects 2 arguments, got {d}", .{args.len});
@@ -2752,36 +2918,14 @@ const TypeChecker = struct {
                 return func_sig.return_type;
             }
             const expected: [2]RunarType = .{ .sig, .pub_key };
-            const labels: [2][]const u8 = .{ "Sig", "PubKey" };
             for (args, 0..) |arg, i| {
-                switch (arg) {
-                    .array_literal => |elems| {
-                        for (elems) |elem| {
-                            const elem_type = self.inferExprType(elem, env);
-                            if (!isSubtype(elem_type, expected[i]) and elem_type != .unknown) {
-                                self.addError(
-                                    "argument {d} of checkMultiSig(): expected '{s}[]', got element of type '{s}'",
-                                    .{ i + 1, labels[i], types.runarTypeToString(elem_type) },
-                                );
-                            }
-                        }
-                    },
-                    else => {
-                        // Non-literal array (e.g. an identifier bound to
-                        // an array literal, which infers as `.unknown`
-                        // without first-class array types). F-0129: any
-                        // argument that infers to a known scalar type is
-                        // not an array at all and is refused here, as the
-                        // peer tiers refuse it, rather than reaching stack
-                        // lowering.
-                        const arg_type = self.inferExprType(arg, env);
-                        if (arg_type != .unknown) {
-                            self.addError(
-                                "argument {d} of checkMultiSig(): expected '{s}[]', got '{s}'",
-                                .{ i + 1, labels[i], types.runarTypeToString(arg_type) },
-                            );
-                        }
-                    },
+                const arg_type = self.inferExprType(arg, env);
+                const want = RunarType.arrayOf(expected[i]);
+                if (arg_type == .fixed_array or !isSubtype(arg_type, want)) {
+                    self.addError(
+                        "argument {d} of checkMultiSig(): expected '{s}', got '{s}'",
+                        .{ i + 1, types.runarTypeToString(want), types.runarTypeToString(arg_type) },
+                    );
                 }
             }
             self.checkAffineConsumption(func_name, args, arg_locs, env);
@@ -4459,6 +4603,7 @@ fn n019ArrayElementIncrementContract(alloc: Allocator) !ContractNode {
         .readonly = false,
         .fixed_array_length = 3,
         .fixed_array_element = .bigint,
+        .fixed_array_depth = 1,
     };
 
     return .{

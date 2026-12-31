@@ -15,6 +15,7 @@
 
 import { PrivateKey, PublicKey, Signature, TransactionSignature } from '@bsv/sdk';
 import { isStrictDerSignature } from 'runar-sdk';
+import { TEST_KEYS } from '../test-keys.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -46,7 +47,26 @@ export const TEST_MESSAGE_DIGEST =
 export function signTestMessage(privKeyHex: string): string {
   const pk = PrivateKey.fromHex(privKeyHex);
   const sig = pk.sign(TEST_MESSAGE);
-  return sig.toDER('hex') as string;
+  const der = sig.toDER('hex') as string;
+  signers.set(der, privKeyHex);
+  return der;
+}
+
+/** DER test signature -> the private key that made it. */
+const signers = new Map<string, string>(TEST_KEYS.map((k) => [k.testSig, k.privKey]));
+
+/**
+ * F-0214: the key behind a signature from {@link signTestMessage} or a
+ * `TEST_KEYS` testSig, so the script leg of `TestContract.call` can make the
+ * same key's signature over the spending transaction. `sigHashType` is the
+ * trailing byte, when the signature carries one. `undefined` for any other bytes.
+ */
+export function privKeyOfTestSignature(sigHex: string): { privKey: string; sigHashType?: number } | undefined {
+  const hex = sigHex.toLowerCase();
+  const bare = signers.get(hex);
+  if (bare !== undefined) return { privKey: bare };
+  const withType = signers.get(hex.slice(0, -2));
+  return withType === undefined ? undefined : { privKey: withType, sigHashType: parseInt(hex.slice(-2), 16) };
 }
 
 /**
@@ -73,7 +93,7 @@ export function pubKeyFromPrivKey(privKeyHex: string): string {
  *
  * @param sigBytes - DER-encoded signature bytes (with optional trailing sighash byte)
  * @param pubKeyBytes - Compressed or uncompressed public key bytes
- * @returns true if the signature is valid
+ * @returns true if the signature is valid; a high S is refused, as OP_CHECKSIG does (F-0137)
  */
 export function verifyTestMessageSig(
   sigBytes: Uint8Array,
@@ -82,7 +102,7 @@ export function verifyTestMessageSig(
   try {
     const pubKey = ecPublicKeyFromBytes(pubKeyBytes);
     const sig = parseDERSignature(sigBytes);
-    if (!sig) return false;
+    if (!sig || !isLowS(sig)) return false;
     return pubKey.verify(TEST_MESSAGE, sig);
   } catch {
     return false;
@@ -116,7 +136,7 @@ export function checkSigEncodingError(
     const der = derBody(sigBytes);
     if (!isStrictDerSignature(der)) return 'the signature is not strict DER';
     const sig = Signature.fromDER(der);
-    if (!new TransactionSignature(sig.r, sig.s, 0).hasLowS()) {
+    if (!isLowS(sig)) {
       return 'the signature does not have a low S value';
     }
   }
@@ -176,6 +196,11 @@ function parseDERSignature(bytes: Uint8Array): InstanceType<typeof Signature> | 
   // alone accepts an unpadded high-bit INTEGER.
   if (!isStrictDerSignature(derBytes)) return null;
   return Signature.fromDER(derBytes);
+}
+
+/** BIP62's low-S rule for secp256k1. */
+function isLowS(sig: InstanceType<typeof Signature>): boolean {
+  return new TransactionSignature(sig.r, sig.s, 0).hasLowS();
 }
 
 /** The DER part of a signature: `bytes` with a trailing sighash byte, if any, removed. */

@@ -24,11 +24,10 @@
  * consumer (TestBN254G1_Adversarial_GnarkVectors).
  *
  * Deliberately NOT in either file:
- *   - any O operand to add (O + O, O + Q, Q + O: F-0084, a deferred user
- *     decision). For Q != O the native Bn254G1Add answers Q while the compiled
- *     script returns an off-curve value; O + O agrees today only because the
- *     script's Fermat inverse gives inv(0) = 0. A vector here would encode one
- *     branch of that decision.
+ *   - any O operand to add (O + O, O + Q, Q + O). They were left out while
+ *     F-0084 was undecided. It is fixed: the native Bn254G1Add and the compiled
+ *     script both answer the other operand, executed in
+ *     compilers/go/codegen/f0063_bn254_point_gates_test.go.
  *   - Non-canonical encodings such as (1 + p, 2). The script's R-141 gate
  *     rejects them; the native Bn254G1OnCurve reduces mod p and accepts. Same
  *     reason: reported as a finding, not vectored.
@@ -171,11 +170,10 @@ describe('F-0111: bn254_g1_adversarial.json carries identity and off-curve cases
     expect(neg.some((v) => isWide(v.ax)), 'wide P + (-P)').toBe(true);
   });
 
-  it('no add has an O operand (O + O, O + Q, Q + O all wait on F-0084)', () => {
-    // F-0084 is an undecided user choice between identity handling in the
-    // script and refusing O operands in the mock. Any O-operand vector pins
-    // one branch of it (O + O only "works" in the script via inv(0) = 0), so
-    // none is checked in until that decision is made.
+  it('no add has an O operand (O + O, O + Q, Q + O are executed in the F-0084 tests)', () => {
+    // These were left out while F-0084 was undecided. The script now answers
+    // the other operand, and f0063_bn254_point_gates_test.go executes that.
+    // Remove this test when O-operand vectors are generated.
     const withO = vecs.filter((v) => v.op === 'add' && (isO(v.ax, v.ay) || isO(v.bx, v.by)));
     expect(withO.map((v) => v.description)).toEqual([]);
   });

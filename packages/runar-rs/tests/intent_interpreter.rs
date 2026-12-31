@@ -349,12 +349,12 @@ fn intent_current_block_height_success() {
     let mut state: HashMap<String, SdkValue> = HashMap::new();
     state.insert("count".to_string(), SdkValue::Int(0));
     let constructor_args = vec![
-        SdkValue::Int(1_000_000), // deadline
+        SdkValue::Int(100), // deadline
         SdkValue::Int(0),         // count
     ];
 
     let mut witness = IntentWitnessContext::new();
-    witness.set_mock_preimage_field("locktime", 500_000);
+    witness.set_mock_preimage_field("locktime", 999_999);
 
     let res = execute_with_witness(
         &anf,
@@ -369,17 +369,17 @@ fn intent_current_block_height_success() {
 }
 
 #[test]
-fn intent_current_block_height_too_late_asserts() {
+fn intent_current_block_height_too_early_asserts() {
     let anf = conformance_ir("intent-current-block-height");
     let mut state: HashMap<String, SdkValue> = HashMap::new();
     state.insert("count".to_string(), SdkValue::Int(0));
     let constructor_args = vec![
-        SdkValue::Int(100), // deadline
+        SdkValue::Int(1_000_000), // deadline
         SdkValue::Int(0),
     ];
 
     let mut witness = IntentWitnessContext::new();
-    witness.set_mock_preimage_field("locktime", 999_999);
+    witness.set_mock_preimage_field("locktime", 500_000);
 
     let err = execute_with_witness(
         &anf,
@@ -389,7 +389,7 @@ fn intent_current_block_height_too_late_asserts() {
         &constructor_args,
         &witness,
     )
-    .expect_err("expected locktime > deadline assertion");
+    .expect_err("expected locktime < deadline assertion");
     match err {
         IntentInterpreterError::Assertion(_) => {}
         other => panic!("expected Assertion, got {:?}", other),

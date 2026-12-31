@@ -90,6 +90,7 @@ describe('H3 (#118): oversized feeUtxo burn warning', () => {
       terminalOutputs: [{ scriptHex: PAYOUT, satoshis: CONTRACT_SATS }],
       feeUtxo,
       fundingSigner,
+      allowHighFee: true, // F-0071: without it this fee is refused
     });
 
     expect(burnWarned(warn)).toBe(true);

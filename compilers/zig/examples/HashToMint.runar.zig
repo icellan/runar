@@ -92,19 +92,26 @@ pub const HashToMint = struct {
 
         // Deduct reward
         runar.assert(self.supply >= self.reward);
-        const rest = self.supply - self.reward;
 
-        // Covenant continuation: a non-final mint carries the remaining supply
-        // on (addOutput's value IS the new state); the final mint (rest == 0)
-        // writes no state and ends the covenant. Writing self.supply before the
-        // branch would drop that write on the final path, which every compiler
-        // refuses (D18).
-        if (rest > 0) {
-            self.addOutput(1, rest);
-        }
+        // Covenant continuation: the compiler re-creates the contract with the
+        // remaining supply and at least its input value. The continuation also
+        // carries the hash of the spent outpoint, so one reward output can never
+        // serve two mints in one transaction. A raw reward output beside no
+        // continuation, as on a final mint that ends the covenant, names no
+        // input, and every compiler refuses it (F-0163). So the final mint
+        // leaves a covenant with supply 0, which no further mint can spend and
+        // sweep() releases.
+        self.supply = self.supply - self.reward;
 
         // Reward inscription + P2PKH (covenant enforced via hashOutputs)
         const p2pkh = runar.cat(runar.cat(runar.hexToBytes("76a914"), reward_pkh), runar.hexToBytes("88ac"));
-        self.addRawOutput(1, runar.cat(self.reward_inscription, p2pkh));
+        self.addDataOutput(1, runar.cat(self.reward_inscription, p2pkh));
+    }
+
+    // Releases the satoshis the covenant holds once no mint is left. It checks no
+    // signature and declares no outputs, so whoever spends it first takes them.
+    // They are the deploy deposit, not tokens: keep the deposit small.
+    pub fn sweep(self: *HashToMint) void {
+        runar.assert(self.supply < self.reward);
     }
 };

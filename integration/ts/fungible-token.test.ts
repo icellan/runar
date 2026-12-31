@@ -19,7 +19,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 /**
  * Build allPrevouts hex from a list of outpoints (txid + outputIndex).
@@ -156,9 +156,9 @@ describe('FungibleToken', () => {
     const { signer: wrongSigner } = await createFundedWallet(provider);
 
     // Auto-compute state, but wrong signer → checkSig fails on-chain
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: wrongSigner, good: ownerSigner }, (signer) =>
       contract.call(
-        'send', [null, recipient.pubKeyHex, 1n], provider, wrongSigner,
+        'send', [null, recipient.pubKeyHex, 1n], provider, signer,
       ),
     );
   });
@@ -232,21 +232,22 @@ describe('FungibleToken', () => {
     const contract2 = new RunarContract(artifact, [pubKeyHex, 600n, 0n, tokenIdHex]);
     await contract2.deploy(provider, signer, {});
 
-    // Attacker lies: input 0 claims otherBalance=1600, input 1 claims otherBalance=1400
-    // Output would have balance=400, mergeBalance=1600 from input 0
-    // But input 1 would produce balance=1400, mergeBalance=600
-    // These don't match → hashOutputs mismatch → rejected on-chain
+    // Each input claims the other's balance; the honest claims are 600 and 400.
+    // The claimed output agrees with input 0's args, so hashOutputs matches there.
+    // Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+    // on both inputs, and hashOutputs on input 1, which builds a different output.
+    // Neither can be isolated with two token inputs.
     const utxo2 = contract2.getUtxo()!;
     const parent1 = await provider.getRawTransaction(contract1.getUtxo()!.txid);
     const parent2 = await provider.getRawTransaction(utxo2.txid);
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 1600n, good: 600n }, (claimed) =>
       contract1.call(
-        'merge', [null, 1600n, null, parent2, 1n], provider, signer,
+        'merge', [null, claimed, null, parent2, 1n], provider, signer,
         {
           additionalContractInputs: [utxo2],
-          additionalContractInputArgs: [[null, 1400n, null, parent1, 1n]],
+          additionalContractInputArgs: [[null, claimed - 200n, null, parent1, 1n]],
           outputs: [
-            { satoshis: 1, state: { owner: pubKeyHex, balance: 400n, mergeBalance: 1600n } },
+            { satoshis: 1, state: { owner: pubKeyHex, balance: 400n, mergeBalance: claimed } },
           ],
         },
       ),
@@ -265,18 +266,22 @@ describe('FungibleToken', () => {
     const contract2 = new RunarContract(artifact, [pubKeyHex, 600n, 0n, tokenIdHex]);
     await contract2.deploy(provider, signer, {});
 
-    // Attacker passes otherBalance=-1 for input 1 — fails assert(otherBalance >= 0)
+    // Each input claims the other's balance; the honest claims are 600 and 400.
+    // Three checks refuse the lie, and none can be isolated with two token inputs:
+    // assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+    // input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+    // is decoded as unsigned, so a negative claim always fails the first check too.
     const utxo2 = contract2.getUtxo()!;
     const parent1 = await provider.getRawTransaction(contract1.getUtxo()!.txid);
     const parent2 = await provider.getRawTransaction(utxo2.txid);
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 100n, good: 600n }, (claimed) =>
       contract1.call(
-        'merge', [null, 100n, null, parent2, 1n], provider, signer,
+        'merge', [null, claimed, null, parent2, 1n], provider, signer,
         {
           additionalContractInputs: [utxo2],
-          additionalContractInputArgs: [[null, -1n, null, parent1, 1n]],
+          additionalContractInputArgs: [[null, claimed - 200n, null, parent1, 1n]],
           outputs: [
-            { satoshis: 1, state: { owner: pubKeyHex, balance: 100n, mergeBalance: 400n } },
+            { satoshis: 1, state: { owner: pubKeyHex, balance: 400n, mergeBalance: claimed } },
           ],
         },
       ),
@@ -328,9 +333,9 @@ describe('FungibleToken', () => {
     const utxo2 = contract2.getUtxo()!;
     const parent1 = await provider.getRawTransaction(contract1.getUtxo()!.txid);
     const parent2 = await provider.getRawTransaction(utxo2.txid);
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: wrongSigner, good: ownerSigner }, (signer) =>
       contract1.call(
-        'merge', [null, 600n, null, parent2, 1n], provider, wrongSigner,
+        'merge', [null, 600n, null, parent2, 1n], provider, signer,
         {
           additionalContractInputs: [utxo2],
           additionalContractInputArgs: [[null, 400n, null, parent1, 1n]],
@@ -375,14 +380,14 @@ describe('FungibleToken', () => {
     const contract = new RunarContract(artifact, [pubKeyHex, 1000n, 0n, tokenIdHex]);
     await contract.deploy(provider, signer, {});
 
-    // Attacker claims bob gets 800 and alice keeps 500 = 1300 total (inflated from 1000)
-    await expectNodeRejected(provider, () =>
+    // Bob gets 800; alice keeping 500 makes 1300 (inflated from 1000).
+    await expectOnlyChangeRejected(provider, { bad: 500n, good: 200n }, (senderKeeps) =>
       contract.call(
         'transfer', [null, recipient.pubKeyHex, 800n, 1n], provider, signer,
         {
           outputs: [
             { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: 800n, mergeBalance: 0n } },
-            { satoshis: 1, state: { owner: pubKeyHex, balance: 500n, mergeBalance: 0n } },
+            { satoshis: 1, state: { owner: pubKeyHex, balance: senderKeeps, mergeBalance: 0n } },
           ],
         },
       ),
@@ -399,14 +404,14 @@ describe('FungibleToken', () => {
     const contract = new RunarContract(artifact, [pubKeyHex, 1000n, 0n, tokenIdHex]);
     await contract.deploy(provider, signer, {});
 
-    // Attacker claims bob gets 300 and alice keeps 200 = 500 total (deflated from 1000)
-    await expectNodeRejected(provider, () =>
+    // Bob gets 300; alice keeping 200 makes 500 (deflated from 1000).
+    await expectOnlyChangeRejected(provider, { bad: 200n, good: 700n }, (senderKeeps) =>
       contract.call(
         'transfer', [null, recipient.pubKeyHex, 300n, 1n], provider, signer,
         {
           outputs: [
             { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: 300n, mergeBalance: 0n } },
-            { satoshis: 1, state: { owner: pubKeyHex, balance: 200n, mergeBalance: 0n } },
+            { satoshis: 1, state: { owner: pubKeyHex, balance: senderKeeps, mergeBalance: 0n } },
           ],
         },
       ),
@@ -424,13 +429,13 @@ describe('FungibleToken', () => {
     await contract.deploy(provider, signer, {});
 
     // Zero amount should fail assert(amount > 0)
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 0n, good: 1n }, (amount) =>
       contract.call(
-        'transfer', [null, recipient.pubKeyHex, 0n, 1n], provider, signer,
+        'transfer', [null, recipient.pubKeyHex, amount, 1n], provider, signer,
         {
           outputs: [
-            { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: 0n, mergeBalance: 0n } },
-            { satoshis: 1, state: { owner: pubKeyHex, balance: 1000n, mergeBalance: 0n } },
+            { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: amount, mergeBalance: 0n } },
+            { satoshis: 1, state: { owner: pubKeyHex, balance: 1000n - amount, mergeBalance: 0n } },
           ],
         },
       ),
@@ -448,12 +453,12 @@ describe('FungibleToken', () => {
     await contract.deploy(provider, signer, {});
 
     // Amount exceeds balance — should fail assert(amount <= totalBalance)
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 1001n, good: 1000n }, (amount) =>
       contract.call(
-        'transfer', [null, recipient.pubKeyHex, 2000n, 1n], provider, signer,
+        'transfer', [null, recipient.pubKeyHex, amount, 1n], provider, signer,
         {
           outputs: [
-            { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: 2000n, mergeBalance: 0n } },
+            { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: amount, mergeBalance: 0n } },
           ],
         },
       ),
@@ -471,8 +476,8 @@ describe('FungibleToken', () => {
     const contract = new RunarContract(artifact, [ownerPubKey, 1000n, 0n, tokenIdHex]);
     await contract.deploy(provider, ownerSigner, {});
 
-    await expectNodeRejected(provider, () =>
-      contract.call('transfer', [null, recipient.pubKeyHex, 300n, 1n], provider, wrongSigner, {
+    await expectOnlyChangeRejected(provider, { bad: wrongSigner, good: ownerSigner }, (signer) =>
+      contract.call('transfer', [null, recipient.pubKeyHex, 300n, 1n], provider, signer, {
         outputs: [
           { satoshis: 1, state: { owner: recipient.pubKeyHex, balance: 300n, mergeBalance: 0n } },
           { satoshis: 1, state: { owner: ownerPubKey, balance: 700n, mergeBalance: 0n } },

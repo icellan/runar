@@ -8,13 +8,20 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import runar.compiler.canonical.Jcs;
 import runar.compiler.frontend.ParserDispatch;
+import runar.compiler.ir.anf.AnfBinding;
 import runar.compiler.ir.anf.AnfMethod;
 import runar.compiler.ir.anf.AnfProgram;
+import runar.compiler.ir.anf.AnfValue;
+import runar.compiler.ir.anf.If;
+import runar.compiler.ir.anf.Loop;
 import runar.compiler.ir.ast.ContractNode;
+import runar.compiler.ir.ast.SourceLocation;
 import runar.compiler.ir.stack.StackProgram;
 import runar.compiler.passes.AnfLoader;
 import runar.compiler.passes.AnfLower;
@@ -221,7 +228,7 @@ public final class Cli {
         }
 
         try {
-            // D25: a 'bind' contract gains its hidden spent-outpoint state
+            // D25: a bound contract gains its hidden spent-outpoint state
             // field here (after typecheck, so user-facing arity rules never see
             // it), and a mutate-only contract's continuation methods their
             // effective SINGLE sighash. See ContinuationBinding.
@@ -257,7 +264,7 @@ public final class Cli {
         // Pass 4.5:  general ANF cleanup (always on, matches Python pipeline).
         PassLocation.clear();
         try {
-            anf = optimizeAnf(anf, parsed.disableConstantFolding);
+            anf = withSourceNames(optimizeAnf(anf, parsed.disableConstantFolding), Cli::sourceFileName);
         } catch (RuntimeException e) {
             err.println("runar-java: "
                 + PassLocation.formatAt("anf-optimize error: " + e.getMessage(), PassLocation.take()));
@@ -333,25 +340,66 @@ public final class Cli {
      * created on demand. Returns 0 on success, non-zero on failure.
      */
     /**
-     * GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-     * goldens stay stable across worktree paths and developer machines. Walks
-     * up from the source file looking for {@code pnpm-workspace.yaml} (the
-     * canonical repo root marker); falls back to the basename if no marker is
-     * found. Strings that aren't absolute paths are returned unchanged.
+     * The name an artifact or IR gives its source file: POSIX, never absolute, and
+     * never climbing out of the project, so it is the same on every machine
+     * (GAP-011, F-0445). Relative to the nearest directory above the source with a
+     * pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+     * either: the path as typed when it is relative and stays below the working
+     * directory, else the file name.
      */
-    static String repoRelativeFileName(String srcPath) {
-        if (srcPath == null || srcPath.isEmpty()) return srcPath;
-        Path p = Path.of(srcPath);
-        if (!p.isAbsolute()) return srcPath;
-        Path dir = p.getParent();
-        while (dir != null) {
+    static String sourceFileName(String typed) {
+        Path path = Path.of(typed);
+        Path abs = path.toAbsolutePath().normalize();
+        Path project = null;
+        for (Path dir = abs.getParent(); dir != null; dir = dir.getParent()) {
             if (Files.exists(dir.resolve("pnpm-workspace.yaml"))) {
-                String rel = dir.relativize(p).toString();
-                return rel.replace(java.io.File.separatorChar, '/');
+                project = dir;
+                break;
             }
-            dir = dir.getParent();
+            if (project == null && (Files.exists(dir.resolve("package.json")) || Files.exists(dir.resolve(".git")))) {
+                project = dir;
+            }
         }
-        return p.getFileName() == null ? srcPath : p.getFileName().toString();
+        Path name = abs.getFileName();
+        if (project != null) name = project.relativize(abs);
+        else if (!path.isAbsolute() && !path.normalize().startsWith("..")) name = path.normalize();
+        return name.toString().replace(java.io.File.separatorChar, '/');
+    }
+
+    /** The name of a source path found in an IR. A relative one already is a name. */
+    static String repoRelativeFileName(String srcPath) {
+        if (srcPath == null || srcPath.isEmpty() || !Path.of(srcPath).isAbsolute()) return srcPath;
+        return sourceFileName(srcPath);
+    }
+
+    /** {@code anf} with {@code name} applied to the file of every source location. */
+    private static AnfProgram withSourceNames(AnfProgram anf, UnaryOperator<String> name) {
+        Map<String, String> seen = new HashMap<>();
+        UnaryOperator<String> cached = file -> seen.computeIfAbsent(file, name);
+        List<AnfMethod> methods = new ArrayList<>();
+        for (AnfMethod m : anf.methods()) methods.add(m.withBody(withSourceNames(m.body(), cached)));
+        return anf.withMethods(methods);
+    }
+
+    private static List<AnfBinding> withSourceNames(List<AnfBinding> body, UnaryOperator<String> name) {
+        if (body == null) return null;
+        List<AnfBinding> out = new ArrayList<>(body.size());
+        for (AnfBinding b : body) {
+            AnfValue v = b.value();
+            if (v instanceof If i) {
+                v = new If(i.cond(), withSourceNames(i.thenBranch(), name),
+                    withSourceNames(i.elseBranch(), name), i.results());
+            } else if (v instanceof Loop l) {
+                v = new Loop(l.count(), withSourceNames(l.body(), name), l.iterVar(), l.start(), l.step());
+            }
+            SourceLocation loc = b.sourceLoc();
+            if (loc != null) {
+                loc = new SourceLocation(
+                    name.apply(loc.file()), loc.line(), loc.column());
+            }
+            out.add(new AnfBinding(b.name(), v, loc));
+        }
+        return out;
     }
 
     private int writeSourceMap(AnfProgram anf, String path) {
@@ -429,6 +477,7 @@ public final class Cli {
             // F-0409 S3: a private method's parameter named like a property.
             IrRefScope.checkHelperParamNames(anf.properties(), anf.methods());
             IrRefScope.checkRefScope(anf.methods());
+            IrRefScope.checkMethodCallObjects(anf.properties(), anf.methods());
         } catch (RuntimeException e) {
             err.println("runar-java: ir validation error: " + e.getMessage());
             return 65;
@@ -474,6 +523,8 @@ public final class Cli {
             // first (lowerChecked), keeping lowering's own refusals ahead.
             try {
                 IrRefScope.checkUniquePropertyNames(anf.properties());
+                IrRefScope.checkLocalNames(anf.properties(), anf.methods());
+                IrRefScope.checkIfResults(anf.properties(), anf.methods());
             } catch (RuntimeException e) {
                 err.println("runar-java: ir validation error: " + e.getMessage());
                 return 65;
@@ -739,6 +790,33 @@ public final class Cli {
                 appendJoined(b, entries);
                 b.append("],\n");
             }
+            // F-0204: which part of the locking script each Sig /
+            // SigHashPreimage param is checked against, omitted when empty.
+            ScriptCodeParams.Result scriptCode =
+                ScriptCodeParams.compute(anf, emit.codeSeparatorIndices().size());
+            if (!scriptCode.params().isEmpty()) {
+                List<String> entries = new ArrayList<>();
+                for (ScriptCodeParams.Entry e : scriptCode.params()) {
+                    entries.add("{\"method\": " + jsonString(e.method())
+                        + ", \"param\": " + jsonString(e.param())
+                        + ", \"separator\": " + e.separator() + "}");
+                }
+                b.append("  \"scriptCodeParams\": [");
+                appendJoined(b, entries);
+                b.append("],\n");
+            }
+            // F-0204: which Sig params one path checks together, omitted when empty.
+            if (!scriptCode.paths().isEmpty()) {
+                List<String> entries = new ArrayList<>();
+                for (ScriptCodeParams.Path p : scriptCode.paths()) {
+                    List<String> names = p.params().stream().map(Cli::jsonString).toList();
+                    entries.add("{\"method\": " + jsonString(p.method())
+                        + ", \"params\": [" + String.join(", ", names) + "]}");
+                }
+                b.append("  \"scriptCodePaths\": [");
+                appendJoined(b, entries);
+                b.append("],\n");
+            }
             // N-152: opcode-to-source mappings, omitted when empty (matches Go).
             // sourceFile is repo-relative POSIX, as in the --emit-source-map file.
             if (!noSourceMap && !emit.sourceMap().isEmpty()) {
@@ -757,7 +835,7 @@ public final class Cli {
             // Stateful artifacts always carry the ANF so the SDK can auto-compute
             // state transitions without a hand-written newState (matches Go).
             if (isStateful) {
-                b.append(",\n  \"anf\": ").append(Jcs.stringify(anf));
+                b.append(",\n  \"anf\": ").append(Jcs.stringify(withSourceNames(anf, Cli::repoRelativeFileName)));
             }
             if (verifyLean) {
                 String certJson = LeanVerifier.verify(anf, emit.scriptHex(), disableConstantFolding, verifyLeanDirect);
@@ -783,7 +861,7 @@ public final class Cli {
     }
 
     /** Artifact schema version. Matches the Go tier's {@code schemaVersion}. */
-    private static final String SCHEMA_VERSION = "runar-v1.0.0-rc.1";
+    private static final String SCHEMA_VERSION = "runar-v" + Version.VALUE;
 
     private static boolean hasParam(AnfMethod m, String name) {
         for (var p : m.params()) {
@@ -849,10 +927,18 @@ public final class Cli {
         return anf;
     }
 
-    /** StackLower.run, then F-0164 S1 when the program came from {@code --ir}. */
+    /** StackLower.run, then F-0164 S1, F-0408 and F-0987 when the program came from {@code --ir}. */
     private StackProgram lowerChecked(AnfProgram anf) {
         StackProgram stack = StackLower.run(anf);
-        if (irInput) IrRefScope.checkUniquePropertyNames(anf.properties());
+        if (irInput) {
+            IrRefScope.checkUniquePropertyNames(anf.properties());
+            StackLower.checkIrPubKeyWidthGates(anf);
+            // F-0987: no local stands in for a property.
+            IrRefScope.checkLocalNames(anf.properties(), anf.methods());
+            IrRefScope.checkMethodCallObjects(anf.properties(), anf.methods());
+            // S5: no property write is missing from its if's results.
+            IrRefScope.checkIfResults(anf.properties(), anf.methods());
+        }
         return stack;
     }
 
@@ -879,7 +965,7 @@ public final class Cli {
         stream.println();
         stream.println("Options:");
         stream.println("  --source <path>              source file (.runar.{ts,sol,move,py,go,rs,zig,rb,java})");
-        stream.println("  --ir <path>                  pre-generated ANF JSON");
+        stream.println("  --ir <path>                  pre-generated ANF JSON; trusted input only: the checks on it do not catch every unsafe program");
         stream.println("  --parse-only                 run passes 1-2 only and print \"parser ok\"");
         stream.println("  --emit-ir                    emit canonical ANF JSON on stdout");
         stream.println("  --emit-ir-to <path>          write canonical ANF JSON to <path> and keep compiling");
@@ -1003,7 +1089,7 @@ public final class Cli {
             if (terminalError != null) {
                 throw new RuntimeException(terminalError);
             }
-            anf = optimizeAnf(anf, req.disableConstantFolding);
+            anf = withSourceNames(optimizeAnf(anf, req.disableConstantFolding), Cli::sourceFileName);
 
             String irJson = req.emitIr || (!req.hex && !req.emitIr) ? Jcs.stringify(anf) : "";
             String hexStr = "";

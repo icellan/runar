@@ -67,7 +67,9 @@ func ExpandFixedArrays(contract *ContractNode) ExpandFixedArraysResult {
 		return ExpandFixedArraysResult{Contract: contract, Errors: ctx.errors}
 	}
 
+	ctx.inConstructor = true
 	newCtor := ctx.rewriteMethod(contract.Constructor)
+	ctx.inConstructor = false
 	newMethods := make([]MethodNode, len(contract.Methods))
 	for i, m := range contract.Methods {
 		newMethods[i] = ctx.rewriteMethod(m)
@@ -115,6 +117,9 @@ type expandContext struct {
 	// tempCounter is a monotonic counter used to mint fresh hoisted temp
 	// names (`__idx_0`, `__val_0`, …). Matches the TS pass exactly.
 	tempCounter int
+
+	// inConstructor is true while the constructor body is being rewritten.
+	inConstructor bool
 
 	// N-048: evaluation-order state for the statement being rewritten. A
 	// computed index is hoisted to a `const __idx_K` in front of its whole
@@ -571,6 +576,17 @@ func (ctx *expandContext) rewriteAssignment(stmt AssignmentStmt) []Statement {
 		s.Target = newIdx
 		s.Value = newValue
 		return append(prelude, s)
+	}
+
+	// A write to the array itself (`this.a = <array>`) names a property that no
+	// longer exists after this pass. Out of a conditional it reached codegen and
+	// was dropped, together with the continuation when it was the method's only
+	// state write. The constructor body is not compiled, so it is left alone.
+	if pa, ok := stmt.Target.(PropertyAccessExpr); ok && !ctx.inConstructor {
+		if _, known := ctx.arrayMap[pa.Property]; known {
+			ctx.pushError(fmt.Sprintf("cannot reassign entire FixedArray property '%s' (only element writes are supported)", pa.Property), stmt.SourceLocation)
+			return []Statement{stmt}
+		}
 	}
 
 	// Statement-form dispatch for `target = this.board[i]` (target must be

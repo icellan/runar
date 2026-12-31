@@ -1,5 +1,10 @@
 const runar = @import("runar");
 
+// On-chain Tic-Tac-Toe. Same contract as examples/ts/tic-tac-toe/TicTacToe.runar.ts.
+//
+// No timeout: if a player stops playing, the pot stays locked until both
+// players sign cancel. For real money, add a deadline after which the waiting
+// player is paid.
 pub const TicTacToe = struct {
     pub const Contract = runar.StatefulSmartContract;
 
@@ -49,6 +54,9 @@ pub const TicTacToe = struct {
         runar.assert(self.status == 1);
         runar.assert(runar.checkSig(sig, player));
         self.assertCorrectPlayer(player);
+        // The ninth mark must go through moveAndWin or moveAndTie, which pay out. A full
+        // board leaves no legal move, so only cancel could free the pot.
+        runar.assert(self.countOccupied() < 8);
         self.placeMove(position);
 
         if (self.turn == 1) {

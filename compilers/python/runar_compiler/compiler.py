@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from runar_compiler.ir.types import ANFProgram, bigint_json_value
+from runar_compiler.ir.types import ANFProgram, bigint_json_value, initial_value_to_json
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT as _SIGHASH_DEFAULT
+from runar_compiler.script_code_params import script_code_params as _script_code_params
 # F-213: every source entry point runs with recursion headroom for a
 # MAX_SOURCE_NESTING-deep program (see input_limits.COMPILE_RECURSION_LIMIT).
 from runar_compiler.frontend.input_limits import recursion_headroom
@@ -147,6 +148,10 @@ class Artifact:
     # PQ-F1: constructor params passed directly as a post-quantum verifier's
     # public key: [{"index", "name", "scheme", "length"}]. None when empty.
     pq_pub_key_params: list | None = None
+    # F-0204: which part of the locking script each Sig / SigHashPreimage param
+    # is checked against: [{"method", "param", "separator"}]. None when empty.
+    script_code_params: list | None = None
+    script_code_paths: list | None = None
     # Lean 4 proof certificate attached by `--verify-lean` / `--verify-lean-direct`.
     lean_certificate: dict | None = None
 
@@ -325,7 +330,7 @@ def _expand_fixed_arrays(contract: Any) -> Any:
     """
     from runar_compiler.frontend.continuation_binding import inject_continuation_binding
     from runar_compiler.frontend.expand_fixed_arrays import expand_fixed_arrays
-    # D25: a 'bind' contract gains its hidden spent-outpoint state field here
+    # D25: a bound contract gains its hidden spent-outpoint state field here
     # (after typecheck, so user-facing arity rules never see it).
     result = expand_fixed_arrays(inject_continuation_binding(contract))
     return result.contract, result.errors
@@ -702,6 +707,18 @@ def _compile_from_program(
     constructor_args: dict[str, object] | None = None,
     ir_input: bool = False,
 ) -> Artifact:
+    if ir_input and not program.parent_class:
+        # F-0631: an inferred StatefulSmartContract is proven by its own nodes,
+        # so keep it. Without it a contract with no mutable property got an
+        # artifact with no parentClass, anf or isTerminal, and the SDK signed
+        # the wrong scriptCode. The other two inferred classes are guesses and
+        # stay absent.
+        from runar_compiler.ir.loader import _effective_parent_class
+
+        if _effective_parent_class(program) == "StatefulSmartContract":
+            program = copy.copy(program)
+            program.parent_class = "StatefulSmartContract"
+
     if constructor_args:
         program = copy.copy(program)
         program.properties = [copy.copy(p) for p in program.properties]
@@ -722,8 +739,19 @@ def _compile_from_program(
     # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
     # keeps its own message. S2 runs in the IR loader.
     if ir_input:
-        from runar_compiler.ir.ref_scope import assert_ir_unique_property_names
+        from runar_compiler.ir.ref_scope import (
+            assert_ir_if_results, assert_ir_local_names, assert_ir_method_call_objects,
+            assert_ir_unique_property_names,
+        )
         assert_ir_unique_property_names(program)
+        # F-0408: no PubKey parameter is copied while its width gate is left out.
+        from runar_compiler.codegen.stack import assert_ir_pubkey_width_gates
+        assert_ir_pubkey_width_gates(program)
+        # F-0987: no local stands in for a property.
+        assert_ir_local_names(program)
+        assert_ir_method_call_objects(program)
+        # S5: no property write is missing from its if's results.
+        assert_ir_if_results(program)
 
     # Peephole optimization -- runs on Stack IR before emission.
     for sm in stack_methods:
@@ -1228,6 +1256,9 @@ def _assemble_artifact(
         raw_script_spans=raw_script_spans if raw_script_spans else None,
         pq_pub_key_params=_pq_pub_key_params(program, [p.name for p in constructor_params]) or None,
     )
+    code_params, code_paths = _script_code_params(program, len(cs_indices or []))
+    art.script_code_params = code_params or None
+    art.script_code_paths = code_paths or None
 
     # Always include ANF IR for stateful contracts — the SDK uses it
     # to auto-compute state transitions without requiring manual newState.
@@ -1315,7 +1346,7 @@ def artifact_to_json(artifact: Artifact) -> str:
             if sf.ctor_param_index is not None:
                 sf_dict["ctorParamIndex"] = sf.ctor_param_index
             if sf.initial_value is not None:
-                sf_dict["initialValue"] = sf.initial_value
+                sf_dict["initialValue"] = initial_value_to_json(sf.initial_value)
             if sf.fixed_array:
                 sf_dict["fixedArray"] = {
                     "elementType": sf.fixed_array["elementType"],
@@ -1351,6 +1382,10 @@ def artifact_to_json(artifact: Artifact) -> str:
         ]
     if artifact.pq_pub_key_params:
         d["pqPubKeyParams"] = [dict(e) for e in artifact.pq_pub_key_params]
+    if artifact.script_code_params:
+        d["scriptCodeParams"] = [dict(e) for e in artifact.script_code_params]
+    if artifact.script_code_paths:
+        d["scriptCodePaths"] = [dict(e) for e in artifact.script_code_paths]
     d["buildTimestamp"] = artifact.build_timestamp
     if artifact.anf is not None:
         d["anf"] = _serialize_anf_program(artifact.anf)
@@ -1440,6 +1475,8 @@ def _serialize_anf_program(program: ANFProgram) -> dict[str, Any]:
             d["stateValues"] = v.state_values
         if v.script_bytes is not None:
             d["scriptBytes"] = v.script_bytes
+        if v.elements is not None:
+            d["elements"] = v.elements
         if v.kind == "raw_script":
             # Opaque opcode-byte span -- emit bytes + arities explicitly so
             # in_arity 0 / out_arity 0 survive the round-trip.
@@ -1461,7 +1498,7 @@ def _serialize_anf_program(program: ANFProgram) -> dict[str, Any]:
                 "name": p.name,
                 "type": p.type,
                 "readonly": p.readonly,
-                **({"initialValue": p.initial_value} if p.initial_value is not None else {}),
+                **({"initialValue": initial_value_to_json(p.initial_value)} if p.initial_value is not None else {}),
                 # N-095 / F-038: same wire key, same omit-when-empty rule as --emit-ir.
                 **({"syntheticArrayChain": [dict(c) for c in p.synthetic_array_chain]}
                    if p.synthetic_array_chain else {}),
@@ -1541,8 +1578,8 @@ class CompilationError(Exception):
 def _read_file(path: str) -> str:
     """Read a file as text, without newline translation (N-440).
 
-    A lone CR must reach the tokenizers as CR: a .runar.go backtick raw
-    literal discards it (Go spec), where universal newlines made it an LF.
+    A lone CR must reach the parsers as CR: every surface but .runar.py
+    refuses it (X-0007, F-0263), where universal newlines made it an LF.
     """
     with open(path, "r", encoding="utf-8", newline="") as f:
         return f.read()

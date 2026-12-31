@@ -125,7 +125,7 @@ import { injectContinuationBinding } from './passes/continuation-binding.js';
 import { lowerToANF } from './passes/04-anf-lower.js';
 import { assertIrPreimageRules, assertIrUniqueMethodNames } from './passes/ir-preimage-rules.js';
 import { assertIrSighashUsage } from './passes/ir-sighash-usage.js';
-import { lowerToStack, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
+import { lowerToStack, assertIrPubKeyWidthGates, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
 import { emit } from './passes/06-emit.js';
 import { optimizeStackIR } from './optimizer/peephole.js';
 import { optimizeEC } from './optimizer/anf-ec.js';
@@ -138,7 +138,7 @@ import { MAX_LOOP_COUNT } from './ir/index.js';
 import { assertRequiredIrFields } from './ir/anf-required-fields.js';
 import { assertSyntheticArrayChains } from './ir/synthetic-array-chain.js';
 import { assertRabinKeyProvenance } from './ir/rabin-key-provenance.js';
-import { assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
+import { assertIrIfResults, assertIrLocalNames, assertIrMethodCallObjects, assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
 import { builtinArityViolation } from './ir/builtin-arity.js';
 import { isReservedIrName, reservedNameMessage, isInjectedParamName } from './passes/reserved-names.js';
 import { assertIrContinuationBinding, assertIrStatefulScaffolding } from './passes/stateful-scaffold.js';
@@ -373,7 +373,7 @@ export function compile(source: string, options?: CompileOptions): CompileResult
   onProgress?.('Expanding fixed arrays', 28);
   let expandedContract: ContractNode;
   try {
-    // D25: a 'bind' contract gains its hidden spent-outpoint state field here
+    // D25: a bound contract gains its hidden spent-outpoint state field here
     // (after typecheck, so user-facing arity rules never see it).
     const expandResult = expandFixedArrays(injectContinuationBinding(parseResult.contract));
     for (const d of expandResult.errors) diagnostics.push(d);
@@ -652,6 +652,11 @@ export interface CompileFromANFResult {
  * ANF constant folding is NOT run here (see the note in the body);
  * `disableConstantFolding` is ignored.
  *
+ * The program is held to the rules `loadANFFromJSON` applies to an IR file, with
+ * the same diagnostics (F-0090). Of the two rules that read the JSON
+ * text, the byte limit does not apply and a fractional number is refused in
+ * other words.
+ *
  * Mirrors Go's `CompileFromIR`, Rust's `compile_from_ir`, Python's
  * `compile_from_ir_bytes`, and the corresponding entry points on the Zig,
  * Ruby, and Java tiers. Returns the locking-script hex and ASM only —
@@ -665,6 +670,12 @@ export function compileFromANF(
 ): CompileFromANFResult {
   const opts = options ?? {};
 
+  // F-0090: the loader's rules, so a program handed over as an object is
+  // refused as the same program read by loadANFFromJSON is. The nesting cap
+  // comes first because structuredClone recurses.
+  assertNestingDepth(program, InputLimits.MAX_NESTING);
+  assertNoFractions(program);
+
   // F-223: do not alias the caller's ANFProgram — constructor-arg baking
   // below writes `prop.initialValue` directly onto property objects, and
   // without a structural copy that mutates the caller's own `program`,
@@ -672,6 +683,11 @@ export function compileFromANF(
   // first call's baked values. structuredClone handles the bigint
   // `initialValue`s ANF properties carry (JSON.stringify would throw).
   const anf: ANFProgram = structuredClone(program);
+
+  assertRequiredIrFields(anf);
+  assertNoReservedIrNames(anf);
+  assertConstantsDecoded(anf);
+  assertIrValueRules(anf);
 
   // D15 / GK-BUG-015: a repeated method name is refused before anything looks
   // a method up by name (the source path's validator already refuses it).
@@ -774,6 +790,13 @@ export function compileFromANF(
   // F-0164 S1: unique property names, after lowering so a refusal lowering
   // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
   assertIrUniquePropertyNames(anf);
+  // F-0408: no PubKey parameter is copied while its width gate is left out.
+  assertIrPubKeyWidthGates(optimizedAnf);
+  // F-0987: no local stands in for a property.
+  assertIrLocalNames(optimizedAnf);
+  assertIrMethodCallObjects(optimizedAnf);
+  // S5: no property write is missing from its if's results.
+  assertIrIfResults(optimizedAnf);
   if (!opts.disablePeephole) {
     for (const method of stackProgram.methods) {
       method.ops = optimizeStackIR(method.ops);
@@ -1146,18 +1169,69 @@ export function loadANFFromJSON(json: string): ANFProgram {
   // N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
   assertNoReservedIrNames(program as ANFProgram);
   coerceNumericBigInts(program as ANFProgram);
+  assertIrValueRules(program as ANFProgram);
+  return program as ANFProgram;
+}
+
+/** The loader's rules on the decoded program. `compileFromANF` runs them too (F-0090). */
+function assertIrValueRules(program: ANFProgram): void {
   // N-133 / R-079 / R-163 (N-215): value rules the native loaders apply per binding.
-  assertBindingValueRules(program as ANFProgram);
-  assertLoopCountWithinBounds(program as ANFProgram);
-  assertAddOutputArity(program as ANFProgram);
-  assertSuperOnlyInConstructor(program as ANFProgram);
+  assertBindingValueRules(program);
+  assertLoopCountWithinBounds(program);
+  assertAddOutputArity(program);
+  assertSuperOnlyInConstructor(program);
   // N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
   // written (shared rule and diagnostic, 7 tiers).
-  assertSyntheticArrayChains(program as ANFProgram);
+  assertSyntheticArrayChains(program);
   // N-205: F-286's verifyRabinSig key provenance, and the write rule for a
   // mutable key property (shared rule and diagnostics, 7 tiers).
-  assertRabinKeyProvenance(program as ANFProgram);
-  return program as ANFProgram;
+  assertRabinKeyProvenance(program);
+}
+
+/** F-0090: `assertNoJsonFloats` for an object: IR has no fractional number. */
+function assertNoFractions(program: ANFProgram): void {
+  const stack: unknown[] = [program];
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (typeof v === 'number' && !Number.isInteger(v)) {
+      throw new Error(`IR validation: the program contains the number ${v}; every IR number is an integer`);
+    }
+    if (typeof v === 'object' && v !== null) for (const child of Object.values(v)) stack.push(child);
+  }
+}
+
+/**
+ * F-0090: a program handed over as an object must hold its constants as the
+ * loader leaves them. A `"100n"` string that nobody decoded reads as hex in
+ * stack lowering, so it compiled to another constant than the IR file gives.
+ */
+function assertConstantsDecoded(program: ANFProgram): void {
+  const check = (value: unknown, where: string): void => {
+    if (typeof value === 'number' || (typeof value === 'string' && /^-?\d+n$/.test(value))) {
+      throw new Error(
+        `IR validation: ${where} ${JSON.stringify(value)} must be a bigint; ` +
+          `read IR JSON with loadANFFromJSON, which decodes it`,
+      );
+    }
+  };
+  for (const property of program.properties) check(property.initialValue, `property ${property.name}: initialValue`);
+  for (const method of program.methods) {
+    const walk = (bindings: readonly ANFBinding[]): void => {
+      for (const { name, value } of bindings) {
+        const at = `method ${method.name} binding ${name}:`;
+        if (value.kind === 'load_const') check(value.value, `${at} load_const value`);
+        if (value.kind === 'loop') {
+          check(value.start, `${at} loop start`);
+          walk(value.body);
+        }
+        if (value.kind === 'if') {
+          walk(value.then);
+          walk(value.else);
+        }
+      }
+    };
+    walk(method.body);
+  }
 }
 
 /**
@@ -1258,7 +1332,7 @@ function assertBindingValueRules(program: ANFProgram): void {
  * spelling and stay legal. See `passes/reserved-names.ts`.
  *
  * Checked: property names; method names; parameter names; binding names and
- * loop `iterVar`s; the name a `load_param` / `load_prop` / `update_prop`
+ * loop `iterVar`s; `if` result names; the name a `load_param` / `load_prop` / `update_prop`
  * addresses; every binding reference (operands, arguments, `@ref:` aliases).
  * The message is the source validator's, shared verbatim with the six native
  * loaders.
@@ -1293,7 +1367,7 @@ function assertNoReservedIrNames(program: ANFProgram): void {
             check(v[key], false);
           }
           if (v.kind === 'assert') check(v.value, false);
-          for (const key of ['args', 'stateValues', 'elements']) {
+          for (const key of ['args', 'stateValues', 'elements', 'results']) {
             const list = v[key];
             if (Array.isArray(list)) for (const r of list) check(r, false);
           }

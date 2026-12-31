@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { TestContract, slhKeygen, slhSign, SLH_SHA2_128s, ALICE, BOB, signTestMessage } from 'runar-testing';
 
+/** Why the script leg of `TestContract` cannot run these calls, and where the script does run. */
+const SIGNED_SIGNATURE =
+  "the second signature signs the ECDSA signature's own bytes, so it cannot be moved to a real transaction; the script is spent in integration/go/slhdsa_test.go";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'SPHINCSWallet.runar.move'), 'utf8');
 const FILE_NAME = 'SPHINCSWallet.runar.move';
@@ -53,7 +57,7 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(true);
   });
 
@@ -74,7 +78,7 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -94,7 +98,7 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: wrongEcdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -118,13 +122,13 @@ describe('SPHINCSWallet (Move)', () => {
       ecdsaPubKeyHash: BOB.pubKeyHash,
       slhdsaPubKeyHash: toHex(slhdsaPubKeyHash),
     }, FILE_NAME);
-    expect(underBob.call('spend', witness).success).toBe(true);
+    expect(underBob.call('spend', witness, { interpreterOnly: SIGNED_SIGNATURE }).success).toBe(true);
 
     const underAlice = TestContract.fromSource(source, {
       ecdsaPubKeyHash: ecdsaPubKeyHashHex,
       slhdsaPubKeyHash: toHex(slhdsaPubKeyHash),
     }, FILE_NAME);
-    expect(underAlice.call('spend', witness).success).toBe(false);
+    expect(underAlice.call('spend', witness, { interpreterOnly: SIGNED_SIGNATURE }).success).toBe(false);
   });
 
   it('rejects wrong SLH-DSA public key hash', () => {
@@ -144,7 +148,7 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(wrongKP.pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -163,7 +167,7 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    });
+    }, { interpreterOnly: SIGNED_SIGNATURE });
     expect(result.success).toBe(false);
   });
 
@@ -180,7 +184,7 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    }).success).toBe(true);
+    }, { interpreterOnly: SIGNED_SIGNATURE }).success).toBe(true);
 
     const slhdsaSig2 = slhSign(params, ecdsaSigBytes, sk);
 
@@ -193,6 +197,6 @@ describe('SPHINCSWallet (Move)', () => {
       slhdsaPubKey: toHex(pk),
       sig: ecdsaSigHex,
       pubKey: ecdsaPubKeyHex,
-    }).success).toBe(true);
+    }, { interpreterOnly: SIGNED_SIGNATURE }).success).toBe(true);
   });
 });

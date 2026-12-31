@@ -68,17 +68,9 @@ gem install runar-lang
 
 | Gem               | Required for                                                                                    |
 |-------------------|-------------------------------------------------------------------------------------------------|
-| `bsv-sdk`         | `Runar::SDK::LocalSigner` — real ECDSA signing with a hot key                                   |
 | `runar_compiler`  | `Runar.compile_check` — running the Rúnar frontend (parse → validate → typecheck) from Ruby     |
 
-If you only intend to write contracts, test them off-chain, and have someone else compile + deploy them, no optional gems are needed.
-
-To use the deployment SDK in production with a hot key:
-
-```ruby
-gem 'runar-lang'
-gem 'bsv-sdk'
-```
+If you only intend to write contracts, test them off-chain, and have someone else compile + deploy them, no optional gems are needed. The deployment SDK, `LocalSigner` included, needs none either.
 
 ---
 
@@ -420,8 +412,15 @@ For stateful contracts, the SDK auto-computes the new state via the bundled ANF 
 | `additional_contract_inputs`        | Array<Utxo or Hash> | `nil`   | Extra contract UTXOs to include as inputs (multi-UTXO calls).         |
 | `additional_contract_input_args`    | Array<Array>        | `nil`   | Per-input args for the extra contract inputs.                          |
 | `terminal_outputs`                  | Array<TerminalOutput> | `nil` | For terminal methods: exact output set (no change, no funding inputs). |
-| `funding_utxos`                     | Array<Utxo>         | `nil`   | Override which P2PKH UTXOs to use for fees.                            |
+| `funding_utxos`                     | Array<Utxo>         | `nil`   | Not read by this SDK. Use `fee_utxo`.                                  |
+| `fee_utxo`                          | Utxo                | `nil`   | One P2PKH coin that pays the fee of a call with `terminal_outputs`. All of it is fee. |
+| `allow_high_fee`                    | Boolean             | `false` | Allow a fee above 50,000 sats and above 10 times the estimate.         |
+| `funding_signer`                    | Signer              | `nil`   | Another signer whose coins pay for the call. Needs `change_address`.   |
 | `data_outputs`                      | Array<Hash>         | `nil`   | Extra data outputs (e.g. `OP_RETURN <data>`) emitted between state and change. |
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK raises `ArgumentError` without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK raises `ArgumentError` when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee: true` to pay the fee on purpose.
 
 `call` returns `[txid, transaction_data]`. After the call returns, `contract.get_utxo` points at the new continuation UTXO (for stateful contracts) or `nil` (for terminal calls or stateless calls).
 
@@ -443,7 +442,7 @@ prepared.tx_hex          # built transaction with placeholder sigs
 prepared.sig_indices     # arg indices that need external signatures
 ```
 
-`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(prepared.preimage)` only when the method's covenant preimage is itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty `prepared.preimage` but still gets a `sighash` (over the full locking script). `sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. The external signer ECDSA-signs it **directly**, with no further hashing (`WalletSigner#sign_hash` forwards it to the wallet as `hash_to_sign:`), and produces a DER signature with the sighash flag byte appended. A signer that hashes it once more signs the wrong message and the node rejects the spend; hand it `prepared.preimage` instead if it wants to recompute the digest itself.
+`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(prepared.preimage)` only when the method's covenant preimage is itself ALL|FORKID and the method checks the `Sig` against the same part of the locking script as the preimage. A stateless method that calls `checkSig` before `checkPreimage` checks it against the whole script. The compiler records the part for each param in the artifact's `scriptCodeParams`, and the SDK signs that part; a call is refused before anything is built when every path through the method checks two SDK-signed `Sig` params against different parts. When only some paths do (signatures in different branches, some of them passed by the caller), `call` signs each `Sig` over its own part, and `sighash` covers the part that the remaining paths need. When those need different parts, it is the digest over the part after the `OP_CODESEPARATOR`, because one value cannot serve both and the SDK does not know the branch. When the part depends on which branch runs, the compiler records nothing for the method, and the SDK behaves as it does for an artifact without the field. An artifact without the field (compiled before it existed) behaves as it did before, so recompile it if a spend is rejected. A stateless `Sig` method without `checkPreimage` has an empty `prepared.preimage` but still gets a `sighash` (over the full locking script). `sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage and the artifact has no `scriptCodeParams`: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. The external signer ECDSA-signs it **directly**, with no further hashing (`WalletSigner#sign_hash` forwards it to the wallet as `hash_to_sign:`), and produces a DER signature with the sighash flag byte appended. A signer that hashes it once more signs the wrong message and the node rejects the spend; hand it `prepared.preimage` instead if it wants to recompute the digest itself.
 
 `finalize_call(prepared, signatures, provider)` injects the signatures, computes the OP_PUSH_TX prefix if needed, broadcasts the transaction, and updates the tracked UTXO:
 
@@ -624,7 +623,7 @@ Runar::SDK.estimate_deploy_fee(num_inputs, locking_script_byte_len, fee_rate)
 Runar::SDK.estimate_call_fee(locking_script_byte_len, unlocking_script_byte_len, num_funding_inputs, fee_rate)
 ```
 
-The size model accounts for: 10-byte tx overhead, 148-byte P2PKH inputs, the contract input's actual unlocking script, the contract output's actual locking script (with varint), data outputs, and one P2PKH change output. `fee_rate` is in satoshis per kilobyte (minimum 1).
+The size model accounts for: 10-byte tx overhead, 148-byte P2PKH inputs, the contract input's actual unlocking script, the contract output's actual locking script (with varint), data outputs, and one P2PKH change output. `fee_rate` is in satoshis per kilobyte. `0` is a valid rate and gives a fee of 0; a negative, NaN or infinite rate raises `ArgumentError`.
 
 ### 9.3 Change output
 
@@ -956,6 +955,12 @@ end
 
 The full set of off-chain testing patterns is shown across the `examples/ruby/` directory: stateful (`stateful-counter`, `auction`, `tic-tac-toe`), stateless (`p2pkh`, `escrow`), and post-quantum (`post-quantum-wallet`; the `post-quantum-wots-naive-INSECURE` directory is an INSECURE pedagogical fixture only).
 
+The operators `<< >> & | ^ ~ / % **` in a contract's methods follow Script, not Ruby: `5 & 256` raises, `~5` is `-122` and
+`-7 / 2` is `-3`. The base class re-reads the source of each method that uses one, so a contract class defined from
+text with no source available raises. A contract that reads the result of `1 >> 1` as a number raises too, because the
+script's result is not a minimal number. Test code outside the contract keeps Ruby's operators. See
+[Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
 ### 11b. Integration testing against a regtest node
 
 For end-to-end validation against a real node, [`integration/ruby/`](../../integration/ruby/) ships an RSpec suite that compiles each contract, deploys it through the Ruby SDK, calls each method, and verifies the on-chain state.
@@ -963,7 +968,6 @@ For end-to-end validation against a real node, [`integration/ruby/`](../../integ
 Prerequisites:
 
 - A BSV regtest node listening on `localhost:18332` (user `bitcoin` / pass `bitcoin`). Override with `RPC_URL`, `RPC_USER`, `RPC_PASS`.
-- The `bsv-sdk` gem (for real ECDSA signing).
 
 ```bash
 cd integration && ./regtest.sh start
@@ -1026,7 +1030,8 @@ provider = Runar::SDK::RPCProvider.new(
   port:     18_332,
   username: 'bitcoin',
   password: 'bitcoin',
-  network:  'regtest'
+  network:  'regtest',
+  use_ssl:  false # true for a node behind https
 )
 
 # Or use the regtest factory shortcut:
@@ -1035,6 +1040,10 @@ provider = Runar::SDK::RPCProvider.regtest
 # Mine N blocks (regtest only):
 provider.mine(5)
 ```
+
+The username and password go over plain http only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host pass `use_ssl: true`, or tunnel the node's RPC port to localhost; the call raises `ArgumentError` before a
+connection opens. With `use_ssl: true` the server certificate is verified.
 
 `get_contract_utxo(script_hash)` raises `NotImplementedError`: node RPC cannot look a UTXO up by script hash (`scantxoutset` needs the full script, not its hash). Track the contract UTXO with `RunarContract.from_txid` after deployment, or use an indexer-backed provider. Implementation: [`lib/runar/sdk/rpc_provider.rb`](lib/runar/sdk/rpc_provider.rb).
 
@@ -1164,7 +1173,7 @@ Require the SDK explicitly — it is not auto-loaded by `require 'runar'`:
 
 ```ruby
 require 'runar/sdk'                  # all of the below
-require 'runar/sdk/local_signer'     # opt-in: requires bsv-sdk
+require 'runar/sdk/local_signer'     # LocalSigner (runar/sdk loads it too)
 ```
 
 #### `Runar::SDK::ABI`
@@ -1227,13 +1236,14 @@ Keyword-init struct: `:content_type`, `:data`. Used with `RunarContract#with_ins
 
 #### `Runar::SDK::LocalSigner < Runar::SDK::Signer`
 
-Hot-key signer using the `bsv-sdk` gem.
+Hot-key signer. It signs with the code in this gem and Ruby's `openssl`, and loads no other gem: a gem named `bsv-sdk` on
+RubyGems is not from this project or from the BSV Association, and is never given the key.
 
 - `new(key_hex)` — accepts a 64-char hex private key.
 - `get_public_key` — 66-char hex compressed public key.
 - `get_address` — Base58Check P2PKH address.
 - `sign(tx_hex, input_index, subscript, satoshis, sighash_type = nil)` — DER + sighash byte, hex-encoded. Defaults to `SIGHASH_ALL | SIGHASH_FORKID` (0x41).
-- **Raises:** `RuntimeError` from `new` if the `bsv-sdk` gem is not installed.
+- **Raises:** `ArgumentError` from `new` if the key is not 64 hex characters or is outside `[1, n-1]`.
 
 #### `Runar::SDK::MockProvider < Runar::SDK::Provider`
 
@@ -1275,8 +1285,8 @@ Abstract base class. Subclasses must implement: `get_transaction(txid)`, `get_ra
 
 See [Section 12.2](#122-rpcprovider).
 
-- `new(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin', network: 'regtest')`
-- `RPCProvider.regtest(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin')` — factory.
+- `new(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin', network: 'regtest', use_ssl: false)`
+- `RPCProvider.regtest(host: 'localhost', port: 18_332, username: 'bitcoin', password: 'bitcoin', use_ssl: false)` — factory.
 - Standard `Provider` interface plus `mine(n_blocks = 1)` and `rpc_call(method, *params)` for direct RPC access.
 
 #### `Runar::SDK::RunarArtifact`
@@ -1444,7 +1454,7 @@ The Ruby SDK uses standard Ruby exception classes throughout — no custom hiera
 | `ArgumentError`        | API misuse: wrong constructor-arg count, unknown method name, out-of-range UTXO index, insufficient funds in `select_utxos`, malformed `Utxo`. |
 | `RuntimeError`         | Runtime failures: provider returned no UTXOs, missing transaction, BIP-143 sighash with no provider/signer, `assert` failed inside a contract method. |
 | `NotImplementedError`  | An abstract base method was called without being overridden (e.g. a custom `Provider` forgot to implement `broadcast`). |
-| `LoadError`            | An optional dependency is missing — `compile_check` requires `runar_compiler`; `LocalSigner` requires `bsv-sdk`. |
+| `LoadError`            | An optional dependency is missing — `compile_check` requires `runar_compiler`. |
 
 The SDK does not export typed error classes — programmer errors and protocol errors both use plain `RuntimeError` with descriptive messages. To pattern-match, use `e.message`:
 
@@ -1476,9 +1486,6 @@ For comparison: TypeScript/JavaScript SDK throws `Error`, Go returns `(value, er
 ---
 
 ## 15. Troubleshooting / FAQ
-
-**Q: `LoadError: cannot load such file -- bsv-sdk` when constructing a `LocalSigner`.**
-A: `LocalSigner` requires the `bsv-sdk` gem. Add `gem 'bsv-sdk'` to your Gemfile, or use `MockSigner` / `ExternalSigner` instead. Core SDK functionality (offline transaction building, state encoding, ANF interpretation) does not require `bsv-sdk`.
 
 **Q: `LoadError: compile_check requires the runar_compiler gem`.**
 A: Run `gem install runar_compiler`, or add it to your Gemfile. `compile_check` is the only feature in the runtime gem that needs the compiler.
@@ -1556,7 +1563,7 @@ Each `examples/ruby/<name>/` directory contains a `.runar.rb` source plus an RSp
 | [`merkle-proof/`](../../examples/ruby/merkle-proof/)                                   | `merkle_root_sha256` / `merkle_root_hash256`, on-chain proof verification     |
 | [`p2blake3pkh/`](../../examples/ruby/p2blake3pkh/)                                     | BLAKE3 hash — `blake3_compress`, `blake3_hash`                                |
 | [`post-quantum-wots-naive-INSECURE/`](../../examples/ruby/post-quantum-wots-naive-INSECURE/) | INSECURE pedagogical: raw `verify_wots` with no transaction binding (do NOT use in production; see `post-quantum-wallet` for the correct pattern) |
-| [`post-quantum-wallet/`](../../examples/ruby/post-quantum-wallet/)                     | SLH-DSA (FIPS 205) — `verify_slh_dsa_sha2_*`                                  |
+| [`post-quantum-wallet/`](../../examples/ruby/post-quantum-wallet/)                     | SLH-DSA — `verify_slh_dsa_sha2_*`; 192/256 are not FIPS 205 (#137)                                  |
 | [`add-raw-output/`](../../examples/ruby/add-raw-output/)                               | `add_raw_output` — output with caller-specified script bytes                  |
 | [`state-covenant/`](../../examples/ruby/state-covenant/)                               | Covenant pattern — restricts how the contract can be spent                    |
 
@@ -1668,6 +1675,16 @@ it before signing. Reaching for the language's own JSON encoder instead is the
 mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
+
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `canonical_json` and `sign_envelope` raise `ArgumentError`
+for one, and `verify_envelope` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
+
+A Hash in which two keys have the same JSON form, such as `{ 'amount' => 1, amount: 2 }`,
+is refused with `ArgumentError`.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay

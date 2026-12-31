@@ -206,6 +206,7 @@ test {
     _ = @import("./branch-merged-locals/BranchMergedLocals_test.zig");
     _ = @import("./branched-readonly-len/BranchedReadonlyLen_test.zig");
     _ = @import("./byte-builtins/ByteBuiltins_test.zig");
+    _ = @import("./companion-verifier/CompanionVerifier_test.zig");
     _ = @import("./cond-write-multi-field/CondWriteMultiField_test.zig");
     _ = @import("./conditional-data-output/ConditionalDataOutput_test.zig");
     _ = @import("./countdown-loop/CountdownLoop_test.zig");

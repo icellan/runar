@@ -10,10 +10,8 @@
 //!
 //! What this proves: `validate` of NestPre2.runar.ts returns
 //! PREIMAGE_PROPERTY_FMT for 'p'; the same grid of bigint draws no such error.
-//! What it does NOT prove: three or more nesting levels (the parsers record
-//! no leaf there, and the Zig tier's FixedArray expansion handles two levels
-//! only; a 3-level grid of preimages still compiles in Zig: residual), or the
-//! other surfaces. The 7-tier shape is
+//! What it does NOT prove: three or more nesting levels
+//! (f0210_deep_fixed_array.zig), or the other surfaces. The 7-tier shape is
 //! conformance/negatives/f0634-nested-fixedarray-preimage-property-parity.test.ts.
 
 const std = @import("std");

@@ -10,13 +10,15 @@
  * - Numbers use ES `JSON.stringify` serialization (IEEE 754, no trailing
  *   zeros, no positive sign on exponent, etc.).
  * - No whitespace.
- * - `undefined` values and `undefined` array slots are not allowed (will
- *   throw).
+ * - An object key whose value is `undefined` is left out, and an `undefined`
+ *   array slot becomes `null`, as in `JSON.stringify`. A top-level `undefined`
+ *   throws.
  * - `bigint` values are serialised as bare integers (no quotes), matching the
- *   JSON Schema `integer` type used in the ANF IR schema.
+ *   JSON Schema `integer` type used in the ANF IR schema. The signed-envelope
+ *   wire uses {@link canonicalWireJson}, which refuses integers past 2^53-1.
  *
  * DoS-bound input guards:
- * - Recursion depth is capped at {@link InputLimits.MAX_NESTING}.
+ * - Recursion depth is capped at {@link InputLimits.MAX_WIRE_NESTING} (R-260).
  * - Individual string values are capped at {@link InputLimits.MAX_STRING_BYTES}.
  * - Total serialised output is capped at {@link InputLimits.MAX_IR_BYTES}.
  * - Bound violations throw {@link CanonicalJsonError} with `code` / `limit` /
@@ -60,6 +62,59 @@ export function canonicalJsonStringify(value: unknown): string {
     );
   }
   return result;
+}
+
+const MAX_SAFE_INTEGER_DIGITS = String(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Does JSON text hold an integer token outside -(2^53-1)..2^53-1? An integer
+ * token is an optional '-' and digits, with no fraction and no exponent; digits
+ * inside a string do not count. The text must be valid JSON. F-0056.
+ */
+export function hasUnsafeIntegerToken(text: string): boolean {
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i]!;
+    if (c === '"') {
+      i++;
+      while (i < n && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      i++;
+    } else if (c === '-' || (c >= '0' && c <= '9')) {
+      const start = c === '-' ? i + 1 : i;
+      i = start;
+      while (i < n && text[i]! >= '0' && text[i]! <= '9') i++;
+      const end = i;
+      while (i < n && '0123456789+-.eE'.includes(text[i]!)) i++;
+      if (i > end) continue; // a fraction or an exponent: not an integer token
+      const len = end - start;
+      if (len > MAX_SAFE_INTEGER_DIGITS.length) return true;
+      if (len === MAX_SAFE_INTEGER_DIGITS.length && text.slice(start, end) > MAX_SAFE_INTEGER_DIGITS) return true;
+    } else {
+      i++;
+    }
+  }
+  return false;
+}
+
+/**
+ * {@link canonicalJsonStringify} for the signed-envelope wire: a value written
+ * as an integer outside -(2^53-1)..2^53-1 is refused (I-JSON, RFC 7493 section
+ * 2.2). The SDKs do not agree on such a number, so a larger value must travel
+ * as a string. A `number` is refused as well as a `bigint`: 2^53+1 has already
+ * been rounded to 2^53 when it gets here. F-0056.
+ *
+ * @throws {CanonicalJsonError} with code `unsafe-integer` for such an integer.
+ */
+export function canonicalWireJson(value: unknown): string {
+  const out = canonicalJsonStringify(value);
+  if (hasUnsafeIntegerToken(out)) {
+    throw new CanonicalJsonError(
+      'unsafe-integer',
+      'canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire; pass it as a string',
+    );
+  }
+  return out;
 }
 
 /**

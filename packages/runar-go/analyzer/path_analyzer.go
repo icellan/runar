@@ -28,7 +28,8 @@ type pathAnalysisResult struct {
 }
 
 // analyzePaths implements §7.
-func analyzePaths(ops []Opcode) pathAnalysisResult {
+func analyzePaths(all []Opcode) pathAnalysisResult {
+	ops, data := splitAtTopLevelReturn(all)
 	var (
 		closed      []branchFrame
 		open        []openFrame
@@ -47,9 +48,13 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		case opElse:
 			if len(open) == 0 {
 				structErrs = append(structErrs, Finding{
-					Severity: SeverityError,
-					Code:     "UNBALANCED_IF_ENDIF",
-					Message:  "OP_ELSE without matching OP_IF",
+					Severity:  SeverityError,
+					Code:      "UNBALANCED_IF_ENDIF",
+					Message:   "OP_ELSE without matching OP_IF",
+					Offset:    op.Offset,
+					HasOffset: true,
+					Opcode:    op.Name,
+					HasOpcode: true,
 				})
 				continue
 			}
@@ -57,9 +62,13 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		case opEndIf:
 			if len(open) == 0 {
 				structErrs = append(structErrs, Finding{
-					Severity: SeverityError,
-					Code:     "UNBALANCED_IF_ENDIF",
-					Message:  "OP_ENDIF without matching OP_IF",
+					Severity:  SeverityError,
+					Code:      "UNBALANCED_IF_ENDIF",
+					Message:   "OP_ENDIF without matching OP_IF",
+					Offset:    op.Offset,
+					HasOffset: true,
+					Opcode:    op.Name,
+					HasOpcode: true,
 				})
 				continue
 			}
@@ -82,9 +91,13 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		}
 		offset := ops[frame.ifIndex].Offset
 		structErrs = append(structErrs, Finding{
-			Severity: SeverityError,
-			Code:     "UNBALANCED_IF_ENDIF",
-			Message:  fmt.Sprintf("%s at offset %d has no matching OP_ENDIF", opName, offset),
+			Severity:  SeverityError,
+			Code:      "UNBALANCED_IF_ENDIF",
+			Message:   fmt.Sprintf("%s at offset %d has no matching OP_ENDIF", opName, offset),
+			Offset:    offset,
+			HasOffset: true,
+			Opcode:    opName,
+			HasOpcode: true,
 		})
 	}
 
@@ -108,7 +121,7 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 	if numBranches == 0 {
 		// Linear path: collect everything except IF/ELSE/ENDIF.
 		collected := collectLinearOps(ops)
-		linear := analyzeStackLinear(collected, 0)
+		linear := analyzeStackLinear(append(collected[:len(collected):len(collected)], data...), 0)
 		path := ExecutionPath{
 			ID:              0,
 			Description:     "linear (no branches)",
@@ -183,6 +196,7 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		})
 	}
 
+	skipTo := skipTargets(ops, closed)
 	paths := make([]ExecutionPath, 0, cap)
 	for combo := 0; combo < cap; combo++ {
 		choices := make([]bool, numBranches)
@@ -198,8 +212,8 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 			}
 		}
 		desc := buildPathDescription(bps, choices)
-		collected := collectPathOps(ops, closed, choices)
-		linear := analyzeStackLinear(collected, 0)
+		collected := collectPathOps(ops, skipTo, choices)
+		linear := analyzeStackLinear(append(collected[:len(collected):len(collected)], data...), 0)
 		path := ExecutionPath{
 			ID:              combo,
 			Description:     desc,
@@ -230,6 +244,28 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 	findings = append(findings, bd...)
 
 	return pathAnalysisResult{paths: paths, findings: findings}
+}
+
+// splitAtTopLevelReturn splits the script at a top-level OP_RETURN, which ends execution: what follows
+// is data the parser read as opcodes (spec §7.1). The depth rule is the one
+// Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+// it can follow any path's opcodes and be reported as unreachable.
+func splitAtTopLevelReturn(ops []Opcode) (live, data []Opcode) {
+	depth := 0
+	for i, op := range ops {
+		if op.IsRawSpan {
+			continue
+		}
+		switch b := byte(op.Opcode); {
+		case b == opReturn && depth == 0:
+			return ops[:i+1], collectLinearOps(ops[i+1:])
+		case b >= 0x63 && b <= 0x66: // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF
+			depth++
+		case b == opEndIf:
+			depth--
+		}
+	}
+	return ops, nil
 }
 
 // buildPathDescription renders the §7.3 description string.
@@ -282,50 +318,30 @@ func collectLinearOps(ops []Opcode) []Opcode {
 // (The path *description* is built separately from the full choices
 // vector in source order — see buildPathDescription.) This matches
 // the canonical fixture goldens (stateful-counter id=2 etc.).
-func collectPathOps(ops []Opcode, closed []branchFrame, choices []bool) []Opcode {
-	byIf := make(map[int]branchFrame, len(closed))
-	for _, f := range closed {
-		byIf[f.ifIndex] = f
-	}
+func collectPathOps(ops []Opcode, skipTo []int, choices []bool) []Opcode {
+	var out []Opcode
 	choiceIdx := 0
-	return collectPathOpsRange(ops, byIf, choices, &choiceIdx, 0, len(ops))
-}
-
-// collectPathOpsRange collects opcodes from a half-open range, honouring
-// nested IF/NOTIF branches.
-func collectPathOpsRange(ops []Opcode, byIf map[int]branchFrame, choices []bool, choiceIdx *int, lo, hi int) []Opcode {
-	out := make([]Opcode, 0, hi-lo)
-	i := lo
-	for i < hi {
+	for i := 0; i < len(ops); {
 		op := ops[i]
 		if !op.IsRawSpan {
-			b := byte(op.Opcode)
-			if b == opIf || b == opNotIf {
-				frame, ok := byIf[i]
-				if !ok {
-					i++
-					continue
-				}
+			switch byte(op.Opcode) {
+			case opIf, opNotIf:
 				take := true
-				if *choiceIdx < len(choices) {
-					take = choices[*choiceIdx]
+				if choiceIdx < len(choices) {
+					take = choices[choiceIdx]
 				}
-				*choiceIdx++
+				choiceIdx++
 				if take {
-					var bodyEnd int
-					if frame.elseIndex < 0 {
-						bodyEnd = frame.endifIndex
-					} else {
-						bodyEnd = frame.elseIndex
-					}
-					out = append(out, collectPathOpsRange(ops, byIf, choices, choiceIdx, frame.ifIndex+1, bodyEnd)...)
-				} else if frame.elseIndex >= 0 {
-					out = append(out, collectPathOpsRange(ops, byIf, choices, choiceIdx, frame.elseIndex+1, frame.endifIndex)...)
+					i++
+				} else {
+					i = skipTo[i]
 				}
-				i = frame.endifIndex + 1
 				continue
-			}
-			if b == opElse || b == opEndIf {
+			case opElse:
+				// Only a THEN body that ran leads here, so its ELSE body is skipped.
+				i = skipTo[i]
+				continue
+			case opEndIf:
 				i++
 				continue
 			}
@@ -334,6 +350,24 @@ func collectPathOpsRange(ops []Opcode, byIf map[int]branchFrame, choices []bool,
 		i++
 	}
 	return out
+}
+
+// skipTargets says where the walk goes when it does not simply step to the next
+// opcode: from an IF/NOTIF not taken, past its ELSE or, with none, its ENDIF;
+// from an ELSE reached at the end of a THEN body, past the ENDIF.
+func skipTargets(ops []Opcode, closed []branchFrame) []int {
+	skipTo := make([]int, len(ops))
+	for i := range skipTo {
+		skipTo[i] = i + 1
+	}
+	for _, f := range closed {
+		skipTo[f.ifIndex] = f.endifIndex + 1
+		if f.elseIndex >= 0 {
+			skipTo[f.ifIndex] = f.elseIndex + 1
+			skipTo[f.elseIndex] = f.endifIndex + 1
+		}
+	}
+	return skipTo
 }
 
 // pathHasCheckSig — §7.5.

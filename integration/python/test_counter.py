@@ -7,7 +7,7 @@ Methods: increment(), decrement().
 
 import pytest
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
 )
 from runar.sdk import RunarContract, CallOptions, DeployOptions
@@ -78,30 +78,33 @@ class TestCounter:
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(count):
             contract.call(
                 "increment", [], provider, wallet["signer"],
-                CallOptions(new_state={"count": 99}),
+                CallOptions(new_state={"count": count}),
             )
+
+        assert_only_change_rejected(provider, spend, bad=99, good=1)
 
     def test_reject_decrement_from_zero(self):
         """Decrement from 0 should fail (assert(count > 0))."""
         artifact = compile_contract("examples/ts/stateful-counter/Counter.runar.ts")
-        contract = RunarContract(artifact, [0])
 
         provider = create_provider()
         wallet = create_funded_wallet(provider)
 
-        contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
+        # The initial count is the one input, so each spend deploys its own
+        # contract. Both claim the honest count - 1 as the next state, so the
+        # continuation is right and only assert(count > 0) can refuse 0.
+        def deploy(count):
+            contract = RunarContract(artifact, [count])
+            contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
+            return contract
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(count, contract):
             contract.call(
                 "decrement", [], provider, wallet["signer"],
-                CallOptions(new_state={"count": -1}),
+                CallOptions(new_state={"count": count - 1}),
             )
+
+        assert_only_change_rejected(provider, spend, bad=0, good=1, deploy=deploy)

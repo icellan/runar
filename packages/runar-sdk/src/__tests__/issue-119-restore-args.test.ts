@@ -8,7 +8,8 @@
  *   - the ANF interpreter computed the wrong state continuation (readonly ctor
  *     params feed the continuation formula — see contract.ts ~873), and
  *   - `adjustCodeSepOffset` computed a zero shift, so the OP_CODESEPARATOR /
- *     OP_PUSH_TX offset was wrong for methods after a ctor slot.
+ *     OP_PUSH_TX offset was wrong for a separator after a ctor slot. The
+ *     contract here has one separator, before every slot; see the #132 test.
  *
  * Fix: `restoreConstructorArgs` parses the deployed script via
  * `extractConstructorArgs` and orders the values by ABI param (paramIndex).
@@ -111,12 +112,10 @@ async function deployRestorable() {
     satoshis: out.satoshis!,
     script: out.lockingScript.toHex(),
   };
-  // M-1: `utxo.txid` is the deploy tx's REAL txid, whereas `broadcast()`
-  // registered the deploy tx's outputs under MockProvider's deterministic
-  // FAKE txid — so the outpoint the restored contract spends was unknown to
-  // the provider, and the call broadcast below skipped both value
-  // conservation and the fee floor. Register it explicitly so the broadcast
-  // is actually validated, not merely acked.
+  // M-1: the provider validates the call broadcast below (script, value
+  // conservation, fee floor) only when it knows this outpoint. `broadcast()`
+  // registers the deploy tx's outputs under their real txid; this line does not
+  // depend on that.
   provider.addUtxo('restored-contract', utxo);
   return { artifact, provider, signer, deployTx, utxo };
 }

@@ -316,7 +316,11 @@ const NistTracker = struct {
 
     fn takeBundle(self: *NistTracker) !EcOpBundle {
         const ops = try self.ops.toOwnedSlice(self.allocator);
-        errdefer self.allocator.free(ops);
+        // `self.ops` is empty from here on, so `deinit` cannot free the if arms.
+        errdefer {
+            ec.deinitOpsRecursive(self.allocator, ops);
+            self.allocator.free(ops);
+        }
         const owned_bytes = try self.owned_bytes.toOwnedSlice(self.allocator);
         self.names.deinit(self.allocator);
         self.names = .empty;
@@ -345,6 +349,17 @@ const NistTracker = struct {
         try self.ops.append(self.allocator, op);
     }
 
+    /// Emit an `if` with one op per arm. The arms are this function's to free
+    /// only until the tracker holds them: an `errdefer` left armed after that
+    /// frees them a second time (F-0249).
+    fn emitIf(self: *NistTracker, then_op: StackOp, else_op: StackOp) !void {
+        const then_ops = try self.allocator.dupe(StackOp, &.{then_op});
+        errdefer self.allocator.free(then_ops);
+        const else_ops = try self.allocator.dupe(StackOp, &.{else_op});
+        errdefer self.allocator.free(else_ops);
+        try self.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+    }
+
     pub fn emitOpcode(self: *NistTracker, code: []const u8) !void {
         try self.emitRaw(.{ .opcode = code });
     }
@@ -358,8 +373,13 @@ const NistTracker = struct {
         try self.names.append(self.allocator, name);
     }
 
+    /// Takes `value` over, also when it fails: until the tracker holds the
+    /// buffer, only this function can free it.
     fn pushOwnedBytes(self: *NistTracker, name: ?[]const u8, value: []u8) !void {
-        try self.owned_bytes.append(self.allocator, value);
+        self.owned_bytes.append(self.allocator, value) catch |err| {
+            self.allocator.free(value);
+            return err;
+        };
         try self.emitRaw(.{ .push = .{ .bytes = value } });
         try self.names.append(self.allocator, name);
     }
@@ -754,7 +774,8 @@ fn emitCanonicityGuard(t: *NistTracker, x_name: []const u8, y_name: []const u8, 
 /// point that both selectors read as "different".
 ///
 /// emitCanonicityGuard above is the FLAG form, for the on-curve predicates.
-/// This is the abort form, used only by pNNNAdd / pNNNMul / pNNNNegate — never
+/// This is the abort form, used only by pNNNAdd / pNNNMul / pNNNNegate and the encoders (F-0044) —
+/// never
 /// on emitVerifyECDSA's path, where decompressPubKey and emitSigRangeGate have
 /// already decided that attacker-chosen bytes must make a total boolean builtin
 /// return false rather than abort the script.
@@ -772,6 +793,17 @@ fn emitCoordCanonVerify(t: *NistTracker, x_name: []const u8, y_name: []const u8,
     t.popNames(2);
     try t.emitOpcode("OP_BOOLAND");
     try t.emitOpcode("OP_VERIFY");
+}
+
+/// F-0044 — gate the point `_pt`, aborting form: right width, x < p and y < p.
+/// Checks a copy, so the point stays in place for the caller. The a = -3 twin of
+/// `appendDecomposeCanonPoint` in crypto_emitters.zig; see that comment.
+fn emitPointCanonVerify(t: *NistTracker, p_be: []const u8) !void {
+    try t.copyToTop("_pt", "_pcv");
+    try decomposePoint(t, "_pcv", "_pcv_x", "_pcv_y");
+    try emitCoordCanonVerify(t, "_pcv_x", "_pcv_y", p_be);
+    try t.drop();
+    try t.drop();
 }
 
 /// Affine point addition.
@@ -1569,11 +1601,7 @@ fn decompressPubKey(t: *NistTracker, pk_name: []const u8, qx_name: []const u8, q
     try t.toTop("_dk_match");
     t.popNames(1);
 
-    const then_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .drop = {} }});
-    errdefer t.allocator.free(then_ops);
-    const else_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .nip = {} }});
-    errdefer t.allocator.free(else_ops);
-    try t.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+    try t.emitIf(.{ .drop = {} }, .{ .nip = {} });
 
     // Remove one from tracker (the branch consumed one of _dk_neg_y / _dk_y_cand)
     var neg_idx: ?usize = null;
@@ -2003,9 +2031,10 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             // Width is now verified AND the parity byte is read from a fixed
             // offset. See appendEcEncodeCompressed in crypto_emitters.zig for the
             // full argument.
+            // F-0044: the coordinates are verified too, by the same gate.
+            try emitPointCanonVerify(&t, p256_field_p_be[0..]);
             try t.toTop("_pt");
             t.popNames(1);
-            try emitPointLenVerify(&t, 64);
             // Split at 32: [x_bytes, y_bytes]
             try t.emitPushInt(32);
             try t.emitOpcode("OP_SPLIT");
@@ -2023,13 +2052,9 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             try t.emitOpcode("OP_MOD");
             try t.names.append(t.allocator, "_parity");
             // [x_bytes, parity]
-            const then_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x03} } }});
-            errdefer t.allocator.free(then_ops);
-            const else_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x02} } }});
-            errdefer t.allocator.free(else_ops);
             try t.toTop("_parity");
             t.popNames(1);
-            try t.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+            try t.emitIf(.{ .push = .{ .bytes = &.{0x03} } }, .{ .push = .{ .bytes = &.{0x02} } });
             try t.names.append(t.allocator, "_prefix");
             // [x_bytes, prefix] -> swap -> prefix || x_bytes
             try t.swap();
@@ -2102,9 +2127,10 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             // Width is now verified AND the parity byte is read from a fixed
             // offset. See appendEcEncodeCompressed in crypto_emitters.zig for the
             // full argument.
+            // F-0044: the coordinates are verified too, by the same gate.
+            try emitPointCanonVerify(&t, p384_field_p_be[0..]);
             try t.toTop("_pt");
             t.popNames(1);
-            try emitPointLenVerify(&t, 96);
             // Split at 48: [x_bytes, y_bytes]
             try t.emitPushInt(48);
             try t.emitOpcode("OP_SPLIT");
@@ -2122,13 +2148,9 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             try t.emitOpcode("OP_MOD");
             try t.names.append(t.allocator, "_parity");
             // [x_bytes, parity]
-            const then_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x03} } }});
-            errdefer t.allocator.free(then_ops);
-            const else_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x02} } }});
-            errdefer t.allocator.free(else_ops);
             try t.toTop("_parity");
             t.popNames(1);
-            try t.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+            try t.emitIf(.{ .push = .{ .bytes = &.{0x03} } }, .{ .push = .{ .bytes = &.{0x02} } });
             try t.names.append(t.allocator, "_prefix");
             // [x_bytes, prefix] -> swap -> prefix || x_bytes
             try t.swap();
@@ -2215,7 +2237,8 @@ test "nist_ec helper op-count goldens" {
         .{ registry.CryptoBuiltin.p256_mul_gen, "p256MulGen", @as(usize, 129773) },
         .{ registry.CryptoBuiltin.p256_negate, "p256Negate", @as(usize, 956) },
         .{ registry.CryptoBuiltin.p256_on_curve, "p256OnCurve", @as(usize, 570) },
-        .{ registry.CryptoBuiltin.p256_encode_compressed, "p256EncodeCompressed", @as(usize, 16) },
+        // F-0044: 16 -> 491, a copy of the point is decomposed and gated.
+        .{ registry.CryptoBuiltin.p256_encode_compressed, "p256EncodeCompressed", @as(usize, 491) },
         .{ registry.CryptoBuiltin.p384_add, "p384Add", @as(usize, 11510) },
         .{ registry.CryptoBuiltin.p384_mul, "p384Mul", @as(usize, 195761) },
         .{ registry.CryptoBuiltin.p384_mul_gen, "p384MulGen", @as(usize, 195763) },
@@ -2263,6 +2286,30 @@ test "nist_ec_emitters: P-384 negate emits ops" {
     var bundle = try buildBuiltinOps(std.testing.allocator, .p384_negate);
     defer bundle.deinit();
     try std.testing.expect(bundle.ops.len > 0);
+}
+
+// F-0249: point decompression handed its two `if` arms to the tracker and kept
+// the `errdefer`s that free them, so an OutOfMemory in the rest of the function
+// (the residue check) freed them twice. Fails each of the last allocations of a
+// run in turn; std.testing.allocator aborts on a second free.
+test "F-0249: point decompression frees its if arms once when an allocation fails" {
+    const allocator = std.testing.allocator;
+    const run = struct {
+        fn f(a: Allocator) !void {
+            var t = try NistTracker.init(a, &.{"_pk"}, &p256_params);
+            defer t.deinit();
+            try decompressPubKey(&t, "_pk", "_qx", "_qy");
+        }
+    }.f;
+
+    var counting = std.testing.FailingAllocator.init(allocator, .{});
+    try run(counting.allocator());
+    const total = counting.alloc_index;
+    try std.testing.expect(total > 12);
+    for (total - 12..total) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        try std.testing.expectError(error.OutOfMemory, run(failing.allocator()));
+    }
 }
 
 test "nist_ec_emitters: beToUnsignedScriptNumAlloc" {

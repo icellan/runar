@@ -8,6 +8,7 @@
 
 pub mod anf_lower;
 pub mod anf_optimize;
+mod array_locals;
 pub mod constant_fold;
 pub mod dce;
 pub mod ast;
@@ -19,8 +20,10 @@ pub mod int_literal;
 pub mod const_reassign;
 pub mod continuation_binding;
 pub mod continuation_rules;
+pub mod multisig_repeated_key;
 pub mod locktime_domain;
 pub mod loop_condition;
+pub mod constructor_writes;
 pub mod loop_var_write;
 pub mod parser;
 pub mod preimage_checked;

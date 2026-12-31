@@ -73,7 +73,16 @@ contract FungibleToken is StatefulSmartContract {
     }
 
     /// @notice Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
-    /// @param otherParentTx Full serialized parent transaction of the companion input; supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes (any other parent fails the walk)
+    /// @dev Limits of the walk: a companion in output 1 needs an output 0 with a script of
+    /// 253 to 65535 bytes, as every token script has. Behind a shorter one, such as P2PKH,
+    /// the merge fails. Each merge puts the parent of the other input in its unlocking
+    /// script, so the scripts grow with every merge of a merged token. After a few merges
+    /// in a row the parent has an unlocking script longer than 65535 bytes and the next
+    /// merge fails. In both cases send the token to yourself first: the new UTXO is output
+    /// 0 of a short parent. transfer and send never walk a parent.
+    /// @dev Not checked: where a token came from. Anyone can deploy this script with any
+    /// token id and any balance, and merge accepts such a UTXO as a companion.
+    /// @param otherParentTx Full serialized parent transaction of the companion input; supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes (any other parent fails the walk)
     function merge(Sig sig, bigint otherBalance, ByteString allPrevouts, ByteString otherParentTx, bigint outputSatoshis) public {
         require(checkSig(sig, this.owner));
         require(outputSatoshis >= 1);
@@ -95,26 +104,45 @@ contract FungibleToken is StatefulSmartContract {
         }
         ByteString companionTxid = substr(companionOutpoint, 0, 32);
         bigint companionVout = bin2num(cat(substr(companionOutpoint, 32, 4), pad00));
-        require(companionVout == 0);
+        // transfer creates outputs 0 and 1; no method creates a token beyond them.
+        require(companionVout <= 1);
         require(hash256(otherParentTx) == companionTxid);
 
+        // An unlocking script length is 1 byte, or 0xfd + LE16 for 253 to 65535 bytes.
+        // 0xfe and 0xff are refused: read as a length they would put the walk inside
+        // bytes the parent's spender chose.
         bigint inCount = bin2num(cat(substr(otherParentTx, 4, 1), pad00));
         require(inCount >= 1);
         require(inCount <= 3);
         bigint off = 5;
         if (0 < inCount) {
             bigint sl = bin2num(cat(substr(otherParentTx, off + 36, 1), pad00));
-            require(sl < 253);
+            require(sl <= 253);
+            if (sl == 253) {
+                sl = bin2num(cat(substr(otherParentTx, off + 37, 2), pad00));
+                require(sl >= 253);
+                off = off + 2;
+            }
             off = off + 36 + 1 + sl + 4;
         }
         if (1 < inCount) {
             bigint sl = bin2num(cat(substr(otherParentTx, off + 36, 1), pad00));
-            require(sl < 253);
+            require(sl <= 253);
+            if (sl == 253) {
+                sl = bin2num(cat(substr(otherParentTx, off + 37, 2), pad00));
+                require(sl >= 253);
+                off = off + 2;
+            }
             off = off + 36 + 1 + sl + 4;
         }
         if (2 < inCount) {
             bigint sl = bin2num(cat(substr(otherParentTx, off + 36, 1), pad00));
-            require(sl < 253);
+            require(sl <= 253);
+            if (sl == 253) {
+                sl = bin2num(cat(substr(otherParentTx, off + 37, 2), pad00));
+                require(sl >= 253);
+                off = off + 2;
+            }
             off = off + 36 + 1 + sl + 4;
         }
         bigint outCountMarker = bin2num(cat(substr(otherParentTx, off, 1), pad00));
@@ -135,8 +163,15 @@ contract FungibleToken is StatefulSmartContract {
             require(outCount > 4294967295);
             outCountSize = 9;
         }
-        require(outCount >= 1);
+        require(outCount > companionVout);
         off = off + outCountSize;
+        if (companionVout == 1) {
+            // The companion is transfer's change output. Skip output 0, a token script.
+            bigint recipientMarker = bin2num(cat(substr(otherParentTx, off + 8, 1), pad00));
+            require(recipientMarker == 253);
+            bigint recipientLen = bin2num(cat(substr(otherParentTx, off + 9, 2), pad00));
+            off = off + 11 + recipientLen;
+        }
         bigint marker = bin2num(cat(substr(otherParentTx, off + 8, 1), pad00));
         require(marker == 253);
         bigint scriptLen = bin2num(cat(substr(otherParentTx, off + 9, 2), pad00));
@@ -144,6 +179,11 @@ contract FungibleToken is StatefulSmartContract {
         require(len(otherParentTx) >= scriptStart + scriptLen);
         ByteString companionScript = substr(otherParentTx, scriptStart, scriptLen);
         require(scriptLen > 49);
+        // scriptCode starts after the OP_NOP OP_CODESEPARATOR prologue, so the companion's
+        // prologue is checked on its own: 0x61ab read as a little-endian number is 43873.
+        // Other bytes there could make a script that anyone can spend.
+        bigint prologue = bin2num(cat(substr(companionScript, 0, 2), pad00));
+        require(prologue == 43873);
 
         ByteString sc = extractScriptCode(this.txPreimage);
         bigint scMarker = bin2num(cat(substr(sc, 0, 1), pad00));

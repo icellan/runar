@@ -48,10 +48,16 @@ const Allocator = std.mem.Allocator;
 /// When no dead code is found, returns the input program unchanged (no allocation).
 pub fn eliminateDeadCode(allocator: Allocator, program: types.ANFProgram) !types.ANFProgram {
     var any_changed = false;
+    var positional = try positionalMethods(allocator, program);
+    defer positional.deinit();
     const new_methods = try allocator.alloc(types.ANFMethod, program.methods.len);
     errdefer allocator.free(new_methods);
 
     for (program.methods, 0..) |method, i| {
+        if (positional.contains(method.name)) { // F-0253
+            new_methods[i] = method;
+            continue;
+        }
         const optimized_body = try eliminateDeadBindingsInMethod(allocator, method);
         const changed = optimized_body.ptr != method.body.ptr;
         if (changed) any_changed = true;
@@ -82,6 +88,90 @@ pub fn eliminateDeadCode(allocator: Allocator, program: types.ANFProgram) !types
 // ============================================================================
 // Core algorithm
 // ============================================================================
+
+/// F-0253: the methods whose stack slots a `raw_script` reads by POSITION.
+///
+/// An `asm()` span with `in_arity` above 0 pops the top slots of the stack,
+/// whatever bindings hold them, and names none of them. Deleting a binding, or
+/// moving its last use (folding `d * 3n` to `6n` drops the read of `d`),
+/// changes which value the span reads. So the constant folder, the EC optimizer
+/// and DCE leave these methods as written.
+///
+/// Private methods are inlined, so this covers every method that reaches such a
+/// span through calls, and every method those call: a helper's leftover slots
+/// stay on its caller's stack, below the result.
+///
+/// The keys point into `program`. The caller must `deinit` the set.
+pub fn positionalMethods(allocator: Allocator, program: types.ANFProgram) !std.StringHashMap(void) {
+    var positional = std.StringHashMap(void).init(allocator);
+    errdefer positional.deinit();
+    for (program.methods) |method| {
+        if (readsByPosition(method.body)) try positional.put(method.name, {});
+    }
+    if (positional.count() == 0) return positional;
+    // Callers first, to a fixed point, then everything the set calls. A callee
+    // added in the second step does not make its other callers positional.
+    var grew = true;
+    while (grew) {
+        grew = false;
+        for (program.methods) |method| {
+            if (positional.contains(method.name)) continue;
+            if (callsOneOf(method.body, &positional)) {
+                try positional.put(method.name, {});
+                grew = true;
+            }
+        }
+    }
+    grew = true;
+    while (grew) {
+        const before = positional.count();
+        for (program.methods) |method| {
+            if (positional.contains(method.name)) try addCallees(method.body, &positional);
+        }
+        grew = positional.count() != before;
+    }
+    return positional;
+}
+
+fn readsByPosition(bindings: []const types.ANFBinding) bool {
+    for (bindings) |b| {
+        const reads = switch (b.value) {
+            .raw_script => |rs| rs.in_arity > 0,
+            .@"if" => |v| readsByPosition(v.then) or readsByPosition(v.@"else"),
+            .loop => |v| readsByPosition(v.body),
+            else => false,
+        };
+        if (reads) return true;
+    }
+    return false;
+}
+
+fn callsOneOf(bindings: []const types.ANFBinding, names: *const std.StringHashMap(void)) bool {
+    for (bindings) |b| {
+        const calls = switch (b.value) {
+            .method_call => |mc| names.contains(mc.method),
+            .@"if" => |v| callsOneOf(v.then, names) or callsOneOf(v.@"else", names),
+            .loop => |v| callsOneOf(v.body, names),
+            else => false,
+        };
+        if (calls) return true;
+    }
+    return false;
+}
+
+fn addCallees(bindings: []const types.ANFBinding, out: *std.StringHashMap(void)) !void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .method_call => |mc| try out.put(mc.method, {}),
+            .@"if" => |v| {
+                try addCallees(v.then, out);
+                try addCallees(v.@"else", out);
+            },
+            .loop => |v| try addCallees(v.body, out),
+            else => {},
+        }
+    }
+}
 
 /// F-108: whether `method`'s LAST binding is its return value. Stack lowering
 /// inlines a private method at each `method_call` and takes that binding as the

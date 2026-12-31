@@ -285,27 +285,27 @@ class IntentInterpreterTest {
             "IntentCurrentBlockHeight.runar.ts"
         );
         WitnessContext witness = new WitnessContext()
-            .setMockPreimage("locktime", BigInteger.valueOf(500_000L));
+            .setMockPreimage("locktime", BigInteger.valueOf(999_999L));
 
         ExecutionResult r = AnfInterpreter.executeStrict(
             anf,
             "spend",
             Map.of("count", BigInteger.ZERO),
             Map.of(),
-            List.of(BigInteger.valueOf(1_000_000L), BigInteger.ZERO),
+            List.of(BigInteger.valueOf(100L), BigInteger.ZERO),
             witness
         );
         assertEquals(BigInteger.ONE, r.newState.get("count"));
     }
 
     @Test
-    void intentCurrentBlockHeight_failureLocktimePastDeadline() throws Exception {
+    void intentCurrentBlockHeight_failureLocktimeBeforeDeadline() throws Exception {
         Map<String, Object> anf = compile(
             src("intent-current-block-height", "IntentCurrentBlockHeight.runar.ts"),
             "IntentCurrentBlockHeight.runar.ts"
         );
         WitnessContext witness = new WitnessContext()
-            .setMockPreimage("locktime", BigInteger.valueOf(999_999L));
+            .setMockPreimage("locktime", BigInteger.valueOf(500_000L));
 
         AssertionFailureException ex = assertThrows(
             AssertionFailureException.class,
@@ -314,7 +314,7 @@ class IntentInterpreterTest {
                 "spend",
                 Map.of("count", BigInteger.ZERO),
                 Map.of(),
-                List.of(BigInteger.valueOf(100L), BigInteger.ZERO),
+                List.of(BigInteger.valueOf(1_000_000L), BigInteger.ZERO),
                 witness
             )
         );

@@ -106,14 +106,16 @@ func deployStateCovenant(t *testing.T) (*runar.RunarContract, *helpers.Wallet) {
 	}
 	t.Logf("StateCovenant script: %d bytes (%d KB)", len(artifact.Script)/2, len(artifact.Script)/2/1024)
 
-	// Constructor: (stateRoot, blockNumber, verifyingKeyHash)
+	wallet := helpers.NewWallet()
+
+	// Constructor: (stateRoot, blockNumber, verifyingKeyHash, owner)
 	contract := runar.NewRunarContract(artifact, []interface{}{
 		hexZeros32(),       // genesis state root
 		int64(0),           // genesis block number
 		scTestTree.root,    // verifying key hash = Merkle tree root
+		wallet.PubKeyHex(), // owner = the wallet that signs every advance
 	})
 
-	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	_, err = helpers.FundWallet(wallet, 1.0)
 	if err != nil {
@@ -146,6 +148,7 @@ func buildCallArgs(preStateRoot string, newBlockNumber int64) []interface{} {
 	leaf, proof := scTestTree.getProof(scLeafIdx)
 
 	return []interface{}{
+		nil,                      // sig: computed by the SDK
 		newStateRoot,             // newStateRoot
 		int64(newBlockNumber),    // newBlockNumber
 		batchDataHash,            // batchDataHash
@@ -222,19 +225,15 @@ func TestStateCovenant_WrongPreStateRoot_Rejected(t *testing.T) {
 		t.Fatalf("signer: %v", err)
 	}
 
-	args := buildCallArgs(hexZeros32(), 1)
-	// Replace preStateRoot (index 3) with a wrong value
-	args[3] = "ff" + hexZeros32()[2:]
+	// buildCallArgs hashes the given pre-state root into batchDataHash, so the
+	// batch-hash guard holds for the wrong root too and only
+	// assert(preStateRoot === this.stateRoot) can refuse it.
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("advanceState", args, provider, signer, nil)
-	if err == nil {
-		t.Fatal("expected rejection for wrong pre-state root")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, "ff"+hexZeros32()[2:], hexZeros32(), func(preStateRoot string) error {
+		args := buildCallArgs(preStateRoot, 1)
+		_, _, err := contract.Call("advanceState", args, provider, signer, nil)
+		return err
+	})
 }
 
 func TestStateCovenant_InvalidBlockNumber_Rejected(t *testing.T) {
@@ -254,20 +253,13 @@ func TestStateCovenant_InvalidBlockNumber_Rejected(t *testing.T) {
 		t.Fatalf("first advance: %v", err)
 	}
 
-	// Try to advance to block 0 (not increasing)
-	pre := hexStateRoot(1)
-	args2 := buildCallArgs(pre, 0)
-	args2[1] = int64(0) // force block number 0
+	// Staying on block 1 is not an increase; block 2 is.
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("advanceState", args2, provider, signer, nil)
-	if err == nil {
-		t.Fatal("expected rejection for non-increasing block number")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(1), int64(2), func(blockNumber int64) error {
+		args2 := buildCallArgs(hexStateRoot(1), blockNumber)
+		_, _, err := contract.Call("advanceState", args2, provider, signer, nil)
+		return err
+	})
 }
 
 func TestStateCovenant_InvalidBabyBearProof_Rejected(t *testing.T) {
@@ -280,18 +272,12 @@ func TestStateCovenant_InvalidBabyBearProof_Rejected(t *testing.T) {
 		t.Fatalf("signer: %v", err)
 	}
 
-	args := buildCallArgs(hexZeros32(), 1)
-	args[6] = int64(99999) // wrong proofFieldC
-
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("advanceState", args, provider, signer, nil)
-	if err == nil {
-		t.Fatal("expected rejection for invalid Baby Bear proof")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, int64(99999), bbMulField(1000000, 2000000), func(proofFieldC int64) error {
+		args := buildCallArgs(hexZeros32(), 1)
+		args[7] = proofFieldC
+		_, _, err := contract.Call("advanceState", args, provider, signer, nil)
+		return err
+	})
 }
 
 func TestStateCovenant_InvalidMerkleProof_Rejected(t *testing.T) {
@@ -304,16 +290,12 @@ func TestStateCovenant_InvalidMerkleProof_Rejected(t *testing.T) {
 		t.Fatalf("signer: %v", err)
 	}
 
-	args := buildCallArgs(hexZeros32(), 1)
-	args[7] = "aa" + hexZeros32()[2:] // wrong merkleLeaf
+	rightLeaf, _ := scTestTree.getProof(scLeafIdx)
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("advanceState", args, provider, signer, nil)
-	if err == nil {
-		t.Fatal("expected rejection for invalid Merkle proof")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, "aa"+hexZeros32()[2:], rightLeaf, func(merkleLeaf string) error {
+		args := buildCallArgs(hexZeros32(), 1)
+		args[8] = merkleLeaf
+		_, _, err := contract.Call("advanceState", args, provider, signer, nil)
+		return err
+	})
 }

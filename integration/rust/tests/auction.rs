@@ -183,13 +183,13 @@ fn test_auction_wrong_signer_rejected() {
     // missing-locktime failure.
     let (signer_b, _wallet_b) = create_funded_wallet(&mut provider);
     let close_opts = CallOptions { locktime: Some(1), ..Default::default() };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "close",
-        &[SdkValue::Auto],
-        &mut provider,
-        &*signer_b,
-        Some(&close_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract.call(
+            "close",
+            &[SdkValue::Auto],
+            provider,
+            signer,
+            Some(&close_opts),
+        )
+    });
 }

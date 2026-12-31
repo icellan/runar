@@ -183,6 +183,17 @@ class RunarArtifact:
     # public key ({index, name, scheme, length} dicts). None when the artifact
     # predates the field (the SDK then falls back to walking ``anf``).
     pq_pub_key_params: list[dict] | None = None
+    # F-0204: which part of the locking script each Sig and SigHashPreimage param
+    # is checked against ({method, param, separator} dicts). separator is the
+    # position in code_separator_indices of the last OP_CODESEPARATOR executed
+    # before the check, -1 = none (the whole script), -2 = more than one part (no
+    # single digest covers the param). None when the artifact predates the field
+    # (call and prepare_call then infer it as before).
+    script_code_params: list[dict] | None = None
+    # F-0204: for a method whose Sig params cover different parts, the Sig params
+    # that one path checks together ({'method', 'params'} dicts; no params: not
+    # known).
+    script_code_paths: list[dict] | None = None
     lean_certificate: LeanCertificate | None = None
 
     @staticmethod
@@ -257,6 +268,12 @@ class RunarArtifact:
             pq_pub_key_params=(
                 [dict(e) for e in d['pqPubKeyParams']] if d.get('pqPubKeyParams') is not None else None
             ),
+            script_code_params=(
+                [dict(e) for e in d['scriptCodeParams']] if d.get('scriptCodeParams') is not None else None
+            ),
+            script_code_paths=(
+                [dict(e) for e in d['scriptCodePaths']] if d.get('scriptCodePaths') is not None else None
+            ),
             lean_certificate=(
                 LeanCertificate.from_dict(d['leanCertificate'])
                 if isinstance(d.get('leanCertificate'), dict)
@@ -270,10 +287,10 @@ class DeployOptions:
     """Options for deploying a contract."""
     satoshis: int = 10000
     change_address: str = ''
-    # Signer for the P2PKH funding inputs (issue #134). When the funding UTXOs
-    # are owned by a different key than the connected deploy signer, set this
-    # so the funding inputs are signed by their real owner. Defaults to the
-    # connected signer (zero behaviour change).
+    # Signer whose coins fund the deploy (issue #134). The SDK looks up the
+    # funding UTXOs at this signer's address and signs those inputs with it.
+    # change_address is then required: the SDK does not guess who gets the
+    # change (F-0072). Defaults to the connected signer.
     funding_signer: 'Signer | None' = None
     # Builtins the caller accepts despite the compiler not claiming they are
     # sound (R-062). Required — naming each one — when the artifact declares
@@ -341,12 +358,19 @@ class CallOptions:
     # it) and is consumed entirely as fee -- no change output is created.
     # Signed with funding_signer or signer.
     fee_utxo: Utxo | None = None
-    # Signer for the P2PKH funding (and terminal fee) inputs (issue #134). When
-    # the funding/fee UTXOs are owned by a different key than the connected
-    # method signer, set this so those inputs are signed by their real owner.
-    # The method's own Sig args are still signed by the connected signer.
-    # Defaults to the connected signer (zero behaviour change).
+    # Signer whose coins fund the call (issue #134). The SDK looks up the
+    # funding UTXOs at this signer's address and signs those inputs (and
+    # fee_utxo / funding_utxos) with it. change_address is then required, unless
+    # terminal_outputs is set: that call has no change output (F-0072). The
+    # covenant of a stateful method pays the change to that address too, so
+    # change_pub_key is not needed. The method's own Sig args are still signed
+    # by the connected signer. Defaults to the connected signer.
     funding_signer: 'Signer | None' = None
+    # F-0071: a call with terminal_outputs has no change output, so all input
+    # value above the outputs is miner fee. The call is refused when that fee is
+    # above max(50,000 sats, 10 * the fee estimate at the provider's rate, or at
+    # 100 sat/KB if that is higher). Set this to pay such a fee on purpose.
+    allow_high_fee: bool = False
 
 
 @dataclass
@@ -368,9 +392,10 @@ class PreparedCall:
     # another mode (SIGHASH_SINGLE, 0x43, is the default for a mutate-only
     # method) the digest is recomputed over the same transaction under
     # ALL|FORKID and `preimage` cannot be used to reproduce it. The two are
-    # equal only when the covenant preimage is itself ALL|FORKID. '' when there
-    # is no covenant preimage and the method has no Sig, or executes an
-    # OP_CODESEPARATOR.
+    # equal only when the covenant preimage is itself ALL|FORKID and covers the
+    # same script part as the Sig (F-0204, artifact `script_code_params`). ''
+    # when there is no covenant preimage and the method has no Sig, or executes
+    # an OP_CODESEPARATOR and the artifact does not record the script part.
     sighash: str = ''
     preimage: str = ''          # hex -- full BIP-143 preimage
     tx_hex: str = ''            # hex -- built TX (P2PKH funding signed, primary input uses placeholder sigs)
@@ -401,6 +426,7 @@ class PreparedCall:
     has_multi_output: bool = False
     contract_outputs: list[dict] = field(default_factory=list)
     code_sep_idx: int = -1  # adjusted OP_CODESEPARATOR byte offset, -1 if none
+    sig_sep_idx: int = -1  # the same for the script part the user Sigs cover, -1 = whole script
     # Pre-resolved intent-intrinsic witness hex (PUSHDATA-encoded
     # `_prevOutScript_*` followed by `_serialisedOutputs`, ABI order).
     # Empty when the method has no auto-injected intent params.

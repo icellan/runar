@@ -6,6 +6,13 @@ import (
 	runar "github.com/icellan/runar/packages/runar-go"
 )
 
+// The owner of every contract in this file, and her signature.
+var (
+	owner    = runar.Alice.PubKey
+	ownerSig = runar.SignTestMessage(runar.Alice.PrivKey)
+)
+
+
 // Simulated referenced output layout:
 // 16 bytes prefix + 32 bytes state root + 8 bytes suffix
 var (
@@ -26,8 +33,8 @@ var (
 // ---------------------------------------------------------------------------
 
 func TestCrossCovenantRef_VerifyAndExtract(t *testing.T) {
-	c := &CrossCovenantRef{SourceScriptHash: outputHash}
-	c.VerifyAndExtract(referencedOutput, stateRoot, 16)
+	c := &CrossCovenantRef{SourceScriptHash: outputHash, Owner: owner}
+	c.VerifyAndExtract(ownerSig, referencedOutput, stateRoot, 16)
 }
 
 // assertionFailed is the panic value runar.Assert raises on a false condition.
@@ -94,8 +101,8 @@ func TestCrossCovenantRef_VerifyAndExtract_RejectsEachConditionIndependently(t *
 			if (runar.Substr(k.output, 16, 32) == k.root) != k.rootMatches {
 				t.Fatalf("fixture error: root match should be %v", k.rootMatches)
 			}
-			c := &CrossCovenantRef{SourceScriptHash: outputHash}
-			mustRefuse(t, k.name, func() { c.VerifyAndExtract(k.output, k.root, 16) })
+			c := &CrossCovenantRef{SourceScriptHash: outputHash, Owner: owner}
+			mustRefuse(t, k.name, func() { c.VerifyAndExtract(ownerSig, k.output, k.root, 16) })
 		})
 	}
 }
@@ -113,8 +120,8 @@ func TestCrossCovenantRef_VerifyAndExtractNumeric(t *testing.T) {
 	numOutput := numPrefix + numValue + numSuffix
 	numHash := runar.Hash256(numOutput)
 
-	c := &CrossCovenantRef{SourceScriptHash: numHash}
-	c.VerifyAndExtractNumeric(numOutput, 42, 16, 4)
+	c := &CrossCovenantRef{SourceScriptHash: numHash, Owner: owner}
+	c.VerifyAndExtractNumeric(ownerSig, numOutput, 42, 16, 4)
 }
 
 // ---------------------------------------------------------------------------
@@ -125,4 +132,20 @@ func TestCrossCovenantRef_Compile(t *testing.T) {
 	if err := runar.CompileCheck("CrossCovenantRef.runar.go"); err != nil {
 		t.Fatalf("Runar compile check failed: %v", err)
 	}
+}
+
+// F-0201: every public value is valid; only the signature is by another key.
+func TestCrossCovenantRef_WrongSigner(t *testing.T) {
+	bobSig := runar.SignTestMessage(runar.Bob.PrivKey)
+	c := &CrossCovenantRef{SourceScriptHash: outputHash, Owner: owner}
+	mustRefuse(t, "VerifyAndExtract signed by Bob", func() {
+		c.VerifyAndExtract(bobSig, referencedOutput, stateRoot, 16)
+	})
+
+	numOutput := runar.ByteString(make([]byte, 16)) + runar.Num2Bin(42, 4)
+	n := &CrossCovenantRef{SourceScriptHash: runar.Hash256(numOutput), Owner: owner}
+	n.VerifyAndExtractNumeric(ownerSig, numOutput, 42, 16, 4) // control
+	mustRefuse(t, "VerifyAndExtractNumeric signed by Bob", func() {
+		n.VerifyAndExtractNumeric(bobSig, numOutput, 42, 16, 4)
+	})
 }

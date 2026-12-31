@@ -6,6 +6,19 @@ trust boundary and drift-checked axiom inventory live in
 [`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md); the Lean proofs themselves are the
 ultimate authority.
 
+> **Branch status, measured 2026-12-31: the Lean model lags this branch's script changes.**
+> `pipelineGolden` is **94/106 byte-exact** and fails its gate (`expectedByteExact` = 105).
+> `bn254-pairing` is deferred, and eleven other fixtures changed script on this branch
+> without a matching model change: `convergence-proof`,
+> `current-block-height-helper-ternary`, `ec-demo`, `ec-primitives`, `ec-unit`,
+> `function-patterns`, `math-demo`, `p256-encode-negate`, `p384-encode-negate`,
+> `schnorr-zkp`, `sha256-finalize`.
+> `runarVerify --self-test` fails fold-OFF on those eleven. Both it and `foldParity` also
+> fail `bytestring-index` certification in both fold modes. The stored crypto anchors of
+> `state-covenant` and `convergence-proof` are stale and need a live regeneration.
+> This note covers only the `pipelineGolden` count, the direct/parametric split and those
+> two anchors; it does not restate the other figures in this file.
+
 **Status:** **2 axioms** (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen
 axioms**; down from 125 → 38 → 2 in Wave 24), **0 `sorry`**, **0 `opaque`**,
 **0 `partial def` under `RunarVerification/`** (library proofs & compiler model;
@@ -19,8 +32,9 @@ all 161 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/
 `pipelineConformance`, and 102/102 in BOTH Fold-OFF and Fold-ON via `foldParity` and
 `runarVerify --self-test` using the kernel-proved `VerifierSoundness.checkStrictVerifyKind`
 dispatcher with **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`,
-**102/102** `pinAligned`) and **102/102** are live byte-exact in BOTH `tests/PipelineGolden.lean`
-(default mode live-compiles all 22 crypto anchors) AND `runarVerify --self-test`
+**102/102** `pinAligned`). Live byte-exactness is currently **94/106** in
+`tests/PipelineGolden.lean` (see the branch status above; default mode live-compiles all
+22 crypto anchors); `runarVerify --self-test` also byte-compares
 (no 100 KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared; only Go-only
 `bn254-pairing` is deferred). Every headline theorem is machine-checked via
 `#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
@@ -207,7 +221,7 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
-  methods (`104/105` certified in `tests/FoldParity.lean` and
+  methods (`104/106` certified in `tests/FoldParity.lean` and
   `runarVerify --self-test`).
 * **Complex control flow & arbitrary-depth private helper chains
   (`Stack/CompSim/{ControlFlow,Dispatch,StatefulBody,StatefulDispatch,ControlFlowSuite}.lean`):**
@@ -490,11 +504,11 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    `MINIMALDATA` push-boundary & `CLEANSTACK` discipline vectors; Wave 29 fixed
    `OP_BOOLAND`/`OP_BOOLOR` and hash-opcode numeric-push coercion drifts).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
-   102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
+   golden parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation
    validation (`runarVerify` / `scripts/verify-with-lean.sh` /
    `scripts/fuzz-verify-lean.sh`).
-5. **Go-only `bn254-pairing` (1/105 fixtures) and `@bindingVariant all` runtime
+5. **Go-only `bn254-pairing` (1/106 fixtures) and `@bindingVariant all` runtime
    acceptance:** Explicitly out of Lean scope (lowering & parse round-trip of
    `.all` are proved; runtime requires `nVersion > 1`).
 6. **Template (`artifact.script`) vs deployed locking script (`getLockingScript()`):**

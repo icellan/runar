@@ -164,11 +164,12 @@ Options:
                         were stamped fold-OFF). This mode is the single
                         source of truth for the rule that ci.yml used to
                         re-implement inline in bash/jq.
-  --ir-roundtrip        F-038: per non-TS tier, compile every fixture with
+  --ir-roundtrip        F-038: per tier, compile every fixture with
                         --source, and again via its own --emit-ir -> --ir,
-                        and require the two artifacts to agree on script,
-                        parentClass, abi and stateFields. The per-fixture
-                        \`compilers\` allowlist scopes it.
+                        and require the two artifacts to be equal except for
+                        the build clock and the source map. TS compares the
+                        contractName, script and asm its --from-ir writes.
+                        The per-fixture \`compilers\` allowlist scopes it.
   --prebuild            Pre-build all native compiler binaries (Go, Rust, Zig,
                         Java) before running the suite. Default: off (so CI
                         jobs that download prebuilt artifacts aren't slowed
@@ -347,7 +348,7 @@ async function main(): Promise<void> {
   }
 
   // Handle --ir-roundtrip mode (F-038): --emit-ir -> --ir must reproduce the
-  // --source artifact in every non-TS tier.
+  // --source artifact in every tier.
   if (opts.irRoundTrip) {
     console.log(`Running --emit-ir -> --ir artifact round trip from: ${opts.testsDir}`);
     if (opts.filter) console.log(`Filter: ${opts.filter}`);

@@ -55,6 +55,11 @@ pub fn verify_ecdsa_p256(msg: &[u8], sig: &[u8], pubkey: &[u8]) -> bool {
     if sig.len() != 64 {
         return false;
     }
+    // F-0399: the compiled verifier accepts only a compressed key;
+    // from_sec1_bytes would also take the uncompressed (04) form.
+    if pubkey.len() != 33 || !matches!(pubkey[0], 0x02 | 0x03) {
+        return false;
+    }
     let vk = match VerifyingKey::from_sec1_bytes(pubkey) {
         Ok(k) => k,
         Err(_) => return false,

@@ -3,11 +3,13 @@ package runar
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -209,7 +211,7 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 			}
 			if field.FixedArray != nil {
 				if field.InitialValue != nil {
-					c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+					c.seedInitialValue(field, restoring)
 				} else if !restoring {
 					// A constructor parameter can never be a FixedArray, so no
 					// constructor argument can seed one.
@@ -228,7 +230,7 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 						field.Name, artifact.ContractName, problem))
 				}
 			case argIdx < 0:
-				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+				c.seedInitialValue(field, restoring)
 			default:
 				c.state[field.Name] = constructorArgs[argIdx]
 			}
@@ -308,8 +310,20 @@ func checkPQPubKeyCtorArgs(artifact *RunarArtifact, args []interface{}) {
 		if p.Index < 0 || p.Index >= len(args) {
 			continue
 		}
-		h, ok := args[p.Index].(string)
-		if !ok || len(h)%2 != 0 || len(h)/2 == p.Length {
+		// F-0446: normalise exactly as checkByteStringCtorArgs does (string and
+		// ByteString are hex text, []byte is raw), or those forms skip the guard.
+		var h string
+		switch t := args[p.Index].(type) {
+		case string:
+			h = t
+		case ByteString:
+			h = string(t)
+		case []byte:
+			h = hex.EncodeToString(t)
+		default:
+			continue // refused by checkByteStringCtorArgs
+		}
+		if len(h)%2 != 0 || len(h)/2 == p.Length {
 			continue
 		}
 		panic(fmt.Sprintf(
@@ -829,7 +843,15 @@ func (c *RunarContract) Deploy(
 	if provider == nil || signer == nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: no provider/signer available. Call Connect() or pass them explicitly")
 	}
-	address, err := signer.GetAddress()
+	// F-0072: the coins that pay are the funding signer's, so look them up at its
+	// address and never guess who gets the change.
+	fundingSigner := options.FundingSigner
+	if fundingSigner == nil {
+		fundingSigner = signer
+	} else if options.ChangeAddress == "" {
+		return "", nil, fmt.Errorf("RunarContract.Deploy: %s", fundingSignerNeedsChangeAddress)
+	}
+	address, err := fundingSigner.GetAddress()
 	if err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: getting address: %w", err)
 	}
@@ -837,6 +859,9 @@ func (c *RunarContract) Deploy(
 	changeAddress := options.ChangeAddress
 	if changeAddress == "" {
 		changeAddress = address
+	}
+	if err := checkFixedArrayShapes(c.Artifact.StateFields, c.state); err != nil {
+		return "", nil, fmt.Errorf("RunarContract.Deploy: %w", err)
 	}
 	lockingScript := c.GetLockingScript()
 
@@ -889,10 +914,6 @@ func (c *RunarContract) Deploy(
 	// Sign all inputs. Deploy inputs are all P2PKH funding, signed by
 	// fundingSigner when set (issue #134): the deploy signer may not own the
 	// funding coins. Defaults to the connected signer.
-	fundingSigner := options.FundingSigner
-	if fundingSigner == nil {
-		fundingSigner = signer
-	}
 	for i := 0; i < inputCount; i++ {
 		utxo := utxos[i]
 		sig, err := fundingSigner.Sign(deployTx.Hex(), i, utxo.Script, utxo.Satoshis, nil)
@@ -975,9 +996,11 @@ func (c *RunarContract) Call(
 		// contract with ZERO mutable fields (empty StateFields) still injects
 		// checkPreimage at entry, so the trim is gated on parentStateful
 		// (artifact ParentClass), NOT isStateful (issue #44).
-		subscript := prepared.contractUtxo.Script
-		if prepared.parentStateful && prepared.codeSepIdx >= 0 {
-			subscript = subscript[(prepared.codeSepIdx+1)*2:]
+		// F-0204: that is the rule for an artifact without ScriptCodeParams;
+		// with the field, each Sig gets the part the compiler recorded for it.
+		subscript, partErr := c.sigSubscript(prepared.contractUtxo.Script, c.findMethodIndex(methodName), idx, prepared.sigSepIdx)
+		if partErr != nil {
+			return "", nil, partErr
 		}
 		sig, sigErr := signer.Sign(prepared.TxHex, 0, subscript, prepared.contractUtxo.Satoshis, nil)
 		if sigErr != nil {
@@ -1050,6 +1073,20 @@ func (c *RunarContract) prepareCallInner(
 		)
 	}
 
+	// F-0450: every state this call can serialize or hand to the interpreter.
+	states := []map[string]interface{}{c.state}
+	if options != nil {
+		states = append(states, options.NewState)
+		for _, out := range options.Outputs {
+			states = append(states, out.State)
+		}
+	}
+	for _, state := range states {
+		if err := checkFixedArrayShapes(c.Artifact.StateFields, state); err != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall(%s): %w", methodName, err)
+		}
+	}
+
 	isStateful := len(c.Artifact.StateFields) > 0
 	// parentStateful gates ONLY the issue-#42/#44 terminal sighash subscript
 	// trim. A StatefulSmartContract with zero mutable fields has empty
@@ -1085,6 +1122,31 @@ func (c *RunarContract) prepareCallInner(
 	if method.UsesCodePart != nil {
 		methodUsesCodePart = *method.UsesCodePart
 	}
+	// F-1345: a terminal stateful method has no continuation output. Without
+	// TerminalOutputs the contract value goes back to the caller as change;
+	// re-creating the contract here would report e.g. a burn that never
+	// happened. Options that describe a continuation are refused. An artifact
+	// without the flag keeps the continuation: absent also means "not terminal".
+	isTerminalMethod := isStateful && method.IsTerminal != nil && *method.IsTerminal
+	if isTerminalMethod && options != nil {
+		var unusable []string
+		if len(options.Outputs) > 0 {
+			unusable = append(unusable, "CallOptions.Outputs")
+		}
+		if len(options.NewState) > 0 {
+			unusable = append(unusable, "CallOptions.NewState")
+		}
+		if options.Satoshis != 0 {
+			unusable = append(unusable, "CallOptions.Satoshis")
+		}
+		if len(unusable) > 0 {
+			return nil, fmt.Errorf(
+				"RunarContract.PrepareCall: method '%s' is terminal and has no continuation output, so %s cannot be used. "+
+					"Pass TerminalOutputs to choose the outputs, or omit it to return the contract value as change",
+				methodName, strings.Join(unusable, ", "),
+			)
+		}
+	}
 	// Drop auto-injected continuation params AND intent-intrinsic witness
 	// params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
 	// user-facing arg count check. Witness values come from
@@ -1119,7 +1181,13 @@ func (c *RunarContract) prepareCallInner(
 
 	contractUtxo := *c.currentUtxo
 
-	address, err := signer.GetAddress()
+	// F-0072: the coins that pay are the funding signer's, so look them up at its
+	// address and never guess who gets the change. A call with TerminalOutputs
+	// looks up no coins and has no change output.
+	if options != nil && options.FundingSigner != nil && options.ChangeAddress == "" && len(options.TerminalOutputs) == 0 {
+		return nil, fmt.Errorf("RunarContract.PrepareCall: %s", fundingSignerNeedsChangeAddress)
+	}
+	address, err := fundingSigner.GetAddress()
 	if err != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall: getting address: %w", err)
 	}
@@ -1234,9 +1302,41 @@ func (c *RunarContract) prepareCallInner(
 		}
 	}
 
+	// F-0204: refuse a method no single digest covers before building anything.
+	// A preimage the caller supplied needs no lookup. A contract with state fields
+	// takes none from the caller: the SDK supplies them all.
+	var preimageSlots []int
+	if !isStateful {
+		preimageSlots = []int{}
+		for i, param := range userParams {
+			if param.Type == "SigHashPreimage" && args[i] == nil {
+				preimageSlots = append(preimageSlots, i)
+			}
+		}
+	}
+	if len(sigIndices) > 0 {
+		if _, _, sepErr := c.recordedSeparator(methodIndex, "Sig", sigIndices); sepErr != nil {
+			return nil, sepErr
+		}
+	}
+	{
+		position, recorded, sepErr := c.recordedSeparator(methodIndex, "SigHashPreimage", preimageSlots)
+		if recorded {
+			_, sepErr = c.separatorOffset(position)
+		}
+		if sepErr != nil {
+			return nil, sepErr
+		}
+	}
+
 	// Compute change PKH for stateful methods that need it
 	changePKHHex := ""
-	if isStateful && methodNeedsChange {
+	if isStateful && methodNeedsChange && options != nil && options.FundingSigner != nil &&
+		options.ChangeAddress != "" && options.ChangePubKey == "" {
+		// F-0072: the covenant pays the change to a pubkey hash, and the caller
+		// named it: 76a914<pkh>88ac.
+		changePKHHex = BuildP2PKHScript(options.ChangeAddress)[6:46]
+	} else if isStateful && methodNeedsChange {
 		changePubKeyHex := ""
 		if options != nil && options.ChangePubKey != "" {
 			changePubKeyHex = options.ChangePubKey
@@ -1284,9 +1384,9 @@ func (c *RunarContract) prepareCallInner(
 			return nil, fmt.Errorf("RunarContract.PrepareCall: CallOptions.Groth16WAWitness is not supported together with TerminalOutputs (the terminal path would drop the witness)")
 		}
 		return c.prepareCallTerminal(
-			methodName, resolvedArgs, signer, options,
+			methodName, resolvedArgs, provider, signer, options,
 			isStateful, parentStateful, needsOpPushTx, methodNeedsChange, methodUsesCodePart,
-			sigIndices, prevoutsIndices, preimageIndex,
+			sigIndices, prevoutsIndices, preimageIndex, preimageSlots,
 			methodSelectorHex, changePKHHex, contractUtxo, witnessHex,
 		)
 	}
@@ -1377,7 +1477,7 @@ func (c *RunarContract) prepareCallInner(
 		// primary input's preimage signs), not the bare codePart — BIP-143's
 		// scriptCode carries the `OP_RETURN <state>` tail too.
 		scriptCodeBody := contractUtxo.Script
-		if codeSepIdx := c.getCodeSepIndex(methodIndex); codeSepIdx >= 0 {
+		if codeSepIdx := c.codeSepIndexFor(methodIndex, preimageSlots); codeSepIdx >= 0 {
 			scriptCodeBody = contractUtxo.Script[(codeSepIdx+1)*2:]
 		}
 		mockPreimage := MockPreimageAmount{
@@ -1493,7 +1593,12 @@ func (c *RunarContract) prepareCallInner(
 				Satoshis: out.Satoshis,
 			})
 		}
-	} else if isStateful {
+		// F-0448: Outputs[0] is the tracked continuation, so its state is the
+		// next state.
+		c.mergeState(withOutpointBinding(options.Outputs[0].State))
+		// The _newAmount argument, as in TS; it was pushed as 0 on this path.
+		newSatoshis = c.currentUtxo.Satoshis
+	} else if isStateful && !isTerminalMethod {
 		newSatoshis = c.currentUtxo.Satoshis
 		// A method whose body is a single this.addOutput(...) (no raw outputs,
 		// no auto-injected continuation) records its satoshis in the ANF
@@ -1508,13 +1613,9 @@ func (c *RunarContract) prepareCallInner(
 		}
 		if options != nil && options.NewState != nil {
 			// Explicit newState takes priority (backward compat)
-			for k, v := range withOutpointBinding(options.NewState) {
-				c.state[k] = v
-			}
+			c.mergeState(withOutpointBinding(options.NewState))
 		} else if methodHasContinuation && autoComputedState != nil {
-			for k, v := range autoComputedState {
-				c.state[k] = v
-			}
+			c.mergeState(autoComputedState)
 		}
 		newLockingScript = c.GetLockingScript()
 		// DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -1541,6 +1642,16 @@ func (c *RunarContract) prepareCallInner(
 			hasRawOutput = true
 			break
 		}
+	}
+	if n := len(anfOrderedOutputs); isStateful && !hasRawOutput && !hasMultiOutput && n >= 2 {
+		// F-0448: the single-continuation branch above can only build one of
+		// two or more addOutput continuations, and the covenant commits to all
+		// of them.
+		return nil, fmt.Errorf(
+			"RunarContract.Call(%s): the method emits %d state continuations, but without "+
+				"CallOptions.Outputs the SDK builds only one and the covenant would reject the "+
+				"spend. Pass CallOptions.Outputs with one entry per addOutput, in source order",
+			methodName, n)
 	}
 	if isStateful && hasRawOutput {
 		stateCount := 0
@@ -1708,6 +1819,10 @@ func (c *RunarContract) prepareCallInner(
 		fundingLockLen = len(newLockingScript) / 2
 	} else if len(contractOutputs) > 0 {
 		fundingLockLen = len(contractOutputs[0].Script) / 2
+	} else if isTerminalMethod {
+		// No continuation, but the unlock still carries a preimage (and maybe
+		// codePart) as long as the spent script (F-1345).
+		fundingLockLen = len(contractUtxo.Script) / 2
 	}
 	// C2 — contract-input unlock bytes. SelectUtxos/EstimateDeployFee otherwise
 	// model ONLY the funding inputs (148-byte P2PKH each) + continuation + change;
@@ -1844,7 +1959,16 @@ func (c *RunarContract) prepareCallInner(
 	}
 
 	finalPreimage := ""
-	codeSepIdx := c.getCodeSepIndex(methodIndex)
+	codeSepIdx := c.codeSepIndexFor(methodIndex, preimageSlots)
+	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(methodIndex, codeSepIdx, parentStateful, sigIndices)
+	if sepErr != nil {
+		return nil, sepErr
+	}
+	// The part an extra contract input's Sigs cover.
+	extraSigSepIdx := codeSepIdx
+	if sigRecorded {
+		extraSigSepIdx = sigSepIdx
+	}
 	// Issue #123: build every preimage on this path under the method's declared
 	// @sighash mode (default 0x41 for methods with no directive).
 	sigHashType := c.methodSigHashType(methodName)
@@ -1875,11 +1999,11 @@ func (c *RunarContract) prepareCallInner(
 			// Only sign Sig params for extra inputs, not the primary
 			if inputIdx > 0 {
 				// In stateful contracts, user checkSig is AFTER OP_CODESEPARATOR — trim.
-				sigSubscript := subscript
-				if codeSepIdx >= 0 {
-					sigSubscript = subscript[(codeSepIdx+1)*2:]
-				}
 				for _, idx := range sigIndices {
+					sigSubscript, partErr := c.sigSubscript(subscript, methodIndex, idx, extraSigSepIdx)
+					if partErr != nil {
+						return "", "", partErr
+					}
 					realSig, sigErr := signer.Sign(tx, inputIdx, sigSubscript, sats, nil)
 					if sigErr != nil {
 						return "", "", fmt.Errorf("auto-signing Sig param %d for input %d: %w", idx, inputIdx, sigErr)
@@ -1983,6 +2107,12 @@ func (c *RunarContract) prepareCallInner(
 		if rebuildErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", rebuildErr)
 		}
+		if isTerminalMethod && rebuildChange <= 0 && len(resolvedDataOutputs) == 0 {
+			// F-1345: with no change the tx would have no output at all.
+			return nil, fmt.Errorf(
+				"RunarContract.PrepareCall: insufficient funds: the inputs of terminal method '%s' do not cover the fee, "+
+					"so nothing would be returned. Fund the signer address (or pass FundingSigner) and call again", methodName)
+		}
 		inputCount = rebuildCount
 		changeAmount = rebuildChange
 		signedTx = rebuildTx.Hex()
@@ -2079,11 +2209,11 @@ func (c *RunarContract) prepareCallInner(
 				if ptxErr != nil {
 					return "", fmt.Errorf("OP_PUSH_TX for input %d: %w", i+1, ptxErr)
 				}
-				sigSubscript := mu.Script
-				if codeSepIdx >= 0 {
-					sigSubscript = mu.Script[(codeSepIdx+1)*2:]
-				}
 				for _, idx := range sigIndices {
+					sigSubscript, partErr := c.sigSubscript(mu.Script, methodIndex, idx, extraSigSepIdx)
+					if partErr != nil {
+						return "", partErr
+					}
 					realSig, sigErr := signer.Sign(txHex, i+1, sigSubscript, mu.Satoshis, nil)
 					if sigErr != nil {
 						return "", fmt.Errorf("auto-signing Sig param %d for input %d: %w", idx, i+1, sigErr)
@@ -2226,8 +2356,13 @@ func (c *RunarContract) prepareCallInner(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
 	}
-	if finalPreimage == "" && len(sigIndices) > 0 {
-		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, signedTx, contractUtxo, codeSepIdx, parentStateful); sighashErr != nil {
+	if sigRecorded || (finalPreimage == "" && len(sigIndices) > 0) {
+		if sigRecorded {
+			sighash, sighashErr = userSigDigestAt(signedTx, contractUtxo, sigSepIdx)
+		} else {
+			sighash, sighashErr = c.noCovenantUserSigDigest(methodName, signedTx, contractUtxo, codeSepIdx, parentStateful)
+		}
+		if sighashErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
 		}
 	}
@@ -2259,6 +2394,7 @@ func (c *RunarContract) prepareCallInner(
 		groth16WAWitnessHex:  groth16WAWitnessHex,
 		intentWitnessHex:     witnessHex,
 		codeSepIdx:           codeSepIdx,
+		sigSepIdx:            sigSepIdx,
 		stateAfter:           copyStateMap(c.state),
 	}, nil
 }
@@ -2655,6 +2791,12 @@ func FromUtxo(artifact *RunarArtifact, utxo UTXO) (*RunarContract, error) {
 		contract.state = state
 	}
 
+	// F-0308: a script of another contract would put foreign code into the
+	// next continuation.
+	if err := requireDeployedFrom(artifact, utxo.Script, "RunarContract.FromUtxo"); err != nil {
+		return nil, err
+	}
+
 	return contract, nil
 }
 
@@ -2743,6 +2885,12 @@ func FromTxId(
 				artifact.ContractName, len(artifact.StateFields))}
 		}
 		contract.state = state
+	}
+
+	// F-0308: a script of another contract would put foreign code into the
+	// next continuation.
+	if err := requireDeployedFrom(artifact, output.Script, "RunarContract.FromTxId"); err != nil {
+		return nil, err
 	}
 
 	return contract, nil
@@ -2860,8 +3008,30 @@ func (c *RunarContract) GetCurrentUtxo() *UTXO {
 
 // SetState updates state values directly (for stateful contracts).
 func (c *RunarContract) SetState(newState map[string]interface{}) {
-	for k, v := range newState {
+	c.mergeState(newState)
+}
+
+// mergeState applies update to the tracked state and keeps FixedArray fields in
+// grouped form only (F-0448). The scalar names of a field (`grid__0`) win over
+// its grouped value in SerializeState and at the interpreter boundary, so a
+// scalar kept from an earlier call would hide a grouped value written later.
+// Scalars in update still win: they are folded into the grouped value. A grouped
+// value of the wrong shape is left as it is, for the serializer to refuse.
+func (c *RunarContract) mergeState(update map[string]interface{}) {
+	for k, v := range update {
 		c.state[k] = v
+	}
+	for _, field := range c.Artifact.StateFields {
+		one := []StateField{field}
+		if field.FixedArray == nil || checkFixedArrayShapes(one, c.state) != nil {
+			continue
+		}
+		if grouped, ok := regroupFixedArrayState(c.state, one)[field.Name]; ok {
+			c.state[field.Name] = grouped
+		}
+		for _, name := range field.FixedArray.SyntheticNames {
+			delete(c.state, name)
+		}
 	}
 }
 
@@ -3121,8 +3291,141 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 	return out
 }
 
-// getCodeSepIndex returns the byte offset of an OP_CODESEPARATOR for the given
-// method index, or -1 if no OP_CODESEPARATOR is present.
+// recordedSeparator (F-0204 / F-0250) returns the ScriptCodeParams separator
+// that all of the method's params of paramType share; ok is false when the
+// artifact records none. When they do not share one: an error if a single digest
+// cannot cover them, which for Sigs means that every path in ScriptCodePaths
+// checks two parts. Otherwise a spend takes one of the other paths: separator is
+// the part they share, or ok is false when it depends on the branch, which the
+// SDK cannot see. slots, when not nil, limits this to the params at these arg
+// indices (the params the SDK supplies itself come after the user's, so an arg
+// index is a param index).
+func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slots []int) (separator int, ok bool, err error) {
+	public := c.getPublicMethods()
+	if methodIndex < 0 || methodIndex >= len(public) {
+		return 0, false, nil
+	}
+	method := public[methodIndex]
+	parts := map[string]int{}
+	differ, undecided := false, false
+	for i, p := range method.Params {
+		if p.Type != paramType || (slots != nil && !slices.Contains(slots, i)) {
+			continue
+		}
+		for _, e := range c.Artifact.ScriptCodeParams {
+			if e.Method != method.Name || e.Param != p.Name {
+				continue
+			}
+			undecided = undecided || e.Separator == -2
+			differ = differ || (ok && e.Separator != separator)
+			parts[p.Name] = e.Separator
+			separator, ok = e.Separator, true
+		}
+	}
+	if !differ && !undecided {
+		return separator, ok, nil
+	}
+	if paramType == "Sig" && !undecided {
+		spendable, same := false, true
+		for _, path := range c.Artifact.ScriptCodePaths {
+			if path.Method != method.Name {
+				continue
+			}
+			part, found, one := oneScriptPart(path.Params, parts)
+			if !one {
+				continue
+			}
+			same = same && (!spendable || (found == ok && part == separator))
+			separator, ok, spendable = part, found, true
+		}
+		if spendable && !same {
+			return 0, false, nil
+		}
+		if spendable {
+			return separator, ok, nil
+		}
+	}
+	return 0, false, fmt.Errorf(
+		"RunarContract: method '%s' checks its %s params against more than one part of the "+
+			"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "+
+			"refusing to build the call (F-0204)", method.Name, paramType)
+}
+
+// oneScriptPart returns the part that the params found in parts cover. found is
+// false when none is in parts, one is false when they cover different parts.
+func oneScriptPart(params []string, parts map[string]int) (part int, found, one bool) {
+	for _, p := range params {
+		if at, ok := parts[p]; ok {
+			if found && at != part {
+				return 0, false, false
+			}
+			part, found = at, true
+		}
+	}
+	return part, found, true
+}
+
+// separatorOffset returns the byte offset, in the deployed script, of the
+// separator at this position in CodeSeparatorIndices.
+func (c *RunarContract) separatorOffset(position int) (int, error) {
+	if c.codeScript != "" {
+		if real := findCodesepOffsets(c.codeScript); position >= 0 && position < len(real) {
+			return real[position], nil
+		}
+	} else if position >= 0 && position < len(c.Artifact.CodeSeparatorIndices) {
+		return c.adjustCodeSepOffset(c.Artifact.CodeSeparatorIndices[position]), nil
+	}
+	return -1, fmt.Errorf("RunarContract: scriptCodeParams names OP_CODESEPARATOR %d, which the script does not have (F-0204)", position)
+}
+
+// userSigSeparator returns the separator offset whose following script part the
+// method's user Sigs cover (-1 = the whole script), for Call and PrepareCall
+// alike. When the artifact does not record it, Call's rule from before
+// ScriptCodeParams applies and recorded is false. Without a Sig to sign
+// (no sigIndices: the caller passed every signature) the record is not consulted.
+func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStateful bool, sigIndices []int) (sepIdx int, recorded bool, err error) {
+	position := -1
+	if len(sigIndices) > 0 {
+		if position, recorded, err = c.recordedSeparator(methodIndex, "Sig", sigIndices); err != nil {
+			return -1, false, err
+		}
+	}
+	if recorded && position == -1 {
+		return -1, true, nil
+	}
+	if recorded {
+		sepIdx, err = c.separatorOffset(position)
+		return sepIdx, true, err
+	}
+	if parentStateful {
+		return codeSepIdx, false, nil
+	}
+	return -1, false, nil
+}
+
+// sigSubscript returns the part of script that the Sig at arg index sigIndex
+// covers: the one recorded for it, else what follows the separator at fallback
+// (-1 = the whole script).
+func (c *RunarContract) sigSubscript(script string, methodIndex, sigIndex, fallback int) (string, error) {
+	sepIdx, recorded, err := c.userSigSeparator(methodIndex, fallback, true, []int{sigIndex})
+	if err != nil {
+		return "", err
+	}
+	if !recorded {
+		sepIdx = fallback
+	}
+	if sepIdx < 0 {
+		return script, nil
+	}
+	return script[(sepIdx+1)*2:], nil
+}
+
+// getCodeSepIndex returns the byte offset of the OP_CODESEPARATOR the method's
+// covenant preimage starts after, or -1 if no OP_CODESEPARATOR is present.
+//
+// F-0250: the artifact's ScriptCodeParams names it. The lookup by method index
+// below is for artifacts without that field: CodeSeparatorIndices has one entry
+// per emitted separator, not one per method.
 //
 // When codeScript is set (i.e. the contract is loaded from chain, or the deploy
 // script has already been built from real constructor args), we walk the actual
@@ -3137,6 +3440,19 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 // Falls back to the legacy template-adjusted offset for synthetic / unit-test
 // paths that have no codeScript available.
 func (c *RunarContract) getCodeSepIndex(methodIndex int) int {
+	return c.codeSepIndexFor(methodIndex, nil)
+}
+
+// codeSepIndexFor is getCodeSepIndex for the preimage params at preimageSlots
+// (see recordedSeparator).
+func (c *RunarContract) codeSepIndexFor(methodIndex int, preimageSlots []int) int {
+	// Call and PrepareCall have already refused a method with no single part, and
+	// a separator the script does not have.
+	if position, ok, err := c.recordedSeparator(methodIndex, "SigHashPreimage", preimageSlots); err == nil && ok {
+		if offset, offErr := c.separatorOffset(position); offErr == nil {
+			return offset
+		}
+	}
 	if c.codeScript != "" {
 		if c.Artifact.CodeSeparatorIndices != nil {
 			realOffsets := findCodesepOffsets(c.codeScript)
@@ -3274,27 +3590,89 @@ func (c *RunarContract) getPublicMethods() []ABIMethod {
 }
 
 // reviveJSONValue converts a value that may have been serialized as a BigInt
-// string with "n" suffix (e.g. "0n", "1000n", "-42n") back into a *big.Int
-// when the field type is "bigint" or "int". This handles the case where
-// artifacts are loaded via standard JSON parsing without a custom reviver.
+// string with "n" suffix (e.g. "0n", "1000n", "-42n") when the field type is
+// numeric (numericArgTypes). This handles the case where artifacts are loaded via
+// standard JSON parsing without a custom reviver. The result is an int64 when
+// the number fits and a *big.Int otherwise (F-0447: never truncated). A value
+// that is not an integer is returned unchanged; seedInitialValue refuses it.
 func reviveJSONValue(value interface{}, fieldType string) interface{} {
-	if fieldType == "bigint" || fieldType == "int" {
-		switch v := value.(type) {
-		case string:
-			s := v
-			if strings.HasSuffix(s, "n") {
-				s = strings.TrimSuffix(s, "n")
-			}
-			n := new(big.Int)
-			n.SetString(s, 10)
-			return n.Int64()
-		case float64:
-			return int64(v)
-		case int64:
-			return v
-		}
+	if !numericArgTypes[fieldType] {
+		return value
 	}
-	return value
+	var n *big.Int
+	var ok bool
+	switch v := value.(type) {
+	case string:
+		s := strings.TrimSuffix(v, "n")
+		if !strings.HasPrefix(s, "+") {
+			n, ok = new(big.Int).SetString(s, 10)
+		}
+	case json.Number:
+		// A JSON number literal, kept exact by StateField.UnmarshalJSON. One
+		// written with a fraction or exponent goes through the float rule.
+		if n, ok = new(big.Int).SetString(v.String(), 10); !ok {
+			if f, err := v.Float64(); err == nil {
+				n, ok = nativeInteger(f)
+			}
+		}
+	default:
+		n, ok = nativeInteger(value)
+	}
+	switch {
+	case !ok:
+		return value
+	case n.IsInt64():
+		return n.Int64()
+	default:
+		return n
+	}
+}
+
+// seedInitialValue (F-0447) stores a state field's compile-time initialValue.
+// A numeric field (scalar or FixedArray leaf) whose initialValue is not an
+// integer, or whose arrays do not match the declared dimensions, is a malformed
+// artifact: refused on a fresh contract, left unseeded on a restore (which
+// replaces the state from the chain).
+func (c *RunarContract) seedInitialValue(field StateField, restoring bool) {
+	v := field.InitialValue
+	if leaf := unwrapFixedArrayLeaf(field.Type); numericArgTypes[leaf] {
+		revived, ok := reviveIntegerTree(v, parseFixedArrayDims(field.Type), leaf)
+		if !ok {
+			if !restoring {
+				panic(fmt.Sprintf("RunarContract: state field '%s' of %s has an initialValue that is not an integer: %v",
+					field.Name, c.Artifact.ContractName, field.InitialValue))
+			}
+			return
+		}
+		v = revived
+	}
+	c.state[field.Name] = v
+}
+
+// reviveIntegerTree applies reviveJSONValue to every leaf of an initialValue
+// with the given FixedArray dimensions (none for a scalar). It reports false
+// for a non-integer leaf or an array of the wrong shape.
+func reviveIntegerTree(value interface{}, dims []int, leafType string) (interface{}, bool) {
+	if len(dims) == 0 {
+		switch v := reviveJSONValue(value, leafType).(type) {
+		case int64, *big.Int:
+			return v, true
+		}
+		return nil, false
+	}
+	items := reflect.ValueOf(value)
+	if (items.Kind() != reflect.Slice && items.Kind() != reflect.Array) || items.Len() != dims[0] {
+		return nil, false
+	}
+	out := make([]interface{}, dims[0])
+	for i := range out {
+		v, ok := reviveIntegerTree(items.Index(i).Interface(), dims[1:], leafType)
+		if !ok {
+			return nil, false
+		}
+		out[i] = v
+	}
+	return out, true
 }
 
 // ---------------------------------------------------------------------------
@@ -3304,6 +3682,7 @@ func reviveJSONValue(value interface{}, fieldType string) interface{} {
 func (c *RunarContract) prepareCallTerminal(
 	methodName string,
 	resolvedArgs []interface{},
+	provider Provider,
 	signer Signer,
 	options *CallOptions,
 	isStateful bool,
@@ -3314,6 +3693,7 @@ func (c *RunarContract) prepareCallTerminal(
 	sigIndices []int,
 	prevoutsIndices []int,
 	preimageIndex int,
+	preimageSlots []int,
 	methodSelectorHex string,
 	changePKHHex string,
 	contractUtxo UTXO,
@@ -3419,7 +3799,12 @@ func (c *RunarContract) prepareCallTerminal(
 	termTx := termTxObj.Hex()
 	finalPreimage := ""
 
-	termCodeSepIdx := c.getCodeSepIndex(c.findMethodIndex(methodName))
+	termMethodIndex := c.findMethodIndex(methodName)
+	termCodeSepIdx := c.codeSepIndexFor(termMethodIndex, preimageSlots)
+	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(termMethodIndex, termCodeSepIdx, parentStateful, sigIndices)
+	if sepErr != nil {
+		return nil, sepErr
+	}
 	// Issue #123: terminal preimages are also built under the method's declared
 	// @sighash mode (default 0x41).
 	termSigHashType := c.methodSigHashType(methodName)
@@ -3504,6 +3889,33 @@ func (c *RunarContract) prepareCallTerminal(
 		}
 	}
 
+	// F-0071: these outputs leave no change, so the rest of the inputs is miner
+	// fee. Refuse a fee far above the estimate before anything is signed.
+	fee := contractUtxo.Satoshis
+	for _, fu := range fundingUtxos {
+		fee += fu.Satoshis
+	}
+	for _, out := range termOutputs {
+		fee -= out.Satoshis
+	}
+	if !options.AllowHighFee && fee > TerminalFeeFloorSats {
+		feeRate, feeErr := provider.GetFeeRate()
+		if feeErr != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: getting fee rate: %w", feeErr)
+		}
+		if err := checkFeeRate("RunarContract.PrepareCall terminal", feeRate); err != nil {
+			return nil, err
+		}
+		// The funding inputs are still unsigned: 41 of their 148 bytes are in the tx.
+		sizeBytes := len(termTx)/2 + 107*len(fundingUtxos)
+		if bound := TerminalFeeBound(sizeBytes, feeRate); fee > bound {
+			return nil, fmt.Errorf("RunarContract.PrepareCall(%s): refusing to pay %d sats as miner fee; the limit for "+
+				"this %d-byte transaction is %d sats. A call with TerminalOutputs has no change output, so all input "+
+				"value above the outputs is fee. Add an output for the surplus, use smaller fee or funding coins, or "+
+				"set AllowHighFee to pay it", methodName, fee, sizeBytes, bound)
+		}
+	}
+
 	// Sign funding / fee UTXOs (P2PKH inputs added after the contract input)
 	// with fundingSigner (issue #134 / #118). Their BIP-143 P2PKH sighash covers
 	// only hashPrevouts / hashOutputs / their own outpoint — NOT input 0's
@@ -3529,8 +3941,13 @@ func (c *RunarContract) prepareCallTerminal(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
 	}
-	if finalPreimage == "" && len(sigIndices) > 0 {
-		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, termTx, contractUtxo, termCodeSepIdx, parentStateful); sighashErr != nil {
+	if sigRecorded || (finalPreimage == "" && len(sigIndices) > 0) {
+		if sigRecorded {
+			sighash, sighashErr = userSigDigestAt(termTx, contractUtxo, sigSepIdx)
+		} else {
+			sighash, sighashErr = c.noCovenantUserSigDigest(methodName, termTx, contractUtxo, termCodeSepIdx, parentStateful)
+		}
+		if sighashErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
 		}
 	}
@@ -3561,6 +3978,7 @@ func (c *RunarContract) prepareCallTerminal(
 		contractOutputs:      nil,
 		intentWitnessHex:     witnessHex,
 		codeSepIdx:           termCodeSepIdx,
+		sigSepIdx:            sigSepIdx,
 	}, nil
 }
 
@@ -3680,6 +4098,16 @@ func (c *RunarContract) userSigDigest(covenantPreimage, txHex string, utxo UTXO,
 	return computeBip143Sighash(hex.EncodeToString(pre)), nil
 }
 
+// userSigDigestAt is the ALL|FORKID digest of input 0 over the script part
+// after the separator at sepIdx (-1 = the whole script).
+func userSigDigestAt(txHex string, utxo UTXO, sepIdx int) (string, error) {
+	pre, err := ComputeOpPushTxPreimageWithSigHash(txHex, 0, utxo.Script, utxo.Satoshis, sepIdx, 0x41)
+	if err != nil {
+		return "", fmt.Errorf("user-signature digest: %w", err)
+	}
+	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+}
+
 // noCovenantUserSigDigest (F-0083): a stateless Sig method with no
 // checkPreimage has no covenant preimage, but its user Sigs still need a
 // digest to sign: BIP-143 ALL|FORKID of input 0 over the subscript Call()
@@ -3705,11 +4133,7 @@ func (c *RunarContract) noCovenantUserSigDigest(methodName, txHex string, utxo U
 			return "", nil
 		}
 	}
-	pre, err := ComputeOpPushTxPreimageWithSigHash(txHex, 0, utxo.Script, utxo.Satoshis, sepIdx, 0x41)
-	if err != nil {
-		return "", fmt.Errorf("user-signature digest: %w", err)
-	}
-	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+	return userSigDigestAt(txHex, utxo, sepIdx)
 }
 
 // methodMayExecuteCodeSeparator (F-0083/F1): may public method methodIndex
@@ -3876,6 +4300,10 @@ func encodeArg(value interface{}) string {
 		// 03 80 00 01 and uint64(12345) an odd-length push.
 		if n, ok := nativeInteger(v); ok {
 			return encodeBigIntScriptNumber(n)
+		}
+		if v == nil {
+			// F-0451: %v would push the text "<nil>" as if it were hex.
+			panic("encodeArg: nil has no script encoding; pass an explicit value")
 		}
 		return EncodePushData(fmt.Sprintf("%v", v))
 	}

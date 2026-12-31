@@ -13,6 +13,10 @@ const runar = @import("runar");
 // form as the canonical TS source, so the compiled script must be a byte-for-byte
 // match for the canonical 9425-byte output (BUG-100: grew from the pre-fix 5087
 // bytes now that each public method carries the on-chain OP_PUSH_TX binding blob).
+//
+// No timeout: if a player stops playing, the pot stays locked until both
+// players sign cancel. For real money, add a deadline after which the waiting
+// player is paid.
 pub const TicTacToe = struct {
     pub const Contract = runar.StatefulSmartContract;
 
@@ -54,6 +58,9 @@ pub const TicTacToe = struct {
         runar.assert(self.status == 1);
         runar.assert(runar.checkSig(sig, player));
         self.assertCorrectPlayer(player);
+        // The ninth mark must go through moveAndWin or moveAndTie, which pay out. A full
+        // board leaves no legal move, so only cancel could free the pot.
+        runar.assert(self.countOccupied() < 8);
         self.placeMove(position);
 
         if (self.turn == 1) {

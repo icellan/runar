@@ -82,10 +82,10 @@ describe('findInscriptionEnvelope: OP_PUSHDATA4 length is unsigned', () => {
     expect(r.out?.stripped).toBe('4e01000000aa');
   }, WALL_CAP_MS + 5_000);
 
-  it('RunarContract.fromUtxo returns, with no inscription, for a script ending in a high-bit length', () => {
+  it('RunarContract.fromUtxo terminates and refuses a script ending in a high-bit length (F-0308)', () => {
     const r = replay('fromUtxo');
     expectTerminated(r);
-    expect(r.out).toEqual({ inscription: null });
+    expect(r.out).toEqual({ refused: true });
   }, WALL_CAP_MS + 5_000);
 });
 

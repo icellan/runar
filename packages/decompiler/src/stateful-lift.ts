@@ -283,15 +283,15 @@ function stripStatefulWrapping(
 }
 
 /**
- * D25: the hidden state field a "bind"-class contract (an auto-continuation
- * method alongside addOutput methods) carries. Mirrors runar-compiler's
+ * D25: the hidden state field a contract with an auto-continuation or a
+ * SIGHASH_SINGLE continuation carries. Mirrors runar-compiler's
  * TWIN_BINDING_FIELD.
  */
 const TWIN_BINDING_FIELD = '_spentOutpointHash';
 
 /**
  * D25: remove the compiler-injected spent-outpoint binding from a method
- * body of a bind-class contract. The compiler writes
+ * body of a contract with that field. The compiler writes
  *
  *     load_param txPreimage → call extractOutpoint → call sha256
  *
@@ -600,9 +600,8 @@ export function liftStatefulFromArtifact(
 ): StatefulLiftOutcome {
   const className = opts.className ?? anf.contractName;
 
-  // D25: a bind-class contract carries the hidden `_spentOutpointHash` state
-  // field (last property). The compiler re-adds it and its writes on
-  // recompile, and the name is reserved in source, so it is not rendered.
+  // D25: `_spentOutpointHash` is a hidden state field (last property). The
+  // compiler re-adds it and its writes on recompile, and the name is reserved in source, so it is not rendered.
   const bindsOutpoint = anf.properties.some((p) => p.name === TWIN_BINDING_FIELD);
   const properties = buildProperties(
     anf.properties.filter((p) => p.name !== TWIN_BINDING_FIELD),
@@ -651,11 +650,12 @@ export function liftStatefulFromArtifact(
     methods: newMethods,
   };
 
-  // D25 'single' class: no hidden field, no method emits outputs, and some
-  // public method has the auto-continuation. Its continuation methods default
+  // D25 'single' class: no method emits outputs, and every continuation is
+  // pinned under a SINGLE base. Its continuation methods default
   // to SINGLE|FORKID (0x43) and an `ALL|ANYONECANPAY|FORKID` annotation is
   // what yields 0xC3; terminal methods and every other class default to 0x41.
-  const singleClass = !bindsOutpoint && flags.some((f) => f.hasContinuation) &&
+  const continuations = flags.filter((f) => f.hasContinuation);
+  const singleClass = continuations.length > 0 && continuations.every((f) => (f.flag & 0x1f) === 0x03) &&
     !anf.methods.some((m) => emitsOutputs(m.body));
   const sighashAnnotations: Record<string, string> = {};
   for (const f of flags) {
@@ -668,12 +668,116 @@ export function liftStatefulFromArtifact(
     sighashAnnotations[f.name] = ann;
   }
 
+  const unsafe = unrenderableReason(program);
+  if (unsafe !== null) return { ok: false, reason: unsafe };
+
   const imports = new Set<string>();
   imports.add('StatefulSmartContract');
   collectImports(program, imports);
 
   return { ok: true, program, imports: Array.from(imports), sighashAnnotations };
 }
+
+// ---------------------------------------------------------------------------
+// Untrusted-ANF check
+// ---------------------------------------------------------------------------
+
+const SURFACE_TYPES: ReadonlySet<string> = new Set([
+  'bigint', 'boolean', 'ByteString', 'PubKey', 'Sig', 'Sha256', 'Ripemd160', 'Addr',
+  'SigHashPreimage', 'RabinSig', 'RabinPubKey', 'Point', 'P256Point', 'P384Point',
+]);
+const BINARY_OPS: ReadonlySet<string> = new Set([
+  '+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>=', '&&', '||', '&', '|', '^', '<<', '>>',
+]);
+const UNARY_OPS: ReadonlySet<string> = new Set(['!', '-', '~']);
+
+function isName(s: unknown): boolean {
+  return typeof s === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
+}
+
+/**
+ * Why the renderer must not print `program`, or null when it may.
+ *
+ * The ANF comes from an artifact, which is untrusted input, and the renderer
+ * prints its strings as source. Re-compiling does not catch one that carries
+ * code: the Rúnar parser skips comments and anything outside the contract
+ * class. So every string that reaches the source is checked here, for exactly
+ * the bindings `renderStatefulSource` walks.
+ */
+function unrenderableReason(program: ANFProgram): string | null {
+  if (!isName(program.contractName)) return 'contract name is not an identifier';
+  const typed = [
+    ...program.properties,
+    ...program.methods.filter(m => m.isPublic).flatMap(m => m.params),
+  ];
+  for (const t of typed) {
+    if (!isName(t.name)) return 'a property or parameter name is not an identifier';
+    if (!SURFACE_TYPES.has(t.type)) return `'${t.name}' has an unknown type`;
+  }
+  for (const m of program.methods) {
+    if (!m.isPublic || m.name === 'constructor') continue;
+    if (!isName(m.name)) return 'a method name is not an identifier';
+    const reason = unrenderableBinding(m.body, new Set());
+    if (reason !== null) return `method '${m.name}': ${reason}`;
+  }
+  return null;
+}
+
+/** `bound` holds the bindings the renderer has an expression for at this point. */
+function unrenderableBinding(body: readonly ANFBinding[], bound: Set<string>): string | null {
+  for (const b of body) {
+    const v = b.value;
+    // An `if` lists the references of its branches too; those are checked
+    // below, in their own scope.
+    const refs = v.kind === 'if' ? [v.cond] : refsOf(v);
+    if (!refs.every(r => bound.has(r))) return `${v.kind} reads an operand that is not in scope`;
+    switch (v.kind) {
+      case 'load_param':
+      case 'load_prop':
+      case 'update_prop':
+        if (!isName(v.name)) return `${v.kind} name is not an identifier`;
+        break;
+      case 'load_const': {
+        const c: unknown = v.value;
+        const ok = typeof c === 'bigint' || typeof c === 'boolean' || c instanceof Uint8Array
+          || (typeof c === 'number' && Number.isSafeInteger(c))
+          || (typeof c === 'string' && /^(?:[0-9a-fA-F]{2})*$/.test(c));
+        if (!ok) return 'a constant is not an integer, a boolean or hex';
+        break;
+      }
+      case 'bin_op':
+        if (!BINARY_OPS.has(v.op)) return 'unknown binary operator';
+        break;
+      case 'unary_op':
+        if (!UNARY_OPS.has(v.op)) return 'unknown unary operator';
+        break;
+      case 'call':
+        // Whether the name is a Rúnar builtin is the type checker's to say.
+        if (!isName(v.func)) return 'a called function name is not an identifier';
+        break;
+      case 'if': {
+        const reason = unrenderableBinding(v.then, new Set(bound)) ?? unrenderableBinding(v.else, new Set(bound));
+        if (reason !== null) return reason;
+        break;
+      }
+      case 'array_literal':
+      case 'assert':
+      case 'add_output':
+      case 'add_raw_output':
+      case 'add_data_output':
+        break;
+      default:
+        return 'unsupported ANF kind';
+    }
+    if (EXPRESSION_KINDS.has(v.kind)) bound.add(b.name);
+  }
+  return null;
+}
+
+/** The kinds `renderBindings` turns into an expression others can read. */
+const EXPRESSION_KINDS: ReadonlySet<ANFValue['kind']> = new Set<ANFValue['kind']>([
+  'load_param', 'load_prop', 'load_const', 'bin_op', 'unary_op', 'call', 'array_literal',
+]);
 
 /** Walk the ANF and add to `imports` any surface types we'll reference. */
 function collectImports(anf: ANFProgram, imports: Set<string>): void {

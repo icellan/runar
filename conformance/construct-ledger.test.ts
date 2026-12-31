@@ -121,7 +121,10 @@ const REQUIRED_CONSTRUCTS = [
   'merge-locals-k3',
   'merge-locals-nested-if',
   'merge-locals-nested-declared-results-inherited-slot',
+  // F-1435: two neighbours of this family the rows above did not cover.
+  'sequential-if-rebind-k2',
   'loop-carried-locals-k2',
+  'loop-rebind-without-read-first',
   'merge-locals-with-prop-updates',
   'cond-write-multi-property',
   'if-outputs-and-merge-locals',
@@ -158,7 +161,7 @@ const REQUIRED_CONSTRUCTS = [
  * is locked in; LOWERING it is the deliberate, reviewable act it should be.
  * Same spirit as the repo's `lint-no-silent-skips` job.
  */
-const MIN_REQUIRED_CONSTRUCTS = 20;
+const MIN_REQUIRED_CONSTRUCTS = 22;
 
 /**
  * Files that ONLY prove an implementation is its own inverse. Verified by

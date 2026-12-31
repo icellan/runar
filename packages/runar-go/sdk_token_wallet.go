@@ -223,10 +223,12 @@ func (tw *TokenWallet) GetUtxos() ([]UTXO, error) {
 	// N-076: the artifact script is the TEMPLATE; every slot (constructor
 	// arg, codeSepIndex, code-part length) is a placeholder that deployment
 	// replaces, so a raw prefix of it never matches a slotted deployment. With
-	// constructor slots, use the slot-aware MatchesArtifact; a template with
+	// a slot of any kind (F-0451), use the slot-aware MatchesArtifact; a template with
 	// none is deployed verbatim, so its literal prefix is exact.
 	template := tw.artifact.Script
-	slotted := len(tw.artifact.ConstructorSlots) > 0
+	slotted := len(tw.artifact.ConstructorSlots) > 0 ||
+		len(tw.artifact.CodeSepIndexSlots) > 0 ||
+		len(tw.artifact.CodePartLenSlots) > 0
 
 	var filtered []UTXO
 	for _, utxo := range allUtxos {

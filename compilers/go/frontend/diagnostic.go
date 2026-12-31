@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -115,6 +116,18 @@ func UnsupportedStatementMsg(token string) string {
 	return fmt.Sprintf("Unsupported statement starting with '%s'", token)
 }
 
+// pyChainedComparisonMsg is F-0916's refusal of a second comparison operator in
+// one .runar.py comparison (the TS reference's PY_CHAINED_COMPARISON).
+const pyChainedComparisonMsg = "chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`"
+
+// hostPrecedenceMsg is F-0296's refusal of an unparenthesised expression that
+// the host language of a surface groups differently than the shared precedence
+// ladder does (the TS reference's hostPrecedenceMessage).
+func hostPrecedenceMsg(ext, host, expr string) string {
+	return fmt.Sprintf("ambiguous operator precedence in %s: `%s` groups differently in %s "+
+		"than in Rúnar's other surfaces; add parentheses", ext, expr, host)
+}
+
 // UnexpectedClassBodyTokenMsg and UnexpectedTokenAfterClassMsg are N-004's
 // refusals of a .runar.rb class-body token that is not `prop`, `runar_public`,
 // `params`, `def` or a bare `private` / `public` marker, and of the first
@@ -195,6 +208,9 @@ func StaticMethodMsg(name string) string {
 // creation"), and the arguments used to be skipped.
 const JavaGenericNewMsg = "type arguments are not supported after 'new' (generic array creation is not legal Java)"
 
+// javaBareStringMsg is F-0426: a .runar.java string literal outside fromHex("...") and asm("...", ...).
+const javaBareStringMsg = `bare String literals are not allowed in contracts; use ByteString.fromHex("...")`
+
 // JavaFromHexReceiverMsg is F-0363: a .runar.java `x.fromHex("...")` whose
 // receiver is not a Rúnar byte-string type (`T` or `runar.lang.types.T`). The
 // literal fold used to erase any receiver, so `pk.fromHex("..")` or
@@ -211,6 +227,19 @@ func JavaMethodWithoutBodyMsg(name string) string {
 // .runar.java contract class: a file declares exactly one class, and an extra
 // declaration used to be silently discarded.
 const JavaExtraTopLevelDeclarationMsg = "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class"
+
+// JavaAssertStatementMsg is F-0789's refusal of the Java `assert` keyword
+// statement in a .runar.java method body. The Rúnar Java subset has no
+// assertion statement (docs/formats/java.md); assertions are assertThat(...).
+const JavaAssertStatementMsg = "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)"
+
+// MethodNamedConstructorMsg is the diagnostic of F-0284.
+// F-0284: a method whose AST name is `constructor` on any surface but
+// .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+// name of the real constructor, so stack lowering and emit dropped the method
+// by name (an empty script when it was the only one), or the parser installed
+// it in place of the real constructor.
+const MethodNamedConstructorMsg = "a method named 'constructor' is not allowed: the name is reserved for the contract constructor"
 
 // JavaMethodNamedConstructorMsg is F-0358's refusal of an ordinary
 // .runar.java method named `constructor`. `constructor` is the AST name of the
@@ -245,6 +274,70 @@ func MissingInitializerMsg(name string) string {
 // annotation is not a value and stays legal.
 const PyNoneValueMsg = "None is not supported: Rúnar has no null value; initialise with an explicit value"
 
+// OutsideContractMsg: F-0424, source before or after the one contract of a .runar.zig, .runar.sol
+// or .runar.move file, and a stray closing bracket at the top level of a
+// .runar.rs file, used to be skipped, so a method written there was lost.
+const OutsideContractMsg = "unexpected source outside the contract: a contract file holds exactly one contract"
+
+// MoveSecondStructMsg: F-0424, a second struct in a .runar.move module added
+// its fields to the constructor.
+const MoveSecondStructMsg = "more than one struct in the module: a contract module holds exactly one struct"
+
+// SolSecondVisibilityMsg:
+// F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+// function also marked private became a spending entry point.
+const SolSecondVisibilityMsg = "more than one visibility on a function: write exactly one of public, private, external or internal"
+
+// SolRequireArgsMsg:
+// F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+// a checkSig written there was not in the script.
+const SolRequireArgsMsg = "require takes one argument: a second one, such as an error message, is not supported"
+
+// MoveMutParamMsg:
+// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+// TypeScript and Go tiers made the contract stateful for it.
+const MoveMutParamMsg = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller"
+
+// MoveAssertCodeMsg:
+// F-0484: the error code of a .runar.move assert is not compiled. Any expression
+// was accepted there, so a check_sig written there was not in the script.
+const MoveAssertCodeMsg = "the error code of a Move assert must be an integer literal"
+
+// MoveAssertEqCodeMsg (F-0484): assert_eq! has no error code; four tiers accepted one.
+const MoveAssertEqCodeMsg = "assert_eq! takes two arguments, without an error code"
+
+// MoveUnknownItemMsg:
+// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+// was skipped, so a method written there was lost.
+const MoveUnknownItemMsg = "unexpected source in the module: a contract module holds only use lines, one struct and functions"
+
+// RustOutsideFunctionMsg:
+// F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+// skipped, so a method written there was lost.
+const RustOutsideFunctionMsg = "function outside the contract's impl block: a method written there would not be part of the contract"
+
+// ZigMissingContractMarkerMsg: F-0424, a .runar.zig struct without the marker
+// is not a contract.
+const ZigMissingContractMarkerMsg = "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'"
+
+// PyImportAliasMsg is F-0427's refusal of `as` on a .runar.py import line,
+// unless both names mean the same built-in (pyImportAliasRenames). Import lines
+// are otherwise not read, so `from runar import sha256 as hash160` compiled
+// `hash160(x)` to OP_HASH160 while Python calls sha256.
+const PyImportAliasMsg = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'"
+
+// pyImportAliasRenames is false for `require_output_p2pkh as requireOutputP2PKH`
+// (one name in two spellings) and for `bool_cast as bool`, the Python package's
+// name for `bool`. The first letters must agree in case: `Sha256` is a type and
+// `sha256` a hash.
+func pyImportAliasRenames(name, alias string) bool {
+	fold := func(s string) string {
+		s = strings.ReplaceAll(s, "_", "")
+		return s[:min(1, len(s))] + strings.ToLower(s[min(1, len(s)):])
+	}
+	return fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
+}
+
 // PublicAccessorMsg is F-0255's refusal of a `public` get/set accessor on
 // .runar.ts (the TS reference's publicAccessorMessage). An accessor is never a
 // contract method; a `public` one reads as a spending path that would not
@@ -252,6 +345,28 @@ const PyNoneValueMsg = "None is not supported: Rúnar has no null value; initial
 func PublicAccessorMsg(name string) string {
 	return "accessor '" + name + "' is declared public: a get/set accessor is not a contract method " +
 		"and never a spending entry point; declare a public method instead"
+}
+
+// CallInIgnoredMemberMsg refuses a get/set accessor or a static property of a
+// .runar.ts contract that may hold a check (a call, throw or new): it is
+// ignored. what is "accessor 'n'" or "static property 'n'". Shared wording, all
+// seven tiers.
+func CallInIgnoredMemberMsg(what string) string {
+	return what + " may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead"
+}
+
+// MethodWithoutBodyMsg refuses a .runar.ts method declaration without `{ ... }`.
+func MethodWithoutBodyMsg(name string) string {
+	return "method '" + name + "' has no body, so nothing would be compiled for it"
+}
+
+// DecoratorMsg refuses a decorator on a .runar.ts contract class or member.
+const DecoratorMsg = "decorators are not supported in a contract: a check in one would be dropped"
+
+// UnsupportedClassMemberMsg is F-0269's refusal of a .runar.ts class member the
+// contract AST has no place for (the TS reference's unsupportedClassMemberMessage).
+func UnsupportedClassMemberMsg(kind string) string {
+	return "unsupported class member: " + kind + ". A contract class holds only properties, a constructor and methods"
 }
 
 // UnknownReturnTypeDiagnostic is N-331's refusal of a method whose RETURN-type

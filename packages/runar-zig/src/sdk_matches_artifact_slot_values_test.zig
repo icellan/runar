@@ -13,13 +13,17 @@
 //! Proves: honest deployments match; the forgeries in the vector do not;
 //! `extractConstructorArgs` returns error.MalformedScript on a non-push opcode
 //! at any reference of a param and reads an arg after a wide codeSep slot
-//! from its deployed position.
+//! from its deployed position; `TokenWallet.getUtxos` lists the UTXO of a
+//! contract with 70 slots (F-1200).
 //! Does NOT prove: that a slot push is minimally encoded, nor anything about
 //! the length of the state after the OP_RETURN.
 
 const std = @import("std");
 const types = @import("sdk_types.zig");
 const script_utils = @import("sdk_script_utils.zig");
+const provider_mod = @import("sdk_provider.zig");
+const signer_mod = @import("sdk_signer.zig");
+const token_wallet = @import("sdk_token_wallet.zig");
 
 const FIXTURE_PATH = "../../conformance/sdk-matches-artifact/slot-values.json";
 const G = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -80,6 +84,43 @@ test "slot-values: matchesArtifact replays conformance/sdk-matches-artifact/slot
         }
     }
     try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
+// F-1200: the only production caller. A 70-slot contract's UTXO used to be
+// dropped from the wallet listing (the matcher stopped at 64 slot offsets).
+test "slot-values: TokenWallet lists a UTXO of a contract with 70 slots" {
+    const allocator = std.testing.allocator;
+    var fx = try Fixture.load(allocator);
+    defer fx.deinit(allocator);
+    var artifact = try fx.artifact(allocator, "manySlots");
+    defer artifact.deinit();
+
+    var mock_signer_impl = signer_mod.MockSigner.init(null, null);
+    const signer = mock_signer_impl.signer();
+    const address = try signer.getAddress(allocator);
+    defer allocator.free(address);
+    var prov = provider_mod.MockProvider.init(allocator, "testnet");
+    defer prov.deinit();
+
+    const names = [_][]const u8{ "many-slots-honest-wide", "many-slots-tail-differs" };
+    for (names, 0..) |name, i| {
+        const script = for (fx.cases()) |c| {
+            if (std.mem.eql(u8, c.object.get("name").?.string, name)) break c.object.get("script_hex").?.string;
+        } else return error.TestUnexpectedResult;
+        try prov.addUtxo(address, .{ .txid = "aa" ** 32, .output_index = @intCast(i), .satoshis = 1, .script = script });
+    }
+
+    var wallet = token_wallet.TokenWallet.init(allocator, &artifact, prov.provider(), signer);
+    const utxos = try wallet.getUtxos(allocator);
+    defer {
+        for (utxos) |*u| {
+            var mu = u.*;
+            mu.deinit(allocator);
+        }
+        allocator.free(utxos);
+    }
+    try std.testing.expectEqual(@as(usize, 1), utxos.len);
+    try std.testing.expectEqual(@as(i32, 0), utxos[0].output_index);
 }
 
 test "slot-values: slot values compare without regard to hex case" {

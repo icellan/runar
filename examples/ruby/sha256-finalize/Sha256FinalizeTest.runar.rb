@@ -14,11 +14,11 @@ require 'runar'
 #   2. Zero-pad until 8 bytes short of a 64-byte block boundary
 #   3. Append the 8-byte big-endian total message length in bits
 #
-# Two paths:
+# Two paths, both in the ~70 KB script:
 #   - Single-block path (remaining <= 55 bytes): the padding fits in one
-#     64-byte block, so one compression round is performed (~74 KB script).
+#     64-byte block, so one compression round is performed.
 #   - Two-block path (56-119 bytes): padding spans two 64-byte blocks, so
-#     two compression rounds are performed (~148 KB script).
+#     two compression rounds are performed.
 #
 # Parameters:
 #   - state:       32-byte SHA-256 state (use SHA-256 IV for a single call,

@@ -1,8 +1,8 @@
 import {
-  StatefulSmartContract, assert,
+  StatefulSmartContract, assert, checkSig,
   bbFieldMul, merkleRootSha256, hash256, cat,
 } from 'runar-lang';
-import type { ByteString } from 'runar-lang';
+import type { ByteString, PubKey, Sig } from 'runar-lang';
 
 /**
  * StateCovenant — A stateful UTXO chain covenant that guards a state root.
@@ -23,23 +23,34 @@ import type { ByteString } from 'runar-lang';
  * Readonly property (baked into locking script at compile time):
  * - verifyingKeyHash: commitment to the proof system's verifying key;
  *   also used as the expected Merkle root for commitment verification
+ *
+ * Only the owner can advance the state: advanceState needs a signature by the owner key. The proof elements and
+ * the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+ * vouches for it.
+ *
+ * THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+ * put in another state root.
  */
 class StateCovenant extends StatefulSmartContract {
   stateRoot: ByteString;
   blockNumber: bigint;
   readonly verifyingKeyHash: ByteString;
+  /** The key that must sign every spend. */
+  readonly owner: PubKey;
 
-  constructor(stateRoot: ByteString, blockNumber: bigint, verifyingKeyHash: ByteString) {
-    super(stateRoot, blockNumber, verifyingKeyHash);
+  constructor(stateRoot: ByteString, blockNumber: bigint, verifyingKeyHash: ByteString, owner: PubKey) {
+    super(stateRoot, blockNumber, verifyingKeyHash, owner);
     this.stateRoot = stateRoot;
     this.blockNumber = blockNumber;
     this.verifyingKeyHash = verifyingKeyHash;
+    this.owner = owner;
   }
 
   /**
    * Advance the covenant state. Verifies proof data and updates state root
    * and block number.
    *
+   * @param sig - The owner's signature over the spending transaction (ALL|FORKID)
    * @param newStateRoot - The new 32-byte state root after execution
    * @param newBlockNumber - The new block number (must be > current)
    * @param batchDataHash - hash256 of the batch data (binding check)
@@ -52,6 +63,7 @@ class StateCovenant extends StatefulSmartContract {
    * @param merkleIndex - Leaf position in the commitment tree
    */
   public advanceState(
+    sig: Sig,
     newStateRoot: ByteString,
     newBlockNumber: bigint,
     batchDataHash: ByteString,
@@ -63,6 +75,9 @@ class StateCovenant extends StatefulSmartContract {
     merkleProof: ByteString,
     merkleIndex: bigint,
   ) {
+    // Only the owner can advance the state.
+    assert(checkSig(sig, this.owner));
+
     // 1. Block number must strictly increase
     assert(newBlockNumber > this.blockNumber);
 

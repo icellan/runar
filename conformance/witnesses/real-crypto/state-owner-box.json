@@ -22,6 +22,9 @@
       "expectedState": {
         "owner": {
           "$pubkey": "bob"
+        },
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
         }
       }
     },
@@ -54,7 +57,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "5c1e8eef64cec05a8dc0d6d4237528eeb89e2eaaa8330c2974d5bf64dac03d6b",
-    "expected-ir.json": "70b9792b3afb6a98bf4b260ffd2d56b97cda80c7b5edc61096392e0506b31184"
+    "expected-script.hex": "6de2d03cf843b34f070a153cee918cbebbcd579b1fbfade8448a5c09e82b351e",
+    "expected-ir.json": "9778bb295049bafcc693b7bbba4c950d85399cae5ad6f6d94913c787b7721e97"
   }
 }

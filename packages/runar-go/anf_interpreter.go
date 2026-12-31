@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/ripemd160"
@@ -31,6 +33,28 @@ type ANFProperty struct {
 	Type         string      `json:"type"`
 	Readonly     bool        `json:"readonly"`
 	InitialValue interface{} `json:"initialValue,omitempty"`
+}
+
+// UnmarshalJSON keeps a numeric property's initialValue exact, as
+// StateField.UnmarshalJSON does: the Go compiler wrote a bare JSON number before F-0290 and
+// float64 rounds anything above 2^53 (F-0447).
+func (p *ANFProperty) UnmarshalJSON(data []byte) error {
+	type plain ANFProperty
+	var d plain
+	if err := json.Unmarshal(data, &d); err != nil {
+		return err
+	}
+	if _, isNumber := d.InitialValue.(float64); isNumber && numericArgTypes[d.Type] {
+		var raw struct {
+			InitialValue json.Number `json:"initialValue"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		d.InitialValue = raw.InitialValue
+	}
+	*p = ANFProperty(d)
+	return nil
 }
 
 // ANFMethod describes a contract method in ANF IR.
@@ -611,7 +635,7 @@ func runMethod(
 		if v, ok := currentState[prop.Name]; ok {
 			env[prop.Name] = v
 		} else if prop.InitialValue != nil {
-			env[prop.Name] = prop.InitialValue
+			env[prop.Name] = reviveJSONValue(prop.InitialValue, prop.Type)
 		} else if idx, ok := ctorIdx[prop.Name]; ok && idx < len(constructorArgs) {
 			env[prop.Name] = constructorArgs[idx]
 		}
@@ -774,10 +798,17 @@ func anfEvalValue(
 	switch kind {
 	case "load_param":
 		name, _ := value["name"].(string)
+		// F-0202: a private helper's parameter slot holds the caller's stack
+		// item, so its raw bytes (seeded under the param name by the
+		// "method_call" arm) follow the load. A public method's params have no
+		// entry: this clears.
+		anfAliasScriptBytes(scriptBytes, name, bindingName)
 		return env[name]
 
 	case "load_prop":
 		name, _ := value["name"].(string)
+		// F-0488: the property slot keeps the exact bytes update_prop left there.
+		anfAliasScriptBytes(scriptBytes, name, bindingName)
 		return env[name]
 
 	case "load_const":
@@ -939,18 +970,35 @@ func anfEvalValue(
 					if v, ok := env["txPreimage"]; ok {
 						callEnv["txPreimage"] = v
 					}
-					// Map params to arg values
+					// Map params to arg values. F-0202: the helper has its own
+					// binding-name scope, so it gets its own side map, never the
+					// caller's; the raw stack bytes of each argument cross the
+					// boundary under the parameter's name.
+					// F-0488: so do the bytes of each property, in both directions.
+					callScriptBytes := make(map[string][]byte)
+					anfCopyPropertyScriptBytes(anf, scriptBytes, callScriptBytes)
 					for j, param := range m.Params {
 						if j < len(argVals) {
 							callEnv[param.Name] = argVals[j]
+							if b, ok := scriptBytes[argNames[j]]; ok {
+								callScriptBytes[param.Name] = b
+							} else {
+								delete(callScriptBytes, param.Name)
+							}
 						}
 					}
-					// Evaluate method body. A private method is a fresh stack
-					// frame, so it starts with an empty side map (matching the
-					// TS reference, which passes no scriptBytes across the
-					// method-call boundary).
-					anfEvalBindings(anf, m.Body, callEnv, stateDelta, dataOutputs, rawOutputs, orderedOutputs, strict, fixture, make(map[string][]byte))
+					// Evaluate method body.
+					anfEvalBindings(anf, m.Body, callEnv, stateDelta, dataOutputs, rawOutputs, orderedOutputs, strict, fixture, callScriptBytes)
+					// The call's value IS the helper's last binding: carry its raw
+					// bytes out, or clear a stale entry under this binding's name.
+					delete(scriptBytes, bindingName)
+					if len(m.Body) > 0 {
+						if b, ok := callScriptBytes[m.Body[len(m.Body)-1].Name]; ok {
+							scriptBytes[bindingName] = b
+						}
+					}
 					// Copy updated property values back to caller env
+					anfCopyPropertyScriptBytes(anf, callScriptBytes, scriptBytes)
 					for _, prop := range anf.Properties {
 						if v, ok := callEnv[prop.Name]; ok {
 							env[prop.Name] = v
@@ -1068,6 +1116,9 @@ func anfEvalValue(
 		newVal := env[valName]
 		env[propName] = newVal
 		stateDelta[propName] = newVal
+		// F-0488: the script renames the value's slot to the property; no
+		// re-encoding happens until the state is serialized at the end.
+		anfAliasScriptBytes(scriptBytes, valName, propName)
 		return nil
 
 	case "add_output":
@@ -1244,10 +1295,11 @@ func anfEvalBytesBinOp(op, left, right string) interface{} {
 	switch op {
 	case "+": // cat
 		return left + right
+	// F-0626: OP_EQUAL compares bytes, so hex case must not matter.
 	case "==", "===":
-		return left == right
+		return strings.EqualFold(left, right)
 	case "!=", "!==":
-		return left != right
+		return !strings.EqualFold(left, right)
 	// D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings are byte-wise over
 	// equal-length operands and abort on a length mismatch. This used to
 	// return "", a value the script never produces.
@@ -1448,6 +1500,22 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		}
 		return h[start*2 : start*2+length*2]
 
+	// F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+	// script fails when there is no byte at `i`; it does not wrap or clamp.
+	case "__array_access":
+		h := anfToString(args[0])
+		index, size := anfToBigInt(args[1]), int64(len(h)/2)
+		if index.Sign() < 0 || index.Cmp(big.NewInt(size)) >= 0 {
+			panic(&ScriptOpcodeError{Opcode: "OP_SPLIT", Message: fmt.Sprintf(
+				"index %s is outside a ByteString of %d bytes", index, size)})
+		}
+		at := index.Int64() * 2
+		b, err := strconv.ParseUint(h[at:at+2], 16, 8)
+		if err != nil {
+			panic(&ScriptOpcodeError{Opcode: "OP_SPLIT", Message: "a ByteString must be hex"})
+		}
+		return big.NewInt(int64(b))
+
 	case "reverseBytes":
 		h := anfToString(args[0])
 		// D12: the compiled script reverses only the first 520 bytes and drops
@@ -1603,11 +1671,15 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		return new(big.Int).Sqrt(v)
 
 	case "gcd":
-		// The script unrolls exactly 256 Euclid steps (N-030).
+		// The script unrolls exactly 256 Euclid steps and aborts when they do
+		// not reach a zero remainder (N-030, F-0049).
 		a := new(big.Int).Abs(anfToBigInt(args[0]))
 		b := new(big.Int).Abs(anfToBigInt(args[1]))
 		for i := 0; i < 256 && b.Sign() != 0; i++ {
 			a, b = b, new(big.Int).Rem(a, b)
+		}
+		if b.Sign() != 0 {
+			panic(&ScriptOpcodeError{Opcode: "gcd", Message: "operands need more than 256 Euclid rounds"})
 		}
 		return a
 
@@ -2093,7 +2165,7 @@ func anfSha256Compress(args []interface{}) string {
 }
 
 // anfSha256Finalize refuses exactly what the compiled script refuses (F-114
-// state size, F-142 remaining length, GK-BUG-013 msgBitLen domain) with the
+// state size, F-142 remaining length, GK-BUG-013 and F-0389 msgBitLen) with the
 // diagnostics every tier shares, then pads and compresses like the script.
 // msgBitLen is range-checked here as a big.Int: Sha256Finalize takes an
 // int64 and could not represent [2^63, 2^64), which the script accepts.
@@ -2115,6 +2187,10 @@ func anfSha256Finalize(args []interface{}) string {
 	}
 	if bitLen.Sign() < 0 || bitLen.BitLen() > 64 {
 		panic(&ScriptOpcodeError{Opcode: "sha256Finalize", Message: fmt.Sprintf("msgBitLen must be in [0, 2^64), got %s", bitLen.String())})
+	}
+	excess := new(big.Int).Sub(bitLen, big.NewInt(int64(len(remaining))*8))
+	if excess.Sign() < 0 || new(big.Int).Rem(excess, big.NewInt(512)).Sign() != 0 {
+		panic(&ScriptOpcodeError{Opcode: "sha256Finalize", Message: fmt.Sprintf("msgBitLen must be 8 * remaining length plus a multiple of 512, got %s", bitLen.String())})
 	}
 	blocks := 1
 	if len(remaining)+1+8 > 64 {
@@ -2637,8 +2713,8 @@ func anfIsNumericByteOp(op, resultType string, left, right interface{}) bool {
 // every local rebind lowers to, an `if` adopting its taken arm's last value, a
 // `loop` adopting its body's. Without it a chained length-sensitive op
 // re-minimizes the aliased value and disagrees with the deployed script
-// (NEW-006). Mirrors the `rawSlots` marker 05-stack-lower.ts carries across the
-// same constructs.
+// (NEW-006). The same holds for update_prop and load_prop (F-0488): stack lowering
+// renames or copies the slot in every one of these cases, never an OP_BIN2NUM.
 //
 // CLEARS when the source has no entry: the alias target is a freshly pushed,
 // minimal value, so a stale entry left by an earlier binding of the SAME name
@@ -2648,6 +2724,18 @@ func anfAliasScriptBytes(scriptBytes map[string][]byte, from, to string) {
 		scriptBytes[to] = b
 	} else {
 		delete(scriptBytes, to)
+	}
+}
+
+// anfCopyPropertyScriptBytes copies (or clears) the raw stack bytes of every
+// property across a helper-call boundary.
+func anfCopyPropertyScriptBytes(anf *ANFProgram, from, to map[string][]byte) {
+	for _, prop := range anf.Properties {
+		if b, ok := from[prop.Name]; ok {
+			to[prop.Name] = b
+		} else {
+			delete(to, prop.Name)
+		}
 	}
 }
 

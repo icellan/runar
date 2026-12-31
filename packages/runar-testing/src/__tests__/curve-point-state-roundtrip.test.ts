@@ -106,11 +106,11 @@ async function deployAndUpdate(
   };
 }
 
-/** Slice the state section out of a locking script with the structural walker. */
+/** The state section without its last 32 bytes, the hidden `_spentOutpointHash` field. */
 function stateSectionHex(scriptHex: string): string {
   const pos = findLastOpReturn(scriptHex);
   if (pos === -1) throw new Error('stateSectionHex: no OP_RETURN in the script');
-  return scriptHex.slice(pos + 2);
+  return scriptHex.slice(pos + 2, -64);
 }
 
 const CASES = [

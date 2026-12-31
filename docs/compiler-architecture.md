@@ -6,12 +6,11 @@ This document describes the internal architecture of the Rúnar compiler for con
 
 ## Nanopass Overview
 
-The Rúnar compiler is structured as six small, composable passes. Each pass does one thing, transforms one intermediate representation (IR) into the next, and is small enough to audit in a single sitting. This design is based on the nanopass framework (Sarkar, Waddell & Dybvig, ICFP 2004).
+The Rúnar compiler is structured as a short chain of small, composable passes (numbered 1-6, plus a fixed-array expansion pass after type-checking). Each pass does one thing, transforms one intermediate representation (IR) into the next, and is small enough to audit in a single sitting. This design is based on the nanopass framework (Sarkar, Waddell & Dybvig, ICFP 2004).
 
 ```
-.runar.ts --> [Parse] --> [Validate] --> [Type-check] --> [ANF Lower] --> [EC Optimize] --> [Stack Lower] --> [Emit]
-source       Pass 1       Pass 2         Pass 3           Pass 4          Pass 4.5          Pass 5          Pass 6
-           ~1120 LOC     ~730 LOC      ~1110 LOC        ~1030 LOC       (always-on)       ~3580 LOC        ~570 LOC
+.runar.ts --> [Parse] --> [Validate] --> [Type-check] --> [Expand FixedArray] --> [ANF Lower] --> [EC Optimize] --> [Stack Lower] --> [Emit]
+source       Pass 1       Pass 2         Pass 3           Pass 3b                 Pass 4          Pass 4.5          Pass 5          Pass 6
 ```
 
 Each pass lives in its own file under `packages/runar-compiler/src/passes/`:
@@ -21,11 +20,13 @@ Each pass lives in its own file under `packages/runar-compiler/src/passes/`:
 | `01-parse.ts` | Parse | `.runar.ts` source | Rúnar AST |
 | `02-validate.ts` | Validate | Rúnar AST | Validated AST |
 | `03-typecheck.ts` | Type-check | Validated AST | Validated AST (type-checked, not transformed) |
+| `03b-expand-fixed-arrays.ts` | Expand FixedArray | Validated AST | AST with `FixedArray` properties split into scalar siblings |
 | `04-anf-lower.ts` | ANF Lower | Validated AST | ANF IR |
 | `05-stack-lower.ts` | Stack Lower | ANF IR | Stack IR |
 | `slh-dsa-codegen.ts` | SLH-DSA Codegen | (called by Pass 5) | Stack IR fragment |
 | `ec-codegen.ts` | EC Codegen | (called by Pass 5) | Stack IR fragment |
 | `sha256-codegen.ts` | SHA-256 Codegen | (called by Pass 5) | Stack IR fragment |
+| `wots-codegen.ts` | WOTS+ Codegen | (called by Pass 5) | Stack IR fragment |
 | `06-emit.ts` | Emit | Stack IR | Bitcoin Script (hex) |
 
 The key benefit of this approach: each pass can be tested and verified in isolation. You can unit-test Pass 4 without caring about Passes 1-3, and you can swap out Pass 1 entirely (as the Go and Rust compilers do) while keeping Passes 4-6.
@@ -172,7 +173,7 @@ what the stack machine needs.
 
 ### Canonicalization
 
-The ANF IR is the **conformance boundary** for the multi-compiler strategy. All compilers must produce byte-identical ANF IR (serialized via RFC 8785 / JCS) for the same source. To ensure this:
+The ANF IR is the **conformance boundary** for the multi-compiler strategy. All compilers must produce the same canonical ANF IR (see [Conformance Verification](#conformance-verification)) for the same source. To ensure this:
 
 - Temporaries are numbered sequentially per lowering context (`t0`, `t1`, ...) — see the note above on why that is not per method.
 - Sub-expressions are flattened left-to-right.
@@ -271,8 +272,8 @@ Constructor parameters appear as `<paramName>` placeholders in the script templa
 
 Complex built-in functions like `verifyWOTS` and `verifySLHDSA_SHA2_*` are handled by dedicated codegen modules called from the stack lowerer:
 
-- **WOTS+** (`verifyWOTS`): Inline in `05-stack-lower.ts`. Emits ~20 KB of Bitcoin Script with 67 conditional hash chain loops. Uses the same `emitOp` pattern as other builtins.
-- **SLH-DSA** (`verifySLHDSA_SHA2_*`): In separate module `slh-dsa-codegen.ts`. Emits 200-900 KB of Bitcoin Script depending on parameter set. Uses a `SLHTracker` class to manage named stack positions across ~2,100 tweakable hash operations. Each hash uses a dynamically-constructed 22-byte ADRS for domain separation.
+- **WOTS+** (`verifyWOTS`): In separate module `wots-codegen.ts`. Emits ~20 KB of Bitcoin Script with 67 conditional hash chain loops. Uses the same `emitOp` pattern as other builtins.
+- **SLH-DSA** (`verifySLHDSA_SHA2_*`): In separate module `slh-dsa-codegen.ts`. Emits 189-788 KB of Bitcoin Script depending on parameter set. Uses a `SLHTracker` class to manage named stack positions across ~2,100 tweakable hash operations. Each hash uses a dynamically-constructed 22-byte ADRS for domain separation.
 
 The SLH-DSA codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/slh-dsa-codegen.ts`
@@ -306,7 +307,7 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 The `sha256Compress` and `sha256Finalize` built-in functions are handled by a dedicated codegen module:
 
-- **SHA-256 codegen** (`sha256-codegen.ts`): Inlines one round of SHA-256 compression (~3000 opcodes, ~74 KB of script). Uses little-endian stack representation during computation for efficiency (3 ops for LE-to-number vs 15 for BE). Bitwise operations (AND, OR, XOR, INVERT) work endian-agnostic on equal-length byte arrays. Rotation uses arithmetic (`OP_DIV`/`OP_MUL`/`OP_MOD`) instead of `OP_LSHIFT` for numeric correctness.
+- **SHA-256 codegen** (`sha256-codegen.ts`): Inlines one round of SHA-256 compression (~23 KB of script). Uses little-endian stack representation during computation for efficiency (3 ops for LE-to-number vs 15 for BE). Bitwise operations (AND, OR, XOR, INVERT) work endian-agnostic on equal-length byte arrays. Rotation uses native shifts (`OP_RSHIFT`, `OP_LSHIFT`, `OP_OR`) on big-endian words.
 
 The SHA-256 codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/sha256-codegen.ts`
@@ -340,10 +341,10 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 For stateful contracts, the compiler automatically inserts `OP_CODESEPARATOR` (opcode `0xab`) before the `checkPreimage` verification sequence. This causes `OP_CHECKSIG` to use only the script bytes after the separator as the scriptCode in the BIP-143 sighash preimage, reducing preimage size for large scripts and enabling scripts larger than ~32 KB.
 
-The emit pass tracks the byte offset of each `OP_CODESEPARATOR` and records it in the artifact as `codeSeparatorIndex` (last separator offset) and `codeSeparatorIndices` (per-method offsets for multi-method contracts). The SDK uses these offsets to:
+The emit pass tracks the byte offset of each `OP_CODESEPARATOR` and records it in the artifact as `codeSeparatorIndex` (last separator offset) and `codeSeparatorIndices` (every separator, in script order). The SDK uses these offsets to:
 
 1. Trim the subscript when computing the BIP-143 sighash for OP_PUSH_TX signatures.
-2. Trim the subscript when computing user `checkSig` signatures (stateful contracts only -- stateless contracts have `checkSig` before the separator, so the full script is used).
+2. Trim the subscript when computing user `checkSig` signatures. In a stateful contract every `checkSig` runs after the separator. In a stateless one it depends on whether `checkSig` or `checkPreimage` comes first, so the compiler records the script part per param in `scriptCodeParams` (see `spec/artifact-format.md`), and in `scriptCodePaths` which `Sig` params one path checks together; without that field the full script is used, as before.
 3. Push the `_codePart` implicit parameter (the code script without state) in the unlocking script for methods that create continuation outputs.
 
 ---
@@ -354,7 +355,7 @@ The optimizer consists of three components in `packages/runar-compiler/src/optim
 
 ### Peephole Optimizer (`peephole.ts`)
 
-Runs on Stack IR between Pass 5 (Stack Lower) and Pass 6 (Emit). Always enabled. Pattern-matches on sequences of Stack IR instructions and replaces them with shorter equivalents:
+Runs on Stack IR between Pass 5 (Stack Lower) and Pass 6 (Emit). On by default; the TypeScript CLI can turn it off with `--disable-peephole` (the other six CLIs have no such flag). Pattern-matches on sequences of Stack IR instructions and replaces them with shorter equivalents:
 
 | Pattern | Replacement | Savings |
 |---------|-------------|---------|
@@ -366,7 +367,7 @@ Runs on Stack IR between Pass 5 (Stack Lower) and Pass 6 (Emit). Always enabled.
 
 ### ANF EC Optimizer (`anf-ec.ts`)
 
-Runs on ANF IR between Pass 4 (ANF Lower) and Pass 5 (Stack Lower). Always enabled. Applies 12 algebraic simplification rules for secp256k1 elliptic curve operations (e.g., `ecAdd(P, ecNegate(P))` → identity, `ecMul(P, 1)` → `P`). Dead bindings eliminated after rule application. Replicated across the maintained compiler set, including `anf-ec.ts`, `anf_optimize.go`, `anf_optimize.rs`, `anf_optimize.py`, and `compilers/zig/src/passes/ec_optimizer.zig`.
+Runs on ANF IR between Pass 4 (ANF Lower) and Pass 5 (Stack Lower). On by default; the TypeScript CLI can turn it off with `--disable-ec-optimizer` (the other six CLIs have no such flag). Applies 12 algebraic simplification rules for secp256k1 elliptic curve operations (e.g., `ecAdd(P, ecNegate(P))` → identity, `ecMul(P, 1)` → `P`). Dead bindings eliminated after rule application. Replicated across the maintained compiler set, including `anf-ec.ts`, `anf_optimize.go`, `anf_optimize.rs`, `anf_optimize.py`, and `compilers/zig/src/passes/ec_optimizer.zig`.
 
 ### Constant Folder (`constant-fold.ts`)
 
@@ -400,7 +401,7 @@ Key fields: `script` (hex template with `<param>` placeholders), `asm` (human-re
 
 ### Source maps
 
-Every tier supports an opt-in `--emit-source-map=<path>` CLI flag (GAP-002). When passed, after a successful compile the tier writes the artifact's `sourceMap` field as a canonical `{"mappings":[...]}` JSON object to the given path. The default behaviour (no flag) is unchanged across all tiers. Every tier's artifact carries a `sourceMap` by default; the `--no-source-map` flag (N-445) omits that key (it is a usage error together with `--emit-source-map`). It exists for artifacts too large to hold as one string, e.g. the Go-only `bn254-pairing` fixture, whose `sourceMap` alone is ~566 MB.
+Every tier supports an opt-in `--emit-source-map=<path>` CLI flag (GAP-002). When passed, after a successful compile the tier writes the artifact's `sourceMap` field as a canonical `{"mappings":[...]}` JSON object to the given path. The default behaviour (no flag) is unchanged across all tiers. Every tier's artifact carries a `sourceMap` by default; in the Go, Rust, Python, Zig, Ruby and Java CLIs the `--no-source-map` flag (N-445) omits that key (the TypeScript CLI has no such flag) (it is a usage error together with `--emit-source-map`). It exists for artifacts too large to hold as one string, e.g. the Go-only `bn254-pairing` fixture, whose `sourceMap` alone is ~566 MB.
 
 The schema is defined once in `packages/runar-ir-schema/src/artifact.ts`:
 
@@ -409,9 +410,9 @@ interface SourceMapping { opcodeIndex: number; sourceFile: string; line: number;
 interface SourceMap     { mappings: SourceMapping[]; }
 ```
 
-`opcodeIndex` is a 0-based sequential index over the emitted opcode stream — NOT a byte offset. The `sourceFile`, `line`, and `column` fields point back at the source file each tier compiled (TS reads `.runar.ts`, Go reads `.runar.go`, etc.), so the line/column numbers are tier-local by design and the per-tier goldens in `conformance/source-map/<fixture>/<tier>/expected-source-map.json` differ by design too.
+`opcodeIndex` is a 0-based sequential index over the opcodes of the compiled script (a push with its data is one) — NOT a byte offset. It equals the number of locking-script opcodes an interpreter has stepped, which is how `runar debug` and the Go `debug` subcommand look it up. A raw byte span (the `checkPreimage` binding block, an `asm()` body) gets one mapping at its first opcode and advances the index by every opcode it holds (F-0197). A body that ends inside a push is counted up to the end of the span only. The `sourceFile`, `line`, and `column` fields point back at the source file each tier compiled (TS reads `.runar.ts`, Go reads `.runar.go`, etc.), so the line/column numbers are tier-local by design and the per-tier goldens in `conformance/source-map/<fixture>/<tier>/expected-source-map.json` differ by design too.
 
-`sourceFile` is normalized to a **repo-relative POSIX path** at serialization time (GAP-011). Each CLI walks up from the source file looking for `pnpm-workspace.yaml` (the repo-root marker); if found, the emitted path is `<rel-to-repo-root>` (e.g. `examples/ts/p2pkh/P2PKH.runar.ts`); otherwise it falls back to the basename. The in-memory IR keeps whatever path the parser stored — only the JSON emitted by `--emit-source-map` is normalized. This keeps goldens stable across worktree paths and developer machines.
+`sourceFile`, and `sourceLoc.file` in the ANF, are **relative POSIX paths, never absolute** (GAP-011, F-0445), in the artifact, the `--emit-source-map` file and the `--emit-ir` output. Each CLI names the source relative to the nearest directory above it with a `pnpm-workspace.yaml` (e.g. `examples/ts/p2pkh/P2PKH.runar.ts`), else the nearest with a `package.json` or `.git` (e.g. `contracts/P2PKH.runar.ts`). Without either it keeps the path as typed when that is relative and stays below the working directory, else the file name alone. The in-memory IR keeps whatever path the parser stored, so a library caller gets the `fileName` it passed. This keeps goldens stable across worktree paths and developer machines.
 
 Structural invariants (enforced by `conformance/source-map/run.ts`):
 
@@ -425,15 +426,19 @@ Structural invariants (enforced by `conformance/source-map/run.ts`):
 
 ## Multi-Compiler Strategy
 
-Rúnar defines a canonical IR conformance boundary at the ANF level. Any compiler that produces byte-identical ANF IR (serialized via RFC 8785) for a given source file is conformant.
+Rúnar defines a canonical IR conformance boundary at the ANF level. A compiler is conformant when it produces the same canonical ANF IR and the same script hex as its peers for a given source file.
 
-| Compiler | Frontend | Status |
-|----------|----------|--------|
-| **TypeScript** (reference) | ts-morph (`.runar.ts`), hand-written recursive descent (`.runar.zig`, `.runar.sol`, `.runar.move`, `.runar.py`) | Complete |
-| **Go** | tree-sitter (`.runar.ts`), hand-written recursive descent (`.runar.sol`, `.runar.move`, `.runar.go`, `.runar.py`) | Complete |
-| **Rust** | SWC (`.runar.ts`), hand-written recursive descent (`.runar.sol`, `.runar.move`, `.runar.rs`, `.runar.py`) | Complete |
-| **Python** | hand-written recursive descent (portable + native formats: `.runar.py`, `.runar.ts`, `.runar.sol`, `.runar.move`, `.runar.go`, `.runar.rs`) | Complete |
-| **Zig** | hand-written recursive descent (`.runar.zig`, `.runar.ts`) | Complete |
+Every compiler parses all nine formats. Most parsers are hand-written recursive descent; the exceptions are:
+
+| Compiler | Formats not parsed by hand-written recursive descent |
+|----------|------------------------------------------------------|
+| **TypeScript** (reference) | `.runar.ts`: ts-morph |
+| **Go** | `.runar.ts`: tree-sitter; `.runar.go`: `go/parser` |
+| **Rust** | `.runar.ts`: SWC |
+| **Python** | none |
+| **Zig** | none |
+| **Ruby** | none |
+| **Java** | `.runar.java`: `javax.tools` and `com.sun.source.tree` |
 
 All seven maintained compilers share the same ANF-to-Script pipeline (Passes 4-6) semantically. The non-TypeScript compilers implement their own Passes 1-3 (parsing, validation, type-checking) using language-native tools, but must produce identical ANF IR and script output on the shared corpus. Every compiler accepts every one of the nine source formats (`.runar.{ts,sol,move,go,rs,py,zig,rb,java}`) — frontend parity is a project invariant with no per-tier carve-outs, enforced by the conformance runner's `--parser-only` matrix. The per-fixture `compilers` allowlist scopes ANF-IR / hex parity only.
 
@@ -446,12 +451,16 @@ All seven maintained compilers share the same ANF-to-Script pipeline (Passes 4-6
 
 ### Conformance Verification
 
-The conformance suite in `conformance/` contains golden-file tests: source programs paired with expected ANF IR and expected script output. All compilers must pass the same suite. The SHA-256 of the canonical JSON output must match across all implementations.
+The conformance suite in `conformance/` contains golden-file tests: source programs paired with expected ANF IR and expected script output. A fixture runs on all seven compilers unless its `source.json` has a `compilers` list, in which case only the listed ones run.
+
+The runner parses each compiler's ANF JSON, writes it again with sorted keys, two-space indentation and no `sourceLoc`, and compares the resulting strings with each other and with `expected-ir.json`. It also compares the script hex. Stack IR is not compared.
 
 ```bash
 pnpm run conformance:ts      # Test TypeScript compiler
 pnpm run conformance:go      # Test Go compiler
 pnpm run conformance:rust    # Test Rust compiler
 pnpm run conformance:python  # Test Python compiler
-cd compilers/zig && zig build conformance   # Test Zig compiler
+pnpm run conformance:zig     # Test Zig compiler
+pnpm run conformance:ruby    # Test Ruby compiler
+pnpm run conformance:java    # Test Java compiler
 ```

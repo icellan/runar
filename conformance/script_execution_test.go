@@ -554,8 +554,8 @@ func requireRejectedAt(t *testing.T, res spendRejection, guard string, guardOffs
 // extractAmount read, the pick of _newAmount, OP_GREATERTHANOREQUAL OP_VERIFY —
 // returning the offsets of its OP_VERIFY.
 func valueConservationGuard(lockingHex string) []int {
-	// OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_3 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY
-	return lockingGuardOffsets(lockingHex, "587f758153797ca269", 8)
+	// OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_4 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY
+	return lockingGuardOffsets(lockingHex, "587f758154797ca269", 8)
 }
 
 // addFeeFundingInput appends a P2PKH funding input that pays the fee and the
@@ -1057,6 +1057,21 @@ func serializeBigintState(n int64) string {
 	return hex.EncodeToString(buf[:])
 }
 
+// deployedOutpointState is the compiler-owned last state field
+// `_spentOutpointHash` as the SDKs deploy it: 32 zero bytes. A contract whose
+// continuation commits to one output (SIGHASH_SINGLE) carries the field.
+var deployedOutpointState = strings.Repeat("00", 32)
+
+// spentOutpointState is the value the script writes into that field in the
+// continuation: sha256 of the 36-byte outpoint being spent. Every spend in
+// this package spends makeFundingTxID():0.
+func spentOutpointState() string {
+	var outpoint [36]byte // txid in wire order, then vout 0 as 4 LE bytes
+	copy(outpoint[:32], makeFundingTxID()[:])
+	h := sha256.Sum256(outpoint[:])
+	return hex.EncodeToString(h[:])
+}
+
 func TestStateful_Increment(t *testing.T) {
 	// D25: sighash type and change params come from the method's ABI (a
 	// mutate-only contract commits under SIGHASH_SINGLE|FORKID, no change params).
@@ -1070,12 +1085,12 @@ func TestStateful_Increment(t *testing.T) {
 	codePartBytes, _ := hex.DecodeString(codePartHex)
 
 	// Step 2: Build the full locking script: codePart + OP_RETURN + state(count=0).
-	// State for a single bigint property is 8 bytes LE, stored as raw bytes after OP_RETURN.
-	initialStateHex := serializeBigintState(0)
+	// State is count (8 bytes LE) and the 32-byte _spentOutpointHash, stored as raw bytes after OP_RETURN.
+	initialStateHex := serializeBigintState(0) + deployedOutpointState
 	fullLockingHex := codePartHex + "6a" + initialStateHex
 
 	// Step 3: Build continuation output script with updated state (count=1).
-	newStateHex := serializeBigintState(1)
+	newStateHex := serializeBigintState(1) + spentOutpointState()
 	continuationScriptHex := codePartHex + "6a" + newStateHex
 
 	// Step 4: Find the OP_CODESEPARATOR for the increment method (method 0).
@@ -1182,9 +1197,9 @@ func TestStateful_Decrement(t *testing.T) {
 	codePartBytes, _ := hex.DecodeString(codePartHex)
 
 	// Initial state: count=5
-	fullLockingHex := codePartHex + "6a" + serializeBigintState(5)
+	fullLockingHex := codePartHex + "6a" + serializeBigintState(5) + deployedOutpointState
 	// Continuation state: count=4
-	continuationScriptHex := codePartHex + "6a" + serializeBigintState(4)
+	continuationScriptHex := codePartHex + "6a" + serializeBigintState(4) + spentOutpointState()
 
 	// R-010: there is exactly ONE OP_CODESEPARATOR, at offset 1 of the locking
 	// script, shared by every method. It used to be emitted per method at the
@@ -1265,9 +1280,9 @@ func TestStateful_WrongState_Fail(t *testing.T) {
 	}
 	codePartBytes, _ := hex.DecodeString(codePartHex)
 
-	fullLockingHex := codePartHex + "6a" + serializeBigintState(0)
+	fullLockingHex := codePartHex + "6a" + serializeBigintState(0) + deployedOutpointState
 	// WRONG: continuation should have count=1 but we use count=99
-	continuationScriptHex := codePartHex + "6a" + serializeBigintState(99)
+	continuationScriptHex := codePartHex + "6a" + serializeBigintState(99) + spentOutpointState()
 
 	codeSepOffset := findCodeSeparatorOffset(codePartHex, 0)
 
@@ -1560,8 +1575,8 @@ func TestIntentPrevOutputScript_ScriptExecution_Accept(t *testing.T) {
 	}
 	codePartBytes, _ := hex.DecodeString(codePartHex)
 
-	fullLockingHex := codePartHex + "6a" + serializeBigintState(0)
-	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1)
+	fullLockingHex := codePartHex + "6a" + serializeBigintState(0) + deployedOutpointState
+	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1) + spentOutpointState()
 
 	codeSepOffset := findCodeSeparatorOffset(codePartHex, 0)
 	if codeSepOffset < 0 {
@@ -1668,8 +1683,8 @@ func TestIntentPrevOutputScript_ScriptExecution_Reject_WrongWitness(t *testing.T
 	}
 	codePartBytes, _ := hex.DecodeString(codePartHex)
 
-	fullLockingHex := codePartHex + "6a" + serializeBigintState(0)
-	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1)
+	fullLockingHex := codePartHex + "6a" + serializeBigintState(0) + deployedOutpointState
+	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1) + spentOutpointState()
 
 	codeSepOffset := findCodeSeparatorOffset(codePartHex, 0)
 
@@ -2068,8 +2083,8 @@ func TestStatefulWOTSGate_ScriptExecution(t *testing.T) {
 	// Step 3: build full locking script (codePart + OP_RETURN + count=0) and
 	// the continuation output (codePart + OP_RETURN + count=1), same
 	// single-bigint-state convention as TestStateful_Increment.
-	fullLockingHex := codePartHex + "6a" + serializeBigintState(0)
-	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1)
+	fullLockingHex := codePartHex + "6a" + serializeBigintState(0) + deployedOutpointState
+	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1) + spentOutpointState()
 
 	// `advance` is the contract's only public method, so there is exactly
 	// one OP_CODESEPARATOR (no method-selector dispatch table is emitted
@@ -2179,8 +2194,8 @@ func TestStatefulWOTSGate_ScriptExecution_TamperedSig(t *testing.T) {
 	copy(tampered, sig)
 	tampered[100] ^= 0xff
 
-	fullLockingHex := codePartHex + "6a" + serializeBigintState(0)
-	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1)
+	fullLockingHex := codePartHex + "6a" + serializeBigintState(0) + deployedOutpointState
+	continuationScriptHex := codePartHex + "6a" + serializeBigintState(1) + spentOutpointState()
 
 	codeSepOffset := findCodeSeparatorOffset(codePartHex, 0)
 	if codeSepOffset < 0 {

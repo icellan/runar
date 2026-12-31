@@ -201,6 +201,14 @@ Types are Ruby constants resolved at class load time. A typo (`Biigint`) raises 
 | `<<` / `>>` | `OP_LSHIFT` / `OP_RSHIFT` |
 | `x ? a : b` | ternary expression |
 
+Two mixes need parentheses, because Ruby groups them differently than Rúnar's
+other surfaces: `a | b ^ c` and `~a ** b`. Every compiler refuses them without.
+
+---
+
+A contract method named `send` (as in the FungibleToken example) replaces Ruby's `Object#send` on contract
+instances. Host code that reflects on a contract must call `__send__`.
+
 ---
 
 ## Assertions
@@ -249,7 +257,7 @@ the same values here that it does in Ruby.
 ## Byte Literals
 
 ```ruby
-data = 'deadbeef'                  # single-quoted hex byte string
+data = 'deadbeef'                  # single-quoted hex byte string; a backslash escape is refused
 hash = "cafebabe"                  # double-quoted also works
 ```
 
@@ -361,7 +369,7 @@ RSpec.describe P2PKH do
 end
 ```
 
-Mock crypto functions (`check_sig`, `check_preimage`, `verify_wots`, etc.) always return `true` for business logic testing. Hash functions (`hash160`, `sha256`, etc.) use real implementations via `digest` and `openssl`.
+Signature checks run real verification: `check_sig` verifies ECDSA over a fixed test message, not a transaction sighash, and `mock_sig` / `mock_pub_key` are a real signature and key that pass it. Only `check_preimage` is stubbed and always returns `true`. Hash functions (`hash160`, `sha256`, etc.) use real implementations via `digest` and `openssl`.
 
 ---
 
@@ -372,10 +380,10 @@ The `runar-lang` gem (`packages/runar-rb/`) provides:
 - **Types**: `Bigint`, `ByteString`, `PubKey`, `Sig`, `Addr`, `Point`, etc. (Ruby constants)
 - **Base classes**: `Runar::SmartContract`, `Runar::StatefulSmartContract`
 - **DSL methods**: `prop`, `runar_public`, `params`
-- **Mock crypto**: `check_sig`, `check_preimage`, `verify_wots`, `verify_slh_dsa_*` (always return true)
+- **Signature checks**: `check_sig`, `verify_wots`, `verify_slh_dsa_*` (real verification over the arguments; `check_sig` uses a fixed test message); `check_preimage` (stubbed, always returns true)
 - **Real hashes**: `hash160`, `hash256`, `sha256`, `ripemd160` (via `digest`/`openssl`)
 - **Real EC**: `ec_add`, `ec_mul`, `ec_mul_gen`, `ec_negate`, `ec_on_curve`, etc. (pure Ruby secp256k1)
-- **Math**: `safediv`, `sqrt_`, `gcd_`, `clamp`, `sign_`, `pow_`, `mul_div`, `percent_of`, `log2_`
+- **Math**: `safediv`, `sqrt`, `gcd`, `clamp`, `sign`, `pow`, `mul_div`, `percent_of`, `log2`
 
 Zero external dependencies. EC operations use pure Ruby integer arithmetic with secp256k1 curve parameters.
 

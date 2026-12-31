@@ -6,15 +6,24 @@
 //! `runar-lang` to `runar`.
 //!
 //! What this proves: the attribute resolves via `runar_lang::unsafe_contract`
-//! and strips `#[readonly]` so the struct compiles.
+//! (the `use` below), and `native_contract!` strips `#[readonly]` so the struct
+//! compiles.
 //! What it does NOT prove: the macro's parentClass handling (the compiler's
 //! `.runar.rs` parser tests cover that).
 
-#[runar_lang::unsafe_contract]
-pub struct Reexported {
-    #[readonly]
-    pub a: i64,
+#[allow(unused_imports)]
+use runar_lang::unsafe_contract;
+
+runar_lang::native_contract! {
+    mod contract {
+        #[runar_lang::unsafe_contract]
+        pub struct Reexported {
+            #[readonly]
+            pub a: i64,
+        }
+    }
 }
+use contract::*;
 
 #[test]
 fn unsafe_contract_resolves_from_the_crate_root() {

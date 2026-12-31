@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 const SHA256_INIT = '6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19';
 
@@ -138,5 +138,18 @@ describe('SHA-256 Finalize', () => {
       expect(txid).toBeTruthy();
       expect(txid.length).toBe(64);
     });
+  });
+
+  it('rejects a wrong msgBitLen on-chain', async () => {
+    const artifact = compileSource(FINALIZE_CROSS_VERIFY, 'Sha256FinalizeCross.runar.ts');
+    const provider = createProvider();
+    const { signer } = await createFundedWallet(provider);
+    const contract = new RunarContract(artifact, [SHA256_INIT]);
+    await contract.deploy(provider, signer, { satoshis: 1000000 });
+
+    // The length goes into the padding, so 16 bits for the 3 bytes of "abc"
+    // finalizes to a different digest than OP_SHA256 gives.
+    await expectOnlyChangeRejected(provider, { bad: 16n, good: 24n }, (bits) =>
+      contract.call('verify', ['616263', bits], provider, signer));
   });
 });

@@ -245,7 +245,7 @@ describe('F-0055: artifact schema accepts codePartLenSlots / unsoundPrimitives',
     // Not vacuous: the field under test is really there.
     const slots = plain.codePartLenSlots as Array<{ byteOffset: number }> | undefined;
     expect(Array.isArray(slots) && slots.length > 0).toBe(true);
-    expect(slots).toEqual([{ byteOffset: 490 }, { byteOffset: 1320 }]);
+    expect(slots).toEqual([{ byteOffset: 490 }, { byteOffset: 1345 }]);
 
     const r = validateArtifact(plain);
     if (!r.valid) {
@@ -399,4 +399,37 @@ describe('F-0546: artifact ABIMethod.sigHashType is the FORKID-mode enum', () =>
       expect(r.valid, r.valid ? '' : JSON.stringify(r.errors)).toBe(true);
     });
   }
+});
+
+describe('F-1522: the artifact schema refuses a malformed artifact', () => {
+  const plain = (): Record<string, unknown> => {
+    const result = compile(`
+      class P2PKH extends SmartContract {
+        readonly pk: PubKey;
+        constructor(pk: PubKey) { super(pk); this.pk = pk; }
+        public unlock(sig: Sig) { assert(checkSig(sig, this.pk)); }
+      }
+    `);
+    expect(result.success).toBe(true);
+    return toPlainJson(result.artifact) as Record<string, unknown>;
+  };
+  const without = (key: string): Record<string, unknown> => {
+    const { [key]: _dropped, ...rest } = plain();
+    return rest;
+  };
+
+  it('accepts the artifact the malformed ones are made from', () => {
+    expect(validateArtifact(plain()).valid).toBe(true);
+  });
+
+  it.each([
+    ['an unknown root field', () => ({ ...plain(), bogus: 1 }), 'additionalProperties'],
+    ['no script', () => without('script'), 'required'],
+    ['a script that is not a string', () => ({ ...plain(), script: 5 }), 'type'],
+    ['no abi', () => without('abi'), 'required'],
+  ])('refuses %s', (_name, make, keyword) => {
+    const r = validateArtifact(make());
+    expect(r.valid).toBe(false);
+    if (!r.valid) expect(r.errors.map((e) => e.keyword)).toContain(keyword);
+  });
 });

@@ -571,15 +571,16 @@ const Parser = struct {
         return .{ .contract = contract, .errors = self.errors.items };
     }
 
-    /// Skip `pragma runar ^0.1.0;` and any `import` statements.
+    /// Skip `pragma runar ^0.1.0;` and refuse any `import` statements.
     fn skipPragmaAndImports(self: *Parser) void {
         // Skip pragma
         if (self.checkIdent("pragma")) {
             while (self.current.kind != .semicolon and self.current.kind != .eof) _ = self.bump();
             _ = self.match(.semicolon);
         }
-        // Skip import statements
+        // F-0424: an import is refused. The compilers do not read the file it names.
         while (self.checkIdent("import")) {
+            self.addError(lex_diag.OUTSIDE_CONTRACT);
             while (self.current.kind != .semicolon and self.current.kind != .eof) _ = self.bump();
             _ = self.match(.semicolon);
         }
@@ -642,6 +643,7 @@ const Parser = struct {
             }
         }
         _ = self.expect(.rbrace);
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         // Auto-generate constructor if none was provided
         if (constructor == null) {
@@ -748,7 +750,7 @@ const Parser = struct {
             fa_elem = types.typeNodeToRunarType(inner);
             if (inner == .fixed_array_type) {
                 fa_nested_len = inner.fixed_array_type.length;
-                fa_leaf = types.typeNodeToRunarType(inner.fixed_array_type.element.*);
+                fa_leaf = types.fixedArrayLeaf(inner);
             }
         }
 
@@ -766,6 +768,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_deeper_lengths = types.fixedArrayDeeperLengths(self.allocator, type_node),
             .fixed_array_depth = types.fixedArrayDepth(type_node),
         };
     }
@@ -917,13 +920,28 @@ const Parser = struct {
         // `super_args` and then lowers this list. Without it a
         // `require(_target > 0)` in a constructor was parsed and thrown away.
         var ctor_body: std.ArrayListUnmanaged(Statement) = .empty;
+        // A local hides the property of the same name from its declaration on.
+        var locals: std.StringHashMapUnmanaged(void) = .empty;
+        defer locals.deinit(self.allocator);
         for (body) |stmt| {
             switch (stmt) {
+                .const_decl => |d| locals.put(self.allocator, d.name, {}) catch {},
+                .let_decl => |d| locals.put(self.allocator, d.name, {}) catch {},
+                else => {},
+            }
+            switch (stmt) {
                 .assign => |assign| {
-                    const renamed_value = self.solRenameUnderscoreIdents(assign.value, params);
-                    assignments.append(self.allocator, .{ .target = assign.target, .value = renamed_value }) catch {};
-                    var renamed = assign;
-                    renamed.value = renamed_value;
+                    var renamed = self.solRenameAssign(assign, params);
+                    const is_local = !renamed.target_is_property and locals.contains(renamed.target);
+                    if (!is_local) assignments.append(self.allocator, .{ .target = renamed.target, .value = renamed.value }) catch {};
+                    // As in the six other tiers: a top-level assignment to a
+                    // property name is a property write (`target = _target;`),
+                    // even though the parameter carries the same name.
+                    if (assign.index_target == null and !is_local) {
+                        for (properties) |p| {
+                            if (std.mem.eql(u8, p.name, renamed.target)) renamed.target_is_property = true;
+                        }
+                    }
                     ctor_body.append(self.allocator, .{ .assign = renamed }) catch {};
                 },
                 else => ctor_body.append(self.allocator, self.solRenameStmt(stmt, params)) catch {},
@@ -965,6 +983,18 @@ const Parser = struct {
         };
     }
 
+    /// The target is renamed too: `_k = 5;` writes the parameter `k`.
+    fn solRenameAssign(self: *Parser, assign: types.Assign, params: []const ParamNode) types.Assign {
+        var out = assign;
+        out.value = self.solRenameUnderscoreIdents(assign.value, params);
+        if (assign.index_target) |ia| {
+            _ = self.solRenameUnderscoreIdents(.{ .index_access = ia }, params);
+        } else if (!assign.target_is_property) {
+            out.target = self.solRenameUnderscoreIdents(.{ .identifier = assign.target }, params).identifier;
+        }
+        return out;
+    }
+
     /// Apply `solRenameUnderscoreIdents` to every expression a statement
     /// carries. The expression walker mutates nested nodes in place and only
     /// ever RETURNS a new value for a bare identifier, so a statement whose
@@ -982,9 +1012,7 @@ const Parser = struct {
                 return .{ .let_decl = out };
             },
             .assign => |a| {
-                var out = a;
-                out.value = self.solRenameUnderscoreIdents(a.value, params);
-                return .{ .assign = out };
+                return .{ .assign = self.solRenameAssign(a, params) };
             },
             .expr_stmt => |e| {
                 var out = e;
@@ -1281,6 +1309,7 @@ const Parser = struct {
         // spelling of the `@sighash` directive; FLAGS must be identifiers
         // separated by `|`) and skip 'returns (Type)' clauses
         var is_public = false;
+        var saw_visibility = false;
         var pending_ret: ?[]const u8 = null;
         var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
         while (self.current.kind == .ident) {
@@ -1288,10 +1317,12 @@ const Parser = struct {
             if (std.mem.eql(u8, mod, "sighash") and self.peekNextKind() == .lparen) {
                 _ = self.bump();
                 sighash_specs.append(self.allocator, self.parseSighashFlagTokens()) catch {};
-            } else if (std.mem.eql(u8, mod, "public") or std.mem.eql(u8, mod, "external")) {
-                is_public = true;
-                _ = self.bump();
-            } else if (std.mem.eql(u8, mod, "private") or std.mem.eql(u8, mod, "internal")) {
+            } else if (std.mem.eql(u8, mod, "public") or std.mem.eql(u8, mod, "external") or
+                std.mem.eql(u8, mod, "private") or std.mem.eql(u8, mod, "internal"))
+            {
+                if (saw_visibility) self.addError(lex_diag.SOL_SECOND_VISIBILITY);
+                saw_visibility = true;
+                if (std.mem.eql(u8, mod, "public") or std.mem.eql(u8, mod, "external")) is_public = true;
                 _ = self.bump();
             } else if (std.mem.eql(u8, mod, "view") or std.mem.eql(u8, mod, "pure") or std.mem.eql(u8, mod, "payable")) {
                 _ = self.bump();
@@ -1487,10 +1518,10 @@ const Parser = struct {
         _ = self.bump(); // consume 'require'
         if (self.expect(.lparen) == null) return null;
         const cond = self.parseExpression() orelse return null;
-        // Skip optional error message parameter
-        if (self.current.kind == .comma) {
+        if (self.current.kind == .comma) self.addError(lex_diag.SOL_REQUIRE_ARGS);
+        while (self.current.kind == .comma) {
             _ = self.bump();
-            _ = self.parseExpression(); // discard error message
+            _ = self.parseExpression();
         }
         _ = self.expect(.rparen);
         _ = self.match(.semicolon);

@@ -77,4 +77,43 @@ RSpec.describe NodeRejection do # rubocop:disable RSpec/FilePath
     expect(e).to be_a(Runar::SDK::RPCNodeError)
     expect(p.broadcast_log).to eq([[:node_rejected, script_failure]])
   end
+
+  # expect_only_change_rejected (F-0259): the rejection only counts if the same
+  # spend with the one input corrected is accepted.
+  describe 'expect_only_change_rejected' do
+    let(:refusing) { stub_provider('sendrawtransaction' => err(-26, 'mandatory-script-verify-flag-failed')) }
+    let(:failure) { RSpec::Expectations::ExpectationNotMetError }
+
+    # Swaps the stub node's verdict per value by logging it directly.
+    def paired(provider, verdicts)
+      provider.define_singleton_method(:broadcast) do |raw|
+        kind = verdicts.fetch(raw)
+        broadcast_log << [kind, 'mandatory-script-verify-flag-failed']
+        raise 'refused' unless kind == :accepted
+      end
+      provider
+    end
+
+    it 'fails when the control is refused too' do
+      expect { expect_only_change_rejected(refusing, bad: '00', good: '01') { |raw| refusing.broadcast(raw) } }
+        .to raise_error(failure, /control must be accepted/)
+    end
+
+    it 'fails when the control never broadcasts' do
+      expect { expect_only_change_rejected(refusing, bad: '00', good: '01') { |raw| refusing.broadcast(raw) if raw == '00' } }
+        .to raise_error(failure, /never had a spend accepted/)
+    end
+
+    it 'fails when the negative is accepted' do
+      p = paired(refusing, 'bad' => :accepted, 'good' => :accepted)
+      expect { expect_only_change_rejected(p, bad: 'bad', good: 'good') { |raw| p.broadcast(raw) } }
+        .to raise_error(failure, /ACCEPTED/)
+    end
+
+    it 'passes when the negative is refused and the control accepted' do
+      p = paired(refusing, 'bad' => :node_rejected, 'good' => :accepted)
+      expect_only_change_rejected(p, bad: 'bad', good: 'good') { |raw| p.broadcast(raw) }
+      expect(p.broadcast_log.length).to eq(2)
+    end
+  end
 end

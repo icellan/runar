@@ -147,9 +147,24 @@ public final class ContractSimulator {
      * declared parameter types. Throws {@link AssertionError} with the
      * usual JVM semantics when an {@code assertThat} inside the contract
      * fails; propagates the original exception otherwise.
+     *
+     * <p>F-0482: a call that throws is a spend that never happened, so every
+     * contract field and {@link #outputs()} go back to what they were.
      */
     public Object call(String methodName, Object... args) {
-        return invokeInto(outputs, methodName, args);
+        Map<Field, Object> snapshot = snapshotFields();
+        int mark = outputs.size();
+        try {
+            return invokeInto(outputs, methodName, args);
+        } catch (Throwable t) {
+            rollBack(snapshot, mark);
+            throw t;
+        }
+    }
+
+    private void rollBack(Map<Field, Object> snapshot, int outputCount) {
+        restoreFields(snapshot);
+        outputs.subList(outputCount, outputs.size()).clear();
     }
 
     private Object invokeInto(List<Output> sink, String methodName, Object[] args) {
@@ -157,7 +172,9 @@ public final class ContractSimulator {
         OutputCapture.push(sink);
         SimulatorContext.enter();
         try {
-            return target.invoke(contract, args);
+            Object result = target.invoke(contract, args);
+            normaliseState();
+            return result;
         } catch (InvocationTargetException ite) {
             Throwable cause = ite.getCause();
             if (cause instanceof AssertionError ae) throw ae;
@@ -195,6 +212,7 @@ public final class ContractSimulator {
         requireCovenantMode(spend, preimage);
         requireMatches(spend.honest(preimage, null), preimage);
         this.lastPreimage = preimage;
+        Map<Field, Object> snapshot = snapshotFields();
         int mark = outputs.size();
         SimulatorContext.setCurrentPreimage(preimage);
         Object result;
@@ -204,8 +222,15 @@ public final class ContractSimulator {
             SimulatorContext.clearCurrentPreimage();
         }
         List<Output> produced = new ArrayList<>(outputs.subList(mark, outputs.size()));
-        List<SimulatedSpend.Out> committed = spend.outputsOf(produced, preimage);
-        requireMatches(spend.honest(preimage, committed), preimage);
+        List<SimulatedSpend.Out> committed;
+        try {
+            committed = spend.outputsOf(produced, preimage);
+            requireMatches(spend.honest(preimage, committed), preimage);
+        } catch (Throwable t) {
+            // F-0482: the body ran, but the spend was refused all the same.
+            rollBack(snapshot, mark);
+            throw t;
+        }
         // D25: the continuation now holds sha256 of the outpoint this call spent.
         if (spentOutpointHash != null && committed != null) spentOutpointHash = outpointHash(preimage);
         return result;
@@ -489,6 +514,36 @@ public final class ContractSimulator {
             + (v == null ? "null" : v.getClass().getName()));
     }
 
+    /**
+     * A shift or bitwise operator can leave bytes in a field that are not a
+     * minimal number. The state continuation writes the field at a fixed width
+     * and the next spend reads a minimal number, so do that here (F-0199).
+     */
+    private void normaliseState() {
+        for (Field f : snapshotFields().keySet()) {
+            try {
+                Object v = f.get(contract);
+                Object now = minimal(v);
+                if (now != v) f.set(contract, now);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException("cannot normalise field '" + f.getName() + "'", e);
+            }
+        }
+    }
+
+    /** {@code v} as the state continuation writes it; the elements of an array too. */
+    private static Object minimal(Object v) {
+        if (v instanceof Bigint b) {
+            byte[] bytes = b.scriptBytes();
+            BigInteger n = MockCrypto.decodeScriptNumber(bytes);
+            return Arrays.equals(MockCrypto.encodeScriptNumber(n), bytes) ? b : Bigint.of(n);
+        }
+        if (v instanceof Object[] arr) {
+            for (int i = 0; i < arr.length; i++) arr[i] = minimal(arr[i]);
+        }
+        return v;
+    }
+
     private Map<Field, Object> snapshotFields() {
         Map<Field, Object> snap = new LinkedHashMap<>();
         for (Class<?> c = contract.getClass();
@@ -614,7 +669,7 @@ public final class ContractSimulator {
 
     /** Package-private accessor for {@link SmartContract#addOutput} delegation. */
     public static void captureOutput(java.math.BigInteger satoshis, Object[] values) {
-        OutputCapture.emit(Output.state(satoshis, values));
+        OutputCapture.emit(Output.state(satoshis, (Object[]) minimal(values.clone())));
     }
 
     public static void captureRawOutput(java.math.BigInteger satoshis, byte[] script) {

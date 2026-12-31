@@ -211,26 +211,28 @@ func TestMultiSig2of3_WrongKeys_Rejected(t *testing.T) {
 	}
 
 	utxo := helpers.SDKUtxoToHelper(contract.GetCurrentUtxo())
-	spendTx, err := helpers.BuildSpendTx(utxo, attacker1.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-	sig1Hex, err := helpers.SignInput(spendTx, 0, attacker1.PrivKey)
-	if err != nil {
-		t.Fatalf("sign1: %v", err)
-	}
-	sig2Hex, err := helpers.SignInput(spendTx, 0, attacker2.PrivKey)
-	if err != nil {
-		t.Fatalf("sign2: %v", err)
-	}
-	sig1, _ := hex.DecodeString(sig1Hex)
-	sig2, _ := hex.DecodeString(sig2Hex)
-	unlockHex := helpers.EncodePushBytes(sig1) + helpers.EncodePushBytes(sig2)
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, attacker1.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("spend build: %v", err)
-	}
-	helpers.AssertTxRejected(t, spendHex)
+	helpers.AssertOnlyChangeTxRejected(t, [2]*helpers.Wallet{attacker1, attacker2}, [2]*helpers.Wallet{owner1, owner2}, func(signers [2]*helpers.Wallet) string {
+		spendTx, err := helpers.BuildSpendTx(utxo, attacker1.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		sig1Hex, err := helpers.SignInput(spendTx, 0, signers[0].PrivKey)
+		if err != nil {
+			t.Fatalf("sign1: %v", err)
+		}
+		sig2Hex, err := helpers.SignInput(spendTx, 0, signers[1].PrivKey)
+		if err != nil {
+			t.Fatalf("sign2: %v", err)
+		}
+		sig1, _ := hex.DecodeString(sig1Hex)
+		sig2, _ := hex.DecodeString(sig2Hex)
+		unlockHex := helpers.EncodePushBytes(sig1) + helpers.EncodePushBytes(sig2)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, attacker1.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("spend build: %v", err)
+		}
+		return spendHex
+	})
 }
 
 func containsFold(s, sub string) bool {

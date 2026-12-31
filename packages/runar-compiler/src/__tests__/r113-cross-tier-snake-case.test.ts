@@ -47,7 +47,7 @@ const REPO_ROOT = join(__dirname, '..', '..', '..', '..');
  * (renaming `total_b`/`total_1`) or under-correct (leaving `total_A`).
  */
 
-const EXPECTED_NAMES = ['totalA', 'totalB', 'total1'];
+const EXPECTED_NAMES = ['totalA', 'totalB', 'total1', '_spentOutpointHash'];
 
 const RB_SOURCE = `require 'runar'
 

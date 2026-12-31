@@ -82,7 +82,7 @@ public final class WhatsOnChainProvider implements Provider {
     @Override
     public List<UTXO> listUtxos(String address) {
         HttpTransport.Response resp = transport.send(
-            "GET", baseUrl + "/address/" + address + "/unspent", null, null);
+            "GET", baseUrl + "/address/" + ScriptUtils.requirePathAddress(address) + "/unspent", null, null);
         if (resp.statusCode() == 404) return List.of();
         requireOk(resp, "WoC getUtxos");
 
@@ -119,7 +119,8 @@ public final class WhatsOnChainProvider implements Provider {
                 script, InputLimits.MAX_SCRIPT_BYTES,
                 "WhatsOnChainProvider.listUtxos(" + address + ")"
             );
-            utxos.add(new UTXO(txid, pos, value, script));
+            // F-0198: only a bare P2PKH is funding.
+            if (ScriptUtils.isBareP2PKHScript(script)) utxos.add(new UTXO(txid, pos, value, script));
         }
         return utxos;
     }

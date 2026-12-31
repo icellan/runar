@@ -35,10 +35,13 @@ fn is_stack_lowering_reserved(name: &str) -> bool {
         || name.starts_with("__param_")
         || name.starts_with("__shadowed_")
         || prefix_digits(name, "_pub_")
+        // `<slot>#...`; control characters separate internal map keys.
+        || name.contains(|c: char| c == '#' || c < ' ')
 }
 
 fn is_anf_binding_reserved(name: &str) -> bool {
-    prefix_digits(name, "t") || prefix_digits(name, "__merge$")
+    // `@...`: a method `@1` would mint the hidden-slot name `<slot>#@1`.
+    prefix_digits(name, "t") || prefix_digits(name, "__merge$") || name.starts_with('@')
 }
 
 /// `^.+__[0-9]+$` — a FixedArray slot name.

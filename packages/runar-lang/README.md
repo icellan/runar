@@ -117,6 +117,8 @@ All domain types are branded TypeScript types. At runtime they are strings (hex-
 | `SigHashPreimage` | `string` | variable | `SigHashPreimage(hex)` | Valid hex |
 | `OpCodeType` | `string` | variable | `OpCodeType(hex)` | Valid hex |
 | `Point` | `string` | 64 | 128-char hex | Big-endian x[32] \|\| y[32], no prefix |
+| `P256Point` | `string` | 64 | `P256Point(hex)` | 128 hex chars; NIST P-256 x[32] \|\| y[32] |
+| `P384Point` | `string` | 96 | `P384Point(hex)` | 192 hex chars; NIST P-384 x[48] \|\| y[48] |
 | `RabinSig` | `bigint` | variable | literal `bigint` | -- |
 | `RabinPubKey` | `bigint` | variable | literal `bigint` | -- |
 | `SigHashType` | `bigint` | variable | `SigHash.ALL` etc. | -- |
@@ -199,7 +201,7 @@ Supported lengths: 0-16 have direct tuple definitions. Lengths >16 use a recursi
 | `mulDiv` | `(a: bigint, b: bigint, c: bigint) => bigint` | Multiply then divide: (a * b) / c |
 | `percentOf` | `(amount: bigint, bps: bigint) => bigint` | Percentage in basis points: (amount * bps) / 10000 |
 | `sqrt` | `(n: bigint) => bigint` | Integer square root |
-| `gcd` | `(a: bigint, b: bigint) => bigint` | Greatest common divisor |
+| `gcd` | `(a: bigint, b: bigint) => bigint` | Greatest common divisor; the script aborts when the operands need more than 256 Euclid rounds (never if one is below 2^177) |
 | `divmod` | `(a: bigint, b: bigint) => bigint` | Division returning quotient |
 | `log2` | `(n: bigint) => bigint` | Exact floor(log2(n)) for every n > 0; n <= 0 fails the script |
 | `bool` | `(n: bigint) => boolean` | Convert integer to boolean (0 is false, non-zero is true) |
@@ -209,6 +211,7 @@ Supported lengths: 0-16 have direct tuple definitions. Lengths >16 use a recursi
 | Function | Signature | Description |
 |---|---|---|
 | `assert` | `(cond: boolean, msg?: string) => asserts cond` | Verify condition or fail script |
+| `exit` | `(cond: boolean) => void` | Fail the script unless `cond` is true. It does not end the method, and a public method cannot end with it. |
 
 ### Compiler Intrinsics (Class Methods)
 
@@ -216,9 +219,11 @@ These are methods on the base classes that the compiler maps to inline Bitcoin S
 
 | Method | Available On | Signature | Description |
 |---|---|---|---|
-| `this.getStateScript()` | `SmartContract`, `StatefulSmartContract` | `() => ByteString` | Returns the serialized state tail: the current values of the mutable (non-readonly) properties in declaration order (bigint 8 bytes, boolean 1 byte), without the code part or OP_RETURN. A `StatefulSmartContract` builds its own continuation output from it, so contract code does not need to. |
+| `this.getStateScript()` | `SmartContract`, `StatefulSmartContract` | `() => ByteString` | Returns the serialized state tail: the current values of the mutable (non-readonly) properties in declaration order (bigint 8 bytes, boolean 1 byte), then the hidden 32-byte `_spentOutpointHash` in a contract that has it, without the code part or OP_RETURN. A `StatefulSmartContract` builds its own continuation output from it, so contract code does not need to. |
 | `this.buildP2PKH(addr)` | `SmartContract`, `StatefulSmartContract` | `(addr: Addr) => ByteString` | Builds a standard P2PKH output script (OP_DUP OP_HASH160 \<addr\> OP_EQUALVERIFY OP_CHECKSIG). Useful for enforcing payment to a specific address. |
 | `this.addOutput(satoshis, ...stateValues)` | `StatefulSmartContract` | `(satoshis: bigint, ...stateValues: unknown[]) => void` | Registers a transaction output with the given satoshi amount and state values. State values correspond to mutable properties in declaration order. At method exit, the compiler verifies all registered outputs match the transaction's hashOutputs. |
+| `this.addRawOutput(satoshis, scriptBytes)` | `StatefulSmartContract` | `(satoshis: bigint, scriptBytes: ByteString) => void` | Registers an output with exactly the given locking script. It carries no state. |
+| `this.addDataOutput(satoshis, scriptBytes)` | `StatefulSmartContract` | `(satoshis: bigint, scriptBytes: ByteString) => void` | Registers an extra output, for example an OP_RETURN, after the state outputs and before the change output. |
 
 ---
 
@@ -248,7 +253,7 @@ Access preimage fields via `this.txPreimage`:
 | `extractHashPrevouts` | `(preimage: SigHashPreimage) => Sha256` | Extract 32-byte hashPrevouts |
 | `extractHashSequence` | `(preimage: SigHashPreimage) => Sha256` | Extract 32-byte hashSequence |
 | `extractOutpoint` | `(preimage: SigHashPreimage) => ByteString` | Extract 36-byte outpoint (txid + vout) |
-| `extractInputIndex` | `(preimage: SigHashPreimage) => bigint` | Extract the input vout index |
+| `extractInputIndex` | `(preimage: SigHashPreimage) => bigint` | Extract the output index (vout) of the spent outpoint; not the position of the input in the spending transaction |
 | `extractScriptCode` | `(preimage: SigHashPreimage) => ByteString` | Extract the scriptCode field, including its CompactSize length prefix (`CompactSize(len) \|\| scriptCode`) |
 | `extractAmount` | `(preimage: SigHashPreimage) => bigint` | Extract 8-byte input amount (satoshis) |
 | `extractSequence` | `(preimage: SigHashPreimage) => bigint` | Extract 4-byte nSequence |
@@ -307,7 +312,7 @@ Hash-based signature schemes for quantum-resistant contract security. These are 
 |---|---|---|
 | `verifyWOTS` | `(msg: ByteString, sig: ByteString, pubkey: ByteString) => boolean` | WOTS+ signature verification (SHA-256, w=16, n=32) |
 
-One-time use: each keypair can securely sign only one message. This is a natural fit for Bitcoin's UTXO model where each output is spent exactly once. Estimated script size: ~12 KB.
+**A WOTS+ key must never sign twice.** Two signatures under one key can be enough for a third party to forge another, and the script cannot detect reuse. Fund a locking script only once and never re-sign a pending spend; no compiler or SDK enforces this. Estimated script size: ~12 KB.
 
 ### SLH-DSA (SPHINCS+, FIPS 205)
 
@@ -372,6 +377,22 @@ const flags = SigHash.ALL | SigHash.FORKID;
 | `SigHash.SINGLE` | `0x03n` | Sign all inputs, only matching output |
 | `SigHash.FORKID` | `0x40n` | BSV fork-id flag (required post-fork) |
 | `SigHash.ANYONECANPAY` | `0x80n` | Only sign the current input |
+
+---
+
+## Running a Contract Class Natively
+
+A contract class can run as ordinary TypeScript in a vitest test. JavaScript's operators are not Script's (`5n & 256n` is `0n` and aborts on chain), so the test build has to replace them:
+
+```typescript
+// vitest.config.ts
+import { defineConfig } from 'vitest/config';
+import { scriptOperators } from 'runar-lang/vitest';
+
+export default defineConfig({ plugins: [scriptOperators()] });
+```
+
+The plugin rewrites the operators in every class that extends `SmartContract`, `StatefulSmartContract` or `UnsafeSmartContract`. Without it the constructor of such a class throws. `TestContract` from `runar-testing` does not need it, and neither do the token contracts in `runar-lang/tokens`, which are published already rewritten. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ---
 

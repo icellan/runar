@@ -8,7 +8,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
+import { InputLimits } from 'runar-ir-schema';
+import { InputTooLargeError, readBoundedFile } from '../input-bounds.js';
 
 interface CompileOptions {
   output: string;
@@ -282,7 +283,25 @@ interface CompileResultLike {
   artifact?: Record<string, unknown>;
 }
 
-function jsonWithBigInt(value: unknown): string {
+/**
+ * The artifact with every source path in it, in `sourceMap` and in the ANF's
+ * `sourceLoc`s, made repo-relative. An absolute one names the machine the
+ * contract was compiled on and changes with it (F-0445).
+ */
+function withRepoRelativePaths(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withRepoRelativePaths);
+  if (value === null || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const file = key === 'sourceLoc' ? (v as { file?: unknown } | undefined)?.file : undefined;
+    if (key === 'sourceFile' && typeof v === 'string') out[key] = repoRelativeFileName(v);
+    else if (typeof file === 'string') out[key] = { ...(v as object), file: repoRelativeFileName(file) };
+    else out[key] = withRepoRelativePaths(v);
+  }
+  return out;
+}
+
+export function jsonWithBigInt(value: unknown): string {
   return JSON.stringify(
     value,
     (_key, v) => {
@@ -295,24 +314,37 @@ function jsonWithBigInt(value: unknown): string {
   );
 }
 
-// GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-// goldens stay stable across worktree paths and developer machines. Walk up
-// from the source file looking for pnpm-workspace.yaml (the canonical repo
-// root marker); fall back to the basename if no marker is found. Strings
-// that aren't absolute paths (e.g. already-basename "Counter.runar.ts") are
-// returned unchanged.
-function repoRelativeFileName(absSourcePath: string): string {
-  if (!path.isAbsolute(absSourcePath)) return absSourcePath;
-  let dir = path.dirname(absSourcePath);
-  while (true) {
+/**
+ * The name an artifact or IR gives its source file: POSIX, never absolute, and
+ * never climbing out of the project, so it is the same on every machine
+ * (GAP-011, F-0445). Relative to the nearest directory above the source with a
+ * pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+ * either: the path as typed when it is relative and stays below the working
+ * directory, else the file name.
+ */
+function sourceFileName(typed: string): string {
+  const abs = path.resolve(typed);
+  let project: string | null = null;
+  for (let dir = path.dirname(abs); ; dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) {
-      return path.relative(dir, absSourcePath).split(path.sep).join('/');
+      project = dir;
+      break;
     }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
+    if (project === null && ['package.json', '.git'].some(m => fs.existsSync(path.join(dir, m)))) project = dir;
+    if (dir === path.dirname(dir)) break;
   }
-  return path.basename(absSourcePath);
+  const typedPath = path.normalize(typed);
+  let name = path.basename(abs);
+  if (project !== null) name = path.relative(project, abs);
+  else if (!path.isAbsolute(typed) && typedPath.split(path.sep)[0] !== '..') name = typedPath;
+  return name.split(path.sep).join('/');
+}
+
+/** The name of each source compiled in this run, by the absolute path the compiler is given. */
+const sourceNames = new Map<string, string>();
+
+function repoRelativeFileName(p: string): string {
+  return sourceNames.get(p) ?? (path.isAbsolute(p) ? sourceFileName(p) : p);
 }
 
 /**
@@ -458,25 +490,14 @@ export async function compileCommand(
     const irPath = path.resolve(process.cwd(), options.fromIr);
     let irJson: string;
     try {
-      irJson = fs.readFileSync(irPath, 'utf-8');
+      // DoS-bound: refuse an oversized IR file before it is read, so the user
+      // gets a tier-agnostic, byte-precise error before the compiler is even
+      // invoked. Matches the inner loadANFFromJSON guard but surfaces a
+      // CLI-level message.
+      irJson = readBoundedFile(irPath, InputLimits.MAX_IR_BYTES);
     } catch (err) {
-      console.error(`  Error reading IR file: ${(err as Error).message}`);
-      process.exitCode = 1;
-      return;
-    }
-
-    // DoS-bound: reject oversized IR files at the CLI boundary so the
-    // user gets a tier-agnostic, byte-precise error before the compiler
-    // is even invoked. Matches the inner loadANFFromJSON guard but
-    // surfaces a CLI-level message.
-    const irByteLen = Buffer.byteLength(irJson, 'utf8');
-    if (irByteLen > InputLimits.MAX_IR_BYTES) {
-      const err = new CanonicalJsonError(
-        'bytes',
-        `IR file ${irPath} is ${irByteLen} bytes; limit is ${InputLimits.MAX_IR_BYTES}`,
-        { limit: InputLimits.MAX_IR_BYTES, actual: irByteLen },
-      );
-      console.error(`  IR size error: ${err.message}`);
+      const what = err instanceof InputTooLargeError ? 'IR size error' : 'Error reading IR file';
+      console.error(`  ${what}: ${(err as Error).message}`);
       process.exitCode = 1;
       return;
     }
@@ -591,6 +612,7 @@ export async function compileCommand(
 
   for (const filePath of files) {
     const resolvedPath = path.resolve(process.cwd(), filePath);
+    sourceNames.set(resolvedPath, sourceFileName(filePath));
     const baseName = path.basename(resolvedPath, path.extname(resolvedPath));
 
     if (!options.hex && !options.parseOnly) {
@@ -600,7 +622,7 @@ export async function compileCommand(
     // Read source
     let source: string;
     try {
-      source = fs.readFileSync(resolvedPath, 'utf-8');
+      source = readBoundedFile(resolvedPath, InputLimits.MAX_SOURCE_BYTES);
     } catch (err) {
       console.error(`  Error reading file: ${(err as Error).message}`);
       errorCount++;
@@ -815,7 +837,7 @@ export async function compileCommand(
     const artifactPath = path.join(outputDir, `${baseName}.json`);
     fs.writeFileSync(
       artifactPath,
-      jsonWithBigInt(artifact) + '\n',
+      jsonWithBigInt(withRepoRelativePaths(artifact)) + '\n',
     );
     console.log(`  Artifact written: ${artifactPath}`);
 

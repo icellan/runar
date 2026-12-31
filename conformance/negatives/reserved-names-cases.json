@@ -1208,6 +1208,1644 @@
      ]
     },
     "error": "'_pub_0' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "helper-binding-hidden-slot-suffix",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k#@1",
+         "value": {
+          "kind": "load_const",
+          "value": 7
+         }
+        },
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'k#@1' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "method-named-like-hidden-slot-level",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "@1",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "@1",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'@1' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "param-with-hash",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k#@arg",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'k#@arg' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "loop-variable-with-hash",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "L",
+         "value": {
+          "kind": "loop",
+          "count": 1,
+          "iterVar": "k#h",
+          "start": 0,
+          "step": 1,
+          "body": [
+           {
+            "name": "g",
+            "value": {
+             "kind": "load_const",
+             "value": 7
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'k#h' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "if-result-with-hash",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "c",
+         "value": {
+          "kind": "load_const",
+          "value": true
+         }
+        },
+        {
+         "name": "i",
+         "value": {
+          "kind": "if",
+          "cond": "c",
+          "then": [
+           {
+            "name": "z",
+            "value": {
+             "kind": "load_const",
+             "value": 1
+            }
+           }
+          ],
+          "else": [
+           {
+            "name": "z",
+            "value": {
+             "kind": "load_const",
+             "value": 2
+            }
+           }
+          ],
+          "results": [
+           "k#@1"
+          ]
+         }
+        },
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'k#@1' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "if-result-codePart",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "c",
+         "value": {
+          "kind": "load_const",
+          "value": true
+         }
+        },
+        {
+         "name": "i",
+         "value": {
+          "kind": "if",
+          "cond": "c",
+          "then": [
+           {
+            "name": "z",
+            "value": {
+             "kind": "load_const",
+             "value": 1
+            }
+           }
+          ],
+          "else": [
+           {
+            "name": "z",
+            "value": {
+             "kind": "load_const",
+             "value": 2
+            }
+           }
+          ],
+          "results": [
+           "_codePart"
+          ]
+         }
+        },
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'_codePart' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "load-param-with-hash",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "v",
+         "value": {
+          "kind": "load_param",
+          "name": "m#0"
+         }
+        },
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'m#0' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "binding-with-newline",
+    "ir": {
+     "contractName": "X",
+     "parentClass": "SmartContract",
+     "properties": [],
+     "methods": [
+      {
+       "name": "constructor",
+       "isPublic": false,
+       "params": [],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": []
+         }
+        }
+       ]
+      },
+      {
+       "name": "h",
+       "isPublic": false,
+       "params": [
+        {
+         "name": "k",
+         "type": "bigint"
+        },
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k\nz",
+         "value": {
+          "kind": "load_const",
+          "value": 7
+         }
+        },
+        {
+         "name": "u",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "r",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "u",
+          "right": "u"
+         }
+        }
+       ]
+      },
+      {
+       "name": "unlock",
+       "isPublic": true,
+       "params": [
+        {
+         "name": "a",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "k",
+         "value": {
+          "kind": "load_const",
+          "value": 3
+         }
+        },
+        {
+         "name": "q",
+         "value": {
+          "kind": "load_param",
+          "name": "a"
+         }
+        },
+        {
+         "name": "self",
+         "value": {
+          "kind": "load_const",
+          "value": "@this"
+         }
+        },
+        {
+         "name": "s",
+         "value": {
+          "kind": "method_call",
+          "object": "self",
+          "method": "h",
+          "args": [
+           "q",
+           "q"
+          ]
+         }
+        },
+        {
+         "name": "w",
+         "value": {
+          "kind": "bin_op",
+          "op": "+",
+          "left": "s",
+          "right": "k"
+         }
+        },
+        {
+         "name": "e",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "w",
+          "right": "q"
+         }
+        },
+        {
+         "name": "f",
+         "value": {
+          "kind": "assert",
+          "value": "e"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "error": "'k\nz' is reserved for compiler-generated names and cannot be used as an identifier"
+   },
+   {
+    "name": "if-arm-output-named-like-hidden-caller-slot",
+    "ir": {
+     "contractName": "C",
+     "properties": [
+      {
+       "name": "count",
+       "type": "bigint",
+       "readonly": false
+      }
+     ],
+     "methods": [
+      {
+       "name": "constructor",
+       "params": [
+        {
+         "name": "count",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "load_prop",
+          "name": "count"
+         }
+        },
+        {
+         "name": "t1",
+         "value": {
+          "kind": "call",
+          "func": "super",
+          "args": [
+           "t0"
+          ]
+         }
+        },
+        {
+         "name": "t2",
+         "value": {
+          "kind": "load_prop",
+          "name": "count"
+         }
+        },
+        {
+         "name": "t3",
+         "value": {
+          "kind": "update_prop",
+          "name": "count",
+          "value": "t2"
+         }
+        }
+       ],
+       "isPublic": false
+      },
+      {
+       "name": "fee",
+       "params": [
+        {
+         "name": "x",
+         "type": "bigint"
+        }
+       ],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "load_param",
+          "name": "x"
+         }
+        },
+        {
+         "name": "t1",
+         "value": {
+          "kind": "load_const",
+          "value": 2
+         }
+        },
+        {
+         "name": "t2",
+         "value": {
+          "kind": "bin_op",
+          "op": "*",
+          "left": "t0",
+          "right": "t1"
+         }
+        },
+        {
+         "name": "a",
+         "value": {
+          "kind": "load_const",
+          "value": "@ref:t2"
+         }
+        },
+        {
+         "name": "t5",
+         "value": {
+          "kind": "loop",
+          "count": 2,
+          "body": [
+           {
+            "name": "t3",
+            "value": {
+             "kind": "load_param",
+             "name": "i"
+            }
+           },
+           {
+            "name": "t4",
+            "value": {
+             "kind": "bin_op",
+             "op": "+",
+             "left": "a",
+             "right": "t3"
+            }
+           },
+           {
+            "name": "a",
+            "value": {
+             "kind": "load_const",
+             "value": "@ref:t4"
+            }
+           }
+          ],
+          "iterVar": "i",
+          "start": 0,
+          "step": 1
+         }
+        },
+        {
+         "name": "t6",
+         "value": {
+          "kind": "load_const",
+          "value": "@ref:a"
+         }
+        }
+       ],
+       "isPublic": false
+      },
+      {
+       "name": "inc",
+       "params": [
+        {
+         "name": "amt",
+         "type": "bigint"
+        },
+        {
+         "name": "_changePKH",
+         "type": "Ripemd160"
+        },
+        {
+         "name": "_changeAmount",
+         "type": "bigint"
+        },
+        {
+         "name": "txPreimage",
+         "type": "SigHashPreimage"
+        }
+       ],
+       "body": [
+        {
+         "name": "t0",
+         "value": {
+          "kind": "load_param",
+          "name": "txPreimage"
+         }
+        },
+        {
+         "name": "t1",
+         "value": {
+          "kind": "check_preimage",
+          "preimage": "t0"
+         }
+        },
+        {
+         "name": "t2",
+         "value": {
+          "kind": "assert",
+          "value": "t1"
+         }
+        },
+        {
+         "name": "t3",
+         "value": {
+          "kind": "load_param",
+          "name": "txPreimage"
+         }
+        },
+        {
+         "name": "t4",
+         "value": {
+          "kind": "call",
+          "func": "extractSigHashType",
+          "args": [
+           "t3"
+          ]
+         }
+        },
+        {
+         "name": "t5",
+         "value": {
+          "kind": "load_const",
+          "value": 65
+         }
+        },
+        {
+         "name": "t6",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "t4",
+          "right": "t5"
+         }
+        },
+        {
+         "name": "t7",
+         "value": {
+          "kind": "assert",
+          "value": "t6"
+         }
+        },
+        {
+         "name": "t8",
+         "value": {
+          "kind": "load_param",
+          "name": "txPreimage"
+         }
+        },
+        {
+         "name": "t9",
+         "value": {
+          "kind": "deserialize_state",
+          "preimage": "t8"
+         }
+        },
+        {
+         "name": "t10",
+         "value": {
+          "kind": "load_param",
+          "name": "amt"
+         }
+        },
+        {
+         "name": "t11",
+         "value": {
+          "kind": "load_const",
+          "value": 1
+         }
+        },
+        {
+         "name": "t12",
+         "value": {
+          "kind": "bin_op",
+          "op": ">",
+          "left": "t10",
+          "right": "t11"
+         }
+        },
+        {
+         "name": "t24",
+         "value": {
+          "kind": "if",
+          "cond": "t12",
+          "then": [
+           {
+            "name": "t13",
+            "value": {
+             "kind": "load_const",
+             "value": 1000
+            }
+           },
+           {
+            "name": "t14",
+            "value": {
+             "kind": "load_param",
+             "name": "amt"
+            }
+           },
+           {
+            "name": "out1#@1",
+            "value": {
+             "kind": "add_output",
+             "satoshis": "t13",
+             "stateValues": [
+              "t14"
+             ],
+             "preimage": ""
+            }
+           },
+           {
+            "name": "t16",
+            "value": {
+             "kind": "load_param",
+             "name": "amt"
+            }
+           },
+           {
+            "name": "t17",
+            "value": {
+             "kind": "load_const",
+             "value": "@this"
+            }
+           },
+           {
+            "name": "t18",
+            "value": {
+             "kind": "method_call",
+             "object": "t17",
+             "method": "fee",
+             "args": [
+              "t16"
+             ]
+            }
+           },
+           {
+            "name": "f",
+            "value": {
+             "kind": "load_const",
+             "value": "@ref:t18"
+            }
+           },
+           {
+            "name": "t19",
+            "value": {
+             "kind": "load_const",
+             "value": 1000
+            }
+           },
+           {
+            "name": "out2",
+            "value": {
+             "kind": "add_output",
+             "satoshis": "t19",
+             "stateValues": [
+              "f"
+             ],
+             "preimage": ""
+            }
+           },
+           {
+            "name": "both",
+            "value": {
+             "kind": "call",
+             "func": "cat",
+             "args": [
+              "out1#@1",
+              "out2"
+             ]
+            }
+           }
+          ],
+          "else": [
+           {
+            "name": "both",
+            "value": {
+             "kind": "load_const",
+             "value": 1000
+            }
+           },
+           {
+            "name": "t22",
+            "value": {
+             "kind": "load_prop",
+             "name": "count"
+            }
+           },
+           {
+            "name": "t23",
+            "value": {
+             "kind": "add_output",
+             "satoshis": "both",
+             "stateValues": [
+              "t22"
+             ],
+             "preimage": ""
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "t25",
+         "value": {
+          "kind": "load_param",
+          "name": "_changePKH"
+         }
+        },
+        {
+         "name": "t26",
+         "value": {
+          "kind": "load_param",
+          "name": "_changeAmount"
+         }
+        },
+        {
+         "name": "t27",
+         "value": {
+          "kind": "load_const",
+          "value": 0
+         }
+        },
+        {
+         "name": "t28",
+         "value": {
+          "kind": "bin_op",
+          "op": "!==",
+          "left": "t26",
+          "right": "t27"
+         }
+        },
+        {
+         "name": "t31",
+         "value": {
+          "kind": "if",
+          "cond": "t28",
+          "then": [
+           {
+            "name": "t29",
+            "value": {
+             "kind": "call",
+             "func": "buildChangeOutput",
+             "args": [
+              "t25",
+              "t26"
+             ]
+            }
+           }
+          ],
+          "else": [
+           {
+            "name": "t30",
+            "value": {
+             "kind": "load_const",
+             "value": ""
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "t32",
+         "value": {
+          "kind": "call",
+          "func": "cat",
+          "args": [
+           "t24",
+           "t31"
+          ]
+         }
+        },
+        {
+         "name": "t33",
+         "value": {
+          "kind": "call",
+          "func": "hash256",
+          "args": [
+           "t32"
+          ]
+         }
+        },
+        {
+         "name": "t34",
+         "value": {
+          "kind": "load_param",
+          "name": "txPreimage"
+         }
+        },
+        {
+         "name": "t35",
+         "value": {
+          "kind": "call",
+          "func": "extractOutputHash",
+          "args": [
+           "t34"
+          ]
+         }
+        },
+        {
+         "name": "t36",
+         "value": {
+          "kind": "bin_op",
+          "op": "===",
+          "left": "t33",
+          "right": "t35",
+          "result_type": "bytes"
+         }
+        },
+        {
+         "name": "t37",
+         "value": {
+          "kind": "assert",
+          "value": "t36",
+          "isAutoInjectedStateCheck": true
+         }
+        }
+       ],
+       "isPublic": true
+      }
+     ],
+     "parentClass": "StatefulSmartContract"
+    },
+    "error": "'out1#@1' is reserved for compiler-generated names and cannot be used as an identifier"
    }
   ]
  }

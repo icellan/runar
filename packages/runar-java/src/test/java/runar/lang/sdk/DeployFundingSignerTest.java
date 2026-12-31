@@ -14,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>{@code deploy()} signed every funding input with the deploy signer and
  * pushed that signer's pubkey. When the funding UTXO is owned by a DIFFERENT
  * key, the scriptSig's pubkey fails OP_EQUALVERIFY against the coin's PKH.
- * {@link DeployOptions#fundingSigner} lets the real owner sign; the funding
- * lookup / change address still come from the deploy signer (TS parity).
+ * {@link DeployOptions#fundingSigner} lets the real owner sign. Its address is
+ * where the coins are looked up, and changeAddress is required (F-0072).
  */
 class DeployFundingSignerTest {
 
@@ -41,14 +41,13 @@ class DeployFundingSignerTest {
     }
 
     /**
-     * Registers the funding coin under the DEPLOY signer's address bucket
-     * (so the provider lookup at {@code signer.address()} finds it) but scripts
-     * it to the FUNDING signer's PKH — so only the funding signer can spend it.
-     * Mirrors the TS #134 test's {@code fundingCoinUnderMethodAddress}.
+     * Registers the funding coin at the address the SDK looks at: the funding
+     * signer's when one is set (F-0072), else the deploy signer's. It is scripted
+     * to the FUNDING signer's PKH, so only the funding signer can spend it.
      */
-    private static void fundingCoinUnderMethodAddress(
-        MockProvider provider, LocalSigner methodSigner, String fundingScript, long sats) {
-        provider.addUtxo(methodSigner.address(),
+    private static void addFundingCoin(
+        MockProvider provider, String address, String fundingScript, long sats) {
+        provider.addUtxo(address,
             new UTXO("a1".repeat(32), 0, sats, fundingScript));
     }
 
@@ -59,7 +58,7 @@ class DeployFundingSignerTest {
         String fundingScript = ScriptUtils.buildP2PKHScript(fundingSigner.address());
 
         MockProvider provider = new MockProvider();
-        fundingCoinUnderMethodAddress(provider, methodSigner, fundingScript, 100_000L);
+        addFundingCoin(provider, methodSigner.address(), fundingScript, 100_000L);
 
         RunarContract contract = freshContract(methodSigner);
         RunarContract.DeployOutcome out = contract.deploy(provider, methodSigner, 1_000L);
@@ -83,10 +82,11 @@ class DeployFundingSignerTest {
         String fundingScript = ScriptUtils.buildP2PKHScript(fundingSigner.address());
 
         MockProvider provider = new MockProvider();
-        fundingCoinUnderMethodAddress(provider, methodSigner, fundingScript, 100_000L);
+        addFundingCoin(provider, fundingSigner.address(), fundingScript, 100_000L);
 
         RunarContract contract = freshContract(methodSigner);
-        DeployOptions opts = new DeployOptions().withSatoshis(1_000L).withFundingSigner(fundingSigner);
+        DeployOptions opts = new DeployOptions().withSatoshis(1_000L).withFundingSigner(fundingSigner)
+            .withChangeAddress(fundingSigner.address());
         RunarContract.DeployOutcome out = contract.deploy(provider, methodSigner, opts);
 
         RawTx tx = RawTxParser.parse(out.rawTxHex());

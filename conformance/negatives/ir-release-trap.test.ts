@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compile, compileFromANF, loadANFFromJSON, lowerToANF } from '../../packages/runar-compiler/src/index.js';
 import { parse } from '../../packages/runar-compiler/src/passes/01-parse.js';
+import { injectContinuationBinding } from '../../packages/runar-compiler/src/passes/continuation-binding.js';
 import { expandFixedArrays } from '../../packages/runar-compiler/src/passes/03b-expand-fixed-arrays.js';
 import { BrokenTier, IR_TIER_IDS, Tier, buildIrTiers, compileHex } from './tier-harness.js';
 import { isCiEnv } from '../env.js';
@@ -31,6 +32,11 @@ import { isCiEnv } from '../env.js';
  * D27 (`refuse_after_last`): a path whose last add_output is followed by an
  * update_prop is refused with D18's sibling text (the write is dead on chain).
  *
+ * F-0163 (`refuse_unbound_output`, `refuse_unbound_output_explicit`): a path that
+ * reaches an add_raw_output / add_data_output and no add_output, in a method that
+ * declares its own outputs, is refused, with or without the hidden
+ * spent-outpoint field and under every sigHashType.
+ *
  * D26 (locktime-domain-cases.json): a lower-bound bin_op on an extractLocktime
  * call (through `@ref:` aliases) on a path with no asserted domain pin is
  * refused, for stateless and stateful programs alike.
@@ -44,6 +50,8 @@ interface Case { name: string; file: string; src: string; error?: string }
 const corpus = JSON.parse(readFileSync(join(__dirname, 'dropped-continuation-cases.json'), 'utf8')) as {
   refuse: Case[];
   refuse_after_last: Case[];
+  refuse_unbound_output: Case[];
+  refuse_unbound_output_explicit: Case[];
   accept: Case[];
 };
 const ltCorpus = JSON.parse(readFileSync(join(__dirname, 'locktime-domain-cases.json'), 'utf8')) as {
@@ -75,8 +83,9 @@ function loweredUnchecked(source: string, fileName: string): Ir {
     throw new Error(parsed.errors.map((e) => e.message).join('; '));
   }
   // Pass 3b first, as the pipeline runs it (FixedArray element writes become
-  // update_prop of the expanded siblings).
-  const expanded = expandFixedArrays(parsed.contract);
+  // update_prop of the expanded siblings), on the contract as the pipeline
+  // hands it over: a mixed contract carries the hidden spent-outpoint field.
+  const expanded = expandFixedArrays(injectContinuationBinding(parsed.contract));
   if (expanded.errors.length > 0) throw new Error(expanded.errors.map((e) => e.message).join('; '));
   return toWire(lowerToANF(expanded.contract));
 }
@@ -123,12 +132,13 @@ const lowerable = (c: Case): boolean => {
 };
 
 /**
- * The per-path shape only a hand-written IR can carry: the accepted
+ * The per-path shape only a hand-written IR can carry: the unchecked
  * terminal-branch-writes-nothing program with an update_prop added to its
  * raw-output branch (the source lowerer refuses that branch shape itself).
  */
 function writeOnRawBranchIr(): Ir {
-  const ir = JSON.parse(JSON.stringify(ACCEPT.find((a) => a.name === 'terminal-branch-writes-nothing')!.ir)) as {
+  const base = corpus.refuse_unbound_output_explicit.find((c) => c.name === 'terminal-branch-writes-nothing')!;
+  const ir = loweredUnchecked(base.src, base.file) as unknown as {
     methods: Array<{ name: string; body: Array<{ name: string; value: Record<string, unknown> }> }>;
   };
   const pay = ir.methods.find((m) => m.name === 'pay')!;
@@ -152,6 +162,13 @@ const REFUSE = [
     error: corpus.refuse.find((c) => c.name === 'write-on-raw-branch-sibling-add-output')!.error!,
   },
 ];
+
+/** F-0163: no state write here; the refused path declares a raw or data output and no addOutput. */
+const unchecked = (cases: Case[], prefix: string) =>
+  cases.map((c) => ({ name: `${prefix}-${c.name}`, ir: loweredUnchecked(c.src, c.file), error: c.error! }));
+const UNBOUND = unchecked(corpus.refuse_unbound_output, 'unbound');
+const UNBOUND_EXPLICIT = unchecked(corpus.refuse_unbound_output_explicit, 'unbound-explicit');
+const F0163 = [...UNBOUND, ...UNBOUND_EXPLICIT];
 
 /** D26: the frontend's own ANF of each locktime accept case, and the unchecked ANF of each refuse case. */
 const LT_ACCEPT = ltCorpus.accept.map((c) => ({ name: c.name, ir: irOf(c.src, c.file) }));
@@ -198,7 +215,7 @@ describe('D26: --ir refuses a locktime lower-bound gate with no domain pin on it
   }
 });
 
-describe('D18 / D27: --ir refuses a state write no state continuation carries (all 7 tiers)', () => {
+describe('D18 / D27 / F-0163: --ir refuses a method path whose outputs lose state or bind no input (all 7 tiers)', () => {
   it('the matrix names all IR-capable tiers', () => {
     expect(TIERS.map((t) => t.id).sort()).toEqual([...IR_TIER_IDS].sort());
   });
@@ -217,6 +234,15 @@ describe('D18 / D27: --ir refuses a state write no state continuation carries (a
       expect(s, c.name).toContain('"update_prop"');
       expect(s.includes('"add_raw_output"') || s.includes('"add_output"'), c.name).toBe(true);
     }
+    expect(UNBOUND.length).toBeGreaterThanOrEqual(8);
+    for (const c of UNBOUND) expect(JSON.stringify(c.ir), c.name).toContain('"_spentOutpointHash"');
+    expect(UNBOUND_EXPLICIT.length).toBeGreaterThanOrEqual(8);
+    // Without a default continuation, only a SINGLE output path brings the field.
+    const boundExplicit = UNBOUND_EXPLICIT.filter((c) => JSON.stringify(c.ir).includes('"_spentOutpointHash"'));
+    expect(boundExplicit).toEqual(UNBOUND_EXPLICIT.filter((c) => c.name.startsWith('unbound-explicit-single-')));
+    expect(boundExplicit.length).toBeGreaterThanOrEqual(6);
+    const single = F0163.filter((c) => /"sigHashType":(67|195)\b/.test(JSON.stringify(c.ir)));
+    expect(single.length).toBeGreaterThanOrEqual(10);
   });
 
   for (const a of ACCEPT) {
@@ -229,7 +255,7 @@ describe('D18 / D27: --ir refuses a state write no state continuation carries (a
     });
   }
 
-  for (const c of REFUSE) {
+  for (const c of [...REFUSE, ...F0163]) {
     it(`ts refuses ${c.name} with the shared diagnostic`, () => {
       let message = '<accepted>';
       try {
@@ -242,7 +268,7 @@ describe('D18 / D27: --ir refuses a state write no state continuation carries (a
   }
 
   for (const tier of available) {
-    for (const c of REFUSE) {
+    for (const c of [...REFUSE, ...F0163]) {
       it(`${tier.id} refuses ${c.name} with the shared diagnostic, without crashing`, () => {
         const { status, out, diag } = runIr(tier, write(`refuse-${c.name}`, c.ir));
         expect(status, `${tier.id} accepted ${c.name} (emitted "${out.slice(0, 80)}")`).not.toBe(0);

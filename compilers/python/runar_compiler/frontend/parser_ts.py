@@ -35,6 +35,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     member_in_accessor_message,
     unsupported_member_message,
     NON_IDENTIFIER_MEMBER_NAME,
+    call_in_ignored_member_message,
     with_lex_errors,
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
@@ -472,6 +473,15 @@ _TS_KEYWORD_TYPES = frozenset((
 # F-0037: type operators that precede a type inside a type argument list.
 _TS_TYPE_PREFIX_OPERATORS = frozenset(("typeof", "keyof", "readonly", "unique", "infer"))
 
+# The tokens after which a `(` groups or belongs to a statement (_may_hold_check).
+_BEFORE_GROUPING = frozenset((
+    TOK_LPAREN, TOK_LBRACE, TOK_LBRACKET, TOK_SEMICOLON, TOK_COMMA, TOK_COLON, TOK_QUESTION, TOK_ARROW,
+    TOK_ASSIGN, TOK_PLUSEQ, TOK_MINUSEQ, TOK_STAREQ, TOK_PERCENTEQ,
+    TOK_EQEQ, TOK_NOTEQ, TOK_EQEQEQ, TOK_NOTEQEQ, TOK_LT, TOK_LTEQ, TOK_GTEQ, TOK_LSHIFT,
+    TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_PERCENT, TOK_TILDE, TOK_AMP, TOK_PIPE, TOK_CARET, TOK_AMPAMP, TOK_PIPEPIPE,
+))
+_BEFORE_GROUPING_WORDS = frozenset(("if", "for", "while", "switch", "catch", "return", "typeof", "void"))
+
 _UNSUPPORTED_STATEMENT_KEYWORDS = {
     "while": "WhileStatement",
     "do": "DoStatement",
@@ -549,6 +559,14 @@ class _TsParser:
     def loc(self) -> SourceLocation:
         tok = self.peek()
         return SourceLocation(file=self.file_name, line=tok.line, column=tok.col)
+
+    def _on_new_line(self) -> bool:
+        """Whether a line break separates the next token from the last one read.
+
+        F-0218: TypeScript allows none before a postfix ``++`` / ``--`` or
+        between ``return`` and its value; there it ends the statement.
+        """
+        return self.pos > 0 and self.peek().line > self.tokens[self.pos - 1].line
 
     def skip_semicolons(self) -> None:
         while self.check(TOK_SEMICOLON):
@@ -860,7 +878,12 @@ class _TsParser:
                 self.errors.append(Diagnostic(
                     message=public_accessor_message(accessor_name),
                     severity=Severity.ERROR, loc=location))
+            start = self.pos
             self._skip_accessor_rest(location, accessor_name)
+            if visibility != "public" and self._may_hold_check(start):
+                self.errors.append(Diagnostic(
+                    message=call_in_ignored_member_message(f"accessor '{accessor_name}'"),
+                    severity=Severity.ERROR, loc=location))
             return None
 
         # name followed by ( means method
@@ -909,10 +932,15 @@ class _TsParser:
 
             # Parse optional initializer: = value
             initializer = None
+            start = self.pos
             if self.check(TOK_ASSIGN):
                 self.advance()  # consume '='
                 initializer = self._parse_expression()
 
+            if is_static and self._may_hold_check(start):
+                self.errors.append(Diagnostic(
+                    message=call_in_ignored_member_message(f"static property '{member_name}'"),
+                    severity=Severity.ERROR, loc=location))
             self.skip_semicolons()
 
             if is_static:
@@ -968,6 +996,25 @@ class _TsParser:
             severity=Severity.ERROR, loc=location))
         self._skip_to_next_member()
         return None
+
+    def _may_hold_check(self, start: int) -> bool:
+        """Whether the tokens from ``start`` to the current one are not provably free
+        of a call, ``new`` and ``throw``: only a ``(`` after a token no callee ends
+        with passes. A template or a regular expression (any ``/``) can hide a call."""
+        grouping, type_args, after_dot = True, False, False
+        for tok in self.tokens[start:self.pos]:
+            word = tok.value if tok.kind == TOK_IDENT and not after_dot else ""
+            if (tok.kind == TOK_LPAREN and not grouping) or tok.kind in (TOK_SLASH, TOK_SLASHEQ) \
+                    or word in ("new", "throw") \
+                    or (tok.kind == TOK_STRING and self.source[tok.offset] == "`"):
+                return True
+            if tok.kind in (TOK_GT, TOK_RSHIFT):
+                grouping = not type_args  # `f<T>(`
+            elif tok.kind != TOK_BANG:  # `f!(` calls, `= !(` does not
+                grouping = tok.kind in _BEFORE_GROUPING or word in _BEFORE_GROUPING_WORDS
+            type_args = type_args or tok.kind in (TOK_LT, TOK_LSHIFT)
+            after_dot = tok.kind == TOK_DOT
+        return False
 
     def _skip_balanced(self) -> None:
         """Skip one bracket group of a get/set accessor; the current token is
@@ -1648,7 +1695,8 @@ class _TsParser:
         self.expect_ident("return")
 
         value: Expression | None = None
-        if not self.check(TOK_SEMICOLON) and not self.check(TOK_RBRACE) and not self.check(TOK_EOF):
+        if (not self.check(TOK_SEMICOLON) and not self.check(TOK_RBRACE) and not self.check(TOK_EOF)
+                and not self._on_new_line()):
             value = self._parse_expression()
 
         self.match(TOK_SEMICOLON)  # F-064: one terminator; a second `;` is an EmptyStatement
@@ -1907,11 +1955,11 @@ class _TsParser:
                 expr = CallExpr(callee=expr, args=args)
 
             # Postfix ++
-            elif self.match(TOK_PLUSPLUS):
+            elif not self._on_new_line() and self.match(TOK_PLUSPLUS):
                 expr = IncrementExpr(operand=expr, prefix=False)
 
             # Postfix --
-            elif self.match(TOK_MINUSMINUS):
+            elif not self._on_new_line() and self.match(TOK_MINUSMINUS):
                 expr = DecrementExpr(operand=expr, prefix=False)
 
             # TypeScript 'as' type assertion — skip the type, return expression

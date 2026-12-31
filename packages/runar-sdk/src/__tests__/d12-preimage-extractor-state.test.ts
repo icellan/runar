@@ -57,14 +57,14 @@ describe('D12 D2: preimage extractors read the tx being built', () => {
     const c = await setup();
     const spent = c.getUtxo()!;
     await c.call('record', []);
-    expect(c.state).toEqual({ lt: 0n, sq: 0xffffffffn, op: wireOutpoint(spent.txid, spent.outputIndex) });
+    expect(c.state).toEqual({ lt: 0n, sq: 0xffffffffn, op: wireOutpoint(spent.txid, spent.outputIndex), _spentOutpointHash: expect.any(String) });
   });
 
   it('explicit locktime: sequence defaults to 0xfffffffe', async () => {
     const c = await setup();
     const spent = c.getUtxo()!;
     await c.call('record', [], { locktime: 1234 });
-    expect(c.state).toEqual({ lt: 1234n, sq: 0xfffffffen, op: wireOutpoint(spent.txid, spent.outputIndex) });
+    expect(c.state).toEqual({ lt: 1234n, sq: 0xfffffffen, op: wireOutpoint(spent.txid, spent.outputIndex), _spentOutpointHash: expect.any(String) });
   });
 
   it('explicit sequence', async () => {

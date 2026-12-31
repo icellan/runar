@@ -14,8 +14,10 @@
 //! It runs now. `test_ops` asserts nine EC identities; before this file, none
 //! of them had ever been evaluated in this tier in any form.
 
-#[path = "ECUnit.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "ECUnit.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::ec::*;

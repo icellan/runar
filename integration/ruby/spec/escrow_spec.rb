@@ -102,47 +102,55 @@ RSpec.describe 'Escrow' do # rubocop:disable RSpec/DescribeClass
     expect(call_txid.length).to eq(64)
   end
 
+  # release needs BOTH the seller and the arbiter signature. One signer produces
+  # both; making it neither party left both checkSig guards failing, so the
+  # second was never shown to matter. Each half gets exactly one key wrong.
   it 'rejects release with wrong signer (checkSig fails)' do
     artifact = compile_contract('examples/ts/escrow/Escrow.runar.ts')
 
-    provider = create_provider
-    buyer    = create_wallet
-    # Deploy with seller=arbiter=wallet_a
-    wallet_a = create_funded_wallet(provider)
-    wallet_b = create_funded_wallet(provider)
+    provider      = create_provider
+    other         = create_wallet
+    signer_wallet = create_funded_wallet(provider)
+    mine          = signer_wallet[:pub_key_hex]
+    theirs        = create_wallet[:pub_key_hex]
 
-    contract = Runar::SDK::RunarContract.new(artifact, [
-      buyer[:pub_key_hex],
-      wallet_a[:pub_key_hex],
-      wallet_a[:pub_key_hex]
-    ])
+    # The keys are constructor arguments, so each spend deploys its own contract.
+    deploy = lambda do |(first_key, arbiter_key)|
+      contract = Runar::SDK::RunarContract.new(artifact, [other[:pub_key_hex], first_key, arbiter_key])
+      contract.deploy(provider, signer_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+      contract
+    end
 
-    contract.deploy(provider, wallet_a[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
-
-    expect_node_rejected(provider) do
-      contract.call('release', [nil, nil], provider, wallet_b[:signer])
+    [[theirs, mine], [mine, theirs]].each do |bad| # seller signature, then arbiter signature
+      expect_only_change_rejected(provider, bad: bad, good: [mine, mine], deploy: deploy) do |_keys, contract|
+        contract.call('release', [nil, nil], provider, signer_wallet[:signer])
+      end
     end
   end
 
+  # refund needs BOTH the buyer and the arbiter signature. One signer produces
+  # both; making it neither party left both checkSig guards failing, so the
+  # second was never shown to matter. Each half gets exactly one key wrong.
   it 'rejects refund with wrong signer (checkSig fails)' do
     artifact = compile_contract('examples/ts/escrow/Escrow.runar.ts')
 
-    provider = create_provider
-    seller   = create_wallet
-    # Deploy with buyer=arbiter=wallet_a
-    wallet_a = create_funded_wallet(provider)
-    wallet_b = create_funded_wallet(provider)
+    provider      = create_provider
+    other         = create_wallet
+    signer_wallet = create_funded_wallet(provider)
+    mine          = signer_wallet[:pub_key_hex]
+    theirs        = create_wallet[:pub_key_hex]
 
-    contract = Runar::SDK::RunarContract.new(artifact, [
-      wallet_a[:pub_key_hex],
-      seller[:pub_key_hex],
-      wallet_a[:pub_key_hex]
-    ])
+    # The keys are constructor arguments, so each spend deploys its own contract.
+    deploy = lambda do |(first_key, arbiter_key)|
+      contract = Runar::SDK::RunarContract.new(artifact, [first_key, other[:pub_key_hex], arbiter_key])
+      contract.deploy(provider, signer_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+      contract
+    end
 
-    contract.deploy(provider, wallet_a[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
-
-    expect_node_rejected(provider) do
-      contract.call('refund', [nil, nil], provider, wallet_b[:signer])
+    [[theirs, mine], [mine, theirs]].each do |bad| # buyer signature, then arbiter signature
+      expect_only_change_rejected(provider, bad: bad, good: [mine, mine], deploy: deploy) do |_keys, contract|
+        contract.call('refund', [nil, nil], provider, signer_wallet[:signer])
+      end
     end
   end
 end

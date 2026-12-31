@@ -1,7 +1,8 @@
 """StateCovenantMechanics -- A stateful UTXO chain covenant that guards a state root.
 
 Demonstrates a state-continuation covenant: each spend advances the state by providing a new state root, a block
-number and a batch-data hash. It does NOT verify a proof. advance_state checks exactly four things: the block number
+number and a batch-data hash. It does NOT verify a proof. advance_state checks exactly five things: the owner's
+signature verifies, the block number
 strictly increases, the claimed pre-state root equals the current state root, the readonly verifying_key_hash is 32
 bytes long, and batch_data_hash equals hash256(pre_state_root || new_state_root).
 
@@ -16,10 +17,16 @@ State fields (persisted across UTXO spends via OP_PUSH_TX):
 Readonly property (baked into locking script at compile time):
   - verifying_key_hash: a commitment baked into the locking script; its only use here is the 32-byte length check in
     advance_state, which keeps the readonly property live (it is not a Merkle root in this fixture).
+
+Only the owner can advance the state: advance_state needs a signature by the owner key. The other checks do
+not show that the new state root is correct; the owner vouches for it.
+
+THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+put in another state root.
 """
 
 from runar import (
-    StatefulSmartContract, Bigint, ByteString, Readonly,
+    StatefulSmartContract, PubKey, Sig, check_sig, Bigint, ByteString, Readonly,
     public, assert_, len_, hash256, cat
 )
 
@@ -30,24 +37,30 @@ class StateCovenantMechanics(StatefulSmartContract):
     state_root: ByteString
     block_number: Bigint
     verifying_key_hash: Readonly[ByteString]
+    owner: Readonly[PubKey]
 
     def __init__(self, state_root: ByteString, block_number: Bigint,
-                 verifying_key_hash: ByteString):
-        super().__init__(state_root, block_number, verifying_key_hash)
+                 verifying_key_hash: ByteString, owner: PubKey):
+        super().__init__(state_root, block_number, verifying_key_hash, owner)
         self.state_root = state_root
         self.block_number = block_number
         self.verifying_key_hash = verifying_key_hash
+        self.owner = owner
 
     @public
     def advance_state(
         self,
+        sig: Sig,
         new_state_root: ByteString,
         new_block_number: Bigint,
         batch_data_hash: ByteString,
         pre_state_root: ByteString
     ):
-        """Advance the covenant state. Runs the four checks below and updates state
+        """Advance the covenant state. Runs the five checks below and updates state
         root and block number."""
+        # Only the owner can advance the state.
+        assert_(check_sig(sig, self.owner))
+
         # 1. Block number must strictly increase
         assert_(new_block_number > self.block_number)
 

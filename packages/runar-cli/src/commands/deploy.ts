@@ -2,7 +2,6 @@
 // runar-cli/commands/deploy.ts — Deploy a compiled contract
 // ---------------------------------------------------------------------------
 
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -13,6 +12,7 @@ import {
 } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-sdk';
 import { abiValueEncoding } from 'runar-ir-schema';
+import { MAX_ARTIFACT_BYTES, readBoundedFile } from '../input-bounds.js';
 
 interface DeployCommandOptions {
   network: string;
@@ -199,7 +199,7 @@ export async function deployCommand(
   const resolvedPath = path.resolve(process.cwd(), artifactPath);
   let artifact: RunarArtifact;
   try {
-    const raw = fs.readFileSync(resolvedPath, 'utf-8');
+    const raw = readBoundedFile(resolvedPath, MAX_ARTIFACT_BYTES);
     artifact = JSON.parse(raw) as RunarArtifact;
   } catch (err) {
     console.error(`Failed to load artifact: ${(err as Error).message}`);
@@ -228,7 +228,7 @@ export async function deployCommand(
   // it to raw hex for the LocalSigner.
   let privateKeyHex: string;
   try {
-    privateKeyHex = decodeWIF(options.key);
+    privateKeyHex = decodeWIF(options.key, network);
   } catch (err) {
     console.error(`Invalid private key: ${(err as Error).message}`);
     process.exitCode = 1;
@@ -237,10 +237,11 @@ export async function deployCommand(
 
   // Create provider and signer
   const provider = new WhatsOnChainProvider(network);
-  const signer = new LocalSigner(privateKeyHex);
+  const signer = new LocalSigner(privateKeyHex, { network });
 
-  const satoshis = parseInt(options.satoshis, 10);
-  if (isNaN(satoshis) || satoshis <= 0) {
+  // F-0649: parseInt read `1e8` as 1, so the amount on chain was not the one asked for.
+  const satoshis = /^[1-9][0-9]*$/.test(options.satoshis) ? Number(options.satoshis) : NaN;
+  if (!Number.isSafeInteger(satoshis)) {
     console.error(`Invalid satoshis value: ${options.satoshis}`);
     process.exitCode = 1;
     return;
@@ -288,7 +289,7 @@ export async function deployCommand(
     console.log('Deployment successful!');
     console.log(`  TXID: ${txid}`);
     console.log(
-      `  Explorer: https://whatsonchain.com/tx/${txid}`,
+      `  Explorer: https://${network === 'mainnet' ? '' : 'test.'}whatsonchain.com/tx/${txid}`,
     );
   } catch (err) {
     console.error(`Deployment failed: ${(err as Error).message}`);
@@ -312,8 +313,10 @@ export async function deployCommand(
  * `payload` is everything before the checksum. We must verify it so a WIF
  * corrupted in transit is rejected rather than silently producing a
  * different private key.
+ *
+ * With `network`, a WIF of the other network is refused (F-0649).
  */
-export function decodeWIF(wif: string): string {
+export function decodeWIF(wif: string, network?: 'mainnet' | 'testnet'): string {
   const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
   // Base58 decode
@@ -363,6 +366,10 @@ export function decodeWIF(wif: string): string {
   const versionByte = hex.slice(0, 2);
   if (versionByte !== '80' && versionByte !== 'ef') {
     throw new Error(`Invalid WIF version byte: 0x${versionByte}`);
+  }
+  const keyNetwork = versionByte === '80' ? 'mainnet' : 'testnet';
+  if (network !== undefined && keyNetwork !== network) {
+    throw new Error(`the key is a ${keyNetwork} WIF, but --network is ${network}`);
   }
 
   // If compressed (38 bytes total), key is bytes 1-32, compressed flag is byte 33

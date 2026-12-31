@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   slhKeygen, slhSign, slhVerify,
   SLH_SHA2_128s, SLH_SHA2_128f,
-  SLH_SHA2_192s, SLH_SHA2_256s,
+  SLH_SHA2_192s, SLH_SHA2_192f,
+  SLH_SHA2_256s, SLH_SHA2_256f,
 } from '../slh-dsa.js';
 
 describe('SLH-DSA reference implementation', () => {
@@ -95,6 +96,34 @@ describe('SLH-DSA reference implementation', () => {
       const { sk, pk } = slhKeygen(params, seed);
       expect(sk.length).toBe(4 * params.n); // 128
       expect(pk.length).toBe(2 * params.n); // 64
+    });
+  });
+
+  // F-0310: called directly, so a verifier that throws is not read as a refusal.
+  describe.each([SLH_SHA2_192f, SLH_SHA2_256f])('$name', (params) => {
+    const { sk, pk } = slhKeygen(params, new Uint8Array(3 * params.n).fill(0x44));
+    const msg = new TextEncoder().encode(params.name);
+    const sig = slhSign(params, msg, sk);
+    const flip = (b: Uint8Array, at: number) => b.map((v, i) => (i === at ? v ^ 0x01 : v));
+
+    it('sign + verify round-trip', () => {
+      expect(slhVerify(params, msg, sig, pk)).toBe(true);
+    });
+
+    it.each([
+      ['one bit of the FORS section flipped', () => flip(sig, params.n)],
+      ['one bit of the last byte flipped', () => flip(sig, sig.length - 1)],
+      ['one byte appended', () => Uint8Array.of(...sig, 0)],
+      ['the last byte removed', () => sig.slice(0, -1)],
+      ['nothing in it', () => new Uint8Array(0)],
+    ])('returns false for a signature with %s', (_what, change) => {
+      expect(slhVerify(params, msg, change(), pk)).toBe(false);
+    });
+
+    it('returns false for another message and another key', () => {
+      expect(slhVerify(params, flip(msg, 0), sig, pk)).toBe(false);
+      expect(slhVerify(params, msg, sig, flip(pk, 0))).toBe(false);
+      expect(slhVerify(params, msg, sig, flip(pk, params.n))).toBe(false);
     });
   });
 });

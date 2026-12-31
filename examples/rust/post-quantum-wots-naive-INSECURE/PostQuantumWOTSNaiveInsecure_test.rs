@@ -13,8 +13,10 @@
 // rows here pin that the verifier is not vacuous. The Rúnar frontend is also
 // exercised directly via compile_check.
 
-#[path = "PostQuantumWOTSNaiveInsecure.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "PostQuantumWOTSNaiveInsecure.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::{wots_keygen, wots_sign};

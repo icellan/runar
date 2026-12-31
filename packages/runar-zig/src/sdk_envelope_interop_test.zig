@@ -191,8 +191,8 @@ test "interop: allowlist vectors (empty denies, null skips)" {
 // SHA-256 (sdk_envelope_sign.signDigestLowSDer) MUST yield the byte-identical
 // low-S DER signature the TS reference committed. This is the Zig fix: the
 // envelope signing path no longer routes through bsvz's SHA-256d-nonce
-// signDigest256 (which diverges), but through Zig stdlib's plain-SHA-256-nonce
-// EcdsaSecp256k1Sha256.
+// signDigest256 (which diverges), but through the module's own RFC 6979 nonce;
+// Zig stdlib's EcdsaSecp256k1Sha256 diverges too (it mixes in a noise block).
 test "interop: signing vectors reproduce the reference DER byte-for-byte" {
     const allocator = std.testing.allocator;
     const bytes = try loadFixtureBytes(allocator);
@@ -676,4 +676,64 @@ test "interop: invalid UTF-8 payload vectors" {
         }
     }
     try std.testing.expectEqual(@as(usize, 0), failures);
+}
+
+// F-0056: an integer outside -(2^53-1)..2^53-1 is refused on the envelope wire,
+// by canonicalJson when it writes and by verifyEnvelope when it reads.
+//
+// Test proves: this SDK gives the answer in the shared vectors. Every envelope
+// in the file is validly signed, so a missing check shows as ok.
+// Test does not prove: the other six SDKs (each replays the same file).
+test "F-0056 integer domain vectors" {
+    const allocator = std.testing.allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        "../../conformance/sdk-envelope/integer-domain-vectors.json",
+        allocator,
+        .limited(1024 * 1024),
+    );
+    defer allocator.free(bytes);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, bytes, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+
+    const canonical = root.get("canonical_json").?.array.items;
+    try std.testing.expect(canonical.len > 0);
+    for (canonical) |item| {
+        const v = item.object;
+        errdefer std.debug.print("vector {s}\n", .{v.get("_vector_id").?.string});
+        var input = try std.json.parseFromSlice(std.json.Value, allocator, v.get("input_text").?.string, .{});
+        defer input.deinit();
+        const value = try jsonToValue(allocator, input.value);
+        defer freeValue(allocator, value);
+        if (v.get("expect_refused") != null) {
+            try std.testing.expectError(error.UnsafeInteger, envelope.canonicalJson(allocator, value));
+        } else {
+            const out = try envelope.canonicalJson(allocator, value);
+            defer allocator.free(out);
+            try std.testing.expectEqualStrings(v.get("expected").?.string, out);
+        }
+    }
+
+    const verify = root.get("verify").?.array.items;
+    try std.testing.expect(verify.len > 0);
+    for (verify) |item| {
+        const v = item.object;
+        errdefer std.debug.print("vector {s}\n", .{v.get("_vector_id").?.string});
+        const e = v.get("envelope").?.object;
+        const env = envelope.SignedEnvelope{
+            .payload = e.get("payload").?.string,
+            .sig = e.get("sig").?.string,
+            .pubkey = e.get("pubkey").?.string,
+            .nonce = e.get("nonce").?.integer,
+            .expiresAt = e.get("expiresAt").?.integer,
+        };
+        var r = try envelope.verifyEnvelope(allocator, .{
+            .envelope = &env,
+            .now_ms = root.get("verify_now_ms").?.integer,
+        });
+        defer r.deinit();
+        try std.testing.expectEqual(v.get("expect_ok").?.bool, r.ok);
+        if (v.get("reason")) |want| try std.testing.expectEqualStrings(want.string, r.reason.?.wire());
+    }
 }

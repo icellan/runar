@@ -1,6 +1,6 @@
 # 1sat Ordinals & BSV-20/BSV-21 Tokens
 
-This guide covers how to use Rúnar smart contracts with 1sat ordinals — inscribing NFTs, deploying BSV-20 fungible tokens, and working with BSV-21 tokens. All 6 SDKs (TypeScript, Go, Rust, Python, Zig, Ruby) support ordinals through the same API surface.
+This guide covers how to use Rúnar smart contracts with 1sat ordinals — inscribing NFTs, deploying BSV-20 fungible tokens, and working with BSV-21 tokens. All seven SDKs (TypeScript, Go, Rust, Python, Zig, Ruby, Java) support ordinals through the same API surface.
 
 ---
 
@@ -19,6 +19,8 @@ OP_ENDIF
 ```
 
 The `OP_FALSE OP_IF ... OP_ENDIF` block is never executed — the `OP_FALSE` causes the `OP_IF` to skip. The data is preserved on-chain in the output's locking script, visible to indexers.
+
+All seven SDKs push a one-byte content type or data value as `01 <byte>`, never as `OP_1`..`OP_16` or `OP_1NEGATE`. They read both forms, because the Go, Java and Zig SDKs used to write the opcode.
 
 ### Script Structure in Rúnar
 
@@ -174,7 +176,7 @@ pub const OrdinalNFT = struct {
 </td></tr>
 </table>
 
-**Deploy with inscription (all 6 SDKs):**
+**Deploy with inscription** (the Java SDK has the same `withInscription`; no example here):
 
 <table>
 <tr><td>
@@ -216,13 +218,13 @@ contract.with_inscription(Inscription {
     data: png_hex_data.into(),
 })?;
 contract.deploy(&mut provider, &signer,
-    DeployOptions { satoshis: 1, .. })?;
+    &DeployOptions { satoshis: 1, ..Default::default() })?;
 ```
 </td><td>
 
 **Python**
 ```python
-from runar.sdk import RunarContract
+from runar.sdk import RunarContract, DeployOptions
 from runar.sdk.ordinals import Inscription
 
 contract = RunarContract(artifact, [pub_key_hash])
@@ -230,7 +232,7 @@ contract.with_inscription(Inscription(
     content_type="image/png",
     data=png_hex_data,
 ))
-contract.deploy(provider, signer, satoshis=1)
+contract.deploy(provider, signer, DeployOptions(satoshis=1))
 ```
 </td></tr>
 <tr><td>
@@ -243,7 +245,8 @@ contract.with_inscription(
   Runar::SDK::Inscription.new(
     content_type: "image/png",
     data: png_hex_data))
-contract.deploy(provider, signer, satoshis: 1)
+contract.deploy(provider, signer,
+  Runar::SDK::DeployOptions.new(satoshis: 1))
 ```
 </td><td>
 
@@ -255,7 +258,7 @@ try contract.withInscription(.{
     .content_type = "image/png",
     .data = png_hex_data,
 });
-try contract.deploy(provider, signer, .{
+const txid = try contract.deploy(provider, signer, .{
     .satoshis = 1,
 });
 ```
@@ -600,7 +603,7 @@ This creates a BSV-20 token whose UTXO is guarded by on-chain transfer logic —
 
 ## Reconnecting to Inscribed Contracts
 
-When you reconnect to an on-chain contract via `fromTxId` or `fromUtxo`, the SDK automatically detects and parses any inscription in the locking script:
+When you reconnect to an on-chain contract via `fromTxId` or `fromUtxo`, the SDK automatically detects and parses any inscription in the locking script. It accepts one envelope at the end of the code part, where the SDK writes it, and refuses any other difference from the artifact:
 
 ```typescript
 const contract = await RunarContract.fromTxId(artifact, txid, 0, provider);
@@ -640,7 +643,7 @@ const bounds = findInscriptionEnvelope(someLockingScript);
 const bareScript = stripInscriptionEnvelope(someLockingScript);
 ```
 
-These functions are available in all 6 SDKs with equivalent signatures.
+These functions are available in the TypeScript, Go, Rust, Python, Zig and Ruby SDKs with equivalent signatures. The Java SDK exposes `Inscription.buildEnvelope` and `Inscription.parseEnvelope`.
 
 ---
 
@@ -666,13 +669,14 @@ const tokenUtxos = await provider.getBSV20Utxos(address, 'RUNAR');
 const bsv21Balance = await provider.getBSV21Balance(address, tokenId);
 ```
 
-The provider is available in all 6 SDKs:
+The provider is available in all seven SDKs:
 - **TypeScript**: `GorillaPoolProvider` from `runar-sdk`
 - **Go**: `runar.NewGorillaPoolProvider("mainnet")`
 - **Rust**: `GorillaPoolProvider::new("mainnet")`
 - **Python**: `GorillaPoolProvider("mainnet")`
 - **Zig**: `GorillaPoolProvider.init(allocator, .mainnet)`
 - **Ruby**: `Runar::SDK::GorillaPoolProvider.new("mainnet")`
+- **Java**: `new GorillaPoolProvider("mainnet")`
 
 ---
 

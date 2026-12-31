@@ -434,7 +434,7 @@ describe('F-0157 B1: unslotted byte-string constructor params', () => {
     }
     expect(renamed.abi.constructor.params.map((p) => p.name)).toEqual(['initial']);
     expect(renamed.constructorSlots ?? []).toEqual([]);
-    expect(renamed.stateFields?.map((f) => f.name)).toEqual(['message']);
+    expect(renamed.stateFields?.map((f) => f.name)).toEqual(['message', '_spentOutpointHash']);
   });
 
   it('the unslotted param does not change the deployed bytes (any placeholder is equivalent)', () => {
@@ -655,7 +655,7 @@ describe('F-0157 R2: a post-quantum public key held in state', () => {
     // Fixture sanity: the key is unslotted and lives in state; where the
     // artifact records it, the SDK constructor length-checks it.
     expect(a.constructorSlots ?? []).toEqual([]);
-    expect(a.stateFields?.length).toBe(1);
+    expect(a.stateFields?.filter((f) => f.name !== '_spentOutpointHash').length).toBe(1);
     if (pqRecorded) expect(a.pqPubKeyParams?.map((p) => [p.index, p.length])).toEqual([[0, len]]);
     const key = 'ab'.repeat(len);
     const honest = new RunarContract(a, [key]).getLockingScript();

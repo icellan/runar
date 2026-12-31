@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
+from unittest.mock import ANY
 
 import pytest
 
@@ -80,7 +81,7 @@ def test_pr_b_state_rollback_refused_broadcast_leaves_state_untouched():
 
     provider.refuse = False
     contract.call("bump", [7], provider, signer)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
 
 
 def test_pr_b_state_rollback_retried_and_repeated_finalize():
@@ -94,16 +95,16 @@ def test_pr_b_state_rollback_retried_and_repeated_finalize():
     provider.refuse = True
     with pytest.raises(Exception, match="refused"):
         contract.finalize_call(prepared, {}, provider)
-    assert contract.get_state() == {"n": 0}
+    assert contract.get_state() == {"n": 0, "_spentOutpointHash": "00" * 32}
     assert contract.get_utxo() == utxo_before
 
     provider.refuse = False
     contract.finalize_call(prepared, {}, provider)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
     utxo_after = copy.deepcopy(contract.get_utxo())
 
     provider.refuse = True
     with pytest.raises(Exception, match="refused"):
         contract.finalize_call(prepared, {}, provider)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
     assert contract.get_utxo() == utxo_after

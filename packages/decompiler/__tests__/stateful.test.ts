@@ -58,8 +58,7 @@ describe('stateful — artifact-driven recovery', () => {
     `;
     const r = compileSource(source, 'Counter.runar.ts');
     expect(r.artifact!.stateFields).toBeDefined();
-    expect(r.artifact!.stateFields!.length).toBe(1);
-    expect(r.artifact!.stateFields![0]!.name).toBe('count');
+    expect(r.artifact!.stateFields!.map((f) => f.name)).toEqual(['count', '_spentOutpointHash']);
 
     const dec = decompile(hexToBytes(r.scriptHex!), {
       stateFields: r.artifact!.stateFields,
@@ -207,8 +206,7 @@ describe('stateful — artifact-driven recovery', () => {
       }
     `;
     const r = compileSource(source, 'CappedCounter.runar.ts');
-    expect(r.artifact!.stateFields!.length).toBe(1);
-    expect(r.artifact!.stateFields![0]!.name).toBe('count');
+    expect(r.artifact!.stateFields!.map((f) => f.name)).toEqual(['count', '_spentOutpointHash']);
     expect(r.artifact!.constructorSlots).toBeDefined();
 
     const dec = decompile(hexToBytes(r.scriptHex!), {

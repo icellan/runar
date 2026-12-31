@@ -227,3 +227,41 @@ func TestBSV20_RoundTripViaFromTxId(t *testing.T) {
 		t.Fatalf("locking script mismatch after reconnection")
 	}
 }
+
+// assertOnlyOwnerUnlocks deploys a token inscription and checks the node refuses
+// a stranger's unlock of it and accepts the owner's.
+func assertOnlyOwnerUnlocks(t *testing.T, artifact *runar.RunarArtifact, insc *runar.Inscription) {
+	t.Helper()
+	provider := helpers.NewBatchRPCProvider()
+	defer provider.MineAll()
+
+	owner, stranger := helpers.NewWallet(), helpers.NewWallet()
+	signers := make([]runar.Signer, 2)
+	for i, w := range []*helpers.Wallet{owner, stranger} {
+		helpers.RPCCall("importaddress", w.Address, "", false)
+		if _, err := helpers.FundWallet(w, 1.0); err != nil {
+			t.Fatalf("fund: %v", err)
+		}
+		signer, err := helpers.SDKSignerFromWallet(w)
+		if err != nil {
+			t.Fatalf("signer: %v", err)
+		}
+		signers[i] = signer
+	}
+
+	contract := runar.NewRunarContract(artifact, []interface{}{owner.PubKeyHashHex()})
+	if _, err := contract.WithInscription(insc); err != nil {
+		t.Fatalf("WithInscription: %v", err)
+	}
+	if _, _, err := contract.Deploy(provider, signers[0], runar.DeployOptions{Satoshis: 1}); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	helpers.AssertOnlyChangeRejected(t, provider, signers[1], signers[0], func(signer runar.Signer) error {
+		_, _, err := contract.Call("unlock", []interface{}{nil, nil}, provider, signer, nil)
+		return err
+	})
+}
+
+func TestBSV20_NonOwnerUnlock_Rejected(t *testing.T) {
+	assertOnlyOwnerUnlocks(t, getBSV20Artifact(t), runar.BSV20Transfer("RUNAR", "50"))
+}

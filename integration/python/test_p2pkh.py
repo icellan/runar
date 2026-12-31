@@ -9,6 +9,7 @@ import pytest
 
 from conftest import (
     assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions
@@ -63,7 +64,7 @@ class TestP2PKH:
         assert txid
 
     def test_wrong_signer_rejected(self):
-        """Unlock with wrong signer should be rejected."""
+        """Unlock with wrong signer should be rejected by checkSig, not by the hash160 guard."""
         artifact = compile_contract("examples/ts/p2pkh/P2PKH.runar.ts")
 
         provider = create_provider()
@@ -74,11 +75,16 @@ class TestP2PKH:
         contract = RunarContract(artifact, [wallet_a["pubKeyHash"]])
         contract.deploy(provider, wallet_a["signer"], DeployOptions(satoshis=5000))
 
-        # Try to unlock with wallet_b's signer
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
+        # With wallet_b's own pubkey the hash160 guard refuses first; the accepted
+        # control below is wallet_a's signature and pubkey over the same spend.
         with assert_node_rejected(provider):
+            contract.call("unlock", [None, wallet_b["pubKeyHex"]], provider, wallet_b["signer"])
+
+        # Both spends push wallet_a's pubkey, so the hash160 guard passes and only
+        # checkSig can refuse wallet_b's signature.
+        def spend(signer):
             contract.call(
-                "unlock", [None, None], provider, wallet_b["signer"],
+                "unlock", [None, wallet_a["pubKeyHex"]], provider, signer,
             )
+
+        assert_only_change_rejected(provider, spend, bad=wallet_b["signer"], good=wallet_a["signer"])

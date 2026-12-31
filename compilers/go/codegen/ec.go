@@ -420,6 +420,25 @@ func ecDecomposePoint(t *ECTracker, pointName, xName, yName string) {
 	t.swap()
 }
 
+// ecEmitPointCanonVerify -- F-0044: gate the Point on TOS, aborting form: 64
+// bytes, x < p and y < p. Checks a copy, so the point stays in place for the
+// caller.
+//
+// For ecEncodeCompressed, which works on the raw bytes. Width alone left one
+// point with several accepted encodings: p is odd, so (x, y + p) compressed to
+// the key of -P, and (x + p, y) gave a key that is no field element at all. A
+// nullifier or key-hash check could be passed twice with one point. The point
+// at infinity (64 zero bytes) passes: 0 < p. There is no on-curve check here;
+// ecOnCurve is that check.
+func ecEmitPointCanonVerify(emit func(StackOp)) {
+	t := NewECTracker([]string{"_pt"}, emit)
+	t.copyToTop("_pt", "_pcv")
+	ecDecomposePoint(t, "_pcv", "_pcv_x", "_pcv_y")
+	ecEmitCoordCanonVerify(t, "_pcv_x", "_pcv_y")
+	t.drop()
+	t.drop()
+}
+
 // ecComposePoint composes (x_num, y_num) into a 64-byte Point.
 // Consumes xName and yName, produces resultName.
 func ecComposePoint(t *ECTracker, xName, yName, resultName string) {
@@ -1437,7 +1456,8 @@ func EmitEcEncodeCompressed(emit func(StackOp)) {
 	// (OP_SIZE, OP_SUB 1, OP_SPLIT), not a fixed offset -- so appending one
 	// byte flipped the sign of the compressed encoding. Width is now verified
 	// AND the parity byte is read from a fixed offset.
-	ecEmitPointLenVerify(emit, 64)
+	// F-0044: the coordinates are verified too, by the same gate.
+	ecEmitPointCanonVerify(emit)
 	// Split at 32: [x_bytes, y_bytes]
 	emit(StackOp{Op: "push", Value: bigIntPush(32)})
 	emit(StackOp{Op: "opcode", Code: "OP_SPLIT"})
@@ -1533,29 +1553,22 @@ func EmitEcMakePoint(emit func(StackOp)) {
 func EmitEcPointX(emit func(StackOp)) {
 	// CL-BUG-095: a 32-byte blob used to SUCCEED here and return itself as x --
 	// the split at 32 left an empty tail that `drop` happily removed.
-	ecEmitPointLenVerify(emit, 64)
-	emit(StackOp{Op: "push", Value: bigIntPush(32)})
-	emit(StackOp{Op: "opcode", Code: "OP_SPLIT"})
-	emit(StackOp{Op: "drop"})
-	ecEmitReverse32(emit)
-	// Append 0x00 sign byte to ensure unsigned interpretation
-	emit(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x00}}})
-	emit(StackOp{Op: "opcode", Code: "OP_CAT"})
-	emit(StackOp{Op: "opcode", Code: "OP_BIN2NUM"})
+	// ecDecomposePoint gates the width.
+	// F-0044: both coordinates must be below p, also the one that is dropped.
+	t := NewECTracker([]string{"_pt"}, emit)
+	ecDecomposePoint(t, "_pt", "_x", "_y")
+	ecEmitCoordCanonVerify(t, "_x", "_y")
+	t.drop()
 }
 
 // EmitEcPointY extracts the y-coordinate from a Point.
 // Stack in: [point (64 bytes)]
 // Stack out: [y as bigint]
 func EmitEcPointY(emit func(StackOp)) {
-	ecEmitPointLenVerify(emit, 64)
-	emit(StackOp{Op: "push", Value: bigIntPush(32)})
-	emit(StackOp{Op: "opcode", Code: "OP_SPLIT"})
-	emit(StackOp{Op: "swap"})
-	emit(StackOp{Op: "drop"})
-	ecEmitReverse32(emit)
-	// Append 0x00 sign byte to ensure unsigned interpretation
-	emit(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x00}}})
-	emit(StackOp{Op: "opcode", Code: "OP_CAT"})
-	emit(StackOp{Op: "opcode", Code: "OP_BIN2NUM"})
+	// The same gates as EmitEcPointX.
+	t := NewECTracker([]string{"_pt"}, emit)
+	ecDecomposePoint(t, "_pt", "_x", "_y")
+	ecEmitCoordCanonVerify(t, "_x", "_y")
+	t.swap()
+	t.drop()
 }

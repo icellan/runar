@@ -61,7 +61,9 @@
  *
  * N-140 is a deliberate behaviour change since: liveness considers the
  * names a binding DEFINES, not only its own `name`. F-108 is the other: a
- * private method's last binding (its return value) is a liveness root.
+ * private method's last binding (its return value) is a liveness root. F-0253
+ * is the third: a method whose slots an `asm()` span reads by position is left
+ * alone (`positionalMethods`).
  */
 
 import type {
@@ -82,10 +84,57 @@ import { UnknownANFKindError } from 'runar-ir-schema';
  * Returns a new program; the input is not mutated.
  */
 export function eliminateDeadBindings(program: ANFProgram): ANFProgram {
+  const positional = positionalMethods(program);
   return {
     ...program,
-    methods: program.methods.map(eliminateDeadInMethod),
+    methods: program.methods.map((m) => (positional.has(m.name) ? m : eliminateDeadInMethod(m))),
   };
+}
+
+/**
+ * F-0253: the methods whose stack slots a `raw_script` reads by POSITION.
+ *
+ * An `asm()` span with `in_arity` above 0 pops the top slots of the stack,
+ * whatever bindings hold them, and names none of them. Deleting a binding, or
+ * moving its last use (folding `d * 3n` to `6n` drops the read of `d`),
+ * changes which value the span reads: with an unrelated EC rewrite in the
+ * contract, `const v = x - 1n; asm(...)` read `x` instead of `v`. So the
+ * constant folder, the EC optimizer and DCE leave these methods as written.
+ *
+ * Private methods are inlined, so this covers every method that reaches such a
+ * span through calls, and every method those call: a helper's leftover slots
+ * stay on its caller's stack, below the result.
+ */
+export function positionalMethods(program: ANFProgram): ReadonlySet<string> {
+  const callees = new Map<string, Set<string>>();
+  const positional = new Set<string>();
+  for (const m of program.methods) {
+    const calls = new Set<string>();
+    const walk = (bindings: readonly ANFBinding[]): void => {
+      for (const { value: v } of bindings) {
+        if (v.kind === 'raw_script' && v.in_arity > 0) positional.add(m.name);
+        if (v.kind === 'method_call') calls.add(v.method);
+        if (v.kind === 'if') { walk(v.then); walk(v.else); }
+        if (v.kind === 'loop') walk(v.body);
+      }
+    };
+    walk(m.body);
+    callees.set(m.name, calls);
+  }
+  // Callers first, to a fixed point, then everything the set calls. A callee
+  // added in the second step does not make its other callers positional.
+  for (let grew = positional.size > 0; grew;) {
+    grew = false;
+    for (const [name, calls] of callees) {
+      if (!positional.has(name) && [...calls].some((c) => positional.has(c))) {
+        positional.add(name);
+        grew = true;
+      }
+    }
+  }
+  // A Set iterates over the names added while it is being walked.
+  for (const name of positional) for (const c of callees.get(name) ?? []) positional.add(c);
+  return positional;
 }
 
 function eliminateDeadInMethod(method: ANFMethod): ANFMethod {
@@ -107,9 +156,11 @@ export function eliminateDeadBindingsAmong(
   program: ANFProgram,
   candidates: ReadonlyArray<ReadonlySet<string>>,
 ): ANFProgram {
+  const positional = positionalMethods(program);
   return {
     ...program,
     methods: program.methods.map((method, i) => {
+      if (positional.has(method.name)) return method; // F-0253
       const keepLast = returnsLastBinding(method);
       const cands = candidates[i];
       let body = filterLiveBindings(method.body, keepLast, cands);
@@ -288,7 +339,8 @@ export function collectRefsFromValue(value: ANFValue, refs: Set<string>): void {
       for (const elem of value.elements) refs.add(elem);
       break;
     case 'raw_script':
-      // Opaque: no SSA operand refs.
+      // Opaque: it names no operands. A span that pops slots makes its whole
+      // method off limits to DCE instead (F-0253, `positionalMethods`).
       break;
     default: {
       const unknown = value as { kind: string };

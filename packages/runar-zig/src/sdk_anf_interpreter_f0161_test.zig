@@ -217,6 +217,31 @@ test "cifix7: a digit-only load_const string parses as bytes, not an int" {
     try std.testing.expectEqualStrings("0000", v.bytes);
 }
 
+// F-0469: the same defect on a compiled contract. The else arm of
+// BranchedReadonlyLen is `this.tag = toByteString('3030')`, so the SDK wrote an
+// empty `tag` into the continuation. The ANF is the conformance golden, not a
+// hand-built program, so the JSON reader is part of the test.
+test "F-0469: a digit-only ByteString literal of a compiled contract reaches the state as bytes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const json = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        "../../conformance/tests/branched-readonly-len/expected-ir.json",
+        a,
+        .limited(1024 * 1024),
+    );
+    const anf = try interp.parseANFFromJson(a, json);
+    var current = std.StringHashMap(ANFValue).init(a);
+    try current.put("count", .{ .int = 10 });
+    try current.put("tag", .{ .bytes = "aabb" });
+    var args = std.StringHashMap(ANFValue).init(a);
+    try args.put("scratch", .{ .bytes = "" });
+    const state = try interp.computeNewState(a, &anf, "spend", current, args, &.{});
+    try std.testing.expectEqual(@as(i64, 9), state.get("count").?.int);
+    try std.testing.expectEqualStrings("3030", state.get("tag").?.bytes);
+}
+
 const RABIN_HEAD = rabinHead("3b", "77");
 // `++` needs comptime-known slices, and a call made inside a test body is not
 // comptime, so every head a test concatenates is a container-level constant.

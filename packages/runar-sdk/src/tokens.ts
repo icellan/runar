@@ -214,7 +214,9 @@ export class TokenWallet {
     // accepted any script sharing those leading bytes. When the artifact has
     // slots, use the slot-aware matcher `matchesArtifact`; a template with no
     // slots is deployed verbatim, so its literal prefix is exact.
-    const slotted = (this.artifact.constructorSlots ?? []).length > 0;
+    // F-0451: a slot of any kind, not only a constructor slot.
+    const slotted = [this.artifact.constructorSlots, this.artifact.codeSepIndexSlots, this.artifact.codePartLenSlots]
+      .some((slots) => (slots ?? []).length > 0);
 
     return allUtxos.filter((utxo) => {
       // With no script to compare, include everything and let the caller

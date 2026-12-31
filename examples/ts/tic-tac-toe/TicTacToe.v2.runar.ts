@@ -12,6 +12,10 @@ import type { FixedArray, PubKey, Sig, ByteString } from 'runar-lang';
  *
  * This is the acceptance test for the TS spike of first-class fixed
  * arrays. See `spec/grammar.md` once the feature lands.
+ *
+ * No timeout: if a player stops playing, the pot stays locked until both
+ * players sign cancel. For real money, add a deadline after which the waiting
+ * player is paid.
  */
 export class TicTacToe extends StatefulSmartContract {
   readonly playerX: PubKey;
@@ -52,6 +56,9 @@ export class TicTacToe extends StatefulSmartContract {
     assert(this.status == 1n);
     assert(checkSig(sig, player));
     this.assertCorrectPlayer(player);
+    // The ninth mark must go through moveAndWin or moveAndTie, which pay out. A full
+    // board leaves no legal move, so only cancel could free the pot.
+    assert(this.countOccupied() < 8n);
     this.placeMove(position);
     if (this.turn == 1n) {
       this.turn = 2n;

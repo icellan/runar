@@ -1,8 +1,12 @@
 # SP1 STARK / FRI test vectors
 
 Consumed by the off-chain Go reference verifier (`packages/runar-go/sp1fri`)
-and by the on-chain `runar.VerifySP1FRI` codegen (see
+and by the on-chain `runar.VerifySP1FRI` codegen tests (see
 `docs/sp1-fri-verifier.md`).
+
+**v1 refuses `verifySP1FRI` (F-007).** The emitted verifier body is fail-closed:
+it ends in `OP_0 OP_VERIFY`, so no proof, honest or not, can spend. Only the
+off-chain reference verifier accepts these fixtures.
 
 ## Layout
 
@@ -38,8 +42,8 @@ that one corruption cannot be produced.
 ## Status
 
 - **minimal-guest** — committed. Accepted end-to-end by the Go reference
-  verifier (`sp1fri.TestVerifyMinimalGuest`) and by the compiled PoC covenant
-  through the go-sdk script interpreter.
+  verifier (`sp1fri.TestVerifyMinimalGuest`). The PoC covenant, lowered by a
+  test-only path, rejects it at the fail-closed abort.
 - **evm-guest** — committed at the production parameter tuple
   (`num_queries=100`, `log_blowup=1`, `degreeBits=10`). Accepted by
   `sp1fri.TestVerifyEvmGuest`.
@@ -47,12 +51,11 @@ that one corruption cannot be produced.
   asserted by the negative tests listed in `corruptions/README.md`. The 8th
   (`bad_vk`) is documented as impossible at the current parameter set.
 
-The corruption suite records a real divergence: the off-chain reference
-verifier rejects all seven, but the **currently emitted locking script accepts
-three of them** (`bad_merkle`, `bad_folding`, `bad_final_poly`) because the
-per-query Merkle / fold / final-poly chain is not emitted. See
-`corruptions/README.md` ⇒ "On-chain coverage is narrower than off-chain" and
-`docs/sp1-fri-verifier.md` §6.
+On-chain the corruption suite shows only that nothing is accepted. The
+per-query Merkle / fold / final-poly chain is not emitted, so `bad_merkle`,
+`bad_folding` and `bad_final_poly` are rejected by the fail-closed abort and by
+no check of their own. See `corruptions/README.md` and
+`docs/sp1-fri-verifier.md`.
 
 ## Regeneration summary
 

@@ -139,10 +139,9 @@ func f058Setup(t *testing.T) *f058Instance {
 		deltaNeg := f058FromG2(f058G2Mul(neg(d)))
 
 		inst := f058Instance{
-			a:   f058G1Mul(aScalar),
-			c:   f058G1Mul(c),
-			b:   f058FromG2(f058G2Mul(s)),
-			pub: pub,
+			a: f058G1Mul(aScalar),
+			c: f058G1Mul(c),
+			b: f058FromG2(f058G2Mul(s)),
 		}
 
 		// Off-chain sanity: the relation the contract checks really holds.
@@ -166,8 +165,9 @@ func f058Setup(t *testing.T) *f058Instance {
 			"gammaNegG2Y0": gammaNeg.y0, "gammaNegG2Y1": gammaNeg.y1,
 			"deltaNegG2X0": deltaNeg.x0, "deltaNegG2X1": deltaNeg.x1,
 			"deltaNegG2Y0": deltaNeg.y0, "deltaNegG2Y1": deltaNeg.y1,
-			"iC0": f058PointHex(f058G1Mul(i0)),
-			"iC1": f058PointHex(f058G1Mul(i1)),
+			"iC0":         f058PointHex(f058G1Mul(i0)),
+			"iC1":         f058PointHex(f058G1Mul(i1)),
+			"publicInput": pub,
 		}
 
 		_, thisFile, _, _ := runtime.Caller(0)
@@ -189,7 +189,7 @@ func f058Setup(t *testing.T) *f058Instance {
 }
 
 // f058Spend pushes verify(proofA, proofBX0, proofBX1, proofBY0, proofBY1,
-// proofC, publicInput) in declaration order and executes against the
+// proofC) in declaration order and executes against the
 // compiled locking script.
 func f058Spend(t *testing.T, inst *f058Instance, a bn254.G1Affine, b f058G2, c bn254.G1Affine) error {
 	t.Helper()
@@ -217,7 +217,9 @@ func f058Spend(t *testing.T, inst *f058Instance, a bn254.G1Affine, b f058G2, c b
 		pushBytes(scriptNumBytes(v))
 	}
 	pushPt(c)
-	pushBytes(scriptNumBytes(inst.pub))
+	if inst.pub != nil {
+		pushBytes(scriptNumBytes(inst.pub))
+	}
 
 	return interpreter.NewEngine().Execute(
 		interpreter.WithScripts(lock, unlock),

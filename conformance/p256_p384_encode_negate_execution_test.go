@@ -304,6 +304,38 @@ func runEncodeNegateSuite(t *testing.T, compile compileFn, c *nistCurve) {
 		}
 	})
 
+	// F-0044. Each blob is offered with the encoding the script used to
+	// return for it, so a refusal can only come from the coordinate gate.
+	t.Run("encode/F-0044: refuses a coordinate >= p", func(t *testing.T) {
+		one, small := big.NewInt(1), big.NewInt(5)
+		for name, pt := range map[string]*ecPoint{
+			"x = p":     {c.p, c.gy},
+			"y = p":     {c.gx, c.p},
+			"x = 5 + p": {new(big.Int).Add(c.p, small), c.gy},
+			"y = 1 + p": {c.gx, new(big.Int).Add(c.p, one)},
+		} {
+			if spendEncodeNegate(t, compile, baked, enCheckEncode,
+				pushHex(t, c.blob(pt)), pushHex(t, c.compress(pt))) {
+				t.Errorf("compress accepted a point with %s", name)
+			}
+		}
+	})
+	// The gate is on the coordinates only: O, an off-curve point and p - 1
+	// still encode.
+	t.Run("encode/F-0044: canonical points still encode", func(t *testing.T) {
+		pMinus1 := new(big.Int).Sub(c.p, big.NewInt(1))
+		for name, pt := range map[string]*ecPoint{
+			"O":          {big.NewInt(0), big.NewInt(0)},
+			"off-curve":  {big.NewInt(5), big.NewInt(7)},
+			"(p-1, p-1)": {pMinus1, pMinus1},
+		} {
+			if !spendEncodeNegate(t, compile, baked, enCheckEncode,
+				pushHex(t, c.blob(pt)), pushHex(t, c.compress(pt))) {
+				t.Errorf("compress refused %s", name)
+			}
+		}
+	})
+
 	t.Run("encode/refuses an under-length blob", func(t *testing.T) {
 		if spendEncodeNegate(t, compile, baked, enCheckEncode,
 			pushHex(t, c.blob(g)[2:]), pushHex(t, c.compress(g))) {

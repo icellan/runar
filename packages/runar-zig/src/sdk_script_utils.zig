@@ -1,6 +1,7 @@
 const std = @import("std");
 const types = @import("sdk_types.zig");
 const state_mod = @import("sdk_state.zig");
+const ordinals = @import("sdk_ordinals.zig");
 
 // ---------------------------------------------------------------------------
 // Script utilities — constructor arg extraction and artifact matching
@@ -552,6 +553,14 @@ pub fn extractConstructorArgs(
     return result;
 }
 
+/// True when `script_hex` is exactly a 25-byte P2PKH script. Providers list only
+/// such outputs as funding (F-0198): an ordinal or token output also pays the
+/// address, and spending it as a fee input destroys the inscription or token.
+pub fn isBareP2PKHScript(script_hex: []const u8) bool {
+    return script_hex.len == 50 and isHexBytes(script_hex) and
+        std.ascii.startsWithIgnoreCase(script_hex, "76a914") and std.ascii.endsWithIgnoreCase(script_hex, "88ac");
+}
+
 /// True when `s` is an even-length string of ASCII hex digits (N-317).
 pub fn isHexBytes(s: []const u8) bool {
     if (s.len % 2 != 0) return false;
@@ -565,11 +574,42 @@ pub fn isHexBytes(s: []const u8) bool {
 /// contract artifact (regardless of what constructor args were used).
 ///
 /// Returns `error.MalformedScript` (F-238) if `script_hex` is not a
-/// well-formed sequence of push elements at the offsets the artifact expects.
+/// well-formed sequence of push elements at the offsets the artifact expects,
+/// and `error.OutOfMemory` if the slot table cannot be allocated (F-1200): an
+/// answer it could not compute is never reported as "not this contract".
 pub fn matchesArtifact(
     artifact: *const types.RunarArtifact,
     script_hex: []const u8,
-) error{MalformedScript}!bool {
+) error{ MalformedScript, OutOfMemory }!bool {
+    return matchTemplate(artifact, script_hex, false);
+}
+
+/// True when the SDK could have deployed `script_hex` from `artifact` (F-0308):
+/// what `matchesArtifact` accepts, in either hex case, and the same with one
+/// inscription envelope at the end of the code part (`withInscription`).
+pub fn isDeployedFromArtifact(
+    allocator: std.mem.Allocator,
+    artifact: *const types.RunarArtifact,
+    script_hex: []const u8,
+) error{ MalformedScript, OutOfMemory }!bool {
+    const lower = try std.ascii.allocLowerString(allocator, script_hex);
+    defer allocator.free(lower);
+    return matchTemplate(artifact, lower, true);
+}
+
+/// `tail` is what follows the template in the code part.
+fn tailAllowed(tail: []const u8, allow_inscription: bool) bool {
+    if (tail.len == 0) return true;
+    if (!allow_inscription) return false;
+    const envelope = ordinals.findInscriptionEnvelope(tail) orelse return false;
+    return envelope.start_hex == 0 and envelope.end_hex == tail.len;
+}
+
+fn matchTemplate(
+    artifact: *const types.RunarArtifact,
+    script_hex: []const u8,
+    allow_inscription: bool,
+) error{ MalformedScript, OutOfMemory }!bool {
     // N-317: refuse anything that is not whole bytes of hex up front, so no
     // reader below sees a partial byte and every tier makes the same call.
     if (!isHexBytes(script_hex)) return error.MalformedScript;
@@ -594,12 +634,11 @@ pub fn matchesArtifact(
     if (artifact.constructor_slots.len == 0 and artifact.code_sep_index_slots.len == 0 and
         artifact.code_part_len_slots.len == 0)
     {
-        return std.mem.eql(u8, code_hex, template) and !missing_state;
+        return std.mem.startsWith(u8, code_hex, template) and
+            tailAllowed(code_hex[template.len..], allow_inscription) and !missing_state;
     }
 
     // Build sorted, deduplicated slots by byte offset
-    // Use a simple inline sort since we can't allocate in a bool-returning fn
-    var sorted_offsets: [64]struct { byte_offset: i32 } = undefined;
     var sorted_count: usize = 0;
 
     // Collect unique byte offsets. Every OP_0 placeholder the SDK replaces at
@@ -608,6 +647,13 @@ pub fn matchesArtifact(
     // them literally rejected every honest deployment of a stateful contract
     // that carries one; matches the TS/Go/Rust/Python tiers).
     const total_slots = artifact.constructor_slots.len + artifact.code_sep_index_slots.len;
+    // F-1200: sized by the artifact. These were [64] arrays and a 65th distinct
+    // offset returned false, so every honest deployment of such a contract was
+    // "not this contract" and TokenWallet hid its UTXOs. Freed before return,
+    // so the caller has no allocator to pass.
+    const table_allocator = std.heap.page_allocator;
+    const sorted_offsets = try table_allocator.alloc(struct { byte_offset: i32 }, total_slots);
+    defer table_allocator.free(sorted_offsets);
     for (0..total_slots) |n| {
         const off = if (n < artifact.constructor_slots.len)
             artifact.constructor_slots[n].byte_offset
@@ -621,7 +667,6 @@ pub fn matchesArtifact(
             }
         }
         if (!found) {
-            if (sorted_count >= 64) return false;
             sorted_offsets[sorted_count] = .{ .byte_offset = off };
             sorted_count += 1;
         }
@@ -655,7 +700,8 @@ pub fn matchesArtifact(
     var template_pos: usize = 0;
     var code_pos: usize = 0;
     // N-318: the element read at each sorted placeholder (start, hex length).
-    var elem_at: [64]struct { start: usize, len: usize } = undefined;
+    const elem_at = try table_allocator.alloc(struct { start: usize, len: usize }, sorted_count);
+    defer table_allocator.free(elem_at);
 
     for (0..sorted_count) |i| {
         const slot_hex_offset: usize = @intCast(sorted_offsets[i].byte_offset * 2);
@@ -680,7 +726,8 @@ pub fn matchesArtifact(
 
     // Compare the remaining suffix
     if (template_pos > template.len or code_pos > code_hex.len) return false;
-    if (code_hex.len - code_pos != template.len - template_pos) return false;
+    if (code_hex.len - code_pos < template.len - template_pos) return false;
+    if (!tailAllowed(code_hex[code_pos + template.len - template_pos ..], allow_inscription)) return false;
     if (!segmentMatches(artifact, template, template_pos, template.len, code_hex, code_pos, &deployed_len)) return false;
 
     // N-318: a codeSepIndex slot is not free. Deploy bakes exactly

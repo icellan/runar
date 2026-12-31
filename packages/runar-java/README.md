@@ -239,7 +239,7 @@ private key, BouncyCastle, RFC 6979 deterministic ECDSA, low-S),
 [`MockSigner`](src/main/java/runar/lang/sdk/MockSigner.java) (deterministic
 72-byte placeholder for tests), and
 [`ExternalSigner`](src/main/java/runar/lang/sdk/ExternalSigner.java)
-(marker sub-interface for hardware wallets / HSMs / multi-party flows).
+(calls a function you supply: hardware wallets, HSMs, multi-party flows).
 
 ### Wallet — [`BRC100Wallet`](src/main/java/runar/lang/sdk/BRC100Wallet.java)
 
@@ -589,7 +589,7 @@ Auto-computed slots inside `args`:
 `stateUpdates` lets the caller force the next state explicitly. Pass
 `null` for stateless contracts; for stateful ones it's an escape hatch
 for tests that want to assert that the on-chain VM rejects a forged
-state (see Section 11b).
+state (see Section 13b).
 
 ### 9b. Multi-signer (`prepareCall` / `finalizeCall`)
 
@@ -636,6 +636,15 @@ exposes only the surface an external signer needs:
   72-byte zero placeholders at every `Sig` slot.
 - `sighashes()` — `List<byte[]>` of 32-byte BIP-143 digests, one per
   `Sig` placeholder.
+  The digest covers the part of the locking script the method checks the
+  `Sig` against, which the compiler records in the artifact's
+  `scriptCodeParams`, so digests differ when the `Sig` params cover different
+  parts. A call is refused before anything is built when every path through the
+  method checks two SDK-signed `Sig` params against different parts. When the part depends
+  on which branch runs, the compiler records nothing for the method, and the SDK
+  behaves as it does for an artifact without the field. An artifact without the field
+  (compiled before it existed) behaves as it did before, so recompile it if a
+  spend is rejected.
 - `sigIndices()` — the user-visible arg indices each sighash maps to.
 - Plus `contractUtxo()`, `methodName()`, `isStateful()` for
   introspection.
@@ -675,7 +684,7 @@ input being signed, not its scriptSig, so the signatures stay valid.
 The Java SDK's
 [`WalletProvider`](src/main/java/runar/lang/sdk/WalletProvider.java) is
 **special among the seven Rúnar SDKs**: it implements both `Provider`
-**and** `ExternalSigner` from a single class. The TS / Go / Rust /
+**and** `Signer` from a single class. The TS / Go / Rust /
 Python / Ruby / Zig SDKs split the two roles into a `WalletProvider` and
 a separate `WalletSigner`. The Java collapse is intentional — BRC-100
 wallets typically expose both the outpoint store and the signing
@@ -775,6 +784,10 @@ so the next call spends the right output. For terminal methods (no
 state continuation) the SDK clears `currentUtxo()` to `null` so a stale
 reference can't accidentally be reused.
 
+A call with `terminalOutputs` has no change output, so all input value above the outputs is miner fee. The SDK throws `IllegalArgumentException` when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `withAllowHighFee(true)` to pay the fee on purpose.
+
+To pay with another key's coins, set `withFundingSigner(...)`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `withChangeAddress(...)`: the SDK throws `IllegalArgumentException` without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `withChangePubKey(...)` is not needed. A call with `terminalOutputs` has no change output and needs no `withChangeAddress(...)`.
+
 ### Multi-output contracts
 
 `this.addOutput(satoshis, value0, value1, ...)` is the multi-output
@@ -788,7 +801,7 @@ it out.
 Off-chain (under the simulator), all three intrinsics route into the
 simulator's
 [`OutputCapture`](src/main/java/runar/lang/runtime/ContractSimulator.java)
-so tests can inspect what was emitted (see Section 11a).
+so tests can inspect what was emitted (see Section 13a).
 
 ### ANF interpreter for off-chain state computation
 
@@ -818,10 +831,9 @@ Two modes:
   evaluate their condition and throw `AssertionFailureException` if
   false. Returns an `ExecutionResult(newState, dataOutputs)`.
 
-Crypto primitives that aren't locally implementable
-(BN254/Poseidon2/SLH-DSA/sha256Compress) bubble up
-`UnsupportedOperationException` from `MockCrypto` rather than silently
-returning a wrong value; test those contracts via the compiler+VM path.
+Crypto primitives the interpreter does not implement
+(BN254/Poseidon2/SLH-DSA) throw `UnsupportedOperationException` rather
+than silently returning a wrong value; test those contracts via the compiler+VM path.
 
 ---
 
@@ -1160,8 +1172,8 @@ assertTrue(result.dataOutputs.isEmpty());
 In strict mode an `assert` binding throws
 `AnfInterpreter.AssertionFailureException`; in `computeNewState` mode it
 silently no-ops. Either mode skips on-chain-only ops
-(`check_preimage`, `deserialize_state`, `get_state_script`,
-`add_raw_output`).
+(`check_preimage`, `deserialize_state`, `get_state_script`).
+`add_raw_output` is recorded in `result.rawOutputs` and `result.outputs`.
 
 #### `CompileCheck` in tests
 
@@ -1174,6 +1186,12 @@ void contractCompiles() throws Exception {
     CompileCheck.run(Path.of("Counter.runar.java"));
 }
 ```
+
+`Bigint` arithmetic, shifts and bitwise methods follow Script: `and` of 5 and 256 throws, `shl` and `shr` keep the
+operand's byte length, and `div` and `mod` truncate toward zero. Reading a result that is not a minimal script number
+throws `ArithmeticException`. `ContractSimulator` makes the state minimal again after each call, as the next spend reads
+it; a method called directly does not. A contract that uses `BigInteger`'s own methods gets the JDK's integer results instead. See
+[Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 13b. Integration testing against a regtest node
 
@@ -1275,6 +1293,11 @@ RPCProvider regtest = RPCProvider.regtest(
 String hex = provider.getRawTransaction(txid);
 ```
 
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed. The refusal is an
+`IllegalArgumentException`.
+
 Methods used: `listunspent`, `sendrawtransaction`, `getrawtransaction`
 (verbose), `generate` / `generatetoaddress` (regtest auto-mine).
 Authentication is HTTP Basic over the `Authorization` header. Failures
@@ -1303,16 +1326,16 @@ The same rule applies to `GorillaPoolProvider`.
 GorillaPoolProvider provider = new GorillaPoolProvider("mainnet");
 String balance = provider.getBSV20Balance(address, "RUNAR");
 List<UTXO> utxos = provider.getBSV21Utxos(address, "<txid>_<vout>");
-List<UTXO> contractUtxos = provider.getContractUtxos(scriptHash);
 ```
 
 In addition to the `Provider` surface, GorillaPool exposes BSV-20 /
-BSV-21 token-balance + token-UTXO helpers and a script-hash UTXO lookup
-useful for stateful-contract continuations.
+BSV-21 token-balance + token-UTXO helpers. The GorillaPool API has no
+lookup by script hash, so `getContractUtxos(...)` always throws
+`ProviderException`.
 
 ### `WalletProvider` — BRC-100 wallet
 
-See Section 7c.
+See Section 9c.
 
 ### Custom providers
 
@@ -1716,6 +1739,13 @@ public X(byte[] bytes);
 public static X fromHex(String hex);
 ```
 
+`RabinPubKey` and `RabinSig` have neither of these. They wrap a
+`BigInteger` (`new RabinPubKey(n)`, `value()`), and a contract argument of
+either type is that `BigInteger`: the SDK writes its script bytes, which are
+little-endian. The hex form of a number is big-endian, so read it with
+`new BigInteger(hex, 16)`. Raw Rabin bytes from another SDK are
+little-endian: reverse them before you make a `BigInteger` from them.
+
 `SigHashPreimage` additionally exposes `byte[] bytes()` as a synonym
 for `toByteArray()`.
 
@@ -1743,6 +1773,8 @@ public static Map<String, Object> loadAnf(String json);
 public static final class ExecutionResult {
     public final Map<String, Object> newState;
     public final List<DataOutput> dataOutputs;
+    public final List<DataOutput> rawOutputs;
+    public final List<OrderedOutput> outputs;   // state and raw outputs, in source order
 }
 
 public record DataOutput(long satoshis, String script) {}
@@ -1785,10 +1817,18 @@ public final class CompileException extends RuntimeException {
 
 ### `runar.lang.sdk.ExternalSigner`
 
-Marker sub-interface of `Signer`.
+A `Signer` with a fixed public key and address that calls your function
+for each signature. The function returns DER bytes without the sighash
+flag byte.
 
 ```java
-public interface ExternalSigner extends Signer {}
+public final class ExternalSigner implements Signer {
+    @FunctionalInterface
+    public interface SignCallback {
+        byte[] sign(byte[] sighash, String derivationKey);
+    }
+    public ExternalSigner(byte[] pubKey, String address, SignCallback signFn);
+}
 ```
 
 ### `runar.lang.sdk.FeeEstimator`
@@ -1826,7 +1866,7 @@ public UTXO getUtxo(String txid, int vout);
 
 // Provider extensions
 public String getRawTransaction(String txid);
-public List<UTXO> getContractUtxos(String scriptHash);
+public List<UTXO> getContractUtxos(String scriptHash); // always throws ProviderException
 
 // Token helpers
 public String getBSV20Balance(String address, String tick);
@@ -1847,14 +1887,15 @@ public record Inscription(String contentType, String data) {
 ### `runar.lang.sdk.LocalSigner`
 
 ```java
-public LocalSigner(String privKeyHex);                    // 64-char hex
-public static LocalSigner fromWIF(String wif);            // throws IllegalArgumentException
+public LocalSigner(String privKeyHex);                    // 64-char hex, mainnet address
+public LocalSigner(String privKeyHex, String network);    // "mainnet", "testnet" or "regtest"
+public static LocalSigner fromWIF(String wif);            // network from the WIF; throws IllegalArgumentException
 public static LocalSigner random(SecureRandom rng);
 
 // Signer
 public byte[] sign(byte[] sighash, String derivationKey); // ignores derivationKey
 public byte[] pubKey();
-public String address();                                  // mainnet P2PKH Base58Check
+public String address();                                  // P2PKH Base58Check for the signer's network
 ```
 
 Signatures are RFC 6979 deterministic ECDSA (HMAC-SHA-256) with
@@ -2097,15 +2138,11 @@ public static DeployResult buildDeployWithLockingScript(
     String lockingScriptHex, Provider provider, Signer signer,
     long satoshis, String changeAddress);
 
-public static CallResult buildCallTransaction(
-    RunarArtifact artifact, UTXO contractUtxo,
-    String unlockingScriptHex, Map<String, Object> stateUpdates,
-    long newContractSatoshis, Provider provider, Signer signer,
-    String changeAddress);
-
 public record DeployResult(String txHex, String lockingScriptHex, List<UTXO> spentInputs) {}
-public record CallResult(String txHex, String newLockingScriptHex) {}
 ```
+
+Build a call with `RunarContract.call` or `prepareCall`, which handle funding,
+change and signing.
 
 ### `runar.lang.sdk.UTXO`
 
@@ -2140,7 +2177,7 @@ public String broadcastRaw(String txHex);
 public UTXO getUtxo(String txid, int vout);
 public long getFeeRate();
 
-// ExternalSigner
+// Signer
 public byte[] sign(byte[] sighash, String derivationKey);
 public byte[] pubKey();
 public byte[] pubKey(String derivationPath);
@@ -2321,7 +2358,7 @@ suspects are number encoding (script-number vs. push-data) for
 constructor args that crossed the 16-or-less / negative threshold.
 
 **"Why does `WalletProvider` implement both `Provider` and
-`ExternalSigner`?"**
+`Signer`?"**
 
 Pragmatic fit. BRC-100 wallets typically expose both an outpoint store
 and signing, and the Java SDK collapses the two roles into one adapter
@@ -2507,6 +2544,13 @@ it before signing. Reaching for the language's own JSON encoder instead is the
 mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
+
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `canonicalJson` and `sign` throw `IllegalArgumentException`
+for one, and `verify` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay

@@ -2,7 +2,7 @@
 
 The sha256_compress intrinsic performs one round of SHA-256 block compression
 (FIPS 180-4 Section 6.2.2): takes a 32-byte state and a 64-byte block,
-producing a new 32-byte state. The compiled script is ~74KB (64 rounds of
+producing a new 32-byte state. The compiled script is ~23KB (64 rounds of
 bit manipulation using OP_LSHIFT, OP_RSHIFT, OP_AND, OP_XOR).
 
 For a single-block message (<=55 bytes), the caller pads per FIPS 180-4

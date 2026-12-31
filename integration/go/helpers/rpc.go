@@ -170,6 +170,9 @@ func mineTeranode(n int) error {
 // SendToAddress sends BTC from the wallet to the given address.
 // Only works on SV Node (has built-in wallet). Panics on Teranode.
 func SendToAddress(addr string, btcAmount float64) (string, error) {
+	if err := checkRegtest(); err != nil {
+		return "", err
+	}
 	result, err := RPCCall("sendtoaddress", addr, btcAmount)
 	if err != nil {
 		return "", err
@@ -263,18 +266,26 @@ func GetTxOut(txid string, vout int) (map[string]interface{}, error) {
 // Calls log.Fatalf if the node is unreachable or reports a different network,
 // preventing accidental transactions on mainnet or testnet.
 func EnsureRegtest() {
+	if err := checkRegtest(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// checkRegtest asks the node for its chain and errors unless it is regtest.
+// The answer is not cached: RPC_URL can change between calls.
+func checkRegtest() error {
 	result, err := RPCCall("getblockchaininfo")
 	if err != nil {
-		log.Fatalf("SAFETY: cannot reach Bitcoin node: %v", err)
+		return fmt.Errorf("SAFETY: cannot reach Bitcoin node: %w", err)
 	}
 	var info map[string]interface{}
 	if err := json.Unmarshal(result, &info); err != nil {
-		log.Fatalf("SAFETY: cannot parse getblockchaininfo: %v", err)
+		return fmt.Errorf("SAFETY: cannot parse getblockchaininfo: %w", err)
 	}
-	chain, _ := info["chain"].(string)
-	if chain != "regtest" {
-		log.Fatalf("SAFETY: Connected to %q network, not regtest! Refusing to run integration tests.", chain)
+	if chain, _ := info["chain"].(string); chain != "regtest" {
+		return fmt.Errorf("SAFETY: Connected to %q network, not regtest! Refusing to run integration tests.", chain)
 	}
+	return nil
 }
 
 // IsNodeAvailable checks if the regtest node is reachable.

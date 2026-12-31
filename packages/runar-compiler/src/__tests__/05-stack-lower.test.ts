@@ -890,7 +890,8 @@ describe('Pass 5: Stack Lower', () => {
           }
         }
       `;
-      // If len() leaked a phantom element, this would throw a stack error
+      // Compiles only. A phantom element would shift PICK depths without a
+      // throw; f1520-compile-only-shapes-execute.test.ts runs this shape.
       expect(() => compileToStack(source)).not.toThrow();
     });
   });

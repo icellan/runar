@@ -183,7 +183,7 @@ class RunarContractCallTest {
         // current contract script, and stateHex is the serialized count=1.
         String codePart = ContractScript.extractCodePart(contractUtxo.scriptHex());
         String expectedState = StateSerializer.serialize(
-            artifact.stateFields(), Map.of("count", BigInteger.ONE)
+            artifact.stateFields(), Map.of("count", BigInteger.ONE, "_spentOutpointHash", outpointHash(contractUtxo))
         );
         String expectedContinuation = codePart + "6a" + expectedState;
         assertEquals(expectedContinuation, out.nextContractUtxo().scriptHex(),
@@ -208,6 +208,15 @@ class RunarContractCallTest {
             "preimage placeholder must be replaced; unlock=" + unlockHex);
         assertFalse(unlockHex.contains("00".repeat(72)),
             "OP_PUSH_TX sig placeholder must be replaced; unlock=" + unlockHex);
+    }
+
+    /** sha256 of the outpoint of {@code u}: 32-byte txid in wire order, then the 4-byte little-endian vout. */
+    private static String outpointHash(UTXO u) {
+        byte[] op = new byte[36];
+        byte[] txid = ScriptUtils.hexToBytes(u.txid());
+        for (int i = 0; i < 32; i++) op[i] = txid[31 - i];
+        for (int i = 0; i < 4; i++) op[32 + i] = (byte) (u.outputIndex() >>> (8 * i));
+        return ScriptUtils.bytesToHex(Hash160.sha256(op));
     }
 
     @Test
@@ -266,7 +275,7 @@ class RunarContractCallTest {
         // state before the continuation was built.
         String codePart = ContractScript.extractCodePart(contractUtxo.scriptHex());
         String expectedState = StateSerializer.serialize(
-            artifact.stateFields(), Map.of("count", BigInteger.valueOf(6))
+            artifact.stateFields(), Map.of("count", BigInteger.valueOf(6), "_spentOutpointHash", outpointHash(contractUtxo))
         );
         assertEquals(codePart + "6a" + expectedState,
             contract.currentUtxo().scriptHex(),

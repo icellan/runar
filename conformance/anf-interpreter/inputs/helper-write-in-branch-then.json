@@ -1,0 +1,12 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/helper-write-in-branch.anf.json",
+  "methodName": "go",
+  "currentState": { "a": "100n", "b": "200n", "sum": "0n" },
+  "args": { "x": "5n", "flag": "1n" },
+  "constructorArgs": ["100n", "200n", "0n"],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/HelperWriteInBranch.runar.ts",
+    "constructorArgs": ["100n", "200n", "0n"],
+    "methodArgs": ["5n", "1n"]
+  }
+}

@@ -7,7 +7,7 @@
  *   - All 32-bit words stored as **4-byte little-endian** during computation.
  *     LE→num conversion is just push(0x00)+CAT+BIN2NUM (3 ops) vs 15 ops for BE.
  *   - Bitwise ops (AND, OR, XOR, INVERT) are endian-agnostic on equal-length arrays.
- *   - ROTR uses arithmetic (DIV+MUL+MOD) on script numbers — no OP_LSHIFT needed.
+ *   - ROTR uses native shifts (OP_RSHIFT, OP_LSHIFT, OP_OR) on big-endian words.
  *   - Batched addN for T1 (5 addends) converts all to numeric once, adds, converts back.
  *   - BE→LE conversion only at input unpack; LE→BE only at output pack.
  *
@@ -257,7 +257,7 @@ export function emitSha256Compress(emit: (op: StackOp) => void): void {
  * Stack on exit:  [..., hash(32 BE)]
  *
  * Applies SHA-256 padding to `remaining`, then compresses 1 or 2 blocks.
- * Uses OP_IF branching: script contains sha256Compress code twice (~46KB total).
+ * Uses OP_IF branching: script contains the sha256Compress code three times (~69.5KB total).
  */
 export function emitSha256Finalize(emit: (op: StackOp) => void): void {
   const em = new Emitter(3); // state + remaining + msgBitLen
@@ -273,6 +273,29 @@ export function emitSha256Finalize(emit: (op: StackOp) => void): void {
   // -L and 2^64 + L alias L. Require it to be 0x00 (a 1-byte push, not OP_0).
   em.pushB(new Uint8Array([0x00]));
   em.oc('OP_EQUALVERIFY'); em.depth -= 2; // [8-byte LE]
+  // F-0389: a state exists only on a 64-byte block boundary, so the length of a
+  // message that ends in `remaining` is 512*k + 8*len(remaining), k >= 0. Abort on
+  // any other msgBitLen: it names a message this state and tail cannot belong to.
+  // The number is rebuilt from the checked bytes, so a non-minimal msgBitLen is
+  // still accepted.
+  em.dup();
+  em.pushB(new Uint8Array([0x00]));
+  em.binOp('OP_CAT');
+  em.uniOp('OP_BIN2NUM'); // [state, remaining, le8, bitLen]
+  em.pick(2);
+  em.oc('OP_SIZE'); em.depth++;
+  em.binOp('OP_NIP');
+  em.pushI(8n);
+  em.binOp('OP_MUL');
+  em.binOp('OP_SUB'); // [state, remaining, le8, bitLen - 8*len]
+  em.dup();
+  em.pushI(0n);
+  em.binOp('OP_GREATERTHANOREQUAL');
+  em.oc('OP_VERIFY'); em.depth--;
+  em.pushI(512n);
+  em.binOp('OP_MOD');
+  em.uniOp('OP_NOT');
+  em.oc('OP_VERIFY'); em.depth--; // [state, remaining, le8]
   // Reverse 8 bytes to BE: split(4), reverse each half, cat
   em.pushI(4n); em.split();    // [lo4_LE, hi4_LE]
   em.reverseBytes4();           // [lo4_LE, hi4_rev]

@@ -24,8 +24,9 @@ import runar.compiler.ir.ast.ContractNode;
  * derived a private method's declared return type then ({@code MethodNode}
  * carried no {@code returnType}), so it inferred as {@code <unknown>}. D12
  * FE-F4 now types it {@code PubKey} (declared types are kept and enforced), so
- * the fixtures below take their {@code <unknown>} from a ByteString index
- * ({@code b[0n]}), which every tier still types {@code <unknown>}. This tier then lowered
+ * the fixtures below take their {@code <unknown>} from a member read on a
+ * ByteString ({@code b.foo}); a ByteString index used to be the source, and
+ * F-1420 types it {@code bigint}. This tier then lowered
  * a 33-byte PubKey into a branch condition, where post-Genesis it is simply
  * truthy — the {@code if} the author wrote is not the {@code if} that ends up on
  * chain. Same soundness argument R-092 made for the operand positions, same
@@ -70,7 +71,7 @@ class N101UnknownBooleanConditionTest {
     private static final String IF_COND = withHelper("""
           public go(x: bigint, b: ByteString) {
             let y: bigint = 0n;
-            if (b[0n]) {
+            if (b.foo) {
               y = y + 1n;
             }
             assert(x > y);
@@ -80,7 +81,7 @@ class N101UnknownBooleanConditionTest {
     /** Ternary condition inferred as `<unknown>`. */
     private static final String TERNARY_COND = withHelper("""
           public go(x: bigint, b: ByteString) {
-            const y: bigint = b[0n] ? 1n : 2n;
+            const y: bigint = b.foo ? 1n : 2n;
             assert(y > 0n);
           }
         """);
@@ -92,12 +93,11 @@ class N101UnknownBooleanConditionTest {
      * a divergence rather than closed one. D12 FE-F4: {@code this.hp()} is now
      * typed {@code PubKey} (and refused here by every tier), and a helper whose
      * returns do not unify is refused at its declaration, so the
-     * {@code <unknown>} comes from a ByteString index, which the TS reference
-     * type-checks clean too.
+     * {@code <unknown>} comes from a member read on a ByteString.
      */
     private static final String ASSERT_UNKNOWN = withHelper("""
           public go(x: bigint, b: ByteString) {
-            assert(b[0n]);
+            assert(b.foo);
           }
         """);
 
@@ -191,6 +191,14 @@ class N101UnknownBooleanConditionTest {
             e.getMessage().contains("for-loop condition must be a comparison against a compile-time constant"),
             "unexpected validator message: " + e.getMessage()
         );
+    }
+
+    /** F-1420: a byte {@code b[0n]} is a bigint, so it is no condition and no assertion either. */
+    @Test
+    void aByteIsNotABoolean() throws Exception {
+        assertRejected(IF_COND.replace("b.foo", "b[0n]"), "if condition must be boolean, got 'bigint'");
+        assertRejected(TERNARY_COND.replace("b.foo", "b[0n]"), "ternary condition must be boolean, got 'bigint'");
+        assertRejected(ASSERT_UNKNOWN.replace("b.foo", "b[0n]"), "got 'bigint'");
     }
 
     // --- controls ----------------------------------------------------------

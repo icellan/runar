@@ -134,14 +134,19 @@ RSpec.describe 'sha256Compress' do # rubocop:disable RSpec/DescribeClass
     TS
 
     artifact = compile_source_sha256(source, 'Sha256CompressReject.runar.ts')
-    contract = Runar::SDK::RunarContract.new(artifact, ['00' * 32])
 
     provider = create_provider
     wallet   = create_funded_wallet(provider)
 
-    contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 500_000))
+    # The expected value is a constructor argument, so each spend deploys its own contract.
+    deploy = lambda do |expected|
+      contract = Runar::SDK::RunarContract.new(artifact, [expected])
+      contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 500_000))
+      contract
+    end
 
-    expect_node_rejected(provider) do
+    right_expected = sha256_compress_reference(SHA256_IV_HEX, '00' * 64)
+    expect_only_change_rejected(provider, bad: '00' * 32, good: right_expected, deploy: deploy) do |_expected, contract|
       contract.call('verify', [SHA256_IV_HEX, '00' * 64], provider, wallet[:signer])
     end
   end

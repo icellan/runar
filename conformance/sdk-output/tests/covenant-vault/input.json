@@ -109,6 +109,18 @@
         "inArity": 1,
         "outArity": 1
       }
+    ],
+    "scriptCodeParams": [
+      {
+        "method": "spend",
+        "param": "sig",
+        "separator": -1
+      },
+      {
+        "method": "spend",
+        "param": "txPreimage",
+        "separator": 0
+      }
     ]
   },
   "constructorArgs": [

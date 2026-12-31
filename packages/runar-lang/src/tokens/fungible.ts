@@ -42,12 +42,24 @@ import type { PubKey, Sig, ByteString } from '../index.js';
  * extractHashPrevouts(preimage)` only proves `allPrevouts` is the real prevout
  * list. Input count is not identity. `merge` therefore binds a specific
  * companion outpoint (I am the first or second of the first two prevouts),
- * requires that companion to be output 0 of `otherParentTx`, walks that
- * parent to its output-0 locking script, checks the code prefix against
+ * requires that companion to be output 0 or 1 of `otherParentTx`, walks that
+ * parent to that output's locking script, checks the code prefix against
  * this input's `extractScriptCode` (so a P2PKH fee input cannot fill the
- * slot), and reads the companion's state-tail balances. Pin:
- * `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
+ * slot), and reads the companion's state-tail balances. Pins:
+ * `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`
+ * and `tests/f0229-token-merge-post-genesis.test.ts`.
  * Walk profile matches `examples/ts/companion-verifier/`.
+ *
+ * **Limits of the walk:** a companion in output 1 needs an output 0 with a script of 253 to
+ * 65535 bytes, as every token script has. Behind a shorter one, such as P2PKH, the merge
+ * fails. Each merge puts the parent of the other input in its unlocking script, so the
+ * scripts grow with every merge of a merged token. After a few merges in a row the parent
+ * has an unlocking script longer than 65535 bytes and the next merge fails. In both cases
+ * `send` the token to yourself first: the new UTXO is output 0 of a short parent.
+ * `transfer` and `send` never walk a parent.
+ *
+ * **Not checked:** where a token came from. Anyone can deploy this script with any tokenId
+ * and any balance, and merge accepts such a UTXO as a companion.
  *
  * The output stores both individual balances (`balance` and `mergeBalance`) so they can
  * be independently verified. Subsequent operations use the sum as the available balance.
@@ -108,8 +120,8 @@ export class FungibleToken extends StatefulSmartContract {
    * Authenticates the companion by parsing `otherParentTx` (the parent of
    * the other merging input). I must be the first or second 36-byte
    * outpoint in `allPrevouts`; the other of those two is the companion,
-   * which must be vout 0 of a parent whose output-0 script is this same
-   * token (code prefix `len-49`) and whose state-tail balances sum to
+   * which must be output 0 or 1 of a parent that has this same token script
+   * there (code prefix `len-49`), with state-tail balances that sum to
    * `otherBalance`. A one-input spend and a token+P2PKH spend both fail
    * that walk. Pin:
    * `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
@@ -121,7 +133,7 @@ export class FungibleToken extends StatefulSmartContract {
    * @param sig            - Current owner's signature
    * @param otherBalance   - Claimed total balance of the companion input
    * @param allPrevouts    - Concatenated outpoints of all tx inputs (verified via hashPrevouts)
-   * @param otherParentTx  - Full serialized parent transaction of the companion input
+   * @param otherParentTx  - Full serialized parent transaction of the companion input; supported profile: the companion is output 0 or 1, and the parent has 1 to 3 inputs, each with an unlocking script of at most 65535 bytes (any other parent fails the walk)
    * @param outputSatoshis - Satoshis to fund the merged output
    */
   public merge(sig: Sig, otherBalance: bigint, allPrevouts: ByteString, otherParentTx: ByteString, outputSatoshis: bigint) {
@@ -148,29 +160,48 @@ export class FungibleToken extends StatefulSmartContract {
     }
     const companionTxid = substr(companionOutpoint, 0n, 32n);
     const companionVout = bin2num(cat(substr(companionOutpoint, 32n, 4n), pad00));
-    assert(companionVout === 0n);
+    // transfer creates outputs 0 and 1; no method creates a token beyond them.
+    assert(companionVout <= 1n);
 
     // 3. Bind the supplied parent. Internal byte order both sides; no reversal.
     assert(hash256(otherParentTx) === companionTxid);
 
-    // 4. Walk to output 0's locking script. Same 1..3 input profile as companion-verifier.
+    // 4. Walk to the companion's locking script. Same 1..3 input profile as companion-verifier.
+    //    An unlocking script length is 1 byte, or 0xfd + LE16 for 253 to 65535
+    //    bytes. 0xfe and 0xff are refused: read as a length they would put the
+    //    walk inside bytes the parent's spender chose.
     const inCount = bin2num(cat(substr(otherParentTx, 4n, 1n), pad00));
     assert(inCount >= 1n);
     assert(inCount <= 3n);
     let off = 5n;
     if (0n < inCount) {
-      const sl = bin2num(cat(substr(otherParentTx, off + 36n, 1n), pad00));
-      assert(sl < 253n);
+      let sl = bin2num(cat(substr(otherParentTx, off + 36n, 1n), pad00));
+      assert(sl <= 253n);
+      if (sl === 253n) {
+        sl = bin2num(cat(substr(otherParentTx, off + 37n, 2n), pad00));
+        assert(sl >= 253n);
+        off = off + 2n;
+      }
       off = off + 36n + 1n + sl + 4n;
     }
     if (1n < inCount) {
-      const sl = bin2num(cat(substr(otherParentTx, off + 36n, 1n), pad00));
-      assert(sl < 253n);
+      let sl = bin2num(cat(substr(otherParentTx, off + 36n, 1n), pad00));
+      assert(sl <= 253n);
+      if (sl === 253n) {
+        sl = bin2num(cat(substr(otherParentTx, off + 37n, 2n), pad00));
+        assert(sl >= 253n);
+        off = off + 2n;
+      }
       off = off + 36n + 1n + sl + 4n;
     }
     if (2n < inCount) {
-      const sl = bin2num(cat(substr(otherParentTx, off + 36n, 1n), pad00));
-      assert(sl < 253n);
+      let sl = bin2num(cat(substr(otherParentTx, off + 36n, 1n), pad00));
+      assert(sl <= 253n);
+      if (sl === 253n) {
+        sl = bin2num(cat(substr(otherParentTx, off + 37n, 2n), pad00));
+        assert(sl >= 253n);
+        off = off + 2n;
+      }
       off = off + 36n + 1n + sl + 4n;
     }
     const outCountMarker = bin2num(cat(substr(otherParentTx, off, 1n), pad00));
@@ -191,8 +222,15 @@ export class FungibleToken extends StatefulSmartContract {
       assert(outCount > 4294967295n);
       outCountSize = 9n;
     }
-    assert(outCount >= 1n);
+    assert(outCount > companionVout);
     off = off + outCountSize;
+    if (companionVout === 1n) {
+      // The companion is transfer's change output. Skip output 0, a token script.
+      const recipientMarker = bin2num(cat(substr(otherParentTx, off + 8n, 1n), pad00));
+      assert(recipientMarker === 253n);
+      const recipientLen = bin2num(cat(substr(otherParentTx, off + 9n, 2n), pad00));
+      off = off + 11n + recipientLen;
+    }
     // Token locking scripts are >252 B, so the varint MUST be 0xfd + LE16
     // (also rejects a P2PKH fee input sitting in the companion slot).
     const marker = bin2num(cat(substr(otherParentTx, off + 8n, 1n), pad00));
@@ -207,6 +245,11 @@ export class FungibleToken extends StatefulSmartContract {
     //    after dropping the BIP-143 CompactSize prefix (0xfd + LE16 for this
     //    contract) and the 2-byte OP_NOP OP_CODESEPARATOR prologue, excluding
     //    the 49-byte state tail (owner || balance || mergeBalance).
+    //    scriptCode starts after the prologue, so the companion's is checked
+    //    on its own: 0x61ab read as a little-endian number is 43873. Other
+    //    bytes there could make a script that anyone can spend.
+    const prologue = bin2num(cat(substr(companionScript, 0n, 2n), pad00));
+    assert(prologue === 43873n);
     const sc = extractScriptCode(this.txPreimage);
     const scMarker = bin2num(cat(substr(sc, 0n, 1n), pad00));
     assert(scMarker === 253n);

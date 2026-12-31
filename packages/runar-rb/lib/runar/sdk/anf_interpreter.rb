@@ -359,7 +359,10 @@ module Runar
           if current_state.key?(name)
             env[name] = current_state[name]
           elsif !prop['initialValue'].nil?
-            env[name] = prop['initialValue']
+            # F-0290: an integer is written as "<n>n", as in load_const below.
+            # Kept as a string it took the ByteString arm of a binary operator.
+            init = prop['initialValue']
+            env[name] = init.is_a?(String) && init.match?(BIGINT_LITERAL_RE) ? init.chomp('n').to_i : init
           elsif ctor_idx.key?(name) && ctor_idx[name] < constructor_args.length
             env[name] = constructor_args[ctor_idx[name]]
           end
@@ -462,6 +465,11 @@ module Runar
         case kind
         when 'load_param'
           name = value['name']
+          # F-0202: a private helper's parameter slot holds the caller's stack
+          # item, so its raw bytes (seeded under the param name by
+          # eval_method_call) follow the load. A public method's params have no
+          # entry: this clears.
+          alias_script_bytes(name, binding_name) if binding_name
           if env.key?(name)
             env[name]
           else
@@ -484,6 +492,8 @@ module Runar
           end
 
         when 'load_prop'
+          # F-0488: the property slot keeps the exact bytes update_prop left there.
+          alias_script_bytes(value['name'], binding_name) if binding_name
           env[value['name']]
 
         when 'load_const'
@@ -629,7 +639,8 @@ module Runar
 
         when 'method_call'
           call_args = Array(value['args']).map { |a| env[a] }
-          eval_method_call(env[value['object']], value['method'], call_args, env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf)
+          eval_method_call(env[value['object']], value['method'], call_args, env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf,
+                           Array(value['args']), binding_name)
 
         when 'if'
           cond   = env[value['cond']]
@@ -731,6 +742,9 @@ module Runar
           new_val = env[value['value']]
           env[value['name']]         = new_val
           state_delta[value['name']] = new_val
+          # F-0488: the script renames the value's slot to the property; no
+          # re-encoding happens until the state is serialized at the end.
+          alias_script_bytes(value['value'], value['name'])
           nil
 
         when 'add_output'
@@ -936,8 +950,9 @@ module Runar
       def eval_bytes_bin_op(op, left, right)
         case op
         when '+'          then left + right   # concatenation
-        when '==', '===' then left == right
-        when '!=', '!==' then left != right
+        # F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+        when '==', '===' then left.downcase == right.downcase
+        when '!=', '!==' then left.downcase != right.downcase
         # D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and
         # the script aborts when the operands differ in length. This used to
         # return '' (an invented value the covenant refuses).
@@ -1109,6 +1124,16 @@ module Runar
 
           hex_str[start * 2, length * 2]
 
+        # F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+        # script fails when there is no byte at `i`; it does not wrap or clamp.
+        when '__array_access'
+          hex_str = (args[0] || '').to_s
+          index = to_int(args[1])
+          size = hex_str.length / 2
+          raise "index #{index} is outside a ByteString of #{size} bytes" if index.negative? || index >= size
+
+          hex_str[index * 2, 2].to_i(16)
+
         when 'reverseBytes'
           hex_str = (args[0] || '').to_s
           # D12: the compiled script reverses only the first 520 bytes, so a
@@ -1209,12 +1234,15 @@ module Runar
         when 'gcd'
           a = to_int(args[0]).abs
           b = to_int(args[1]).abs
-          # The script unrolls exactly 256 Euclid steps (N-030).
+          # The script unrolls exactly 256 Euclid steps and aborts when they
+          # do not reach a zero remainder (N-030, F-0049).
           256.times do
             break if b.zero?
 
             a, b = b, a % b
           end
+          raise 'gcd: operands need more than 256 Euclid rounds' unless b.zero?
+
           a
 
         when 'divmod'
@@ -1352,7 +1380,8 @@ module Runar
       #   in source order (finding G1)
       # @param anf          [Hash, nil]
       # @return [Object]
-      def eval_method_call(_obj, method_name, args, caller_env = nil, state_delta = nil, data_outputs = [], raw_outputs = [], ordered_outputs = [], anf = nil)
+      def eval_method_call(_obj, method_name, args, caller_env = nil, state_delta = nil, data_outputs = [], raw_outputs = [], ordered_outputs = [], anf = nil,
+                           arg_names = [], binding_name = nil)
         private_method = anf && method_name && Array(anf['methods']).find do |m|
           m['name'] == method_name && !m['isPublic']
         end
@@ -1392,23 +1421,54 @@ module Runar
         # caller's frame after we return.
         saved_index = Thread.current[:runar_method_body_index]
         Thread.current[:runar_method_body_index] = {} if saved_index
-        # Private methods have their own binding namespace, so they get a fresh
+        # Private methods have their own binding namespace, so they get their own
         # byte-op side-map (binding names like +t0+ can collide with the
-        # caller's). Mirrors the TS +evalMethodCall+, which calls +evalBindings+
-        # without threading the parent +scriptBytes+.
-        saved_script_bytes = Thread.current[:runar_script_bytes]
-        Thread.current[:runar_script_bytes] = {}
+        # caller's). F-0202: the raw stack bytes of each argument cross the
+        # boundary under the parameter's name. Mirrors the TS +evalMethodCall+.
+        saved_script_bytes = (Thread.current[:runar_script_bytes] ||= {})
+        # F-0488: so do the bytes of each property, in both directions.
+        method_script_bytes = {}
+        Array(anf['properties']).each do |prop|
+          raw = saved_script_bytes[prop['name']]
+          method_script_bytes[prop['name']] = raw if raw
+        end
+        params.each_with_index do |param, i|
+          raw = saved_script_bytes[arg_names[i]]
+          if raw
+            method_script_bytes[param['name']] = raw
+          else
+            method_script_bytes.delete(param['name'])
+          end
+        end
+        Thread.current[:runar_script_bytes] = method_script_bytes
         begin
           eval_bindings(body, new_env, child_delta, data_outputs, raw_outputs, ordered_outputs, anf)
         ensure
           Thread.current[:runar_method_body_index] = saved_index
           Thread.current[:runar_script_bytes] = saved_script_bytes
         end
+        # The call's value IS the helper's last binding: carry its raw bytes out,
+        # or clear a stale entry under this binding's name.
+        if binding_name
+          returned = body.empty? ? nil : method_script_bytes[body.last['name']]
+          if returned
+            saved_script_bytes[binding_name] = returned
+          else
+            saved_script_bytes.delete(binding_name)
+          end
+        end
 
         # Propagate state mutations back to the caller environment.
         state_delta&.merge!(child_delta)
         if caller_env
           child_delta.each { |k, v| caller_env[k] = v }
+        end
+        child_delta.each_key do |k|
+          if method_script_bytes.key?(k)
+            saved_script_bytes[k] = method_script_bytes[k]
+          else
+            saved_script_bytes.delete(k)
+          end
         end
 
         body.empty? ? nil : new_env[body.last['name']]
@@ -1435,7 +1495,7 @@ module Runar
 
       # sha256Finalize as the compiled script computes it, refusing exactly what
       # the script refuses (F-114 state size, F-142 remaining length,
-      # GK-BUG-013 msgBitLen domain) with the diagnostics every tier shares.
+      # GK-BUG-013 and F-0389 msgBitLen) with the diagnostics every tier shares.
       #
       # @return [String] hex-encoded 32-byte digest
       def sha256_finalize_fn(state_hex, remaining_hex, msg_bit_len)
@@ -1448,6 +1508,10 @@ module Runar
         end
         unless msg_bit_len >= 0 && msg_bit_len < (1 << 64)
           raise ArgumentError, "sha256Finalize: msgBitLen must be in [0, 2^64), got #{msg_bit_len}"
+        end
+        excess = msg_bit_len - (8 * remaining.bytesize)
+        unless excess >= 0 && (excess % 512).zero?
+          raise ArgumentError, "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got #{msg_bit_len}"
         end
 
         blocks = remaining.bytesize + 1 + 8 <= 64 ? 1 : 2
@@ -1998,8 +2062,9 @@ module Runar
       # adopting its body's. Without this a chained length-sensitive op
       # re-minimises the aliased value and disagrees with the deployed script
       # (NEW-006: +2 << 8+ leaves a 1-byte +0x00+ on the stack but +[]+ when
-      # re-minimised from the integer 0). Mirrors the stack-lowering pass, which
-      # carries its +raw_slots+ marker across the same constructs.
+      # re-minimised from the integer 0). The same holds for +update_prop+ and
+      # +load_prop+ (F-0488): stack lowering renames or copies the stack slot in
+      # every one of these cases and never emits an OP_BIN2NUM.
       #
       # CLEARS when the source has no entry: the alias target is then a freshly
       # pushed, minimal value, so a stale entry left by an EARLIER binding of the

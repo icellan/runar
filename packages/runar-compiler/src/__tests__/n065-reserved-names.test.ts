@@ -71,3 +71,21 @@ describe('N-060 / N-065: compiler-reserved names in --ir', () => {
     });
   }
 });
+
+// F-0987: `#` is the separator of the slot names stack lowering makes up. The
+// other six tiers' parsers have no `#private` syntax; this one used to compile it.
+describe('F-0987: a TypeScript #private member is refused', () => {
+  const wrap = (body: string): string =>
+    `import { SmartContract, assert } from 'runar-lang';\nclass D extends SmartContract {\n  readonly c: bigint;\n  constructor(c: bigint) { super(c); this.c = c; }\n${body}\n}`;
+  it.each([
+    ['method', '  #h(x: bigint): bigint { return x + this.c; }\n  public go(x: bigint) { assert(this.#h(x) > 1n); }', '#h'],
+    ['field', '  readonly #z: bigint = 1n;\n  public go(x: bigint) { assert(x + this.#z > this.c); }', '#z'],
+  ])('%s', (_what, body, name) => {
+    const r = compile(wrap(body), { fileName: 'D.runar.ts' });
+    expect(r.success).toBe(false);
+    expect(r.diagnostics.map((d) => d.message)).toContain(
+      `'${name}' is reserved for compiler-generated names and cannot be used as an identifier`,
+    );
+    expect(compile(wrap(body.replaceAll('#', 'p')), { fileName: 'D.runar.ts' }).success).toBe(true);
+  });
+});

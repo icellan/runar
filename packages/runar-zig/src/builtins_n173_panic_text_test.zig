@@ -26,6 +26,16 @@
 //! Zig-only "total bit length must be non-negative"). `Bigint` is i64 here,
 //! so a negative is the only out-of-domain value Zig can be handed.
 //!
+//! F-0389 added `sha256Finalize-tail`: a msgBitLen that is not 8 * len(remaining)
+//! plus a multiple of 512, which the compiled script refuses.
+//!
+//! F-0044 added the `<fn>-x` / `<fn>-y` cases: ecPointX, ecPointY and the three
+//! EncodeCompressed builtins abort when x or y is the field prime, as the
+//! compiled script does.
+//!
+//! F-0199 added `num2bin-size`: a negative size aborts, as OP_NUM2BIN does; and
+//! `safediv-min`, `divmod-min`, `muldiv-min`: a quotient beyond i64 aborts.
+//!
 //! Does NOT prove: that these are the only call sites needing the suffix;
 //! the on-chain script's behavior (the conformance suite's job, see
 //! conformance/negatives/gk-bug-013-sha256-finalize-bitlen-domain.test.ts);
@@ -44,11 +54,26 @@ const cases = [_]Case{
     .{ .arg = "sha256Finalize-state", .expected = "sha256Finalize: state must be 32 bytes, got 31" },
     .{ .arg = "sha256Finalize-remaining", .expected = "sha256Finalize: remaining must be 0-119 bytes, got 120" },
     .{ .arg = "sha256Finalize-bitlen", .expected = "sha256Finalize: msgBitLen must be in [0, 2^64), got -24" },
+    .{ .arg = "sha256Finalize-tail", .expected = "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got 32" },
     .{ .arg = "blake3Compress-chaining", .expected = "blake3Compress: chaining value must be 32 bytes, got 31" },
     .{ .arg = "blake3Compress-block", .expected = "blake3Compress: block must be 64 bytes, got 63" },
     .{ .arg = "blake3Hash-message", .expected = "blake3Hash: message must be <= 64 bytes, got 65" },
     .{ .arg = "ecPointX", .expected = "ecPointX: EC point must be 64 bytes, got 63" },
     .{ .arg = "ecPointY", .expected = "ecPointY: EC point must be 64 bytes, got 63" },
+    .{ .arg = "ecPointX-x", .expected = "ecPointX: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecPointX-y", .expected = "ecPointX: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecPointY-x", .expected = "ecPointY: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecPointY-y", .expected = "ecPointY: point coordinate is not a canonical field element (x and y must be < p)" },
+    .{ .arg = "ecEncodeCompressed-x", .expected = "ecEncodeCompressed: invalid point" },
+    .{ .arg = "ecEncodeCompressed-y", .expected = "ecEncodeCompressed: invalid point" },
+    .{ .arg = "p256EncodeCompressed-x", .expected = "p256EncodeCompressed: point must be 64 bytes with canonical coordinates" },
+    .{ .arg = "p256EncodeCompressed-y", .expected = "p256EncodeCompressed: point must be 64 bytes with canonical coordinates" },
+    .{ .arg = "p384EncodeCompressed-x", .expected = "p384EncodeCompressed: point must be 96 bytes with canonical coordinates" },
+    .{ .arg = "p384EncodeCompressed-y", .expected = "p384EncodeCompressed: point must be 96 bytes with canonical coordinates" },
+    .{ .arg = "safediv-min", .expected = "minInt(i64) / -1 does not fit i64" },
+    .{ .arg = "divmod-min", .expected = "minInt(i64) / -1 does not fit i64" },
+    .{ .arg = "muldiv-min", .expected = "minInt(i64) / -1 does not fit i64" },
+    .{ .arg = "num2bin-size", .expected = "num2bin: size is negative" },
 };
 
 test "N-173: Zig runtime builtin panics carry the shared 'prefix, got N' diagnostic text" {

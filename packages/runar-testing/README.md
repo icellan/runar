@@ -8,22 +8,23 @@ This package provides everything needed to verify that compiled Rúnar contracts
 
 ## Read this first: interpreter tests ≠ spendability
 
-`TestContract` and `RunarInterpreter` are **AST interpreters**. They walk the
-parsed contract, never the compiled Bitcoin Script — so no opcode, script size
-limit or sighash is exercised by them, whatever their crypto does. And their
-crypto is a mixture, not a blanket mock: `checkSig` and `verifyRabinSig` verify
-for real, `checkPreimage` is stubbed `true`, and `checkMultiSig` refuses to
-answer at all (it throws). The per-builtin breakdown is in
-[TestContract API](#testcontract-api) below.
+`RunarInterpreter` is an **AST interpreter**. It walks the parsed contract,
+never the compiled Bitcoin Script. Its crypto is a mixture, not a blanket mock:
+`checkSig` and `verifyRabinSig` verify for real, `checkPreimage` is stubbed
+`true`, and `checkMultiSig` refuses to answer at all (it throws). The
+per-builtin breakdown is in [TestContract API](#testcontract-api) below.
 
-> **An interpreter test proves business logic. It never proves the contract is
-> spendable.** A green `TestContract` suite is silent about whether the
-> compiled locking script can be spent on-chain at all — and about whether an
-> accepted spend commits the *right* continuation state.
+`TestContract.call` runs that interpreter **and** the compiled locking script,
+and throws when they disagree or when the script cannot be run
+([details](#every-call-also-runs-the-compiled-script)). A call with
+`interpreterOnly` proves business logic and nothing about the script.
 
-That is not a defect; it is what makes these tools usable without managing keys
-and sighashes. It just means they cannot be the *only* evidence for a
-fund-critical claim. The paths that do prove spendability:
+> **A green `TestContract` suite does not prove that a transaction exists.**
+> The spend is synthetic: one input, digests the test chose, no fee and no
+> funding input. It does not cover the SDK's transaction building or a node's
+> relay policy.
+
+The paths that cover a whole transaction:
 
 | Path | What it proves | Where |
 |---|---|---|
@@ -77,7 +78,8 @@ The package exports the following from `runar-testing`:
 | `arbArithmeticContract` | fast-check Arbitrary | Generate random arithmetic-focused contracts |
 | `arbCryptoContract` | fast-check Arbitrary | Generate random crypto-focused contracts |
 | `TestSmartContract` | class | Test wrapper around compiled artifacts (VM-based) |
-| `TestContract` | class | Test wrapper using the interpreter (no compilation needed) |
+| `TestContract` | class | Runs each call in the interpreter and as a spend of the compiled script |
+| `ScriptDisagreementError`, `ScriptNotExecutedError` | class | Thrown by `TestContract.call` when the script disagrees, or cannot be run |
 | `ScriptExecutionContract` | class | Script execution via BSV SDK |
 | `expectScriptSuccess` | function | Assert script executes successfully |
 | `expectScriptFailure` | function | Assert script fails |
@@ -96,7 +98,7 @@ The package exports the following from `runar-testing`:
 | `signTestMessage`, `verifyTestMessageSig` | function | Real ECDSA over the fixed `TEST_MESSAGE` digest |
 | `RunarValue` | type | Interpreter value type |
 | `InterpreterResult` | type | Interpreter execution result |
-| `TestCallResult` | type | Result from `TestContract.call()` |
+| `TestCallResult`, `TestCallOptions`, `ScriptVerdict` | type | Result, options and script verdict of `TestContract.call()` |
 | `OutputSnapshot` | type | Snapshot of a transaction output |
 | `MockPreimage` | type | Mock sighash preimage for testing |
 | `ScriptExecResult` | type | Result from `ScriptExecutionContract` execution |
@@ -191,11 +193,11 @@ console.log(result.success);
 
 ## TestContract API
 
-The fastest way to test contract **business logic**. Uses the interpreter (not
-the VM) — so it proves state transitions and assertion logic, and proves nothing
-about spendability. See [Read this first](#read-this-first-interpreter-tests--spendability).
+The fastest way to test contract **business logic**. It runs the interpreter,
+which gives the state, the outputs and the error text, and checks each call
+against the compiled script. See [Read this first](#read-this-first-interpreter-tests--spendability).
 
-Its crypto is a MIXTURE, not a blanket mock (R-112 — this section used to say
+The interpreter's crypto is a MIXTURE, not a blanket mock (R-112 — this section used to say
 "`checkSig` always true", which is the opposite of the truth):
 
 | builtin | in the interpreter |
@@ -224,6 +226,51 @@ const solCounter = TestContract.fromSource(solSource, { count: 0n }, 'Counter.ru
 // From file path
 const contract = TestContract.fromFile('./contracts/Counter.runar.ts', { count: 0n });
 ```
+
+### Every call also runs the compiled script
+
+`call()` runs the method in the interpreter, then spends the compiled locking
+script with the same arguments on `@bsv/sdk`'s `Spend` under strict consensus
+rules (F-0214). There are three outcomes:
+
+- Both agree: the result comes back. `result.script` holds the script's verdict.
+  For two rejections, only the verdicts are compared, not the reasons. Compare
+  `result.error` with `result.script.error` if the reason matters.
+- They disagree: `call()` throws `ScriptDisagreementError`. This includes the
+  case where the interpreter rejects and the script accepts, so a test that
+  expects `success: false` does not pass on it.
+- The script cannot be run, or its rejection proves nothing: `call()` throws
+  `ScriptNotExecutedError` and says why.
+
+The spending transaction is the one the test describes. `setMockPreimage` and
+`setMockPreimageBytes` set its fields, and the interpreter's outputs are its
+outputs. `hashPrevouts`, `hashSequence` and `outputHash` are digests, so the
+script is judged on the digest itself: nothing checks that a transaction with
+those inputs or outputs exists. A `Sig` argument from `signTestMessage` or
+`TEST_KEYS` is replaced by the same key's signature over the transaction, and a
+`SigHashPreimage` parameter gets the transaction's own preimage.
+
+These calls cannot be run, and throw `ScriptNotExecutedError`:
+
+| Shape | Why |
+|---|---|
+| The contract also hashes or verifies the bytes of a `Sig` or `SigHashPreimage` argument that has to be replaced (hybrid ECDSA + P-256 / WOTS+ / SLH-DSA wallets) | The interpreter and the script would see different bytes |
+| `setMockPreimageBytes({ scriptCode })` with bytes that are not this contract's script | No spend of the contract has that preimage |
+| The interpreter rejects, and the script ran to its end and refused only the outputs. Usual cause: the interpreter stopped at something it does not support (such as `&` on ByteStrings or `checkMultiSig`) before the method wrote its state | The script enforced no rule of its own, so it might accept the call with the right outputs |
+| `setMockPreimage({ version })` other than 1 | Version 1 is the version the strict rules cover |
+| A state value or output amount no transaction can hold, a constructor value the SDK cannot encode, a missing argument or constructor value, an unknown method | There is no spend to run |
+
+If the script rejects and an argument could not be passed as meant (a signature
+no test key made), `result.script.caveats` says so: the rejection may be due to
+that argument and not to the rule under test.
+
+To test such a contract in the interpreter alone, say why at the call:
+
+```typescript
+contract.call('spend', args, { interpreterOnly: 'WOTS+ signs the ECDSA signature bytes; spent in f0010' });
+```
+
+The result then has no `script`, and says nothing about the deployed contract.
 
 ### Mock Preimage
 

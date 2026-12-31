@@ -44,6 +44,7 @@
  *   - inscription envelopes (the mock has no inscription input).
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { compile } from 'runar-compiler';
@@ -107,7 +108,7 @@ describe('F-0064: mock-preimage honours codeSepIndexSlots / codePartLenSlots', (
     artifact.abi.constructor.params.forEach((p, i) => { named[p.name] = ordered[i]!; });
     // Initial state = the ctor args of the same name (what RunarContract does).
     const state: Record<string, bigint | string> = {};
-    for (const f of artifact.stateFields ?? []) state[f.name] = named[f.name]!;
+    for (const f of artifact.stateFields ?? []) if (f.name in named) state[f.name] = named[f.name]!;
 
     const mock = buildLockingScript(artifact, named, state);
     const sdk = new RunarContract(artifact, ordered).getLockingScript();
@@ -171,7 +172,11 @@ describe('F-0064: mock-preimage honours codeSepIndexSlots / codePartLenSlots', (
       sequence: 0xffffffff,
     });
     // Same tag, so same code part; state = newState.
-    const continuation = new RunarContract(artifact, [tag, tag, count0 + x]).getLockingScript();
+    const next = new RunarContract(artifact, [tag, tag, count0 + x]);
+    next.setState({
+      _spentOutpointHash: createHash('sha256').update(Buffer.from(wireOutpoint(sourceTx.id('hex') as string, 0), 'hex')).digest('hex'),
+    });
+    const continuation = next.getLockingScript();
     tx.addOutput({ lockingScript: LockingScript.fromHex(continuation), satoshis: SATS });
 
     // The mock preimage IS the real BIP-143 preimage of that tx.

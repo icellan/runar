@@ -181,6 +181,7 @@ interface MockPreimageValue {
   readonly locktime?: bigint;
   readonly sequence?: bigint;
   readonly outpoint?: string;
+  readonly sigHashType?: bigint;
 }
 
 /** N-360: the source name of a param bound under its `<name>@local` slot, else undefined. */
@@ -432,7 +433,10 @@ function runMethod(
     if (prop.name in currentState) {
       env[prop.name] = currentState[prop.name];
     } else if (prop.initialValue !== undefined) {
-      env[prop.name] = prop.initialValue;
+      // F-0290: an integer is written as `"<n>n"`, as in `load_const` below.
+      // Kept as a string it took the ByteString arm of a binary operator.
+      const init: unknown = prop.initialValue;
+      env[prop.name] = typeof init === 'string' && /^-?\d+n$/.test(init) ? BigInt(init.slice(0, -1)) : init;
     } else {
       const ctorIdx = ctorParamNames.indexOf(prop.name);
       if (ctorIdx >= 0 && ctorIdx < constructorArgs.length) {
@@ -460,11 +464,19 @@ function runMethod(
       if (source !== undefined && source in args) env[param.name] = args[source];
     }
   }
+  const prologueAsserts = detectAutoInjectedPrologueAsserts(method.body);
+  // F-0625: the prologue demands one sighash type of the preimage (binding 5 is
+  // the constant), so that is what `extractSigHashType` answers. Not in on-chain
+  // mode, which takes no mock preimage.
+  const sigHashType = prologueAsserts.size > 0 && !strict?.realCrypto
+    ? toBigInt((method.body[5]!.value as { value: unknown }).value)
+    : undefined;
   if (
-    (continuation?.inputAmount !== undefined || continuation?.scriptCode !== undefined
+    sigHashType !== undefined ||
+    ((continuation?.inputAmount !== undefined || continuation?.scriptCode !== undefined
       || continuation?.locktime !== undefined || continuation?.sequence !== undefined
       || continuation?.outpoint !== undefined)
-    && method.params.some((p) => p.name === 'txPreimage')
+    && method.params.some((p) => p.name === 'txPreimage'))
   ) {
     const mock: MockPreimageValue = {
       __runarMockPreimage: true,
@@ -473,6 +485,7 @@ function runMethod(
       locktime: continuation?.locktime,
       sequence: continuation?.sequence,
       outpoint: continuation?.outpoint,
+      sigHashType,
     };
     env['txPreimage'] = mock;
   }
@@ -492,7 +505,7 @@ function runMethod(
   // for plain strict mode only (on-chain mode keeps enforcing both asserts
   // for real, unchanged).
   const strictWithPrologue: StrictCtx | null = (strict && !strict.realCrypto)
-    ? { ...strict, mockedPrologueAsserts: detectAutoInjectedPrologueAsserts(method.body) }
+    ? { ...strict, mockedPrologueAsserts: prologueAsserts }
     : strict;
 
   // Walk bindings
@@ -550,6 +563,8 @@ function evalValue(
       return env[value.name];
 
     case 'load_prop':
+      // F-0488: the property slot keeps the exact bytes `update_prop` left there.
+      aliasScriptBytes(scriptBytes, value.name, bindingName);
       return env[value.name];
 
     case 'load_const': {
@@ -643,6 +658,14 @@ function evalValue(
       // not require a minimal encoding.
       if (value.func === 'verifyRabinSig') {
         return verifyRabinSigFn(value.args.map((a) => rabinOperandBytes(env[a], scriptBytes[a])));
+      }
+      if (value.func === 'extractSigHashType' && strict) {
+        const preimage = env[value.args[0] ?? ''];
+        if (!isMockPreimage(preimage) || preimage.sigHashType === undefined) {
+          throw new Error(
+            'extractSigHashType: the ANF interpreter cannot tell the sighash type of this preimage off chain',
+          );
+        }
       }
       // D12 BM-F6: a builtin's numeric operands are consumed by numeric
       // opcodes on chain, which abort on a non-minimal encoding (`1n >> 1n`
@@ -759,6 +782,9 @@ function evalValue(
       const newVal = env[value.value];
       env[value.name] = newVal;
       stateDelta[value.name] = newVal;
+      // F-0488: the script renames the value's slot to the property; no
+      // re-encoding happens until the state is serialized at the end.
+      aliasScriptBytes(scriptBytes, value.value, value.name);
       return undefined;
     }
 
@@ -1023,8 +1049,9 @@ function minimalScriptNumberBytes(n: bigint): number[] {
  * value and disagrees with the deployed script (NEW-006: `(4n ^ 4n)` is a
  * 1-byte `0x00` on the stack but `[]` when re-minimised from `0n`).
  *
- * Mirrors `05-stack-lower.ts`, which carries its `rawSlots` marker across the
- * same two constructs.
+ * The same holds for `update_prop` and `load_prop` (F-0488): `05-stack-lower.ts`
+ * renames or copies the stack slot in every one of these cases and never emits
+ * an `OP_BIN2NUM`.
  *
  * CLEARS when the source has no entry: the alias target is a freshly pushed,
  * minimal value, so a stale entry left by an earlier binding of the SAME name
@@ -1040,6 +1067,19 @@ function aliasScriptBytes(
     scriptBytes[to] = bytes;
   } else {
     delete scriptBytes[to];
+  }
+}
+
+/** Copy (or clear) the raw stack bytes of every property across a helper-call boundary. */
+function copyPropertyScriptBytes(
+  anf: ANFProgram,
+  from: Record<string, number[]>,
+  to: Record<string, number[]>,
+): void {
+  for (const { name } of anf.properties) {
+    const bytes = from[name];
+    if (bytes !== undefined) to[name] = bytes;
+    else delete to[name];
   }
 }
 
@@ -1156,10 +1196,11 @@ function evalBytesBinOp(op: string, left: string, right: string): unknown {
   switch (op) {
     case '+':  // cat
       return left + right;
+    // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
     case '==': case '===':
-      return left === right;
+      return left.toLowerCase() === right.toLowerCase();
     case '!=': case '!==':
-      return left !== right;
+      return left.toLowerCase() !== right.toLowerCase();
     default:
       // F-145: fail closed instead of inventing ''.
       throw new Error(`ANF interpreter does not model the binary operator '${op}' on ByteString operands`);
@@ -1296,6 +1337,18 @@ function evalCall(
       }
       return hex.slice(s, s + l);
     }
+    // F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+    // script fails when there is no byte at `i`; it does not wrap or clamp.
+    case '__array_access': {
+      const hex = String(args[0] ?? '');
+      const index = toBigInt(args[1]);
+      const size = hex.length / 2;
+      if (index < 0n || index >= BigInt(size)) {
+        throw new Error(`index ${index} is outside a ByteString of ${size} bytes`);
+      }
+      const at = Number(index) * 2;
+      return BigInt(parseInt(hex.slice(at, at + 2), 16));
+    }
     case 'reverseBytes': {
       const hex = String(args[0] ?? '');
       // D12: the compiled script reverses at most 520 bytes (REVERSE_MAX_BYTES
@@ -1348,15 +1401,6 @@ function evalCall(
     // RIGHT half. It ABORTS whenever `index` is outside [0, size(data)].
     // Unmodelled before this (fell through to the `default` refusal below),
     // the same bug shape F-274 fixed for `left`/`right`.
-    //
-    // `substr` above is deliberately NOT given this abort check: its
-    // default `extractScriptCode` mock is `''`, and `FungibleToken.merge`
-    // computes `substr(sc, 0, 1)` on that placeholder during off-chain
-    // state derivation — a POSITIVE overflow this check would have to
-    // reject, breaking `RunarContract.call('merge')` for every
-    // token-ft-shaped contract (confirmed empirically:
-    // w8-token-ft-solo-merge-known-broken.test.ts fails 2/49 with the
-    // NEW-006 fail-closed error). Escalated as a follow-up, not fixed here.
     case 'split': {
       const data = String(args[0] ?? '');
       const index = toBigInt(args[1]);
@@ -1428,8 +1472,10 @@ function evalCall(
       let b = toBigInt(args[1]);
       if (a < 0n) a = -a;
       if (b < 0n) b = -b;
-      // The script unrolls exactly 256 Euclid steps (N-030).
+      // The script unrolls exactly 256 Euclid steps and aborts when they do
+      // not reach a zero remainder (N-030, F-0049).
       for (let i = 0; i < 256 && b !== 0n; i++) { const t = b; b = a % b; a = t; }
+      if (b !== 0n) throw new Error('gcd: operands need more than 256 Euclid rounds');
       return a;
     }
     case 'divmod': {
@@ -1531,19 +1577,13 @@ function evalCall(
       if (isMockPreimage(args[0]) && args[0].scriptCode !== undefined) return args[0].scriptCode;
       return '';
 
-    // A-3, KNOWN REMAINING GAP: `extractSigHashType` IS a real runar-lang
-    // builtin (`preimage.ts`), unlike its three siblings above it has no
-    // dummy value here, and `04-anf-lower.ts` emits it on every stateful
-    // method. Measured across this package's suite plus `examples/` and
-    // `packages/runar-testing`: 317 evaluations, every one of them consumed
-    // by an `assert` that lenient mode skips, so the `undefined` never
-    // reaches a state field. Refusing it would break every stateful call for
-    // a value nothing reads; giving it a dummy would change strict-mode
-    // assert outcomes. Left as-is and pinned by name in
-    // `a3-unmodelled-builtin-fails-closed.test.ts` so it is visible rather
-    // than silent.
+    // F-0625: the mode the compiler's prologue demands (see `runMethod`). A
+    // method with no prologue has no mode the interpreter knows: strict mode
+    // refuses the call before it gets here, and the lenient walk, which skips
+    // the assert that reads it, keeps `undefined` (pinned by name in
+    // `a3-unmodelled-builtin-fails-closed.test.ts`).
     case 'extractSigHashType':
-      return undefined;
+      return isMockPreimage(args[0]) ? args[0].sigHashType : undefined;
 
     // A-3: compiler-synthesized pseudo-functions, NOT runar-lang builtins —
     // `04-anf-lower.ts` emits these `kind:'call'` nodes itself and none of
@@ -1553,11 +1593,6 @@ function evalCall(
     // `undefined` is the correct off-chain answer and must stay
     // non-throwing. `computeStateOutput` runs on every stateful call in the
     // measured corpus; a blanket throw would have broken all of them.
-    //
-    // `__array_access` (ByteString `data[i]`) is deliberately NOT here: it is
-    // a value-producing operation this interpreter genuinely does not model,
-    // which is the same defect as an unmodelled builtin, so it falls through
-    // to the refusal below.
     //
     // Cross-tier check: every `"func"` appearing in `conformance/
     // anf-interpreter/programs` is either modelled above or one of these four
@@ -1635,10 +1670,13 @@ function evalMethodCall(
       // F-0004: the helper has its own binding-name scope (`t0`, `t1`, ...),
       // so it gets its own stack-bytes map, never the caller's. The raw bytes
       // of each argument cross the boundary under the parameter's name.
+      // F-0488: so do the bytes of each property, in both directions.
       const methodScriptBytes: Record<string, number[]> = {};
+      copyPropertyScriptBytes(anf, callerScriptBytes, methodScriptBytes);
       for (let i = 0; i < method.params.length && i < argNames.length; i++) {
         const bytes = callerScriptBytes[argNames[i]!];
         if (bytes !== undefined) methodScriptBytes[method.params[i]!.name] = bytes;
+        else delete methodScriptBytes[method.params[i]!.name];
       }
 
       // Execute the method body — pass real stateDelta so update_prop
@@ -1662,6 +1700,7 @@ function evalMethodCall(
       }
 
       // Propagate property changes back to the caller's env
+      copyPropertyScriptBytes(anf, methodScriptBytes, callerScriptBytes);
       for (const prop of anf.properties) {
         if (prop.name in methodEnv) {
           callerEnv[prop.name] = methodEnv[prop.name];
@@ -1907,6 +1946,14 @@ function sha256FinalizeFn(stateArg: unknown, remainingArg: unknown, bitLenArg: u
   // OP_NUM2BIN form to be 0x00, i.e. 0 <= msgBitLen < 2^64.
   if (bitLen < 0n || bitLen >= 1n << 64n) {
     throw new Error(`sha256Finalize: msgBitLen must be in [0, 2^64), got ${bitLen}`);
+  }
+  // F-0389: the state sits on a 64-byte block boundary, so the total length is
+  // 512*k + 8*len(remaining), k >= 0. The script aborts on any other.
+  const excess = bitLen - 8n * BigInt(remaining.length);
+  if (excess < 0n || excess % 512n !== 0n) {
+    throw new Error(
+      `sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got ${bitLen}`,
+    );
   }
   const blocks = remaining.length + 1 + 8 <= 64 ? 1 : 2;
   const padded = new Array<number>(blocks * 64).fill(0);

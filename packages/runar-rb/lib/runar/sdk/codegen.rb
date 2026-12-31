@@ -442,6 +442,25 @@ module Runar
 
       private_constant :RUBY_TEMPLATE
 
+      # F-0451: the template writes artifact names into source text unescaped,
+      # so a name that is not an identifier would become code in the generated
+      # file.
+      def check_codegen_names(artifact)
+        names = [['contract', artifact.contract_name]]
+        artifact.abi.constructor_params.each { |p| names << ['constructor param', p.name] }
+        get_public_methods(artifact).each do |m|
+          names << ['method', m.name]
+          m.params.each { |p| names << ['method param', p.name] }
+        end
+        Array(artifact.state_fields).each { |f| names << ['state field', f.name] }
+        names.each do |what, name|
+          next if name.is_a?(String) && name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
+
+          raise ArgumentError,
+                "codegen: #{what} name #{name.inspect} is not an identifier; refusing to write it into source code"
+        end
+      end
+
       # -----------------------------------------------------------------------
       # Public API
       # -----------------------------------------------------------------------
@@ -454,7 +473,9 @@ module Runar
       #
       # @param artifact [RunarArtifact] a compiled Runar artifact
       # @return [String] generated Ruby source code
+      # @raise [ArgumentError] when an artifact name is not an identifier
       def generate_ruby(artifact)
+        check_codegen_names(artifact)
         context = build_codegen_context(artifact)
         render_mustache(RUBY_TEMPLATE, context)
       end

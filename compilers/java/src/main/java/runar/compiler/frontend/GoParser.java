@@ -91,11 +91,10 @@ public final class GoParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
-        // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-        // allowed on this surface).
-        String separator = ParserDispatch.lineBreakGuardMessage(source, true);
-        if (separator != null) {
-            throw new ParseException(separator);
+        // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
         }
         List<String> lex = new ArrayList<>();
         List<GoDirective> directives = new ArrayList<>();
@@ -151,6 +150,44 @@ public final class GoParser {
             + "shadowing the receiver is not supported in .runar.go source, rename it";
     }
 
+    /**
+     * F-0271 / F-0278 / F-0280 -- the type of an array composite literal is
+     * checked against its elements, then dropped ({@code ArrayLiteralExpr}
+     * holds the elements only). Every tier's .runar.go parser emits these
+     * verbatim (TS reference: goArrayLiteral*Message in 01-parse-go.ts).
+     */
+    static String goArrayLiteralCountMessage(BigInteger declared, int listed) {
+        return "array literal type declares length " + declared + " but the literal lists " + listed + "; "
+            + "list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)";
+    }
+
+    static final String GO_ARRAY_LITERAL_NESTING_MESSAGE =
+        "array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal";
+
+    static String goArrayLiteralElementTypeMessage(String spelled) {
+        return "unsupported array literal element type '" + spelled + "' in .runar.go source";
+    }
+
+    /**
+     * The first mismatch between a composite literal and the lengths its type
+     * declares, outermost first, or null ({@code null} length: {@code []T}).
+     */
+    private static String goArrayLiteralMismatch(ArrayLiteralExpr lit, List<BigInteger> dims) {
+        BigInteger declared = dims.get(0);
+        int listed = lit.elements().size();
+        if (declared != null && !declared.equals(BigInteger.valueOf(listed))) {
+            return goArrayLiteralCountMessage(declared, listed);
+        }
+        for (Expression el : lit.elements()) {
+            if (el instanceof ArrayLiteralExpr != dims.size() > 1) return GO_ARRAY_LITERAL_NESTING_MESSAGE;
+            if (el instanceof ArrayLiteralExpr inner) {
+                String problem = goArrayLiteralMismatch(inner, dims.subList(1, dims.size()));
+                if (problem != null) return problem;
+            }
+        }
+        return null;
+    }
+
     /** F-0743 -- every tier's .runar.go parser emits this verbatim. */
     static String goElseNewlineMessage() {
         return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source "
@@ -161,6 +198,17 @@ public final class GoParser {
     static String goSecondBaseMessage(String first, String second) {
         return "a second Rúnar base embedding 'runar." + second + "' (after 'runar." + first + "'); "
             + "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+    }
+
+    /** F-0273 -- every tier's .runar.go parser emits this verbatim. */
+    static final String GO_EMBEDDED_FIELD =
+        "embedded field in a contract struct is not supported in .runar.go source; "
+        + "embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar";
+
+    /** F-0273 -- every tier's .runar.go parser emits this verbatim. */
+    static String goPointerBaseMessage(String base) {
+        return "pointer embedding '*runar." + base + "' is not supported in .runar.go source; "
+            + "embed the base by value: runar." + base;
     }
 
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
@@ -895,9 +943,13 @@ public final class GoParser {
         };
     }
 
-    /** N-093: the {@code runar} key of a struct tag. */
+    /**
+     * N-093: a contract field's struct tag, one {@code runar} key. F-0425: any
+     * other tag is refused. A misspelled key or option used to be dropped,
+     * which made the field mutable state.
+     */
     private static final java.util.regex.Pattern RUNAR_TAG =
-        java.util.regex.Pattern.compile("(?:^|\\s)runar:\"([^\"]*)\"");
+        java.util.regex.Pattern.compile("\\s*runar:\"([^\"]*)\"\\s*");
 
     /**
      * N-093: the segment rule of extractSighashDirective: the flag text
@@ -1135,8 +1187,10 @@ public final class GoParser {
                 } else if (checkIdent("func")) {
                     FuncDecl f = parseFuncDecl();
                     if (f != null) funcs.add(f);
+                } else if (checkIdent("const") || checkIdent("var")) {
+                    skipIgnoredDecl(advance());
                 } else {
-                    advance();
+                    refuseNonDeclaration();
                 }
             }
             reportStrayDirectives();
@@ -1153,7 +1207,13 @@ public final class GoParser {
                     addError(goForeignReceiverMessage(f.goName(), f.receiverType(), contractName));
                     continue;
                 }
-                methods.add(f.method());
+                MethodNode m = f.method();
+                if (m.name().equals("init") && !f.goName().equals("init") && m.params().isEmpty()) {
+                    addError(LexDiag.at(m.sourceLocation().file(), m.sourceLocation().line(), m.sourceLocation().column(),
+                        ConstructorWrites.INIT_EXPORTED_MESSAGE));
+                    continue;
+                }
+                methods.add(m);
             }
 
             // Fold init() into property initializers.
@@ -1161,6 +1221,7 @@ public final class GoParser {
             for (MethodNode m : methods) {
                 if (m.name().equals("init") && m.params().isEmpty()) {
                     for (Statement stmt : m.body()) {
+                        boolean applied = false;
                         if (stmt instanceof AssignmentStatement as
                             && as.target() instanceof PropertyAccessExpr pae) {
                             for (int i = 0; i < properties.size(); i++) {
@@ -1175,9 +1236,14 @@ public final class GoParser {
                                         prop.syntheticArrayChain(),
                                         prop.embedAlways()
                                     ));
+                                    applied = true;
                                     break;
                                 }
                             }
+                        }
+                        if (!applied) {
+                            addError(LexDiag.at(stmt.sourceLocation().file(), stmt.sourceLocation().line(), stmt.sourceLocation().column(),
+                                ConstructorWrites.INIT_STATEMENT_MESSAGE));
                         }
                     }
                 } else {
@@ -1238,7 +1304,7 @@ public final class GoParser {
                     advance();
                 }
             } else {
-                if (check(Tok.IDENT)) advance();
+                if (check(Tok.IDENT) || check(Tok.DOT)) advance();
                 if (check(Tok.STRING)) advance();
             }
         }
@@ -1260,19 +1326,92 @@ public final class GoParser {
             }
         }
 
+        /** Whether {@code runar.<Base>} starts {@code at} tokens ahead. */
+        private boolean isBaseAt(int at) {
+            return "runar".equals(peekAt(at).value) && peekAt(at + 1).kind == Tok.DOT
+                && Set.of("SmartContract", "StatefulSmartContract", "UnsafeSmartContract").contains(peekAt(at + 2).value);
+        }
+
+        /** Whether Go puts a {@code ;} at the line break before the token {@code at} ahead. */
+        private boolean breaksAt(int at) {
+            return peekAt(at).line > peekAt(at - 1).line && endsStatement(peekAt(at - 1));
+        }
+
+        private boolean endsFieldAt(int at) {
+            Tok k = peekAt(at).kind;
+            return k == Tok.EOF || k == Tok.SEMICOLON || k == Tok.RBRACE || k == Tok.STRING || k == Tok.BACKTICK_STRING
+                || breaksAt(at);
+        }
+
+        /**
+         * F-0273: refuse every embedded field of a contract struct that is not
+         * exactly {@code runar.<Base>} by value. A stateful base under a second
+         * import name compiled as a stateless contract. The parser is at the
+         * first token of the body and does not move. A struct without a base is
+         * left alone: it is not the contract (F-010).
+         */
+        private void refuseOtherEmbeds() {
+            List<Token> refused = new ArrayList<>();
+            boolean hasBase = false;
+            int i = 0;
+            while (peekAt(i).kind != Tok.RBRACE && peekAt(i).kind != Tok.EOF) {
+                Token t = peekAt(i);
+                if (t.kind == Tok.SEMICOLON) {
+                    i++;
+                    continue;
+                }
+                boolean embedded = true; // or no field at all
+                if (t.kind == Tok.STRING || t.kind == Tok.BACKTICK_STRING) {
+                    embedded = false; // the tag of an embedded base
+                } else if (t.kind == Tok.STAR && isBaseAt(i + 1)) {
+                    hasBase = true;
+                    embedded = false; // goPointerBaseMessage
+                } else if (t.kind == Tok.IDENT && peekAt(i + 1).kind == Tok.DOT) {
+                    hasBase |= isBaseAt(i);
+                    embedded = !isBaseAt(i) || !endsFieldAt(i + 3);
+                } else if (t.kind == Tok.IDENT) {
+                    // `Name[int]` is embedded, `Name [2]int` is not.
+                    int end = i + 1;
+                    if (peekAt(end).kind == Tok.LBRACKET && !breaksAt(end)) {
+                        while (!Set.of(Tok.RBRACKET, Tok.RBRACE, Tok.EOF).contains(peekAt(end).kind)) end++;
+                        if (peekAt(end).kind == Tok.RBRACKET) end++;
+                    }
+                    embedded = endsFieldAt(end);
+                }
+                if (embedded) refused.add(t);
+                int depth = 0;
+                while (peekAt(i).kind != Tok.EOF) {
+                    if (embedded && isBaseAt(i)) hasBase = true; // `(runar.<Base>)`
+                    Tok k = peekAt(i).kind;
+                    if (k == Tok.LPAREN || k == Tok.LBRACKET || k == Tok.LBRACE) depth++;
+                    else if (k == Tok.RPAREN || k == Tok.RBRACKET || k == Tok.RBRACE) depth--;
+                    i++;
+                    Tok next = peekAt(i).kind;
+                    if (depth <= 0 && (next == Tok.SEMICOLON || next == Tok.RBRACE || next == Tok.EOF || breaksAt(i))) break;
+                }
+            }
+            if (!hasBase) return;
+            for (Token t : refused) addError(LexDiag.at(fileName, t.line, t.col, GO_EMBEDDED_FIELD));
+        }
+
         TypeDeclResult parseTypeDecl() {
-            expectIdent("type");
+            Token typeTok = advance();
+            if (check(Tok.LPAREN)) {
+                skipIgnoredDecl(typeTok);
+                return null;
+            }
             Token nameTok = expect(Tok.IDENT);
             String typeName = nameTok.value;
 
             SourceLocation structLoc = loc();
             if (!matchIdent("struct")) {
-                skipToSemicolonOrBrace();
+                skipIgnoredDecl(typeTok);
                 return null;
             }
 
             expect(Tok.LBRACE);
 
+            refuseOtherEmbeds();
             String parentClass = "";
             String firstBase = null; // F-0742
             List<PropertyNode> properties = new ArrayList<>();
@@ -1306,6 +1445,18 @@ public final class GoParser {
                     continue;
                 }
 
+                // F-0273: a pointer embedding of a base is refused, not read as
+                // the base with its `*` skipped. It counts as the base from here
+                // on, so the refusal is the only diagnostic for it.
+                if (check(Tok.STAR) && peekAt(1).kind == Tok.IDENT && "runar".equals(peekAt(1).value)
+                    && peekAt(2).kind == Tok.DOT && peekAt(3).kind == Tok.IDENT
+                    && Set.of("SmartContract", "StatefulSmartContract", "UnsafeSmartContract").contains(peekAt(3).value)) {
+                    parentClass = peekAt(3).value;
+                    addError(LexDiag.at(fileName, fieldLoc.line(), fieldLoc.column(), goPointerBaseMessage(parentClass)));
+                    for (int i = 0; i < 4; i++) advance();
+                    continue;
+                }
+
                 if (check(Tok.IDENT)) {
                     List<String> fieldNames = new ArrayList<>();
                     fieldNames.add(advance().value);
@@ -1320,15 +1471,27 @@ public final class GoParser {
                     // spelling of the `@embedAlways` directive — in any order.
                     boolean readonly = false;
                     boolean embedAlways = false;
-                    if (check(Tok.BACKTICK_STRING)) {
+                    if (check(Tok.STRING)) {
+                        // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                        Token tagTok = advance();
+                        addError(LexDiag.at(fileName, tagTok.line, tagTok.col,
+                            "unsupported struct tag: a contract field's tag must be written in backquotes"));
+                    } else if (check(Tok.BACKTICK_STRING)) {
                         Token tagTok = advance();
                         java.util.regex.Matcher runarTag = RUNAR_TAG.matcher(tagTok.value);
-                        if (runarTag.find()) {
+                        boolean known = runarTag.matches();
+                        // `runar:""` spells a mutable field.
+                        if (known && !runarTag.group(1).isBlank()) {
                             for (String o : runarTag.group(1).split(",", -1)) {
                                 String option = o.trim();
                                 if (option.equals("readonly")) readonly = true;
-                                if (option.equals("embedAlways")) embedAlways = true;
+                                else if (option.equals("embedAlways")) embedAlways = true;
+                                else known = false;
                             }
+                        }
+                        if (!known) {
+                            addError(LexDiag.at(fileName, tagTok.line, tagTok.col, "unsupported struct tag `" + tagTok.value
+                                + "` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)"));
                         }
                     }
 
@@ -1734,9 +1897,71 @@ public final class GoParser {
             skipSemicolons();
         }
 
-        void skipToSemicolonOrBrace() {
-            while (!check(Tok.SEMICOLON) && !check(Tok.LBRACE) && !check(Tok.EOF)) advance();
-            skipSemicolons();
+        /**
+         * F-0256: consume the rest of one package-scope {@code const} /
+         * {@code var} / non-contract {@code type} declaration ({@code first}
+         * is its keyword), up to a {@code ;} or a line break where Go inserts
+         * one. A declaration that starts inside it means that it is
+         * unfinished: that is refused, or the declaration would vanish with it.
+         */
+        void skipIgnoredDecl(Token first) {
+            Token prev = first;
+            int depth = 0;
+            while (true) {
+                Token t = peek();
+                boolean complete = prev != first && endsStatement(prev);
+                if (depth == 0 && complete && t.line > prev.line) return;
+                boolean closes = t.kind == Tok.RPAREN || t.kind == Tok.RBRACKET || t.kind == Tok.RBRACE;
+                if (t.kind == Tok.EOF || (depth == 0 && (closes || t.kind == Tok.SEMICOLON))) {
+                    if (depth > 0 || !complete) refuseUnfinishedDecl(first);
+                    return;
+                }
+                if (startsFuncDecl() || (depth == 0 && t.kind == Tok.IDENT
+                    && List.of("type", "const", "var", "import", "package").contains(t.value))) {
+                    refuseUnfinishedDecl(first);
+                    return;
+                }
+                if (t.kind == Tok.LPAREN || t.kind == Tok.LBRACKET || t.kind == Tok.LBRACE) depth++;
+                else if (closes) depth--;
+                prev = advance();
+            }
+        }
+
+        /** F-0256: at {@code func Name} or {@code func (...) Name(}, which only a declaration has. */
+        private boolean startsFuncDecl() {
+            if (!checkIdent("func")) return false;
+            int i = pos + 1;
+            if (i < tokens.size() && tokens.get(i).kind == Tok.LPAREN) {
+                int depth = 0;
+                do {
+                    if (i >= tokens.size() || tokens.get(i).kind == Tok.EOF) return false;
+                    if (tokens.get(i).kind == Tok.LPAREN) depth++;
+                    else if (tokens.get(i).kind == Tok.RPAREN) depth--;
+                    i++;
+                } while (depth > 0);
+                return isNameAt(i) && i + 1 < tokens.size() && tokens.get(i + 1).kind == Tok.LPAREN;
+            }
+            return isNameAt(i);
+        }
+
+        private void refuseUnfinishedDecl(Token first) {
+            Token t = peek();
+            addError(LexDiag.at(fileName, t.line, t.col, "unexpected " + (t.kind == Tok.EOF ? "end of file" : t.value)
+                + " in the " + first.value + " declaration at line " + first.line));
+        }
+
+        /**
+         * F-0256: the current token begins no top-level declaration. Report
+         * it, as go/parser does, and resume at the next one. It used to be
+         * skipped, so a stray {@code }} ended a method early and the
+         * statements after it, a signature check included, vanished.
+         */
+        void refuseNonDeclaration() {
+            Token t = peek();
+            addError(LexDiag.at(fileName, t.line, t.col, "expected declaration, found " + t.value));
+            do {
+                advance();
+            } while (!check(Tok.EOF) && !checkIdent("func") && !checkIdent("type") && !checkIdent("const") && !checkIdent("var"));
         }
 
         // -- Block / statements ------------------------------------------
@@ -1938,6 +2163,7 @@ public final class GoParser {
 
         Statement parseExprStatement(SourceLocation loc, boolean consumeSemis) {
             Token targetTok = peek();
+            int targetPos = pos;
             Expression expr = parseExpression();
             if (expr == null) {
                 advance();
@@ -1947,6 +2173,13 @@ public final class GoParser {
 
             // Short variable declaration: name := expr
             if (match(Tok.COLONEQ)) {
+                // F-0718: only a name may stand on the left. `c.Count := x`
+                // became a declaration with an empty name, dropping the state
+                // write.
+                if (pos - 1 != targetPos + 1 || targetTok.kind != Tok.IDENT) {
+                    addError(LexDiag.at(fileName, targetTok.line, targetTok.col,
+                        "the left side of := must be an identifier"));
+                }
                 Expression init = parseExpression();
                 String name = "";
                 if (expr instanceof Identifier id) {
@@ -2417,21 +2650,24 @@ public final class GoParser {
         // the same `array_literal` ANF node.
         Expression parseArrayOrCompositeLiteral() {
             int saved = pos;
-            expect(Tok.LBRACKET);
+            Token openTok = expect(Tok.LBRACKET);
             boolean composite = false;
             if (check(Tok.NUMBER) || check(Tok.RBRACKET)) {
-                if (check(Tok.NUMBER)) advance();
+                List<BigInteger> dims = new ArrayList<>();
+                dims.add(takeArrayDim());
                 if (check(Tok.RBRACKET)) {
                     advance(); // consume ']'
                     // Multi-dim arrays: consume additional `[N]` dims.
                     while (check(Tok.LBRACKET)) {
                         int dimSaved = pos;
                         advance();
-                        if (check(Tok.NUMBER)) advance();
+                        BigInteger dim = takeArrayDim();
                         if (!check(Tok.RBRACKET)) { pos = dimSaved; break; }
                         advance();
+                        dims.add(dim);
                     }
                     // Consume element type: `*T`, `T`, or `runar.T`.
+                    int elemStart = pos;
                     if (check(Tok.STAR)) advance();
                     if (check(Tok.IDENT)) {
                         advance();
@@ -2443,7 +2679,17 @@ public final class GoParser {
                     }
                     if (check(Tok.LBRACE)) {
                         composite = true;
-                        return parseBraceLiteral();
+                        StringBuilder elem = new StringBuilder();
+                        for (int i = elemStart; i < pos; i++) elem.append(tokens.get(i).value);
+                        String spelled = elem.toString();
+                        ArrayLiteralExpr lit = parseBraceLiteral();
+                        // Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+                        String bare = spelled.startsWith("runar.") ? spelled.substring(6) : spelled;
+                        String problem = GO_TYPE_MAP.containsKey(bare) || GO_NATIVE_TYPE_MAP.containsKey(spelled)
+                            ? goArrayLiteralMismatch(lit, dims)
+                            : goArrayLiteralElementTypeMessage(spelled);
+                        if (problem != null) addError(LexDiag.at(fileName, openTok.line, openTok.col, problem));
+                        return lit;
                     }
                 }
             }
@@ -2462,9 +2708,14 @@ public final class GoParser {
             return new ArrayLiteralExpr(elements);
         }
 
+        // The length in a composite literal's `[N]`, consumed; null for `[]`.
+        private BigInteger takeArrayDim() {
+            return check(Tok.NUMBER) ? ((BigIntLiteral) parseNumberLiteral(advance().value)).value() : null;
+        }
+
         // Parse `{e, e, …}` — the body of a Go composite literal. Nested
         // braces recurse for multi-dim arrays.
-        Expression parseBraceLiteral() {
+        ArrayLiteralExpr parseBraceLiteral() {
             expect(Tok.LBRACE);
             List<Expression> elements = new ArrayList<>();
             while (!check(Tok.RBRACE) && !check(Tok.EOF)) {

@@ -6,6 +6,8 @@ Direct port of ``compilers/go/frontend/typecheck.go``.
 
 from __future__ import annotations
 
+import itertools
+
 from dataclasses import dataclass, field
 
 from runar_compiler.frontend.ast_nodes import (
@@ -48,8 +50,10 @@ from runar_compiler.frontend.continuation_rules import (
     continuation_verdict,
     dead_state_write_message,
     dropped_continuation_message,
+    unbound_output_message,
 )
 from runar_compiler.frontend.locktime_domain import (
+    _lowers_as_intrinsic,
     compares_current_block_height_to_timestamp,
     contract_reads_locktime,
     current_block_height_timestamp_message,
@@ -779,27 +783,60 @@ def is_byte_family(t: str) -> bool:
 # Type environment
 # ---------------------------------------------------------------------------
 
+# A pass types the locals assigned so far, so only a copy that comes before
+# the assignment costs another. The cap keeps checking linear in source size.
+_MAX_TYPING_PASSES = 16
+
+
 class _TypeEnv:
     """Scoped type environment with push/pop semantics."""
 
-    def __init__(self) -> None:
+    def __init__(self, learned: dict[int, str] | None = None) -> None:
         self._scopes: list[dict[str, str]] = [{}]
+        # Per scope: the empty-array declarations, by ordinal in the body.
+        self._ordinals: list[dict[str, int]] = [{}]
+        self._next_ordinal = 0
+        # The type a later assignment gave each ordinal.
+        self.learned: dict[int, str] = {} if learned is None else learned
+
+    def declare(self, name: str, init_type: str) -> None:
+        """A declaration with no annotation. An empty array takes the type an
+        earlier pass saw assigned to it. Every declaration takes an ordinal, so
+        that what one initializer types as does not renumber the others."""
+        ordinal = self._next_ordinal
+        self._next_ordinal += 1
+        if init_type != "<unknown>[]":
+            self.define(name, init_type)
+            return
+        self.define(name, self.learned.get(ordinal, init_type))
+        self._ordinals[-1][name] = ordinal
 
     def push_scope(self) -> None:
         self._scopes.append({})
+        self._ordinals.append({})
 
     def pop_scope(self) -> None:
         if self._scopes:
             self._scopes.pop()
+            self._ordinals.pop()
 
     def define(self, name: str, typ: str) -> None:
         self._scopes[-1][name] = typ
+        self._ordinals[-1].pop(name, None)
 
     def lookup(self, name: str) -> tuple[str, bool]:
         for scope in reversed(self._scopes):
             if name in scope:
                 return scope[name], True
         return "", False
+
+    def update(self, name: str, typ: str) -> None:
+        """Retype ``name`` in the scope that binds it."""
+        i = self.scope_index_of(name)
+        if i >= 0:
+            self._scopes[i][name] = typ
+            if name in self._ordinals[i]:
+                self.learned[self._ordinals[i][name]] = typ
 
     def scope_index_of(self, name: str) -> int:
         """Index of the innermost scope binding ``name``, or -1 if none does."""
@@ -894,6 +931,20 @@ def _consumed_param_summary(
                 summary[method.name] = consumed
                 changed = True
     return summary
+
+
+def _bare_this_as_property(expr: Expression) -> Expression:
+    """F-0254: a member read of the name ``this`` as the property access it
+    denotes. On surfaces whose receiver is spelled differently, a scalar
+    ``this.x`` is a MemberExpr, yet lowering reads the same property, so the
+    affine rule must see one origin for both spellings."""
+    if (
+        isinstance(expr, MemberExpr)
+        and isinstance(expr.object, Identifier)
+        and expr.object.name == "this"
+    ):
+        return PropertyAccessExpr(property=expr.property)
+    return expr
 
 
 class _TypeChecker:
@@ -1022,23 +1073,22 @@ class _TypeChecker:
         An index chain is an element only while it stays inside the root
         property's declared FixedArray nesting: ``this.arr[i][0n] = v`` on a
         1-D ``arr`` indexes a bigint, which is not an lvalue, and was lowered
-        as a read the same way. Refused here when the root is a FixedArray
-        property; any other index root keeps the validator's N-002
-        diagnostic."""
+        as a read the same way. A byte ``b[i]`` of a ByteString is not an
+        lvalue either (F-1420). For ``=`` and ``op=`` the validator refuses
+        every root that is not a FixedArray property first (N-002); ``++`` and
+        ``--`` are refused here."""
         if isinstance(target, IndexAccessExpr):
             depth = 0
             root = target
             while isinstance(root, IndexAccessExpr):
                 depth += 1
                 root = root.object
-            if not isinstance(root, PropertyAccessExpr):
-                return
-            typ = self.prop_types.get(root.property, "")
+            typ = self.prop_types.get(root.property, "") if isinstance(root, PropertyAccessExpr) else ""
             nesting = 0
             while typ.endswith("[]"):
                 nesting += 1
                 typ = typ[:-2]
-            if nesting > 0 and depth > nesting:
+            if nesting == 0 or depth > nesting:
                 self._add_error(INVALID_ASSIGNMENT_TARGET)
             return
         if isinstance(target, (Identifier, PropertyAccessExpr)):
@@ -1136,21 +1186,44 @@ class _TypeChecker:
         return self._side_effects.get(name) or MethodEffects()
 
     def check_method(self, method: MethodNode) -> None:
-        env = _TypeEnv()
         self._current_method = method
 
         # Set current method location for diagnostics
         self._current_method_loc = method.source_location
 
-        # Reset affine tracking
-        self.consumed_values = {}
-        self.affine_aliases = {}
+        # `let p = []` takes its element type from a later assignment. A use may
+        # come before that assignment in the text and after it at run time (a loop),
+        # so the body is checked again with the types the pass learned, until it
+        # learns none. Loops are not re-checked on their own: that is exponential
+        # in their nesting depth.
+        learned: dict[int, str] = {}
+        error_count = len(self.errors)
+        sink_count = len(self._return_type_sink or [])
+        for typing_pass in itertools.count(1):
+            known = len(learned)
+            env = _TypeEnv(learned)
 
-        for param in method.params:
-            env.define(param.name, _type_node_to_string(param.type))
+            # Reset affine tracking
+            self.consumed_values = {}
+            self.affine_aliases = {}
 
-        self._current_return_types = []
-        self._check_statements(method.body, env)
+            for param in method.params:
+                env.define(param.name, _type_node_to_string(param.type))
+
+            self._current_return_types = []
+            self._check_statements(method.body, env)
+            if len(learned) == known:
+                break
+            if typing_pass == _MAX_TYPING_PASSES:
+                self.errors.append(Diagnostic(
+                    message=f"Method '{method.name}': too many empty arrays are copied before they are assigned; assign each before it is copied",
+                    severity=Severity.ERROR,
+                    loc=method.source_location,
+                ))
+                break
+            del self.errors[error_count:]
+            if self._return_type_sink is not None:
+                del self._return_type_sink[sink_count:]
 
         # D12 FE-F4: an undeclared private return type is inferred by unifying
         # the returned values. Values that do not unify used to be typed by
@@ -1278,6 +1351,9 @@ class _TypeChecker:
             # continuation_rules.py).
             if continuation == "dead-write":
                 self._add_error(dead_state_write_message(method.name))
+            # F-0163: an output that names no input (see continuation_rules.py).
+            if continuation == "unbound-output":
+                self._add_error(unbound_output_message(method.name))
 
         # D26: a lower-bound locktime gate needs an asserted domain pin on its
         # path (locktime_domain.py), in stateless and stateful contracts alike.
@@ -1289,6 +1365,14 @@ class _TypeChecker:
             and has_unpinned_locktime_gate(self.contract, method)
         ):
             self._add_error(locktime_domain_message(method.name))
+        # A bare super(...) is the base-constructor call in every lowerer, so a
+        # method of that name never ran and its assert was dropped. Refused here,
+        # not in the validator, so that D26 above is still reported with it.
+        if method.name == "super":
+            self._add_error(
+                "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run "
+                "the method, so the checks in it would be dropped. Rename the method"
+            )
         # currentBlockHeight() pins itself below 500000000, so a timestamp-
         # domain lower bound on it can never pass (locktime_domain.py).
         if compares_current_block_height_to_timestamp(method):
@@ -1316,7 +1400,7 @@ class _TypeChecker:
                 env.define(stmt.name, declared_type)
                 decl_type = declared_type
             else:
-                env.define(stmt.name, init_type)
+                env.declare(stmt.name, init_type)
                 decl_type = init_type
             # Record affine alias when the new local is affine-typed
             # and its initializer is itself an affine origin
@@ -1351,6 +1435,10 @@ class _TypeChecker:
                 self._add_error(
                     f"type '{value_type}' is not assignable to type '{target_type}'"
                 )
+            # `let p = []` has no element type until an array is assigned to it.
+            if (isinstance(stmt.target, Identifier) and target_type == "<unknown>[]"
+                    and value_type != "<unknown>[]" and value_type.endswith("[]")):
+                env.update(stmt.target.name, value_type)
 
         elif isinstance(stmt, IfStmt):
             cond_type = self._infer_expr_type(stmt.condition, env)
@@ -1572,6 +1660,13 @@ class _TypeChecker:
                 self._add_error(f"array index must be bigint, got '{index_type}'")
             if obj_type.endswith("[]"):
                 return obj_type[:-2]
+            # F-1420: `b[i]` is the unsigned value of the byte at `i`.
+            if is_byte_family(obj_type):
+                return "bigint"
+            # Only a ByteString and a FixedArray have elements: `n[0n]` split
+            # the bytes of a number, and `this[0]` those of an empty placeholder.
+            if obj_type != "<unknown>":
+                self._add_error(f"Cannot index a value of type '{obj_type}'")
             return "<unknown>"
 
         if isinstance(expr, IncrementExpr):
@@ -1774,6 +1869,11 @@ class _TypeChecker:
     def _check_call_expr(self, e: CallExpr, env: _TypeEnv) -> str:
         # super() call
         if isinstance(e.callee, Identifier) and e.callee.name == "super":
+            if self._current_method is not None:
+                self._add_error(
+                    f"super() is only valid in a constructor; method '{self._current_method.name}' calls it. In a method its "
+                    "arguments would be evaluated and dropped. Remove the call"
+                )
             for arg in e.args:
                 self._infer_expr_type(arg, env)
             return "void"
@@ -1793,6 +1893,23 @@ class _TypeChecker:
                 if e.asm_return_type:
                     return e.asm_return_type
                 return "void"
+            # F-0029: a bare call that lowering would hand to a private method named
+            # exactly like a built-in (same argument count, not an intrinsic
+            # lowering takes first) would replace the built-in, so refuse it. A count
+            # mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+            # own method and stays legal.
+            if (
+                (name in BUILTIN_FUNCTIONS or name in GO_ONLY_BUILTINS)
+                and any(
+                    m.visibility == "private" and m.name == name and len(m.params) == len(e.args)
+                    for m in self.contract.methods
+                )
+                and not _lowers_as_intrinsic(name, e.args)
+            ):
+                self._add_error(
+                    f"Private method '{name}' is named like a built-in function, "
+                    f"so the call to '{name}' is ambiguous; rename the method."
+                )
             if name in BUILTIN_FUNCTIONS:
                 return self._check_call_args(name, BUILTIN_FUNCTIONS[name], e.args, env)
             # Check if it's a known contract method
@@ -2077,6 +2194,9 @@ class _TypeChecker:
                     )
             if len(args) >= 2:
                 self._infer_expr_type(args[1], env)
+                # F-0484: the message is not compiled, so a check written here would be lost.
+                if not isinstance(args[1], ByteStringLiteral):
+                    self._add_error("assert() message must be a string literal")
             return sig.return_type
 
         # checkMultiSig special case (Sig[] / PubKey[] arrays). Only
@@ -2340,6 +2460,7 @@ class _TypeChecker:
         """Resolve the canonical affine origin for an expression.
         Identifiers consult the alias map; property accesses use a
         ``prop:<name>`` namespace."""
+        expr = _bare_this_as_property(expr)
         if isinstance(expr, Identifier):
             # Reached only for an identifier with no recorded alias (F-0129:
             # aliased identifiers resolve through _affine_origins_of_expr).
@@ -2361,6 +2482,7 @@ class _TypeChecker:
 
         Anything else carries none. Mirrors affineOriginsOfExpr in the TS
         reference 03-typecheck.ts."""
+        expr = _bare_this_as_property(expr)
         if isinstance(expr, Identifier):
             if expr.name in self.affine_aliases:
                 return list(self.affine_aliases[expr.name])

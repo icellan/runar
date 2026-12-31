@@ -118,12 +118,19 @@ func TestRollupGroth16WAMSM_AdvanceState_NegativeTamper(t *testing.T) {
 				t.Fatalf("not a node rejection: %v", bad)
 			}
 			t.Logf("tamper PublicInputs[%d] rejected as expected: %v", i, err)
+
+			// Control: the untampered witness advances the same contract.
+			if _, _, err := contract.Call("advanceState", args, provider, signer, &runar.CallOptions{
+				Groth16WAWitness: loadSP1V6MSMWitness(t),
+			}); err != nil {
+				t.Fatalf("control: the untampered witness must be accepted: %v", err)
+			}
 		})
 	}
 }
 
 // sp1V6ProgramVKeyHash returns public input 0 of the SP1 v6.0.0 fixture, the
-// program verifying-key hash RollupGroth16WAMSM pins in its body.
+// program verifying-key hash RollupGroth16WAMSM checks in its body.
 func sp1V6ProgramVKeyHash(t *testing.T) *big.Int {
 	t.Helper()
 	pubs, err := bn254witness.LoadSP1PublicInputs(sp1V6FixturePath(t, "groth16_public_inputs.txt"))

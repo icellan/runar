@@ -110,10 +110,11 @@ test "N-095: --emit-ir writes syntheticArrayChain on every expanded leaf" {
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, ir, .{});
     defer parsed.deinit();
     const props = parsed.value.object.get("properties").?.array;
-    try std.testing.expectEqual(@as(usize, 4), props.items.len);
+    // The fifth property is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+    try std.testing.expectEqual(@as(usize, 5), props.items.len);
 
     const want = [_][2]i64{ .{ 0, 0 }, .{ 0, 1 }, .{ 1, 0 }, .{ 1, 1 } };
-    for (props.items, 0..) |prop, i| {
+    for (props.items[0..4], 0..) |prop, i| {
         const chain = prop.object.get("syntheticArrayChain").?.array;
         try std.testing.expectEqual(@as(usize, 2), chain.items.len);
         try std.testing.expectEqualStrings("grid", chain.items[0].object.get("base").?.string);
@@ -171,8 +172,8 @@ test "N-095: Zig's own ANF replayed through compile-ir still regroups" {
     const program = try json_ir.parseANFProgram(allocator, ir);
 
     // The loader must recover the chain, not silently drop it.
-    try std.testing.expectEqual(@as(usize, 4), program.properties.len);
-    for (program.properties) |p| {
+    try std.testing.expectEqual(@as(usize, 5), program.properties.len);
+    for (program.properties[0..4]) |p| {
         const chain = p.synthetic_array_chain orelse return error.ChainLostOnLoad;
         try std.testing.expectEqual(@as(usize, 2), chain.len);
         try std.testing.expectEqualStrings("grid", chain[0].base);

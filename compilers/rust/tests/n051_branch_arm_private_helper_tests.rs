@@ -153,7 +153,7 @@ fn seven_tier_script_for_branch_arm_private_helper() {
             "if-statement-arm",
             IF_STATEMENT_ARM_BODY,
             // N-216 (2026-10-21): re-pinned; the branch-reconcile rolls now fold (`<k> OP_ROLL` -> OP_SWAP / OP_ROT), opcode diff is folds only, -1 B per fold.
-            "007800a0637c8b767676537a757777670076537a7577687c7500a2",
+            "007800a0637c8b7677670076537a7577687c7500a2",
         ),
         (
             "if-statement-arm-no-helper",

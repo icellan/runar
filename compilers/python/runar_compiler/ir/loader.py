@@ -157,8 +157,8 @@ def validate_program(program: ANFProgram) -> None:
     order. The size and nesting bounds are not run: they guard the JSON
     decoder, which the object path never enters.
     """
-    # The --emit-ir serializer, not compiler._serialize_anf_program (the
-    # artifact's copy), which omits array_literal ``elements``.
+    # The --emit-ir serializer, not compiler._serialize_anf_program, the
+    # artifact's copy.
     from runar_compiler.__main__ import _anf_to_camel_dict
 
     from .input_limits import IRFloatValueError, reject_json_constant, reject_json_float
@@ -320,7 +320,7 @@ def _assert_no_reserved_ir_names(program: ANFProgram) -> None:
                     check(r, False)
                 if k == "assert":
                     check(v.raw_value, False)
-                for lst in (v.args, v.state_values, v.elements):
+                for lst in (v.args, v.state_values, v.elements, v.results):
                     for r in lst or []:
                         check(r, False)
             walk(v.body)
@@ -510,6 +510,14 @@ _VARIABLE_ARITY: dict[str, tuple[int, ...]] = {
     "extractPrevOutputScript": (2, 3),
 }
 
+# F-0410: calls the compiler itself emits. They are absent from the signature
+# table because no source program may spell them.
+_INTRINSIC_ARITY: dict[str, tuple[int, ...]] = {
+    "__array_access": (2,),
+    "computeStateOutput": (3,),
+    "computeStateOutputHash": (2,),
+}
+
 
 def _merkle_poseidon2_arity_ok(got: int) -> tuple[bool, str]:
     """merkleRootPoseidon2KB takes 8 leaf + 8 per level + index + depth."""
@@ -526,6 +534,8 @@ def _allowed_arity(name: str):
 
     if name in _VARIABLE_ARITY:
         return _VARIABLE_ARITY[name]
+    if name in _INTRINSIC_ARITY:
+        return _INTRINSIC_ARITY[name]
     sig = BUILTIN_FUNCTIONS.get(name)
     if sig is None:
         return None

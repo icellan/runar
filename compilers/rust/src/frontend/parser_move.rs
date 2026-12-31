@@ -7,7 +7,7 @@
 //!
 //! ```move
 //! module p2pkh {
-//!     struct P2PKH has SmartContract {
+//!     struct P2PKH {
 //!         pub_key_hash: Addr,  // readonly by default in SmartContract
 //!     }
 //!
@@ -20,7 +20,8 @@
 //!
 //! Key mappings:
 //! - `module` wraps the contract
-//! - `struct Name has SmartContract/StatefulSmartContract` defines the contract
+//! - `struct Name` defines the contract; after `has`, `StatefulSmartContract`
+//!   names the base class and abilities are skipped
 //! - `public fun` / `fun` for method visibility
 //! - `assert!(x)` -> assert(x)
 //! - `assert_eq!(a, b)` -> assert(a === b)
@@ -33,7 +34,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -578,6 +579,10 @@ struct MoveParser<'a> {
     file: &'a str,
     errors: &'a mut Vec<Diagnostic>,
     struct_name: String,
+    /// F-0455: a function takes the contract receiver by `&mut`.
+    has_mut_receiver: bool,
+    /// `struct C has StatefulSmartContract` (F-0455).
+    names_stateful: bool,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: super::identifier_collision::DeclaredIdents,
     /// F-213 measure (A): parse nesting.
@@ -598,6 +603,8 @@ impl<'a> MoveParser<'a> {
             file,
             errors,
             struct_name: String::new(),
+            has_mut_receiver: false,
+            names_stateful: false,
             idents: Default::default(),
             nest: NestingCounter::new(),
         }
@@ -714,16 +721,14 @@ impl<'a> MoveParser<'a> {
         // SmartContract / StatefulSmartContract structurally as before.
         let mut is_unsafe = false;
 
-        // Skip until 'module'
+        // Skip until 'module'. F-0424: only `unsafe` may stand there.
+        let mut outside: Option<SourceLocation> = None;
         while *self.peek() != Token::Module && *self.peek() != Token::Eof {
-            // Also allow struct at top level without module wrapper
-            if *self.peek() == Token::Struct || *self.peek() == Token::Resource || *self.peek() == Token::Public {
-                let loc = self.loc();
-                return self.parse_top_level_without_module(is_unsafe, loc);
-            }
             // `unsafe` immediately before `module` marks an UnsafeSmartContract.
             if matches!(self.peek(), Token::Ident(n) if n == "unsafe") {
                 is_unsafe = true;
+            } else if outside.is_none() {
+                outside = Some(self.loc());
             }
             self.advance();
         }
@@ -733,6 +738,9 @@ impl<'a> MoveParser<'a> {
             return None;
         }
 
+        if outside.is_some() {
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, outside));
+        }
         let module_loc = self.loc();
         self.advance(); // consume 'module'
         let module_name = self.expect_ident();
@@ -748,12 +756,12 @@ impl<'a> MoveParser<'a> {
         let result = self.parse_module_body(is_unsafe, Some(module_name), module_loc);
 
         self.expect(&Token::RBrace);
+        if *self.peek() != Token::Eof {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, Some(loc)));
+        }
 
         result
-    }
-
-    fn parse_top_level_without_module(&mut self, is_unsafe: bool, loc: SourceLocation) -> Option<ContractNode> {
-        self.parse_module_body(is_unsafe, None, loc)
     }
 
     /// `module_loc` is the `module` keyword; N-490 anchors the synthesized
@@ -770,6 +778,8 @@ impl<'a> MoveParser<'a> {
         let mut properties: Vec<PropertyNode> = Vec::new();
         let mut methods: Vec<MethodNode> = Vec::new();
         let mut is_resource = false;
+        let mut saw_struct = false;
+        let mut unknown_end = usize::MAX; // where the last run of unknown tokens ended
 
         // Skip use declarations first
         while *self.peek() == Token::Use {
@@ -788,6 +798,12 @@ impl<'a> MoveParser<'a> {
             let item_loc = self.loc();
             if !attrs.is_empty() && !matches!(self.peek(), Token::Public | Token::Fun) {
                 self.report_lost_attributes(&attrs);
+            }
+            if matches!(self.peek(), Token::Resource | Token::Struct) {
+                if saw_struct {
+                    self.errors.push(Diagnostic::error(MOVE_SECOND_STRUCT, Some(item_loc.clone())));
+                }
+                saw_struct = true;
             }
             match self.peek().clone() {
                 Token::Use => {
@@ -808,12 +824,9 @@ impl<'a> MoveParser<'a> {
                         ctor_loc = Some(if *self.peek() == Token::Struct { self.loc() } else { resource_loc });
                     }
                     if *self.peek() == Token::Struct {
-                        let (name, pc, props) = self.parse_struct();
+                        let (name, props) = self.parse_struct();
                         contract_name = Some(name.clone());
                         self.struct_name = name;
-                        if !is_unsafe {
-                            parent_class = pc;
-                        }
                         properties = props;
                     } else {
                         self.errors.push(Diagnostic::error(format!(
@@ -826,12 +839,9 @@ impl<'a> MoveParser<'a> {
                     if ctor_loc.is_none() {
                         ctor_loc = Some(self.loc());
                     }
-                    let (name, pc, props) = self.parse_struct();
+                    let (name, props) = self.parse_struct();
                     contract_name = Some(name.clone());
                     self.struct_name = name;
-                    if !is_unsafe {
-                        parent_class = pc;
-                    }
                     properties = props;
                 }
                 Token::Public => {
@@ -851,7 +861,12 @@ impl<'a> MoveParser<'a> {
                     methods.push(self.parse_fun(Visibility::Private, &attrs, item_loc));
                 }
                 _ => {
+                    // F-0424: one error for a run of unknown tokens.
+                    if self.pos != unknown_end {
+                        self.errors.push(Diagnostic::error(MOVE_UNKNOWN_ITEM, Some(item_loc)));
+                    }
                     self.advance();
+                    unknown_end = self.pos;
                 }
             }
         }
@@ -878,11 +893,11 @@ impl<'a> MoveParser<'a> {
             }
         };
 
-        // If struct was marked as "resource" or has mutable fields, it's
-        // stateful — UNLESS the module is marked `unsafe`, in which case it
+        // If struct was marked as "resource", has mutable fields or is taken
+        // by a function as `contract: &mut Name`, it's stateful — UNLESS the module is marked `unsafe`, in which case it
         // stays an UnsafeSmartContract regardless of structural shape.
         if !is_unsafe {
-            if is_resource {
+            if is_resource || self.has_mut_receiver || self.names_stateful {
                 parent_class = "StatefulSmartContract".to_string();
             } else {
                 let has_mutable = properties.iter().any(|p| !p.readonly);
@@ -920,17 +935,21 @@ impl<'a> MoveParser<'a> {
     // Struct
     // -----------------------------------------------------------------------
 
-    fn parse_struct(&mut self) -> (String, String, Vec<PropertyNode>) {
+    fn parse_struct(&mut self) -> (String, Vec<PropertyNode>) {
         self.advance(); // consume 'struct'
         let name = self.expect_ident();
 
-        // 'has' BaseClass
-        let parent_class = if *self.peek() == Token::Has {
+        // `has key, store`: the abilities are skipped. `StatefulSmartContract`
+        // among them names the base class (F-0455).
+        if *self.peek() == Token::Has {
             self.advance();
-            self.expect_ident()
-        } else {
-            "SmartContract".to_string()
-        };
+            while !matches!(self.peek(), Token::LBrace | Token::Eof) {
+                if matches!(self.peek(), Token::Ident(n) if n == "StatefulSmartContract") {
+                    self.names_stateful = true;
+                }
+                self.advance();
+            }
+        }
 
         self.expect(&Token::LBrace);
 
@@ -945,7 +964,7 @@ impl<'a> MoveParser<'a> {
         }
         self.expect(&Token::RBrace);
 
-        (name, parent_class, properties)
+        (name, properties)
     }
 
     fn parse_struct_field(&mut self) -> PropertyNode {
@@ -1235,9 +1254,18 @@ impl<'a> MoveParser<'a> {
 
     fn parse_one_param(&mut self) -> ParamNode {
         // Move style: name: Type
+        let loc = self.loc();
         let raw_name = self.expect_ident();
         self.expect(&Token::Colon);
+        let is_mut = *self.peek() == Token::Amp && self.tokens.get(self.pos + 1) == Some(&Token::Mut);
         let param_type = self.parse_type();
+        if is_mut {
+            if raw_name == "self" || raw_name == "contract" {
+                self.has_mut_receiver = true;
+            } else {
+                self.errors.push(Diagnostic::error(MOVE_MUT_PARAM, Some(loc)));
+            }
+        }
         let name = map_builtin_name(&raw_name);
         // The receiver (`self` / `contract`) is not a parameter (F-017).
         if raw_name != "self" && raw_name != "contract" {
@@ -1469,11 +1497,7 @@ impl<'a> MoveParser<'a> {
                 operand: Box::new(self.convert_self_to_this(*operand)),
                 prefix,
             },
-            // Rename `self` identifier to `this`
-            Expression::Identifier { ref name, .. } if name == "self" => Expression::Identifier {
-                name: "this".to_string(),
-                source_location: None,
-            },
+            // F-0466: a bare `self` is not a value; it stays an undefined name.
             other => other,
         }
     }
@@ -1520,7 +1544,10 @@ impl<'a> MoveParser<'a> {
         // Skip optional error code: assert!(expr, error_code)
         if *self.peek() == Token::Comma {
             self.advance();
-            let _error_code = self.parse_expression();
+            let loc = self.loc();
+            if !matches!(self.parse_expression(), Expression::BigIntLiteral { .. }) {
+                self.errors.push(Diagnostic::error(MOVE_ASSERT_CODE, Some(loc)));
+            }
         }
         self.expect(&Token::RParen);
         self.expect(&Token::Semicolon);
@@ -1546,6 +1573,12 @@ impl<'a> MoveParser<'a> {
         self.expect(&Token::Comma);
         let right = self.parse_expression();
         let right = self.convert_self_to_this(right);
+        if *self.peek() == Token::Comma {
+            self.advance();
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(MOVE_ASSERT_EQ_CODE, Some(loc)));
+            self.parse_expression();
+        }
         self.expect(&Token::RParen);
         self.expect(&Token::Semicolon);
 
@@ -2581,6 +2614,27 @@ module test {
                 }
             }
         }
+    }
+
+    /// F-0466: a bare `self` is not a value. This tier renamed it to `this`,
+    /// so `let y = self;` type-checked; the other tiers refuse it.
+    #[test]
+    fn f0466_bare_self_is_not_the_contract() {
+        let source = r#"
+module P {
+    use runar::types::{Int};
+    resource struct P { count: &mut bigint, }
+    public fun go(contract: &mut P, x: bigint) { let y = self; contract.count = x; }
+}
+"#;
+        let result = parse_move(source, Some("P.runar.move"));
+        assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+        let checked = crate::frontend::typecheck::typecheck(&result.contract.unwrap());
+        assert!(
+            checked.errors.iter().any(|e| e.message.contains("'self'")),
+            "errors: {:?}",
+            checked.errors
+        );
     }
 
     #[test]

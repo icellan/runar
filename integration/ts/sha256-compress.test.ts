@@ -3,7 +3,7 @@
  * on a real regtest node.
  *
  * Each test compiles a minimal stateless contract, deploys on regtest, and spends
- * via contract.call(). The compiled script is ~74KB (64 rounds × ~1000 ops each),
+ * via contract.call(). The compiled script is ~23KB (64 rounds × ~330 ops each),
  * validated by a real BSV node, not just the SDK interpreter.
  *
  * Tests include:
@@ -17,7 +17,7 @@ import { describe, it, expect } from 'vitest';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 import { createHash } from 'crypto';
 
 // ---- SHA-256 constants and helpers ----
@@ -313,15 +313,21 @@ class Sha256RejectWrong extends SmartContract {
     const wrongExpected = '0000000000000000000000000000000000000000000000000000000000000000';
 
     const artifact = compileSource(source, 'Sha256RejectWrong.runar.ts');
-    const contract = new RunarContract(artifact, [wrongExpected]);
 
     const provider = createProvider();
     const { signer } = await createFundedWallet(provider);
 
-    await contract.deploy(provider, signer, { satoshis: 500000 });
+    // The expected value is a constructor argument, so each spend deploys its own contract.
+    const deploy = async (expected: string) => {
+      const contract = new RunarContract(artifact, [expected]);
+      await contract.deploy(provider, signer, { satoshis: 500000 });
+      return contract;
+    };
+    // SHA-256('abc'): the block above is its single padded block.
+    const rightExpected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 
     // Should fail: wrong expected hash
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: wrongExpected, good: rightExpected, deploy }, (_expected, contract) =>
       contract.call('verify', [SHA256_INIT, block], provider, signer),
     );
   });

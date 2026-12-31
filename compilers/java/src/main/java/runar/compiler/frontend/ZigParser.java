@@ -389,6 +389,7 @@ public final class ZigParser {
                         break;
                     }
                     if (source.charAt(pos) == '\\' && pos + 1 < n) {
+                        sb.append(source.charAt(pos)); // F-0426: an escape keeps its backslash (never read as a hex digit)
                         pos++;
                         col++;
                         sb.append(source.charAt(pos));
@@ -534,6 +535,8 @@ public final class ZigParser {
         ContractNode parseTopLevel() throws ParseException {
             skipRunarImport();
 
+            // F-0424: the import, one contract struct, and nothing else.
+            SourceLocation outside = null;
             while (current().kind != Kind.EOF) {
                 if (current().kind == Kind.PUB
                         && peekAhead(1).kind == Kind.CONST
@@ -541,12 +544,17 @@ public final class ZigParser {
                         && peekAhead(3).kind == Kind.ASSIGN) {
                     ContractNode c = tryParseContractDecl();
                     if (c != null) {
+                        if (outside == null && current().kind != Kind.EOF) outside = loc();
+                        if (outside != null) {
+                            errors.add(LexDiag.at(file, outside.line(), outside.column(), LexDiag.OUTSIDE_CONTRACT));
+                        }
                         if (!errors.isEmpty()) {
                             throw new ParseException(String.join("\n", errors));
                         }
                         return c;
                     }
                 }
+                if (outside == null) outside = loc();
                 advance();
             }
 
@@ -607,6 +615,7 @@ public final class ZigParser {
             ctorLoc = loc();
             expect(Kind.STRUCT, "struct");
             expect(Kind.LBRACE, "{");
+            boolean sawMarker = false;
 
             while (current().kind != Kind.RBRACE && current().kind != Kind.EOF) {
                 // pub const Contract = runar.SmartContract;
@@ -615,6 +624,7 @@ public final class ZigParser {
                         && peekAhead(2).kind == Kind.IDENT
                         && "Contract".equals(peekAhead(2).value)) {
                     parseContractMarker();
+                    sawMarker = true;
                     continue;
                 }
                 // pub fn name(...)
@@ -640,6 +650,9 @@ public final class ZigParser {
             }
             expect(Kind.RBRACE, "}");
             match(Kind.SEMICOLON);
+            if (!sawMarker) {
+                errors.add(LexDiag.at(file, ctorLoc.line(), ctorLoc.column(), LexDiag.ZIG_MISSING_CONTRACT_MARKER));
+            }
 
             // Determine which property names are mutated in any method body.
             Set<String> mutated = new HashSet<>();
@@ -830,6 +843,9 @@ public final class ZigParser {
                     if (!sighashSpecs.isEmpty()) {
                         errors.add(file + ":" + l.line() + ":" + l.column() + ": "
                             + SighashDirective.lostDirectiveMessage("@sighash"));
+                    }
+                    if (constructor != null) {
+                        errors.add(file + ":" + l.line() + ":" + l.column() + ": duplicate constructor");
                     }
                     constructor = parseConstructor(l, plr.params);
                     return null;
@@ -1307,6 +1323,23 @@ public final class ZigParser {
             return left;
         }
 
+        /**
+         * F-0296: Zig gives {@code &}, {@code ^} and {@code |} one
+         * left-associative level, so an operator that binds tighter here groups
+         * differently after one that binds looser. {@code at} is the first token
+         * of the operand just parsed.
+         */
+        void checkBitwiseMix(int at) {
+            Kind before = tokens.get(at - 1).kind;
+            Token t = current();
+            String expr;
+            if (before == Kind.PIPE && t.kind == Kind.CARET) expr = "a | b ^ c";
+            else if (before == Kind.PIPE && t.kind == Kind.AMP) expr = "a | b & c";
+            else if (before == Kind.CARET && t.kind == Kind.AMP) expr = "a ^ b & c";
+            else return;
+            errors.add(LexDiag.at(file, t.line, t.col, LexDiag.hostPrecedence(".runar.zig", "Zig", expr)));
+        }
+
         Expression parseBitwiseOr() {
             SourceLocation start = loc();
             Expression left = parseBitwiseXor();
@@ -1331,7 +1364,9 @@ public final class ZigParser {
 
         Expression parseBitwiseAnd() {
             SourceLocation start = loc();
+            int at = pos;
             Expression left = parseEquality();
+            checkBitwiseMix(at);
             while (current().kind == Kind.AMP) {
                 advance();
                 Expression right = parseEquality();

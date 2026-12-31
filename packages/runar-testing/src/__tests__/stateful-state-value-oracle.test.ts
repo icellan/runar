@@ -42,7 +42,7 @@ describe('stateful continuation-state value oracle (audit #4)', () => {
       signerKey: 'alice',
     });
     expect(r.vmAccepted, r.vmError).toBe(true);
-    expect(r.continuationState).toEqual({ count: 1n });
+    expect(r.continuationState).toEqual({ count: 1n, _spentOutpointHash: expect.any(String) });
   });
 
   it('a wrong transition is ACCEPTED by Spend but CAUGHT by the state-value check', async () => {
@@ -59,7 +59,7 @@ describe('stateful continuation-state value oracle (audit #4)', () => {
     // The independent state readback exposes it: on-chain state is count + 2, not
     // the intended count + 1. A harness checking only vmAccepted would ship this
     // contract's broken state machine — the audit #4 gap this oracle closes.
-    expect(r.continuationState).toEqual({ count: 2n });
+    expect(r.continuationState).toEqual({ count: 2n, _spentOutpointHash: expect.any(String) });
     expect(r.continuationState).not.toEqual({ count: 1n });
   });
 });

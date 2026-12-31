@@ -22,13 +22,20 @@
 //! What this test proves: the Rust SDK's `claim()` call on a
 //! zero-mutable-field StatefulSmartContract broadcasts a tx whose actual fee
 //! (computed from the REAL broadcast bytes this test parses itself: sum of
-//! known input satoshis minus sum of output satoshis) meets the 100 sat/KB
-//! floor `MockProvider`'s fee rate reports. It also relies on
-//! `MockProvider::broadcast`'s default-on `spend.validate()` check (see
-//! `provider.rs`) to prove the rebuilt unlock is still a VALID spend of the
-//! locking script — not just correctly sized.
+//! input satoshis, each input valued by the deploy tx output it spends, minus
+//! sum of output satoshis) meets the 100 sat/KB floor `MockProvider`'s fee
+//! rate reports.
 //!
-//! What this test does NOT prove: the same fix in TypeScript (already fixed,
+//! F-0978: this test used to assume that the second input was the seeded
+//! 100,000-sat coin. Deploy spends that coin and the call spends the deploy's
+//! CHANGE, so the fee it computed was thousands of sats too high and a call
+//! missing the N-227 rebuild still passed.
+//!
+//! What this test does NOT prove: that the rebuilt unlock is a VALID spend of
+//! the locking script. `bsv-sdk` refuses the covenant's OP_2MUL, so
+//! `MockProvider::broadcast` counts that input as `unvalidatable` and runs
+//! only the P2PKH funding input (asserted below); the Go port of this test
+//! runs both. It also does not prove the same fix in TypeScript (already fixed,
 //! N-085), Go, Python, Zig, Ruby or Java — each tier is a separate item
 //! slot. It also does not prove anything about continuation-bearing
 //! (non-empty `state_fields`) stateful calls, which already take the
@@ -65,14 +72,15 @@ fn artifact() -> RunarArtifact {
     serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap()
 }
 
-/// Minimal raw-tx hex parser: just enough to sum output satoshis and count
-/// inputs. Deliberately independent of the `bsv-sdk` crate's internal types
+/// Minimal raw-tx hex parser: just enough to read each input's outpoint and
+/// each output's satoshis. Deliberately independent of the `bsv-sdk` crate's internal types
 /// so this test does not depend on which fields that crate happens to expose
 /// publicly — it reads the standard non-segwit Bitcoin tx wire format
 /// directly off the bytes the SDK broadcast.
 struct ParsedTx {
-    input_count: usize,
-    total_output_satoshis: i64,
+    /// (prev txid in display order, prev output index)
+    outpoints: Vec<(String, usize)>,
+    output_satoshis: Vec<i64>,
 }
 
 fn decode_hex(hex_str: &str) -> Vec<u8> {
@@ -116,26 +124,31 @@ fn parse_tx(hex_str: &str) -> ParsedTx {
 
     pos += 4; // version
     let input_count = read_varint(&bytes, &mut pos) as usize;
+    let mut outpoints = Vec::new();
     for _ in 0..input_count {
-        pos += 32 + 4; // prev txid + prev index
+        let txid: String = bytes[pos..pos + 32].iter().rev().map(|b| format!("{:02x}", b)).collect();
+        pos += 32;
+        let vout = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+        pos += 4;
+        outpoints.push((txid, vout as usize));
         let script_len = read_varint(&bytes, &mut pos) as usize;
         pos += script_len;
         pos += 4; // sequence
     }
     let output_count = read_varint(&bytes, &mut pos) as usize;
-    let mut total_output_satoshis: i64 = 0;
+    let mut output_satoshis = Vec::new();
     for _ in 0..output_count {
         let sats = i64::from_le_bytes([
             bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3],
             bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7],
         ]);
-        total_output_satoshis += sats;
+        output_satoshis.push(sats);
         pos += 8;
         let script_len = read_varint(&bytes, &mut pos) as usize;
         pos += script_len;
     }
 
-    ParsedTx { input_count, total_output_satoshis }
+    ParsedTx { outpoints, output_satoshis }
 }
 
 #[test]
@@ -158,7 +171,7 @@ fn claim_on_all_readonly_cleanstack_pays_fee_floor() {
     });
 
     let mut contract = RunarContract::new(art, vec![SdkValue::Bytes(signer.get_public_key().unwrap())]);
-    contract
+    let (deploy_txid, _) = contract
         .deploy(&mut provider, &signer, &DeployOptions {
             satoshis: 5_000,
             change_address: Some(address.clone()),
@@ -175,19 +188,28 @@ fn claim_on_all_readonly_cleanstack_pays_fee_floor() {
         .expect("call claim");
 
     let txs = provider.get_broadcasted_txs();
-    let call_hex = txs.last().expect("a broadcast happened");
+    assert_eq!(txs.len(), 2, "expected a deploy and a call broadcast");
+    let deploy_tx = parse_tx(&txs[0]);
+    let call_hex = &txs[1];
     let parsed = parse_tx(call_hex);
 
-    // Total input value: the contract's own deployed UTXO (5000 sats) plus,
-    // if more than one input is present, the ONE funding UTXO this test
-    // registered (100000 sats) — this test controls the entire UTXO
-    // universe, so the input count alone determines which UTXOs were spent.
-    let mut total_in: i64 = 5_000;
-    if parsed.input_count > 1 {
-        total_in += 100_000;
-    }
+    // The covenant input is the one bsv-sdk cannot run (see the header).
+    let report = provider.last_validation_report();
+    assert_eq!((report.validated, report.unvalidatable, report.unknown), (1, 1, 0));
 
-    let actual_fee = total_in - parsed.total_output_satoshis;
+    // Total input value: every coin the call can spend is an output of the
+    // deploy tx (the contract coin and the deploy change), so look each input
+    // up there. MockProvider names a broadcast by the txid deploy returned.
+    let total_in: i64 = parsed
+        .outpoints
+        .iter()
+        .map(|(txid, vout)| {
+            assert_eq!(txid, &deploy_txid, "the call spends a coin the deploy did not create");
+            deploy_tx.output_satoshis[*vout]
+        })
+        .sum();
+
+    let actual_fee = total_in - parsed.output_satoshis.iter().sum::<i64>();
     let fee_rate = 100i64; // MockProvider::testnet() default fee rate
     let tx_size_bytes = (call_hex.len() / 2) as i64;
     let required_fee = ((tx_size_bytes * fee_rate) as f64 / 1000.0).ceil() as i64;

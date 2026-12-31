@@ -210,7 +210,29 @@ func d25PublicCount(art *runar.RunarArtifact) int {
 // input ("ACCEPT" or the rejection site).
 func d25SpendAll(t *testing.T, art *runar.RunarArtifact, inputs []d25Input, outputs []d25Output) []spendRejection {
 	t.Helper()
+	return d25Run(d25Assemble(t, art, 1, inputs, outputs))
+}
+
+// d25Tx is an assembled, unlocked transaction, not yet executed.
+type d25Tx struct {
+	tx       *transaction.Transaction
+	lockings []string
+	unlocks  []string
+	prevOuts []*transaction.TransactionOutput
+}
+
+func d25Run(a d25Tx) []spendRejection {
+	verdicts := make([]spendRejection, len(a.lockings))
+	for k := range a.lockings {
+		verdicts[k] = executeScriptWithTxLocated(a.lockings[k], a.unlocks[k], a.tx, k, a.prevOuts[k])
+	}
+	return verdicts
+}
+
+func d25Assemble(t *testing.T, art *runar.RunarArtifact, version uint32, inputs []d25Input, outputs []d25Output) d25Tx {
+	t.Helper()
 	tx := transaction.NewTransaction()
+	tx.Version = version
 	lockings := make([]string, len(inputs))
 	prevOuts := make([]*transaction.TransactionOutput, len(inputs))
 	for k, in := range inputs {
@@ -302,11 +324,7 @@ func d25SpendAll(t *testing.T, art *runar.RunarArtifact, inputs []d25Input, outp
 		tx.Inputs[k].UnlockingScript = us
 	}
 
-	verdicts := make([]spendRejection, len(inputs))
-	for k := range inputs {
-		verdicts[k] = executeScriptWithTxLocated(lockings[k], unlocks[k], tx, k, prevOuts[k])
-	}
-	return verdicts
+	return d25Tx{tx, lockings, unlocks, prevOuts}
 }
 
 // d25StateLen: every state field here is fixed width (bigint 8, Sha256 32).
@@ -452,6 +470,118 @@ func TestD25_MixedPot_HonestSingle(t *testing.T) {
 			[]d25Input{{method, u0, 0, newAmount}},
 			[]d25Output{{10_000, d25NextScript(t, art, 1, u0)}})
 		d25ExpectAllAccept(t, "MixedPot honest single "+method, v)
+	}
+}
+
+// ---- F-1399: further attack rows, same interpreter harness -----------------
+//
+// These prove what the go-sdk interpreter decides about the Go compiler's
+// output. They prove nothing about a bitcoin-sv node's script verification or
+// relay, or about any other tier.
+
+const d25RawScript = "76a914333333333333333333333333333333333333333388ac"
+
+const d25RawPayerSrc = `import { StatefulSmartContract, extractAmount } from 'runar-lang';
+
+class RawPayer extends StatefulSmartContract {
+  count: bigint;
+
+  constructor(count: bigint) {
+    super(count);
+    this.count = count;
+  }
+
+  public increment() {
+    this.count++;
+  }
+
+  public pay() {
+    this.addRawOutput(1000n, '` + d25RawScript + `');
+    this.addOutput(extractAmount(this.txPreimage), this.count + 1n);
+  }
+}
+`
+
+// d25ReplayUnlock executes the unlocking script built for input 0 of `from`
+// against input 0 of `onto`.
+func d25ReplayUnlock(t *testing.T, from, onto d25Tx) []spendRejection {
+	t.Helper()
+	us, err := script.NewFromHex(from.unlocks[0])
+	if err != nil {
+		t.Fatalf("parse replayed unlock: %v", err)
+	}
+	onto.tx.Inputs[0].UnlockingScript = us
+	onto.unlocks = append([]string{from.unlocks[0]}, onto.unlocks[1:]...)
+	return d25Run(onto)
+}
+
+// A valid unlock of one UTXO must not spend a sibling with the same code,
+// state and value: the preimage commits the outpoint.
+func TestD25_UnlockReplayOntoSibling(t *testing.T) {
+	for name, art := range map[string]*runar.RunarArtifact{
+		"Counter": d25CounterArtifact(t), "MixedPot": d25MixedPotArtifact(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			u0, sibling := d25MakeUtxo(0, 0, 10_000), d25MakeUtxo(1, 0, 10_000)
+			in := func(u d25Utxo) []d25Input { return []d25Input{{"increment", u, 0, 10_000}} }
+			// The attacker keeps u0's outputs, so only the outpoint differs.
+			outs := []d25Output{{10_000, d25NextScript(t, art, 1, u0)}}
+			honest := d25Assemble(t, art, 1, in(u0), outs)
+			d25ExpectAllAccept(t, name+" honest spend of u0", d25Run(honest))
+			v := d25ReplayUnlock(t, honest, d25Assemble(t, art, 1, in(sibling), outs))
+			d25Log(t, name+" u0 unlock replayed onto sibling", v)
+			if v[0].err == nil {
+				t.Errorf("UNLOCK REPLAY ACCEPTED on a sibling UTXO (%s)", name)
+			}
+		})
+	}
+}
+
+// Under SIGHASH_SINGLE an input with no output at its own index signs a zero
+// hashOutputs; it must not be able to spend.
+func TestD25_Counter_SingleOutOfRange(t *testing.T) {
+	art := d25CounterArtifact(t)
+	u0, u1 := d25MakeUtxo(0, 0, 10_000), d25MakeUtxo(1, 0, 10_000)
+	in := []d25Input{{"increment", u0, 0, 10_000}, {"increment", u1, 0, 10_000}}
+	first := d25Output{10_000, d25NextScript(t, art, 1, u0)}
+	d25ExpectAllAccept(t, "Counter control with output[1]", d25SpendAll(t, art, in,
+		[]d25Output{first, {10_000, d25NextScript(t, art, 1, u1)}}))
+	d25ExpectTwinRefused(t, "Counter input 1 with SINGLE out of range", d25SpendAll(t, art, in, []d25Output{first}))
+}
+
+// increment() makes RawPayer a mixed contract, so its continuations are bound.
+// An addOutput-only contract is not bound, by design: see
+// docs/language-reference.md, "Every continuation method sizes its own outputs".
+func TestD25_RawOutputTwin(t *testing.T) {
+	art := d25CompileGo(t, d25RawPayerSrc, "RawPayer.runar.ts")
+	u0, u1 := d25MakeUtxo(0, 0, 10_000), d25MakeUtxo(1, 0, 10_000)
+	outs := []d25Output{
+		{1_000, d25RawScript},
+		{10_000, d25NextScript(t, art, 1, u0)},
+		{9_000, d25P2PKH(d25Attacker)},
+	}
+	d25ExpectAllAccept(t, "RawPayer honest single", d25SpendAll(t, art,
+		[]d25Input{{"pay", u0, 9_000, 0}}, outs))
+	d25ExpectTwinRefused(t, "RawPayer twin", d25SpendAll(t, art,
+		[]d25Input{{"pay", u0, 9_000, 0}, {"pay", u1, 9_000, 0}}, outs))
+}
+
+// The same twins in an nVersion 2 transaction.
+func TestD25_Twins_Version2(t *testing.T) {
+	counter, pot := d25CounterArtifact(t), d25MixedPotArtifact(t)
+	u0, u1 := d25MakeUtxo(0, 0, 10_000), d25MakeUtxo(1, 0, 10_000)
+	for _, c := range []struct {
+		name, method string
+		art          *runar.RunarArtifact
+		newAmount    int64
+	}{{"Counter increment", "increment", counter, 10_000}, {"MixedPot bump", "bump", pot, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			outs := []d25Output{{10_000, d25NextScript(t, c.art, 1, u0)}, {9_000, d25P2PKH(d25Attacker)}}
+			one := []d25Input{{c.method, u0, 9_000, c.newAmount}}
+			two := append(one, d25Input{c.method, u1, 9_000, c.newAmount})
+			d25ExpectAllAccept(t, c.name+" v2 honest", d25Run(d25Assemble(t, c.art, 2, one, outs)))
+			d25ExpectTwinRefused(t, c.name+" v2 twin", d25Run(d25Assemble(t, c.art, 2, two, outs)))
+		})
 	}
 }
 

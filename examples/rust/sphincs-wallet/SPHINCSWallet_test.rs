@@ -1,5 +1,7 @@
-#[path = "SPHINCSWallet.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "SPHINCSWallet.runar.rs"]
+    mod contract;
+}
 
 use contract::*;
 use runar::prelude::{check_sig, hash160, slh_keygen, slh_sign, verify_slh_dsa_sha2_128s, SLH_SHA2_128S, ALICE, BOB};

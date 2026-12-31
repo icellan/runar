@@ -32,16 +32,23 @@ function refsOf(b: ANFBinding): string[] {
 
 const PURE = new Set(['load_const', 'load_prop', 'bin_op', 'unary_op']);
 
+const OUTPOINT_FIELD = '_spentOutpointHash';
+
 /**
- * The twin with `count` readonly: drop the state write and the
+ * The twin with `count` readonly and without the hidden `_spentOutpointHash`
+ * field: drop the state write and the
  * deserialization, then the pure bindings nothing reads any more.
  * `hash` swaps `computeStateOutput(pre, state, newAmount)` + `hash256` for
  * `computeStateOutputHash(pre, state)`.
  */
 export function zeroMutableIr(anf: ANFProgram, hash: boolean): ANFProgram {
   const p = structuredClone(anf);
+  p.properties = p.properties.filter((x) => x.name !== OUTPOINT_FIELD);
   for (const prop of p.properties) prop.readonly = true;
   const m = p.methods.find((x) => x.name === 'step')!;
+  // sha256(extractOutpoint(txPreimage)) feeds only the field's write.
+  const at = m.body.findIndex((b) => b.value.kind === 'update_prop' && b.value.name === OUTPOINT_FIELD);
+  m.body.splice(at - 3, 4);
   let body = m.body.filter((b) => b.value.kind !== 'update_prop' && b.value.kind !== 'deserialize_state');
   if (hash) {
     const cso = body.find((b) => b.value.kind === 'call' && b.value.func === 'computeStateOutput')!;

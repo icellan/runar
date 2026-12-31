@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use runar_compiler_rust::frontend::anf_lower::try_lower_to_anf;
+use runar_compiler_rust::frontend::continuation_binding::inject_continuation_binding;
 use runar_compiler_rust::frontend::diagnostic::Severity;
 use runar_compiler_rust::frontend::expand_fixed_arrays::expand_fixed_arrays;
 use runar_compiler_rust::frontend::parser::parse_source;
@@ -111,15 +112,14 @@ fn d18_ir_path_refuses_dropped_continuation() {
         let err = compile_from_ir_str(&json).err().unwrap_or_else(|| panic!("{} --ir accepted", s(case, "name")));
         assert!(err.contains(s(case, "error")), "{}: {err}", s(case, "name"));
     }
-    // The per-path shape only a hand-written IR can carry: the accepted
+    // The per-path shape only a hand-written IR can carry: the unchecked
     // terminal-branch-writes-nothing program with an update_prop added to its
     // raw-output branch (mirrors writeOnRawBranchIr in ir-release-trap.test.ts).
     {
-        let base = cases(&c, "accept").iter().find(|x| s(x, "name") == "terminal-branch-writes-nothing").unwrap();
+        let base = cases(&c, "refuse_unbound_output_explicit").iter().find(|x| s(x, "name") == "terminal-branch-writes-nothing").unwrap();
         let want = cases(&c, "refuse").iter().find(|x| s(x, "name") == "write-on-raw-branch-sibling-add-output").unwrap();
-        let r = compile_from_source_str_with_result(s(base, "src"), Some(s(base, "file")), &opts());
-        let anf = r.anf.expect("terminal-branch-writes-nothing source refused");
-        let mut ir: Value = serde_json::to_value(&anf).unwrap();
+        let json = unchecked_ir(s(base, "src"), s(base, "file"), s(base, "name")).expect("base case does not lower");
+        let mut ir: Value = serde_json::from_str(&json).unwrap();
         let pay = ir["methods"].as_array_mut().unwrap().iter_mut().find(|m| m["name"] == "pay").unwrap();
         let has_raw = |bs: &Value| bs.as_array().is_some_and(|a| a.iter().any(|b| b["value"]["kind"] == "add_raw_output"));
         let ifb = pay["body"]
@@ -147,7 +147,8 @@ fn d18_ir_path_refuses_dropped_continuation() {
 fn unchecked_ir(src: &str, file: &str, name: &str) -> Option<String> {
     let parsed = parse_source(src, Some(file));
     let contract = parsed.contract.unwrap_or_else(|| panic!("{name} parse failed"));
-    let expanded = expand_fixed_arrays(&contract);
+    // As the pipeline does: a mixed contract carries the hidden outpoint field.
+    let expanded = expand_fixed_arrays(&inject_continuation_binding(&contract));
     assert!(expanded.errors.is_empty(), "{name} expand failed");
     match try_lower_to_anf(&expanded.contract) {
         Ok(p) => Some(serde_json::to_string(&p).unwrap()),
@@ -187,6 +188,18 @@ fn d27_refuses_a_write_after_the_last_add_output() {
         assert!(s(case, "error").contains("writes contract state after the last addOutput()"), "{}", s(case, "name"));
     }
     refuse_and_accept(refuse, cases(&c, "accept"));
+}
+
+/// F-0163: a path that declares a raw or data output and reaches no addOutput
+/// names no input, under every sighash mode.
+#[test]
+fn f0163_refuses_a_path_whose_outputs_bind_no_input() {
+    let c = corpus("dropped-continuation-cases.json");
+    for (key, least) in [("refuse_unbound_output", 13), ("refuse_unbound_output_explicit", 14)] {
+        let refuse = cases(&c, key);
+        assert!(refuse.len() >= least, "{key}");
+        refuse_and_accept(refuse, cases(&c, "accept"));
+    }
 }
 
 /// D26: a lower-bound compare on extractLocktime needs an asserted locktime

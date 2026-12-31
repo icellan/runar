@@ -14,34 +14,9 @@ RSpec.describe Runar::SDK::LocalSigner do
   KEY_ONE_ADDRESS = '1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH'.freeze
 
   # ---------------------------------------------------------------------------
-  # When neither bsv-sdk nor the pure-Ruby fallback is usable
+  # Bundled pure-Ruby signing, the only implementation (F-0261)
   # ---------------------------------------------------------------------------
-  context 'when no signing backend is available' do
-    before do
-      stub_const('Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE', false)
-      stub_const('Runar::SDK::LocalSigner::FALLBACK_AVAILABLE', false)
-    end
-
-    it 'raises RuntimeError on instantiation' do
-      expect { described_class.new(KEY_ONE_HEX) }
-        .to raise_error(RuntimeError, /no signing backend/)
-    end
-
-    it 'includes an installation hint in the error message' do
-      expect { described_class.new(KEY_ONE_HEX) }
-        .to raise_error(RuntimeError, /bsv-sdk/)
-    end
-  end
-
-  # ---------------------------------------------------------------------------
-  # Pure-Ruby fallback path — always exercised (no optional dependencies)
-  # ---------------------------------------------------------------------------
-  context 'when only the pure-Ruby fallback is available' do
-    before do
-      # Force the fallback path even if bsv-sdk happens to be installed.
-      stub_const('Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE', false)
-    end
-
+  context 'keys, addresses and signatures' do
     subject(:signer) { described_class.new(KEY_ONE_HEX) }
 
     it 'is a Runar::SDK::Signer' do
@@ -161,46 +136,6 @@ RSpec.describe Runar::SDK::LocalSigner do
         n_hex = 'fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141'
         expect { described_class.new(n_hex) }
           .to raise_error(ArgumentError, /out of range/)
-      end
-    end
-  end
-
-  # ---------------------------------------------------------------------------
-  # When bsv-sdk IS available (integration path — only runs if gem installed)
-  # ---------------------------------------------------------------------------
-  #
-  # R-213: this group has never run. No bsv-sdk gem is published for Ruby
-  # (CLAUDE.md: there is no `bsv-blockchain` Ruby SDK) and none is declared, so
-  # BSV_SDK_AVAILABLE is always false and `if:` excluded the whole group
-  # SILENTLY — the suite reported no skip, no pending, nothing. Reading the file
-  # you would think the library path was covered.
-  #
-  # `skip:` instead of `if:` keeps the examples out of the run while making
-  # rspec report them as pending with the reason attached, so the absence is
-  # visible in the output rather than inferred from the source.
-  context 'when the bsv-sdk gem is available',
-          skip: (Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE ? false : 'no bsv-sdk gem is published for Ruby; this path cannot run here') do
-    subject(:signer) { described_class.new(KEY_ONE_HEX) }
-
-    it 'is a Runar::SDK::Signer' do
-      expect(signer).to be_a(Runar::SDK::Signer)
-    end
-
-    describe '#get_public_key' do
-      it 'returns a 66-character hex string' do
-        expect(signer.get_public_key).to match(/\A[0-9a-f]{66}\z/)
-      end
-
-      it 'returns the compressed secp256k1 generator point for key=1' do
-        expect(signer.get_public_key).to eq(G_COMPRESSED_HEX)
-      end
-    end
-
-    describe '#get_address' do
-      it 'returns a non-empty P2PKH address' do
-        expect(signer.get_address).to be_a(String)
-        expect(signer.get_address).not_to be_empty
-        expect(signer.get_address).to start_with('1')
       end
     end
   end

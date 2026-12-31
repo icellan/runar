@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
 use crate::frontend::continuation_rules::{
-    dead_state_write_message, dropped_continuation_message, ContinuationVerdict, PathSet,
+    dead_state_write_message, dropped_continuation_message, unbound_output_message, ContinuationVerdict, PathSet,
 };
 
 pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String> {
@@ -21,13 +21,11 @@ pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String
         .filter(|m| !m.is_public && m.name != "constructor")
         .map(|m| (m.name.as_str(), m))
         .collect();
-    for m in &program.methods {
-        if !m.is_public || m.name == "constructor" {
-            continue;
-        }
+    for m in program.methods.iter().filter(|m| m.is_public && m.name != "constructor") {
         match verdict(m, &privates) {
             Some(ContinuationVerdict::Dropped) => return Err(dropped_continuation_message(&m.name)),
             Some(ContinuationVerdict::DeadWrite) => return Err(dead_state_write_message(&m.name)),
+            Some(ContinuationVerdict::UnboundOutput) => return Err(unbound_output_message(&m.name)),
             None => {}
         }
     }
@@ -38,13 +36,20 @@ pub fn assert_no_dropped_continuation(program: &ANFProgram) -> Result<(), String
 /// addOutput, `add_raw_output` / `add_output` = a declared output (suppresses
 /// the auto-continuation). `if` unions its arms, a loop body unions with
 /// skipping it, a `method_call` to a private method composes with that
-/// method's exits.
+/// method's exits. F-0163 is a second walk, in which `add_raw_output` /
+/// `add_data_output` take the place of `update_prop`.
 fn verdict(method: &ANFMethod, privates: &HashMap<&str, &ANFMethod>) -> Option<ContinuationVerdict> {
     if !declares(&method.body, privates, &mut HashSet::new()) {
         return None;
     }
-    let mut exits_of = HashMap::new();
-    run(&method.body, PathSet::FRESH, privates, &mut exits_of, &mut HashSet::new()).verdict()
+    if let Some(v) = exits(method, privates, false).verdict() {
+        return Some(v);
+    }
+    exits(method, privates, true).dropped().then_some(ContinuationVerdict::UnboundOutput)
+}
+
+fn exits(method: &ANFMethod, privates: &HashMap<&str, &ANFMethod>, unbound: bool) -> PathSet {
+    run(&method.body, PathSet::FRESH, privates, unbound, &mut HashMap::new(), &mut HashSet::new())
 }
 
 fn declares<'a>(bindings: &'a [ANFBinding], privates: &HashMap<&str, &'a ANFMethod>, seen: &mut HashSet<&'a str>) -> bool {
@@ -66,13 +71,15 @@ fn run<'a>(
     bindings: &'a [ANFBinding],
     states: PathSet,
     privates: &HashMap<&str, &'a ANFMethod>,
+    unbound: bool,
     exits_of: &mut HashMap<&'a str, PathSet>,
     in_progress: &mut HashSet<&'a str>,
 ) -> PathSet {
     let mut s = states;
     for b in bindings {
         match &b.value {
-            ANFValue::UpdateProp { .. } => s = s.write(),
+            ANFValue::UpdateProp { .. } if !unbound => s = s.write(),
+            ANFValue::AddRawOutput { .. } | ANFValue::AddDataOutput { .. } if unbound => s = s.write(),
             ANFValue::AddOutput { .. } => s = s.add_output(),
             ANFValue::MethodCall { method, .. } => {
                 if let Some(t) = privates.get(method.as_str()) {
@@ -82,7 +89,7 @@ fn run<'a>(
                         None if in_progress.contains(name) => PathSet::FRESH,
                         None => {
                             in_progress.insert(name);
-                            let ex = run(&t.body, PathSet::FRESH, privates, exits_of, in_progress);
+                            let ex = run(&t.body, PathSet::FRESH, privates, unbound, exits_of, in_progress);
                             in_progress.remove(name);
                             exits_of.insert(name, ex);
                             ex
@@ -92,11 +99,11 @@ fn run<'a>(
                 }
             }
             ANFValue::If { then, else_branch, .. } => {
-                let t = run(then, s, privates, exits_of, in_progress);
-                let e = run(else_branch, s, privates, exits_of, in_progress);
+                let t = run(then, s, privates, unbound, exits_of, in_progress);
+                let e = run(else_branch, s, privates, unbound, exits_of, in_progress);
                 s = t.union(e);
             }
-            ANFValue::Loop { body, .. } => s = s.union(run(body, s, privates, exits_of, in_progress)),
+            ANFValue::Loop { body, .. } => s = s.union(run(body, s, privates, unbound, exits_of, in_progress)),
             _ => {}
         }
     }

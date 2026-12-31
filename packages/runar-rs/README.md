@@ -69,10 +69,10 @@ paths in this README reduce to `runar_lang::…` instead of `runar::…`.
 The proc-macro crate `runar-lang-macros` is pulled in transitively; you do not
 need to declare it explicitly.
 
-Minimum supported Rust version: **1.87**. `runar-lang` declares no
-`rust-version` of its own; the floor comes from its `runar-compiler-rust`
-dependency (`rust-version = "1.87"` in
-[`compilers/rust/Cargo.toml`](../../compilers/rust/Cargo.toml)).
+Minimum supported Rust version: **1.88**. `runar-lang` declares no
+`rust-version` of its own; the floor comes from its `runar-lang-macros`
+dependency (`rust-version = "1.88"` in
+[`packages/runar-rs-macros/Cargo.toml`](../runar-rs-macros/Cargo.toml)).
 
 The SDK has no compile-time feature flags — every provider, signer, and codegen
 helper compiles by default. The transitive dependency surface is documented in
@@ -460,9 +460,16 @@ let opts = CallOptions {
     terminal_outputs: None,               // Vec<TerminalOutput>
     // Override addDataOutput emissions. Default = run the ANF interpreter.
     data_outputs: None,                   // Vec<ContractDataOutput>
+    // Allow a terminal_outputs call to pay a fee far above the estimate:
+    allow_high_fee: false,
+    // Another signer whose coins pay for the call. Needs change_address:
+    funding_signer: None,
+    ..Default::default()
 };
 let _ = opts;
 ```
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK returns an error without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`.
 
 ### 7a. Single-signer (`call` / `call_connected`)
 
@@ -579,11 +586,25 @@ fields are opaque — `finalize_call` consumes them.
 `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's
 `Sig` argument(s) against; every `Sig` of the method signs this one value. It
 equals `hash256(prepared.preimage)` only when the method's covenant preimage is
-itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty
+itself ALL|FORKID and the method checks the `Sig` against the same part of the
+locking script as the preimage. A stateless method that calls `check_sig` before
+`check_preimage` checks it against the whole script. The compiler records the
+part for each param in the artifact's `scriptCodeParams`, and the SDK signs that
+part; a call is refused before anything is built when every path through the
+method checks two SDK-signed `Sig` params against different parts. When only some
+paths do (signatures in different branches, some of them passed by the caller),
+`call` signs each `Sig` over its own part, and `sighash` covers the part that the
+remaining paths need. When those need different parts, it is the digest over the
+part after the `OP_CODESEPARATOR`, because one value cannot serve both and the
+SDK does not know the branch. When the part depends on which branch runs,
+the compiler records nothing for the method, and the SDK behaves as it does for
+an artifact without the field. An artifact without the field (compiled before it
+existed) behaves as it did before, so recompile it if a spend is rejected. A
+stateless `Sig` method without `checkPreimage` has an empty
 `prepared.preimage` but still gets a `sighash` (over the full locking script).
 `sighash` is empty when there is no covenant preimage and the method has no
-`Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the
-SDK cannot determine the post-separator subscript there, so it hands out no
+`Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage and
+the artifact has no `scriptCodeParams`: the SDK cannot determine the post-separator subscript there, so it hands out no
 digest rather than a wrong one. External signers (including
 `WalletSigner::sign_hash`) ECDSA-sign it **directly**, with no further hashing.
 
@@ -800,6 +821,8 @@ A **terminal** method (`AbiMethod::is_terminal == true`) consumes the
 contract's balance entirely — no continuation, no change, no funding inputs.
 The contract is fully spent. Pass `CallOptions::terminal_outputs` with the
 exact output set the on-chain script verifies.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK returns an error when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee` to pay the fee on purpose.
 
 ---
 
@@ -1076,8 +1099,10 @@ arithmetic / control flow, but it's free, runs in milliseconds, and catches
 the vast majority of bugs:
 
 ```rust
-#[path = "Counter.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Counter.runar.rs"]
+    mod contract;
+}
 use contract::Counter;
 
 #[test]
@@ -1139,6 +1164,10 @@ fn smoke_test_counter(artifact: runar::sdk::RunarArtifact) -> Result<(), String>
 ```
 
 Note the `Signer` import — `LocalSigner::get_address()` is on the trait.
+
+Rust's integer operators are not Script's: `5 & 256` is 0 in Rust and aborts on chain. `runar::native_contract!` includes
+a contract with `<< >> & | ^ !`, arithmetic and comparisons that follow the compiled script. A contract included without
+it does not compile. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 11b. Integration testing against a regtest node
 
@@ -1207,7 +1236,7 @@ mod counter_integration_example {
 [`conformance/sdk-output/`](../../conformance/sdk-output/) cross-validates
 that this SDK emits **byte-identical deployed locking scripts** as every
 other Rúnar SDK (TS, Go, Python, Zig, Ruby, Java) for the same artifact +
-constructor args. The Counter contract is one of the 89 fixtures.
+constructor args. The Counter contract is one of the 94 fixtures.
 
 ---
 
@@ -2169,6 +2198,13 @@ it before signing. Reaching for the language's own JSON encoder instead is the
 mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
+
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `canonical_json` and `sign_envelope` return an error
+for one, and `verify_envelope` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay

@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 
-	crypto "github.com/bsv-blockchain/go-sdk/primitives/hash"
-	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	sighash "github.com/bsv-blockchain/go-sdk/transaction/sighash"
+	gocompiler "github.com/icellan/runar/compilers/go/compiler"
+	runar "github.com/icellan/runar/packages/runar-go"
 )
 
 const betSats = 1000
@@ -25,6 +28,8 @@ type ContractState struct {
 	Outcome       string `json:"outcome,omitempty"`
 	RabinSigHex   string `json:"rabinSig,omitempty"`
 	RabinPadHex   string `json:"rabinPadding,omitempty"`
+
+	artifact *runar.RunarArtifact // what the SDK needs to spend the contract
 }
 
 func encodeScriptNumber(n *big.Int) []byte {
@@ -57,46 +62,15 @@ func encodeScriptNumber(n *big.Int) []byte {
 	return bytes
 }
 
-func appendScriptNumber(s *script.Script, n *big.Int) {
-	if n.Sign() == 0 {
-		_ = s.AppendOpcodes(script.Op0)
-		return
-	}
-
-	if n.Sign() > 0 && n.BitLen() <= 4 && n.Int64() >= 1 && n.Int64() <= 16 {
-		_ = s.AppendOpcodes(byte(0x50 + n.Int64()))
-		return
-	}
-
-	if n.Sign() < 0 && n.Cmp(big.NewInt(-1)) == 0 {
-		_ = s.AppendOpcodes(script.Op1NEGATE)
-		return
-	}
-
-	bytes := encodeScriptNumber(n)
-	_ = s.AppendPushData(bytes)
-}
-
-func appendMethodIndex(s *script.Script, idx byte) {
-	if idx == 0 {
-		_ = s.AppendOpcodes(script.Op0)
-	} else {
-		_ = s.AppendOpcodes(0x50 + idx)
-	}
-}
-
-// Method indices (declaration order in BlackjackBet.runar.ts)
-const (
-	methodSettleBlackjack = 0
-	methodSettleWin       = 1
-	methodSettleLoss      = 2
-	methodCancel          = 3
-)
-
 func deployPlayerContract(player *Wallet, playerUTXO *UTXO, house *Wallet, houseUTXO *UTXO, oraclePubKey *big.Int, oracleThreshold int64) (*ContractState, *UTXO, *UTXO, error) {
-	scriptHex, _, err := compileBlackjackBet(player.PubKeyHex, house.PubKeyHex, oraclePubKey, oracleThreshold, betSats)
+	compiled, err := compileBlackjackArtifact(player.PubKeyHex, house.PubKeyHex, oraclePubKey, oracleThreshold, betSats)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("compile: %w", err)
+	}
+	scriptHex := compiled.Script
+	artifact, err := sdkArtifact(compiled)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	txHex, err := buildDualFundingTx(player, house, playerUTXO, houseUTXO, scriptHex, betSats, houseSats)
@@ -131,221 +105,137 @@ func deployPlayerContract(player *Wallet, playerUTXO *UTXO, house *Wallet, house
 		LockingScript: scriptHex,
 		ContractTxid:  txid,
 		ContractVout:  0,
+		artifact:      artifact,
 	}
 
 	return cs, newPlayerUTXO, newHouseUTXO, nil
 }
 
-func debugOutputHash(label string, tx *transaction.Transaction, preimage []byte) {
-	// Compute hashOutputs from the actual transaction outputs
-	var outputBuf []byte
-	for _, out := range tx.Outputs {
-		// Serialize: value(8 LE) + varint(scriptLen) + script
-		val := make([]byte, 8)
-		v := out.Satoshis
-		for i := 0; i < 8; i++ {
-			val[i] = byte(v & 0xff)
-			v >>= 8
-		}
-		outputBuf = append(outputBuf, val...)
-		scriptBytes := *out.LockingScript
-		// varint
-		if len(scriptBytes) < 0xfd {
-			outputBuf = append(outputBuf, byte(len(scriptBytes)))
-		}
-		outputBuf = append(outputBuf, scriptBytes...)
+// sdkArtifact converts the compiler's artifact to the SDK's type through the
+// JSON both sides define.
+func sdkArtifact(compiled *gocompiler.Artifact) (*runar.RunarArtifact, error) {
+	raw, err := gocompiler.ArtifactToJSON(compiled)
+	if err != nil {
+		return nil, fmt.Errorf("serialise artifact: %w", err)
 	}
+	artifact := &runar.RunarArtifact{}
+	if err := json.Unmarshal(raw, artifact); err != nil {
+		return nil, fmt.Errorf("read artifact: %w", err)
+	}
+	return artifact, nil
 }
 
-// settleBlackjack: player gets all contractSats (3:2 payout). Method index 0.
+// settleProvider is the SDK's view of the node for a settle call. The SDK only
+// broadcasts here: a settle tx has the contract as its single input, so no
+// coins are looked up. Broadcast goes through broadcastTx to keep its
+// acknowledgment check (F-0223) and deadline (F-1163).
+type settleProvider struct{}
+
+func (settleProvider) Broadcast(tx *transaction.Transaction) (string, error) {
+	return broadcastTx(tx.String())
+}
+
+// GetTransaction always fails, so FinalizeCall returns the transaction it built
+// instead of a node lookup that can come back empty (F-0220).
+func (settleProvider) GetTransaction(string) (*runar.TransactionData, error) {
+	return nil, errNotUsedBySettle
+}
+
+func (settleProvider) GetUtxos(string) ([]runar.UTXO, error)       { return nil, errNotUsedBySettle }
+func (settleProvider) GetContractUtxo(string) (*runar.UTXO, error) { return nil, errNotUsedBySettle }
+func (settleProvider) GetRawTransaction(string) (string, error)    { return "", errNotUsedBySettle }
+func (settleProvider) GetFeeRate() (int64, error)                  { return 0, errNotUsedBySettle }
+func (settleProvider) GetNetwork() string                          { return "regtest" }
+
+var errNotUsedBySettle = errors.New("not used by a settle call")
+
+// settle spends the contract through the runar-go SDK. args are the method's
+// arguments with nil for each Sig and for the preimage; signers holds one wallet
+// per Sig, in argument order. outputs is the exact output set the method
+// asserts. Like the funding transactions, the spend pays no fee.
+func (cs *ContractState) settle(method string, args []any, signers []*Wallet, outputs []runar.TerminalOutput) (string, error) {
+	contract, err := runar.FromUtxo(cs.artifact, runar.UTXO{
+		Txid:        cs.ContractTxid,
+		OutputIndex: int(cs.ContractVout),
+		Satoshis:    contractSats,
+		Script:      cs.LockingScript,
+	})
+	if err != nil {
+		return "", err
+	}
+	signer, err := runar.NewLocalSigner(hex.EncodeToString(signers[0].PrivKey.Serialize()))
+	if err != nil {
+		return "", err
+	}
+	prepared, err := contract.PrepareCall(method, args, settleProvider{}, signer, &runar.CallOptions{TerminalOutputs: outputs})
+	if err != nil {
+		return "", err
+	}
+	if len(prepared.SigIndices) != len(signers) {
+		return "", fmt.Errorf("%s takes %d signatures, have %d signers", method, len(prepared.SigIndices), len(signers))
+	}
+
+	digest, err := hex.DecodeString(prepared.Sighash)
+	if err != nil {
+		return "", fmt.Errorf("decode sighash: %w", err)
+	}
+	signatures := make(map[int]string, len(signers))
+	for i, w := range signers {
+		sig, err := w.PrivKey.Sign(digest)
+		if err != nil {
+			return "", fmt.Errorf("sign: %w", err)
+		}
+		signatures[prepared.SigIndices[i]] = hex.EncodeToString(append(sig.Serialize(), byte(sighash.AllForkID)))
+	}
+
+	txid, tx, err := contract.FinalizeCall(prepared, signatures, settleProvider{})
+	if err != nil {
+		return "", err
+	}
+	cs.SettleTxid = txid
+	cs.SettleTxHex = tx.Raw
+	return txid, nil
+}
+
+// settleWithOracle settles with an outcome the oracle attested to, signed by
+// the party the method names.
+func (cs *ContractState) settleWithOracle(method string, signer *Wallet, outcomeType, nonce int64, rabinSig *RabinSignature, outputs []runar.TerminalOutput) (string, error) {
+	padding := hex.EncodeToString(encodeScriptNumber(rabinSig.Padding))
+	txid, err := cs.settle(method, []any{outcomeType, nonce, rabinSig.Sig, padding, nil, nil}, []*Wallet{signer}, outputs)
+	if err != nil {
+		return "", err
+	}
+	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
+	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
+	return txid, nil
+}
+
+// settleBlackjack: player gets all contractSats (3:2 payout).
 func settleBlackjack(cs *ContractState, player *Wallet, outcomeType int64, nonce int64, rabinSig *RabinSignature) (string, error) {
-	contractUTXO := &UTXO{
-		Txid:     cs.ContractTxid,
-		Vout:     cs.ContractVout,
-		Satoshis: contractSats,
-		Script:   cs.LockingScript,
-	}
-
-	playerScript, _ := script.NewFromHex(player.P2PKH)
-	outputs := []*transaction.TransactionOutput{
-		{Satoshis: contractSats, LockingScript: playerScript},
-	}
-
-	txHex, err := buildSpendingTxWithUnlockScript(contractUTXO, outputs, func(tx *transaction.Transaction) (*script.Script, error) {
-		opPushTxSigBytes, preimage, err := signOpPushTx(tx, 0)
-		if err != nil {
-			return nil, err
-		}
-
-		sigHash := crypto.Sha256d(preimage)
-		playerSigBytes, err := signWithHash(player, sigHash)
-		if err != nil {
-			return nil, err
-		}
-
-		// Stack order (bottom to top): [opPushTxSig] [outcomeType] [nonce] [rabinSig] [padding] [playerSig] [preimage] [methodIndex]
-		s := &script.Script{}
-		_ = s.AppendPushData(opPushTxSigBytes)
-		appendScriptNumber(s, big.NewInt(outcomeType))
-		appendScriptNumber(s, big.NewInt(nonce))
-		appendScriptNumber(s, rabinSig.Sig)
-		appendScriptNumber(s, rabinSig.Padding)
-		_ = s.AppendPushData(playerSigBytes)
-		_ = s.AppendPushData(preimage)
-		appendMethodIndex(s, methodSettleBlackjack)
-
-		debugOutputHash("settleBlackjack", tx, preimage)
-		return s, nil
+	return cs.settleWithOracle("settleBlackjack", player, outcomeType, nonce, rabinSig, []runar.TerminalOutput{
+		{ScriptHex: player.P2PKH, Satoshis: contractSats},
 	})
-	if err != nil {
-		return "", err
-	}
-
-	txid, err := broadcastTx(txHex)
-	if err != nil {
-		return "", fmt.Errorf("broadcast settle: %w", err)
-	}
-
-	cs.SettleTxid = txid
-	cs.SettleTxHex = txHex
-	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
-	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
-
-	return txid, nil
 }
 
-// settleWin: player gets 2*bet, house gets remainder. Method index 1.
+// settleWin: player gets 2*bet, house gets remainder.
 func settleWin(cs *ContractState, player, house *Wallet, outcomeType int64, nonce int64, rabinSig *RabinSignature) (string, error) {
-	contractUTXO := &UTXO{
-		Txid:     cs.ContractTxid,
-		Vout:     cs.ContractVout,
-		Satoshis: contractSats,
-		Script:   cs.LockingScript,
-	}
-
-	playerScript, _ := script.NewFromHex(player.P2PKH)
-	houseScript, _ := script.NewFromHex(house.P2PKH)
-	outputs := []*transaction.TransactionOutput{
-		{Satoshis: betSats * 2, LockingScript: playerScript},
-		{Satoshis: contractSats - betSats*2, LockingScript: houseScript},
-	}
-
-	txHex, err := buildSpendingTxWithUnlockScript(contractUTXO, outputs, func(tx *transaction.Transaction) (*script.Script, error) {
-		opPushTxSigBytes, preimage, err := signOpPushTx(tx, 0)
-		if err != nil {
-			return nil, err
-		}
-
-		sigHash := crypto.Sha256d(preimage)
-		playerSigBytes, err := signWithHash(player, sigHash)
-		if err != nil {
-			return nil, err
-		}
-
-		s := &script.Script{}
-		_ = s.AppendPushData(opPushTxSigBytes)
-		appendScriptNumber(s, big.NewInt(outcomeType))
-		appendScriptNumber(s, big.NewInt(nonce))
-		appendScriptNumber(s, rabinSig.Sig)
-		appendScriptNumber(s, rabinSig.Padding)
-		_ = s.AppendPushData(playerSigBytes)
-		_ = s.AppendPushData(preimage)
-		appendMethodIndex(s, methodSettleWin)
-		debugOutputHash("settleWin", tx, preimage)
-		return s, nil
+	return cs.settleWithOracle("settleWin", player, outcomeType, nonce, rabinSig, []runar.TerminalOutput{
+		{ScriptHex: player.P2PKH, Satoshis: betSats * 2},
+		{ScriptHex: house.P2PKH, Satoshis: contractSats - betSats*2},
 	})
-	if err != nil {
-		return "", err
-	}
-
-	txid, err := broadcastTx(txHex)
-	if err != nil {
-		return "", fmt.Errorf("broadcast settle: %w", err)
-	}
-
-	cs.SettleTxid = txid
-	cs.SettleTxHex = txHex
-	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
-	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
-
-	return txid, nil
 }
 
-// settleLoss: house takes all contractSats. Method index 2.
+// settleLoss: house takes all contractSats.
 func settleLoss(cs *ContractState, house *Wallet, outcomeType int64, nonce int64, rabinSig *RabinSignature) (string, error) {
-	contractUTXO := &UTXO{
-		Txid:     cs.ContractTxid,
-		Vout:     cs.ContractVout,
-		Satoshis: contractSats,
-		Script:   cs.LockingScript,
-	}
-
-	houseScript, _ := script.NewFromHex(house.P2PKH)
-	outputs := []*transaction.TransactionOutput{
-		{Satoshis: contractSats, LockingScript: houseScript},
-	}
-
-	txHex, err := buildSpendingTxWithUnlockScript(contractUTXO, outputs, func(tx *transaction.Transaction) (*script.Script, error) {
-		opPushTxSigBytes, preimage, err := signOpPushTx(tx, 0)
-		if err != nil {
-			return nil, err
-		}
-
-		sigHash := crypto.Sha256d(preimage)
-		houseSigBytes, err := signWithHash(house, sigHash)
-		if err != nil {
-			return nil, err
-		}
-
-		s := &script.Script{}
-		_ = s.AppendPushData(opPushTxSigBytes)
-		appendScriptNumber(s, big.NewInt(outcomeType))
-		appendScriptNumber(s, big.NewInt(nonce))
-		appendScriptNumber(s, rabinSig.Sig)
-		appendScriptNumber(s, rabinSig.Padding)
-		_ = s.AppendPushData(houseSigBytes)
-		_ = s.AppendPushData(preimage)
-		appendMethodIndex(s, methodSettleLoss)
-		debugOutputHash("settleLoss", tx, preimage)
-		return s, nil
+	return cs.settleWithOracle("settleLoss", house, outcomeType, nonce, rabinSig, []runar.TerminalOutput{
+		{ScriptHex: house.P2PKH, Satoshis: contractSats},
 	})
-	if err != nil {
-		return "", err
-	}
-
-	txid, err := broadcastTx(txHex)
-	if err != nil {
-		return "", fmt.Errorf("broadcast settle: %w", err)
-	}
-
-	cs.SettleTxid = txid
-	cs.SettleTxHex = txHex
-	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
-	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
-
-	return txid, nil
 }
 
-// settlePush: both parties sign cancel, each gets their stake back. Method index 3.
+// settlePush: both parties sign cancel, each gets their stake back.
 func settlePush(cs *ContractState, player, house *Wallet) (string, error) {
-	contractUTXO := &UTXO{
-		Txid:     cs.ContractTxid,
-		Vout:     cs.ContractVout,
-		Satoshis: contractSats,
-		Script:   cs.LockingScript,
-	}
-
-	txHex, err := buildCancelSpendingTx(player, house, contractUTXO, player.P2PKH, house.P2PKH, betSats, houseSats, methodCancel)
-	if err != nil {
-		return "", err
-	}
-
-	txid, err := broadcastTx(txHex)
-	if err != nil {
-		return "", fmt.Errorf("broadcast cancel: %w", err)
-	}
-
-	cs.SettleTxid = txid
-	cs.SettleTxHex = txHex
-	return txid, nil
+	return cs.settle("cancel", []any{nil, nil, nil}, []*Wallet{player, house}, []runar.TerminalOutput{
+		{ScriptHex: player.P2PKH, Satoshis: betSats},
+		{ScriptHex: house.P2PKH, Satoshis: houseSats},
+	})
 }

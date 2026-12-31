@@ -171,7 +171,7 @@ fn test_ec_add_op_count_golden() {
     // independently: ecAdd +6 (two decompose_point call sites, 3 ops each),
     // ecMul / ecMulGen / ecNegate +3 (one call site), ecOnCurve +15 (9-op
     // clamp-and-flag gate + 3-op verify + the OP_BOOLAND folding `_len_ok` in
-    // + 2 rolls), ecPointX / ecPointY +3. ecEncodeCompressed is unmoved at 16 —
+    // + 2 rolls), ecPointX / ecPointY +3. ecEncodeCompressed was unmoved at 16 —
     // the gate adds 3 ops, the fixed-offset parity read removes 3.
     //
     // As in crypto_codegen_tests.rs, the ABSOLUTE ecMul / ecMulGen numbers sit
@@ -229,10 +229,14 @@ fn test_ec_mod_reduce_op_count_golden() {
     assert_eq!(count_op_tree(&ops), 8, "ecModReduce op count drift");
 }
 
+// F-0044, the coordinate-canonicity gate on the byte accessors: ecPointX
+// 236 -> 476 and ecPointY 237 -> 477 (both coordinates are decoded, +8 for the
+// gate); ecEncodeCompressed 16 -> 491 (a copy of the point is decomposed and
+// gated). One point had several accepted encodings before.
 #[test]
 fn test_ec_encode_compressed_op_count_golden() {
     let ops = collect(|s| emit_ec_encode_compressed(s));
-    assert_eq!(count_op_tree(&ops), 16, "ecEncodeCompressed op count drift");
+    assert_eq!(count_op_tree(&ops), 491, "ecEncodeCompressed op count drift");
 }
 
 /// R-156, the ecMakePoint FIELD-ELEMENT gate: 467 -> 477 ops (+10) and
@@ -250,13 +254,13 @@ fn test_ec_make_point_op_count_golden() {
 #[test]
 fn test_ec_point_x_op_count_golden() {
     let ops = collect(|s| emit_ec_point_x(s));
-    assert_eq!(count_op_tree(&ops), 236, "ecPointX op count drift");
+    assert_eq!(count_op_tree(&ops), 476, "ecPointX op count drift");
 }
 
 #[test]
 fn test_ec_point_y_op_count_golden() {
     let ops = collect(|s| emit_ec_point_y(s));
-    assert_eq!(count_op_tree(&ops), 237, "ecPointY op count drift");
+    assert_eq!(count_op_tree(&ops), 477, "ecPointY op count drift");
 }
 
 // Representative byte/shape assertion for the smallest emitter — ecModReduce

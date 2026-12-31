@@ -58,6 +58,7 @@ public final class TypedContractGenerator {
         if (packageName == null || packageName.isBlank()) {
             throw new IllegalArgumentException("packageName is null or blank");
         }
+        checkCodegenNames(artifact);
 
         String contractName = artifact.contractName();
         String className = contractName + "Contract";
@@ -123,6 +124,29 @@ public final class TypedContractGenerator {
         out.append('\n');
         out.append(body);
         return out.toString();
+    }
+
+    /**
+     * F-0451: the generator writes artifact names into source text unescaped,
+     * so a name that is not an identifier would become code in the generated
+     * file. {@code $} is an identifier character in Rúnar (spec/grammar.md)
+     * and in Java.
+     */
+    private static void checkCodegenNames(RunarArtifact artifact) {
+        checkName("contract", artifact.contractName());
+        for (ABIParam p : artifact.abi().constructor().params()) checkName("constructor param", p.name());
+        for (ABIMethod m : publicMethods(artifact)) {
+            checkName("method", m.name());
+            for (ABIParam p : m.params()) checkName("method param", p.name());
+        }
+        for (StateField f : artifact.stateFields()) checkName("state field", f.name());
+    }
+
+    private static void checkName(String what, String name) {
+        if (name == null || !name.matches("[A-Za-z_$][A-Za-z0-9_$]*")) {
+            throw new IllegalArgumentException("codegen: " + what + " name \"" + name
+                + "\" is not an identifier; refusing to write it into source code");
+        }
     }
 
     // ---------------------------------------------------------------------

@@ -46,7 +46,9 @@ func TestCryptoEmitOpCountGoldens(t *testing.T) {
 		// GK-BUG-013: 63946 -> 63947. The 9th OP_NUM2BIN byte (the msgBitLen
 		// sign / 2^64 byte) is checked with <00> OP_EQUALVERIFY instead of
 		// OP_DROPped, so msgBitLen must lie in [0, 2^64).
-		{"Sha256Finalize", EmitSha256Finalize, 63947},
+		// F-0389: 63947 -> 63966. msgBitLen - 8*len(remaining) must be a
+		// non-negative multiple of 512 (19 ops).
+		{"Sha256Finalize", EmitSha256Finalize, 63966},
 		{"Blake3Compress", EmitBlake3Compress, 10379},
 		{"Blake3Hash", EmitBlake3Hash, 10387},
 		// CL-BUG-095 (Point-length validation) deltas below: a Point/pubkey
@@ -76,10 +78,9 @@ func TestCryptoEmitOpCountGoldens(t *testing.T) {
 		// R-117. (ecMakePoint DOES move under R-156, which gates its two bigint
 		// ARGUMENTS rather than an existing Point's coordinates; this tier pins no
 		// ecMakePoint op count, so no row here changes for it.) The
-		// predicates must stay TOTAL (they clamp and flag, they do not abort), and the
-		// byte accessors have no selector to fool -- each returns a value derived
-		// injectively from the bytes, so a non-canonical coordinate yields a DIFFERENT
-		// number rather than a colliding one.
+		// predicates must stay TOTAL (they clamp and flag, they do not abort). R-117
+		// left the byte accessors ungated; F-0044 gates them (this table has no row
+		// for them).
 		// R-117, the COORDINATE-CANONICITY gate. pNNNAdd +18, pNNNMul +8, pNNNMulGen +8,
 		// pNNNNegate +8 -- the same shape as secp256k1's, because cEmitCoordCanonVerify
 		// is the same 8 ops (two picks, two pushes of p, two OP_LESSTHANs, OP_BOOLAND,

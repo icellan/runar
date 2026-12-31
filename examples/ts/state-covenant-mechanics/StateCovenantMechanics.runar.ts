@@ -1,13 +1,14 @@
 import {
-  StatefulSmartContract, assert, len, hash256, cat,
+  StatefulSmartContract, assert, checkSig, len, hash256, cat,
 } from 'runar-lang';
-import type { ByteString } from 'runar-lang';
+import type { ByteString, PubKey, Sig } from 'runar-lang';
 
 /**
  * StateCovenantMechanics — A stateful UTXO chain covenant that guards a state root.
  *
  * Demonstrates a state-continuation covenant: each spend advances the state by providing a new state root, a block
- * number and a batch-data hash. It does NOT verify a proof. advanceState checks exactly four things: the block number
+ * number and a batch-data hash. It does NOT verify a proof. advanceState checks exactly five things: the owner's
+ * signature verifies, the block number
  * strictly increases, the claimed pre-state root equals the current state root, the readonly verifyingKeyHash is 32
  * bytes long, and batchDataHash equals hash256(preStateRoot || newStateRoot).
  *
@@ -22,34 +23,48 @@ import type { ByteString } from 'runar-lang';
  * Readonly property (baked into locking script at compile time):
  * - verifyingKeyHash: a commitment baked into the locking script; its only use here is the 32-byte length check in
  *   advanceState, which keeps the readonly property live (it is not a Merkle root in this fixture).
+ *
+ * Only the owner can advance the state: advanceState needs a signature by the owner key. The other checks do not
+ * show that the new state root is correct; the owner vouches for it.
+ *
+ * THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+ * put in another state root.
  */
 class StateCovenantMechanics extends StatefulSmartContract {
   stateRoot: ByteString;
   blockNumber: bigint;
   readonly verifyingKeyHash: ByteString;
+  /** The key that must sign every spend. */
+  readonly owner: PubKey;
 
-  constructor(stateRoot: ByteString, blockNumber: bigint, verifyingKeyHash: ByteString) {
-    super(stateRoot, blockNumber, verifyingKeyHash);
+  constructor(stateRoot: ByteString, blockNumber: bigint, verifyingKeyHash: ByteString, owner: PubKey) {
+    super(stateRoot, blockNumber, verifyingKeyHash, owner);
     this.stateRoot = stateRoot;
     this.blockNumber = blockNumber;
     this.verifyingKeyHash = verifyingKeyHash;
+    this.owner = owner;
   }
 
   /**
-   * Advance the covenant state. Runs the four checks below and updates state root
+   * Advance the covenant state. Runs the five checks below and updates state root
    * and block number.
    *
+   * @param sig - The owner's signature over the spending transaction (ALL|FORKID)
    * @param newStateRoot - The new 32-byte state root after execution
    * @param newBlockNumber - The new block number (must be > current)
    * @param batchDataHash - hash256 of the batch data (binding check)
    * @param preStateRoot - Claimed pre-state root (must match current state)
    */
   public advanceState(
+    sig: Sig,
     newStateRoot: ByteString,
     newBlockNumber: bigint,
     batchDataHash: ByteString,
     preStateRoot: ByteString
   ) {
+    // Only the owner can advance the state.
+    assert(checkSig(sig, this.owner));
+
     // 1. Block number must strictly increase
     assert(newBlockNumber > this.blockNumber);
 
@@ -62,7 +77,7 @@ class StateCovenantMechanics extends StatefulSmartContract {
     assert(len(this.verifyingKeyHash) === 32n);
 
     // 3. Not checked here: Baby Bear field multiplication (removed from this fixture, so no proof is verified).
-    //    The checks that run are 1, 2, the key-length check above, and 5.
+    //    The checks that run are the owner's signature, 1, 2, the key-length check above, and 5.
     //    Steps 3 and 4 are kept only so the numbering matches the full covenant.
     //    A proof-verifying covenant must add those checks; this fixture does not.
 

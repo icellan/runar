@@ -23,6 +23,9 @@ from runar_compiler.frontend.parser_dispatch import ParseResult
 from runar_compiler.frontend.input_limits import NestingCounter, assert_ast_nesting, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    OUTSIDE_CONTRACT,
+    SOL_REQUIRE_ARGS,
+    SOL_SECOND_VISIBILITY,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
@@ -407,8 +410,9 @@ class _SolParser:
                 self.advance()
             self.match(TOK_SEMICOLON)
 
-        # Skip import statements
+        # F-0424: an import is refused. The compilers do not read the file it names.
         while self.check_ident("import"):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
             while not self.check(TOK_SEMICOLON) and not self.check(TOK_EOF):
                 self.advance()
             self.match(TOK_SEMICOLON)
@@ -448,6 +452,8 @@ class _SolParser:
                 method = self.parse_function()
                 methods.append(method)
             elif self.check_ident("constructor"):
+                if constructor is not None:
+                    self.add_error("duplicate constructor")
                 constructor = self.parse_sol_constructor(properties)
             else:
                 # Try to parse as a property: Type [immutable] name;
@@ -456,6 +462,8 @@ class _SolParser:
                     properties.append(prop)
 
         self.expect(TOK_RBRACE)
+        if not self.check(TOK_EOF):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
 
         if constructor is None:
             # R-114: synthesise one from the declared properties, with super()
@@ -612,6 +620,9 @@ class _SolParser:
         # 2. Convert bare property name assignments to this.property form
         prop_names = {p.name for p in properties}
         for stmt in body:
+            # A local hides the property of the same name from its declaration on.
+            if isinstance(stmt, VariableDeclStmt):
+                prop_names.discard(stmt.name)
             if rename_map:
                 stmt = _sol_rename_identifiers_in_stmt(stmt, rename_map)
             if isinstance(stmt, AssignmentStmt) and isinstance(stmt.target, Identifier):
@@ -647,6 +658,7 @@ class _SolParser:
         # must be identifiers separated by ``|``; any other token makes the
         # spelling malformed.
         visibility = "private"
+        saw_visibility = False
         sighash_specs: list[str | None] = []
         pending_ret = None
         while (
@@ -660,12 +672,17 @@ class _SolParser:
             or self.check_ident("returns")
             or self.check_ident("payable")
         ):
+            loc = self.loc()
             tok = self.advance()
             if tok.value == "sighash":
                 sighash_specs.append(self._parse_sighash_flag_tokens())
                 continue
-            if tok.value in ("public", "external"):
-                visibility = "public"
+            if tok.value in ("public", "external", "private", "internal"):
+                if saw_visibility:
+                    self.errors.append(Diagnostic(message=SOL_SECOND_VISIBILITY, severity=Severity.ERROR, loc=loc))
+                saw_visibility = True
+                if tok.value in ("public", "external"):
+                    visibility = "public"
             # Skip 'returns (Type)' clause
             if tok.value == "returns":
                 if self.check(TOK_LPAREN):
@@ -838,8 +855,9 @@ class _SolParser:
         self.expect_ident("require")
         self.expect(TOK_LPAREN)
         expr = self.parse_expression()
-        # Skip optional error message parameter
-        if self.match(TOK_COMMA):
+        if self.check(TOK_COMMA):
+            self.errors.append(Diagnostic(message=SOL_REQUIRE_ARGS, severity=Severity.ERROR, loc=self.loc()))
+        while self.match(TOK_COMMA):
             self.parse_expression()
         self.expect(TOK_RPAREN)
         self.expect(TOK_SEMICOLON)

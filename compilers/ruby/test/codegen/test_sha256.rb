@@ -117,7 +117,9 @@ class TestSha256Codegen < Minitest::Test
     ops = []
     RunarCompiler::Codegen::SHA256Codegen.emit_sha256_finalize(->(op) { ops << op })
     # GK-BUG-013: 63946 -> 63947 (the dropped 9th byte became <00> OP_EQUALVERIFY).
-    assert_equal 63947, ops.length, "sha256Finalize op count drift"
+    # F-0389: 63947 -> 63966 (msgBitLen - 8*len(remaining) must be a non-negative
+    # multiple of 512, 19 ops).
+    assert_equal 63966, ops.length, "sha256Finalize op count drift"
   end
 
   # GK-BUG-013: `<9> OP_NUM2BIN <8> OP_SPLIT` leaves the msgBitLen sign byte (or

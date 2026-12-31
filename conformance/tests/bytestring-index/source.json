@@ -1,0 +1,13 @@
+{
+  "sources": {
+    ".runar.ts": "./ByteStringIndex.runar.ts",
+    ".runar.sol": "./ByteStringIndex.runar.sol",
+    ".runar.move": "./ByteStringIndex.runar.move",
+    ".runar.go": "./ByteStringIndex.runar.go",
+    ".runar.rs": "./ByteStringIndex.runar.rs",
+    ".runar.py": "./ByteStringIndex.runar.py",
+    ".runar.zig": "./ByteStringIndex.runar.zig",
+    ".runar.rb": "./ByteStringIndex.runar.rb",
+    ".runar.java": "./ByteStringIndex.runar.java"
+  }
+}

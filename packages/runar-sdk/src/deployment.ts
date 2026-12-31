@@ -7,6 +7,17 @@ import type { UTXO } from './types.js';
 import { buildP2PKHScript } from './script-utils.js';
 
 /**
+ * Refuse a fee rate that is not a finite non-negative number (F-0460). NaN
+ * makes every fee and change comparison false, so the surplus is burned as
+ * miner fee; a negative rate builds a tx that overspends its inputs.
+ */
+export function assertFeeRate(feeRate: number): void {
+  if (!Number.isFinite(feeRate) || feeRate < 0) {
+    throw new Error(`invalid fee rate ${feeRate}: expected a finite non-negative number of sats/KB`);
+  }
+}
+
+/**
  * Build a transaction that creates an output with the given locking script.
  * The transaction consumes the provided UTXOs, places the contract output
  * first, and sends any remaining value (minus fees) to a change address.
@@ -106,6 +117,7 @@ export function estimateDeployFee(
   extraInputBytes: number = 0,
   extraOutputBytes: number = 0,
 ): number {
+  assertFeeRate(feeRate);
   const inputsSize = numInputs * P2PKH_INPUT_SIZE + extraInputBytes;
   const contractOutputSize =
     8 + varIntByteSize(lockingScriptByteLen) + lockingScriptByteLen;
@@ -134,6 +146,7 @@ export function selectUtxos(
   extraInputBytes: number = 0,
   extraOutputBytes: number = 0,
 ): UTXO[] {
+  assertFeeRate(feeRate);
   const sorted = [...utxos].sort((a, b) => b.satoshis - a.satoshis);
   const selected: UTXO[] = [];
   let total = 0;

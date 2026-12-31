@@ -139,8 +139,9 @@ fn provider_for(signer: &LocalSigner, locking: &str) -> (MockProvider, Utxo) {{
 fn pubkey_constructor_does_not_panic() {{
     use crate::owned::{{OwnedConstructorArgs, OwnedContract}};
     let c = OwnedContract::new(artifact("owned.json"), OwnedConstructorArgs {{ owner: PUB_A.to_string() }});
-    // `owner` is mutable state: serialized raw after the OP_RETURN (0x6a).
-    assert!(c.get_locking_script().ends_with(&format!("6a{{}}", PUB_A)), "{{}}", c.get_locking_script());
+    // `owner` is mutable state: serialized raw after the OP_RETURN (0x6a). The
+    // hidden `_spentOutpointHash`, zero at deploy, follows it.
+    assert!(c.get_locking_script().ends_with(&format!("6a{{}}{{}}", PUB_A, "00".repeat(32))), "{{}}", c.get_locking_script());
 }}
 
 /// Half 2 (CL-BUG-216): stateful transfer(B) signed by A commits B, not A.

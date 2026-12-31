@@ -200,15 +200,15 @@ fn test_fungible_token_wrong_owner_rejected() {
         new_state: Some(new_state),
         ..Default::default()
     };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "send",
-        &[SdkValue::Auto, SdkValue::Bytes(recipient.pub_key_hex), SdkValue::Int(5000)],
-        &mut provider,
-        &*signer_b,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract.call(
+            "send",
+            &[SdkValue::Auto, SdkValue::Bytes(recipient.pub_key_hex.clone()), SdkValue::Int(5000)],
+            provider,
+            signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +351,7 @@ fn test_fungible_token_merge() {
 }
 
 // ---------------------------------------------------------------------------
-// Merge — attacker inflates otherBalance (hashOutputs mismatch rejects it)
+// Merge — attacker inflates otherBalance (companion-parent check and hashOutputs)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -397,34 +397,37 @@ fn test_fungible_token_merge_inflated_other_balance() {
     let parent1 = provider.get_raw_transaction(&utxo1.txid).expect("parent1");
     let parent2 = provider.get_raw_transaction(&utxo2.txid).expect("parent2");
 
-    // Attacker lies: input 0 claims otherBalance=1600, input 1 claims otherBalance=1400
-    // Outputs won't match → hashOutputs mismatch → rejected
-    let call_opts = CallOptions {
-        additional_contract_inputs: Some(vec![utxo2]),
-        additional_contract_input_args: Some(vec![
-            vec![SdkValue::Auto, SdkValue::Int(1400), SdkValue::Auto, SdkValue::Bytes(parent1.clone()), SdkValue::Int(4000)],
-        ]),
-        outputs: Some(vec![
-            OutputSpec {
-                satoshis: 4000,
-                state: ft_state(&owner_wallet.pub_key_hex, 400, 1600),
-            },
-        ]),
-        ..Default::default()
-    };
-    let probe = provider.rejection_probe();
-    let result = contract1.call(
-        "merge",
-        &[SdkValue::Auto, SdkValue::Int(1600), SdkValue::Auto, SdkValue::Bytes(parent2.clone()), SdkValue::Int(4000)],
-        &mut provider,
-        &*signer,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // Each input claims the other's balance; the honest claims are 600 and 400.
+    // The claimed output agrees with input 0's args, so hashOutputs matches there.
+    // Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+    // on both inputs, and hashOutputs on input 1, which builds a different output.
+    // Neither can be isolated with two token inputs.
+    assert_only_change_rejected(&mut provider, 1600, 600, |provider, claimed| {
+        let call_opts = CallOptions {
+            additional_contract_inputs: Some(vec![utxo2.clone()]),
+            additional_contract_input_args: Some(vec![
+                vec![SdkValue::Auto, SdkValue::Int(claimed - 200), SdkValue::Auto, SdkValue::Bytes(parent1.clone()), SdkValue::Int(4000)],
+            ]),
+            outputs: Some(vec![
+                OutputSpec {
+                    satoshis: 4000,
+                    state: ft_state(&owner_wallet.pub_key_hex, 400, claimed),
+                },
+            ]),
+            ..Default::default()
+        };
+        contract1.call(
+            "merge",
+            &[SdkValue::Auto, SdkValue::Int(claimed), SdkValue::Auto, SdkValue::Bytes(parent2.clone()), SdkValue::Int(4000)],
+            provider,
+            &*signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
-// Merge — negative otherBalance (fails assert >= 0)
+// Merge — negative otherBalance (companion-parent check, >= 0 and hashOutputs)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -470,28 +473,33 @@ fn test_fungible_token_merge_negative_other_balance() {
     let parent1 = provider.get_raw_transaction(&utxo1.txid).expect("parent1");
     let parent2 = provider.get_raw_transaction(&utxo2.txid).expect("parent2");
 
-    let call_opts = CallOptions {
-        additional_contract_inputs: Some(vec![utxo2]),
-        additional_contract_input_args: Some(vec![
-            vec![SdkValue::Auto, SdkValue::Int(-1), SdkValue::Auto, SdkValue::Bytes(parent1.clone()), SdkValue::Int(4000)],
-        ]),
-        outputs: Some(vec![
-            OutputSpec {
-                satoshis: 4000,
-                state: ft_state(&owner_wallet.pub_key_hex, 100, 400),
-            },
-        ]),
-        ..Default::default()
-    };
-    let probe = provider.rejection_probe();
-    let result = contract1.call(
-        "merge",
-        &[SdkValue::Auto, SdkValue::Int(100), SdkValue::Auto, SdkValue::Bytes(parent2.clone()), SdkValue::Int(4000)],
-        &mut provider,
-        &*signer,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // Each input claims the other's balance; the honest claims are 600 and 400.
+    // Three checks refuse the lie, and none can be isolated with two token inputs:
+    // assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+    // input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+    // is decoded as unsigned, so a negative claim always fails the first check too.
+    assert_only_change_rejected(&mut provider, 100, 600, |provider, claimed| {
+        let call_opts = CallOptions {
+            additional_contract_inputs: Some(vec![utxo2.clone()]),
+            additional_contract_input_args: Some(vec![
+                vec![SdkValue::Auto, SdkValue::Int(claimed - 200), SdkValue::Auto, SdkValue::Bytes(parent1.clone()), SdkValue::Int(4000)],
+            ]),
+            outputs: Some(vec![
+                OutputSpec {
+                    satoshis: 4000,
+                    state: ft_state(&owner_wallet.pub_key_hex, 400, claimed),
+                },
+            ]),
+            ..Default::default()
+        };
+        contract1.call(
+            "merge",
+            &[SdkValue::Auto, SdkValue::Int(claimed), SdkValue::Auto, SdkValue::Bytes(parent2.clone()), SdkValue::Int(4000)],
+            provider,
+            &*signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -628,15 +636,15 @@ fn test_fungible_token_merge_wrong_signer() {
         ]),
         ..Default::default()
     };
-    let probe = provider.rejection_probe();
-    let result = contract1.call(
-        "merge",
-        &[SdkValue::Auto, SdkValue::Int(600), SdkValue::Auto, SdkValue::Bytes(parent2.clone()), SdkValue::Int(4000)],
-        &mut provider,
-        &*signer_b,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract1.call(
+            "merge",
+            &[SdkValue::Auto, SdkValue::Int(600), SdkValue::Auto, SdkValue::Bytes(parent2.clone()), SdkValue::Int(4000)],
+            provider,
+            signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -682,20 +690,20 @@ fn test_fungible_token_transfer_wrong_signer() {
         ]),
         ..Default::default()
     };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "transfer",
-        &[
-            SdkValue::Auto,
-            SdkValue::Bytes(recipient.pub_key_hex),
-            SdkValue::Int(300),
-            SdkValue::Int(2000),
-        ],
-        &mut provider,
-        &*signer_b,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract.call(
+            "transfer",
+            &[
+                SdkValue::Auto,
+                SdkValue::Bytes(recipient.pub_key_hex.clone()),
+                SdkValue::Int(300),
+                SdkValue::Int(2000),
+            ],
+            provider,
+            signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -784,29 +792,35 @@ fn test_fungible_token_transfer_zero_amount_rejected() {
         })
         .expect("deploy failed");
 
-    let call_opts = CallOptions {
-        outputs: Some(vec![
-            OutputSpec {
-                satoshis: 5000,
-                state: ft_state(&owner_wallet.pub_key_hex, 1000, 0),
-            },
-        ]),
-        ..Default::default()
-    };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "transfer",
-        &[
-            SdkValue::Auto,
-            SdkValue::Bytes(recipient.pub_key_hex),
-            SdkValue::Int(0),
-            SdkValue::Int(5000),
-        ],
-        &mut provider,
-        &*signer,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // Both spends claim the outputs the contract itself would build, so only
+    // assert(amount > 0) can refuse zero.
+    assert_only_change_rejected(&mut provider, 0, 1, |provider, amount| {
+        let call_opts = CallOptions {
+            outputs: Some(vec![
+                OutputSpec {
+                    satoshis: 2000,
+                    state: ft_state(&recipient.pub_key_hex, amount, 0),
+                },
+                OutputSpec {
+                    satoshis: 2000,
+                    state: ft_state(&owner_wallet.pub_key_hex, 1000 - amount, 0),
+                },
+            ]),
+            ..Default::default()
+        };
+        contract.call(
+            "transfer",
+            &[
+                SdkValue::Auto,
+                SdkValue::Bytes(recipient.pub_key_hex.clone()),
+                SdkValue::Int(amount),
+                SdkValue::Int(2000),
+            ],
+            provider,
+            &*signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -838,29 +852,29 @@ fn test_fungible_token_transfer_exceeds_balance_rejected() {
         })
         .expect("deploy failed");
 
-    let call_opts = CallOptions {
-        outputs: Some(vec![
-            OutputSpec {
-                satoshis: 5000,
-                state: ft_state(&recipient.pub_key_hex, 1001, 0),
-            },
-        ]),
-        ..Default::default()
-    };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "transfer",
-        &[
-            SdkValue::Auto,
-            SdkValue::Bytes(recipient.pub_key_hex),
-            SdkValue::Int(1001),
-            SdkValue::Int(5000),
-        ],
-        &mut provider,
-        &*signer,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 1001, 1000, |provider, amount| {
+        let call_opts = CallOptions {
+            outputs: Some(vec![
+                OutputSpec {
+                    satoshis: 5000,
+                    state: ft_state(&recipient.pub_key_hex, amount, 0),
+                },
+            ]),
+            ..Default::default()
+        };
+        contract.call(
+            "transfer",
+            &[
+                SdkValue::Auto,
+                SdkValue::Bytes(recipient.pub_key_hex.clone()),
+                SdkValue::Int(amount),
+                SdkValue::Int(5000),
+            ],
+            provider,
+            &*signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -895,33 +909,33 @@ fn test_fungible_token_transfer_inflated_balance() {
     // Attacker claims outputs totaling 1300 from a 1000-balance UTXO.
     // The contract script does assert(amount <= totalBalance), but the
     // outputs claim inflated balances. hashOutputs mismatch rejects it.
-    let call_opts = CallOptions {
-        outputs: Some(vec![
-            OutputSpec {
-                satoshis: 2000,
-                state: ft_state(&recipient.pub_key_hex, 800, 0),
-            },
-            OutputSpec {
-                satoshis: 2000,
-                state: ft_state(&owner_wallet.pub_key_hex, 500, 0),
-            },
-        ]),
-        ..Default::default()
-    };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "transfer",
-        &[
-            SdkValue::Auto,
-            SdkValue::Bytes(recipient.pub_key_hex),
-            SdkValue::Int(300),
-            SdkValue::Int(2000),
-        ],
-        &mut provider,
-        &*signer,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 500, 200, |provider, sender_keeps| {
+        let call_opts = CallOptions {
+            outputs: Some(vec![
+                OutputSpec {
+                    satoshis: 2000,
+                    state: ft_state(&recipient.pub_key_hex, 800, 0),
+                },
+                OutputSpec {
+                    satoshis: 2000,
+                    state: ft_state(&owner_wallet.pub_key_hex, sender_keeps, 0),
+                },
+            ]),
+            ..Default::default()
+        };
+        contract.call(
+            "transfer",
+            &[
+                SdkValue::Auto,
+                SdkValue::Bytes(recipient.pub_key_hex.clone()),
+                SdkValue::Int(800),
+                SdkValue::Int(2000),
+            ],
+            provider,
+            &*signer,
+            Some(&call_opts),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -956,31 +970,31 @@ fn test_fungible_token_transfer_deflated_balance() {
     // Attacker claims outputs totaling only 500 from a 1000-balance UTXO.
     // The contract creates correct outputs internally, but the declared
     // state doesn't match — hashOutputs mismatch rejects it.
-    let call_opts = CallOptions {
-        outputs: Some(vec![
-            OutputSpec {
-                satoshis: 2000,
-                state: ft_state(&recipient.pub_key_hex, 200, 0),
-            },
-            OutputSpec {
-                satoshis: 2000,
-                state: ft_state(&owner_wallet.pub_key_hex, 300, 0),
-            },
-        ]),
-        ..Default::default()
-    };
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "transfer",
-        &[
-            SdkValue::Auto,
-            SdkValue::Bytes(recipient.pub_key_hex),
-            SdkValue::Int(300),
-            SdkValue::Int(2000),
-        ],
-        &mut provider,
-        &*signer,
-        Some(&call_opts),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 200, 700, |provider, sender_keeps| {
+        let call_opts = CallOptions {
+            outputs: Some(vec![
+                OutputSpec {
+                    satoshis: 2000,
+                    state: ft_state(&recipient.pub_key_hex, 300, 0),
+                },
+                OutputSpec {
+                    satoshis: 2000,
+                    state: ft_state(&owner_wallet.pub_key_hex, sender_keeps, 0),
+                },
+            ]),
+            ..Default::default()
+        };
+        contract.call(
+            "transfer",
+            &[
+                SdkValue::Auto,
+                SdkValue::Bytes(recipient.pub_key_hex.clone()),
+                SdkValue::Int(300),
+                SdkValue::Int(2000),
+            ],
+            provider,
+            &*signer,
+            Some(&call_opts),
+        )
+    });
 }

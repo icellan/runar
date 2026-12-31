@@ -40,9 +40,14 @@ import runar.compiler.Cli;
  * <p>Proves: the Java SDK's {@code claim()} call on a zero-mutable-field
  * StatefulSmartContract broadcasts a tx whose actual fee (computed from the
  * REAL broadcast bytes this test parses itself via the package-private
- * {@link RawTxParser}: sum of known input satoshis minus sum of output
- * satoshis) meets the 100 sat/KB floor {@link MockProvider#getFeeRate()}
+ * {@link RawTxParser}: sum of input satoshis, each input valued by the deploy
+ * tx output it spends, minus sum of output satoshis) meets the 100 sat/KB floor {@link MockProvider#getFeeRate()}
  * reports — i.e. this tier is ALREADY correct, no production fix was needed.
+ *
+ * <p>F-0978: this test used to assume that the second input was the seeded
+ * 100,000-sat coin. Deploy spends that coin and the call spends the deploy's
+ * CHANGE, so the fee it computed was thousands of sats too high and an
+ * underpaying call would have passed.
  *
  * <p>Does NOT prove: on-chain acceptance (Java ships no ScriptVM; the
  * off-chain {@code ContractSimulator} mentioned in CLAUDE.md is not used
@@ -113,7 +118,7 @@ class N227ZeroMutableFieldFeeFloorTest {
             new UTXO("aa".repeat(32), 0, 100_000L, ScriptUtils.buildP2PKHScript(signer.address())));
 
         RunarContract contract = new RunarContract(artifact, List.of(ScriptUtils.bytesToHex(signer.pubKey())));
-        contract.deploy(provider, signer, 5_000L, signer.address());
+        String deployTxid = contract.deploy(provider, signer, 5_000L, signer.address()).txid();
 
         // claim(sig, txPreimage): both auto-resolved (null => SDK fills Sig +
         // SigHashPreimage). isStateful is false here, so neither param is
@@ -121,18 +126,23 @@ class N227ZeroMutableFieldFeeFloorTest {
         contract.call("claim", Arrays.asList(null, null), null, provider, signer);
 
         List<String> txs = provider.getBroadcastedTxs();
-        String callHex = txs.get(txs.size() - 1);
+        assertEquals(2, txs.size(), "expected a deploy and a call broadcast");
+        RawTx deployTx = RawTxParser.parse(txs.get(0));
+        String callHex = txs.get(1);
         RawTx parsed = RawTxParser.parse(callHex);
 
         long totalOut = 0L;
         for (RawTx.Output o : parsed.outputs) totalOut += o.satoshis;
 
-        // Total input value: the contract's own deployed UTXO (5000 sats)
-        // plus, if more than one input is present, the ONE funding UTXO this
-        // test registered (100000 sats) — this test controls the entire UTXO
-        // universe, so the input count alone determines which UTXOs were spent.
-        long totalIn = 5_000L;
-        if (parsed.inputs.size() > 1) totalIn += 100_000L;
+        // Total input value: every coin the call can spend is an output of the
+        // deploy tx (the contract coin and the deploy change), so look each
+        // input up there. MockProvider names a broadcast by the txid deploy
+        // returned.
+        long totalIn = 0L;
+        for (RawTx.Input in : parsed.inputs) {
+            assertEquals(deployTxid, in.prevTxid, "the call spends a coin the deploy did not create");
+            totalIn += deployTx.outputs.get(in.prevVout).satoshis;
+        }
 
         long actualFee = totalIn - totalOut;
         long feeRate = provider.getFeeRate();

@@ -180,7 +180,7 @@ fn test_merkle_sha256_wrong_leaf_rejected() {
     skip_if_no_node();
 
     let tree = build_test_tree();
-    let (proof, _leaf) = get_proof(&tree, 0);
+    let (proof, leaf) = get_proof(&tree, 0);
     let wrong_leaf = sha256_hex("ff");
 
     let artifact = compile_source(MERKLE_SHA256_SOURCE, "MerkleSha256Test.runar.ts");
@@ -199,12 +199,12 @@ fn test_merkle_sha256_wrong_leaf_rejected() {
         .expect("deploy failed");
     assert!(!deploy_txid.is_empty());
 
-    let probe = provider.rejection_probe();
-    let result = contract
-        .call("verify", &[
-            SdkValue::Bytes(wrong_leaf),
-            SdkValue::Bytes(proof),
-            SdkValue::Int(0),
-        ], &mut provider, &*signer, None);
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, wrong_leaf, leaf, |provider, leaf_hex| {
+        contract
+            .call("verify", &[
+                SdkValue::Bytes(leaf_hex),
+                SdkValue::Bytes(proof.clone()),
+                SdkValue::Int(0),
+            ], provider, &*signer, None)
+    });
 }

@@ -21,7 +21,9 @@ import { isReservedSourceName, isInjectedParamName } from './reserved-names.js';
 import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
+import { repeatedMultiSigKeyWarnings } from './multisig-repeated-key.js';
 import { findLoopVariableWrites } from './loop-var-write.js';
+import { findIgnoredConstructorWrites } from './constructor-writes.js';
 import { isSurfaceBuiltinLookalikeName, surfaceBuiltinLookalikeKey } from '../ir/builtin-arity.js';
 
 // ---------------------------------------------------------------------------
@@ -84,6 +86,9 @@ export function validate(contract: ContractNode): ValidationResult {
   // sizes its own outputs can never release its satoshis (advisory only).
   const releaseTrap = releaseTrapWarning(contract, computeSideEffectSummary(contract));
   if (releaseTrap) warnings.push(releaseTrap);
+
+  // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+  warnings.push(...repeatedMultiSigKeyWarnings(contract));
 
   return { errors, warnings };
 }
@@ -246,8 +251,8 @@ function checkDuplicatePropertiesAndParams(ctx: ValidationContext): void {
  * their built-in before comparing (see `surfaceBuiltinLookalikeKey`), so a
  * helper spelled like an alias is refused the same way in every tier.
  *
- * `.runar.ts` is not covered: a private method named exactly like a built-in
- * there is F-0029.
+ * `.runar.ts` is not covered here: names are exact there, and the type checker
+ * refuses the bare call a private method would capture (F-0029).
  */
 function checkBuiltinCapturedByPrivateMethod(ctx: ValidationContext): void {
   // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
@@ -620,6 +625,38 @@ function validateConstructor(ctx: ValidationContext): void {
   }
 
   validateConstructorSlotBijection(ctx);
+
+  for (const w of findIgnoredConstructorWrites(ctx.contract)) {
+    if (w.kind === 'assert') {
+      ctx.errors.push(makeDiagnostic(
+        "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method.",
+        'error',
+        w.loc,
+      ));
+      continue;
+    }
+    if (w.kind === 'call') {
+      ctx.errors.push(makeDiagnostic(
+        `The constructor's call to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, so the call has no effect. Compute or check the value before deploying, or make the call in a public method.`,
+        'error',
+        w.loc,
+      ));
+      continue;
+    }
+    if (w.kind === 'output') {
+      ctx.errors.push(makeDiagnostic(
+        `The constructor's call to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.`,
+        'error',
+        w.loc,
+      ));
+      continue;
+    }
+    ctx.errors.push(makeDiagnostic(
+      `The constructor's write to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, and only a top-level assignment of a constructor parameter to a property sets a value. Give the property a literal initializer, or pass the value as a constructor argument.`,
+      'error',
+      w.loc,
+    ));
+  }
 }
 
 // ---------------------------------------------------------------------------

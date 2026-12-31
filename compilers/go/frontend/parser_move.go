@@ -650,8 +650,9 @@ func moveMapType(name string) TypeNode {
 // ---------------------------------------------------------------------------
 
 func (p *moveParser) parseModule() (*ContractNode, error) {
-	// Skip use declarations at the top level before module
+	// F-0424: `use` lines go inside the module.
 	for p.checkIdent("use") {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, p.peek().line, p.peek().col))
 		p.skipUseDecl()
 	}
 
@@ -682,6 +683,7 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 	if isUnsafe {
 		parentClass = "UnsafeSmartContract"
 	}
+	unknownEnd := -1 // where the last run of unknown tokens ended
 
 	for !p.check(moveTokRBrace) && !p.check(moveTokEOF) {
 		// N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -713,9 +715,19 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 			if !sawStruct {
 				sawStruct = true
 				ctorLoc = kindLoc
+			} else {
+				p.errors = append(p.errors, lexDiag(MoveSecondStructMsg, p.fileName, kindLoc.Line, kindLoc.Column))
 			}
-			props := p.parseMoveStruct()
+			props, namesStateful := p.parseMoveStruct()
+			if namesStateful && !isUnsafe {
+				parentClass = "StatefulSmartContract"
+			}
 			properties = append(properties, props...)
+			for _, prop := range props {
+				if !prop.Readonly && !isUnsafe {
+					parentClass = "StatefulSmartContract"
+				}
+			}
 			continue
 		}
 
@@ -729,11 +741,18 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 			continue
 		}
 
-		// Skip unknown tokens
+		// F-0424: one error for a run of unknown tokens.
+		if p.pos != unknownEnd {
+			p.errors = append(p.errors, lexDiag(MoveUnknownItemMsg, p.fileName, p.peek().line, p.peek().col))
+		}
 		p.advance()
+		unknownEnd = p.pos
 	}
 
 	p.expect(moveTokRBrace)
+	if t := p.peek(); t.kind != moveTokEOF {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, t.line, t.col))
+	}
 
 	// Build constructor from properties
 	constructor := p.buildMoveConstructor(properties, ctorLoc)
@@ -760,17 +779,22 @@ func (p *moveParser) skipUseDecl() {
 // Struct parsing
 // ---------------------------------------------------------------------------
 
-func (p *moveParser) parseMoveStruct() []PropertyNode {
+// parseMoveStruct returns the properties, and whether `has` names
+// StatefulSmartContract as the base class (F-0455).
+func (p *moveParser) parseMoveStruct() ([]PropertyNode, bool) {
 	p.expectIdent("struct")
 
 	// struct name
 	p.expect(moveTokIdent) // skip struct name (same as module name)
 
 	// Optional: has key, store, copy, drop abilities
+	namesStateful := false
 	if p.checkIdent("has") {
 		p.advance()
 		for p.peek().kind == moveTokIdent || p.peek().kind == moveTokComma {
-			p.advance()
+			if p.advance().value == "StatefulSmartContract" {
+				namesStateful = true
+			}
 		}
 	}
 
@@ -824,7 +848,7 @@ func (p *moveParser) parseMoveStruct() []PropertyNode {
 	}
 
 	p.expect(moveTokRBrace)
-	return props
+	return props, namesStateful
 }
 
 func (p *moveParser) parseMoveTypeName() string {
@@ -1062,14 +1086,6 @@ func (p *moveParser) parseMoveFunction(attrs []moveAttribute) (MethodNode, bool)
 
 	if p.matchIdent("public") {
 		visibility = "public"
-		// Skip optional (friend) or (script) visibility
-		if p.check(moveTokLParen) {
-			p.advance()
-			for !p.check(moveTokRParen) && !p.check(moveTokEOF) {
-				p.advance()
-			}
-			p.match(moveTokRParen)
-		}
 	}
 
 	p.expectIdent("fun")
@@ -1135,6 +1151,18 @@ func (p *moveParser) parseMoveFunction(attrs []moveAttribute) (MethodNode, bool)
 	}, hasMutRecv
 }
 
+// parseAssertCode skips the optional error code of assert!, which must be an
+// integer literal (F-0484).
+func (p *moveParser) parseAssertCode() {
+	if !p.match(moveTokComma) {
+		return
+	}
+	t := p.peek()
+	if _, ok := p.parseMoveExpression().(BigIntLiteral); !ok {
+		p.errors = append(p.errors, lexDiag(MoveAssertCodeMsg, p.fileName, t.line, t.col))
+	}
+}
+
 func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 	p.expect(moveTokLParen)
 	var params []ParamNode
@@ -1151,12 +1179,11 @@ func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 		}
 
 		// Check for & prefix
-		isRef := false
+		isMut := false
 		if p.check(moveTokAmp) {
-			isRef = true
 			p.advance()
 			if p.matchIdent("mut") {
-				hasMutRecv = true
+				isMut = true
 			}
 		}
 
@@ -1169,7 +1196,7 @@ func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 		if p.check(moveTokAmp) {
 			p.advance()
 			if p.matchIdent("mut") {
-				hasMutRecv = true
+				isMut = true
 			}
 		}
 
@@ -1177,14 +1204,18 @@ func (p *moveParser) parseMoveParams() ([]ParamNode, bool) {
 
 		// Skip self/contract parameters
 		if paramName == "self" || paramName == "contract" {
+			if isMut {
+				hasMutRecv = true
+			}
 			if p.match(moveTokComma) {
 				continue
 			}
 			break
 		}
 
-		// If param was a reference and there's no type (malformed), skip
-		_ = isRef
+		if isMut {
+			p.errors = append(p.errors, lexDiag(MoveMutParamMsg, p.fileName, nameTok.line, nameTok.col))
+		}
 
 		camelName := p.idents.declare(paramName, snakeToCamel(paramName))
 		params = append(params, ParamNode{
@@ -1411,7 +1442,7 @@ func (p *moveParser) parseMoveStatementInner() Statement {
 		return p.parseMoveLetDecl(loc)
 	}
 
-	// assert!(expr, code) or assert_eq!(a, b, code)
+	// assert!(expr, code) or assert_eq!(a, b)
 	if p.checkIdent("assert!") || p.checkIdent("assert_eq!") {
 		return p.parseMoveAssert(loc)
 	}
@@ -1483,12 +1514,12 @@ func (p *moveParser) parseMoveAssert(loc SourceLocation) Statement {
 	p.expect(moveTokLParen)
 
 	if tok.value == "assert_eq!" {
-		// assert_eq!(a, b, code) -> assert(a === b)
+		// assert_eq!(a, b) -> assert(a === b)
 		left := p.parseMoveExpression()
 		p.expect(moveTokComma)
 		right := p.parseMoveExpression()
-		// Skip optional error code
 		if p.match(moveTokComma) {
+			p.errors = append(p.errors, lexDiag(MoveAssertEqCodeMsg, p.fileName, p.peek().line, p.peek().col))
 			p.parseMoveExpression()
 		}
 		p.expect(moveTokRParen)
@@ -1506,9 +1537,7 @@ func (p *moveParser) parseMoveAssert(loc SourceLocation) Statement {
 	// assert!(expr, code)
 	expr := p.parseMoveExpression()
 	// Skip optional error code
-	if p.match(moveTokComma) {
-		p.parseMoveExpression()
-	}
+	p.parseAssertCode()
 	p.expect(moveTokRParen)
 	p.expect(moveTokSemicolon)
 

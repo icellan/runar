@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -36,7 +38,7 @@ func NewRPCProvider(url, user, pass string) *RPCProvider {
 		user:    user,
 		pass:    pass,
 		network: "testnet",
-		client:  &http.Client{Timeout: 10 * time.Minute},
+		client:  newRPCClient(),
 	}
 }
 
@@ -50,13 +52,48 @@ func NewRegtestRPCProvider(url, user, pass string) *RPCProvider {
 		pass:     pass,
 		network:  "regtest",
 		autoMine: true,
-		client:   &http.Client{Timeout: 10 * time.Minute},
+		client:   newRPCClient(),
 	}
 }
 
 // ---------------------------------------------------------------------------
 // JSON-RPC plumbing
 // ---------------------------------------------------------------------------
+
+// newRPCClient does not follow redirects: the credentials must not follow one.
+func newRPCClient() *http.Client {
+	return &http.Client{
+		Timeout:       10 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// loopbackAuthority is localhost, 127.0.0.0/8 or [::1], and an optional port.
+// No (?i): it also folds U+017F (long s) to "s".
+var loopbackAuthority = regexp.MustCompile(`^(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\])(?::\d*)?$`)
+
+// checkRPCURL refuses to send the user and password over plain http, which is
+// not encrypted, to any host but a loopback one (F-0073). Everything before the
+// first '/' counts as the host, so a '?', '#', '\' or '@' in it cannot hide
+// another host.
+func checkRPCURL(url string, hasCredentials bool) error {
+	scheme, rest := "http", url
+	if i := strings.Index(url, "://"); i >= 0 {
+		scheme, rest = strings.ToLower(url[:i]), url[i+3:]
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	if strings.Contains(authority, "@") {
+		return fmt.Errorf("RPCProvider: refusing a node URL with credentials in the URL; pass user and password to NewRPCProvider instead")
+	}
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("RPCProvider: unsupported URL scheme '%s://' (only http:// and https:// are supported)", scheme)
+	}
+	if scheme == "http" && hasCredentials && !loopbackAuthority.MatchString(authority) {
+		return fmt.Errorf("RPCProvider: refusing to send RPC credentials over plaintext http to non-loopback host '%s'; "+
+			"use an https:// URL or tunnel the node to localhost", authority)
+	}
+	return nil
+}
 
 type rpcRequest struct {
 	JSONRPC string        `json:"jsonrpc"`
@@ -76,6 +113,9 @@ type rpcErrorObj struct {
 }
 
 func (p *RPCProvider) rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
+	if err := checkRPCURL(p.url, p.user != "" || p.pass != ""); err != nil {
+		return nil, err
+	}
 	if params == nil {
 		params = []interface{}{}
 	}
@@ -194,7 +234,9 @@ func (p *RPCProvider) Broadcast(tx *transaction.Transaction) (string, error) {
 	return txid, nil
 }
 
-// GetUtxos returns UTXOs for the given address using listunspent.
+// GetUtxos returns the bare P2PKH outputs of the given address using
+// listunspent. Any other output is left out (F-0198): it can be an ordinal or
+// token, which a fee input would destroy.
 func (p *RPCProvider) GetUtxos(address string) ([]UTXO, error) {
 	result, err := p.rpcCall("listunspent", 0, 9999999, []string{address})
 	if err != nil {
@@ -220,6 +262,7 @@ func (p *RPCProvider) GetUtxos(address string) ([]UTXO, error) {
 		})
 	}
 	// DoS-bound: reject pathological scripts at the provider boundary.
+	var funding []UTXO
 	for _, u := range utxos {
 		if u.Script == "" {
 			continue
@@ -230,8 +273,11 @@ func (p *RPCProvider) GetUtxos(address string) ([]UTXO, error) {
 		); err != nil {
 			return nil, err
 		}
+		if isBareP2PKHScript(u.Script) {
+			funding = append(funding, u)
+		}
 	}
-	return utxos, nil
+	return funding, nil
 }
 
 // GetContractUtxo is not implemented for RPCProvider.

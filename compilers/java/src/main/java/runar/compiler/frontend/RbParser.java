@@ -234,7 +234,6 @@ public final class RbParser {
         m.put("extract_amount", "extractAmount");
         m.put("extract_version", "extractVersion");
         m.put("extract_sequence", "extractSequence");
-        m.put("extract_nsequence", "extractNSequence");
         m.put("extract_hash_prevouts", "extractHashPrevouts");
         m.put("extract_hash_sequence", "extractHashSequence");
         m.put("extract_outpoint", "extractOutpoint");
@@ -566,6 +565,8 @@ public final class RbParser {
                     StringBuilder val = new StringBuilder();
                     while (pos < line.length() && line.charAt(pos) != '\'') {
                         if (line.charAt(pos) == '\\' && pos + 1 < line.length()) {
+                            // F-0426: an escape keeps its backslash (never read as a hex digit)
+                            val.append(line.charAt(pos));
                             pos++;
                             val.append(line.charAt(pos));
                             pos++;
@@ -588,6 +589,8 @@ public final class RbParser {
                     StringBuilder val = new StringBuilder();
                     while (pos < line.length() && line.charAt(pos) != '"') {
                         if (line.charAt(pos) == '\\' && pos + 1 < line.length()) {
+                            // F-0426: an escape keeps its backslash (never read as a hex digit)
+                            val.append(line.charAt(pos));
                             pos++;
                             val.append(line.charAt(pos));
                             pos++;
@@ -727,12 +730,21 @@ public final class RbParser {
 
         /** X-0030: one parenthesis/bracket group of {@link #checkKeywordMix}. */
         static final class KwGroup {
+            /** An {@code or} / {@code and} directly in this group is refused. */
+            final boolean strict;
+            boolean sawEq = false;
             int firstKw = -1;
             boolean sawOr = false;
             int andAfterOr = -1;
             boolean sawSym = false;
             int pendingNot = -1;
             int notHit = -1;
+            /** The {@code not} whose {@code (} opened this group and touches it. */
+            int notAt = -1;
+
+            KwGroup(boolean strict) {
+                this.strict = strict;
+            }
         }
 
         private int kwBest;
@@ -741,11 +753,38 @@ public final class RbParser {
             if (i >= 0 && (kwBest < 0 || i < kwBest)) kwBest = i;
         }
 
-        private void kwJudge(KwGroup g, boolean depth0, boolean strict) {
-            if (depth0 && strict) kwTake(g.firstKw);
-            if (g.sawSym) kwTake(g.firstKw);
+        private void kwJudge(KwGroup g) {
+            if (g.strict || g.sawSym) kwTake(g.firstKw);
             kwTake(g.andAfterOr);
             kwTake(g.notHit);
+        }
+
+        /** Whether a token may follow the {@code )} of a {@code not(...)} (rule R8 of checkKeywordMix). */
+        private static boolean endsOperand(TK k) {
+            return switch (k) {
+                case RPAREN, RBRACKET, COMMA, OR, AND, PIPEPIPE, AMPAMP, QUESTION, COLON -> true;
+                default -> false;
+            };
+        }
+
+        /** Whether token i is a {@code (} right after token i-1 on the same line, as in {@code f(} and {@code not(}. */
+        private boolean parenTouches(int i) {
+            if (i < 1 || i >= tokens.size() || tokens.get(i).kind != TK.LPAREN) return false;
+            Token word = tokens.get(i - 1);
+            return word.line == tokens.get(i).line && word.col + word.value.length() == tokens.get(i).col;
+        }
+
+        /** Whether Ruby refuses the {@code not} at token i unless a {@code (} touches it (rule R6). */
+        private boolean notNeedsParens(int i) {
+            return switch (tokens.get(i - 1).kind) {
+                case PIPEPIPE, AMPAMP, QUESTION, COLON, COMMA -> true;
+                // After a value the `[` is an index, not an array literal.
+                case LBRACKET -> switch (tokens.get(i - 2).kind) {
+                    case IDENT, IVAR, NUMBER, STRING, HEXSTRING, TRUE, FALSE, NIL, RPAREN, RBRACKET -> false;
+                    default -> true;
+                };
+                default -> false;
+            };
         }
 
         /**
@@ -770,39 +809,67 @@ public final class RbParser {
          *       {@code &&} or {@code ?} before the next {@code or} /
          *       {@code and} ({@code not b || d} is {@code not (b || d)}).</li>
          * </ul>
+         * And, because Ruby itself gives a SyntaxError:
+         * <ul>
+         *   <li>R5: an {@code or} / {@code and} directly in call parentheses
+         *       ({@code f(b or d)}; not {@code f (b or d)}), in {@code [...]},
+         *       or in a {@code return} value;</li>
+         *   <li>R6: a {@code not} right after {@code ||}, {@code &&},
+         *       {@code ?}, {@code :}, {@code ,} or the {@code [} of an array
+         *       literal, unless {@code (} touches it ({@code b || not(d)} is
+         *       Ruby);</li>
+         *   <li>R7: a second {@code ==} / {@code !=} in one comparison
+         *       ({@code b == d == e}).</li>
+         * </ul>
+         * And, because Ruby reads {@code not(x) == y} as {@code (!x) == y}:
+         * <ul>
+         *   <li>R8: a {@code not} whose {@code (} touches it, when an operator
+         *       follows the matching {@code )}.</li>
+         * </ul>
          * The earliest offending token is reported with the X-0029 sentence.
          */
         void checkKeywordMix(int start, int end, boolean strict) {
             kwBest = -1;
             java.util.ArrayDeque<KwGroup> stack = new java.util.ArrayDeque<>();
-            stack.push(new KwGroup());
+            stack.push(new KwGroup(strict));
             for (int i = start; i < end && i < tokens.size(); i++) {
                 KwGroup g = stack.peek();
                 TK k = tokens.get(i).kind;
-                if (k == TK.LPAREN || k == TK.LBRACKET) {
-                    stack.push(new KwGroup());
+                if (k == TK.LPAREN) {
+                    stack.push(new KwGroup(parenTouches(i) && tokens.get(i - 1).kind == TK.IDENT));
+                    if (parenTouches(i) && tokens.get(i - 1).kind == TK.NOT) stack.peek().notAt = i - 1;
+                } else if (k == TK.LBRACKET) {
+                    stack.push(new KwGroup(true));
                 } else if (k == TK.RPAREN || k == TK.RBRACKET) {
-                    if (stack.size() > 1) kwJudge(stack.pop(), false, strict);
+                    if (stack.size() > 1) {
+                        kwJudge(stack.pop());
+                        if (i + 1 < end && !endsOperand(tokens.get(i + 1).kind)) kwTake(g.notAt);
+                    }
                 } else if (k == TK.COMMA) {
-                    kwJudge(g, stack.size() == 1, strict);
+                    kwJudge(g);
                     stack.pop();
-                    stack.push(new KwGroup());
+                    stack.push(new KwGroup(g.strict));
+                } else if (k == TK.EQEQ || k == TK.NOTEQ) {
+                    if (g.sawEq) kwTake(i);
+                    g.sawEq = true;
+                } else if (k == TK.COLON) {
+                    g.sawEq = false;
                 } else if (k == TK.OR || k == TK.AND) {
                     if (g.firstKw < 0) g.firstKw = i;
                     if (k == TK.OR) g.sawOr = true;
                     else if (g.sawOr && g.andAfterOr < 0) g.andAfterOr = i;
                     g.pendingNot = -1;
+                    g.sawEq = false;
                 } else if (k == TK.NOT) {
                     if (g.pendingNot < 0) g.pendingNot = i;
+                    if (notNeedsParens(i) && !parenTouches(i + 1)) kwTake(i);
                 } else if (k == TK.PIPEPIPE || k == TK.AMPAMP || k == TK.QUESTION) {
                     g.sawSym = true;
+                    g.sawEq = false;
                     if (g.pendingNot >= 0 && g.notHit < 0) g.notHit = g.pendingNot;
                 }
             }
-            while (!stack.isEmpty()) {
-                KwGroup g = stack.pop();
-                kwJudge(g, stack.isEmpty(), strict);
-            }
+            while (!stack.isEmpty()) kwJudge(stack.pop());
             if (kwBest >= 0) {
                 Token t = tokens.get(kwBest);
                 errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.unsupportedStatement(t.value));
@@ -1004,6 +1071,10 @@ public final class RbParser {
                         for (SourceLocation sl : pendingSighashLocs) {
                             errors.add(file + ":" + sl.line() + ":" + sl.column() + ": "
                                 + SighashDirective.lostDirectiveMessage("@sighash"));
+                        }
+                        if (constructor != null) {
+                            errors.add(file + ":" + m.sourceLocation().line() + ":" + m.sourceLocation().column()
+                                + ": duplicate constructor");
                         }
                         constructor = m;
                     } else {
@@ -1320,6 +1391,10 @@ public final class RbParser {
                 return new MethodNode("constructor", params, body, Visibility.PUBLIC, methodLoc);
             }
             boolean isPublic = "public".equals(pendingVisibility);
+            // F-0284: the class loop finds the constructor by this name.
+            if (snakeToCamel(rawName).equals("constructor")) {
+                errors.add(file + ":" + nameTok.line + ":" + nameTok.col + ": " + LexDiag.METHOD_NAMED_CONSTRUCTOR);
+            }
             return new MethodNode(
                 idents.declare(rawName, snakeToCamel(rawName)),
                 params,
@@ -1376,6 +1451,13 @@ public final class RbParser {
         // Statements
         // ----------------------------------------------------------
 
+        // F-0217: Ruby keywords that this parser has no token for. None of them can
+        // start a statement as a name; a property of that name made `begin` or
+        // `break` a statement without effect.
+        private static final Set<String> RESERVED_STATEMENT_WORDS = Set.of(
+            "alias", "begin", "break", "case", "ensure", "module", "next", "redo", "rescue",
+            "retry", "then", "undef", "until", "when", "while", "yield");
+
         List<Statement> parseStatements() {
             List<Statement> stmts = new ArrayList<>();
             blockDepth++;
@@ -1385,8 +1467,19 @@ public final class RbParser {
                 if (peek().kind == TK.END || peek().kind == TK.ELSIF
                     || peek().kind == TK.ELSE || peek().kind == TK.EOF) break;
 
+                int reported = errors.size();
                 Statement s = parseStatement();
                 if (s != null) stmts.add(s);
+                // F-0217: a statement ends at its line break or at a block closer. Without
+                // this, `x = 0 if false` left the modifier `if` to open a block that a later
+                // `end` closed, with the statements between them as its body. Not reported
+                // when the statement already was.
+                Token next = peek();
+                if (errors.size() == reported && next.kind != TK.NEWLINE && next.kind != TK.EOF
+                    && next.kind != TK.END && next.kind != TK.ELSE && next.kind != TK.ELSIF) {
+                    errors.add(file + ":" + next.line + ":" + next.col + ": " + LexDiag.unsupportedStatement(next.value));
+                    while (peek().kind != TK.NEWLINE && peek().kind != TK.EOF) advance();
+                }
                 skipNewlines();
             }
             blockDepth--;
@@ -1400,6 +1493,11 @@ public final class RbParser {
         Statement parseStatementInner() {
             SourceLocation l = loc();
             TK k = peek().kind;
+            if (k == TK.IDENT && RESERVED_STATEMENT_WORDS.contains(peek().value)) {
+                Token t = advance();
+                errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.unsupportedStatement(t.value));
+                return null;
+            }
             return switch (k) {
                 case ASSERT -> parseAssertStatement(l);
                 case IF -> parseIfStatement(l);
@@ -1436,7 +1534,7 @@ public final class RbParser {
             Expression e;
             if (open.kind == TK.LPAREN && open.line == kw.line && open.col == kw.col + "assert".length()) {
                 advance();
-                e = parseExpression();
+                e = parseStrictExpression();
                 expect(TK.RPAREN, ")");
             } else {
                 // X-0029: a command call. A keyword `or` / `and` at depth 0
@@ -1659,7 +1757,7 @@ public final class RbParser {
             Expression val = null;
             TK k = peek().kind;
             if (k != TK.NEWLINE && k != TK.END && k != TK.EOF) {
-                val = parseExpression();
+                val = parseStrictExpression();
             }
             return new ReturnStatement(val, l);
         }
@@ -1669,7 +1767,7 @@ public final class RbParser {
             expect(TK.LPAREN, "(");
             List<Expression> args = new ArrayList<>();
             while (peek().kind != TK.RPAREN && peek().kind != TK.EOF) {
-                args.add(parseExpression());
+                args.add(parseStrictExpression());
                 if (!match(TK.COMMA)) break;
             }
             expect(TK.RPAREN, ")");
@@ -1688,13 +1786,13 @@ public final class RbParser {
             // index-access on the LHS: @arr[i] = expr
             while (peek().kind == TK.LBRACKET) {
                 advance();
-                Expression idx = parseExpression();
+                Expression idx = parseStrictExpression();
                 expect(TK.RBRACKET, "]");
                 target = new IndexAccessExpr(target, idx);
             }
 
             if (match(TK.ASSIGN)) {
-                Expression value = parseAssignedValue();
+                Expression value = parseStrictExpression();
                 return new AssignmentStatement(target, value, l);
             }
 
@@ -1702,7 +1800,7 @@ public final class RbParser {
             Expression.BinaryOp compoundOp = COMPOUND_OPS.get(opKind);
             if (compoundOp != null) {
                 advance();
-                Expression right = parseAssignedValue();
+                Expression right = parseStrictExpression();
                 Expression value = new BinaryExpr(compoundOp, target, right);
                 return new AssignmentStatement(target, value, l);
             }
@@ -1723,7 +1821,7 @@ public final class RbParser {
             if (peekAhead(1).kind == TK.ASSIGN) {
                 advance(); // ident
                 advance(); // '='
-                Expression value = parseAssignedValue();
+                Expression value = parseStrictExpression();
                 String camel = idents.declare(rawName, snakeToCamel(rawName));
                 if (declaredLocals.contains(camel)) {
                     return new AssignmentStatement(new Identifier(camel), value, l);
@@ -1739,14 +1837,14 @@ public final class RbParser {
 
             Expression expr = parseExpression();
             if (match(TK.ASSIGN)) {
-                Expression value = parseAssignedValue();
+                Expression value = parseStrictExpression();
                 return new AssignmentStatement(expr, value, l);
             }
             TK opKind = peek().kind;
             Expression.BinaryOp compoundOp = COMPOUND_OPS.get(opKind);
             if (compoundOp != null) {
                 advance();
-                Expression right = parseAssignedValue();
+                Expression right = parseStrictExpression();
                 Expression value = new BinaryExpr(compoundOp, expr, right);
                 return new AssignmentStatement(expr, value, l);
             }
@@ -1777,8 +1875,13 @@ public final class RbParser {
             return e;
         }
 
-        /** X-0030: parse an assignment right-hand side (rule R1 of {@link #checkKeywordMix}). */
-        Expression parseAssignedValue() {
+        /**
+         * X-0030: parse an expression that may not hold an {@code or} /
+         * {@code and} at its depth 0: an assignment right-hand side (rule R1 of
+         * {@link #checkKeywordMix}), a {@code return} value, or an argument or
+         * index parsed on its own (rule R5).
+         */
+        Expression parseStrictExpression() {
             kwStrictNext = true;
             return parseExpression();
         }
@@ -1832,6 +1935,12 @@ public final class RbParser {
             return parseBitOr();
         }
 
+        /** F-0296: refuse {@code expr} at the operator the parser is on. */
+        void refusePrecedence(String expr) {
+            Token t = peek();
+            errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.hostPrecedence(".runar.rb", "Ruby", expr));
+        }
+
         Expression parseBitOr() {
             SourceLocation start = loc();
             Expression left = parseBitXor();
@@ -1845,7 +1954,11 @@ public final class RbParser {
 
         Expression parseBitXor() {
             SourceLocation start = loc();
+            int at = pos;
             Expression left = parseBitAnd();
+            // F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+            // there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+            if (tokens.get(at - 1).kind == TK.PIPE && peek().kind == TK.CARET) refusePrecedence("a | b ^ c");
             while (peek().kind == TK.CARET) {
                 advance();
                 Expression right = parseBitAnd();
@@ -1973,7 +2086,10 @@ public final class RbParser {
         }
 
         Expression parsePower() {
+            int at = pos;
             Expression base = parsePostfix();
+            // F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+            if (tokens.get(at - 1).kind == TK.TILDE && peek().kind == TK.STARSTAR) refusePrecedence("~a ** b");
             if (peek().kind == TK.STARSTAR) {
                 advance();
                 Expression exp = nest.nested(this::parsePower); // right-associative
@@ -2005,11 +2121,9 @@ public final class RbParser {
                             expr = new CallExpr(new MemberExpr(expr, propName), args);
                         }
                     } else {
-                        if (expr instanceof Identifier id && "this".equals(id.name())) {
-                            expr = new PropertyAccessExpr(propName);
-                        } else {
-                            expr = new MemberExpr(expr, propName);
-                        }
+                        // F-0254: `@x` is the contract property; `this` is an ordinary
+                        // name in Ruby and is never folded into the receiver.
+                        expr = new MemberExpr(expr, propName);
                     }
                     continue;
                 }

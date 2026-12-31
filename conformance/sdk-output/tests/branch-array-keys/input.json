@@ -1,0 +1,191 @@
+{
+  "artifact": {
+    "version": "runar-v1.0.0-rc.1",
+    "compilerVersion": "1.0.0-rc.1",
+    "contractName": "BranchArrayKeys",
+    "parentClass": "StatefulSmartContract",
+    "abi": {
+      "constructor": {
+        "params": [
+          {
+            "name": "p1",
+            "type": "PubKey"
+          },
+          {
+            "name": "p2",
+            "type": "PubKey"
+          },
+          {
+            "name": "p3",
+            "type": "PubKey"
+          },
+          {
+            "name": "p4",
+            "type": "PubKey"
+          }
+        ]
+      },
+      "methods": [
+        {
+          "name": "m",
+          "params": [
+            {
+              "name": "s1",
+              "type": "Sig"
+            },
+            {
+              "name": "s2",
+              "type": "Sig"
+            },
+            {
+              "name": "x",
+              "type": "bigint"
+            },
+            {
+              "name": "_newAmount",
+              "type": "bigint"
+            },
+            {
+              "name": "txPreimage",
+              "type": "SigHashPreimage"
+            }
+          ],
+          "isPublic": true,
+          "sigHashType": 67,
+          "usesCodePart": true
+        }
+      ]
+    },
+    "script": "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686857798252947b7c7f8201299d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820128947f77587f7c817c0000567955a06300006e7b757b75676e687b757b75567a547a75577a577a007b7b52567a567a52af5279820134947f77587f758154797ca269527901447f7701247f75a87b757c58807c8201209d7e78537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f758777",
+    "stateFields": [
+      {
+        "name": "c",
+        "type": "bigint",
+        "index": 0,
+        "initialValue": "0n",
+        "encoding": "num2bin-le8",
+        "byteLength": 8,
+        "byteOffset": 0,
+        "tailOffset": -40
+      },
+      {
+        "name": "_spentOutpointHash",
+        "type": "Sha256",
+        "index": 5,
+        "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+        "encoding": "raw",
+        "byteLength": 32,
+        "byteOffset": 8,
+        "tailOffset": -32
+      }
+    ],
+    "constructorSlots": [
+      {
+        "paramIndex": 0,
+        "byteOffset": 545,
+        "name": "p1",
+        "type": "PubKey",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 33,
+        "fixedPushHeaderBytes": 1
+      },
+      {
+        "paramIndex": 1,
+        "byteOffset": 546,
+        "name": "p2",
+        "type": "PubKey",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 33,
+        "fixedPushHeaderBytes": 1
+      },
+      {
+        "paramIndex": 2,
+        "byteOffset": 552,
+        "name": "p3",
+        "type": "PubKey",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 33,
+        "fixedPushHeaderBytes": 1
+      },
+      {
+        "paramIndex": 3,
+        "byteOffset": 553,
+        "name": "p4",
+        "type": "PubKey",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 33,
+        "fixedPushHeaderBytes": 1
+      }
+    ],
+    "templateDigest": {
+      "algorithm": "hash256-excised-slots",
+      "pieces": [
+        {
+          "kind": "code"
+        },
+        {
+          "kind": "slot",
+          "byteOffset": 545,
+          "slot": "p1"
+        },
+        {
+          "kind": "code"
+        },
+        {
+          "kind": "slot",
+          "byteOffset": 546,
+          "slot": "p2"
+        },
+        {
+          "kind": "code"
+        },
+        {
+          "kind": "slot",
+          "byteOffset": 552,
+          "slot": "p3"
+        },
+        {
+          "kind": "code"
+        },
+        {
+          "kind": "slot",
+          "byteOffset": 553,
+          "slot": "p4"
+        },
+        {
+          "kind": "code"
+        }
+      ]
+    },
+    "codeSeparatorIndex": 1,
+    "codeSeparatorIndices": [
+      1
+    ],
+    "rawScriptSpans": [
+      {
+        "offset": 3,
+        "length": 422,
+        "inArity": 1,
+        "outArity": 1
+      }
+    ]
+  },
+  "constructorArgs": [
+    {
+      "type": "PubKey",
+      "value": "021111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "type": "PubKey",
+      "value": "032222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "type": "PubKey",
+      "value": "023333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "type": "PubKey",
+      "value": "034444444444444444444444444444444444444444444444444444444444444444"
+    }
+  ]
+}

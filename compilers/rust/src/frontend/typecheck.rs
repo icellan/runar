@@ -12,6 +12,7 @@ use num_bigint::BigInt;
 
 use super::ast::*;
 use super::diagnostic::Diagnostic;
+use super::locktime_domain::lowers_as_intrinsic;
 use super::side_effect_summary::{compute_side_effect_summary, MethodEffects, SideEffectSummary};
 
 // ---------------------------------------------------------------------------
@@ -110,6 +111,10 @@ pub fn builtin_allowed_arity(name: &str) -> Option<Vec<usize>> {
     match name {
         "assert" => return Some(vec![1, 2]),
         "extractPrevOutputScript" => return Some(vec![2, 3]),
+        // F-0410: calls the compiler itself emits. They are absent from the
+        // signature table because no source program may spell them.
+        "computeStateOutput" => return Some(vec![3]),
+        "computeStateOutputHash" | "__array_access" => return Some(vec![2]),
         _ => {}
     }
     builtin_functions().get(name).map(|sig| vec![sig.params.len()])
@@ -433,28 +438,62 @@ fn is_bigint_family(t: &str) -> bool {
 // Type environment
 // ---------------------------------------------------------------------------
 
+// A pass types the locals assigned so far, so only a copy that comes before
+// the assignment costs another. The cap keeps checking linear in source size.
+const MAX_TYPING_PASSES: usize = 16;
+
 struct TypeEnv {
     scopes: Vec<HashMap<String, TType>>,
+    /// Per scope: the empty-array declarations, by their ordinal in the body.
+    ordinals: Vec<HashMap<String, usize>>,
+    next_ordinal: usize,
+    /// The type a later assignment gave each ordinal.
+    learned: HashMap<usize, TType>,
 }
 
 impl TypeEnv {
     fn new() -> Self {
         TypeEnv {
             scopes: vec![HashMap::new()],
+            ordinals: vec![HashMap::new()],
+            next_ordinal: 0,
+            learned: HashMap::new(),
+        }
+    }
+
+    /// A declaration with no annotation. An empty array takes the type an
+    /// earlier pass saw assigned to it. Every declaration takes an ordinal, so
+    /// that what one initializer types as does not renumber the others.
+    fn declare(&mut self, name: &str, init_type: &str) {
+        let ordinal = self.next_ordinal;
+        self.next_ordinal += 1;
+        if init_type != "<unknown>[]" {
+            self.define(name, init_type.to_string());
+            return;
+        }
+        let t = self.learned.get(&ordinal).cloned().unwrap_or_else(|| init_type.to_string());
+        self.define(name, t);
+        if let Some(top) = self.ordinals.last_mut() {
+            top.insert(name.to_string(), ordinal);
         }
     }
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.ordinals.push(HashMap::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
+        self.ordinals.pop();
     }
 
     fn define(&mut self, name: &str, t: TType) {
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name.to_string(), t);
+        }
+        if let Some(top) = self.ordinals.last_mut() {
+            top.remove(name);
         }
     }
 
@@ -465,6 +504,18 @@ impl TypeEnv {
             }
         }
         None
+    }
+
+    /// Retype `name` in the scope that binds it.
+    fn update(&mut self, name: &str, t: TType) {
+        let i = self.scope_index_of(name);
+        if i < 0 {
+            return;
+        }
+        if let Some(ordinal) = self.ordinals[i as usize].get(name) {
+            self.learned.insert(*ordinal, t.clone());
+        }
+        self.scopes[i as usize].insert(name.to_string(), t);
     }
 
     /// Index of the innermost scope binding `name`, or -1 if none does.
@@ -513,6 +564,20 @@ fn loop_may_run_twice(init: &Statement, condition: &Expression) -> bool {
 // ---------------------------------------------------------------------------
 // Type checker
 // ---------------------------------------------------------------------------
+
+/// F-0254: the property a member read of the name `this` denotes. On surfaces
+/// whose receiver is spelled differently, a scalar `this.x` is a `MemberExpr`,
+/// yet lowering reads the same property, so the affine rule must see one origin
+/// for both spellings.
+fn bare_this_property(expr: &Expression) -> Option<&String> {
+    match expr {
+        Expression::MemberExpr { object, property } => match object.as_ref() {
+            Expression::Identifier { name, .. } if name == "this" => Some(property),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Types whose values can be consumed at most once.
 fn is_affine_type(t: &str) -> bool {
@@ -627,6 +692,8 @@ struct TypeChecker<'a> {
     /// D12 FE-F4: (name, declared return type) of the method being checked,
     /// when it declares one; enforced on every `return`.
     current_declared_return: Option<(String, TType)>,
+    /// The method being checked; `None` in the constructor.
+    current_method_name: Option<String>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -671,6 +738,7 @@ impl<'a> TypeChecker<'a> {
             return_type_sink: None,
             current_return_types: Vec::new(),
             current_declared_return: None,
+            current_method_name: None,
         }
     }
 
@@ -825,8 +893,10 @@ impl<'a> TypeChecker<'a> {
     /// An index chain is an element only while it stays inside the root
     /// property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
     /// `arr` indexes a bigint, which is not an lvalue, and was lowered as a
-    /// read the same way. Refused here when the root is a FixedArray
-    /// property; any other index root keeps the validator's N-002 diagnostic.
+    /// read the same way. A byte `b[i]` of a ByteString is not an lvalue
+    /// either (F-1420). For `=` and `op=` the validator refuses every root
+    /// that is not a FixedArray property first (N-002); `++` and `--` are
+    /// refused here.
     fn refuse_non_lvalue_write(&mut self, target: &Expression) {
         match target {
             Expression::IndexAccess { .. } => {
@@ -836,16 +906,19 @@ impl<'a> TypeChecker<'a> {
                     depth += 1;
                     root = object.as_ref();
                 }
-                if let Expression::PropertyAccess { property, .. } = root {
-                    let mut typ = self.prop_types.get(property).map(|t| t.as_str()).unwrap_or("");
-                    let mut nesting = 0usize;
-                    while let Some(inner) = typ.strip_suffix("[]") {
-                        nesting += 1;
-                        typ = inner;
+                let mut typ = match root {
+                    Expression::PropertyAccess { property, .. } => {
+                        self.prop_types.get(property).map(|t| t.as_str()).unwrap_or("")
                     }
-                    if nesting > 0 && depth > nesting {
-                        self.add_error(INVALID_ASSIGNMENT_TARGET);
-                    }
+                    _ => "",
+                };
+                let mut nesting = 0usize;
+                while let Some(inner) = typ.strip_suffix("[]") {
+                    nesting += 1;
+                    typ = inner;
+                }
+                if nesting == 0 || depth > nesting {
+                    self.add_error(INVALID_ASSIGNMENT_TARGET);
                 }
                 return;
             }
@@ -917,6 +990,7 @@ impl<'a> TypeChecker<'a> {
         // Set current method location for diagnostics
         self.current_method_loc = Some(ctor.source_location.clone());
         self.current_declared_return = None;
+        self.current_method_name = None;
 
         // Reset affine tracking for this scope
         self.consumed_values.clear();
@@ -941,30 +1015,59 @@ impl<'a> TypeChecker<'a> {
         let summary = self
             .side_effects
             .get_or_insert_with(|| compute_side_effect_summary(contract));
-        summary.get(name).copied().unwrap_or_default()
+        summary.get(name).cloned().unwrap_or_default()
     }
 
     fn check_method(&mut self, method: &MethodNode) {
-        let mut env = TypeEnv::new();
-
         // Set current method location for diagnostics
         self.current_method_loc = Some(method.source_location.clone());
+        self.current_method_name = Some(method.name.clone());
         self.current_declared_return = method
             .return_type
             .as_ref()
             .map(|t| (method.name.clone(), type_node_to_ttype(t)));
 
-        // Reset affine tracking for this method
-        self.consumed_values.clear();
-        self.affine_aliases.clear();
+        // `let p = []` takes its element type from a later assignment. A use may
+        // come before that assignment in the text and after it at run time (a loop),
+        // so the body is checked again with the types the pass learned, until it
+        // learns none. Loops are not re-checked on their own: that is exponential
+        // in their nesting depth.
+        let mut learned = HashMap::new();
+        let error_count = self.errors.len();
+        let sink_count = self.return_type_sink.as_ref().map_or(0, Vec::len);
+        for pass in 1.. {
+            let known = learned.len();
+            let mut env = TypeEnv::new();
+            env.learned = std::mem::take(&mut learned);
 
-        // Add method params to env
-        for param in &method.params {
-            env.define(&param.name, type_node_to_ttype(&param.param_type));
+            // Reset affine tracking for this method
+            self.consumed_values.clear();
+            self.affine_aliases.clear();
+
+            // Add method params to env
+            for param in &method.params {
+                env.define(&param.name, type_node_to_ttype(&param.param_type));
+            }
+
+            self.current_return_types.clear();
+            self.check_statements(&method.body, &mut env);
+            learned = env.learned;
+            if learned.len() == known {
+                break;
+            }
+            if pass == MAX_TYPING_PASSES {
+                let msg = format!(
+                    "Method '{}': too many empty arrays are copied before they are assigned; assign each before it is copied",
+                    method.name
+                );
+                self.errors.push(Diagnostic::error(msg, Some(method.source_location.clone())));
+                break;
+            }
+            self.errors.truncate(error_count);
+            if let Some(sink) = self.return_type_sink.as_mut() {
+                sink.truncate(sink_count);
+            }
         }
-
-        self.current_return_types.clear();
-        self.check_statements(&method.body, &mut env);
         // N-511 reads the returned value types after the FE-F4 block takes them.
         let seen_return_types = self.current_return_types.clone();
 
@@ -1082,11 +1185,13 @@ terminal (no state mutation)",
             // continuation_rules.rs).
             if method.visibility == Visibility::Public {
                 use super::continuation_rules::{
-                    continuation_verdict, dead_state_write_message, dropped_continuation_message, ContinuationVerdict,
+                    continuation_verdict, dead_state_write_message, dropped_continuation_message,
+                    unbound_output_message, ContinuationVerdict,
                 };
                 match continuation_verdict(self.contract, method, &effects) {
                     Some(ContinuationVerdict::Dropped) => self.add_error(dropped_continuation_message(&method.name)),
                     Some(ContinuationVerdict::DeadWrite) => self.add_error(dead_state_write_message(&method.name)),
+                    Some(ContinuationVerdict::UnboundOutput) => self.add_error(unbound_output_message(&method.name)),
                     None => {}
                 }
             }
@@ -1102,6 +1207,16 @@ terminal (no state mutation)",
             && super::locktime_domain::has_unpinned_locktime_gate(self.contract, method)
         {
             self.add_error(super::locktime_domain::locktime_domain_message(&method.name));
+        }
+        // A bare super(...) is the base-constructor call in every lowerer, so a
+        // method of that name never ran and its assert was dropped. Refused here,
+        // not in the validator, so that D26 above is still reported with it.
+        if method.name == "super" {
+            self.add_error(
+                "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run \
+                 the method, so the checks in it would be dropped. Rename the method"
+                    .to_string(),
+            );
         }
         // currentBlockHeight() pins itself below 500000000, so a timestamp-
         // domain lower bound on it can never pass (locktime_domain.rs).
@@ -1148,7 +1263,7 @@ terminal (no state mutation)",
                     env.define(name, declared_type.clone());
                     declared_type
                 } else {
-                    env.define(name, init_type.clone());
+                    env.declare(name, &init_type);
                     init_type
                 };
                 // Record affine alias so a subsequent consume of the
@@ -1186,6 +1301,15 @@ terminal (no state mutation)",
                         "Type '{}' is not assignable to type '{}'",
                         value_type, target_type
                     ));
+                }
+                // `let p = []` has no element type until an array is assigned to it.
+                if let Expression::Identifier { name, .. } = target {
+                    if target_type == "<unknown>[]"
+                        && value_type != "<unknown>[]"
+                        && value_type.ends_with("[]")
+                    {
+                        env.update(name, value_type);
+                    }
                 }
             }
 
@@ -1483,6 +1607,17 @@ terminal (no state mutation)",
                     return obj_type[..obj_type.len() - 2].to_string();
                 }
 
+                // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+                if is_bytestring_subtype(&obj_type) {
+                    return "bigint".to_string();
+                }
+
+                // Only a ByteString and a FixedArray have elements: `n[0n]`
+                // split the bytes of a number, and `this[0]` those of an empty
+                // placeholder.
+                if obj_type != "<unknown>" {
+                    self.add_error(format!("Cannot index a value of type '{}'", obj_type));
+                }
                 "<unknown>".to_string()
             }
 
@@ -1985,6 +2120,13 @@ terminal (no state mutation)",
         // super() call in constructor
         if let Expression::Identifier { name, .. } = callee {
             if name == "super" {
+                if let Some(method) = self.current_method_name.clone() {
+                    self.add_error(format!(
+                        "super() is only valid in a constructor; method '{}' calls it. In a method its arguments \
+                         would be evaluated and dropped. Remove the call",
+                        method
+                    ));
+                }
                 for arg in args {
                     self.infer_expr_type(arg, env);
                 }
@@ -2012,6 +2154,21 @@ terminal (no state mutation)",
 
         // Direct builtin call: assert(...), checkSig(...), sha256(...), etc.
         if let Expression::Identifier { name, .. } = callee {
+            // F-0029: a bare call that lowering would hand to a private method named
+            // exactly like a built-in (same argument count, not an intrinsic
+            // lowering takes first) would replace the built-in, so refuse it. A count
+            // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+            // own method and stays legal.
+            let captured = self.contract.methods.iter().any(|m| {
+                m.visibility == Visibility::Private && m.name == *name && m.params.len() == args.len()
+            });
+            if captured && builtin_function_names().iter().any(|b| *b == name.as_str()) && !lowers_as_intrinsic(name, args) {
+                self.add_error(format!(
+                    "Private method '{}' is named like a built-in function, so the call to '{}' is ambiguous; rename the method.",
+                    name, name
+                ));
+            }
+
             if let Some(sig) = self.builtins.get(name.as_str()) {
                 let sig_params = sig.params.clone();
                 let sig_return_type = sig.return_type;
@@ -2211,6 +2368,10 @@ terminal (no state mutation)",
             }
             if args.len() >= 2 {
                 self.infer_expr_type(&args[1], env);
+                // F-0484: the message is not compiled, so a check written here would be lost.
+                if !matches!(args[1], Expression::ByteStringLiteral { .. }) {
+                    self.add_error("assert() message must be a string literal".to_string());
+                }
             }
             return return_type.to_string();
         }
@@ -2622,6 +2783,9 @@ terminal (no state mutation)",
     /// Identifiers consult the alias map; property accesses use the
     /// "prop:<name>" namespace; everything else returns None.
     fn affine_origin_of_expr(&self, expr: &Expression) -> Option<String> {
+        if let Some(property) = bare_this_property(expr) {
+            return Some(format!("prop:{}", property));
+        }
         match expr {
             // Reached only for an identifier with no recorded alias
             // (F-0129: aliased identifiers resolve through
@@ -2649,6 +2813,12 @@ terminal (no state mutation)",
     /// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
     /// reference 03-typecheck.ts.
     fn affine_origins_of_expr(&self, expr: &Expression, env: &TypeEnv) -> Vec<String> {
+        if let Some(property) = bare_this_property(expr) {
+            return match self.prop_types.get(property) {
+                Some(t) if is_affine_type(t) => vec![format!("prop:{}", property)],
+                _ => Vec::new(),
+            };
+        }
         match expr {
             Expression::Identifier { name, .. } => {
                 if let Some(aliased) = self.affine_aliases.get(name) {

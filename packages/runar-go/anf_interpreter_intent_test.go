@@ -19,7 +19,7 @@ package runar
 // 10 tests, one per TS `it(...)` block:
 //   - intent-prev-output-script:    1 success + 2 failure (wrong hash, missing witness)
 //   - intent-output-p2pkh:          1 success + 2 failure (wrong PKH bytes, wrong hashOutputs)
-//   - intent-current-block-height:  1 success + 1 failure (locktime > deadline)
+//   - intent-current-block-height:  1 success + 1 failure (locktime < deadline)
 //   - branched-readonly-len:        1 then-branch + 1 else-branch
 // ---------------------------------------------------------------------------
 
@@ -178,9 +178,11 @@ func anfIntentOutputP2PKH() *ANFProgram {
 func anfIntentCurrentBlockHeight() *ANFProgram {
 	// public spend() {
 	//   const h = currentBlockHeight();
-	//   assert(h <= this.deadline);
+	//   assert(h >= this.deadline);
 	//   this.count = this.count + 1n;
 	// }
+	// The shipped contract also asserts that nSequence is not final. This
+	// hand-built program leaves that out: it tests the locktime mock only.
 	return &ANFProgram{
 		ContractName: "IntentCurrentBlockHeight",
 		Properties: []ANFProperty{
@@ -205,7 +207,7 @@ func anfIntentCurrentBlockHeight() *ANFProgram {
 					}},
 					{Name: "t_d", Value: map[string]interface{}{"kind": "load_prop", "name": "deadline"}},
 					{Name: "t_cmp", Value: map[string]interface{}{
-						"kind": "bin_op", "op": "<=", "left": "t_h", "right": "t_d",
+						"kind": "bin_op", "op": ">=", "left": "t_h", "right": "t_d",
 					}},
 					{Name: "t_assert", Value: map[string]interface{}{"kind": "assert", "value": "t_cmp"}},
 					{Name: "t_c", Value: map[string]interface{}{"kind": "load_prop", "name": "count"}},
@@ -514,11 +516,11 @@ func TestIntentInterpreter_OutputP2PKH_WrongHashOutputs(t *testing.T) {
 func TestIntentInterpreter_CurrentBlockHeight_Success(t *testing.T) {
 	anf := anfIntentCurrentBlockHeight()
 	fix := NewInterpreterFixture()
-	fix.SetMockPreimageLocktime(big.NewInt(500_000))
+	fix.SetMockPreimageLocktime(big.NewInt(999_999))
 
 	state, _, _, err := ExecuteStrictWithFixture(anf, "spend",
 		map[string]interface{}{
-			"deadline": big.NewInt(1_000_000),
+			"deadline": big.NewInt(100),
 			"count":    big.NewInt(0),
 		},
 		nil, nil, fix)
@@ -534,11 +536,11 @@ func TestIntentInterpreter_CurrentBlockHeight_Success(t *testing.T) {
 func TestIntentInterpreter_CurrentBlockHeight_Failure(t *testing.T) {
 	anf := anfIntentCurrentBlockHeight()
 	fix := NewInterpreterFixture()
-	fix.SetMockPreimageLocktime(big.NewInt(999_999))
+	fix.SetMockPreimageLocktime(big.NewInt(500_000))
 
 	_, _, _, err := ExecuteStrictWithFixture(anf, "spend",
 		map[string]interface{}{
-			"deadline": big.NewInt(100),
+			"deadline": big.NewInt(1_000_000),
 			"count":    big.NewInt(0),
 		},
 		nil, nil, fix)
@@ -552,20 +554,20 @@ func TestIntentInterpreter_CurrentBlockHeight_Failure(t *testing.T) {
 
 // currentBlockHeight() is pinned to the block-height domain, as the compiled
 // script asserts (an nLockTime >= 500000000 is a Unix timestamp): a timestamp
-// locktime is refused even though it is below a far-future deadline.
+// locktime is refused even though it is above the deadline.
 func TestIntentInterpreter_CurrentBlockHeight_TimestampLocktimeRefused(t *testing.T) {
 	anf := anfIntentCurrentBlockHeight()
 	fix := NewInterpreterFixture()
 	fix.SetMockPreimageLocktime(big.NewInt(500_000_000))
 	_, _, _, err := ExecuteStrictWithFixture(anf, "spend",
-		map[string]interface{}{"deadline": big.NewInt(2_000_000_000), "count": big.NewInt(0)},
+		map[string]interface{}{"deadline": big.NewInt(100), "count": big.NewInt(0)},
 		nil, nil, fix)
 	if err == nil || !strings.Contains(err.Error(), "currentBlockHeight") {
 		t.Fatalf("expected a currentBlockHeight domain refusal, got %v", err)
 	}
 	fix.SetMockPreimageLocktime(big.NewInt(499_999_999))
 	if _, _, _, err := ExecuteStrictWithFixture(anf, "spend",
-		map[string]interface{}{"deadline": big.NewInt(2_000_000_000), "count": big.NewInt(0)},
+		map[string]interface{}{"deadline": big.NewInt(100), "count": big.NewInt(0)},
 		nil, nil, fix); err != nil {
 		t.Fatalf("height 499999999 refused: %v", err)
 	}

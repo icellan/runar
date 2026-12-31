@@ -5,6 +5,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -247,15 +248,42 @@ public final class Typecheck {
     private static final class Env {
         private final Deque<Map<String, String>> scopes = new ArrayDeque<>();
 
+        /** Per scope: the empty-array declarations, by ordinal in the body. */
+        private final Deque<Map<String, Integer>> ordinals = new ArrayDeque<>();
+        private int nextOrdinal = 0;
+        /** The type a later assignment gave each ordinal. */
+        private final Map<Integer, String> learned;
+
         Env() {
-            scopes.push(new HashMap<>());
+            this(new HashMap<>());
         }
 
-        void push() { scopes.push(new HashMap<>()); }
-        void pop() { scopes.pop(); }
+        Env(Map<Integer, String> learned) {
+            this.learned = learned;
+            push();
+        }
+
+        void push() { scopes.push(new HashMap<>()); ordinals.push(new HashMap<>()); }
+        void pop() { scopes.pop(); ordinals.pop(); }
 
         void define(String name, String type) {
             scopes.peek().put(name, type);
+            ordinals.peek().remove(name);
+        }
+
+        /**
+         * A declaration with no annotation. An empty array takes the type an
+         * earlier pass saw assigned to it. Every declaration takes an ordinal,
+         * so that what one initializer types as does not renumber the others.
+         */
+        void declare(String name, String initType) {
+            int ordinal = nextOrdinal++;
+            if (!"<unknown>[]".equals(initType)) {
+                define(name, initType);
+                return;
+            }
+            define(name, learned.getOrDefault(ordinal, initType));
+            ordinals.peek().put(name, ordinal);
         }
 
         /** Lookup; returns {@code null} if not found. */
@@ -266,6 +294,20 @@ public final class Typecheck {
                 }
             }
             return null;
+        }
+
+        /** Retype {@code name} in the scope that binds it. */
+        void update(String name, String type) {
+            Iterator<Map<String, Integer>> ords = ordinals.iterator();
+            for (Map<String, String> scope : scopes) {
+                Map<String, Integer> ordinalsHere = ords.next();
+                if (scope.containsKey(name)) {
+                    scope.put(name, type);
+                    Integer ordinal = ordinalsHere.get(name);
+                    if (ordinal != null) learned.put(ordinal, type);
+                    return;
+                }
+            }
         }
 
         /** Index (outermost = 0) of the innermost scope binding {@code name}, or -1. */
@@ -495,9 +537,11 @@ public final class Typecheck {
          * <p>An index chain is an element only while it stays inside the root
          * property's declared FixedArray nesting: {@code this.arr[i][0n] = v}
          * on a 1-D {@code arr} indexes a bigint, which is not an lvalue, and
-         * was lowered as a read the same way. Refused here when the root is a
-         * FixedArray property; any other index root keeps the validator's
-         * N-002 diagnostic.
+         * was lowered as a read the same way. A byte {@code b[i]} of a
+         * ByteString is not an lvalue either (F-1420). For {@code =} and
+         * {@code op=} the validator refuses every root that is not a
+         * FixedArray property first (N-002); {@code ++} and {@code --} are
+         * refused here.
          */
         void refuseNonLvalueWrite(Expression target) {
             if (target instanceof IndexAccessExpr) {
@@ -507,14 +551,13 @@ public final class Typecheck {
                     depth++;
                     root = ia.object();
                 }
-                if (!(root instanceof PropertyAccessExpr pa)) return;
-                String type = propTypes.getOrDefault(pa.property(), "");
+                String type = root instanceof PropertyAccessExpr pa ? propTypes.getOrDefault(pa.property(), "") : "";
                 int nesting = 0;
                 while (type.endsWith("[]")) {
                     nesting++;
                     type = type.substring(0, type.length() - 2);
                 }
-                if (nesting > 0 && depth > nesting) error(INVALID_ASSIGNMENT_TARGET);
+                if (nesting == 0 || depth > nesting) error(INVALID_ASSIGNMENT_TARGET);
                 return;
             }
             if (target instanceof Identifier || target instanceof PropertyAccessExpr) {
@@ -694,19 +737,41 @@ public final class Typecheck {
         }
 
         /** The body of {@code m} in a fresh environment of its parameters. */
+        // A pass types the locals assigned so far, so only a copy that comes before
+        // the assignment costs another. The cap keeps checking linear in source size.
+        private static final int MAX_TYPING_PASSES = 16;
+
+        // `let p = []` takes its element type from a later assignment. A use may
+        // come before that assignment in the text and after it at run time (a loop),
+        // so the body is checked again with the types the pass learned, until it
+        // learns none. Loops are not re-checked on their own: that is exponential
+        // in their nesting depth.
         private void checkMethodBody(MethodNode m) {
             currentMethodLoc = m.sourceLocation();
-            consumed = new HashMap<>();
-            affineAliases = new HashMap<>();
-            Env env = new Env();
-            for (ParamNode p : m.params()) {
-                env.define(p.name(), typeToString(p.type()));
-            }
+            Map<Integer, String> learned = new HashMap<>();
+            int errorCount = errors.size();
+            int sinkCount = returnTypeSink == null ? 0 : returnTypeSink.size();
             MethodNode prevMethod = currentMethod;
             currentMethod = m;
-            currentReturnTypes = new ArrayList<>();
             try {
-                checkStatements(m.body(), env);
+                for (int pass = 1; ; pass++) {
+                    int known = learned.size();
+                    consumed = new HashMap<>();
+                    affineAliases = new HashMap<>();
+                    Env env = new Env(learned);
+                    for (ParamNode p : m.params()) {
+                        env.define(p.name(), typeToString(p.type()));
+                    }
+                    currentReturnTypes = new ArrayList<>();
+                    checkStatements(m.body(), env);
+                    if (learned.size() == known) break;
+                    if (pass == MAX_TYPING_PASSES) {
+                        errors.add(format("Method '" + m.name() + "': too many empty arrays are copied before they are assigned; assign each before it is copied", m.sourceLocation()));
+                        break;
+                    }
+                    errors.subList(errorCount, errors.size()).clear();
+                    if (returnTypeSink != null) returnTypeSink.subList(sinkCount, returnTypeSink.size()).clear();
+                }
             } finally {
                 currentMethod = prevMethod;
             }
@@ -855,6 +920,10 @@ public final class Typecheck {
                 if (continuation == ContinuationRules.Verdict.DEAD_WRITE) {
                     errors.add(format(ContinuationRules.deadStateWriteMessage(m.name()), m.sourceLocation()));
                 }
+                if (continuation == ContinuationRules.Verdict.UNBOUND_OUTPUT) {
+                    // F-0163: an output that names no input.
+                    errors.add(format(ContinuationRules.unboundOutputMessage(m.name()), m.sourceLocation()));
+                }
             }
 
             // D26: a lower-bound locktime gate needs an asserted domain pin on
@@ -866,6 +935,13 @@ public final class Typecheck {
                 && LocktimeDomain.contractReadsLocktime(contract)
                 && LocktimeDomain.hasUnpinnedLocktimeGate(contract, m)) {
                 errors.add(format(LocktimeDomain.locktimeDomainMessage(m.name()), m.sourceLocation()));
+            }
+            // A bare super(...) is the base-constructor call in every lowerer, so a
+            // method of that name never ran and its assert was dropped. Refused here,
+            // not in the validator, so that D26 above is still reported with it.
+            if ("super".equals(m.name())) {
+                errors.add(format("a method cannot be named 'super': a bare super(...) call means the base constructor and would never run "
+                    + "the method, so the checks in it would be dropped. Rename the method", m.sourceLocation()));
             }
             // currentBlockHeight() pins itself below 500000000, so a timestamp-
             // domain lower bound on it can never pass (LocktimeDomain).
@@ -898,7 +974,7 @@ public final class Typecheck {
                     env.define(v.name(), declared);
                     declType = declared;
                 } else {
-                    env.define(v.name(), initType);
+                    env.declare(v.name(), initType);
                     declType = initType;
                 }
                 // Affine alias tracking — 2026-04-30 audit F6.
@@ -928,6 +1004,11 @@ public final class Typecheck {
                 String valueType = inferExpr(a.value(), env);
                 if (!isSubtype(valueType, targetType)) {
                     error("type '" + valueType + "' is not assignable to type '" + targetType + "'");
+                }
+                // `let p = []` has no element type until an array is assigned to it.
+                if (a.target() instanceof Identifier id && "<unknown>[]".equals(targetType)
+                    && !"<unknown>[]".equals(valueType) && valueType.endsWith("[]")) {
+                    env.update(id.name(), valueType);
                 }
             } else if (s instanceof IfStatement i) {
                 String cond = inferExpr(i.condition(), env);
@@ -1048,7 +1129,6 @@ public final class Typecheck {
                 String t = env.lookup(id.name());
                 if (t != null) return t;
                 if (BuiltinRegistry.isBuiltin(id.name())) return "<builtin>";
-                if (methodSigs.containsKey(id.name())) return "<method>";
                 if (propTypes.containsKey(id.name())) return propTypes.get(id.name());
                 String global = KNOWN_GLOBALS.get(id.name());
                 if (global != null) return global;
@@ -1132,6 +1212,14 @@ public final class Typecheck {
                 }
                 if (objType.endsWith("[]")) {
                     return objType.substring(0, objType.length() - 2);
+                }
+                // F-1420: `b[i]` is the unsigned value of the byte at `i`.
+                if (isByteFamily(objType)) return "bigint";
+                // Only a ByteString and a FixedArray have elements: `n[0n]`
+                // split the bytes of a number, and `this[0]` those of an empty
+                // placeholder.
+                if (!"<unknown>".equals(objType)) {
+                    error("Cannot index a value of type '" + objType + "'");
                 }
                 return "<unknown>";
             }
@@ -1310,6 +1398,10 @@ public final class Typecheck {
 
             // super(...)
             if (callee instanceof Identifier sid && "super".equals(sid.name())) {
+                if (currentMethod != null) {
+                    error("super() is only valid in a constructor; method '" + currentMethod.name() + "' calls it. In a method its "
+                        + "arguments would be evaluated and dropped. Remove the call");
+                }
                 for (Expression a : e.args()) inferExpr(a, env);
                 return "void";
             }
@@ -1330,6 +1422,19 @@ public final class Typecheck {
             // Direct builtin / contract-method call
             if (callee instanceof Identifier id) {
                 String name = id.name();
+                // F-0029: a bare call that lowering would hand to a private method named
+                // exactly like a built-in (same argument count, not an intrinsic
+                // lowering takes first) would replace the built-in, so refuse it. A count
+                // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+                // own method and stays legal.
+                if (BuiltinArity.isBuiltinName(name)
+                    && !LocktimeDomain.lowersAsIntrinsic(name, e.args())
+                    && contract.methods().stream().anyMatch(m -> m.visibility() == Visibility.PRIVATE
+                        && m.name().equals(name) && m.params().size() == e.args().size())) {
+                    error("Private method '" + name + "' is named like a built-in function, "
+                        + "so the call to '" + name + "' "
+                        + "is ambiguous; rename the method.");
+                }
                 var sig = BuiltinRegistry.lookup(name);
                 if (sig.isPresent()) {
                     return checkCallArgs(
@@ -1652,6 +1757,10 @@ public final class Typecheck {
                 }
                 if (args.size() >= 2) {
                     inferExpr(args.get(1), env);
+                    // F-0484: the message is not compiled, so a check written here would be lost.
+                    if (!(args.get(1) instanceof ByteStringLiteral)) {
+                        error("assert() message must be a string literal");
+                    }
                 }
                 return returnType;
             }
@@ -1985,6 +2094,7 @@ public final class Typecheck {
 
         /** Resolve the canonical affine origin for an expression. */
         private String affineOriginOfExpr(Expression expr) {
+            expr = bareThisAsProperty(expr);
             if (expr instanceof Identifier id) {
                 // Reached only for an identifier with no recorded alias
                 // (F-0129: aliased identifiers resolve through
@@ -1995,6 +2105,18 @@ public final class Typecheck {
                 return "prop:" + pa.property();
             }
             return null;
+        }
+
+        /**
+         * F-0254: a member read of the name {@code this} as the property access
+         * it denotes. On surfaces whose receiver is spelled differently, a
+         * scalar {@code this.x} is a MemberExpr, yet lowering reads the same
+         * property, so the affine rule must see one origin for both spellings.
+         */
+        private static Expression bareThisAsProperty(Expression expr) {
+            return expr instanceof MemberExpr m && m.object() instanceof Identifier id && id.name().equals("this")
+                ? new PropertyAccessExpr(m.property())
+                : expr;
         }
 
         /**
@@ -2009,6 +2131,7 @@ public final class Typecheck {
          * {@code affineOriginsOfExpr} in the TS reference 03-typecheck.ts.
          */
         private List<String> affineOriginsOfExpr(Expression expr, Env env) {
+            expr = bareThisAsProperty(expr);
             List<String> result = new ArrayList<>();
             if (expr instanceof Identifier id) {
                 List<String> aliased = affineAliases.get(id.name());

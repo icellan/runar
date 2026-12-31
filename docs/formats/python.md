@@ -22,7 +22,7 @@ All seven compilers (TypeScript, Go, Rust, Python, Zig, Ruby, Java) support `.ru
 from runar import SmartContract, Addr, Sig, PubKey, public, assert_, hash160, check_sig
 ```
 
-The `from runar import ...` line is consumed by the parser but does not affect compilation. All Runar types and built-in functions are available regardless of what is imported.
+The `from runar import ...` line is consumed by the parser but does not affect compilation. All Runar types and built-in functions are available regardless of what is imported. An alias that renames what it imports (`from runar import sha256 as hash160`) is refused, because the contract would then call a different function than Python does. A respelling of the same name (`require_output_p2pkh as requireOutputP2PKH`) and `bool_cast as bool` are allowed. The first letters must agree in case: `Sha256 as sha256` gives a type the name of a hash function and is refused.
 
 ### Class Declaration
 
@@ -77,6 +77,7 @@ Properties with initializers are excluded from the auto-generated constructor. O
 |--------------|-----------------|
 | `@public` decorator before `def` | `public` (spending entry point) |
 | No decorator (or `_` prefix convention) | `private` (inlined helper) |
+| Any other decorator, such as a misspelled `@pubic` | refused |
 
 ```python
 @public
@@ -173,6 +174,12 @@ port of both (N-093).
 | `<<` / `>>` | `OP_LSHIFT` / `OP_RSHIFT` |
 | `x if cond else y` | ternary expression |
 
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Python. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
+
+A chained comparison such as `a < b < c` is a **compile error**. Write
+`a < b and b < c`.
+
 ---
 
 ## Assertions
@@ -203,8 +210,8 @@ for i in range(b, a, -1):    # i = b, b-1, ..., a+1  (counting DOWN)
     ...
 ```
 
-The third argument is the step, and it must be `1` or `-1`. `range` is
-half-open at both ends in either direction, so `range(5, 1, -1)` yields
+The third argument is the step, and it must be `1` or `-1`. `range`
+includes the start and excludes the stop, in either direction, so `range(5, 1, -1)` yields
 5, 4, 3, 2 — exactly what it yields in Python.
 
 A non-unit step such as `range(0, 10, 2)` is a **compile error**, not a
@@ -283,23 +290,29 @@ class Counter(StatefulSmartContract):
 
 ### EC Operations (Convergence Proof)
 
+The script checks the owner's signature and the point relation between the committed points and `delta_o`. It does not check where the points or `delta_o` come from; see the header of `examples/python/convergence-proof/ConvergenceProof.runar.py`.
+
 ```python
 from runar import (
-    SmartContract, Point, Bigint, public, assert_,
+    SmartContract, Point, Bigint, PubKey, Sig, public, assert_, check_sig,
     ec_add, ec_negate, ec_mul_gen, ec_point_x, ec_point_y, ec_on_curve,
 )
 
 class ConvergenceProof(SmartContract):
     r_a: Point
     r_b: Point
+    owner: PubKey
 
-    def __init__(self, r_a: Point, r_b: Point):
-        super().__init__(r_a, r_b)
+    def __init__(self, r_a: Point, r_b: Point, owner: PubKey):
+        super().__init__(r_a, r_b, owner)
         self.r_a = r_a
         self.r_b = r_b
+        self.owner = owner
 
     @public
-    def prove_convergence(self, delta_o: Bigint):
+    def prove_convergence(self, sig: Sig, delta_o: Bigint):
+        # delta_o is public once spent, so the proof alone authorizes nobody
+        assert_(check_sig(sig, self.owner))
         assert_(ec_on_curve(self.r_a))
         assert_(ec_on_curve(self.r_b))
         diff = ec_add(self.r_a, ec_negate(self.r_b))
@@ -336,7 +349,7 @@ def test_unlock_wrong_key():
         c.unlock(mock_sig(), wrong_pk)
 ```
 
-Mock crypto functions (`check_sig`, `check_preimage`, `verify_wots`, etc.) always return `True` for business logic testing. Hash functions (`hash160`, `sha256`, etc.) use real hashlib implementations.
+Signature checks run real verification: `check_sig` verifies ECDSA over a fixed test message, not a transaction sighash, and `mock_sig()` / `mock_pub_key()` are a real signature and key that pass it. Only `check_preimage` is stubbed and always returns `True`. Hash functions (`hash160`, `sha256`, etc.) use real hashlib implementations.
 
 ---
 
@@ -347,7 +360,7 @@ The `runar` Python package (`packages/runar-py/`) provides:
 - **Types**: `Bigint`, `ByteString`, `PubKey`, `Sig`, `Addr`, `Point`, `Readonly[T]`, etc.
 - **Base classes**: `SmartContract`, `StatefulSmartContract`
 - **Decorators**: `@public`
-- **Mock crypto**: `check_sig`, `check_preimage`, `verify_wots`, `verify_slh_dsa_*` (always return True)
+- **Signature checks**: `check_sig`, `verify_wots`, `verify_slh_dsa_*` (real verification over the arguments; `check_sig` uses a fixed test message); `check_preimage` (stubbed, always returns True)
 - **Real hashes**: `hash160`, `hash256`, `sha256`, `ripemd160` (via hashlib)
 - **Real EC**: `ec_add`, `ec_mul`, `ec_mul_gen`, `ec_negate`, `ec_on_curve`, etc. (pure Python secp256k1)
 - **Math**: `safediv`, `sqrt`, `gcd`, `clamp`, `sign`, `pow_`, `mul_div`, `percent_of`, `log2`

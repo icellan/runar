@@ -255,3 +255,118 @@ test "CovenantVault_RejectWrongSigner" {
         std.log.info("CovenantVault correctly rejected wrong signer", .{});
     }
 }
+
+test "CovenantVault_SpendByOwner" {
+    // F-0262: the SDK fills txPreimage from the transaction it builds.
+    // CovenantVault_RejectWrongSigner above is the negative.
+    const allocator = std.testing.allocator;
+
+    helpers.requireNodeAvailable(allocator);
+
+    var artifact = try compile.compileContract(allocator, "examples/zig/covenant-vault/CovenantVault.runar.zig");
+    defer artifact.deinit();
+
+    var owner = try helpers.newWallet(allocator);
+    defer owner.deinit();
+    var recipient = try helpers.newWallet(allocator);
+    defer recipient.deinit();
+
+    const owner_pk = try owner.pubKeyHex(allocator);
+    defer allocator.free(owner_pk);
+    const recipient_pkh = try recipient.pubKeyHashHex(allocator);
+    defer allocator.free(recipient_pkh);
+
+    var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{
+        .{ .bytes = owner_pk },
+        .{ .bytes = recipient_pkh },
+        .{ .int = 1000 },
+    });
+    defer contract.deinit();
+
+    const fund_txid = try helpers.fundWallet(allocator, &owner, 1.0);
+    defer allocator.free(fund_txid);
+
+    var rpc_provider = helpers.RPCProvider.init(allocator);
+    var owner_signer = try owner.localSigner();
+    const deploy_txid = try contract.deploy(rpc_provider.provider(), owner_signer.signer(), .{ .satoshis = 5000 });
+    defer allocator.free(deploy_txid);
+
+    // The single output the covenant demands.
+    const payout_script = try std.mem.concat(allocator, u8, &.{ "76a914", recipient_pkh, "88ac" });
+    defer allocator.free(payout_script);
+
+    const txid = try contract.call(
+        "spend",
+        &[_]runar.StateValue{
+            .{ .int = 0 }, // sig: auto-sign
+            .{ .int = 0 }, // txPreimage: auto-computed
+        },
+        rpc_provider.provider(),
+        owner_signer.signer(),
+        .{ .terminal_outputs = &.{.{ .script = payout_script, .satoshis = 1000 }} },
+    );
+    defer allocator.free(txid);
+    try std.testing.expectEqual(@as(usize, 64), txid.len);
+}
+
+const ONE_SHOT_SOURCE =
+    \\import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
+    \\import type { PubKey, Sig } from 'runar-lang';
+    \\
+    \\class OneShot extends StatefulSmartContract {
+    \\  readonly pubKey: PubKey;
+    \\
+    \\  constructor(pubKey: PubKey) {
+    \\    super(pubKey);
+    \\    this.pubKey = pubKey;
+    \\  }
+    \\
+    \\  public claim(sig: Sig) {
+    \\    assert(checkSig(sig, this.pubKey));
+    \\  }
+    \\
+    \\  public claimWith(sig: Sig, code: bigint) {
+    \\    assert(code === 7n);
+    \\    assert(checkSig(sig, this.pubKey));
+    \\  }
+    \\}
+;
+
+test "OneShot_SpendWithoutMutableState" {
+    // F-0262, the other shape: a StatefulSmartContract without mutable state.
+    const allocator = std.testing.allocator;
+
+    helpers.requireNodeAvailable(allocator);
+
+    const result = try @import("runar_frontend").compileSource(allocator, ONE_SHOT_SOURCE, "OneShot.runar.ts");
+    defer allocator.free(result.script_hex);
+    defer {
+        for (result.warnings) |line| allocator.free(line);
+        allocator.free(result.warnings);
+    }
+    const json = result.artifact_json orelse return error.TestUnexpectedResult;
+    defer allocator.free(json);
+    var artifact = try runar.RunarArtifact.fromJson(allocator, json);
+    defer artifact.deinit();
+
+    var owner = try helpers.newWallet(allocator);
+    defer owner.deinit();
+    const owner_pk = try owner.pubKeyHex(allocator);
+    defer allocator.free(owner_pk);
+    const fund_txid = try helpers.fundWallet(allocator, &owner, 1.0);
+    defer allocator.free(fund_txid);
+
+    var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{.{ .bytes = owner_pk }});
+    defer contract.deinit();
+
+    var rpc_provider = helpers.RPCProvider.init(allocator);
+    var owner_signer = try owner.localSigner();
+    const deploy_txid = try contract.deploy(rpc_provider.provider(), owner_signer.signer(), .{ .satoshis = 5000 });
+    defer allocator.free(deploy_txid);
+
+    // sig: auto-sign; code; txPreimage: auto-computed
+    const args = [_]runar.StateValue{ .{ .int = 0 }, .{ .int = 7 }, .{ .int = 0 } };
+    const txid = try contract.call("claimWith", &args, rpc_provider.provider(), owner_signer.signer(), null);
+    defer allocator.free(txid);
+    try std.testing.expectEqual(@as(usize, 64), txid.len);
+}

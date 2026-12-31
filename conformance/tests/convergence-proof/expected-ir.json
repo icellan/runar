@@ -20,42 +20,65 @@
         {
           "name": "t2",
           "value": {
+            "kind": "load_prop",
+            "name": "owner"
+          }
+        },
+        {
+          "name": "t3",
+          "value": {
             "args": [
               "t0",
-              "t1"
+              "t1",
+              "t2"
             ],
             "func": "super",
             "kind": "call"
           }
         },
         {
-          "name": "t3",
+          "name": "t4",
           "value": {
             "kind": "load_prop",
             "name": "rA"
           }
         },
         {
-          "name": "t4",
+          "name": "t5",
           "value": {
             "kind": "update_prop",
             "name": "rA",
-            "value": "t3"
+            "value": "t4"
           }
         },
         {
-          "name": "t5",
+          "name": "t6",
           "value": {
             "kind": "load_prop",
             "name": "rB"
           }
         },
         {
-          "name": "t6",
+          "name": "t7",
           "value": {
             "kind": "update_prop",
             "name": "rB",
-            "value": "t5"
+            "value": "t6"
+          }
+        },
+        {
+          "name": "t8",
+          "value": {
+            "kind": "load_prop",
+            "name": "owner"
+          }
+        },
+        {
+          "name": "t9",
+          "value": {
+            "kind": "update_prop",
+            "name": "owner",
+            "value": "t8"
           }
         }
       ],
@@ -69,6 +92,10 @@
         {
           "name": "rB",
           "type": "Point"
+        },
+        {
+          "name": "owner",
+          "type": "PubKey"
         }
       ]
     },
@@ -77,56 +104,57 @@
         {
           "name": "t0",
           "value": {
-            "kind": "load_prop",
-            "name": "rA"
+            "kind": "load_param",
+            "name": "sig"
           }
         },
         {
           "name": "t1",
           "value": {
-            "args": [
-              "t0"
-            ],
-            "func": "ecOnCurve",
-            "kind": "call"
+            "kind": "load_prop",
+            "name": "owner"
           }
         },
         {
           "name": "t2",
           "value": {
-            "kind": "assert",
-            "value": "t1"
+            "args": [
+              "t0",
+              "t1"
+            ],
+            "func": "checkSig",
+            "kind": "call"
           }
         },
         {
           "name": "t3",
           "value": {
-            "kind": "load_prop",
-            "name": "rB"
+            "kind": "assert",
+            "value": "t2"
           }
         },
         {
           "name": "t4",
           "value": {
+            "kind": "load_prop",
+            "name": "rA"
+          }
+        },
+        {
+          "name": "t5",
+          "value": {
             "args": [
-              "t3"
+              "t4"
             ],
             "func": "ecOnCurve",
             "kind": "call"
           }
         },
         {
-          "name": "t5",
-          "value": {
-            "kind": "assert",
-            "value": "t4"
-          }
-        },
-        {
           "name": "t6",
           "value": {
-            "kind": "load_prop",
-            "name": "rA"
+            "kind": "assert",
+            "value": "t5"
           }
         },
         {
@@ -142,16 +170,47 @@
             "args": [
               "t7"
             ],
-            "func": "ecNegate",
+            "func": "ecOnCurve",
             "kind": "call"
           }
         },
         {
           "name": "t9",
           "value": {
+            "kind": "assert",
+            "value": "t8"
+          }
+        },
+        {
+          "name": "t10",
+          "value": {
+            "kind": "load_prop",
+            "name": "rA"
+          }
+        },
+        {
+          "name": "t11",
+          "value": {
+            "kind": "load_prop",
+            "name": "rB"
+          }
+        },
+        {
+          "name": "t12",
+          "value": {
             "args": [
-              "t6",
-              "t8"
+              "t11"
+            ],
+            "func": "ecNegate",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t13",
+          "value": {
+            "args": [
+              "t10",
+              "t12"
             ],
             "func": "ecAdd",
             "kind": "call"
@@ -161,21 +220,21 @@
           "name": "diff",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t9"
+            "value": "@ref:t13"
           }
         },
         {
-          "name": "t10",
+          "name": "t14",
           "value": {
             "kind": "load_param",
             "name": "deltaO"
           }
         },
         {
-          "name": "t11",
+          "name": "t15",
           "value": {
             "args": [
-              "t10"
+              "t14"
             ],
             "func": "ecMulGen",
             "kind": "call"
@@ -185,43 +244,7 @@
           "name": "expected",
           "value": {
             "kind": "load_const",
-            "value": "@ref:t11"
-          }
-        },
-        {
-          "name": "t12",
-          "value": {
-            "args": [
-              "diff"
-            ],
-            "func": "ecPointX",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t13",
-          "value": {
-            "args": [
-              "expected"
-            ],
-            "func": "ecPointX",
-            "kind": "call"
-          }
-        },
-        {
-          "name": "t14",
-          "value": {
-            "kind": "bin_op",
-            "left": "t12",
-            "op": "===",
-            "right": "t13"
-          }
-        },
-        {
-          "name": "t15",
-          "value": {
-            "kind": "assert",
-            "value": "t14"
+            "value": "@ref:t15"
           }
         },
         {
@@ -230,7 +253,7 @@
             "args": [
               "diff"
             ],
-            "func": "ecPointY",
+            "func": "ecPointX",
             "kind": "call"
           }
         },
@@ -240,7 +263,7 @@
             "args": [
               "expected"
             ],
-            "func": "ecPointY",
+            "func": "ecPointX",
             "kind": "call"
           }
         },
@@ -259,11 +282,51 @@
             "kind": "assert",
             "value": "t18"
           }
+        },
+        {
+          "name": "t20",
+          "value": {
+            "args": [
+              "diff"
+            ],
+            "func": "ecPointY",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t21",
+          "value": {
+            "args": [
+              "expected"
+            ],
+            "func": "ecPointY",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t22",
+          "value": {
+            "kind": "bin_op",
+            "left": "t20",
+            "op": "===",
+            "right": "t21"
+          }
+        },
+        {
+          "name": "t23",
+          "value": {
+            "kind": "assert",
+            "value": "t22"
+          }
         }
       ],
       "isPublic": true,
       "name": "proveConvergence",
       "params": [
+        {
+          "name": "sig",
+          "type": "Sig"
+        },
         {
           "name": "deltaO",
           "type": "bigint"
@@ -282,6 +345,11 @@
       "name": "rB",
       "readonly": true,
       "type": "Point"
+    },
+    {
+      "name": "owner",
+      "readonly": true,
+      "type": "PubKey"
     }
   ]
 }

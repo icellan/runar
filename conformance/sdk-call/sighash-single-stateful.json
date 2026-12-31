@@ -60,589 +60,589 @@
     "sourceMap": {
       "mappings": [
         {
-          "opcodeIndex": 111,
+          "opcodeIndex": 428,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 112,
+          "opcodeIndex": 429,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 113,
+          "opcodeIndex": 430,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 114,
+          "opcodeIndex": 431,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 115,
+          "opcodeIndex": 432,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 116,
+          "opcodeIndex": 433,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 117,
+          "opcodeIndex": 434,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 118,
+          "opcodeIndex": 435,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 119,
+          "opcodeIndex": 436,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 120,
+          "opcodeIndex": 437,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 121,
+          "opcodeIndex": 438,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 122,
+          "opcodeIndex": 439,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 123,
+          "opcodeIndex": 440,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 124,
+          "opcodeIndex": 441,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 125,
+          "opcodeIndex": 442,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 126,
+          "opcodeIndex": 443,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 127,
+          "opcodeIndex": 444,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 128,
+          "opcodeIndex": 445,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 129,
+          "opcodeIndex": 446,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 130,
+          "opcodeIndex": 447,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 131,
+          "opcodeIndex": 448,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 132,
+          "opcodeIndex": 449,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 133,
+          "opcodeIndex": 450,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 134,
+          "opcodeIndex": 451,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 135,
+          "opcodeIndex": 452,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 136,
+          "opcodeIndex": 453,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 137,
+          "opcodeIndex": 454,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 138,
+          "opcodeIndex": 455,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 139,
+          "opcodeIndex": 456,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 140,
+          "opcodeIndex": 457,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 141,
+          "opcodeIndex": 458,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 142,
+          "opcodeIndex": 459,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 143,
+          "opcodeIndex": 460,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 144,
+          "opcodeIndex": 461,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 145,
+          "opcodeIndex": 462,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 146,
+          "opcodeIndex": 463,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 147,
+          "opcodeIndex": 464,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 148,
+          "opcodeIndex": 465,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 149,
+          "opcodeIndex": 466,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 150,
+          "opcodeIndex": 467,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 151,
+          "opcodeIndex": 468,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 152,
+          "opcodeIndex": 469,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 153,
+          "opcodeIndex": 470,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 154,
+          "opcodeIndex": 471,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 155,
+          "opcodeIndex": 472,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 156,
+          "opcodeIndex": 473,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 157,
+          "opcodeIndex": 474,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 158,
+          "opcodeIndex": 475,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 159,
+          "opcodeIndex": 476,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 160,
+          "opcodeIndex": 477,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 161,
+          "opcodeIndex": 478,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 162,
+          "opcodeIndex": 479,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 163,
+          "opcodeIndex": 480,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 164,
+          "opcodeIndex": 481,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 165,
+          "opcodeIndex": 482,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 166,
+          "opcodeIndex": 483,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 167,
+          "opcodeIndex": 484,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 168,
+          "opcodeIndex": 485,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 169,
+          "opcodeIndex": 486,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 170,
+          "opcodeIndex": 487,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 171,
+          "opcodeIndex": 488,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 172,
+          "opcodeIndex": 489,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 173,
+          "opcodeIndex": 490,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 174,
+          "opcodeIndex": 491,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 175,
+          "opcodeIndex": 492,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 176,
+          "opcodeIndex": 493,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 177,
+          "opcodeIndex": 494,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 178,
+          "opcodeIndex": 495,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 179,
+          "opcodeIndex": 496,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 180,
+          "opcodeIndex": 497,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 181,
+          "opcodeIndex": 498,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 182,
+          "opcodeIndex": 499,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 183,
+          "opcodeIndex": 500,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 184,
+          "opcodeIndex": 501,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 185,
+          "opcodeIndex": 502,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 186,
+          "opcodeIndex": 503,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 187,
+          "opcodeIndex": 504,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 188,
+          "opcodeIndex": 505,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 189,
+          "opcodeIndex": 506,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 190,
+          "opcodeIndex": 507,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 191,
+          "opcodeIndex": 508,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 192,
+          "opcodeIndex": 509,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 193,
+          "opcodeIndex": 510,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 194,
+          "opcodeIndex": 511,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 195,
+          "opcodeIndex": 512,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 196,
+          "opcodeIndex": 513,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 197,
+          "opcodeIndex": 514,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 198,
+          "opcodeIndex": 515,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 199,
+          "opcodeIndex": 516,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 200,
+          "opcodeIndex": 517,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 201,
+          "opcodeIndex": 518,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 31,
           "column": 4
         },
         {
-          "opcodeIndex": 330,
+          "opcodeIndex": 964,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 35,
           "column": 4
         },
         {
-          "opcodeIndex": 331,
+          "opcodeIndex": 965,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 35,
           "column": 4
         },
         {
-          "opcodeIndex": 332,
+          "opcodeIndex": 966,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 35,
           "column": 4
         },
         {
-          "opcodeIndex": 333,
+          "opcodeIndex": 967,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 35,
           "column": 4
         },
         {
-          "opcodeIndex": 334,
+          "opcodeIndex": 968,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 36,
           "column": 4
         },
         {
-          "opcodeIndex": 335,
+          "opcodeIndex": 969,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 36,
           "column": 4
         },
         {
-          "opcodeIndex": 336,
+          "opcodeIndex": 970,
           "sourceFile": "SingleCounter.runar.ts",
           "line": 36,
           "column": 4

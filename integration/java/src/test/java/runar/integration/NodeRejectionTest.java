@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -127,5 +128,36 @@ class NodeRejectionTest {
         AssertionFailedError e = assertThrows(AssertionFailedError.class,
             () -> NodeRejection.assertNodeRejected(p, () -> p.broadcastRaw("00"), NodeRejection.SCRIPT_VERIFY_FAILED));
         assertTrue(e.getMessage().contains("never ruled"), e.getMessage());
+    }
+
+    // F-0259: a rejection counts only if its control was accepted.
+
+    @Test
+    @DisplayName("a rejection whose control the node also refuses proves nothing")
+    void refusedControlFails() throws IOException {
+        RpcProvider p = provider(method -> rpcError(-26, SCRIPT_FAILURE));
+        AssertionFailedError e = assertThrows(AssertionFailedError.class,
+            () -> NodeRejection.assertOnlyChangeRejected(p, "bb", "cc", p::broadcastRaw));
+        assertTrue(e.getMessage().contains("control must be accepted"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("a control that never broadcasts is refused")
+    void controlWithoutBroadcastFails() throws IOException {
+        RpcProvider p = provider(method -> rpcError(-26, SCRIPT_FAILURE));
+        AssertionFailedError e = assertThrows(AssertionFailedError.class,
+            () -> NodeRejection.assertOnlyChangeRejected(p, "bb", "cc", hex -> {
+                if (hex.equals("bb")) p.broadcastRaw(hex);
+            }));
+        assertTrue(e.getMessage().contains("never had a spend accepted"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("refused, then accepted with only the input changed, passes")
+    void refusedThenAcceptedPasses() throws IOException {
+        AtomicInteger sent = new AtomicInteger();
+        RpcProvider p = provider(method -> !method.equals("sendrawtransaction") ? ok("[]")
+            : sent.getAndIncrement() == 0 ? rpcError(-26, SCRIPT_FAILURE) : ok("\"" + TXID + "\""));
+        NodeRejection.assertOnlyChangeRejected(p, "bb", "cc", p::broadcastRaw);
     }
 }

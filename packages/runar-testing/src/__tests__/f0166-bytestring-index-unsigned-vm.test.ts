@@ -25,9 +25,8 @@ import { runStatelessSigned } from '../oracle/real-crypto-execution.js';
  * compilers/rust/tests/f0166_bytestring_index_unsigned_tests.rs,
  * compilers/python/tests/test_f0166_bytestring_index_unsigned.py).
  *
- * WHAT THIS DOES NOT PROVE: anything about Ruby, Zig or Java, which refuse
- * ByteString indexing outright (a separate, fail-closed parity gap); nor that
- * the typechecker gives `data[i]` an explicit `bigint` type.
+ * WHAT THIS DOES NOT PROVE: the seven-tier parity and the `bigint` type of
+ * `data[i]`; conformance/negatives/f1420-bytestring-index-parity.test.ts does.
  */
 
 const FILE = 'ByteIdx.runar.ts';

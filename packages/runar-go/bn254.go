@@ -58,8 +58,8 @@ var bn254B = big.NewInt(3)
 // (F-091): px != qx while py + qy == 0 mod p, the omega-partner pairs
 // Q = (w*px, -py), w a primitive cube root of unity, where the script's
 // unified slope is 0/0. The check precedes the identity handling, as in the
-// script. Bn254G1ScalarMul uses the unguarded bn254G1AddUnchecked: its script
-// is a different primitive.
+// script. Bn254G1ScalarMul uses bn254G1AddUnchecked: its script is a different
+// primitive with its own check, on the base point.
 func Bn254G1Add(p1, p2 []byte) []byte {
 	x1, y1 := bn254DecodePoint(p1)
 	x2, y2 := bn254DecodePoint(p2)
@@ -149,7 +149,19 @@ func bn254G1Double(x, y *big.Int) []byte {
 
 // Bn254G1ScalarMul performs scalar multiplication on BN254 G1 using double-and-add.
 // Point is a 64-byte ByteString, scalar is a big.Int.
+//
+// Panics (fails closed) exactly where the compiled bn254G1ScalarMul script
+// aborts on its point (F-0063): a length other than 64 bytes, a coordinate
+// >= p, or a point that is neither on the curve nor the all-zero O. The scalar
+// does not matter. O times any scalar is O.
 func Bn254G1ScalarMul(p []byte, s *big.Int) []byte {
+	x, y := bn254DecodePoint(p)
+	if len(p) != 64 || x.Cmp(bn254P) >= 0 || y.Cmp(bn254P) >= 0 {
+		panic("runar: Bn254G1ScalarMul: point is not 64 bytes with both coordinates below p; the compiled bn254G1ScalarMul script aborts on this input")
+	}
+	if !(x.Sign() == 0 && y.Sign() == 0) && !Bn254G1OnCurve(p) {
+		panic("runar: Bn254G1ScalarMul: point is neither on BN254 G1 nor the point at infinity; the compiled bn254G1ScalarMul script aborts on this input")
+	}
 	if s.Sign() == 0 {
 		return make([]byte, 64)
 	}
@@ -321,9 +333,9 @@ func Bn254MultiPairing4(
 // public inputs — its only check on the prover-supplied prepared_inputs is
 // an on-curve test — so it accepts an honest proof of any statement the
 // spender chooses. Use AssertGroth16WitnessAssistedWithMSM and bind the
-// statement with vk.json pinnedPublicInputs or Groth16PublicInput(i)
-// assertions. The declaration stays so existing sources fail with that
-// diagnostic rather than an unresolved identifier.
+// statement: fix slots 0, 2 and 3 with vk.json pinnedPublicInputs or
+// Groth16PublicInput(i) assertions. The declaration stays so existing sources
+// fail with that diagnostic rather than an unresolved identifier.
 //
 // Mock: no-op.
 func AssertGroth16WitnessAssisted() {}
@@ -345,6 +357,8 @@ func AssertGroth16WitnessAssisted() {}
 // fixes them: pin them with pinnedPublicInputs in the vk.json, or assert on
 // them in the method body via Groth16PublicInput(i) — after the preamble
 // runs they remain on the stack under the tracker names _pub_0 .. _pub_4.
+// The compiler requires scalars 0 (the program verifying-key hash), 2 (the exit
+// code) and 3 (the vk root) each to be fixed one of these two ways.
 //
 // Constraints (enforced by the codegen):
 //

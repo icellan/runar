@@ -17,7 +17,7 @@ import { describe, it, expect } from 'vitest';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 const BB_P = 2013265921n;
 
@@ -230,14 +230,18 @@ class BBAddReject extends SmartContract {
 }
 `;
     const artifact = compileSource(source, 'BBAddReject.runar.ts');
-    // Wrong expected: 3+7=10, not 11
-    const contract = new RunarContract(artifact, [11n]);
 
     const provider = createProvider();
     const { signer } = await createFundedWallet(provider);
 
-    await contract.deploy(provider, signer, {});
-    await expectNodeRejected(provider, () =>
+    // The expected value is a constructor argument, so each spend deploys its own contract.
+    const deploy = async (expected: bigint) => {
+      const contract = new RunarContract(artifact, [expected]);
+      await contract.deploy(provider, signer, {});
+      return contract;
+    };
+    // 3+7=10, not 11
+    await expectOnlyChangeRejected(provider, { bad: 11n, good: 10n, deploy }, (_expected, contract) =>
       contract.call('verify', [3n, 7n], provider, signer),
     );
   });
@@ -255,14 +259,18 @@ class BBInvReject extends SmartContract {
 }
 `;
     const artifact = compileSource(source, 'BBInvReject.runar.ts');
-    // Wrong expected: inv(2) is not 2
-    const contract = new RunarContract(artifact, [2n]);
 
     const provider = createProvider();
     const { signer } = await createFundedWallet(provider);
 
-    await contract.deploy(provider, signer, {});
-    await expectNodeRejected(provider, () =>
+    // The expected value is a constructor argument, so each spend deploys its own contract.
+    const deploy = async (expected: bigint) => {
+      const contract = new RunarContract(artifact, [expected]);
+      await contract.deploy(provider, signer, {});
+      return contract;
+    };
+    // inv(2) = (p + 1) / 2 for p = 2013265921, not 2
+    await expectOnlyChangeRejected(provider, { bad: 2n, good: 1006632961n, deploy }, (_expected, contract) =>
       contract.call('verify', [2n], provider, signer),
     );
   });

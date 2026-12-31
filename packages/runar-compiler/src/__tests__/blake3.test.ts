@@ -107,7 +107,10 @@ class Bad extends SmartContract {
 `;
     const result = compile(src);
     const errors = result.diagnostics.filter(d => d.severity === 'error');
-    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.map(e => e.message)).toEqual([
+      "Argument 1 of blake3Compress(): expected 'ByteString', got 'bigint'",
+      "Argument 2 of blake3Compress(): expected 'ByteString', got 'bigint'",
+    ]);
   });
 
   it('generates ASM containing BLAKE3 operations', () => {
@@ -173,13 +176,15 @@ class Bad extends SmartContract {
 `;
     const result = compile(src);
     const errors = result.diagnostics.filter(d => d.severity === 'error');
-    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.map(e => e.message)).toEqual([
+      "Argument 1 of blake3Hash(): expected 'ByteString', got 'bigint'",
+    ]);
   });
 
   // F-351: blake3Hash had no ASM-presence test at all, and no execution test
   // either — this closes both by running the compiled script against every
-  // length in the official BLAKE3 KAT (0..64 bytes, the function's whole
-  // supported domain).
+  // vector in the official BLAKE3 KAT: 11 lengths, 0 to 8, 63 and 64 bytes, out
+  // of the supported 0 to 64.
   describe('executed script output matches the official BLAKE3 KAT', () => {
     for (const vector of officialKat.blake3_hash_official) {
       it(`input_len=${vector.input_len}`, () => {

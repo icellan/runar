@@ -224,7 +224,7 @@ function interpreterVerdict(shape: GeneratedShape, source: string): boolean {
     shape.methodParams.forEach((p, i) => {
       named[p.name] = shape.methodArgs[i];
     });
-    return tc.call(shape.method, named).success;
+    return tc.call(shape.method, named, { interpreterOnly: 'this is the interpreter leg of the oracle' }).success;
   } catch {
     return false;
   }

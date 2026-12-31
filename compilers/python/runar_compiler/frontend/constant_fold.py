@@ -29,8 +29,7 @@ from runar_compiler.ir.unknown_anf_kind_error import UnknownANFKindError
 POW_FOLD_EXPONENT_LIMIT = 32
 
 # Unroll count of the emitted gcd loop (codegen/stack.py). Past it the script
-# returns a partial value, not the mathematical one, so the folder declines
-# there (N-029). log2 is exact for every n > 0 since N-103.
+# aborts (F-0049), so the folder declines there (N-029). log2 is exact for every n > 0 since N-103.
 GCD_FOLD_ITERATIONS = 256
 
 
@@ -330,7 +329,7 @@ def _eval_builtin_call(func_name: str, args: list[ConstValue]) -> ConstValue | N
             return None
         a, b = abs(int_args[0]), abs(int_args[1])
         # The script runs at most GCD_FOLD_ITERATIONS Euclid steps; if that is
-        # not enough it returns a partial remainder. Decline there (N-029).
+        # not enough it aborts (F-0049). Decline, so the abort survives (N-029).
         for _ in range(GCD_FOLD_ITERATIONS):
             if b == 0:
                 break
@@ -638,10 +637,17 @@ def fold_constants_and_prune(program: ANFProgram) -> ANFProgram:
     already dead is left exactly as it was. ``fold_constants`` itself stays a
     pure rewrite.
     """
-    from runar_compiler.frontend.dce import collect_refs, eliminate_dead_bindings
+    from runar_compiler.frontend.dce import (
+        collect_refs,
+        eliminate_dead_bindings,
+        positional_methods,
+    )
 
     folded = fold_constants(program)
+    positional = positional_methods(program)
     for before, after in zip(program.methods, folded.methods):
+        if before.name in positional:
+            continue  # F-0253
         candidates: set[str] = set()
         for binding in before.body:
             collect_refs(binding.value, candidates)
@@ -656,9 +662,14 @@ def fold_constants(program: ANFProgram) -> ANFProgram:
     ``load_const`` bindings.  Does NOT run dead binding elimination --
     that is handled separately by the EC optimizer's DCE pass.
     """
+    from runar_compiler.frontend.dce import positional_methods
+
+    # F-0253: a fold drops reads of its operands, which moves the slots that a
+    # positional asm() span pops. Those methods are not folded.
+    positional = positional_methods(program)
     return ANFProgram(
         contract_name=program.contract_name,
         properties=list(program.properties),
-        methods=[_fold_method(m) for m in program.methods],
+        methods=[m if m.name in positional else _fold_method(m) for m in program.methods],
         parent_class=program.parent_class,
     )

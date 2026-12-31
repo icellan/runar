@@ -14,10 +14,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * constructor is unchanged (mainnet), an unknown network is refused, and both
  * addresses build the same P2PKH script (same hash160).
  *
- * <p>Does not prove anything about {@link LocalSigner#fromWIF(String)}: it
- * still drops the 0xEF testnet flag and yields a mainnet address. Whether a
- * testnet WIF should derive, refuse, or keep mainnet is an open decision
- * (F-0074 escalation), so no test here pins either behaviour.
+ * <p>Also proves that {@link LocalSigner#fromWIF(String)} keeps the network of
+ * the WIF: a 0xEF (testnet) key gives the 0x6f address, a 0x80 key the 0x00 one.
+ *
+ * <p>Does not prove that the signer's network matches the provider's: nothing
+ * compares the two. A 0xEF WIF does not say whether it is testnet or regtest;
+ * both use the same address version.
  */
 class F0074LocalSignerNetworkTest {
 
@@ -50,5 +52,21 @@ class F0074LocalSignerNetworkTest {
     void bothAddressesBuildSameP2PKH() {
         assertEquals(P2PKH, ScriptUtils.buildP2PKHScript(MAINNET));
         assertEquals(P2PKH, ScriptUtils.buildP2PKHScript(TESTNET));
+    }
+
+    // KEY_ONE as WIF, computed outside this SDK: Base58Check(version || key [|| 01]).
+    private static final String WIF_MAINNET = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+    private static final String WIF_TESTNET = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
+    private static final String WIF_TESTNET_UNCOMPRESSED = "91avARGdfge8E4tZfYLoxeJ5sGBdNJQH4kvjJoQFacbgwmaKkrx";
+
+    @Test
+    void testnetWifKeepsItsNetwork() {
+        assertEquals(TESTNET, LocalSigner.fromWIF(WIF_TESTNET).address());
+        assertEquals(TESTNET, LocalSigner.fromWIF(WIF_TESTNET_UNCOMPRESSED).address());
+    }
+
+    @Test
+    void mainnetWifStaysMainnet() {
+        assertEquals(MAINNET, LocalSigner.fromWIF(WIF_MAINNET).address());
     }
 }

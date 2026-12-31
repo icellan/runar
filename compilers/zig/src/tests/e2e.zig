@@ -714,7 +714,10 @@ test "e2e FixedArray: TicTacToe v2 is byte-identical to v1" {
     // D25 took it 7804 -> 7715: every continuation method is mutate-only, so the contract defaults to SIGHASH_SINGLE|FORKID and its continuations drop the change segment and the `_changePKH` gate; equals the TS reference for the same sources.
     // F-0097 took it 7715 -> 7729: join also asserts extractAmount(txPreimage) == betAmount (+14); equals the TS reference for the same sources.
     // F-0169 took it 7729 -> 7988: the lift no longer flattens an if/else-if property-update chain inside a private helper, so placeMove's position dispatch takes the declared-results path (+259); equals the TS reference.
-    const expected_bytes: usize = 7988;
+    // AG-BUG-055 took it 7988 -> 8106: move asserts countOccupied() < 8, so the ninth mark goes through moveAndWin or moveAndTie (+118); equals the TS reference.
+    // A SIGHASH_SINGLE contract carries _spentOutpointHash, which took it 8106 -> 8225 (+119); equals the TS reference.
+    // An inlined private call no longer leaves the caller's later locals twice on the stack, which took it 8225 -> 8010 (-215); equals the TS reference.
+    const expected_bytes: usize = 8010;
     const actual_bytes = v1_hex.len / 2;
     try std.testing.expectEqual(expected_bytes, actual_bytes);
 

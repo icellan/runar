@@ -25,6 +25,12 @@ from runar_compiler.frontend.parser_dispatch import ParseResult
 from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    MOVE_ASSERT_CODE,
+    MOVE_ASSERT_EQ_CODE,
+    MOVE_MUT_PARAM,
+    MOVE_SECOND_STRUCT,
+    MOVE_UNKNOWN_ITEM,
+    OUTSIDE_CONTRACT,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -551,8 +557,9 @@ class _MoveParser:
     # -- Module parsing ------------------------------------------------------
 
     def parse_module(self) -> ContractNode:
-        # Skip use declarations at the top level before module
+        # F-0424: `use` lines go inside the module.
         while self.check_ident("use"):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
             self._skip_use_decl()
 
         # `unsafe module Name { ... }` marks an UnsafeSmartContract -- the
@@ -579,6 +586,7 @@ class _MoveParser:
         parent_class = "SmartContract"  # default
         if is_unsafe:
             parent_class = "UnsafeSmartContract"
+        unknown_end = -1  # where the last run of unknown tokens ended
 
         while not self.check(TOK_RBRACE) and not self.check(TOK_EOF):
             # N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -603,9 +611,11 @@ class _MoveParser:
                 if not saw_struct:
                     saw_struct = True
                     ctor_loc = kind_loc
-                props = self._parse_move_struct()
+                else:
+                    self.errors.append(Diagnostic(message=MOVE_SECOND_STRUCT, severity=Severity.ERROR, loc=kind_loc))
+                props, names_stateful = self._parse_move_struct()
                 if not is_unsafe and (
-                    is_resource or any(not p.readonly for p in props)
+                    is_resource or names_stateful or any(not p.readonly for p in props)
                 ):
                     parent_class = "StatefulSmartContract"
                 properties.extend(props)
@@ -619,10 +629,15 @@ class _MoveParser:
                 methods.append(method)
                 continue
 
-            # Skip unknown tokens
+            # F-0424: one error for a run of unknown tokens.
+            if self.pos != unknown_end:
+                self.errors.append(Diagnostic(message=MOVE_UNKNOWN_ITEM, severity=Severity.ERROR, loc=self.loc()))
             self.advance()
+            unknown_end = self.pos
 
         self.expect(TOK_RBRACE)
+        if not self.check(TOK_EOF):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
 
         # Build constructor from properties
         constructor = self._build_move_constructor(properties, ctor_loc)
@@ -644,17 +659,21 @@ class _MoveParser:
 
     # -- Struct parsing ------------------------------------------------------
 
-    def _parse_move_struct(self) -> list[PropertyNode]:
+    def _parse_move_struct(self) -> tuple[list[PropertyNode], bool]:
+        """Returns the properties, and whether ``has`` names
+        ``StatefulSmartContract`` as the base class (F-0455)."""
         self.expect_ident("struct")
 
         # struct name
         self.expect(TOK_IDENT)  # skip struct name (same as module name)
 
         # Optional: has key, store, copy, drop abilities
+        names_stateful = False
         if self.check_ident("has"):
             self.advance()
             while self.peek().kind == TOK_IDENT or self.peek().kind == TOK_COMMA:
-                self.advance()
+                if self.advance().value == "StatefulSmartContract":
+                    names_stateful = True
 
         self.expect(TOK_LBRACE)
 
@@ -702,7 +721,7 @@ class _MoveParser:
             self.match(TOK_COMMA)
 
         self.expect(TOK_RBRACE)
-        return props
+        return props, names_stateful
 
     def _parse_move_type_name(self) -> str:
         # Handle & references
@@ -881,12 +900,6 @@ class _MoveParser:
 
         if self.match_ident("public"):
             visibility = "public"
-            # Skip optional (friend) or (script) visibility
-            if self.check(TOK_LPAREN):
-                self.advance()
-                while not self.check(TOK_RPAREN) and not self.check(TOK_EOF):
-                    self.advance()
-                self.match(TOK_RPAREN)
 
         self.expect_ident("fun")
 
@@ -941,6 +954,14 @@ class _MoveParser:
             source_location=location,
         ), has_mut
 
+    def _parse_assert_code(self) -> None:
+        """Skip the optional error code of assert!, an integer literal (F-0484)."""
+        if not self.match(TOK_COMMA):
+            return
+        loc = self.loc()
+        if not isinstance(self._parse_move_expression(), BigIntLiteral):
+            self.errors.append(Diagnostic(message=MOVE_ASSERT_CODE, severity=Severity.ERROR, loc=loc))
+
     def _parse_move_params(self) -> tuple[list[ParamNode], bool]:
         """Returns (params, has_mut_receiver)."""
         self.expect(TOK_LPAREN)
@@ -956,14 +977,13 @@ class _MoveParser:
                 break
 
             # Check for & prefix
-            is_ref = False
             is_mut = False
             if self.check(TOK_AMP):
-                is_ref = True
                 self.advance()
                 if self.match_ident("mut"):
                     is_mut = True
 
+            name_loc = self.loc()
             name_tok = self.expect(TOK_IDENT)
             param_name = name_tok.value
 
@@ -986,6 +1006,8 @@ class _MoveParser:
                     continue
                 break
 
+            if is_mut or type_is_mut:
+                self.errors.append(Diagnostic(message=MOVE_MUT_PARAM, severity=Severity.ERROR, loc=name_loc))
             camel_name = self.declare(param_name)
             params.append(ParamNode(
                 name=camel_name,
@@ -1026,7 +1048,7 @@ class _MoveParser:
         if self.check_ident("let"):
             return self._parse_move_let_decl(location)
 
-        # assert!(expr, code) or assert_eq!(a, b, code)
+        # assert!(expr, code) or assert_eq!(a, b)
         if self.check_ident("assert!") or self.check_ident("assert_eq!"):
             return self._parse_move_assert(location)
 
@@ -1091,13 +1113,13 @@ class _MoveParser:
         self.expect(TOK_LPAREN)
 
         if tok.value == "assert_eq!":
-            # assert_eq!(a, b, code) -> assert(a === b)
+            # assert_eq!(a, b) -> assert(a === b)
             start = self.loc()
             left = self._parse_move_expression()
             self.expect(TOK_COMMA)
             right = self._parse_move_expression()
-            # Skip optional error code
             if self.match(TOK_COMMA):
+                self.errors.append(Diagnostic(message=MOVE_ASSERT_EQ_CODE, severity=Severity.ERROR, loc=self.loc()))
                 self._parse_move_expression()
             self.expect(TOK_RPAREN)
             self.expect(TOK_SEMICOLON)
@@ -1113,8 +1135,7 @@ class _MoveParser:
         # assert!(expr, code)
         expr = self._parse_move_expression()
         # Skip optional error code
-        if self.match(TOK_COMMA):
-            self._parse_move_expression()
+        self._parse_assert_code()
         self.expect(TOK_RPAREN)
         self.expect(TOK_SEMICOLON)
 

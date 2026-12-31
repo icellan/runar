@@ -1,0 +1,33 @@
+{
+  "notes": "F-0137. Low-S vectors for the off-chain checkSig builtin. Every signature is strict DER without a sighash byte, over SHA256(\"runar-test-message-v1\"), and solves the secp256k1 ECDSA equation under its pubkey, so only the low-S rule can refuse one. OP_CHECKSIG on a node aborts on a high S, so the builtin must answer false. secp256k1 only: P-256 and P-384 have no low-S rule. The signed envelope accepts a high S on purpose (sdk-envelope vector mv1-high-s-signature-accepted). Java has no replay: its simulator mocks checkSig.",
+  "vectors": [
+    {
+      "id": "low-s",
+      "pubkey": "02c6967e4b506073ceab23cb7cb004d8263a18984a5ab5faa3013803619e88e35a",
+      "sig": "303a022100d47644539acec3da5e3ecf5fe8863c628a9c97e8b71e9ea9167a6f4f83c03c32021508727f6369aaf83ca15026747af8c7f196ce3f0ad2",
+      "ok": true,
+      "notes": "Control: a valid signature with a low S."
+    },
+    {
+      "id": "high-s",
+      "pubkey": "02c6967e4b506073ceab23cb7cb004d8263a18984a5ab5faa3013803619e88e35a",
+      "sig": "3046022100d47644539acec3da5e3ecf5fe8863c628a9c97e8b71e9ea9167a6f4f83c03c32022100fffffffffffffffffffffff78d809c950fb6a0455f222bc0c70a6cf601f7366f",
+      "ok": false,
+      "notes": "The same signature with S replaced by n - S. It solves the ECDSA equation."
+    },
+    {
+      "id": "s-is-half-n",
+      "pubkey": "0398201d950d385b835991d4687265907b4d371a34c248c6eb745f74de3bedb5e7",
+      "sig": "3045022100f30e4bd8094e53a679ddb8f55b5216b03c44623fc4279ef0791f9aa1f6930d4902207fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0",
+      "ok": true,
+      "notes": "Control: S = (n-1)/2, the largest low S."
+    },
+    {
+      "id": "s-is-half-n-plus-1",
+      "pubkey": "0398201d950d385b835991d4687265907b4d371a34c248c6eb745f74de3bedb5e7",
+      "sig": "3045022100f30e4bd8094e53a679ddb8f55b5216b03c44623fc4279ef0791f9aa1f6930d4902207fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1",
+      "ok": false,
+      "notes": "S = (n+1)/2, the smallest high S. It solves the ECDSA equation."
+    }
+  ]
+}

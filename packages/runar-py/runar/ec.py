@@ -93,13 +93,15 @@ def _point_mul(x: int, y: int, k: int) -> tuple[int, int]:
 
 def ec_point_x(p: bytes) -> int:
     """Extract x-coordinate from Point."""
-    x, _ = _decode_point(p)
+    x, y = _decode_point(p)
+    _require_canonical('ec_point_x', x, y)
     return x
 
 
 def ec_point_y(p: bytes) -> int:
     """Extract y-coordinate from Point."""
-    _, y = _decode_point(p)
+    x, y = _decode_point(p)
+    _require_canonical('ec_point_y', x, y)
     return y
 
 
@@ -139,7 +141,8 @@ def ec_on_curve(p: bytes) -> bool:
 
 def _require_canonical(fn: str, x: int, y: int) -> None:
     """R-117 (N-111): the compiled ec_add / ec_negate OP_VERIFY x < p and
-    y < p before any field arithmetic, so a non-canonical coordinate aborts."""
+    y < p before any field arithmetic, so a non-canonical coordinate aborts.
+    ec_point_x / ec_point_y / ec_encode_compressed do the same (F-0044)."""
     if x >= EC_P or y >= EC_P:
         raise ValueError(
             f"{fn}: point coordinate is not a canonical field element (x and y must be < p)")
@@ -198,5 +201,6 @@ def ec_make_point(x: int, y: int) -> bytes:
 def ec_encode_compressed(p: bytes) -> bytes:
     """Encode point in compressed format (33 bytes)."""
     x, y = _decode_point(p)
+    _require_canonical('ec_encode_compressed', x, y)
     prefix = 0x02 if y % 2 == 0 else 0x03
     return bytes([prefix]) + x.to_bytes(32, 'big')

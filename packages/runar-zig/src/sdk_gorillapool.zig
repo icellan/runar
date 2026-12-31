@@ -2,6 +2,7 @@ const std = @import("std");
 const types = @import("sdk_types.zig");
 const provider_mod = @import("sdk_provider.zig");
 const errors_mod = @import("sdk_errors.zig");
+const script_utils = @import("sdk_script_utils.zig");
 const bsvz = @import("bsvz");
 
 // ---------------------------------------------------------------------------
@@ -303,6 +304,11 @@ pub const GorillaPoolProvider = struct {
                 allocator.free(script);
                 return provider_mod.ProviderError.ScriptSizeExceeded;
             };
+            // F-0198: only a bare P2PKH is funding.
+            if (!script_utils.isBareP2PKHScript(script)) {
+                allocator.free(script);
+                continue;
+            }
             const txid_copy = allocator.dupe(u8, txid) catch {
                 allocator.free(script);
                 return provider_mod.ProviderError.OutOfMemory;
@@ -753,7 +759,7 @@ test "N-025 GorillaPoolProvider replays the recorded documented endpoints" {
             }
         }
     }
-    // getRawTransaction x3, getUtxos x5 (N-159 added the mixed ordinal + plain
-    // listing), getContractUtxo x1, broadcast x1.
-    try std.testing.expectEqual(@as(usize, 10), replayed);
+    // getRawTransaction x3, getUtxos x6 (N-159 added the mixed ordinal + plain
+    // listing, F-0198 one without an origin), getContractUtxo x1, broadcast x1.
+    try std.testing.expectEqual(@as(usize, 11), replayed);
 }

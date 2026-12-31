@@ -112,8 +112,7 @@ function readPushData(
     return { data: '', bytesRead: 2 };
   } else if ((opcode >= 0x51 && opcode <= 0x60) || opcode === 0x4f) {
     // OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81. The
-    // Go, Java and Zig builders emit this MINIMALDATA form for those values
-    // (F-0060), so every reader must accept it.
+    // Go, Java and Zig builders used to write this MINIMALDATA form (F-0060), so every reader must accept it.
     const b = opcode === 0x4f ? 0x81 : opcode - 0x50;
     return { data: b.toString(16).padStart(2, '0'), bytesRead: 2 };
   } else if (opcode >= 0x01 && opcode <= 0x4b) {

@@ -8,9 +8,9 @@
 
 ## Overview
 
-The Java format lets you write Rúnar contracts as plain Java classes extending `SmartContract` or `StatefulSmartContract`. Contracts use standard Java syntax with camelCase naming, annotations for Rúnar-specific metadata (`@Public`, `@Readonly`), and `java.math.BigInteger` in place of a bespoke bigint literal.
+The Java format lets you write Rúnar contracts as plain Java classes extending `SmartContract` or `StatefulSmartContract`. Contracts use standard Java syntax with camelCase naming, annotations for Rúnar-specific metadata (`@Public`, `@Readonly`, `@Stateful`, `@EmbedAlways`, `@Sighash`), and `java.math.BigInteger` in place of a bespoke bigint literal.
 
-The parser is built on the standard-JDK `javax.tools.JavaCompiler` + `com.sun.source.tree` API, so no third-party parser dependency is required. Non-contract Java constructs (inner classes, lambdas, switch expressions, generic types, try/catch, annotations other than `@Readonly` / `@Public` / `@Stateful`) are rejected at parse time — the parser prefers loud failures over silent divergence from the other compilers.
+The parser is built on the standard-JDK `javax.tools.JavaCompiler` + `com.sun.source.tree` API, so no third-party parser dependency is required. Non-contract Java constructs (inner classes, lambdas, switch expressions, generic types, try/catch, annotations the parser does not know) are rejected at parse time — the parser prefers loud failures over silent divergence from the other compilers.
 
 See [`docs/java-tier-plan.md`](../java-tier-plan.md) for the full roadmap covering compiler, SDK, conformance, and integration milestones.
 
@@ -60,7 +60,7 @@ class P2PKH extends SmartContract {
 - One contract class per file
 - Constructor must call `super(...)` as the first statement
 
-**Contract classes in `.runar.java` files are package-private** (no `public` modifier on the class). javac rejects a public class whose compound `.runar.java` suffix does not match the class's bare simple name, so the class, its constructor, and its methods are declared without `public`. The contract stays reachable inside its own package for testing and compilation. Cross-package consumers use the typed-wrapper facade emitted by the Rúnar SDK codegen (milestone 10 of the Java tier plan), not the raw contract class.
+**Contract classes in `.runar.java` files are package-private** (no `public` modifier on the class). javac rejects a public class whose compound `.runar.java` suffix does not match the class's bare simple name, so the class, its constructor, and its methods are declared without `public`. The contract stays reachable inside its own package for testing and compilation. Cross-package consumers use the typed-wrapper facade emitted by the Rúnar SDK codegen, not the raw contract class.
 
 ### Properties
 
@@ -114,8 +114,8 @@ void unlock(Sig sig, PubKey pubKey) {
     ...
 }
 
-BigInteger computeThreshold(BigInteger a, BigInteger b) {
-    return a * b + BigInteger.ONE;
+Bigint computeThreshold(Bigint a, Bigint b) {
+    return a.times(b).plus(Bigint.ONE);
 }
 ```
 
@@ -140,17 +140,25 @@ Both directives are annotations from `runar.lang.annotations`:
 ```java
 class Directives extends SmartContract {
     @Readonly Addr pubKeyHash;
-    @Readonly @EmbedAlways ByteString deployTag;          // @embedAlways
+    @Readonly @EmbedAlways ByteString deployTag;          // embed-always field
 
     @Public
-    @Sighash("SINGLE|FORKID")                              // @sighash
-    void spendSingle(Sig sig, PubKey pubKey) { ... }
+    @Sighash("SINGLE|FORKID")                              // sighash flags
+    void spendSingle(Sig sig, PubKey pubKey) {
+        assertThat(checkSig(sig, pubKey));
+    }
+
+    Directives(Addr pubKeyHash, ByteString deployTag) {
+        super(pubKeyHash, deployTag);
+        this.pubKeyHash = pubKeyHash;
+        this.deployTag = deployTag;
+    }
 }
 ```
 
 - `@EmbedAlways` is a field annotation, next to `@Readonly`.
 - `@Sighash("FLAGS")` is a method annotation, next to `@Public`. Its argument
-  must be one string literal.
+  must be one string literal without escapes or tabs.
 
 The flag list is the same as the `.runar.ts` `@sighash` directive: `|`-separated
 names from `ALL`, `NONE`, `SINGLE`, `FORKID`, `ANYONECANPAY`, exactly one base
@@ -265,42 +273,42 @@ Rúnar Java contracts use Java's native literal forms, with two recognised calls
 
 Bare `String` literals are rejected — use `ByteString.fromHex("...")` or a subtype's `fromHex` to author raw bytes. `char`, `float`, `double`, and `null` literals are all rejected at parse time.
 
-Integer literals auto-promote to `BigIntLiteral`, so writing `count + 1` in a Java contract yields the same AST as `count + BigInteger.ONE`.
+`Bigint.of(n)` and `BigInteger.valueOf(n)` yield the same AST, so `count.plus(Bigint.of(1))` and `count.plus(Bigint.ONE)` compile alike.
 
 ---
 
 ## Equality
 
-Java has no operator overloading, so ByteString and its subtypes expose `.equals(...)` for value comparison. The parser recognises the `.equals` member-access followed by a call and treats the result as strict equality — it compiles to the same `===` AST node that `==` produces in TypeScript:
+Java has no operator overloading, so ByteString and its subtypes, `Bigint` and `BigInteger` expose `.equals(...)` for value comparison. The parser treats a one-argument `.equals` call as strict equality. It compiles to the same `===` AST node that `==` produces in TypeScript:
 
 ```java
-assertThat(hash160(pubKey).equals(pubKeyHash));        // strict ByteString equality
+assertThat(hash160(pubKey).equals(pubKeyHash));        // ByteString equality
+assertThat(x.equals(BigInteger.valueOf(7)));           // BigInteger equality
+assertThat(count.eq(Bigint.ZERO));                     // Bigint equality (`neq` is the negation)
 ```
 
-For `BigInteger` and `boolean` values, write `==` directly — the validator routes `==` to the correct semantics based on operand type:
+Do not use `==` or `!=` between two `Bigint` or `BigInteger` objects. The Rúnar compiler accepts it, but javac compares references, so a native test gets a different answer from the script. `==` is safe for `boolean` and other primitives.
 
-```java
-assertThat(x == BigInteger.valueOf(7));                // bigint comparison
-assertThat(active == true);                            // boolean comparison
-```
-
-There is no `Runar.eq(...)` helper and no operator overloading — arithmetic on bigints uses `+`, `-`, `*`, `/`, `%` directly.
+There is no `Runar.eq(...)` helper.
 
 ---
 
 ## Operators
 
-| Java | AST / Bitcoin Script |
-|------|----------------------|
-| `+` / `-` / `*` / `/` / `%` | `ADD` / `SUB` / `MUL` / `DIV` / `MOD` |
-| `==` / `!=` | `===` / `!==` (strict equality) |
-| `<` / `<=` / `>` / `>=` | comparison |
-| `&&` / `\|\|` / `!` | short-circuit logical |
-| `&` / `\|` / `^` / `~` | bitwise (bigint or ByteString) |
-| `<<` / `>>` | `OP_LSHIFT` / `OP_RSHIFT` |
-| `cond ? a : b` | ternary expression |
-| unary `-x` / `+x` | `NEG` / identity |
-| `++x` / `x++` / `--x` / `x--` | increment / decrement (pre- and post-) |
+The infix operators work only where javac allows them, that is on primitives such as `boolean` and the `int` of a loop header. On `Bigint` and `BigInteger` values, call a method:
+
+| `Bigint` | `BigInteger` | AST |
+|----------|--------------|-----|
+| `a.plus(b)`, `a.minus(b)`, `a.times(b)` | `a.add(b)`, `a.subtract(b)`, `a.multiply(b)` | `+`, `-`, `*` |
+| `a.div(b)`, `a.mod(b)` | `a.divide(b)`, `a.mod(b)` | `/`, `%` |
+| `a.eq(b)`, `a.neq(b)` | `a.equals(b)`, `!a.equals(b)` | `===`, `!==` (`!a.equals(b)` is `!(a === b)`) |
+| `a.gt(b)`, `a.lt(b)`, `a.ge(b)`, `a.le(b)` | `a.compareTo(b) > 0` (and `<`, `>=`, `<=`) | comparison |
+| `a.shl(b)`, `a.shr(b)` | `a.shiftLeft(n)`, `a.shiftRight(n)` | `OP_LSHIFT`, `OP_RSHIFT` |
+| `a.and(b)`, `a.or(b)`, `a.xor(b)` | `a.and(b)`, `a.or(b)`, `a.xor(b)` | bitwise |
+
+`&&`, `||` and `!` are the logical operators on `boolean`, and `cond ? a : b` is a ternary expression. `BigInteger.shiftLeft` / `shiftRight` take an `int`, so give them an integer literal.
+
+When the contract runs as native Java, the `Bigint` methods follow the script: `div` and `mod` truncate toward zero, and `shl`, `shr`, `and`, `or` and `xor` work on the script number's bytes and throw where the script fails. The `BigInteger` methods are the JDK's and do not: the script's `-7 mod 3` is `-1`, `BigInteger.mod` returns `2`. Prefer `Bigint` in contracts that use these operators. See [Native operators are not Script operators](../testing-guide.md#native-operators-are-not-script-operators).
 
 ---
 
@@ -310,7 +318,7 @@ Assertions are function calls on `assertThat` from `runar.lang.Builtins`:
 
 ```java
 assertThat(checkSig(sig, pubKey));
-assertThat(count > BigInteger.ZERO);
+assertThat(count.gt(Bigint.ZERO));
 ```
 
 Java does not have a first-class assertion statement in the Rúnar subset — always use the `assertThat(...)` form, and static-import it at the top of your file.
@@ -348,7 +356,7 @@ import static runar.lang.Builtins.hash160;
 // Contract classes in .runar.java files are package-private so that javac
 // accepts the compound .runar.java suffix (which does not match a bare
 // public class name). Cross-package consumers use the typed wrappers
-// emitted by the Rúnar SDK codegen (milestone 10).
+// emitted by the Rúnar SDK codegen.
 class P2PKH extends SmartContract {
 
     @Readonly Addr pubKeyHash;
@@ -371,31 +379,30 @@ class P2PKH extends SmartContract {
 ```java
 package runar.examples.counter;
 
-import java.math.BigInteger;
-
 import runar.lang.StatefulSmartContract;
 import runar.lang.annotations.Public;
+import runar.lang.types.Bigint;
 
 import static runar.lang.Builtins.assertThat;
 
 class Counter extends StatefulSmartContract {
 
-    BigInteger count;
+    Bigint count;
 
-    Counter(BigInteger count) {
+    Counter(Bigint count) {
         super(count);
         this.count = count;
     }
 
     @Public
     void increment() {
-        this.count = this.count + BigInteger.ONE;
+        this.count = this.count.plus(Bigint.ONE);
     }
 
     @Public
     void decrement() {
-        assertThat(this.count > BigInteger.ZERO);
-        this.count = this.count - BigInteger.ONE;
+        assertThat(this.count.gt(Bigint.ZERO));
+        this.count = this.count.minus(Bigint.ONE);
     }
 }
 ```
@@ -406,44 +413,48 @@ class Counter extends StatefulSmartContract {
 
 ## Testing Java Contracts
 
-Java contracts are tested with JUnit 5 against the contract's native Java business logic:
+Java contracts are tested with JUnit 5. Builtins such as `hash160` and `checkSig` throw outside the simulator, so call the contract through `ContractSimulator`:
 
 ```java
 package runar.examples.p2pkh;
 
 import org.junit.jupiter.api.Test;
+import runar.lang.runtime.ContractSimulator;
+import runar.lang.runtime.MockCrypto;
 import runar.lang.types.Addr;
 import runar.lang.types.PubKey;
 import runar.lang.types.Sig;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static runar.lang.Builtins.hash160;
-import static runar.lang.testing.Mocks.mockPubKey;
-import static runar.lang.testing.Mocks.mockSig;
 
-class P2PKHTest {
+class P2PKHSimulatorTest {
+
+    private static final PubKey PK = PubKey.fromHex(
+        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    private static final Sig ANY_SIG = Sig.fromHex("3006020101020101");
 
     @Test
     void unlocksWithMatchingPubKey() {
-        PubKey pk = mockPubKey();
-        Addr pkh = hash160(pk).asAddr();
-        P2PKH c = new P2PKH(pkh);
-        c.unlock(mockSig(), pk);
+        P2PKH c = new P2PKH(MockCrypto.hash160(PK));
+        assertDoesNotThrow(() -> ContractSimulator.stateless(c).call("unlock", ANY_SIG, PK));
     }
 
     @Test
-    void rejectsWrongPubKey() {
-        PubKey pk = mockPubKey();
-        PubKey wrong = PubKey.fromHex("03" + "00".repeat(32));
-        P2PKH c = new P2PKH(hash160(pk).asAddr());
-        assertThrows(AssertionError.class, () -> c.unlock(mockSig(), wrong));
+    void rejectsWrongPubKeyHash() {
+        P2PKH c = new P2PKH(Addr.fromHex("00".repeat(20)));
+        assertThrows(AssertionError.class, () -> ContractSimulator.stateless(c).call("unlock", ANY_SIG, PK));
     }
 }
 ```
 
-Mock crypto functions (`checkSig`, `verifyWOTS`, etc.) always return `true` for business-logic testing. `checkPreimage` does not: under `ContractSimulator` it holds only for the BIP-143 preimage of the spending transaction the call describes (`callStateful`, or `callWithSpend` for a stateless contract) and throws when the call describes none. Hash functions (`hash160`, `hash256`, `sha256`, `ripemd160`) use real implementations.
+`checkSig` and `checkMultiSig` are mocked: they check that the arguments are present (and, for multisig, the counts), not the signature. A test that passes here says nothing about signature validity. Hash functions (`hash160`, `hash256`, `sha256`, `ripemd160`) and the WOTS+, SLH-DSA, Rabin and NIST P-256/P-384 verifiers run real implementations. `checkPreimage` holds only for the BIP-143 preimage of the spending transaction the call describes (`callStateful`, or `callWithSpend` for a stateless contract) and throws when the call describes none.
 
-A `runar.lang.CompileCheck` helper that runs the contract source through parse → validate → typecheck ships with **milestone 11 — the off-chain simulator** of the Java tier plan. Until then, tests instantiate the contract and verify business logic as native Java; the Rúnar compile pipeline is exercised via `./gradlew :compiler:test` rather than per-test hooks.
+To check that a source file is valid Rúnar, run it through the compiler frontend (parse, validate, typecheck):
+
+```java
+runar.lang.sdk.CompileCheck.run(java.nio.file.Path.of("P2PKH.runar.java"));
+```
 
 ---
 
@@ -452,21 +463,20 @@ A `runar.lang.CompileCheck` helper that runs the contract source through parse �
 The `runar-java` package (`packages/runar-java/`) provides:
 
 - **Base classes:** `SmartContract`, `StatefulSmartContract`
-- **Annotations:** `@Public`, `@Readonly`, `@Stateful` (all in `runar.lang.annotations`)
+- **Annotations:** `@Public`, `@Readonly`, `@Stateful`, `@EmbedAlways`, `@Sighash` (all in `runar.lang.annotations`). `@EmbedAlways` goes on a field and `@Sighash` on a method.
 - **Types:** `Addr`, `Sig`, `PubKey`, `ByteString`, `Point`, `P256Point`, `P384Point`, `Sha256Digest`, `SigHashPreimage`, `RabinSig`, `RabinPubKey`, `Ripemd160`, `OpCodeType` — all in `runar.lang.types`. `FixedArray` is **not** among them: it is unsupported on this surface — see [`FixedArray` is not supported on the Java surface](#fixedarray-is-not-supported-on-the-java-surface).
 - **Builtins:** `Builtins.assertThat`, `Builtins.hash160`, `Builtins.checkSig`, and peers (static methods)
-- **Off-chain simulator:** `runar.lang.runtime` (milestone 11)
-- **SDK:** `RunarContract`, `Provider`, `Signer`, transaction builders, `PreparedCall` (milestones 8–10)
+- **Off-chain simulator:** `runar.lang.runtime`
+- **SDK:** `RunarContract`, `Provider`, `Signer`, transaction builders, `PreparedCall` (`runar.lang.sdk`), and `CompileCheck`
 
 Requires JDK 17 as the compile target (JDK 21 LTS works for local development). The toolchain is Gradle 8; no Spring, Jakarta EE, Guice, or Guava.
 
 ---
 
-## Current Limitations (Phase 1)
+## Current Limitations
 
-- **Source locations are approximate.** Every AST node currently reports `line 0, column 0` for its source location. Error messages from validate/typecheck/lower passes name the file but cannot point at the offending line yet. A polishing pass attaches real positions by tracking line breaks across the source string.
-- **Cross-compiler parity via milestone 7.** Today only the Java compiler can parse `.runar.java`. The TypeScript, Go, Rust, Python, Zig, and Ruby compilers gain hand-written `.runar.java` parsers in milestone 7 of the tier plan, at which point the format joins the shared conformance matrix.
-- **Package-private contracts only.** The compound `.runar.java` filename forces contract classes to be package-private. Cross-package consumption depends on the typed-wrapper codegen (milestone 10).
+- **Package-private contracts only.** The compound `.runar.java` filename forces contract classes to be package-private. Another package cannot instantiate the class directly.
 - **No string literals in contract source.** Use `ByteString.fromHex("...")` for raw bytes.
+- **No unicode escapes.** `\uXXXX` is rejected anywhere in the source, comments and strings included, because javac decodes it before it reads comments. Write the character itself.
 - **`FixedArray` cannot be declared at all.** Not a "length must be a literal" restriction — an integer literal in a Java type-argument list is a javac *syntax* error, so no spelling works. It is unsupported on this surface by decision; see [`FixedArray` is not supported on the Java surface](#fixedarray-is-not-supported-on-the-java-surface). Use individual scalar properties, which emit byte-identical script.
 - **No nested blocks, try/catch, lambdas, switch expressions, or non-Rúnar annotations.** The parser rejects anything outside the frozen Rúnar subset.

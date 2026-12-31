@@ -187,7 +187,8 @@ function validateSpend(tx: Transaction, sourceTx: Transaction): boolean {
 /** The 8-byte little-endian sign-magnitude state field the SDK committed. */
 function committedState(callTx: Transaction): bigint {
   const cont = callTx.outputs[0]!.lockingScript.toHex();
-  const stateHex = cont.slice(cont.lastIndexOf('6a') + 2);
+  // The 8-byte field before the hidden 32-byte `_spentOutpointHash`.
+  const stateHex = cont.slice(-80, -64);
   const bytes = stateHex.match(/../g)!.map((h) => parseInt(h, 16));
   let mag = 0n;
   for (let i = bytes.length - 1; i >= 0; i--) {

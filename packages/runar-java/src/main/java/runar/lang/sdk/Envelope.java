@@ -70,8 +70,9 @@ public final class Envelope {
      *
      * @throws IllegalArgumentException if nesting exceeds
      *     {@link #MAX_WIRE_NESTING}, a single string exceeds
-     *     {@link #MAX_ENVELOPE_FIELD_BYTES}, or the finished document exceeds
-     *     {@link #MAX_ENVELOPE_PAYLOAD_BYTES}.
+     *     {@link #MAX_ENVELOPE_FIELD_BYTES}, the finished document exceeds
+     *     {@link #MAX_ENVELOPE_PAYLOAD_BYTES}, or an integer lies outside
+     *     -(2^53-1)..2^53-1 (pass a larger value as a string, F-0056).
      */
     public static String canonicalJson(Object value) {
         StringBuilder sb = new StringBuilder();
@@ -83,7 +84,51 @@ public final class Envelope {
             throw new IllegalArgumentException(
                 "canonical JSON: output exceeds " + MAX_ENVELOPE_PAYLOAD_BYTES + " bytes (actual " + n + ")");
         }
+        if (hasUnsafeIntegerToken(out)) {
+            throw new IllegalArgumentException(
+                "canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire;"
+                    + " pass it as a string");
+        }
         return out;
+    }
+
+    private static final String MAX_SAFE_INTEGER_DIGITS = "9007199254740991";
+
+    /**
+     * Does JSON text hold an integer token outside -(2^53-1)..2^53-1 (I-JSON,
+     * RFC 7493 section 2.2)? An integer token is an optional '-' and digits,
+     * with no fraction and no exponent; digits inside a string do not count.
+     * The text must be valid JSON. F-0056.
+     */
+    private static boolean hasUnsafeIntegerToken(String text) {
+        int limit = MAX_SAFE_INTEGER_DIGITS.length();
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                i++;
+                while (i < n && text.charAt(i) != '"') {
+                    i += text.charAt(i) == '\\' ? 2 : 1;
+                }
+                i++;
+            } else if (c == '-' || (c >= '0' && c <= '9')) {
+                int start = c == '-' ? i + 1 : i;
+                i = start;
+                while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+                int end = i;
+                while (i < n && "0123456789+-.eE".indexOf(text.charAt(i)) >= 0) i++;
+                if (i > end) continue; // a fraction or an exponent: not an integer token
+                String digits = text.substring(start, end);
+                if (digits.length() > limit
+                        || (digits.length() == limit && digits.compareTo(MAX_SAFE_INTEGER_DIGITS) > 0)) {
+                    return true;
+                }
+            } else {
+                i++;
+            }
+        }
+        return false;
     }
 
     /**
@@ -310,14 +355,45 @@ public final class Envelope {
             return m;
         }
 
+        /**
+         * Build an envelope from decoded JSON. {@code nonce} and {@code expiresAt}
+         * must be whole numbers in the long range; {@code 5.0} is 5. Nothing is
+         * converted, truncated or wrapped (F-0061).
+         *
+         * @throws IllegalArgumentException if a field has a wrong type, or if
+         *     nonce or expiresAt is missing. A missing string stays null, and
+         *     verify then answers missing-fields.
+         */
         public static SignedEnvelope fromMap(Map<String, Object> m) {
             return new SignedEnvelope(
-                (String) m.get("payload"),
-                (String) m.get("sig"),
-                (String) m.get("pubkey"),
-                ((Number) m.get("nonce")).longValue(),
-                ((Number) m.get("expiresAt")).longValue()
+                stringField(m, "payload"),
+                stringField(m, "sig"),
+                stringField(m, "pubkey"),
+                integerField(m, "nonce"),
+                integerField(m, "expiresAt")
             );
+        }
+
+        private static String stringField(Map<String, Object> m, String field) {
+            Object v = m.get(field);
+            if (v == null || v instanceof String) return (String) v;
+            throw new IllegalArgumentException("signed envelope: " + field + " must be a string");
+        }
+
+        private static long integerField(Map<String, Object> m, String field) {
+            Object v = m.get(field);
+            if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte) {
+                return ((Number) v).longValue();
+            }
+            if (v instanceof BigInteger && ((BigInteger) v).bitLength() < 64) {
+                return ((BigInteger) v).longValue();
+            }
+            if (v instanceof Double || v instanceof Float) {
+                double d = ((Number) v).doubleValue();
+                if (d == Math.rint(d) && Math.abs(d) <= 9007199254740991.0) return (long) d;
+            }
+            throw new IllegalArgumentException(
+                "signed envelope: " + field + " must be a whole number in the 64-bit range");
         }
     }
 
@@ -397,7 +473,7 @@ public final class Envelope {
      *
      * 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
      * so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-     * also far above what the wire needs: the deepest of the 211 checked-in
+     * also far above what the wire needs: the deepest of the 213 checked-in
      * conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
      * tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
      * bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -637,10 +713,14 @@ public final class Envelope {
             return new VerifyEnvelopeResult(false, VerifyEnvelopeReason.BAD_JSON, null);
         }
 
-        // 4. Inner nonce / expiresAt must match outer fields.
+        // 4. Inner nonce / expiresAt must match outer fields. F-0056: no
+        // integer anywhere in the payload may lie outside -(2^53-1)..2^53-1,
+        // where TypeScript reads a rounded value and the other tiers the exact
+        // one.
         Long innerNonce = readLong(parsed.get("nonce"));
         Long innerExpiresAt = readLong(parsed.get("expiresAt"));
-        if (innerNonce == null || innerExpiresAt == null
+        if (hasUnsafeIntegerToken(env.payload)
+                || innerNonce == null || innerExpiresAt == null
                 || innerNonce != env.nonce || innerExpiresAt != env.expiresAt) {
             return new VerifyEnvelopeResult(false, VerifyEnvelopeReason.ENVELOPE_MISMATCH, parsed);
         }
@@ -706,8 +786,8 @@ public final class Envelope {
     }
 
     /**
-     * GK-BUG-009: the inner nonce / expiresAt must be a JSON INTEGER TOKEN in
-     * i64 range. {@link Json#parse} returns a Long for exactly that, a Double
+     * GK-BUG-009: the inner nonce / expiresAt must be a JSON INTEGER TOKEN.
+     * {@link Json#parse} returns a Long for exactly that, a Double
      * for any '.' / exponent token and a BigInteger past i64 — so only Long
      * (and Integer) qualify. The old {@code ((Number) o).longValue()} fallback
      * truncated 1.5 to 1 and wrapped 2^64+1 to 1, and accepted both.

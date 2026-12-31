@@ -10,6 +10,10 @@
           {
             "name": "sourceScriptHash",
             "type": "Sha256"
+          },
+          {
+            "name": "owner",
+            "type": "PubKey"
           }
         ]
       },
@@ -17,6 +21,10 @@
         {
           "name": "verifyAndExtract",
           "params": [
+            {
+              "name": "sig",
+              "type": "Sig"
+            },
             {
               "name": "referencedOutput",
               "type": "ByteString"
@@ -35,6 +43,10 @@
         {
           "name": "verifyAndExtractNumeric",
           "params": [
+            {
+              "name": "sig",
+              "type": "Sig"
+            },
             {
               "name": "referencedOutput",
               "type": "ByteString"
@@ -56,11 +68,20 @@
         }
       ]
     },
-    "script": "76009c63755279aa00887b7c01207b7b7f777c7f757c8767519d5379aa0088537a7b7f777c7f75817c9c68",
+    "script": "76009c6375537a00ad5279aa00887b7c01207b7b7f777c7f757c8767519d547a00ad5379aa0088537a7b7f777c7f75817c9c68",
     "constructorSlots": [
       {
+        "paramIndex": 1,
+        "byteOffset": 7,
+        "name": "owner",
+        "type": "PubKey",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 33,
+        "fixedPushHeaderBytes": 1
+      },
+      {
         "paramIndex": 0,
-        "byteOffset": 8,
+        "byteOffset": 12,
         "name": "sourceScriptHash",
         "type": "Sha256",
         "valueEncoding": "data",
@@ -68,8 +89,17 @@
         "fixedPushHeaderBytes": 1
       },
       {
+        "paramIndex": 1,
+        "byteOffset": 32,
+        "name": "owner",
+        "type": "PubKey",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 33,
+        "fixedPushHeaderBytes": 1
+      },
+      {
         "paramIndex": 0,
-        "byteOffset": 29,
+        "byteOffset": 37,
         "name": "sourceScriptHash",
         "type": "Sha256",
         "valueEncoding": "data",
@@ -85,7 +115,15 @@
         },
         {
           "kind": "slot",
-          "byteOffset": 8,
+          "byteOffset": 7,
+          "slot": "owner"
+        },
+        {
+          "kind": "code"
+        },
+        {
+          "kind": "slot",
+          "byteOffset": 12,
           "slot": "sourceScriptHash"
         },
         {
@@ -93,7 +131,15 @@
         },
         {
           "kind": "slot",
-          "byteOffset": 29,
+          "byteOffset": 32,
+          "slot": "owner"
+        },
+        {
+          "kind": "code"
+        },
+        {
+          "kind": "slot",
+          "byteOffset": 37,
           "slot": "sourceScriptHash"
         },
         {
@@ -106,6 +152,10 @@
     {
       "type": "Sha256",
       "value": "0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+      "type": "PubKey",
+      "value": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
     }
   ]
 }

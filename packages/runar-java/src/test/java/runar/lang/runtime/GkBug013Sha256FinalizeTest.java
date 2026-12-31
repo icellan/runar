@@ -21,9 +21,10 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * <p>Proves: -24, -1, 2^64 and 2^64 + 24 throw {@link IllegalArgumentException}
  * naming the domain and the value; 24 still yields the JDK's SHA-256("abc");
- * 2^63 + 24 and 2^64 - 8 (the upper half of the domain) are accepted and equal
+ * 2^63 + 24 and 2^64 - 512 + 24 (the upper half of the domain) are accepted and equal
  * a one-block FIPS 180-4 reference built on {@code sha256Compress}, itself
- * anchored to the JDK digest.
+ * anchored to the JDK digest. F-0389: a length that is not 8 * len(remaining)
+ * plus a multiple of 512 throws too, as the compiled script aborts.
  * Does not prove: the other six tiers (each has its own gk-bug-013 test).
  */
 class GkBug013Sha256FinalizeTest {
@@ -73,9 +74,23 @@ class GkBug013Sha256FinalizeTest {
     }
 
     @Test
+    void refusesALengthTheTailCannotHave() {
+        for (BigInteger bitLen : new BigInteger[] {
+            BigInteger.ZERO, BigInteger.valueOf(8), BigInteger.valueOf(23), BigInteger.valueOf(25),
+            BigInteger.valueOf(32), BigInteger.valueOf(512), TWO_64.subtract(BigInteger.valueOf(8)),
+        }) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> finalizeAbc(bitLen),
+                "sha256Finalize(IV, abc, " + bitLen + ") must refuse");
+            assertEquals("sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got " + bitLen,
+                e.getMessage());
+        }
+        assertEquals(refOneBlock(BigInteger.valueOf(536)), finalizeAbc(BigInteger.valueOf(536)).toHex());
+    }
+
+    @Test
     void acceptsTheUpperHalfOfTheDomain() {
         for (BigInteger bitLen : new BigInteger[] {
-            BigInteger.ONE.shiftLeft(63).add(BigInteger.valueOf(24)), TWO_64.subtract(BigInteger.valueOf(8)),
+            BigInteger.ONE.shiftLeft(63).add(BigInteger.valueOf(24)), TWO_64.subtract(BigInteger.valueOf(512 - 24)),
         }) {
             assertEquals(refOneBlock(bitLen), finalizeAbc(bitLen).toHex(), "length " + bitLen);
         }

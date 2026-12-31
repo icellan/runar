@@ -104,7 +104,7 @@ All four divergences identified during the analysis have been resolved:
 | Hash functions                   | Conformant  | `hash160`, `hash256`, `sha256`, `ripemd160` all correct |
 | SHA-256 partial verification     | Conformant  | `sha256_compress`, `sha256_finalize` mapped |
 | Post-quantum verification        | Conformant  | WOTS+ and all 6 SLH-DSA variants mapped |
-| Transaction intrinsics           | Conformant  | `extract_nsequence`, `extract_hash_prevouts`, etc. |
+| Transaction intrinsics           | Conformant  | `extract_sequence`, `extract_hash_prevouts`, etc. |
 | `add_output` / `add_raw_output`  | Conformant  | Stateful output intrinsics |
 
 ---

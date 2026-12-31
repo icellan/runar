@@ -219,3 +219,46 @@ func TestF038_LoaderRefusesIllegalParentClassAndSigHashType(t *testing.T) {
 		})
 	}
 }
+
+// F-0631: an add_raw_output is legal only in a StatefulSmartContract, so the
+// class is proven even when the IR omits parentClass. RawPay has no mutable
+// property, so nothing but parentClass tells the artifact writer it is
+// stateful. The SDK spend is in conformance/ir-roundtrip.
+func TestF0631_IRWithoutParentClassKeepsAProvenStatefulClass(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "conformance", "ir-roundtrip", "RawPay.runar.ts")
+	opts := CompileOptions{DisableConstantFolding: true}
+	direct, err := CompileFromSource(path, opts)
+	if err != nil {
+		t.Fatalf("source compile: %v", err)
+	}
+	program, err := CompileSourceToIR(path, opts)
+	if err != nil {
+		t.Fatalf("emit-ir: %v", err)
+	}
+	program.ParentClass = ""
+	irJSON, err := json.Marshal(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(irJSON), "parentClass") {
+		t.Fatal("the IR still carries parentClass, so this test proves nothing")
+	}
+	viaIR, err := CompileFromIRBytes(irJSON, opts)
+	if err != nil {
+		t.Fatalf("--ir compile: %v", err)
+	}
+	if viaIR.Script != direct.Script {
+		t.Errorf("script differs between --source and --ir")
+	}
+	if viaIR.ParentClass != "StatefulSmartContract" {
+		t.Errorf("--ir parentClass = %q, want StatefulSmartContract", viaIR.ParentClass)
+	}
+	if viaIR.ANF == nil {
+		t.Errorf("--ir artifact has no anf")
+	}
+	da, _ := json.Marshal(direct.ABI)
+	va, _ := json.Marshal(viaIR.ABI)
+	if string(da) != string(va) {
+		t.Errorf("abi differs:\n--source %s\n--ir     %s", da, va)
+	}
+}

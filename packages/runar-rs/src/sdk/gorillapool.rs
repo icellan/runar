@@ -13,6 +13,7 @@ use sha2::Digest as _;
 use super::types::{TransactionData, TxInput, TxOutput, Utxo};
 use super::provider::Provider;
 use super::errors::{assert_script_hex_under_limit, MAX_SCRIPT_BYTES};
+use super::script_utils::is_bare_p2pkh_script;
 
 // ---------------------------------------------------------------------------
 // Ordinal-specific response types
@@ -437,6 +438,10 @@ impl Provider for GorillaPoolProvider {
                 &script, MAX_SCRIPT_BYTES,
                 &format!("GorillaPoolProvider.get_utxos({})", address),
             )?;
+            // F-0198: only a bare P2PKH is funding.
+            if !is_bare_p2pkh_script(&script) {
+                continue;
+            }
             utxos.push(Utxo { txid, output_index: vout as u32, satoshis: sats as i64, script });
         }
         Ok(utxos)

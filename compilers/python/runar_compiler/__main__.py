@@ -13,6 +13,8 @@ Direct port of ``compilers/go/main.go``.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import functools
 import json
 import os
 import sys
@@ -27,26 +29,71 @@ from runar_compiler.compiler import (
     compile_source_to_ir_collecting_warnings,
 )
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT
-from runar_compiler.ir.types import SourceLocation
+from runar_compiler.ir.types import SourceLocation, initial_value_to_json
 
 
-# GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-# goldens stay stable across worktree paths and developer machines. Walk up
-# from the source file looking for pnpm-workspace.yaml (the canonical repo
-# root marker); fall back to the basename if no marker is found. Strings
-# that aren't absolute paths are returned unchanged.
-def _repo_relative_file_name(src_path: str) -> str:
-    if not os.path.isabs(src_path):
-        return src_path
-    d = os.path.dirname(src_path)
+def _source_file_name(typed: str) -> str:
+    """The name an artifact or IR gives its source file: POSIX, never absolute, and
+    never climbing out of the project, so it is the same on every machine
+    (GAP-011, F-0445). Relative to the nearest directory above the source with a
+    pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+    either: the path as typed when it is relative and stays below the working
+    directory, else the file name."""
+    abs_path = os.path.abspath(typed)
+    project = None
+    d = os.path.dirname(abs_path)
     while True:
         if os.path.exists(os.path.join(d, "pnpm-workspace.yaml")):
-            return os.path.relpath(src_path, d).replace(os.sep, "/")
+            project = d
+            break
+        if project is None and any(os.path.exists(os.path.join(d, m)) for m in ("package.json", ".git")):
+            project = d
         parent = os.path.dirname(d)
         if parent == d:
             break
         d = parent
-    return os.path.basename(src_path)
+    normal = os.path.normpath(typed)
+    if project is not None:
+        name = os.path.relpath(abs_path, project)
+    elif not os.path.isabs(typed) and normal.split(os.sep)[0] != "..":
+        name = normal
+    else:
+        name = os.path.basename(abs_path)
+    return name.replace(os.sep, "/")
+
+
+def _source_renamer(source: str | None):
+    """Map a source path the compiler recorded to its ``_source_file_name``.
+    ``source`` is the --source argument, or None for --ir: a relative path from
+    an IR already is a name."""
+
+    @functools.lru_cache(maxsize=None)
+    def rename(p: str) -> str:
+        return _source_file_name(p) if p == source or os.path.isabs(p) else p
+
+    return rename
+
+
+def _rename_ir_sources(program, rename) -> None:
+    """Give every source location in the ANF its ``_source_file_name``."""
+
+    def walk(bindings) -> None:
+        for b in bindings or []:
+            if b.source_loc is not None:
+                b.source_loc = dataclasses.replace(b.source_loc, file=rename(b.source_loc.file))
+            walk(b.value.then)
+            walk(b.value.else_)
+            walk(b.value.body)
+
+    for method in program.methods if program is not None else []:
+        walk(method.body)
+
+
+def _rename_artifact_sources(artifact, rename) -> None:
+    """Do the same for the whole artifact, source map included."""
+    for m in artifact.source_map or []:
+        m.source_file = rename(m.source_file)
+    _rename_ir_sources(artifact.anf, rename)
 
 
 def main() -> None:
@@ -67,7 +114,7 @@ def main() -> None:
     parser.add_argument(
         "--ir",
         metavar="PATH",
-        help="Path to ANF IR JSON file",
+        help="Path to ANF IR JSON file; trusted input only: the checks on it do not catch every unsafe program",
     )
     parser.add_argument(
         "--source",
@@ -162,7 +209,7 @@ def main() -> None:
         )
         print("", file=sys.stderr)
         print(
-            "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir).",
+            "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir, trusted input only).",
             file=sys.stderr,
         )
         print(
@@ -258,6 +305,7 @@ def main() -> None:
             print(f"Compilation error: {e}", file=sys.stderr)
             sys.exit(1)
         # Serialize the ANFProgram to camelCase JSON (matching Go/TS output)
+        _rename_ir_sources(program, _source_renamer(args.source))
         ir_json = json.dumps(_anf_to_camel_dict(program), indent=2, default=str)
         print(ir_json)
         if not args.emit_source_map:
@@ -292,6 +340,7 @@ def main() -> None:
             # traceback for what is an ordinary input rejection.
             print(f"Compilation error: {e}", file=sys.stderr)
             sys.exit(1)
+        _rename_ir_sources(program, _source_renamer(args.source))
         ir_json = json.dumps(_anf_to_camel_dict(program), indent=2, default=str)
         os.makedirs(os.path.dirname(os.path.abspath(args.emit_ir_to)) or ".", exist_ok=True)
         with open(args.emit_ir_to, "w") as f:
@@ -327,6 +376,7 @@ def main() -> None:
     # N-445: --no-source-map drops the sourceMap key from the artifact.
     if args.no_source_map:
         artifact.source_map = None
+    _rename_artifact_sources(artifact, _source_renamer(args.source))
 
     if args.verify_lean or args.verify_lean_direct:
         import hashlib
@@ -437,17 +487,13 @@ def main() -> None:
     if args.emit_source_map:
         sm = artifact.source_map  # list of SourceMapping or None
         if sm:
-            from runar_compiler.codegen.emit import SourceMapping
             mappings = [
                 {
                     "opcodeIndex": m.opcode_index,
-                    # GAP-011: normalize sourceFile to repo-relative POSIX.
-                    "sourceFile": _repo_relative_file_name(m.source_file),
+                    "sourceFile": m.source_file,
                     "line": m.line,
                     "column": m.column,
                 }
-                if isinstance(m, SourceMapping)
-                else {**m, "sourceFile": _repo_relative_file_name(m.get("sourceFile", ""))}
                 for m in sm
             ]
         else:
@@ -573,6 +619,13 @@ def _anf_to_camel_dict(obj: object) -> object:
             # F-065 / F-088: omit the default ALL|FORKID (0x41) so explicit
             # `@sighash ALL|FORKID` and no directive emit identical ANF.
             if f.name == "sighash_type" and v == SIGHASH_DEFAULT:
+                continue
+            if f.name == "initial_value":
+                d["initialValue"] = initial_value_to_json(v)
+                continue
+            # F-0207: a loop start past 2**53 - 1 is an "Nn" string.
+            if f.name == "start":
+                d["start"] = initial_value_to_json(v)
                 continue
             key = _snake_key(f.name)
             d[key] = _anf_to_camel_dict(v)

@@ -17,51 +17,97 @@ import (
 	"github.com/icellan/runar/compilers/go/codegen"
 	"github.com/icellan/runar/compilers/go/compiler"
 	"github.com/icellan/runar/compilers/go/frontend"
+	"github.com/icellan/runar/compilers/go/ir"
 )
 
-// GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-// goldens stay stable across worktree paths and developer machines. Walk up
-// from the source file looking for pnpm-workspace.yaml (the canonical repo
-// root marker); fall back to the basename if no marker is found. Strings
-// that aren't absolute paths are returned unchanged.
-func repoRelativeFileName(srcPath string) string {
-	if !filepath.IsAbs(srcPath) {
-		return srcPath
+// sourceFileName is the name an artifact or IR gives its source file: POSIX, never absolute, and
+// never climbing out of the project, so it is the same on every machine
+// (GAP-011, F-0445). Relative to the nearest directory above the source with a
+// pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+// either: the path as typed when it is relative and stays below the working
+// directory, else the file name.
+func sourceFileName(typed string) string {
+	abs, err := filepath.Abs(typed)
+	if err != nil {
+		return filepath.Base(typed)
 	}
-	dir := filepath.Dir(srcPath)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "pnpm-workspace.yaml")); err == nil {
-			rel, err := filepath.Rel(dir, srcPath)
-			if err == nil {
-				return filepath.ToSlash(rel)
+	exists := func(dir, marker string) bool {
+		_, err := os.Stat(filepath.Join(dir, marker))
+		return err == nil
+	}
+	project := ""
+	for dir := filepath.Dir(abs); ; dir = filepath.Dir(dir) {
+		if exists(dir, "pnpm-workspace.yaml") {
+			project = dir
+			break
+		}
+		if project == "" && (exists(dir, "package.json") || exists(dir, ".git")) {
+			project = dir
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	if project != "" {
+		if rel, err := filepath.Rel(project, abs); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
+	if filepath.IsLocal(typed) {
+		return filepath.ToSlash(filepath.Clean(typed))
+	}
+	return filepath.Base(abs)
+}
+
+// sourceRenamer maps a source path the compiler recorded to its sourceFileName.
+// source is the --source argument, or "" for --ir: a relative path from an IR
+// already is a name.
+func sourceRenamer(source string) func(string) string {
+	seen := map[string]string{}
+	return func(p string) string {
+		if p != source && !filepath.IsAbs(p) {
+			return p
+		}
+		name, ok := seen[p]
+		if !ok {
+			name = sourceFileName(p)
+			seen[p] = name
+		}
+		return name
+	}
+}
+
+// renameIRSources gives every source location in the ANF its sourceFileName.
+func renameIRSources(program *ir.ANFProgram, rename func(string) string) {
+	var walk func([]ir.ANFBinding)
+	walk = func(bindings []ir.ANFBinding) {
+		for i := range bindings {
+			b := &bindings[i]
+			if b.SourceLoc != nil {
+				b.SourceLoc.File = rename(b.SourceLoc.File)
 			}
-			break
+			walk(b.Value.Then)
+			walk(b.Value.Else)
+			walk(b.Value.Body)
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
 	}
-	return filepath.Base(srcPath)
+	if program != nil {
+		for _, m := range program.Methods {
+			walk(m.Body)
+		}
+	}
 }
 
-// rewriteSourceMapPaths replaces SourceFile on each mapping with its
-// repo-relative POSIX form. Pure serialization-time normalization; the
-// in-memory artifact is unchanged.
-func rewriteSourceMapPaths(sm *compiler.SourceMap) *compiler.SourceMap {
-	if sm == nil {
-		return nil
+// renameArtifactSources does the same for the whole artifact, source map included.
+func renameArtifactSources(artifact *compiler.Artifact, rename func(string) string) {
+	if artifact.SourceMapData != nil {
+		for i := range artifact.SourceMapData.Mappings {
+			m := &artifact.SourceMapData.Mappings[i]
+			m.SourceFile = rename(m.SourceFile)
+		}
 	}
-	out := &compiler.SourceMap{Mappings: make([]codegen.SourceMapping, len(sm.Mappings))}
-	for i, m := range sm.Mappings {
-		nm := m
-		nm.SourceFile = repoRelativeFileName(m.SourceFile)
-		out.Mappings[i] = nm
-	}
-	return out
+	renameIRSources(artifact.ANF, rename)
 }
-
 
 func main() {
 	// Subcommand dispatch: if the first arg looks like a subcommand
@@ -92,7 +138,7 @@ func main() {
 		// or error out with a standard flag usage message.
 	}
 
-	irFile := flag.String("ir", "", "path to ANF IR JSON file")
+	irFile := flag.String("ir", "", "path to ANF IR JSON file; trusted input only: the checks on it do not catch every unsafe program")
 	sourceFile := flag.String("source", "", "path to .runar.ts source file (Phase 2)")
 	outputFile := flag.String("output", "", "output artifact path (default: stdout)")
 	hexOnly := flag.Bool("hex", false, "output only the script hex (no artifact JSON)")
@@ -114,7 +160,7 @@ func main() {
 	// from the `groth16-wa` subcommand above, which synthesizes a bare
 	// fixed-VK verifier and takes no --source file at all. (The raw
 	// AssertGroth16WitnessAssisted is a compile error — GK-BUG-006.)
-	groth16WAVKey := flag.String("groth16-wa-vk", "", "path to a SP1-format Groth16 vk.json file; required to compile a --source/--ir contract whose method body calls assertGroth16WitnessAssistedWithMSM (bind the statement with vk.json pinnedPublicInputs or groth16PublicInput assertions)")
+	groth16WAVKey := flag.String("groth16-wa-vk", "", "path to a SP1-format Groth16 vk.json file; required to compile a --source/--ir contract whose method body calls assertGroth16WitnessAssistedWithMSM (bind public inputs 0, 2 and 3 with vk.json pinnedPublicInputs or groth16PublicInput(i) assertions)")
 	verifyLean := flag.Bool("verify-lean", false, "verify compiled script byte-for-byte with Lean 4 `runarVerify` and attach leanCertificate")
 	verifyLeanDirect := flag.Bool("verify-lean-direct", false, "like --verify-lean, but fail closed if canonical-ctor template fallback is needed (requires direct proof)")
 	flag.Parse()
@@ -136,7 +182,7 @@ func main() {
 	if *irFile == "" && *sourceFile == "" {
 		fmt.Fprintln(os.Stderr, "Usage: runar-compiler-go [--ir <path> | --source <path>] [--output <path>] [--hex] [--asm] [--emit-ir] [--emit-ir-to <path>] [--no-source-map]")
 		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir).")
+		fmt.Fprintln(os.Stderr, "Phase 1: Compile from ANF IR JSON to Bitcoin Script (--ir, trusted input only).")
 		fmt.Fprintln(os.Stderr, "Phase 2: Compile from .runar.ts source to Bitcoin Script (--source).")
 		os.Exit(1)
 	}
@@ -268,6 +314,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w.FormatMessage())
 	}
 
+	renameArtifactSources(artifact, sourceRenamer(*sourceFile))
+
 	// --emit-source-map: write the artifact's SourceMap field as
 	// canonical JSON ({"mappings":[...]}) to the requested path. Always
 	// emits the wrapper object so downstream tooling sees a uniform shape
@@ -277,8 +325,6 @@ func main() {
 		if sm == nil {
 			sm = &compiler.SourceMap{Mappings: []codegen.SourceMapping{}}
 		}
-		// GAP-011: normalize sourceFile to repo-relative POSIX.
-		sm = rewriteSourceMapPaths(sm)
 		smBytes, smErr := json.MarshalIndent(sm, "", "  ")
 		if smErr != nil {
 			fmt.Fprintf(os.Stderr, "Source map serialization error: %v\n", smErr)
@@ -473,6 +519,7 @@ func sourceToIRJSON(sourcePath string, opts compiler.CompileOptions) ([]byte, []
 	if err != nil {
 		return nil, nil, fmt.Errorf("Compilation error: %v", err)
 	}
+	renameIRSources(program, sourceRenamer(sourcePath))
 	// Serialize to generic map and ensure "if" values always have an
 	// "else" field (even if empty) to match TS compiler IR format.
 	// Go's omitempty drops empty slices, but TS always emits else: [].

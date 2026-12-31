@@ -765,7 +765,7 @@ describe('Validator: contract name validation', () => {
       },
     };
     const result = validate(contract);
-    expect(result.errors.some(e => e.message.toLowerCase().includes('name'))).toBe(true);
+    expect(result.errors.filter(e => e.severity === 'error').map(e => e.message)).toEqual(['Contract name must not be empty']);
   });
 });
 

@@ -167,6 +167,9 @@ fn test_escrow_refund() {
     assert_eq!(call_txid.len(), 64);
 }
 
+/// release needs BOTH the seller and the arbiter signature. One signer produces
+/// both; making it neither party left both checkSig guards failing, so the
+/// second was never shown to matter. Each half gets exactly one key wrong.
 #[test]
 #[cfg_attr(not(feature = "regtest"), ignore)]
 fn test_escrow_release_wrong_signer_rejected() {
@@ -175,37 +178,38 @@ fn test_escrow_release_wrong_signer_rejected() {
     let artifact = compile_contract("examples/ts/escrow/Escrow.runar.ts");
 
     let mut provider = create_provider();
-    let buyer = create_wallet();
-    // Deploy with seller=arbiter=walletA
-    let (signer_a, wallet_a) = create_funded_wallet(&mut provider);
+    let other = create_wallet();
+    let stranger = create_wallet();
+    let (signer, wallet) = create_funded_wallet(&mut provider);
+    let (mine, theirs) = (wallet.pub_key_hex.as_str(), stranger.pub_key_hex.as_str());
 
-    let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(buyer.pub_key_hex),
-        SdkValue::Bytes(wallet_a.pub_key_hex.clone()),
-        SdkValue::Bytes(wallet_a.pub_key_hex.clone()),
-    ]);
-
-    contract
-        .deploy(&mut provider, &*signer_a, &DeployOptions {
-            satoshis: 5000,
-            change_address: None,
-            ..Default::default()
-        })
-        .expect("deploy failed");
-
-    // Call release with walletB — checkSig should fail
-    let (signer_b, _wallet_b) = create_funded_wallet(&mut provider);
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "release",
-        &[SdkValue::Auto, SdkValue::Auto],
-        &mut provider,
-        &*signer_b,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // seller signature wrong, then arbiter signature wrong
+    for bad in [(theirs, mine), (mine, theirs)] {
+        // The keys are constructor arguments, so each spend deploys its own contract.
+        let deploy = |provider: &mut LoggingRPCProvider, (first_key, arbiter_key): (&str, &str)| {
+            let mut contract = RunarContract::new(artifact.clone(), vec![
+                SdkValue::Bytes(other.pub_key_hex.clone()),
+                SdkValue::Bytes(first_key.to_string()),
+                SdkValue::Bytes(arbiter_key.to_string()),
+            ]);
+            contract
+                .deploy(provider, &*signer, &DeployOptions {
+                    satoshis: 5000,
+                    change_address: None,
+                    ..Default::default()
+                })
+                .expect("deploy failed");
+            contract
+        };
+        assert_only_change_rejected_deployed(&mut provider, bad, (mine, mine), deploy, |provider, mut contract| {
+            contract.call("release", &[SdkValue::Auto, SdkValue::Auto], provider, &*signer, None)
+        });
+    }
 }
 
+/// refund needs BOTH the buyer and the arbiter signature. One signer produces
+/// both; making it neither party left both checkSig guards failing, so the
+/// second was never shown to matter. Each half gets exactly one key wrong.
 #[test]
 #[cfg_attr(not(feature = "regtest"), ignore)]
 fn test_escrow_refund_wrong_signer_rejected() {
@@ -214,33 +218,31 @@ fn test_escrow_refund_wrong_signer_rejected() {
     let artifact = compile_contract("examples/ts/escrow/Escrow.runar.ts");
 
     let mut provider = create_provider();
-    let seller = create_wallet();
-    // Deploy with buyer=arbiter=walletA
-    let (signer_a, wallet_a) = create_funded_wallet(&mut provider);
+    let other = create_wallet();
+    let stranger = create_wallet();
+    let (signer, wallet) = create_funded_wallet(&mut provider);
+    let (mine, theirs) = (wallet.pub_key_hex.as_str(), stranger.pub_key_hex.as_str());
 
-    let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(wallet_a.pub_key_hex.clone()),
-        SdkValue::Bytes(seller.pub_key_hex),
-        SdkValue::Bytes(wallet_a.pub_key_hex.clone()),
-    ]);
-
-    contract
-        .deploy(&mut provider, &*signer_a, &DeployOptions {
-            satoshis: 5000,
-            change_address: None,
-            ..Default::default()
-        })
-        .expect("deploy failed");
-
-    // Call refund with walletB — checkSig should fail
-    let (signer_b, _wallet_b) = create_funded_wallet(&mut provider);
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "refund",
-        &[SdkValue::Auto, SdkValue::Auto],
-        &mut provider,
-        &*signer_b,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // buyer signature wrong, then arbiter signature wrong
+    for bad in [(theirs, mine), (mine, theirs)] {
+        // The keys are constructor arguments, so each spend deploys its own contract.
+        let deploy = |provider: &mut LoggingRPCProvider, (first_key, arbiter_key): (&str, &str)| {
+            let mut contract = RunarContract::new(artifact.clone(), vec![
+                SdkValue::Bytes(first_key.to_string()),
+                SdkValue::Bytes(other.pub_key_hex.clone()),
+                SdkValue::Bytes(arbiter_key.to_string()),
+            ]);
+            contract
+                .deploy(provider, &*signer, &DeployOptions {
+                    satoshis: 5000,
+                    change_address: None,
+                    ..Default::default()
+                })
+                .expect("deploy failed");
+            contract
+        };
+        assert_only_change_rejected_deployed(&mut provider, bad, (mine, mine), deploy, |provider, mut contract| {
+            contract.call("refund", &[SdkValue::Auto, SdkValue::Auto], provider, &*signer, None)
+        });
+    }
 }

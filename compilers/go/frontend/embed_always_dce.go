@@ -54,7 +54,11 @@ func CollectEmbedAlwaysDCEWarnings(contract *ContractNode, program *ir.ANFProgra
 func collectReferencedProps(program *ir.ANFProgram) map[string]bool {
 	probe := make([]ir.ANFMethod, len(program.Methods))
 	copy(probe, program.Methods)
+	positional := positionalMethods(program)
 	for i := range probe {
+		if positional[probe[i].Name] {
+			continue // F-0253: compiled as written
+		}
 		EliminateDeadBindings(&probe[i])
 	}
 

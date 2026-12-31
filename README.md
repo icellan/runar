@@ -13,7 +13,7 @@
 
 ## Write Once, Compile Anywhere
 
-Rúnar lets you write Bitcoin SV smart contracts in the language you already know. All nine surface formats parse into the same AST and run the same pipeline, and every compiler produces byte-identical Bitcoin Script for every contract that is not explicitly scoped to one tier.
+Rúnar lets you write Bitcoin SV smart contracts in the language you already know. All nine surface formats parse into the same AST and run the same pipeline, and the seven compilers are held to byte-identical Bitcoin Script on the conformance corpus, except for fixtures explicitly scoped to some tiers. That is a tested property of the corpus, not a proof for every source: compare the script hex before relying on two compilers agreeing on your contract.
 
 <table>
 <tr>
@@ -143,7 +143,7 @@ module P2PKH {
     use runar::types::{Addr, PubKey, Sig};
     use runar::crypto::{hash160, check_sig};
 
-    resource struct P2PKH {
+    struct P2PKH {
         pub_key_hash: Addr,
     }
 
@@ -164,15 +164,15 @@ const runar = @import("runar");
 pub const P2PKH = struct {
     pub const Contract = runar.SmartContract;
 
-    pub_key_hash: runar.Addr,
+    pubKeyHash: runar.Addr,
 
-    pub fn init(pub_key_hash: runar.Addr) P2PKH {
-        return .{ .pub_key_hash = pub_key_hash };
+    pub fn init(pubKeyHash: runar.Addr) P2PKH {
+        return .{ .pubKeyHash = pubKeyHash };
     }
 
-    pub fn unlock(self: *const P2PKH, sig: runar.Sig, pub_key: runar.PubKey) void {
-        runar.assert(runar.hash160(pub_key) == self.pub_key_hash);
-        runar.assert(runar.checkSig(sig, pub_key));
+    pub fn unlock(self: *const P2PKH, sig: runar.Sig, pubKey: runar.PubKey) void {
+        runar.assert(runar.bytesEq(runar.hash160(pubKey), self.pubKeyHash));
+        runar.assert(runar.checkSig(sig, pubKey));
     }
 };
 ```
@@ -188,9 +188,9 @@ Bitcoin Script development today forces a choice between hand-writing opcodes (e
 - **No decorators** — uses native language keywords (`readonly`, `public`, `immutable`, `#[readonly]`, `prop`)
 - **Write in your language** — TypeScript, Go, Rust, Ruby, Python, Zig, Java, Solidity-like, or Move-style
 - **Test natively** — `vitest` for TS, `go test` for Go, `cargo test` for Rust, `rspec` for Ruby, `pytest` for Python, `zig build test` for Zig, JUnit for Java examples
-- **Seven compilers** — TypeScript (reference), Go, Rust, Python, Zig, Ruby, Java — byte-identical output, with one stated exception: the EVM/STARK proof-system primitives (BN254/Groth16, BabyBear, KoalaBear, Poseidon2, Merkle, SP1 FRI) are conformance-scoped to the Go tier by project policy (R-130). That policy is about what is conformance-tested, not where code lives: TS, Rust, Python, Zig and Ruby carry ports that `conformance/go-only-parity/` (R-037) holds to "refuse, or match Go byte for byte", and Java refuses them. The 5 conformance fixtures that use them carry an explicit `"compilers": ["go"]` allowlist. The other 100 are byte-identical across all seven. See [CLAUDE.md](CLAUDE.md) for the two invariants stated exactly, and `conformance/README.md` for the per-fixture allowlist.
+- **Seven compilers** — TypeScript (reference), Go, Rust, Python, Zig, Ruby, Java — byte-identical output, with one stated exception: the EVM/STARK proof-system primitives (BN254/Groth16, BabyBear, KoalaBear, Poseidon2, Merkle, SP1 FRI) are conformance-scoped to the Go tier by project policy (R-130). That policy is about what is conformance-tested, not where code lives: TS, Rust, Python, Zig and Ruby carry ports that `conformance/go-only-parity/` (R-037) holds to "refuse, or match Go byte for byte", and Java refuses them. The 5 conformance fixtures that use them carry an explicit `"compilers": ["go"]` allowlist. The other 101 are byte-identical across all seven. See [CLAUDE.md](CLAUDE.md) for the two invariants stated exactly, and `conformance/README.md` for the per-fixture allowlist.
 - **Post-quantum (experimental)** — WOTS+ and SLH-DSA signature verification in Bitcoin Script. FIPS 205 specifies SHA-256 for SLH-DSA-SHA2-128s/128f; the 192/256 sets are a SHA-256-only variant, not FIPS 205, because FIPS 205 needs SHA-512 there and Bitcoin Script has none (#137). The shipped wallet examples are deliberately naive constructions (see `examples/ts/post-quantum-*-naive-INSECURE*`); treat the PQ surface as experimental, not production-ready.
-- **Nanopass architecture** — 6 small passes, each auditable in a single sitting
+- **Nanopass architecture** — small passes, each auditable in a single sitting
 - **Full IDE support** — type checking, autocompletion, go-to-definition in every language
 
 ---
@@ -223,10 +223,10 @@ runar compile MyContract.runar.ts    # => artifacts/MyContract.runar.json
 ### Go
 
 ```bash
-# In your go.mod, add:
-#   require github.com/icellan/runar/packages/runar-go v1.0.0-rc.1
+# The supported build path is a clone of this repository, using its go.work.
+# Standalone `go get` is not supported yet (see packages/runar-go/README.md).
 # Contracts are real Go — test with go test, compile with the Rúnar Go compiler
-go test ./...
+cd examples/go && go test ./...
 ```
 
 ### Rust
@@ -248,7 +248,7 @@ bundle exec rspec
 ### Python
 
 ```bash
-# pip install runar-lang
+# pip install runar
 # Contracts are real Python — test with pytest, compile with any Rúnar compiler
 PYTHONPATH=packages/runar-py python3 -m pytest
 ```
@@ -270,12 +270,12 @@ Rúnar ships seven deployment SDKs with equivalent capabilities. Each one wraps 
 | Language | Package | Install | Reference |
 |----------|---------|---------|-----------|
 | TypeScript | [`runar-sdk`](packages/runar-sdk/) | `pnpm add runar-sdk` | [README](packages/runar-sdk/README.md) |
-| Go | [`runar-go`](packages/runar-go/) | `go get github.com/icellan/runar/packages/runar-go` | [README](packages/runar-go/README.md) |
-| Rust | [`runar-rs`](packages/runar-rs/) | `cargo add runar` | [README](packages/runar-rs/README.md) |
-| Python | [`runar-py`](packages/runar-py/) | `pip install runar-lang` | [README](packages/runar-py/README.md) |
-| Java | [`runar-java`](packages/runar-java/) | `implementation("build.runar:runar-java")` | [README](packages/runar-java/README.md) |
+| Go | [`runar-go`](packages/runar-go/) | Build from source (clone; `go.work`) | [README](packages/runar-go/README.md) |
+| Rust | [`runar-rs`](packages/runar-rs/) | `cargo add runar-lang --rename runar` | [README](packages/runar-rs/README.md) |
+| Python | [`runar-py`](packages/runar-py/) | `pip install runar` | [README](packages/runar-py/README.md) |
+| Java | [`runar-java`](packages/runar-java/) | Build from source (`cd packages/runar-java && ./gradlew build`); no Maven publication yet | [README](packages/runar-java/README.md) |
 | Ruby | [`runar-rb`](packages/runar-rb/) | `gem install runar-lang` | [README](packages/runar-rb/README.md) |
-| Zig | [`runar-zig`](packages/runar-zig/) | `zig fetch --save runar-zig` | [README](packages/runar-zig/README.md) |
+| Zig | [`runar-zig`](packages/runar-zig/) | Build from source (path dependency on `packages/runar-zig`); there is no Zig registry | [README](packages/runar-zig/README.md) |
 
 Each SDK's Quick Start deploys the same `Counter` contract (stateful, two methods, single `bigint` field) end-to-end, so a developer comparing languages sees identical functionality with idiomatic differences. SDK output is byte-identical across all seven — verified by [`conformance/sdk-output/`](conformance/sdk-output/).
 
@@ -300,6 +300,9 @@ expect(counter.state.count).toBe(1n);
 
 **Go** (go test):
 ```go
+// Gives the operators in this package's contracts Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestCounter_Increment(t *testing.T) {
     c := &Counter{Count: 0}
     c.Increment()
@@ -315,8 +318,10 @@ func TestCounter_Compile(t *testing.T) {
 
 **Rust** (cargo test):
 ```rust
-#[path = "Counter.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "Counter.runar.rs"]
+    mod contract;
+}
 use contract::*;
 
 #[test]
@@ -419,7 +424,7 @@ Selected example contracts demonstrate the major contract patterns implemented a
 |----------|---------|----------|-------------|
 | [P2PKH](examples/ts/p2pkh/) | Pay-to-Public-Key-Hash | No | No |
 | [R1K1Wallet](examples/ts/r1-k1-wallet/) | P-256 hardware key with K1 recovery | No | Yes (2 paths) |
-| [Escrow](examples/ts/escrow/) | Multi-party authorization | No | Yes (4 paths) |
+| [Escrow](examples/ts/escrow/) | Multi-party authorization | No | Yes (2 paths) |
 | [Counter](examples/ts/stateful-counter/) | Stateful state machine | Yes | Yes |
 | [Auction](examples/ts/auction/) | Bidding with deadline | Yes | Yes |
 | [CovenantVault](examples/ts/covenant-vault/) | Spending constraints | No | No |
@@ -431,7 +436,7 @@ Selected example contracts demonstrate the major contract patterns implemented a
 | [SchnorrZKP](examples/ts/schnorr-zkp/) | Schnorr zero-knowledge proof (EC ops) | No | No |
 | [FunctionPatterns](examples/ts/function-patterns/) | Public/private methods, built-ins | Yes | Yes |
 | [MathDemo](examples/ts/math-demo/) | Math built-in functions | Yes | Yes |
-| [ConvergenceProof](examples/ts/convergence-proof/) | Convergence proof pattern | No | No |
+| [ConvergenceProof](examples/ts/convergence-proof/) | Convergence proof with owner signature | No | No |
 | [ECDemo](examples/ts/ec-demo/) | EC point operations | No | No |
 | [BoundedCounter](examples/ts/property-initializers/) | Property initializers with defaults | Yes | Yes |
 | [P2Blake3PKH](examples/ts/p2blake3pkh/) | BLAKE3-based pay-to-hash | No | No |
@@ -479,13 +484,14 @@ The Zig example tree is backed by `packages/runar-zig` and a shared runner at `e
 
 ### Compilation Pipeline
 
-The compiler is structured as six small, composable nanopass transforms. Each pass does one thing, transforms one IR into the next, and is small enough to audit in a single sitting.
+The compiler is structured as six numbered nanopass transforms plus a fixed-array expansion step (3b). Each pass does one thing, transforms one IR into the next, and is small enough to audit in a single sitting.
 
 | Pass | Name | Input | Output |
 |------|------|-------|--------|
 | 1 | **Parse** | Source (any format) | Rúnar AST |
 | 2 | **Validate** | Rúnar AST | Validated AST |
 | 3 | **Type-check** | Validated AST | Typed AST |
+| 3b | **Expand fixed arrays** | Typed AST | AST with scalar properties |
 | 4 | **ANF Lower** | Typed AST | ANF IR |
 | 5 | **Stack Lower** | ANF IR | Stack IR |
 | 6 | **Emit** | Stack IR | Bitcoin Script |
@@ -499,7 +505,7 @@ Rúnar defines a **canonical IR conformance boundary** at the ANF level. The sev
 - **Frontend parity (mandatory for every tier).** Every fixture must parse cleanly through every compiler in every one of the nine source formats. There are no per-tier carve-outs at the parser layer. Enforced in CI by the `--parser-only` runner mode (`pnpm --filter runar-conformance test:parser-only` locally; CI step "Run all-tier parser-only coverage"): every available compiler runs `--parse-only` against every (fixture, format) pair, ignoring the per-fixture `compilers` allowlist (which only scopes ANF-IR / hex parity).
 - **ANF-IR + hex parity (scoped per fixture).** Fixtures without a `compilers` allowlist in `source.json` must produce byte-identical canonical ANF IR (pass 4) + Bitcoin Script hex across all seven tiers. Stack IR itself is neither serialized nor compared (R-096). Fixtures that opt out — the five Go-only fixtures `babybear`, `babybear-ext4`, `bn254-pairing`, `merkle-proof`, and `state-covenant` — carry an explicit `compilers` array + `compilersJustification` rationale string.
 
-The TypeScript compiler is the reference implementation; Go, Rust, Python, Zig, Ruby, and Java are full peers. The conformance suite in `conformance/` contains 105 fixtures spanning P2PKH, stateful counters, escrow, oracle covenants, WOTS+/SLH-DSA, SHA-256, BLAKE3, EC, NIST P-256/P-384, BabyBear / Merkle primitives. The cross-tier audit (`conformance/runner/__tests__/allowlist-audit.test.ts`) gates the allowlist set so opt-outs don't grow silently.
+The TypeScript compiler is the reference implementation; Go, Rust, Python, Zig, Ruby, and Java are full peers. The conformance suite in `conformance/` contains 106 fixtures spanning P2PKH, stateful counters, escrow, oracle covenants, WOTS+/SLH-DSA, SHA-256, BLAKE3, EC, NIST P-256/P-384, BabyBear / Merkle primitives. The cross-tier audit (`conformance/runner/__tests__/allowlist-audit.test.ts`) gates the allowlist set so opt-outs don't grow silently.
 
 ### Contract Model
 
@@ -523,7 +529,7 @@ Only a strict subset of each language is valid Rúnar. The compiler enforces thi
 ```
 packages/
   runar-lang/          # Language types and builtins (developer imports)
-  runar-compiler/      # TypeScript compiler (6 nanopass passes)
+  runar-compiler/      # TypeScript compiler (nanopass pipeline)
   runar-ir-schema/     # Shared IR type definitions and JSON schemas
   runar-testing/       # TestContract API, Script VM, interpreter, fuzzer
   runar-sdk/           # Deployment SDK (providers, signers)
@@ -561,7 +567,7 @@ docs/                 # Documentation + format guides
 
 ### Prerequisites
 
-- **Node.js** >= 20, **pnpm** 9.15+
+- **Node.js** >= 22.12, **pnpm** 9.15+
 - **Go** 1.26+ (for Go compiler and Go contract tests)
 - **Rust** 1.75+ (for Rust compiler and Rust contract tests)
 - **Ruby** 3.0+ (for the Ruby compiler and Ruby contract tests)
@@ -607,16 +613,17 @@ turbo run build --force        # ignore the cache, compile every package here
 `package.json` and `package-lock.json` (`tsx`, `typescript`, `fast-check`), so
 `pnpm install` does not install it and every conformance script fails to resolve
 `tsx` until you run `npm ci` there. CI does the same thing in three jobs. The
-non-TS tiers additionally need their own toolchains built (`cd compilers/go && go
-build`, `cargo build --release`, `zig build`, `./gradlew build`) before the
-cross-tier runner can find them.
+non-TS tiers additionally need their own toolchains built (`cd compilers/go &&
+go build -o runar-go .`, `cargo build --release`, `zig build`, `./gradlew build`) before the
+cross-tier runner can find them. The Python suites also need the dev extra,
+which brings `bsv-sdk`: `pip install -e 'packages/runar-py[dev]'`.
 
 Three layered local-test entry points — pick the one matching your loop:
 
 | Command | Scope | Use when |
 |---|---|---|
 | `pnpm test` | TS unit suites only (workspace `turbo run test`). ~30 s. | Iterating on a single TS package. |
-| `pnpm test:all` | `test` + `conformance:all` + `examples:all` + `e2e:all` + `wallet-client:all`. Excludes regtest integration. ~10–20 min. | Pre-PR sanity. Every cross-tier check the project owns *except* the live BSV regtest node. |
+| `pnpm test:all` | `test` + `test:root` + `conformance:all` + `examples:all` + `e2e:all` + `wallet-client:all`. Needs two local services: the mock wallet (`integration/mock-wallet/mock-wallet.sh start`, then `export RUNAR_WALLET_ENDPOINT=http://127.0.0.1:18480`; the Rust wallet test fails without it) and a regtest node (`pnpm integration:svnode:start`; `wallet-client:ruby` aborts without it). Does not run the integration suites. ~10–20 min. | Pre-PR sanity. Every cross-tier check the project owns short of the integration suites. |
 | `pnpm test:ci` | `test:all` + `integration:all` + `test:ci-local` (the 45 `ci-local:*` steps: per-tier compiler/SDK suites, native builds, conformance vitest directories, drift checks). Requires `pnpm integration:svnode:start` first. ~45–60 min for the `test:ci-local` chain alone. | Mirrors CI except the merge-base lint gates, the network-setup step (`bundle install`) and the cross-target Zig build. `tests/n283-test-ci-mirrors-ci-contract.test.ts` pins that remaining gap. Passing here does not guarantee CI passes; that test is where the counted difference lives. |
 
 Per-tier escape hatches (run an individual compiler / SDK / examples suite):

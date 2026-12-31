@@ -96,23 +96,24 @@ func TestP2PKH_WrongKey_Rejected(t *testing.T) {
 	contract, _, _ := deployP2PKH(t, owner, provider)
 	utxo := helpers.SDKUtxoToHelper(contract.GetCurrentUtxo())
 
-	spendTx, err := helpers.BuildSpendTx(utxo, attacker.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("build spend: %v", err)
-	}
-	sigHex, err := helpers.SignInput(spendTx, 0, attacker.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	sigBytes, _ := hex.DecodeString(sigHex)
+	helpers.AssertOnlyChangeTxRejected(t, attacker, owner, func(spender *helpers.Wallet) string {
+		spendTx, err := helpers.BuildSpendTx(utxo, spender.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("build spend: %v", err)
+		}
+		sigHex, err := helpers.SignInput(spendTx, 0, spender.PrivKey)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		sigBytes, _ := hex.DecodeString(sigHex)
 
-	unlockHex := helpers.EncodePushBytes(sigBytes) + helpers.EncodePushBytes(attacker.PubKeyBytes)
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, attacker.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("spend contract: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		unlockHex := helpers.EncodePushBytes(sigBytes) + helpers.EncodePushBytes(spender.PubKeyBytes)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, spender.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("spend contract: %v", err)
+		}
+		return spendHex
+	})
 }
 
 func TestP2PKH_DeployDifferentPubKeyHash(t *testing.T) {
@@ -165,21 +166,22 @@ func TestP2PKH_WrongSig_Rejected(t *testing.T) {
 	contract, _, _ := deployP2PKH(t, owner, provider)
 	utxo := helpers.SDKUtxoToHelper(contract.GetCurrentUtxo())
 
-	spendTx, err := helpers.BuildSpendTx(utxo, owner.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("build spend: %v", err)
-	}
-	sigHex, err := helpers.SignInput(spendTx, 0, wrongSigner.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	sigBytes, _ := hex.DecodeString(sigHex)
+	helpers.AssertOnlyChangeTxRejected(t, wrongSigner, owner, func(signer *helpers.Wallet) string {
+		spendTx, err := helpers.BuildSpendTx(utxo, owner.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("build spend: %v", err)
+		}
+		sigHex, err := helpers.SignInput(spendTx, 0, signer.PrivKey)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		sigBytes, _ := hex.DecodeString(sigHex)
 
-	unlockHex := helpers.EncodePushBytes(sigBytes) + helpers.EncodePushBytes(owner.PubKeyBytes)
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, owner.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("spend contract: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		unlockHex := helpers.EncodePushBytes(sigBytes) + helpers.EncodePushBytes(owner.PubKeyBytes)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, owner.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("spend contract: %v", err)
+		}
+		return spendHex
+	})
 }

@@ -836,6 +836,15 @@ pub fn unwrapFixedArrayLeaf(type_name: []const u8) []const u8 {
     return current;
 }
 
+/// Refuse a FixedArray value whose length differs from the declared one at any
+/// depth (F-0450). The leaves are written by position, so such a value would
+/// shift or drop elements without a sign.
+fn checkFixedArrayShape(value: types.StateValue, dims: []const u32) error{FixedArrayShapeMismatch}!void {
+    if (dims.len == 0) return;
+    if (value != .array_value or value.array_value.len != dims[0]) return error.FixedArrayShapeMismatch;
+    for (value.array_value) |item| try checkFixedArrayShape(item, dims[1..]);
+}
+
 /// Append the `fa.synthetic_names.len` leaf words a FixedArray state field
 /// occupies. The caller may pass the value grouped (`.array_value`, nested to
 /// any depth); it is flattened depth-first into leaf order.
@@ -859,7 +868,11 @@ fn appendFixedArrayField(
         for (flat.items) |v| v.deinit(allocator);
         flat.deinit(allocator);
     }
-    if (value == .array_value) try flattenStateValue(allocator, &flat, value);
+    if (value == .array_value) {
+        var dims_buf: [MAX_FIXED_ARRAY_DIMS]u32 = undefined;
+        try checkFixedArrayShape(value, parseFixedArrayDims(field.type_name, &dims_buf));
+        try flattenStateValue(allocator, &flat, value);
+    }
 
     var i: usize = 0;
     while (i < fa.synthetic_names.len) : (i += 1) {

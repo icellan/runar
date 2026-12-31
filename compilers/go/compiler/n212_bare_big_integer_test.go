@@ -11,8 +11,8 @@ import (
 // ---------------------------------------------------------------------------
 //
 // Decision R82: every tier parses a bare JSON integer EXACTLY, whatever its
-// width. Go, Python and Ruby `--emit-ir` themselves write an oversize property
-// initializer as a bare number, so refusing it was not an option.
+// width. Go, Python and Ruby `--emit-ir` themselves wrote an oversize property
+// initializer as a bare number until F-0290, so refusing it was not an option.
 //
 // Go already read `load_const.value` exactly (it keeps the raw token), but
 // `ANFProperty.initialValue` is an `interface{}`, which `encoding/json` fills

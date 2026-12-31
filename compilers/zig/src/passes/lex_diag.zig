@@ -68,6 +68,10 @@ pub const STATIC_METHOD_FMT = "static methods are not allowed in Rúnar contract
 /// arguments used to be skipped.
 pub const JAVA_GENERIC_NEW = "type arguments are not supported after 'new' (generic array creation is not legal Java)";
 
+/// F-0426: a .runar.java string literal outside `fromHex("...")` and `asm("...", ...)`.
+/// Java reads it as text; it used to compile as hex bytes.
+pub const JAVA_BARE_STRING = "bare String literals are not allowed in contracts; use ByteString.fromHex(\"...\")";
+
 /// F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
 /// byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
 /// erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled
@@ -82,6 +86,18 @@ pub const JAVA_METHOD_WITHOUT_BODY_FMT = "method '{s}' has no body; a .runar.jav
 /// .runar.java file declares exactly one class; anything after the contract
 /// class's closing brace used to be silently discarded.
 pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION = "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
+/// F-0789: the Java `assert` keyword statement in a .runar.java method body.
+/// The Rúnar Java subset has no assertion statement (docs/formats/java.md);
+/// assertions are assertThat(...).
+pub const JAVA_ASSERT_STATEMENT = "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
+
+/// F-0284: a method whose AST name is `constructor` on any surface but
+/// .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+/// name of the real constructor, so stack lowering and emit dropped the method
+/// by name (an empty script when it was the only one), or the parser installed
+/// it in place of the real constructor.
+pub const METHOD_NAMED_CONSTRUCTOR = "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
 
 /// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
 /// is the AST name of the real constructor, so such a method was installed as
@@ -110,6 +126,10 @@ pub const MEMBER_IN_ACCESSOR_FMT = "'{s}' inside a get/set accessor starts a cla
 /// Shared wording with the six other tiers.
 pub const NON_IDENTIFIER_MEMBER_NAME = "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
 
+/// A get/set accessor or a static property of a .runar.ts contract that may hold
+/// a check (a call, throw or new): it is ignored. Shared wording, all seven tiers.
+pub const CALL_IN_IGNORED_MEMBER_FMT = "{s} '{s}' may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead";
+
 /// F-0193: a .runar.ts class member of no shape the hand-written parser reads
 /// (a property, a method or the constructor).
 pub const UNSUPPORTED_MEMBER_FMT = "unsupported class member '{s}': expected a property, a method or the constructor";
@@ -129,6 +149,16 @@ pub const PUBLIC_RETURN_TYPE_FMT = "Public method '{s}' must not declare a retur
 /// unsupportedStatementMessage). The argument is the token's source text.
 pub const UNSUPPORTED_STATEMENT_FMT = "Unsupported statement starting with '{s}'";
 
+/// F-0916's refusal of a second comparison operator in one .runar.py comparison
+/// (the TS reference's PY_CHAINED_COMPARISON).
+pub const PY_CHAINED_COMPARISON = "chained comparison: Python reads `a == b == c` as `a == b and b == c`; add parentheses or `and`";
+
+/// F-0296's refusal of an unparenthesised expression that the host language of
+/// a surface groups differently than the shared precedence ladder does (the TS
+/// reference's hostPrecedenceMessage). Arguments: extension, expression, host.
+pub const HOST_PRECEDENCE_FMT = "ambiguous operator precedence in {s}: `{s}` groups differently in {s} " ++
+    "than in Rúnar's other surfaces; add parentheses";
+
 /// N-004: a .runar.rb class-body token that is not `prop`, `runar_public`,
 /// `params`, `def` or a bare `private` / `public` marker (the TS reference's
 /// unexpectedClassBodyTokenMessage). It used to be skipped, so an indented
@@ -139,6 +169,41 @@ pub const UNEXPECTED_CLASS_BODY_TOKEN_FMT = "Unexpected token in class body: '{s
 /// N-004: the first token after a .runar.rb class's `end` (the TS reference's
 /// unexpectedTokenAfterClassMessage). The argument is the token's source text.
 pub const UNEXPECTED_TOKEN_AFTER_CLASS_FMT = "Unexpected token after class end: '{s}'";
+
+/// F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+/// or .runar.move file, and a stray closing bracket at the top level of a
+/// .runar.rs file, used to be skipped, so a method written there was lost.
+pub const OUTSIDE_CONTRACT = "unexpected source outside the contract: a contract file holds exactly one contract";
+
+/// F-0424: a second struct in a .runar.move module added its fields to the constructor.
+pub const MOVE_SECOND_STRUCT = "more than one struct in the module: a contract module holds exactly one struct";
+
+/// F-0484: the error code of a .runar.move assert is not compiled. Any expression
+/// was accepted there, so a check_sig written there was not in the script.
+pub const MOVE_ASSERT_CODE = "the error code of a Move assert must be an integer literal";
+
+/// F-0484: `assert_eq!` has no error code; four tiers accepted one.
+pub const MOVE_ASSERT_EQ_CODE = "assert_eq! takes two arguments, without an error code";
+
+/// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
+/// TypeScript and Go tiers made the contract stateful for it.
+pub const MOVE_MUT_PARAM = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";
+
+/// F-0483: a second visibility keyword on a .runar.sol function was skipped, so a
+/// function also marked private became a spending entry point.
+pub const SOL_SECOND_VISIBILITY = "more than one visibility on a function: write exactly one of public, private, external or internal";
+
+/// F-0484: the second argument of a .runar.sol require was parsed and dropped, so
+/// a checkSig written there was not in the script.
+pub const SOL_REQUIRE_ARGS = "require takes one argument: a second one, such as an error message, is not supported";
+
+/// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+/// was skipped, so a method written there was lost.
+pub const MOVE_UNKNOWN_ITEM = "unexpected source in the module: a contract module holds only use lines, one struct and functions";
+
+/// F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+/// skipped, so a method written there was lost.
+pub const RUST_OUTSIDE_FUNCTION = "function outside the contract's impl block: a method written there would not be part of the contract";
 
 /// 1-based line / 1-based column of an opening quote.
 /// N-023's (R49) refusal, on the .runar.java surface, of an assignment (=,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 /**
@@ -11,7 +11,12 @@ import { resolve } from 'node:path';
  * against the API. What the repository can enforce on its own — with no
  * network, on every run — is that the claim stays honest: that it names real
  * jobs, under the names GitHub actually matches, and accounts for every job in
- * ci.yml. That is this test.
+ * every workflow. That is this test.
+ *
+ * F-0089: it used to read ci.yml alone, so a red job in any other workflow was
+ * neither claimed as blocking nor recorded as not blocking. An entry for another
+ * file now names it in `workflow`; without that field it means ci.yml.
+ * What this does not prove: that branch protection on GitHub requires anything.
  *
  * Without it the manifest is a document, and a document drifts: rename a job,
  * and the workflow starts checking for a status check that no longer exists.
@@ -19,11 +24,15 @@ import { resolve } from 'node:path';
 
 const REPO = resolve(__dirname, '..');
 const MANIFEST_PATH = resolve(REPO, '.github/required-checks.json');
-const CI_PATH = resolve(REPO, '.github/workflows/ci.yml');
+const WORKFLOWS_DIR = resolve(REPO, '.github/workflows');
+const CI = 'ci.yml';
+const CI_PATH = resolve(WORKFLOWS_DIR, CI);
 const WORKFLOW_PATH = resolve(REPO, '.github/workflows/required-checks.yml');
 const SCRIPT_PATH = resolve(REPO, '.github/scripts/check-required-checks.mjs');
 
 interface Entry {
+  /** File under .github/workflows; ci.yml when omitted. */
+  workflow?: string;
   job: string;
   check: string;
   reason?: string;
@@ -34,10 +43,17 @@ interface Manifest {
   not_required: Entry[];
 }
 
-/** Job ids and display names declared in ci.yml, in file order. */
-function ciJobs(): Array<{ id: string; name: string }> {
-  const lines = readFileSync(CI_PATH, 'utf-8').split('\n');
-  const out: Array<{ id: string; name: string }> = [];
+interface Job {
+  /** `<workflow file>/<job id>`: job ids repeat across workflows. */
+  key: string;
+  id: string;
+  name: string;
+}
+
+/** Job ids and display names declared in one workflow, in file order. */
+function jobsOf(workflow: string): Job[] {
+  const lines = readFileSync(resolve(WORKFLOWS_DIR, workflow), 'utf-8').split('\n');
+  const out: Job[] = [];
   let inJobs = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -60,49 +76,72 @@ function ciJobs(): Array<{ id: string; name: string }> {
         break;
       }
     }
-    out.push({ id, name });
+    out.push({ key: `${workflow}/${id}`, id, name });
   }
   return out;
 }
 
 const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf-8')) as Manifest;
-const jobs = ciJobs();
+const workflows = readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort();
+const jobs = workflows.flatMap(jobsOf);
 const all = [...manifest.required, ...manifest.not_required];
+const keyOf = (e: Entry) => `${e.workflow ?? CI}/${e.job}`;
+
+/** Workflow text without comments, up to `jobs:`, and the text of one job. */
+function parts(workflow: string, job: string): { head: string; body: string } {
+  const text = readFileSync(resolve(WORKFLOWS_DIR, workflow), 'utf-8').replace(/^\s*#.*\n/gm, '');
+  const at = text.search(/^jobs:\s*$/m);
+  const body = new RegExp(`^ {2}${job}:\\n([\\s\\S]*?)(?=^ {2}[A-Za-z0-9_-]+:\\s*$|(?![\\s\\S]))`, 'm').exec(text.slice(at))?.[1];
+  return { head: text.slice(0, at), body: body ?? '' };
+}
 
 describe('R-104 required-checks manifest', () => {
   it('parses a non-trivial set of jobs out of ci.yml', () => {
     // If the scraper breaks, every comparison below passes vacuously.
-    expect(jobs.length).toBeGreaterThan(20);
-    expect(jobs.map((j) => j.id)).toContain('conformance');
+    expect(jobsOf(CI).length).toBeGreaterThan(20);
+    expect(jobsOf(CI).map((j) => j.id)).toContain('conformance');
+  });
+
+  it('parses at least one job out of every workflow', () => {
+    expect(workflows).toContain(CI);
+    expect(workflows.length).toBeGreaterThan(5);
+    expect(workflows.filter((w) => jobsOf(w).length === 0)).toEqual([]);
   });
 
   it('names the branch it is a claim about', () => {
     expect(manifest.branch).toBeTruthy();
   });
 
-  it('every entry names a job that exists in ci.yml', () => {
-    const ids = new Set(jobs.map((j) => j.id));
-    const unknown = all.filter((e) => !ids.has(e.job)).map((e) => e.job);
+  it('every entry names a job that exists in its workflow', () => {
+    const keys = new Set(jobs.map((j) => j.key));
+    const unknown = all.map(keyOf).filter((k) => !keys.has(k));
     expect(unknown.join(', ')).toBe('');
   });
 
   it("every entry's check string is the name GitHub will report", () => {
-    const byId = new Map(jobs.map((j) => [j.id, j.name]));
+    const byKey = new Map(jobs.map((j) => [j.key, j.name]));
     const wrong = all
-      .filter((e) => byId.get(e.job) !== e.check)
-      .map((e) => `${e.job}: manifest says ${JSON.stringify(e.check)}, ci.yml says ${JSON.stringify(byId.get(e.job))}`);
+      .filter((e) => byKey.get(keyOf(e)) !== e.check)
+      .map((e) => `${keyOf(e)}: manifest says ${JSON.stringify(e.check)}, the workflow says ${JSON.stringify(byKey.get(keyOf(e)))}`);
     expect(wrong.join('\n  ')).toBe('');
   });
 
-  it('every job in ci.yml is accounted for, in exactly one list', () => {
-    const listed = new Map<string, number>();
-    for (const e of all) listed.set(e.job, (listed.get(e.job) ?? 0) + 1);
+  it('no other job reports under a required check name', () => {
+    // Branch protection matches the name alone, so a second job with the same
+    // name could satisfy the requirement.
+    const shared = manifest.required.filter((e) => jobs.filter((j) => j.name === e.check).length !== 1);
+    expect(shared.map((e) => e.check)).toEqual([]);
+  });
 
-    const unaccounted = jobs.filter((j) => !listed.has(j.id)).map((j) => j.id);
+  it('every job in every workflow is accounted for, in exactly one list', () => {
+    const listed = new Map<string, number>();
+    for (const e of all) listed.set(keyOf(e), (listed.get(keyOf(e)) ?? 0) + 1);
+
+    const unaccounted = jobs.map((j) => j.key).filter((k) => !listed.has(k));
     expect(
       unaccounted.length === 0
         ? ''
-        : `${unaccounted.length} ci.yml job(s) are in neither list — add them to "required", ` +
+        : `${unaccounted.length} job(s) are in neither list — add them to "required", ` +
           `or to "not_required" with a reason: ${unaccounted.join(', ')}`,
     ).toBe('');
 
@@ -111,12 +150,36 @@ describe('R-104 required-checks manifest', () => {
   });
 
   it('every not_required entry carries a reason', () => {
-    const unexplained = manifest.not_required.filter((e) => (e.reason ?? '').length < 40).map((e) => e.job);
+    const unexplained = manifest.not_required.filter((e) => (e.reason ?? '').length < 40).map(keyOf);
     expect(unexplained.join(', ')).toBe('');
   });
 
   it('the ANF-parity conformance job is claimed as blocking — the finding names it', () => {
-    expect(manifest.required.map((e) => e.job)).toContain('conformance-anf-parity');
+    expect(manifest.required.map(keyOf)).toContain('ci.yml/conformance-anf-parity');
+  });
+
+  it('the differential and cross-compiler bytewise jobs are claimed as blocking (F-0089)', () => {
+    expect(manifest.required.map(keyOf)).toEqual(
+      expect.arrayContaining([
+        'differential.yml/differential',
+        'cross-compiler-bytewise.yml/cross-compiler-bytewise',
+      ]),
+    );
+  });
+
+  it('every required job reports on every pull request and in the merge queue', () => {
+    // A required check that never reports blocks the merge forever.
+    const silent = manifest.required.filter((e) => {
+      const { head, body } = parts(e.workflow ?? CI, e.job);
+      return (
+        body === '' ||
+        !/^ {2}pull_request:/m.test(head) ||
+        !/^ {2}merge_group:/m.test(head) ||
+        /^ {4}paths(-ignore)?:/m.test(head) ||
+        /^ {4}if:/m.test(body)
+      );
+    });
+    expect(silent.map(keyOf)).toEqual([]);
   });
 
   // The full `conformance` job (~170 min) runs nightly only, by the
@@ -126,7 +189,7 @@ describe('R-104 required-checks manifest', () => {
   // schedule trigger present. Otherwise the manifest would excuse a job that
   // still runs (or never runs at all).
   it('the full conformance job is nightly-only, and ci.yml says so', () => {
-    expect(manifest.not_required.map((e) => e.job)).toContain('conformance');
+    expect(manifest.not_required.map(keyOf)).toContain('ci.yml/conformance');
     const ci = readFileSync(CI_PATH, 'utf-8');
     const job = /^ {2}conformance:\n([\s\S]*?)(?=^ {2}[A-Za-z0-9_-]+:\s*$)/m.exec(ci)?.[1] ?? '';
     expect(job).toMatch(/^ {4}if: github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'$/m);

@@ -30,54 +30,64 @@ describe('testCommand', () => {
     vi.restoreAllMocks();
   });
 
+  function project(rel: string, body: string): void {
+    fs.writeFileSync(path.join(tmpRoot, 'package.json'), '{"type":"module"}');
+    fs.symlinkSync(path.resolve(__dirname, '../../node_modules'), path.join(tmpRoot, 'node_modules'));
+    fs.mkdirSync(path.dirname(path.join(tmpRoot, rel)), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, rel),
+      `import { it, expect } from 'vitest';\nit('x', () => { ${body} });\n`,
+    );
+  }
+
   it('is a function', () => {
     expect(typeof testCommand).toBe('function');
   });
 
-  it('error path: no tests/ directory and no pattern sets exitCode=1', async () => {
-    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const prevExitCode = process.exitCode;
-    process.exitCode = 0;
-
-    await testCommand();
-
-    expect(process.exitCode).toBe(1);
-    const errCalls = consoleErrSpy.mock.calls.map(c => c[0]);
-    expect(errCalls.some(
-      (msg: unknown) => typeof msg === 'string' && msg.includes('No tests/ directory'),
-    )).toBe(true);
-
-    consoleErrSpy.mockRestore();
-    consoleLogSpy.mockRestore();
-    process.exitCode = prevExitCode;
+  // F-0475: with no pattern the command passed the literal glob
+  // `tests/**/*.test.ts` to vitest, which reads it as a file-name filter and
+  // finds nothing, and it refused a project with no tests/ directory, which is
+  // what `runar init` creates.
+  // Proves: with no pattern a real vitest finds and runs a test under tests/
+  // and one under contract/, and a failing test still fails the command.
+  describe('F-0475: no pattern runs every test in the project', () => {
+    for (const [name, rel, body, want] of [
+      ['passes on tests/a.test.ts', 'tests/a.test.ts', 'expect(1).toBe(1);', 0],
+      ['passes on the layout runar init creates', 'contract/a.test.ts', 'expect(1).toBe(1);', 0],
+      ['fails when a test fails', 'tests/a.test.ts', 'expect(1).toBe(2);', 1],
+    ] as const) {
+      it(name, async () => {
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        project(rel, body);
+        const prevExitCode = process.exitCode;
+        process.exitCode = 0;
+        try {
+          await testCommand();
+          expect(process.exitCode).toBe(want);
+        } finally {
+          process.exitCode = prevExitCode;
+          logSpy.mockRestore();
+        }
+      });
+    }
   });
 
-  it('happy path: vitest failure is converted into exitCode=1 without killing the process', async () => {
+  it('a pattern that matches no test file sets exitCode=1 without killing the process', async () => {
     const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const prevExitCode = process.exitCode;
     process.exitCode = 0;
-
-    // Create a tests/ dir with a definitely-failing spec so our vitest
-    // wrapper spawns a child and picks up a non-zero exit. We pass an
-    // explicit pattern that points to a file that doesn't exist — this
-    // still prevents the early "no tests/ directory" bail but vitest will
-    // fail because no test files match.
-    fs.mkdirSync(path.join(tmpRoot, 'tests'));
-    // vitest reports "No test files found" as a non-zero exit.
-    await testCommand('tests/does-not-exist.test.ts');
-
-    // Either vitest ran and failed (exitCode=1) OR succeeded with
-    // passWithNoTests (exitCode unchanged). Both outcomes are valid —
-    // we just want to confirm the command does not throw and that the
-    // starting banner was printed.
-    const logCalls = consoleLogSpy.mock.calls.map(c => c[0]);
-    expect(logCalls.some(
-      (msg: unknown) => typeof msg === 'string' && msg.includes('Running tests'),
-    )).toBe(true);
-
-    consoleLogSpy.mockRestore();
-    process.exitCode = prevExitCode;
+    try {
+      // The passing test shows that it is the pattern that fails the run.
+      project('tests/a.test.ts', 'expect(1).toBe(1);');
+      await testCommand('tests/does-not-exist.test.ts');
+      expect(process.exitCode).toBe(1);
+      expect(consoleLogSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain(
+        'Running tests matching: tests/does-not-exist.test.ts',
+      );
+    } finally {
+      process.exitCode = prevExitCode;
+      consoleLogSpy.mockRestore();
+    }
     // No per-test cap: this spawns a real vitest child (35 s on an idle CI
     // runner, 70 s on a loaded one), so the root config's 300 s testTimeout
     // governs, as for every other long test.

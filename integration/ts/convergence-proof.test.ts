@@ -1,8 +1,9 @@
 /**
  * ConvergenceProof integration test — stateless contract using EC point operations.
  *
- * The contract verifies that R_A - R_B = deltaO * G on secp256k1, proving two
- * OPRF submissions share the same underlying token without revealing it.
+ * The contract verifies that R_A - R_B = deltaO * G on secp256k1. That two OPRF
+ * submissions share an underlying token follows only if the surrounding protocol
+ * guarantees where the two points and deltaO come from; see the contract header.
  *
  * We verify compilation, deployment, and spending (valid + invalid deltaO).
  */
@@ -12,7 +13,7 @@ import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
 import { ecMulGen, encodePoint, EC_N } from './helpers/crypto.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 /**
  * Generate test data for ConvergenceProof:
@@ -49,10 +50,10 @@ describe('ConvergenceProof', () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
     const { rA, rB } = generateTestData();
 
-    const contract = new RunarContract(artifact, [rA, rB]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [rA, rB, pubKeyHex]);
 
     const { txid: deployTxid } = await contract.deploy(provider, signer, {});
     expect(deployTxid).toBeTruthy();
@@ -63,16 +64,16 @@ describe('ConvergenceProof', () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
     const { rA, rB, deltaO } = generateTestData();
 
-    const contract = new RunarContract(artifact, [rA, rB]);
-
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [rA, rB, pubKeyHex]);
 
     await contract.deploy(provider, signer, {});
 
     const { txid: spendTxid } = await contract.call(
       'proveConvergence',
-      [deltaO],
+      [null, deltaO],
       provider,
       signer,
     );
@@ -82,17 +83,17 @@ describe('ConvergenceProof', () => {
 
   it('should reject invalid deltaO', async () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
-    const { rA, rB, wrongDelta } = generateTestData();
-
-    const contract = new RunarContract(artifact, [rA, rB]);
+    const { rA, rB, deltaO, wrongDelta } = generateTestData();
 
     const provider = createProvider();
-    const { signer } = await createFundedWallet(provider);
+    const { signer, pubKeyHex } = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [rA, rB, pubKeyHex]);
 
     await contract.deploy(provider, signer, {});
 
-    await expectNodeRejected(provider, () =>
-      contract.call('proveConvergence', [wrongDelta], provider, signer),
+    await expectOnlyChangeRejected(provider, { bad: wrongDelta, good: deltaO }, (delta) =>
+      contract.call('proveConvergence', [null, delta], provider, signer),
     );
   });
 });

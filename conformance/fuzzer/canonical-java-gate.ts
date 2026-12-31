@@ -22,7 +22,7 @@
  *      fixed seed (same `mulberry32((seed+i))` per-case PRNG + `genCase`), so it
  *      spans the same tricky surface.
  *   2. It computes the reference canonical bytes for each case with the TS
- *      reference (`runTs` -> `canonicalJsonStringify`) — the authoritative impl.
+ *      reference (`runTs` -> `canonicalWireJson`) — the authoritative impl.
  *   3. It pushes every request through the Java shim's BATCH entrypoint
  *      (`gradle -q runCanonicaliseBatch`) in a SINGLE JVM, and byte-compares each
  *      Java output line against the reference (rejections normalised to a single

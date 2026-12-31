@@ -1227,7 +1227,9 @@ number. It is pinned from both sides:
 -- 102 = baselineMatches (80) + (22 - 0). Every non-Go-only fixture is byte-exact!
 -- 2026-12-30 (#320): `pack-unpack` (byte-exact, baselineMatches; `pack(n)` lowered
 -- to OP_BIN2NUM OP_SIZE OP_NUM2BIN): one baselineMatches row more, 103 -> 104.
-def expectedByteExact : Nat := 104
+-- 2026-12-31 (F-1420): `bytestring-index` (byte-exact, baselineMatches; `data[i]`
+-- on a ByteString): 105 = baselineMatches (83) + (22 - 0).
+def expectedByteExact : Nat := 105
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1266,8 +1268,9 @@ the terminal assert).
 2026-12-07: 102 -> 103 for `post-quantum-wots-plus` (RFC 8391 verifyWOTSPlus;
 byte-exact via `Stack/WotsPlus.lean`, in `baselineMatches`).
 2026-12-30 (#320): 104 -> 105 for `pack-unpack` (byte-exact, in `baselineMatches`).
+2026-12-31 (F-1420): 105 -> 106 for `bytestring-index` (byte-exact, in `baselineMatches`).
 -/
-def expectedFixtureTotal : Nat := 105
+def expectedFixtureTotal : Nat := 106
 
 def baselineMatches : List String := [
   -- 2026-09 R-010 Lean port: 20 pre-R-010 matches plus 19 recovered
@@ -1288,6 +1291,7 @@ def baselineMatches : List String := [
   "branch-merged-locals",
   "branched-readonly-len",
   "byte-builtins",
+  "bytestring-index",
   "compiler-directives",
   "cond-write-multi-field",
   "conditional-data-output-stateful",
@@ -1659,7 +1663,7 @@ double-push bug in `lowerIf` was closed. Baseline 33 → 34.
 -/
 example : baselineMatches.length + goOnlyFixtures.length
         + cryptoAxiomPending.length + mathBuiltinsPending.length
-        + lowerDivergencePending.length = 105 := by rfl
+        + lowerDivergencePending.length = 106 := by rfl
 
 /-! ### Finding #24 — the hand-maintained counts are pinned to the buckets
 

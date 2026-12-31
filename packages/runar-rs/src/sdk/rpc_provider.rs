@@ -7,6 +7,7 @@ use bsv::transaction::Transaction as BsvTransaction;
 use super::types::{TransactionData, TxOutput, Utxo};
 use super::provider::Provider;
 use super::errors::{assert_script_hex_under_limit, MAX_SCRIPT_BYTES};
+use super::script_utils::is_bare_p2pkh_script;
 use serde_json::Value;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::net::TcpStream;
@@ -178,6 +179,8 @@ impl Provider for RPCProvider {
         Ok(txid_str)
     }
 
+    /// Lists the address's bare P2PKH outputs. Any other output is left out
+    /// (F-0198): it can be an ordinal or token, which a fee input would destroy.
     fn get_utxos(&self, address: &str) -> Result<Vec<Utxo>, String> {
         let result = self.rpc_call("listunspent", &[
             Value::from(0),
@@ -205,6 +208,7 @@ impl Provider for RPCProvider {
                 &format!("RPCProvider.get_utxos({})", address),
             )?;
         }
+        utxos.retain(|u| is_bare_p2pkh_script(&u.script));
         Ok(utxos)
     }
 
@@ -692,6 +696,25 @@ mod tests {
         let err = p.get_raw_transaction("00").expect_err("must refuse");
         assert!(err.contains("refusing to send RPC credentials over plaintext http"),
             "expected a credential refusal, got: {}", err);
+    }
+
+    // The URL vectors every tier replays (conformance/sdk-rpc/url-vectors.json).
+    #[test]
+    fn f0073_shared_url_vectors() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/sdk-rpc/url-vectors.json");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let vectors = doc["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for v in vectors {
+            let got = match check_rpc_url(v["url"].as_str().unwrap(), v["credentials"].as_bool().unwrap()) {
+                Ok(_) => "allowed",
+                Err(e) if e.contains("over plaintext http") => "plaintext",
+                Err(e) if e.contains("credentials in the URL") => "userinfo",
+                Err(e) if e.contains("unsupported URL scheme") => "scheme",
+                Err(e) => panic!("{}: {}", v["url"], e),
+            };
+            assert_eq!(got, v["verdict"], "{}", v["url"]);
+        }
     }
 
     #[test]

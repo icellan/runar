@@ -28,8 +28,7 @@ import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
  * exactly the bytes the Go tier gives it, all tiers emit identical scripts, and
  * each non-hex result is refused by every tier. What it does NOT prove:
  * execution on a node; a lone carriage return inside a bare backtick literal
- * (Go discards it, the Python tier's source reader has already turned it into a
- * line feed -- a source-reading matter shared by every Python format); ByteString(...) arguments (n437); the wording of the
+ * (refused in every tier, x0007-lone-cr-parity.test.ts); ByteString(...) arguments (n437); the wording of the
  * non-hex diagnostic, which still quotes the raw or decoded text per tier
  * (N-436); a bare literal in a property initializer or struct-tag position.
  */

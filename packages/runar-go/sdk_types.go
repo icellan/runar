@@ -1,6 +1,9 @@
 package runar
 
 import (
+	"bytes"
+	"encoding/json"
+
 	"github.com/icellan/runar/packages/runar-go/bn254witness"
 )
 
@@ -45,10 +48,10 @@ type DeployOptions struct {
 	Satoshis      int64  `json:"satoshis"`
 	ChangeAddress string `json:"changeAddress,omitempty"`
 
-	// FundingSigner signs the P2PKH funding inputs (issue #134). When the
-	// funding UTXOs are owned by a different key than the connected deploy
-	// signer, set this so the funding inputs are signed by their real owner.
-	// nil → the connected signer (zero behaviour change).
+	// FundingSigner is the signer whose coins fund the deploy (issue #134). The
+	// SDK looks up the funding UTXOs at this signer's address and signs those
+	// inputs with it. ChangeAddress is then required: the SDK does not guess who
+	// gets the change (F-0072). nil → the connected signer.
 	FundingSigner Signer `json:"-"`
 
 	// AcknowledgeUnsound names the builtins the caller accepts despite the
@@ -83,13 +86,16 @@ type CallOptions struct {
 	// Terminal outputs for methods that verify exact output structure via
 	// extractOutputHash(). When set, the transaction is built with ONLY
 	// the contract UTXO as input (no funding inputs, no change output).
-	// The fee comes from the contract balance. The contract is considered
+	// The fee comes from the contract balance: all input value above these
+	// outputs is fee, and a fee far above the estimate is refused unless
+	// AllowHighFee is set (F-0071). The contract is considered
 	// fully spent after this call (currentUtxo becomes nil).
 	TerminalOutputs []TerminalOutput `json:"terminalOutputs,omitempty"`
 
 	// Additional funding UTXOs to include as P2PKH inputs for terminal
 	// method calls. Enables terminal methods to receive additional funds
 	// when the contract's own balance is insufficient for outputs + fees.
+	// There is no change output: the surplus is fee (see AllowHighFee).
 	FundingUtxos []UTXO `json:"fundingUtxos,omitempty"`
 
 	// Groth16WAWitness is the prover-supplied witness bundle for a Mode 3
@@ -140,11 +146,13 @@ type CallOptions struct {
 	// nil → no cap.
 	MaxFundingInputs *int `json:"maxFundingInputs,omitempty"`
 
-	// FundingSigner signs the P2PKH funding (and terminal fee) inputs (issue
-	// #134). When the funding/fee UTXOs are owned by a different key than the
-	// connected method signer, set this so those inputs are signed by their real
-	// owner. The method's own Sig args are still signed by the connected signer.
-	// nil → the connected signer (zero behaviour change).
+	// FundingSigner is the signer whose coins fund the call (issue #134). The SDK
+	// looks up the funding UTXOs at this signer's address and signs those inputs
+	// (and FeeUtxo / FundingUtxos) with it. ChangeAddress is then required,
+	// unless TerminalOutputs is set: that call has no change output (F-0072). The
+	// covenant of a stateful method pays the change to that address too, so
+	// ChangePubKey is not needed. The method's own Sig args are still signed by
+	// the connected signer. nil → the connected signer.
 	FundingSigner Signer `json:"-"`
 
 	// FeeUtxo is a single plain P2PKH UTXO added to a terminal call tx purely to
@@ -156,6 +164,13 @@ type CallOptions struct {
 	// with FundingSigner ?? signer. The covenant's output assertions are
 	// untouched. nil → no fee input.
 	FeeUtxo *UTXO `json:"feeUtxo,omitempty"`
+
+	// AllowHighFee (F-0071): a call with TerminalOutputs has no change output, so
+	// all input value above the outputs is miner fee. The call is refused when
+	// that fee is above max(50,000 sats, 10 * the fee estimate at the provider's
+	// rate, or at 100 sat/KB if that is higher). Set this to pay such a fee on
+	// purpose.
+	AllowHighFee bool `json:"allowHighFee,omitempty"`
 }
 
 // TerminalOutput specifies an exact output for a terminal method call.
@@ -183,8 +198,11 @@ type PreparedCall struct {
 	// signer to produce or push here. Mirrors F-369's TS fix.
 	// F-0083: with no covenant preimage Sighash is still the input-0
 	// ALL|FORKID digest for the method's Sig(s), or "" when the method
-	// executes an OP_CODESEPARATOR (subscript unknown; fail closed).
-	Sighash    string `json:"sighash"`    // 64-char hex — hash256(preimage), the BIP-143 digest external signers ECDSA-sign directly
+	// executes an OP_CODESEPARATOR and the artifact does not record the script
+	// part (subscript unknown; fail closed). It equals hash256(Preimage) only
+	// when the preimage is ALL|FORKID and covers the same script part as the
+	// Sig (F-0204, artifact ScriptCodeParams).
+	Sighash    string `json:"sighash"`    // 64-char hex — the BIP-143 digest external signers ECDSA-sign directly
 	Preimage   string `json:"preimage"`   // hex — full BIP-143 preimage
 	TxHex      string `json:"txHex"`      // hex — built TX (for backward compat / JSON serialization)
 	SigIndices []int  `json:"sigIndices"` // which user-visible arg positions need external Sig values
@@ -213,6 +231,7 @@ type PreparedCall struct {
 	hasMultiOutput       bool
 	contractOutputs      []ContractOutput
 	codeSepIdx           int // adjusted OP_CODESEPARATOR byte offset, -1 if none
+	sigSepIdx            int // the same for the script part the user Sigs cover, -1 = whole script
 
 	// The post-call state (D12 SDK-F1/F2): PrepareCall leaves the tracked
 	// state untouched and FinalizeCall commits this on a successful broadcast
@@ -294,6 +313,14 @@ type RunarArtifact struct {
 	// needs. NewRunarContract refuses a wrong-length value.
 	PqPubKeyParams []PqPubKeyParam `json:"pqPubKeyParams,omitempty"`
 
+	// ScriptCodeParams (F-0204) says which part of the locking script each Sig
+	// and SigHashPreimage param is checked against. Absent in artifacts written
+	// before the field existed; Call and PrepareCall then infer it as before.
+	ScriptCodeParams []ScriptCodeParam `json:"scriptCodeParams,omitempty"`
+	// ScriptCodePaths (F-0204) lists, for a method whose Sig params cover
+	// different parts, the Sig params that one path checks together.
+	ScriptCodePaths []ScriptCodePath `json:"scriptCodePaths,omitempty"`
+
 	// LeanCertificate records the zero-compiler-axiom Lean 4 soundness theorem
 	// that certified byte-for-byte script parity and semantics preservation.
 	LeanCertificate *LeanCertificate `json:"leanCertificate,omitempty"`
@@ -316,6 +343,23 @@ type PqPubKeyParam struct {
 	Name   string `json:"name"`
 	Scheme string `json:"scheme"`
 	Length int    `json:"length"`
+}
+
+// ScriptCodePath is one entry of RunarArtifact.ScriptCodePaths. Empty Params:
+// which Sigs are checked together is not known.
+type ScriptCodePath struct {
+	Method string   `json:"method"`
+	Params []string `json:"params"`
+}
+
+// ScriptCodeParam is one entry of RunarArtifact.ScriptCodeParams: Separator is
+// the position in CodeSeparatorIndices of the last OP_CODESEPARATOR executed
+// before the check of Param, -1 when none was (the whole script), -2 when the
+// param is checked against more than one part (no single digest covers it).
+type ScriptCodeParam struct {
+	Method    string `json:"method"`
+	Param     string `json:"param"`
+	Separator int    `json:"separator"`
 }
 
 // ABI describes the contract's public interface.
@@ -374,6 +418,35 @@ type StateField struct {
 	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
 	InitialValue   interface{}    `json:"initialValue,omitempty"`
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
+}
+
+// UnmarshalJSON keeps the numbers of a numeric (numericArgTypes) initialValue exact, as
+// json.Number, whether the field is a scalar or a (nested) FixedArray. The Go
+// compiler writes them as bare JSON numbers, and the default float64 rounds
+// anything above 2^53 (F-0447). Other fields decode as usual.
+func (f *StateField) UnmarshalJSON(data []byte) error {
+	type plain StateField
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	if leaf := unwrapFixedArrayLeaf(p.Type); p.InitialValue != nil && numericArgTypes[leaf] {
+		var raw struct {
+			InitialValue json.RawMessage `json:"initialValue"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw.InitialValue))
+		dec.UseNumber()
+		var exact interface{}
+		if err := dec.Decode(&exact); err != nil {
+			return err
+		}
+		p.InitialValue = exact
+	}
+	*f = StateField(p)
+	return nil
 }
 
 // ConstructorSlot describes where a constructor parameter placeholder

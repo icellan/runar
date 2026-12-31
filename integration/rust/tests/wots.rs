@@ -152,20 +152,9 @@ fn test_wots_naive_tampered_sig_rejected() {
     let kp = naive_keypair();
     let mut contract = deploy_naive(&mut provider, &*signer, &kp);
 
-    let before = provider.broadcast_attempts;
-    let err = contract
-        .call("spend", &naive_spend_args(&kp, true), &mut provider, &*signer, None::<&CallOptions>)
-        .expect_err("tampered WOTS+ signature was accepted");
-    // The attack tx must have reached the node and been refused by consensus,
-    // not failed inside the SDK before broadcast.
-    assert!(
-        provider.broadcast_attempts > before,
-        "tampered spend never reached the node (SDK-side failure): {}",
-        err
-    );
-    assert!(
-        err.contains("mandatory-script-verify-flag-failed"),
-        "expected a node script-verify rejection, got: {}",
-        err
-    );
+    // The attack tx must reach the node and be refused by consensus, not fail
+    // inside the SDK; the honest signature over the same message is accepted.
+    assert_only_change_rejected(&mut provider, true, false, |provider, tamper| {
+        contract.call("spend", &naive_spend_args(&kp, tamper), provider, &*signer, None::<&CallOptions>)
+    });
 }

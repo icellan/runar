@@ -17,7 +17,7 @@
  * their fail-closed refusal) or a broadcast on a real node (see
  * integration/ts/interleaved-continuations.test.ts).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { compile } from 'runar-compiler';
 import { Spend, LockingScript, Transaction } from '@bsv/sdk';
 import { RunarContract } from '../contract.js';
@@ -25,6 +25,16 @@ import { MockProvider } from '../providers/mock.js';
 import { LocalSigner } from '../signers/local.js';
 import { buildP2PKHScript } from '../script-utils.js';
 import type { RunarArtifact } from 'runar-ir-schema';
+
+const gate = vi.hoisted(() => ({ off: false }));
+vi.mock('../../../runar-compiler/src/passes/continuation-rules.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../../runar-compiler/src/passes/continuation-rules.js')>();
+  return {
+    ...real,
+    continuationVerdict: (...a: Parameters<typeof real.continuationVerdict>) =>
+      gate.off ? undefined : real.continuationVerdict(...a),
+  };
+});
 
 const KEY = '0000000000000000000000000000000000000000000000000000000000000003';
 const PAYEE = '76a914' + 'ab'.repeat(20) + '88ac';
@@ -62,6 +72,24 @@ class Splitter extends StatefulSmartContract {
     this.addRawOutput(546n, payee);
     this.addOutput(1000n, this.owner, this.count + 1n);
   }
+}
+`;
+
+// The compiler refuses this shape (F-0163), so it is compiled with that rule
+// switched off: the SDK can still be given an artifact from an older compiler.
+const PAY_ONLY_SOURCE = `
+import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
+import type { PubKey, Sig, ByteString } from 'runar-lang';
+
+class Payer extends StatefulSmartContract {
+  owner: PubKey;
+  count: bigint;
+
+  constructor(owner: PubKey, count: bigint) {
+    super(owner, count);
+    this.owner = owner;
+    this.count = count;
+  }
 
   public payOnly(sig: Sig, payee: ByteString) {
     assert(checkSig(sig, this.owner));
@@ -70,20 +98,22 @@ class Splitter extends StatefulSmartContract {
 }
 `;
 
-const artifact: RunarArtifact = (() => {
-  const r = compile(SOURCE, { fileName: 'Splitter.runar.ts' });
+function artifactOf(source: string, fileName: string): RunarArtifact {
+  const r = compile(source, { fileName });
   if (!r.artifact) throw new Error(`compile failed: ${JSON.stringify(r.diagnostics)}`);
   return r.artifact;
-})();
+}
 
-async function setup(count = 0n) {
+const artifact = artifactOf(SOURCE, 'Splitter.runar.ts');
+
+async function setup(count = 0n, art = artifact) {
   const provider = new MockProvider('testnet');
   const signer = new LocalSigner(KEY);
   const pub = await signer.getPublicKey();
   provider.addUtxo(await signer.getAddress(), {
     txid: KEY.slice(0, 64), outputIndex: 0, satoshis: 500_000, script: buildP2PKHScript(pub),
   });
-  const contract = new RunarContract(artifact, [pub, count]);
+  const contract = new RunarContract(art, [pub, count]);
   await contract.deploy(provider, signer, { satoshis: 5000 });
   const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
   return { provider, signer, pub, contract, deployTx };
@@ -194,7 +224,15 @@ describe('#197 currentUtxo is set by output INDEX, never by script equality', ()
   });
 
   it('a call that emits NO continuation clears currentUtxo (it must not fall back to a raw output)', async () => {
-    const { provider, signer, contract, deployTx } = await setup(0n);
+    expect(() => artifactOf(PAY_ONLY_SOURCE, 'Payer.runar.ts')).toThrow(/reaches no addOutput/);
+    gate.off = true;
+    let payer: RunarArtifact;
+    try {
+      payer = artifactOf(PAY_ONLY_SOURCE, 'Payer.runar.ts');
+    } finally {
+      gate.off = false;
+    }
+    const { provider, signer, contract, deployTx } = await setup(0n, payer);
     const result = await contract.call('payOnly', [null, PAYEE], provider, signer);
     const callTx = Transaction.fromHex(provider.getBroadcastedTxs()[1]!);
     expect(callTx.outputs[0]!.lockingScript.toHex()).toBe(PAYEE);

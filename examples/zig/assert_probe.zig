@@ -121,9 +121,10 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "blake3-compress-mismatch")) return probeBlake3CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-compress-mismatch")) return probeSha256CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-finalize-mismatch")) return probeSha256FinalizeMismatch();
-    if (std.mem.eql(u8, probe_case, "cross-covenant-valid-control")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true);
-    if (std.mem.eql(u8, probe_case, "cross-covenant-tampered-output")) return probeCrossCovenant(xc_tampered_hex, xc_root_hex, false, true);
-    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-root")) return probeCrossCovenant(xc_output_hex, xc_wrong_root_hex, true, false);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-valid-control")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true, runar.ALICE);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-tampered-output")) return probeCrossCovenant(xc_tampered_hex, xc_root_hex, false, true, runar.ALICE);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-root")) return probeCrossCovenant(xc_output_hex, xc_wrong_root_hex, true, false, runar.ALICE);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-sig")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true, runar.BOB);
     if (std.mem.eql(u8, probe_case, "function-patterns-wrong-owner")) return probeFunctionPatternsWrongOwner();
     if (std.mem.eql(u8, probe_case, "function-patterns-overdraw")) return probeFunctionPatternsOverdraw();
     if (std.mem.eql(u8, probe_case, "math-demo-overdraw")) return probeMathDemoOverdraw();
@@ -152,6 +153,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "tictactoe-join-over")) return probeTicTacToeJoinWithContinuation(10000 + ttt_joinable_bet + 1);
     if (std.mem.eql(u8, probe_case, "tictactoe-move-wrong-player")) return probeTicTacToeMoveWrongPlayer();
     if (std.mem.eql(u8, probe_case, "tictactoe-move-occupied-cell")) return probeTicTacToeMoveOccupiedCell();
+    if (std.mem.eql(u8, probe_case, "tictactoe-move-ninth-mark")) return probeTicTacToeMoveNinthMark();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-before-join-wrong-sig")) return probeTicTacToeCancelBeforeJoinWrongSig();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-before-join-wrong-output")) return probeTicTacToeCancelBeforeJoinWrongOutput();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-wrong-sig-x")) return probeTicTacToeCancelWrongSigX();
@@ -166,6 +168,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "token-ft-merge-prevouts-mismatch")) return probeTokenFTMergePrevoutsMismatch();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-dummy-parent")) return probeTokenFTMergeDummyParent();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-companion-code-differs")) return probeTokenFTMergeCompanionCodeDiffers();
+    if (std.mem.eql(u8, probe_case, "token-ft-merge-other-balance-high")) return probeTokenFTMergeOtherBalance(1);
+    if (std.mem.eql(u8, probe_case, "token-ft-merge-other-balance-low")) return probeTokenFTMergeOtherBalance(-1);
     if (std.mem.eql(u8, probe_case, "token-ft-send-wrong-sig")) return probeTokenFTSendWrongSig();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-wrong-sig")) return probeTokenFTMergeWrongSig();
     if (std.mem.eql(u8, probe_case, "token-ft-transfer-zero-satoshis")) return probeTokenFTTransferZeroSatoshis();
@@ -179,6 +183,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "ec-demo-wrong-encoding")) return probeECDemoWrongEncoding();
     if (std.mem.eql(u8, probe_case, "convergence-proof-invalid-point")) return probeConvergenceProofInvalidPoint();
     if (std.mem.eql(u8, probe_case, "convergence-proof-wrong-delta")) return probeConvergenceProofWrongDelta();
+    if (std.mem.eql(u8, probe_case, "convergence-proof-wrong-sig")) return probeConvergenceProofWrongSig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-pubkey")) return probePostQuantumWalletWrongECDSAPubkey();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-sig")) return probePostQuantumWalletWrongECDSASig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-wots-key")) return probePostQuantumWalletWrongWOTSKey();
@@ -200,6 +205,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-babybear-proof")) return probeStateCovenantWrongBabyBearProof();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-merkle-proof")) return probeStateCovenantWrongMerkleProof();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-batch-hash")) return probeStateCovenantWrongBatchHash();
+    if (std.mem.eql(u8, probe_case, "state-covenant-wrong-sig")) return probeStateCovenantWrongSig();
     if (std.mem.eql(u8, probe_case, "annotated-vault-wrong-sig")) return probeAnnotatedVaultWrongSig();
     if (std.mem.eql(u8, probe_case, "countdown-loop-wrong-target")) return probeCountdownLoopWrongTarget();
     if (std.mem.eql(u8, probe_case, "loop-shapes-wrong-target")) return probeLoopShapesWrongTarget();
@@ -224,7 +230,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-192s-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive192s);
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-256f-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive256f);
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-256s-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive256s);
-    if (std.mem.eql(u8, probe_case, "intent-current-block-height-past-deadline")) return probeIntentCurrentBlockHeightPastDeadline();
+    if (std.mem.eql(u8, probe_case, "intent-current-block-height-before-deadline")) return probeIntentCurrentBlockHeightBeforeDeadline();
     if (std.mem.eql(u8, probe_case, "intent-current-block-height-timestamp-locktime")) return probeIntentCurrentBlockHeightTimestampLocktime();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-pkh")) return probeIntentOutputP2PKHWrongPkh();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-amount")) return probeIntentOutputP2PKHWrongAmount();
@@ -303,18 +309,24 @@ fn probeP384EncodeNegateNegateThenEncodeWrong() !void {
     c.checkNegateThenEncode(p384_vectors.g);
 }
 
-fn probeIntentCurrentBlockHeightPastDeadline() !void {
-    _ = runar.setMockBlockHeight(101);
+fn probeIntentCurrentBlockHeightBeforeDeadline() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    _ = runar.setMockBlockHeight(99);
     var c = IntentCurrentBlockHeight.init(100, 0);
-    c.spend();
+    c.spend(ctx);
 }
 
 // An nLockTime of 500000000 is a Unix timestamp: currentBlockHeight() refuses
-// it even though it is below the deadline.
+// it even though it is above the deadline.
 fn probeIntentCurrentBlockHeightTimestampLocktime() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
     _ = runar.setMockBlockHeight(500000000);
-    var c = IntentCurrentBlockHeight.init(2000000000, 0);
-    c.spend();
+    var c = IntentCurrentBlockHeight.init(100, 0);
+    c.spend(ctx);
 }
 
 fn probeIntentOutputP2PKHWrongPkh() !void {
@@ -933,6 +945,19 @@ fn probeTicTacToeMoveOccupiedCell() !void {
     game.move(0, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
 }
 
+fn probeTicTacToeMoveNinthMark() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
+    ticTacToeJoinPaying(&game, ctx, runar.BOB);
+    for ([_]i64{ 0, 1, 2, 4, 3, 5, 7, 6 }, 0..) |position, i| {
+        const who = if (i % 2 == 0) runar.ALICE else runar.BOB;
+        game.move(position, who.pubKey, runar.signTestMessage(who));
+    }
+    game.move(8, runar.ALICE.pubKey, runar.signTestMessage(runar.ALICE));
+}
+
 fn probeTicTacToeCancelBeforeJoinWrongSig() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
@@ -1082,6 +1107,22 @@ fn probeTokenFTMergeCompanionCodeDiffers() !void {
     token.merge(ctx, runar.signTestMessage(runar.ALICE), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 1);
 }
 
+/// F-0848: the valid pair fixture (30 first, 70 second, accepted in-process) with
+/// ONE change: otherBalance is off by `delta`. It stays positive, so the
+/// `otherBalance >= 0` check passes and only the balance guard can refuse it.
+fn probeTokenFTMergeOtherBalance(delta: i64) !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 30, 0, "token");
+    const p = ft_pair.prepare(30, 0, 50, 20, true, false);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
+        .hashPrevouts = runar.hash256(p.all_prevouts[0..]),
+        .outpoint = p.my_outpoint[0..],
+        .scriptCode = p.my_script[2..],
+    }));
+    token.merge(ctx, runar.signTestMessage(runar.ALICE), p.other_total + delta, p.all_prevouts[0..], p.other_parent[0..], 1);
+}
+
 /// F-1156: `send` from the owner's perspective with BOB's signature. The
 /// accepted control is the in-process "send records a single full-balance
 /// output" test, which differs only in the signature.
@@ -1217,13 +1258,18 @@ fn probeECDemoWrongEncoding() !void {
 
 fn probeConvergenceProofInvalidPoint() !void {
     const bad_point = [_]u8{0x01} ** 64;
-    const contract = ConvergenceProof.init(&bad_point, runar.ecMulGen(2));
-    contract.proveConvergence(3);
+    const contract = ConvergenceProof.init(&bad_point, runar.ecMulGen(2), runar.ALICE.pubKey);
+    contract.proveConvergence(runar.signTestMessage(runar.ALICE), 3);
 }
 
 fn probeConvergenceProofWrongDelta() !void {
-    const contract = ConvergenceProof.init(runar.ecMulGen(5), runar.ecMulGen(2));
-    contract.proveConvergence(2);
+    const contract = ConvergenceProof.init(runar.ecMulGen(5), runar.ecMulGen(2), runar.ALICE.pubKey);
+    contract.proveConvergence(runar.signTestMessage(runar.ALICE), 2);
+}
+
+fn probeConvergenceProofWrongSig() !void {
+    const contract = ConvergenceProof.init(runar.ecMulGen(5), runar.ecMulGen(2), runar.ALICE.pubKey);
+    contract.proveConvergence(runar.signTestMessage(runar.BOB), 3);
 }
 
 fn probePostQuantumWalletWrongECDSAPubkey() !void {
@@ -1357,35 +1403,41 @@ fn probeStateCovenantBlockNotIncreasing() !void {
     const w = state_covenant_witness.valid();
     // Init the covenant's blockNumber at the same value as newBlockNumber:
     // `newBlockNumber > self.blockNumber` is false (equal, not greater).
-    var c = StateCovenant.init(w.preStateRoot, w.newBlockNumber, w.verifyingKeyHash);
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    var c = StateCovenant.init(w.preStateRoot, w.newBlockNumber, w.verifyingKeyHash, runar.ALICE.pubKey);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongPreStateRoot() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     const wrong_pre_state_root = "zz" ** 32;
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, wrong_pre_state_root, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, wrong_pre_state_root, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongBabyBearProof() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC + 1, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC + 1, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongMerkleProof() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     const wrong_leaf = "zz" ** 32;
-    c.advanceState(w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, wrong_leaf, w.merkleProof, w.merkleIndex);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, wrong_leaf, w.merkleProof, w.merkleIndex);
 }
 
 fn probeStateCovenantWrongBatchHash() !void {
     const w = state_covenant_witness.valid();
-    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
     const wrong_batch_hash = "zz" ** 32;
-    c.advanceState(w.newStateRoot, w.newBlockNumber, wrong_batch_hash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+    c.advanceState(runar.signTestMessage(runar.ALICE), w.newStateRoot, w.newBlockNumber, wrong_batch_hash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+}
+
+fn probeStateCovenantWrongSig() !void {
+    const w = state_covenant_witness.valid();
+    var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash, runar.ALICE.pubKey);
+    c.advanceState(runar.signTestMessage(runar.BOB), w.newStateRoot, w.newBlockNumber, w.batchDataHash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
 }
 
 // F-1252: CrossCovenantRef.verifyAndExtract checks two independent conditions,
@@ -1406,12 +1458,13 @@ fn probeCrossCovenant(
     comptime expected_root_hex: []const u8,
     comptime digest_matches: bool,
     comptime root_matches: bool,
+    signer: anytype,
 ) !void {
     const digest = runar.hash256(runar.hexToBytes(xc_output_hex));
     const output = runar.hexToBytes(output_hex);
     const expected_root = runar.hexToBytes(expected_root_hex);
     if (runar.bytesEq(runar.hash256(output), digest) != digest_matches) return error.FixtureError;
     if (runar.bytesEq(runar.substr(output, 16, 32), expected_root) != root_matches) return error.FixtureError;
-    const contract = CrossCovenantRef.init(digest);
-    contract.verifyAndExtract(output, expected_root, 16);
+    const contract = CrossCovenantRef.init(digest, runar.ALICE.pubKey);
+    contract.verifyAndExtract(runar.signTestMessage(signer), output, expected_root, 16);
 }

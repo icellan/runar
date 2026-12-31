@@ -19,6 +19,7 @@
 //!   - Runtime write: if/else chain with assert(false) final else
 //!   - Nested literal chain: resolved via `tryResolveLiteralIndexChain`
 //!   - Nested runtime: compile error
+//!   - Nesting at any depth; a shape the parser did not fully record is refused
 //!
 //! Allocation rule: all synthetic AST nodes (statements, expressions,
 //! synthetic_array_chain slices) are allocated from the pass's `allocator`,
@@ -261,12 +262,27 @@ const Ctx = struct {
             );
             return null;
         }
+        // F-0210: a nested array is expanded only when the parser recorded its
+        // whole shape. Fewer recorded levels than declared used to expand into
+        // too few slots, whose element writes were then dropped.
+        if (prop.fixed_array_element == .fixed_array and
+            (prop.fixed_array_nested_length == 0 or
+                prop.fixed_array_leaf == .unknown or prop.fixed_array_leaf == .fixed_array or
+                prop.fixed_array_depth > 2 + prop.fixed_array_deeper_lengths.len))
+        {
+            try self.pushErrorFmt(
+                "FixedArray property '{s}' cannot be expanded: the lengths and element type of its nested levels are not all known",
+                .{prop.name},
+            );
+            return null;
+        }
         return try self.buildMeta(
             prop.name,
             prop.fixed_array_length,
             prop.fixed_array_element,
             prop.fixed_array_nested_length,
             prop.fixed_array_leaf,
+            prop.fixed_array_deeper_lengths,
         );
     }
 
@@ -277,7 +293,8 @@ const Ctx = struct {
         element: RunarType,
         nested_length: u32,
         leaf: RunarType,
-    ) !*ArrayMeta {
+        deeper_lengths: []const u32,
+    ) error{OutOfMemory}!*ArrayMeta {
         const meta = try self.allocator.create(ArrayMeta);
         var slot_names = try self.allocator.alloc([]const u8, length);
         for (0..length) |i| {
@@ -298,16 +315,15 @@ const Ctx = struct {
         if (slot_is_array) {
             var nested_map: std.StringHashMapUnmanaged(*ArrayMeta) = .empty;
             for (slot_names) |slot| {
-                // Nested FixedArray: we only support one level of nesting via the
-                // parser-level fixed_array_nested_length. Deeper nesting isn't
-                // captured at parse time in the current Zig AST; report cleanly
-                // if the element is still .fixed_array without a known length.
                 // D12: the inner arrays hold the declared leaf type (it used
                 // to be hard-coded `bigint`, which refused every nested
                 // ByteString-family initializer the TS reference accepts).
-                // `.unknown` (a parser that does not record it) keeps `bigint`.
-                const inner_elem: RunarType = if (leaf == .unknown or leaf == .fixed_array) .bigint else leaf;
-                const sub = try self.buildMeta(slot, nested_length, inner_elem, 0, .unknown);
+                // `buildMetaFromProp` refuses a leaf the parser did not record.
+                // F-0210: the levels below the second, one per recursion.
+                const sub = if (deeper_lengths.len > 0)
+                    try self.buildMeta(slot, nested_length, .fixed_array, deeper_lengths[0], leaf, deeper_lengths[1..])
+                else
+                    try self.buildMeta(slot, nested_length, leaf, 0, .unknown, &.{});
                 try nested_map.put(self.allocator, slot, sub);
                 try self.synthetic_arrays.put(self.allocator, slot, sub);
             }
@@ -804,14 +820,22 @@ const Ctx = struct {
             // synthetic sub-array `grid__1`, which cannot be indexed at runtime.
             // Without this the statement was dropped here with no diagnostic
             // (N-036).
+            const errors_before = self.errors.items.len;
             var scratch: std.ArrayListUnmanaged(Statement) = .empty;
             const new_obj = try self.rewriteExpression(&scratch, ia.object);
             if (new_obj == .property_access and self.synthetic_arrays.contains(new_obj.property_access.property)) {
-                try self.pushError("Runtime index assignment on a nested FixedArray is not supported");
+                // F-0210: `this.cube[0][1] = v` on three levels names a whole
+                // sub-array, as `this.grid[0] = v` does on two.
+                try self.pushError(if (asLiteralIndex(ia.index) != null)
+                    "Cannot assign to a nested FixedArray sub-array as a whole"
+                else
+                    "Runtime index assignment on a nested FixedArray is not supported");
             }
-            // Not a fixed-array property — leave untouched. This shouldn't
-            // happen in practice because the parser only emits index_target
-            // for `this.x[...]` shapes, but be defensive.
+            // F-0210: the statement is not emitted, so this path must refuse.
+            // A dropped element write leaves a method without a continuation.
+            if (self.errors.items.len == errors_before) {
+                try self.pushError("Index assignment target is not an element of a FixedArray property");
+            }
             return;
         };
         const meta = self.array_map.get(base_name) orelse self.synthetic_arrays.get(base_name).?;

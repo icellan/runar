@@ -48,7 +48,9 @@ exhaustiveness tests.
 
 N-140 is a deliberate behaviour change since: liveness considers
 the names a binding DEFINES, not only its own ``name``. F-108 is the other:
-a private method's last binding (its return value) is a liveness root.
+a private method's last binding (its return value) is a liveness root. F-0253
+is the third: a method whose slots an ``asm()`` span reads by position is left
+alone (``positional_methods``).
 """
 
 from __future__ import annotations
@@ -93,9 +95,60 @@ def eliminate_dead_code(program: ANFProgram) -> ANFProgram:
 
     Mutates the program in place and returns it.
     """
+    positional = positional_methods(program)
     for method in program.methods:
+        if method.name in positional:
+            continue  # F-0253
         eliminate_dead_bindings(method)
     return program
+
+
+def positional_methods(program: ANFProgram) -> set[str]:
+    """F-0253: the methods whose stack slots a ``raw_script`` reads by POSITION.
+
+    An ``asm()`` span with ``in_arity`` above 0 pops the top slots of the
+    stack, whatever bindings hold them, and names none of them. Deleting a
+    binding, or moving its last use (folding ``d * 3n`` to ``6n`` drops the
+    read of ``d``), changes which value the span reads. So the constant folder,
+    the EC optimizer and DCE leave these methods as written.
+
+    Private methods are inlined, so this covers every method that reaches such
+    a span through calls, and every method those call: a helper's leftover
+    slots stay on its caller's stack, below the result.
+    """
+    callees: dict[str, set[str]] = {}
+    positional: set[str] = set()
+    for method in program.methods:
+        calls: set[str] = set()
+        work = [method.body]
+        while work:
+            for b in work.pop() or []:
+                v = b.value
+                if v.kind == "raw_script" and (v.in_arity or 0) > 0:
+                    positional.add(method.name)
+                elif v.kind == "method_call":
+                    calls.add(v.method)
+                elif v.kind == "if":
+                    work += [v.then, v.else_]
+                elif v.kind == "loop":
+                    work.append(v.body)
+        callees[method.name] = calls
+    # Callers first, to a fixed point, then everything the set calls. A callee
+    # added in the second step does not make its other callers positional.
+    grew = bool(positional)
+    while grew:
+        grew = False
+        for name, calls in callees.items():
+            if name not in positional and calls & positional:
+                positional.add(name)
+                grew = True
+    todo = list(positional)
+    while todo:
+        for c in callees.get(todo.pop(), ()):
+            if c not in positional:
+                positional.add(c)
+                todo.append(c)
+    return positional
 
 
 def eliminate_dead_bindings(

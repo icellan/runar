@@ -25,6 +25,13 @@ import java.util.Map;
  * its two UTF-16 units, which is the same Java string as the raw code point.
  */
 public final class Json {
+    /**
+     * F-0659: the deepest nesting {@link #parse} accepts. Deeper input is a
+     * parse error; without a limit it was a StackOverflowError. The deepest
+     * artifact in this repository nests 16 levels.
+     */
+    static final int MAX_DEPTH = 512;
+
     private Json() {}
 
     public static Object parse(String input) {
@@ -108,6 +115,7 @@ public final class Json {
         private final String s;
         private final boolean rejectDuplicateKeys;
         int pos = 0;
+        private int depth = 0;
 
         Parser(String s, boolean rejectDuplicateKeys) {
             this.s = s;
@@ -126,8 +134,14 @@ public final class Json {
             skipWs();
             if (pos >= s.length()) throw new IllegalArgumentException("Json: unexpected EOF");
             char c = s.charAt(pos);
-            if (c == '{') return readObject();
-            if (c == '[') return readArray();
+            if (c == '{' || c == '[') {
+                if (++depth > MAX_DEPTH) {
+                    throw new IllegalArgumentException("Json: nesting exceeds " + MAX_DEPTH + " at " + pos);
+                }
+                Object container = c == '{' ? readObject() : readArray();
+                depth--;
+                return container;
+            }
             if (c == '"') return readString();
             if (c == '-' || (c >= '0' && c <= '9')) return readNumber();
             if (s.startsWith("true", pos)) { pos += 4; return Boolean.TRUE; }

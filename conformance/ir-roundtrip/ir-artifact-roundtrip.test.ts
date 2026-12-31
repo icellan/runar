@@ -318,3 +318,77 @@ describe('N-187: --ir artifact carries parentClass AND isTerminal together', () 
     });
   }
 });
+
+/**
+ * F-0631 — an IR input that omits `parentClass` still labels a contract whose
+ * class its own nodes prove.
+ *
+ * Every tier's loader infers the class of an IR input without `parentClass`.
+ * An output intrinsic (or a state read) is only legal in a
+ * StatefulSmartContract, so there the inference is certain. The tiers used the
+ * inferred class for their checks and then threw it away: with no mutable
+ * property the artifact had no `parentClass`, no `anf` and no `isTerminal`, so
+ * the SDK signed the full script instead of the OP_CODESEPARATOR subscript and
+ * the honest `claim` below was rejected.
+ *
+ * Proves, for each available `--ir` tier: with `parentClass` removed from its
+ * own `--emit-ir` output, the artifact has the same script, parentClass and abi
+ * as the `--source` artifact and the same anf as the unstripped `--ir` one
+ * (Python and Ruby drop debug source locations from anf on every `--ir`), and the TS SDK spends its `claim` under
+ * MockProvider's strict `Spend`. Also that a class the nodes do NOT prove stays
+ * unlabelled: a stateless program gets no `parentClass`.
+ *
+ * Does not prove: anything about a StatefulSmartContract with no output
+ * intrinsic and no state read, such as all-readonly-cleanstack. Its IR looks
+ * the same as a SmartContract that calls checkPreimage itself, so its class
+ * stays unknown and the artifact stays unlabelled.
+ */
+describe('F-0631: --ir without parentClass keeps a class the nodes prove', () => {
+  const FILE = join(HERE, 'RawPay.runar.ts');
+
+  function withoutParentClass(tier: Tier, file: string): { direct: RunarArtifact; viaIr: RunarArtifact; stripped: RunarArtifact } {
+    const { direct, viaIr, ir } = roundTrip(tier, file);
+    const { parentClass, ...rest } = ir;
+    expect(parentClass).toBe(direct.parentClass);
+    const stem = join(DIR, `${tier.id}-${file.split('/').pop()!}-f0631`);
+    writeFileSync(`${stem}.json`, JSON.stringify(rest));
+    return { direct, viaIr, stripped: artifact(tier, 'ir', `${stem}.json`, `${stem}.out.json`) };
+  }
+
+  for (const tier of available) {
+    it(`${tier.id}: the artifact equals the --source artifact`, () => {
+      const { direct, viaIr, stripped } = withoutParentClass(tier, FILE);
+      expect(direct.stateFields ?? []).toEqual([]);
+      expect(direct.parentClass).toBe('StatefulSmartContract');
+      expect(viaIr.anf).toBeDefined();
+      expect(direct.abi.methods.find((m) => m.name === 'claim')?.isTerminal).toBe(true);
+
+      expect(stripped.script).toBe(direct.script);
+      expect(stripped.parentClass).toBe('StatefulSmartContract');
+      expect(stripped.abi).toEqual(direct.abi);
+      expect(stripped.anf).toEqual(viaIr.anf);
+    });
+
+    it(`${tier.id}: the TS SDK spends the terminal method of that artifact`, async () => {
+      const { stripped } = withoutParentClass(tier, FILE);
+      const signer = new LocalSigner('0000000000000000000000000000000000000000000000000000000000000001');
+      const pubKeyHex = await signer.getPublicKey();
+      const provider = new MockProvider('testnet');
+      provider.addUtxo(await signer.getAddress(), {
+        txid: 'aa'.repeat(32),
+        outputIndex: 0,
+        satoshis: 1_000_000,
+        script: buildP2PKHScript(pubKeyHex),
+      });
+      const contract = new RunarContract(stripped, [pubKeyHex]);
+      await contract.deploy(provider, signer, { satoshis: 50_000 });
+      await expect(contract.call('claim', [null, null], provider, signer))
+        .resolves.toMatchObject({ txid: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    });
+
+    it(`${tier.id}: control - a class the nodes do not prove stays unlabelled`, () => {
+      const { stripped } = withoutParentClass(tier, join(HERE, 'SighashSingle.runar.ts'));
+      expect(stripped.parentClass).toBeUndefined();
+    });
+  }
+});

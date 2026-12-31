@@ -366,7 +366,7 @@ describe('Pass 3: Type-Check', () => {
         }
       `;
       const result = typecheckSource(source);
-      expect(result.errors.length).toBeGreaterThan(0);
+      expect(hasError(result, "operand of '&' must be bigint or ByteString")).toBe(true);
     });
   });
 
@@ -1724,6 +1724,7 @@ class Vault(StatefulSmartContract):
     def withdraw(self, sig: Sig, script: ByteString, sats: Bigint):
         assert_(check_sig(sig, self.owner))
         self.add_raw_output(sats, script)
+        self.add_output(sats, self.owner, self.balance)
 `;
       const contract = parseContract(py, 'Vault.runar.py');
       const result = typecheck(contract);

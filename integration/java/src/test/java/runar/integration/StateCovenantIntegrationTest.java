@@ -111,6 +111,7 @@ class StateCovenantIntegrationTest extends IntegrationBase {
         long proofC = (proofA * proofB) % BB_PRIME;
         String[] p = proof(t, 3);
         ArrayList<Object> args = new ArrayList<>();
+        args.add(null); // sig: computed by the SDK
         args.add(newStateRoot);
         args.add(BigInteger.valueOf(newBlockNumber));
         args.add(batchHash);
@@ -133,7 +134,8 @@ class StateCovenantIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
 
         RunarContract contract = new RunarContract(a, List.of(
-            zeros32(), BigInteger.ZERO, t.layers.get(t.layers.size() - 1).get(0)
+            zeros32(), BigInteger.ZERO, t.layers.get(t.layers.size() - 1).get(0),
+            wallet.pubKeyHex()
         ));
         RunarContract.DeployOutcome out = contract.deploy(provider, wallet.signer(), 10_000L);
         assertNotNull(out.txid());
@@ -149,7 +151,8 @@ class StateCovenantIntegrationTest extends IntegrationBase {
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
 
         RunarContract contract = new RunarContract(a, List.of(
-            zeros32(), BigInteger.ZERO, t.layers.get(t.layers.size() - 1).get(0)
+            zeros32(), BigInteger.ZERO, t.layers.get(t.layers.size() - 1).get(0),
+            wallet.pubKeyHex()
         ));
         contract.deploy(provider, wallet.signer(), 10_000L);
 

@@ -19,6 +19,7 @@
 //! - Local variables are tracked via localNames set
 //! - Properties are checked against the contract
 
+use super::array_locals::{plan_array_locals, ArrayLocalPlan};
 use super::continuation_binding::TWIN_BINDING_FIELD;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -396,6 +397,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
     for p in &contract.constructor.params {
         ctor_ctx.register_param_type(&p.name, &type_node_to_string(&p.param_type));
     }
+    ctor_ctx.array_plan = Rc::new(plan_array_locals(&contract.constructor.body, &[]));
     lower_statements(&contract.constructor.body, &mut ctor_ctx);
     result.push(ANFMethod {
         name: "constructor".to_string(),
@@ -464,7 +466,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
             // directly.
             let eff = side_effects
                 .get(&method.name)
-                .copied()
+                .cloned()
                 .unwrap_or_default();
             // N-038: under a SINGLE base the change output is not committed,
             // so the method takes no `_changePKH` / `_changeAmount` and the
@@ -564,6 +566,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
             }
 
             // Lower the developer's method body
+            method_ctx.array_plan = Rc::new(plan_array_locals(&method.body, &[]));
             lower_statements(&method.body, &mut method_ctx);
 
             // Determine state continuation type.
@@ -722,7 +725,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
                     // Single-output continuation: build raw state output bytes,
                     // then splice in any declared data outputs, then concat
                     // with change, then hash.
-                    // D25: a 'bind' contract first records the spent outpoint
+                    // D25: a bound contract first records the spent outpoint
                     // in its hidden last state field, so this continuation
                     // differs from every other input's and no two inputs can
                     // share one output list.
@@ -836,6 +839,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
                 emit_embed_always_preservation(&mut method_ctx, &embed_fields);
                 embed_injected = true;
             }
+            method_ctx.array_plan = Rc::new(plan_array_locals(&method.body, &[]));
             lower_statements(&method.body, &mut method_ctx);
             // Private methods can also call the intent intrinsics; surface
             // their auto-injected witness params on the private method's
@@ -966,6 +970,11 @@ struct InlinedScopeState {
     local_names: HashSet<String>,
     local_aliases: HashMap<String, String>,
     loop_vars: HashSet<String>,
+    array_plan: Rc<ArrayLocalPlan>,
+    scalar_arrays: HashMap<String, usize>,
+    slotless_arrays: HashSet<String>,
+    /// F-0622: the caller's statement goes on after the helper returns.
+    current_source_loc: Option<SourceLocation>,
 }
 
 struct LoweringContext<'a> {
@@ -1000,6 +1009,13 @@ struct LoweringContext<'a> {
     scope_renames: HashMap<String, String>,
     /// N-046: source names of the loop variables in scope.
     loop_vars: HashSet<String>,
+    /// How the array locals of the body being lowered are bound (see
+    /// `array_locals`).
+    array_plan: Rc<ArrayLocalPlan>,
+    /// Array locals bound element by element: binding name -> element count.
+    scalar_arrays: HashMap<String, usize>,
+    /// The other array locals in scope, by binding name. They have no stack slot.
+    slotless_arrays: HashSet<String>,
     /// Maps the CURRENT method's (or constructor's) parameter names to their
     /// declared type strings. Populated once per method/constructor before
     /// lowering its body and shared into if/else sub-contexts. Method-scoped
@@ -1064,7 +1080,7 @@ struct LoweringContext<'a> {
     enclosing_loop_count: usize,
 }
 
-/// D25: `sha256(extractOutpoint(txPreimage))`, the value a 'bind' contract
+/// D25: `sha256(extractOutpoint(txPreimage))`, the value a bound contract
 /// stores in its hidden last state field (`TWIN_BINDING_FIELD`) in every
 /// continuation it makes: written by the auto-continuation, appended to every
 /// `addOutput`. Returns the hash's binding name (stateful-scaffold.ts
@@ -1076,7 +1092,7 @@ fn emit_outpoint_binding(ctx: &mut LoweringContext) -> String {
 }
 
 impl<'a> LoweringContext<'a> {
-    /// D25: the contract carries the hidden spent-outpoint field ('bind' class).
+    /// D25: the contract carries the hidden spent-outpoint field.
     fn binds_outpoint(&self) -> bool {
         self.contract.properties.iter().any(|p| p.name == TWIN_BINDING_FIELD)
     }
@@ -1096,6 +1112,9 @@ impl<'a> LoweringContext<'a> {
             shadowing_loop_vars: HashSet::new(),
             scope_renames: HashMap::new(),
             loop_vars: HashSet::new(),
+            array_plan: Rc::default(),
+            scalar_arrays: HashMap::new(),
+            slotless_arrays: HashSet::new(),
             param_types: HashMap::new(),
             current_source_loc: None,
             param_alias_stack: HashMap::new(),
@@ -1346,6 +1365,10 @@ impl<'a> LoweringContext<'a> {
             local_names: self.local_names.clone(),
             local_aliases: self.local_aliases.clone(),
             loop_vars: self.loop_vars.clone(),
+            array_plan: Rc::clone(&self.array_plan),
+            scalar_arrays: std::mem::take(&mut self.scalar_arrays),
+            slotless_arrays: std::mem::take(&mut self.slotless_arrays),
+            current_source_loc: self.current_source_loc.clone(),
         }
     }
 
@@ -1359,6 +1382,10 @@ impl<'a> LoweringContext<'a> {
         self.local_names = saved.local_names;
         self.local_aliases = saved.local_aliases;
         self.loop_vars = saved.loop_vars;
+        self.array_plan = saved.array_plan;
+        self.scalar_arrays = saved.scalar_arrays;
+        self.slotless_arrays = saved.slotless_arrays;
+        self.current_source_loc = saved.current_source_loc;
     }
 
     /// N-016: the binding a write to the bare identifier `name` rebinds — the
@@ -1416,6 +1443,9 @@ impl<'a> LoweringContext<'a> {
         // by value, so a rename made inside it ends with it.
         sub.scope_renames = self.scope_renames.clone();
         sub.loop_vars = self.loop_vars.clone();
+        sub.array_plan = Rc::clone(&self.array_plan);
+        sub.scalar_arrays = self.scalar_arrays.clone();
+        sub.slotless_arrays = self.slotless_arrays.clone();
         // Share the current method's parameter types so byte-type analysis
         // inside nested blocks resolves params against the SAME method scope
         // the parent reads from (issue #34).
@@ -1702,7 +1732,7 @@ fn expression_reassigns(expr: &Expression, name: &str) -> bool {
 }
 
 /// Collect every identifier an expression reads.
-fn collect_expression_reads(expr: &Expression, out: &mut HashSet<String>) {
+pub(super) fn collect_expression_reads(expr: &Expression, out: &mut HashSet<String>) {
     match expr {
         Expression::Identifier { name, .. } => {
             out.insert(name.clone());
@@ -1747,7 +1777,7 @@ fn collect_expression_reads(expr: &Expression, out: &mut HashSet<String>) {
 
 /// Check if a branch (slice of statements) ends with a return statement,
 /// or with an if-statement where both branches end with a return.
-fn branch_ends_with_return(stmts: &[Statement]) -> bool {
+pub(super) fn branch_ends_with_return(stmts: &[Statement]) -> bool {
     if stmts.is_empty() {
         return false;
     }
@@ -1876,15 +1906,150 @@ fn source_local_name(binding_name: &str) -> &str {
     }
 }
 
+/// The binding of element `i` of a scalar array local. No identifier can spell it.
+fn array_element_name(array: &str, i: usize) -> String {
+    format!("{}@e{}", array, i)
+}
+
+/// The current refs of a scalar array local's elements.
+fn array_element_refs(array: &str, ctx: &LoweringContext) -> Vec<String> {
+    (0..ctx.scalar_arrays[array])
+        .map(|i| array_element_name(array, i))
+        .map(|name| ctx.get_local_alias(&name).cloned().unwrap_or(name))
+        .collect()
+}
+
+/// The binding a bare identifier names, or `None` if it names a parameter (or
+/// `expr` is no identifier).
+fn local_binding(expr: &Expression, ctx: &LoweringContext) -> Option<String> {
+    let Expression::Identifier { name, .. } = expr else {
+        return None;
+    };
+    if let Some(renamed) = ctx.scope_renames.get(name) {
+        return Some(renamed.clone());
+    }
+    if ctx.get_param_alias(name).is_some() || ctx.is_param(name) {
+        return None;
+    }
+    Some(ctx.local_name(name))
+}
+
+/// The binding of `expr` if it names a scalar array local.
+fn scalar_array_of(expr: &Expression, ctx: &LoweringContext) -> Option<String> {
+    local_binding(expr, ctx).filter(|b| ctx.scalar_arrays.contains_key(b))
+}
+
+/// Whether `expr` is an array value that gets no stack slot.
+fn is_slotless_array(expr: &Expression, ctx: &LoweringContext) -> bool {
+    matches!(expr, Expression::ArrayLiteral { .. })
+        || local_binding(expr, ctx)
+            .map_or(false, |b| ctx.scalar_arrays.contains_key(&b) || ctx.slotless_arrays.contains(&b))
+}
+
+/// The element refs of an array value, or `None` if they are not known here.
+fn lower_array_elements(expr: &Expression, ctx: &mut LoweringContext) -> Option<Vec<String>> {
+    if let Expression::ArrayLiteral { elements } = expr {
+        let elems: Vec<&Expression> = elements.iter().collect();
+        refuse_read_before_increment(&elems, ctx);
+        return Some(elements.iter().map(|e| lower_expr_to_ref(e, ctx)).collect());
+    }
+    scalar_array_of(expr, ctx).map(|array| array_element_refs(&array, ctx))
+}
+
+/// Bind each element of a scalar array local.
+fn bind_array_elements(array: &str, refs: &[String], ctx: &mut LoweringContext) {
+    for (i, r) in refs.iter().enumerate() {
+        let name = array_element_name(array, i);
+        ctx.add_local(&name);
+        ctx.emit_named(&name, ANFValue::LoadConst { value: serde_json::Value::String(format!("@ref:{}", r)) });
+    }
+    ctx.scalar_arrays.insert(array.to_string(), refs.len());
+}
+
+/// Lower the value bound to the local `name`. An array that holds locals
+/// reassigned before it is read gets copies of them.
+fn lower_array_value(name: &str, value: &Expression, ctx: &mut LoweringContext) -> String {
+    let plan = Rc::clone(&ctx.array_plan);
+    if let Some(copied) = plan.snapshots.get(name) {
+        if let Some(mut refs) = lower_array_elements(value, ctx) {
+            for (i, r) in refs.iter_mut().enumerate() {
+                let source = match value {
+                    Expression::ArrayLiteral { elements } => &elements[i],
+                    _ => value,
+                };
+                if matches!(source, Expression::Identifier { name, .. } if copied.contains(name)) {
+                    *r = ctx.emit(ANFValue::LoadConst { value: serde_json::Value::String(format!("@ref:{}", r)) });
+                }
+            }
+            return ctx.emit(ANFValue::ArrayLiteral { elements: refs });
+        }
+    }
+    lower_expr_to_ref(value, ctx)
+}
+
+/// Lower `target = value` for the scalar array local bound as `array`.
+fn assign_scalar_array(array: &str, target: &Expression, value: &Expression, ctx: &mut LoweringContext) {
+    if let Expression::TernaryExpr { condition, consequent, alternate } = value {
+        // `k = c ? a : b` is `if (c) { k = a; } else { k = b; }`.
+        let loc = ctx.current_source_loc.as_ref().map_or_else(
+            || super::ast::SourceLocation { file: String::new(), line: 0, column: 0 },
+            |l| super::ast::SourceLocation { file: l.file.clone(), line: l.line, column: l.column },
+        );
+        let assign = |value: &Expression| {
+            [Statement::Assignment { target: target.clone(), value: value.clone(), source_location: loc.clone() }]
+        };
+        lower_if_statement(condition, &assign(consequent), Some(&assign(alternate)), ctx, &HashSet::new());
+        return;
+    }
+    let Some(refs) = lower_array_elements(value, ctx) else {
+        panic!(
+            "Array local '{}' is assigned a value whose elements are not known at \
+             compile time: assign an array literal or another array local",
+            source_local_name(array)
+        );
+    };
+    bind_array_elements(array, &refs, ctx);
+}
+
+/// The element count of an array local is fixed at compile time, so a nested
+/// block may not change it for the code after the block.
+fn require_same_array_lengths(outer: &LoweringContext, block: &LoweringContext) {
+    let mut arrays: Vec<(&String, &usize)> = outer.scalar_arrays.iter().collect();
+    arrays.sort();
+    for (array, count) in arrays {
+        if let Some(inner) = block.scalar_arrays.get(array).filter(|n| *n != count) {
+            panic!(
+                "Array local '{}' has {} element(s) before a conditional or loop that \
+                 assigns it {}: the number of elements must be the same on every path",
+                source_local_name(array),
+                count,
+                inner
+            );
+        }
+    }
+}
+
 /// Lower a variable declaration. Matches the TS reference:
 /// Lower the init expression, register the variable as local, then emit
 /// a named binding that aliases the variable to the computed value via @ref.
 fn lower_variable_decl(name: &str, init: &Expression, ctx: &mut LoweringContext) {
-    let value_ref = lower_expr_to_ref(init, ctx);
+    if ctx.array_plan.scalar.contains(name) {
+        if let Some(refs) = lower_array_elements(init, ctx) {
+            let array = ctx.declare_local(name);
+            ctx.add_local(&array);
+            bind_array_elements(&array, &refs, ctx);
+            return;
+        }
+    }
+    let value_ref = lower_array_value(name, init, ctx);
+    let slotless = is_slotless_array(init, ctx);
     // N-046 / N-047: a declaration reusing an enclosing binding's name is
     // alpha-renamed (see `declare_local`).
     let binding_name = ctx.declare_local(name);
     ctx.add_local(&binding_name);
+    if slotless {
+        ctx.slotless_arrays.insert(binding_name.clone());
+    }
     ctx.emit_named(
         &binding_name,
         ANFValue::LoadConst {
@@ -1897,7 +2062,16 @@ fn lower_variable_decl(name: &str, init: &Expression, ctx: &mut LoweringContext)
 /// For this.x = expr -> emit update_prop
 /// For local = expr -> emit named binding with @ref alias
 fn lower_assignment(target: &Expression, value: &Expression, ctx: &mut LoweringContext) {
-    let value_ref = lower_expr_to_ref(value, ctx);
+    let value_ref = if let Expression::Identifier { name, .. } = target {
+        let binding_name = ctx.local_target(name);
+        if ctx.scalar_arrays.contains_key(&binding_name) {
+            assign_scalar_array(&binding_name, target, value, ctx);
+            return;
+        }
+        lower_array_value(name, value, ctx)
+    } else {
+        lower_expr_to_ref(value, ctx)
+    };
 
     // this.x = expr -> update_prop
     if let Expression::PropertyAccess { property, .. } = target {
@@ -1920,8 +2094,9 @@ fn lower_assignment(target: &Expression, value: &Expression, ctx: &mut LoweringC
         return;
     }
 
-    // For other targets, lower them
-    lower_expr_to_ref(target, ctx);
+    // F-0529: any other target used to be lowered as a read, dropping the write.
+    // The type checker refuses one from source (F-0034).
+    panic!("ANF lowering: cannot assign to this target: {:?}", target);
 }
 
 fn lower_if_statement(
@@ -1944,6 +2119,8 @@ fn lower_if_statement(
         lower_statements_with_reads(else_stmts, &mut else_ctx, reads_after);
     }
     ctx.sync_counter(&else_ctx);
+    require_same_array_lengths(ctx, &then_ctx);
+    require_same_array_lengths(ctx, &else_ctx);
 
     // 2026-04-30 audit finding F2: when a branch contains output
     // intrinsics, append a cat-chain inside each branch so the
@@ -1976,7 +2153,17 @@ fn lower_if_statement(
     //
     // Fix: give both arms the SAME result set in the SAME order by appending
     // an explicit rebind of every merged local to each arm.
-    let merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx);
+    //
+    // A local an arm reassigns only inside a NESTED `if` changes on that arm
+    // just the same (X-0032), so it is appended when something reads it after this
+    // `if`. An arm that emits outputs has no second result to give, so there the
+    // nested names stay out and stack lowering refuses what it cannot represent.
+    let mut merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx);
+    if !branch_has_outputs {
+        let nested =
+            collect_nested_merged_locals(&then_ctx, &else_ctx, ctx, reads_after, &merged_locals);
+        merged_locals.extend(nested);
+    }
 
     if branch_has_outputs {
         if let Some(reason) = branch_output_rejection_reason(
@@ -2001,8 +2188,8 @@ fn lower_if_statement(
     // contract declaration order — so all seven tiers derive the same list from
     // the same source. `results[0]` is the deepest slot of the block.
     let mut arm_props: Vec<String> = Vec::new();
-    collect_updated_props(&then_ctx.bindings, &mut arm_props);
-    collect_updated_props(&else_ctx.bindings, &mut arm_props);
+    collect_updated_props(&then_ctx.bindings, ctx, &mut arm_props);
+    collect_updated_props(&else_ctx.bindings, ctx, &mut arm_props);
     let mut result_names = merged_locals.clone();
     for p in ctx.contract.properties.iter() {
         if arm_props.contains(&p.name) {
@@ -2084,8 +2271,8 @@ fn lower_if_statement(
         ctx.sync_counter(&else_ctx);
     }
 
-    let then_bindings = then_ctx.bindings;
-    let else_bindings = else_ctx.bindings;
+    let then_bindings = std::mem::take(&mut then_ctx.bindings);
+    let else_bindings = std::mem::take(&mut else_ctx.bindings);
 
     // If both branches end by reassigning the same single local variable,
     // alias that variable to the if-expression result so that subsequent
@@ -2098,7 +2285,10 @@ fn lower_if_statement(
     let else_last = else_bindings.last();
     let alias_local = match (then_last, else_last) {
         (Some(tl), Some(el))
-            if !declares_results && tl.name == el.name && ctx.is_local(&tl.name) =>
+            if !declares_results
+                && tl.name == el.name
+                && ctx.is_local(&tl.name)
+                && !ctx.slotless_arrays.contains(&tl.name) =>
         {
             Some(tl.name.clone())
         }
@@ -2117,6 +2307,10 @@ fn lower_if_statement(
     });
 
     if branch_has_outputs {
+        // F-0251: the concats above were minted after the arms' counters were
+        // synced. Sync again so no later temporary reuses one of their names.
+        ctx.sync_counter(&then_ctx);
+        ctx.sync_counter(&else_ctx);
         // Register the if's value once with the parent's continuation
         // tracker. CRITICAL: pick the right tracker. If either branch
         // produces a STATE output (addOutput / addRawOutput), the
@@ -2158,6 +2352,11 @@ fn collect_branch_merged_locals(
     let last_rebind_order = |branch: &LoweringContext| -> Vec<String> {
         let mut order: Vec<(String, usize)> = Vec::new();
         for (i, b) in branch.bindings.iter().enumerate() {
+            // An array without a slot has nothing to merge, and nothing reads it
+            // after the `if` (`array_locals` would have made it scalar).
+            if ctx.slotless_arrays.contains(&b.name) {
+                continue;
+            }
             // N-360: a reassigned parameter merges like a local (by its slot name).
             if !ctx.is_local(&b.name) && !ctx.is_param_slot(&b.name) {
                 continue;
@@ -2177,6 +2376,56 @@ fn collect_branch_merged_locals(
         }
     }
     merged
+}
+
+/// X-0032: the locals an arm reassigns only inside an `if` nested in it, at any
+/// depth, and that are read after this `if`. In the order their first nested
+/// reassignment appears, then-arm first.
+///
+/// Left out of the results, such a local's new value was one of the slots the
+/// stack lowerer trims as dead, and later reads took an earlier copy.
+///
+/// Only live names are listed: one nothing reads again needs no result, and
+/// listing it would grow the script for nothing.
+///
+/// What a loop body assigns directly is not listed, also in a nested arm: stack
+/// lowering updates that slot in place (F-0130).
+fn collect_nested_merged_locals(
+    then_ctx: &LoweringContext,
+    else_ctx: &LoweringContext,
+    ctx: &LoweringContext,
+    reads_after: &HashSet<String>,
+    direct_locals: &[String],
+) -> Vec<String> {
+    fn visit(
+        bindings: &[ANFBinding],
+        in_nested_arm: bool,
+        ctx: &LoweringContext,
+        reads_after: &HashSet<String>,
+        direct_locals: &[String],
+        nested: &mut Vec<String>,
+    ) {
+        for b in bindings {
+            if let ANFValue::If { then, else_branch, .. } = &b.value {
+                visit(then, true, ctx, reads_after, direct_locals, nested);
+                visit(else_branch, true, ctx, reads_after, direct_locals, nested);
+            } else if let ANFValue::Loop { body, .. } = &b.value {
+                visit(body, false, ctx, reads_after, direct_locals, nested);
+            } else if in_nested_arm
+                && (ctx.is_local(&b.name) || ctx.is_param_slot(&b.name))
+                && !ctx.slotless_arrays.contains(&b.name)
+                && reads_after.contains(source_local_name(&b.name))
+                && !direct_locals.contains(&b.name)
+                && !nested.contains(&b.name)
+            {
+                nested.push(b.name.clone());
+            }
+        }
+    }
+    let mut nested = Vec::new();
+    visit(&then_ctx.bindings, false, ctx, reads_after, direct_locals, &mut nested);
+    visit(&else_ctx.bindings, false, ctx, reads_after, direct_locals, &mut nested);
+    nested
 }
 
 /// Append the canonical result block to one arm of an if-statement: a copy of
@@ -2328,7 +2577,7 @@ fn branch_output_rejection_reason(
     //    wherever in the arm it sits.
     let mut written_props: Vec<String> = Vec::new();
     for (_, branch_ctx, _) in arms.iter() {
-        collect_updated_props(&branch_ctx.bindings, &mut written_props);
+        collect_updated_props(&branch_ctx.bindings, branch_ctx, &mut written_props);
     }
     if !written_props.is_empty() {
         return Some(format!(
@@ -2356,8 +2605,12 @@ fn branch_output_rejection_reason(
 
 /// Append every property name an ANF binding list assigns, including the ones
 /// nested inside an `if` arm or a `loop` body — a nested write is just as much a
-/// named slot the enclosing arm leaves behind.
-fn collect_updated_props(bindings: &[ANFBinding], out: &mut Vec<String>) {
+/// named slot the enclosing arm leaves behind — and the ones a private method
+/// called from it makes, itself or through the methods it calls. Stack lowering
+/// inlines that method into the arm, so its writes are slots of the arm too: left
+/// out of the declared results, the trim to them dropped the new value and the
+/// continuation committed to the old one.
+fn collect_updated_props(bindings: &[ANFBinding], ctx: &LoweringContext, out: &mut Vec<String>) {
     for binding in bindings {
         match &binding.value {
             ANFValue::UpdateProp { name, .. } => {
@@ -2368,10 +2621,18 @@ fn collect_updated_props(bindings: &[ANFBinding], out: &mut Vec<String>) {
             ANFValue::If {
                 then, else_branch, ..
             } => {
-                collect_updated_props(then, out);
-                collect_updated_props(else_branch, out);
+                collect_updated_props(then, ctx, out);
+                collect_updated_props(else_branch, ctx, out);
             }
-            ANFValue::Loop { body, .. } => collect_updated_props(body, out),
+            ANFValue::Loop { body, .. } => collect_updated_props(body, ctx, out),
+            ANFValue::MethodCall { method, .. } => {
+                let effects = ctx.side_effects.as_ref().and_then(|s| s.get(method));
+                for p in &ctx.contract.properties {
+                    if effects.is_some_and(|e| e.written_props.contains(&p.name)) && !out.contains(&p.name) {
+                        out.push(p.name.clone());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2436,6 +2697,7 @@ fn lower_for_statement(
     body_ctx.loop_vars.insert(iter_var.clone());
     lower_statements_with_reads(body, &mut body_ctx, &body_reads);
     ctx.sync_counter(&body_ctx);
+    require_same_array_lengths(ctx, &body_ctx);
 
     // N-006 backstop for R-127 (mirrors Go's F-005 fix). An output intrinsic in
     // the body registered its ref on body_ctx, which is dropped here, so the
@@ -2730,6 +2992,12 @@ fn lower_identifier(name: &str, ctx: &mut LoweringContext) -> String {
         return ctx.emit(ANFValue::LoadConst {
             value: serde_json::Value::String("@this".to_string()),
         });
+    }
+
+    // An array local bound element by element is rebuilt where it is read.
+    let ident = Expression::Identifier { name: name.to_string(), source_location: None };
+    if let Some(array) = scalar_array_of(&ident, ctx) {
+        return ctx.emit(ANFValue::ArrayLiteral { elements: array_element_refs(&array, ctx) });
     }
 
     // N-046 / N-047: a declaration that shadowed an enclosing binding is the
@@ -3302,7 +3570,7 @@ fn lower_call_expr(
             let arg_refs: Vec<String> = flat_args.iter().map(|a| lower_expr_to_ref(a, ctx)).collect();
             let satoshis = arg_refs.first().cloned().unwrap_or_default();
             let mut state_values = if arg_refs.len() > 1 { arg_refs[1..].to_vec() } else { Vec::new() };
-            // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+            // D25: a bound contract's hidden last state field is the spent outpoint.
             if ctx.binds_outpoint() {
                 state_values.push(emit_outpoint_binding(ctx));
             }
@@ -3319,7 +3587,7 @@ fn lower_call_expr(
                 let arg_refs: Vec<String> = flat_args.iter().map(|a| lower_expr_to_ref(a, ctx)).collect();
                 let satoshis = arg_refs.first().cloned().unwrap_or_default();
                 let mut state_values = if arg_refs.len() > 1 { arg_refs[1..].to_vec() } else { Vec::new() };
-                // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+                // D25: a bound contract's hidden last state field is the spent outpoint.
                 if ctx.binds_outpoint() {
                     state_values.push(emit_outpoint_binding(ctx));
                 }
@@ -3863,6 +4131,8 @@ fn inline_private_method_call(
         );
     }
     let start_index = ctx.bindings.len();
+    let bound_params: Vec<String> = reassigned.iter().map(|&i| params[i].clone()).collect();
+    ctx.array_plan = Rc::new(plan_array_locals(&body, &bound_params));
     lower_statements(&body, ctx);
     ctx.leave_inlined_scope(caller_scope);
     let end_index = ctx.bindings.len();

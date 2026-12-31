@@ -13,7 +13,7 @@ import tempfile
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
 )
 from runar_compiler.compiler import compile_from_source, artifact_to_json
@@ -134,16 +134,19 @@ class BBAddReject extends SmartContract {
 }
 """
         artifact = _compile_source(source, "BBAddReject.runar.ts")
-        # Wrong expected: 3+7=10, not 11
-        contract = RunarContract(artifact, [11])
 
         provider = create_provider()
         wallet = create_funded_wallet(provider)
 
-        contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
+        # The expected value is a constructor argument, so each spend deploys
+        # its own contract.
+        def deploy(expected):
+            contract = RunarContract(artifact, [expected])
+            contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
+            return contract
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(_expected, contract):
             contract.call("verify", [3, 7], provider, wallet["signer"])
+
+        # 3 + 7 = 10, not 11
+        assert_only_change_rejected(provider, spend, bad=11, good=10, deploy=deploy)

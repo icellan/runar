@@ -2,11 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TestContract } from 'runar-testing';
+import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'ConvergenceProof.runar.sol'), 'utf8');
 const FILE_NAME = 'ConvergenceProof.runar.sol';
+
+const OWNER = ALICE.pubKey;
+const SIG = signTestMessage(ALICE.privKey);
+const BOB_SIG = signTestMessage(BOB.privKey);
 
 // secp256k1 constants
 const EC_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2Fn;
@@ -84,9 +88,23 @@ describe('ConvergenceProof (Solidity)', () => {
     const c = TestContract.fromSource(source, {
       rA: makePointHex(raX, raY),
       rB: makePointHex(rbX, rbY),
+      owner: OWNER,
     }, FILE_NAME);
-    const result = c.call('proveConvergence', { deltaO });
+    const result = c.call('proveConvergence', { sig: SIG, deltaO });
     expect(result.success).toBe(true);
+  });
+
+  it('rejects a signature by another key, with the valid delta (F-0201)', () => {
+    const [raX, raY] = scalarMul(GX, GY, 142n);
+    const [rbX, rbY] = scalarMul(GX, GY, 79n);
+    const c = TestContract.fromSource(source, {
+      rA: makePointHex(raX, raY),
+      rB: makePointHex(rbX, rbY),
+      owner: OWNER,
+    }, FILE_NAME);
+    const result = c.call('proveConvergence', { sig: BOB_SIG, deltaO: 63n });
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/^checkSig: the signature is non-empty and does not verify/);
   });
 
   it('rejects wrong delta offset', () => {
@@ -102,8 +120,9 @@ describe('ConvergenceProof (Solidity)', () => {
     const c = TestContract.fromSource(source, {
       rA: makePointHex(raX, raY),
       rB: makePointHex(rbX, rbY),
+      owner: OWNER,
     }, FILE_NAME);
-    const result = c.call('proveConvergence', { deltaO: wrongDelta });
+    const result = c.call('proveConvergence', { sig: SIG, deltaO: wrongDelta });
     expect(result.success).toBe(false);
   });
 
@@ -121,8 +140,9 @@ describe('ConvergenceProof (Solidity)', () => {
     const c = TestContract.fromSource(source, {
       rA: makePointHex(raX, raY),
       rB: makePointHex(rbX, rbY),
+      owner: OWNER,
     }, FILE_NAME);
-    const result = c.call('proveConvergence', { deltaO });
+    const result = c.call('proveConvergence', { sig: SIG, deltaO });
     expect(result.success).toBe(false);
   });
 
@@ -139,8 +159,9 @@ describe('ConvergenceProof (Solidity)', () => {
     const c = TestContract.fromSource(source, {
       rA: makePointHex(raX, raY),
       rB: makePointHex(rbX, rbY),
+      owner: OWNER,
     }, FILE_NAME);
-    const result = c.call('proveConvergence', { deltaO });
+    const result = c.call('proveConvergence', { sig: SIG, deltaO });
     expect(result.success).toBe(true);
   });
 
@@ -154,8 +175,9 @@ describe('ConvergenceProof (Solidity)', () => {
     const c = TestContract.fromSource(source, {
       rA: pointHex,
       rB: pointHex,
+      owner: OWNER,
     }, FILE_NAME);
-    const result = c.call('proveConvergence', { deltaO: 0n });
+    const result = c.call('proveConvergence', { sig: SIG, deltaO: 0n });
     expect(typeof result.success).toBe('boolean');
   });
 });

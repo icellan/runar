@@ -7,6 +7,7 @@ import type { RunarArtifact } from 'runar-ir-schema';
 import { abiValueEncoding } from 'runar-ir-schema';
 import { findLastOpReturn } from './state.js';
 import { MalformedScriptError } from './errors.js';
+import { findInscriptionEnvelope } from './ordinals/envelope.js';
 import { encodeScriptNumber } from './contract.js';
 
 /**
@@ -118,6 +119,14 @@ export function assertChangeAddressMatchesCovenantKey(
   if (buildP2PKHScript(changeAddress).toLowerCase() !== buildP2PKHScript(changePKHHex).toLowerCase()) {
     throw new Error(changeAddressMismatchMessage(changeAddress));
   }
+}
+
+/** F-0072: shared refusal text for a `fundingSigner` without a `changeAddress`. */
+export function fundingSignerNeedsChangeAddress(where: string): string {
+  return (
+    `${where}: fundingSigner is set without changeAddress. The funding signer's coins pay for this ` +
+    'transaction, so name the address that gets the change'
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +314,15 @@ export function extractConstructorArgs(
 // Script matching
 // ---------------------------------------------------------------------------
 
+/**
+ * True when `scriptHex` is exactly a 25-byte P2PKH script. Providers list only
+ * such outputs as funding (F-0198): an ordinal or token output also pays the
+ * address, and spending it as a fee input destroys the inscription or token.
+ */
+export function isBareP2PKHScript(scriptHex: string): boolean {
+  return /^76a914[0-9a-f]{40}88ac$/i.test(scriptHex);
+}
+
 /** True when `hex` is an even-length string of hex digits (N-317). */
 export function isHexBytes(hex: string): boolean {
   return hex.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(hex);
@@ -318,6 +336,19 @@ export function matchesArtifact(
   artifact: RunarArtifact,
   scriptHex: string,
 ): boolean {
+  return matchTemplate(artifact, scriptHex, false);
+}
+
+/**
+ * True when the SDK could have deployed `scriptHex` from `artifact` (F-0308):
+ * what `matchesArtifact` accepts, in either hex case, and the same with one
+ * inscription envelope at the end of the code part (`withInscription`).
+ */
+export function isDeployedFromArtifact(artifact: RunarArtifact, scriptHex: string): boolean {
+  return matchTemplate(artifact, scriptHex.toLowerCase(), true);
+}
+
+function matchTemplate(artifact: RunarArtifact, scriptHex: string, allowInscription: boolean): boolean {
   // N-317: a provider-supplied script is untrusted. Refuse anything that is
   // not whole bytes of hex up front, so no reader below sees a partial byte
   // (`parseInt('0g', 16)` is 0) and every tier makes the same call.
@@ -336,6 +367,12 @@ export function matchesArtifact(
   }
 
   const template = artifact.script;
+  // `tail` is what follows the template in the code part.
+  const tailAllowed = (tail: string): boolean => {
+    if (tail === '') return true;
+    const envelope = allowInscription ? findInscriptionEnvelope(tail) : null;
+    return envelope !== null && envelope.startHex === 0 && envelope.endHex === tail.length;
+  };
 
   // N-316: a template with no slot of ANY kind is compared literally. Gating on
   // constructorSlots alone skipped codeSepIndex / codePartLen slots too, so a
@@ -344,7 +381,7 @@ export function matchesArtifact(
     !(artifact.constructorSlots?.length) &&
     !(artifact.codeSepIndexSlots?.length) &&
     !(artifact.codePartLenSlots?.length)
-  ) return codeHex === template && !missingState;
+  ) return codeHex.startsWith(template) && tailAllowed(codeHex.slice(template.length)) && !missingState;
 
   // Every OP_0 placeholder the SDK replaces at deploy time is one variable
   // script element: constructor slots AND codeSepIndex slots (the latter bake
@@ -400,8 +437,8 @@ export function matchesArtifact(
     codePos = elemOffset + elem.totalHexChars;
   }
 
-  if (!(codeHex.length - codePos === template.length - templatePos &&
-    segmentMatches(templatePos, template.length, codePos))) return false;
+  if (!(segmentMatches(templatePos, template.length, codePos) &&
+    tailAllowed(codeHex.slice(codePos + template.length - templatePos)))) return false;
 
   // N-318: a codeSepIndex slot is not free. Deploy bakes exactly
   // encodeScriptNumber(codeSepIndex + shift) there (`_resolvedCodeSepSlotValues`),

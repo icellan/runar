@@ -1,3 +1,14 @@
+// SPENDING SAFETY, READ BEFORE USE
+// NEVER REUSE THE ADDRESS. Every output locked to the same wotsPubKeyHash shares one one-time key, so
+// spending two of them signs two messages with it.
+// NEVER RE-SIGN A PENDING SPEND. A fee bump, replacement or retry that changes the transaction changes
+// the ECDSA signature, which is a second message for the same WOTS+ key.
+// THE SIGHASH FLAG IS NOT PINNED. The contract accepts whatever sighash byte the ECDSA signature
+// carries. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY, anyone who sees the
+// spend can reuse the unlocking script with the uncommitted inputs or outputs changed.
+// HASH160 COMMITMENT. The WOTS+ public key is committed as a 160-bit hash160, which gives
+// about 80 bits against a Grover search for a second preimage, below the 128 bits of sha256.
+
 package runar.examples.postquantumwallet;
 
 import runar.lang.SmartContract;

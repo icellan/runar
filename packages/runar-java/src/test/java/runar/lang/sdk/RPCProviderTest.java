@@ -77,7 +77,7 @@ class RPCProviderTest {
         FakeTransport t = new FakeTransport().queue(200, rpcOk(
             "[{\"txid\":\"" + "aa".repeat(32) + "\",\"vout\":0,\"amount\":0.0001,"
                 + "\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"}]"));
-        RPCProvider p = new RPCProvider("http://node:8332", "alice", "secret",
+        RPCProvider p = new RPCProvider("http://localhost:8332", "alice", "secret",
             "testnet", false, t);
 
         List<UTXO> got = p.listUtxos("addrA");
@@ -90,7 +90,7 @@ class RPCProviderTest {
         assertEquals(1, t.calls.size());
         FakeTransport.Recorded c = t.calls.get(0);
         assertEquals("POST", c.method());
-        assertEquals("http://node:8332", c.url());
+        assertEquals("http://localhost:8332", c.url());
         assertEquals("application/json", c.headers().get("Content-Type"));
         String expectedAuth = "Basic " + Base64.getEncoder().encodeToString("alice:secret".getBytes());
         assertEquals(expectedAuth, c.headers().get("Authorization"));
@@ -109,7 +109,7 @@ class RPCProviderTest {
     @Test
     void listUtxosSurfacesRpcErrorEnvelope() {
         FakeTransport t = new FakeTransport().queue(200, rpcErr(-32601, "Method not found"));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
 
         ProviderException pe = assertThrows(ProviderException.class, () -> p.listUtxos("x"));
         assertTrue(pe.getMessage().contains("Method not found"), pe.getMessage());
@@ -119,7 +119,7 @@ class RPCProviderTest {
     @Test
     void listUtxosWraps500WithJsonRpcErrorBody() {
         FakeTransport t = new FakeTransport().queue(500, rpcErr(-1, "node restarting"));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
 
         ProviderException pe = assertThrows(ProviderException.class, () -> p.listUtxos("x"));
         assertEquals(500, pe.statusCode());
@@ -133,7 +133,7 @@ class RPCProviderTest {
     @Test
     void broadcastRawReturnsTxidAndPostsRawHex() {
         FakeTransport t = new FakeTransport().queue(200, rpcOk("\"" + "cd".repeat(32) + "\""));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
 
         String txid = p.broadcastRaw("deadbeef");
         assertEquals("cd".repeat(32), txid);
@@ -147,7 +147,7 @@ class RPCProviderTest {
 
     @Test
     void broadcastRawRejectsEmptyHex() {
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false,
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false,
             new FakeTransport());
         assertThrows(IllegalArgumentException.class, () -> p.broadcastRaw(""));
         assertThrows(IllegalArgumentException.class, () -> p.broadcastRaw(null));
@@ -158,7 +158,7 @@ class RPCProviderTest {
         FakeTransport t = new FakeTransport()
             .queue(200, rpcOk("\"" + "cd".repeat(32) + "\""))   // sendrawtransaction
             .queue(200, rpcOk("[\"00\"]"));                      // generate
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "regtest", true, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "regtest", true, t);
 
         String txid = p.broadcastRaw("aabb");
         assertEquals("cd".repeat(32), txid);
@@ -180,7 +180,7 @@ class RPCProviderTest {
             + "]}";
         FakeTransport t = new FakeTransport().queue(200, rpcOk(tx))
             .queue(200, rpcOk("{\"confirmations\":1}")); // gettxout: F-0596 spentness check
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
 
         UTXO u = p.getUtxo("ab".repeat(32), 1);
         assertNotNull(u);
@@ -193,7 +193,7 @@ class RPCProviderTest {
     @Test
     void getUtxoReturnsNullWhenNodeReportsNotFound() {
         FakeTransport t = new FakeTransport().queue(200, rpcErr(-5, "No such mempool or blockchain transaction"));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
 
         assertNull(p.getUtxo("00".repeat(32), 0));
     }
@@ -202,7 +202,7 @@ class RPCProviderTest {
     void getUtxoOutOfRangeVoutReturnsNull() {
         String tx = "{\"hex\":\"\",\"vout\":[{\"value\":0.001,\"n\":0,\"scriptPubKey\":{\"hex\":\"\"}}]}";
         FakeTransport t = new FakeTransport().queue(200, rpcOk(tx));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
 
         assertNull(p.getUtxo("ab".repeat(32), 5));
     }
@@ -214,7 +214,7 @@ class RPCProviderTest {
     @Test
     void getRawTransactionReturnsHexString() {
         FakeTransport t = new FakeTransport().queue(200, rpcOk("\"deadbeef\""));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         assertEquals("deadbeef", p.getRawTransaction("ab".repeat(32)));
 
         Map<String, Object> req = Json.asObject(Json.parse(t.calls.get(0).body()));
@@ -231,7 +231,7 @@ class RPCProviderTest {
         FakeTransport t = new FakeTransport()
             .queue(200, rpcOk("[]"))
             .queue(200, rpcOk("[]"));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         p.listUtxos("a");
         p.listUtxos("b");
 
@@ -286,7 +286,7 @@ class RPCProviderTest {
             + "}"
             + "]");
         FakeTransport t = new FakeTransport().queue(200, body);
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         List<UTXO> got = p.listUtxos("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa");
         assertEquals(1, got.size());
         assertEquals(1, got.get(0).outputIndex());
@@ -297,12 +297,12 @@ class RPCProviderTest {
     @Test
     void listUtxosOrderingPreservedAcrossMultipleEntries() {
         String body = rpcOk("["
-            + "{\"txid\":\"" + "11".repeat(32) + "\",\"vout\":0,\"amount\":0.0001,\"scriptPubKey\":\"00\"},"
-            + "{\"txid\":\"" + "22".repeat(32) + "\",\"vout\":2,\"amount\":0.0002,\"scriptPubKey\":\"00\"},"
-            + "{\"txid\":\"" + "33".repeat(32) + "\",\"vout\":7,\"amount\":0.0003,\"scriptPubKey\":\"00\"}"
+            + "{\"txid\":\"" + "11".repeat(32) + "\",\"vout\":0,\"amount\":0.0001,\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"},"
+            + "{\"txid\":\"" + "22".repeat(32) + "\",\"vout\":2,\"amount\":0.0002,\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"},"
+            + "{\"txid\":\"" + "33".repeat(32) + "\",\"vout\":7,\"amount\":0.0003,\"scriptPubKey\":\"76a914" + "00".repeat(20) + "88ac\"}"
             + "]");
         FakeTransport t = new FakeTransport().queue(200, body);
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         List<UTXO> got = p.listUtxos("addr");
         assertEquals(3, got.size());
         assertEquals("11".repeat(32), got.get(0).txid());
@@ -347,7 +347,7 @@ class RPCProviderTest {
             + "}");
         FakeTransport t = new FakeTransport().queue(200, body)
             .queue(200, rpcOk("{\"confirmations\":1}")); // gettxout: F-0596 spentness check
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         UTXO u = p.getUtxo("ab".repeat(32), 0);
         assertNotNull(u);
         assertEquals(12_345L, u.satoshis());
@@ -361,7 +361,7 @@ class RPCProviderTest {
         // ProviderException, not silently succeed.
         FakeTransport t = new FakeTransport().queue(200,
             rpcErr(-27, "transaction already in block chain"));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         ProviderException ex = assertThrows(ProviderException.class, () -> p.broadcastRaw("aabb"));
         assertTrue(ex.getMessage().contains("-27"), ex.getMessage());
         assertTrue(ex.getMessage().contains("already in block chain"), ex.getMessage());
@@ -373,7 +373,7 @@ class RPCProviderTest {
         // similar policy errors. Provider must propagate the message.
         FakeTransport t = new FakeTransport().queue(200,
             rpcErr(-26, "min relay fee not met, 0 < 250"));
-        RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
+        RPCProvider p = new RPCProvider("http://localhost", "u", "p", "testnet", false, t);
         ProviderException ex = assertThrows(ProviderException.class, () -> p.broadcastRaw("aabb"));
         assertTrue(ex.getMessage().contains("min relay fee not met"), ex.getMessage());
     }

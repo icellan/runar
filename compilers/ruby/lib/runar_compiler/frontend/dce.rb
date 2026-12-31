@@ -59,6 +59,8 @@
 # N-140 is a deliberate behaviour change since: liveness considers
 # the names a binding DEFINES, not only its own +name+. F-108 is the other:
 # a private method's last binding (its return value) is a liveness root.
+# F-0253 is the third: a method whose slots an +asm()+ span reads by position
+# is left alone (+positional_methods+).
 
 require "set"
 require_relative "../ir/types"
@@ -99,8 +101,63 @@ module RunarCompiler
       # Eliminate dead bindings across every method in the program.
       # Mutates the program in place and returns it.
       def self.eliminate_dead_code(program)
-        program.methods.each { |m| eliminate_dead_bindings(m) }
+        positional = positional_methods(program)
+        program.methods.each do |m|
+          eliminate_dead_bindings(m) unless positional.include?(m.name) # F-0253
+        end
         program
+      end
+
+      # F-0253: the methods whose stack slots a +raw_script+ reads by POSITION.
+      #
+      # An +asm()+ span with +in_arity+ above 0 pops the top slots of the
+      # stack, whatever bindings hold them, and names none of them. Deleting a
+      # binding, or moving its last use (folding +d * 3n+ to +6n+ drops the
+      # read of +d+), changes which value the span reads. So the constant
+      # folder, the EC optimizer and DCE leave these methods as written.
+      #
+      # Private methods are inlined, so this covers every method that reaches
+      # such a span through calls, and every method those call: a helper's
+      # leftover slots stay on its caller's stack, below the result.
+      #
+      # @return [Set<String>]
+      def self.positional_methods(program)
+        callees = {}
+        positional = Set.new
+        program.methods.each do |method|
+          calls = Set.new
+          work = [method.body]
+          until work.empty?
+            (work.pop || []).each do |b|
+              v = b.value
+              case v.kind
+              when "raw_script"  then positional.add(method.name) if (v.in_arity || 0).positive?
+              when "method_call" then calls.add(v.method)
+              when "if"          then work.push(v.then, v.else_)
+              when "loop"        then work.push(v.body)
+              end
+            end
+          end
+          callees[method.name] = calls
+        end
+        # Callers first, to a fixed point, then everything the set calls. A
+        # callee added in the second step does not make its other callers
+        # positional.
+        grew = !positional.empty?
+        while grew
+          grew = false
+          callees.each do |name, calls|
+            next if positional.include?(name) || calls.none? { |c| positional.include?(c) }
+
+            positional.add(name)
+            grew = true
+          end
+        end
+        todo = positional.to_a
+        until todo.empty?
+          (callees[todo.pop] || []).each { |c| todo.push(c) if positional.add?(c) }
+        end
+        positional
       end
 
       # Remove bindings whose results are never referenced.

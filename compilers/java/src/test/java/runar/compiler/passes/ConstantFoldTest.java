@@ -627,7 +627,7 @@ class ConstantFoldTest {
     // N-029: folded values must be what the emitted script computes.
     // clamp lowers to `<v> <lo> OP_MAX <hi> OP_MIN` = min(max(v, lo), hi),
     // which differs from `v < lo ? lo : ...` once lo > hi; gcd unrolls 256
-    // Euclid steps, so past those the script returns a partial value and the
+    // Euclid steps, so past those the script aborts (F-0049) and the
     // folder must decline. log2 is exact for every n > 0 since N-103 and
     // aborts for n <= 0, so the folder folds every positive operand and
     // declines the rest. Expected values

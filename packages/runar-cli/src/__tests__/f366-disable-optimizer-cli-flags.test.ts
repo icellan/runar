@@ -53,6 +53,8 @@ function loader(): string | null {
   return null;
 }
 
+// A test here starts two compiler processes, each allowed 120 s. The tests set
+// no limit of their own, so that the root config's 300 s covers both (F-1539).
 function run(args: string[]): { status: number | null; out: string; err: string } {
   const l = loader();
   if (l === null) throw new Error('no tsx loader');
@@ -138,7 +140,7 @@ describe('F-366: compile --disable-peephole / --disable-ec-optimizer CLI flags',
       offHex,
       '--disable-peephole had no observable effect on the emitted bytes',
     ).not.toBe(baselineHex);
-  }, 60_000);
+  });
 
   it('--disable-ec-optimizer is accepted and changes the emitted script hex', () => {
     const src = join(dir, 'F366EC.runar.ts');
@@ -162,5 +164,5 @@ describe('F-366: compile --disable-peephole / --disable-ec-optimizer CLI flags',
       offHex,
       '--disable-ec-optimizer had no observable effect on the emitted bytes',
     ).not.toBe(baselineHex);
-  }, 60_000);
+  });
 });

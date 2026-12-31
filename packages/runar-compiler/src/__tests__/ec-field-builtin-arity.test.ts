@@ -41,6 +41,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { compile, compileFromANF } from '../index.js';
+import { lowerToStack } from '../passes/05-stack-lower.js';
 import type { ANFProgram, ANFBinding } from '../ir/index.js';
 
 const P = (name: string, type: string) => ({ name, type });
@@ -67,15 +68,30 @@ function prog(params: { name: string; type: string }[], body: ANFBinding[]): ANF
  * very end of the script, which is baked into the re-stamped SHA-256
  * digests below.
  */
+function probe(func: string, args: string[], params: { name: string; type: string }[]): ANFProgram {
+  return prog(params, [
+    { name: 't0', value: { kind: 'call', func, args } } as unknown as ANFBinding,
+    { name: 't1', value: { kind: 'call', func: 'assert', args: ['t0'] } } as unknown as ANFBinding,
+    { name: 't2', value: { kind: 'load_const', value: true } },
+    { name: 't3', value: { kind: 'assert', value: 't2' } },
+  ]);
+}
+
 function call(func: string, args: string[], params: { name: string; type: string }[]) {
-  return () => compileFromANF(
-    prog(params, [
-      { name: 't0', value: { kind: 'call', func, args } } as unknown as ANFBinding,
-      { name: 't1', value: { kind: 'call', func: 'assert', args: ['t0'] } } as unknown as ANFBinding,
-      { name: 't2', value: { kind: 'load_const', value: true } },
-      { name: 't3', value: { kind: 'assert', value: 't2' } },
-    ]),
-    { disableConstantFolding: true },
+  return () => compileFromANF(probe(func, args, params), { disableConstantFolding: true });
+}
+
+/**
+ * F-0090: `compileFromANF` refuses a wrong count with the IR loader's
+ * diagnostic, before stack lowering. The R-063 guard is still there for a
+ * caller of the pass itself, so both are pinned.
+ */
+function expectArityRefused(func: string, arity: number, args: string[], params: { name: string; type: string }[]) {
+  expect(call(func, args, params)).toThrow(
+    `IR validation: method unlock binding t0 calls ${func}() with ${args.length} argument(s); it takes ${arity}`,
+  );
+  expect(() => lowerToStack(probe(func, args, params))).toThrow(
+    new RegExp(`${func} requires exactly ${arity} argument`),
   );
 }
 
@@ -124,15 +140,11 @@ export class Probe extends SmartContract {
   describe('the --ir path (compileFromANF) must reject wrong arity too', () => {
     it.each(CASES)('$arm / $func rejects $arity+1 arguments', ({ func, arity, params }) => {
       const extra = [...params, P(`a${params.length}`, 'bigint')];
-      expect(call(func, REFS(arity + 1), extra)).toThrow(
-        new RegExp(`${func} requires exactly ${arity} argument`),
-      );
+      expectArityRefused(func, arity, REFS(arity + 1), extra);
     });
 
     it.each(CASES)('$arm / $func rejects $arity-1 arguments', ({ func, arity, params }) => {
-      expect(call(func, REFS(arity - 1), params)).toThrow(
-        new RegExp(`${func} requires exactly ${arity} argument`),
-      );
+      expectArityRefused(func, arity, REFS(arity - 1), params);
     });
   });
 
@@ -154,12 +166,9 @@ export class Probe extends SmartContract {
       // R-117 (the coordinate-canonicity gate) re-stamps THREE: ecAdd, p256Add
       // and p384Negate. p384Negate moves this time BECAUSE the gate is on every
       // value-producing consumer of a Point, negation included — it is only the
-      // infinity select that was confined to the adders. ecPointX is the
-      // control that still must NOT move: byte accessors are deliberately
-      // ungated, because each returns a value derived injectively from the
-      // bytes it was handed and so has no selector for a non-canonical
-      // coordinate to fool. The five non-EC digests below stay the CONTROL that
-      // nothing leaked into bn254 / BabyBear / KoalaBear codegen.
+      // infinity select that was confined to the adders. ecPointX was the
+      // control that did not move then; F-0044 gates it too, see below. The
+      // five non-EC digests below stay the CONTROL that nothing leaked into bn254 / BabyBear / KoalaBear codegen.
       //
       // R-119 (the field-element canonicity gate) re-stamps exactly the THREE
       // BabyBear / KoalaBear digests — bbFieldAdd, bbExt4Inv0 and kbFieldInv —
@@ -198,8 +207,10 @@ export class Probe extends SmartContract {
       // P256Point / P384Point parameter: each gains the entry width gate
       // (`OP_DUP|OP_OVER OP_SIZE <64|96> OP_NUMEQUALVERIFY OP_DROP`, 6 B per
       // param). Gate-only delta.
+      //
+      // F-0044 re-stamps exactly ecPointX: it now gates x < p and y < p.
       ecAdd: 'f0493e08930d2b679e6fe2a318ba485d4587f38c7c9f73d17cfd425953ba2744',
-      ecPointX: 'f895c19642c55e0b5dcca160378a5b59963f0bcc0d33281c1a5daf004332086a',
+      ecPointX: '79778008d75fb6c8be70f26b6f2fed81a10495f9db9d63c8156d9fba68ab4d55',
       p256Add: '870d93eed7d18dd1edc557f384cdf1b8c5b5f50affe3fa7101add30795d35ed5',
       p384Negate: '6c3946855242521b8cd0e1b1a8984c03997613ad77ec29756a024b9d26c9ff66',
       bn254FieldAdd: '06a7ea3aa48ecd1cdd81aa2865055861b90a246547e3da832b943eded50bcd7a',

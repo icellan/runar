@@ -16,21 +16,30 @@
 // Readonly property (baked into locking script at compile time):
 //   - verifying_key_hash: commitment to the proof system's verifying key;
 //     also used as the expected Merkle root for commitment verification
+//
+// Only the owner can advance the state: advance_state needs a signature by the owner key. The proof elements and
+// the Merkle path are not tied to the new state root, so they do not show that the root is correct; the owner
+// vouches for it.
+//
+// THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, anyone who sees the spend can
+// put in another state root.
 module StateCovenant {
-    use runar::types::{ByteString};
+    use runar::types::{ByteString, PubKey, Sig};
     use runar::math::{bbFieldMul};
-    use runar::crypto::{merkleRootSha256, hash256, cat};
+    use runar::crypto::{merkleRootSha256, hash256, cat, check_sig};
 
     resource struct StateCovenant {
         state_root: &mut ByteString,
         block_number: &mut bigint,
         verifying_key_hash: ByteString,  // readonly -- baked into script at deploy time
+        owner: PubKey,
     }
 
     // Advance the covenant state. Verifies proof data and updates state root
     // and block number.
     public fun advance_state(
         contract: &mut StateCovenant,
+        sig: Sig,
         new_state_root: ByteString,
         new_block_number: bigint,
         batch_data_hash: ByteString,
@@ -42,6 +51,9 @@ module StateCovenant {
         merkle_proof: ByteString,
         merkle_index: bigint,
     ) {
+        // Only the owner can advance the state.
+        assert!(check_sig(sig, contract.owner), 0);
+
         // 1. Block number must strictly increase
         assert!(new_block_number > contract.block_number, 0);
 

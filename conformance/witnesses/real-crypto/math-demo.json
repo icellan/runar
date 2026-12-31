@@ -15,7 +15,10 @@
       "expect": "accept",
       "note": "value 100->50",
       "expectedState": {
-        "value": "50n"
+        "value": "50n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -26,7 +29,10 @@
       "expect": "accept",
       "note": "value 100->10000",
       "expectedState": {
-        "value": "10000n"
+        "value": "10000n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -38,7 +44,10 @@
       "expect": "accept",
       "note": "R-169: sqrt(99) = 9. The emitted script returned 10 until the Newton rounds got a convergence break — integer Newton reaches floor(sqrt(n)) and then oscillates, so a fixed round count landed on the wrong side of the bounce. 99 is chosen because the two spends above and the fixture's own 100n constructor are all values where the BUGGY script happened to agree.",
       "expectedState": {
-        "value": "9n"
+        "value": "9n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -50,7 +59,10 @@
       "expect": "accept",
       "note": "R-169: sqrt(10^12) = 1000000. The emitted script returned 15280627 — three orders of magnitude out, because 16 rounds seeded at guess = n only halve per round and never reach sqrt(n) for a large n. Pins the round count, not just the break: restore 16 rounds WITH the break and this row still reddens.",
       "expectedState": {
-        "value": "1000000n"
+        "value": "1000000n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -62,7 +74,10 @@
       "expect": "accept",
       "note": "Control: the n == 0 guard still skips the iteration rather than dividing by zero.",
       "expectedState": {
-        "value": "0n"
+        "value": "0n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -76,7 +91,10 @@
       "expect": "accept",
       "note": "R-169 (pow half) CONTROL: 32 is the number of conditional multiplies lowerPow unrolls, so 2^32 is the largest power the script can compute and the guard OP_DUP <0> <33> OP_WITHIN OP_VERIFY must ADMIT it. This row is what an over-strict guard reddens: move the bound to exp < 32 and this fails while every reject below stays green, so the two halves cannot both be satisfied by a guard in the wrong place.",
       "expectedState": {
-        "value": "4294967296n"
+        "value": "4294967296n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -90,7 +108,10 @@
       "expect": "accept",
       "note": "R-169 (pow half) CONTROL at the other end: exp = 0 takes no branch in any of the 32 rounds, and 1 is the RIGHT answer there. A guard written 0 < exp rather than 0 <= exp reddens this row.",
       "expectedState": {
-        "value": "1n"
+        "value": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -147,7 +168,10 @@
       "expect": "accept",
       "note": "N-103: log2(1024) = 10, an in-range control the old 64-halving loop also computed.",
       "expectedState": {
-        "value": "10n"
+        "value": "10n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -159,7 +183,10 @@
       "expect": "accept",
       "note": "N-103: log2(2^63 - 1) = 62, the largest value the 8-byte state word holds (an 8-byte encoding, top byte 0x7f). Operands past 2^64, where the old script saturated at 64, cannot be state here; they are executed by conformance/negatives/n103-log2-exact-parity.test.ts.",
       "expectedState": {
-        "value": "62n"
+        "value": "62n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -189,6 +216,23 @@
       "note": "N-103: log2(-1) ABORTS (the old script returned 0, which this attacker state would have matched)."
     },
     {
+      "method": "reduceGcd",
+      "args": [
+        "4660046610375530309n"
+      ],
+      "constructorArgs": [
+        "7540113804746346429n"
+      ],
+      "expect": "accept",
+      "note": "F-0049: gcd(F92, F91) = 1, the most Euclid rounds the 8-byte state word can ask for. The OP_NOT OP_VERIFY after the 256 rounds must not fire. Operands past 256 rounds need about 178 bits and cannot be state here; they are executed by conformance/negatives/f0049-gcd-round-limit-parity.test.ts.",
+      "expectedState": {
+        "value": "1n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
+      }
+    },
+    {
       "method": "divideBy",
       "args": [
         "2n"
@@ -200,7 +244,7 @@
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "b68bd5443c93c55208e01536bc9d73a96838115d5e7d00163a275ca9962befdb",
-    "expected-ir.json": "f6b2c9c46f2a521395b8ca372407df98292c1576286baaa303883ebcab688435"
+    "expected-script.hex": "3c21d304743faf7a230eebc1110c921bf143ea2156dcf867bebe6f528ef6582f",
+    "expected-ir.json": "41b420931e336752a24016f5c759b23095bccd84f65dd07cc33b0740ea431931"
   }
 }

@@ -151,23 +151,24 @@ class BBAddReject extends SmartContract {
 "#;
     let artifact = compile_source(source, "BBAddReject.runar.ts");
 
-    // Wrong expected: 3+7=10, not 11
-    let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(11)]);
-
     let mut provider = create_provider();
     let (signer, _wallet) = create_funded_wallet(&mut provider);
 
-    let (deploy_txid, _tx) = contract
-        .deploy(&mut provider, &*signer, &DeployOptions {
-            satoshis: 5000,
-            change_address: None,
-            ..Default::default()
-        })
-        .expect("deploy failed");
-    assert!(!deploy_txid.is_empty());
-
-    let probe = provider.rejection_probe();
-    let result = contract
-        .call("verify", &[SdkValue::Int(3), SdkValue::Int(7)], &mut provider, &*signer, None);
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // The input is fixed at deploy, so each spend deploys its own contract.
+    let deploy = |provider: &mut LoggingRPCProvider, value: i64| {
+        let mut contract = RunarContract::new(artifact.clone(), vec![SdkValue::Int(value)]);
+        contract
+            .deploy(provider, &*signer, &DeployOptions {
+                satoshis: 5000,
+                change_address: None,
+                ..Default::default()
+            })
+            .expect("deploy failed");
+        contract
+    };
+    // 3+7=10, not 11
+    assert_only_change_rejected_deployed(&mut provider, 11, 10, deploy, |provider, mut contract| {
+        contract
+            .call("verify", &[SdkValue::Int(3), SdkValue::Int(7)], provider, &*signer, None)
+    });
 }

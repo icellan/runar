@@ -18,11 +18,7 @@
       "signerKey": "alice",
       "expect": "accept",
       "note": "owner burn: real checkSig(alice)",
-      "expectedState": {
-        "owner": {
-          "$pubkey": "alice"
-        }
-      }
+      "noContinuation": true
     },
     {
       "method": "burn",

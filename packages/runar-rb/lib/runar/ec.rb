@@ -73,6 +73,7 @@ module Runar
 
       # R-117 (N-111): the compiled ec_add / ec_negate OP_VERIFY x < p and
       # y < p before any field arithmetic, so a non-canonical coordinate aborts.
+      # ec_point_x / ec_point_y / ec_encode_compressed do the same (F-0044).
       def require_canonical(fn, x, y)
         return if x < EC_P && y < EC_P
 
@@ -103,13 +104,15 @@ module Runar
 
       # Extract x-coordinate from Point as integer.
       def ec_point_x(p)
-        x, = decode_point(p)
+        x, y = decode_point(p)
+        require_canonical('ec_point_x', x, y)
         x
       end
 
       # Extract y-coordinate from Point as integer.
       def ec_point_y(p)
-        _, y = decode_point(p)
+        x, y = decode_point(p)
+        require_canonical('ec_point_y', x, y)
         y
       end
 
@@ -202,6 +205,7 @@ module Runar
       # Encode point in compressed format (33 bytes = 66 hex chars).
       def ec_encode_compressed(p)
         x, y = decode_point(p)
+        require_canonical('ec_encode_compressed', x, y)
         prefix = y.even? ? '02' : '03'
         prefix + format('%064x', x)
       end

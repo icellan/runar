@@ -63,6 +63,7 @@ test "isLikelyOrChecksig recognises both `||` lowerings and excludes multi-sig" 
 /// Call-scope inputs `buildExtraContractUnlock` needs to build the real
 /// unlock of an additional contract input (N-293). All slices are borrowed.
 const ExtraUnlockCtx = struct {
+    abi_method: *const types.ABIMethod,
     options: ?types.CallOptions,
     resolved_args: []const types.StateValue,
     user_params: []const types.ABIParam,
@@ -232,6 +233,7 @@ pub const ContractError = error{
     /// F-0162: a method arg for a numeric (bigint / int / RabinSig /
     /// RabinPubKey) or boolean param is not a native value (e.g. `.bytes`),
     /// so it would be pushed as hex bytes instead of the number asked for.
+    /// F-1743: or a `.bytes` arg is not an even-length hex string.
     InvalidMethodArg,
     NoProviderOrSigner,
     DeployFailed,
@@ -246,6 +248,8 @@ pub const ContractError = error{
     /// state continuations, or a missing continuation script (finding G1). The
     /// SDK fails closed rather than silently dropping outputs and stranding the
     /// funds (the built tx would mismatch the covenant's hashOutputs).
+    /// F-0456: also returned when a method emits two or more state
+    /// continuations and `options.outputs` does not describe them.
     RawOutputLayoutUnsupported,
     /// A call supplies BOTH `options.terminal_outputs` and
     /// `options.additional_contract_inputs` (N-271). The terminal builder
@@ -263,6 +267,10 @@ pub const ContractError = error{
     /// resulting tx would be invalid (or, before this fix, silently drop
     /// the extra UTXOs while reporting success). Fail closed instead.
     AdditionalContractInputsUnsupported,
+    /// F-0262: a method of a contract without mutable state takes a change
+    /// param (`_changePKH` / `_changeAmount`), which it does when it emits an
+    /// output of its own. No SDK builds a valid spend of that shape.
+    StatelessChangeParamsUnsupported,
     /// D25: `options.additional_contract_inputs` on a method whose covenant
     /// commits under a SIGHASH_SINGLE base (the default for a contract whose
     /// continuation methods are all mutate-only). SINGLE commits each input
@@ -270,9 +278,28 @@ pub const ContractError = error{
     /// be spent into one continuation; the TS text is in
     /// `sdk_errors.lastSingleMergeMessage()`.
     SingleContinuationMergeUnsupported,
+    /// F-0204: the method checks its Sig (or SigHashPreimage) params against
+    /// more than one part of the locking script, so no single digest covers
+    /// them; the text is in `sdk_errors.lastScriptCodeMessage()`.
+    NoSingleScriptCode,
+    /// F-0204: the artifact's `scriptCodeParams` names an OP_CODESEPARATOR the
+    /// script does not have; same text side channel.
+    CodeSeparatorNotFound,
     /// N-426: `options.change_address` is not the P2PKH address of the key the
     /// covenant's `_changePKH` enforces (see `sdk_errors.ChangeAddressError`).
     ChangeAddressMismatch,
+    /// F-0072: `options.funding_signer` is set without
+    /// `options.change_address`. The funding signer's coins pay for the
+    /// transaction, so the caller must name the address that gets the change.
+    FundingSignerNeedsChangeAddress,
+    /// F-0071: a call with `options.terminal_outputs` has no change output, so
+    /// all input value above the outputs is miner fee, and that fee is above
+    /// `sdk_call.terminalFeeBound`. Add an output for the surplus, use smaller
+    /// fee or funding coins, or set `options.allow_high_fee`. The numbers are in
+    /// `sdk_errors.last_terminal_fee_error`.
+    TerminalFeeTooHigh,
+    /// F-1743: a `finalizeCall` signature is not an even-length hex string.
+    SignatureNotHex,
     /// finalizeCallWithLateArgs: the index names no user-visible argument.
     LateArgIndexOutOfRange,
     /// finalizeCallWithLateArgs: the index names a Sig or SigHashPreimage
@@ -291,11 +318,97 @@ pub const ContractError = error{
     /// finalizeCallWithLateArgs: two entries name the same index.
     LateArgDuplicateIndex,
     /// A stateful `prepareCall` whose method, per the artifact's ANF, emits
-    /// data outputs or raw outputs. prepareCall cannot yet carry them into the
+    /// data outputs, raw outputs or two or more state continuations.
+    /// prepareCall cannot yet carry them into the
     /// prepared tx, and a tx without them fails the covenant's hashOutputs
     /// check, so it is refused rather than built. Use `call` for such methods.
     PrepareCallExtraOutputsUnsupported,
+    /// F-1345: `options.outputs`, `options.new_state` or `options.satoshis` on
+    /// a terminal stateful method. They describe a continuation output, which
+    /// such a method does not have. Pass `terminal_outputs` to choose the
+    /// outputs, or omit it to return the contract value as change.
+    TerminalContinuationOptionsUnsupported,
 };
+
+/// F-1345: a terminal stateful method has no continuation output. Without
+/// `terminal_outputs` the contract value goes back to the caller as change;
+/// re-creating the contract would report e.g. a burn that never happened. An
+/// artifact without the flag keeps the continuation: absent also means "not
+/// terminal".
+fn isTerminalMethod(artifact: *const types.RunarArtifact, method: *const types.ABIMethod) bool {
+    return artifact.state_fields.len > 0 and (method.is_terminal orelse false);
+}
+
+/// F-0072: refuse a `funding_signer` without a `change_address`.
+fn requireChangeAddress(funding_signer: ?signer_mod.Signer, change_address: ?[]const u8) ContractError!void {
+    const address: []const u8 = change_address orelse "";
+    if (funding_signer != null and address.len == 0) return ContractError.FundingSignerNeedsChangeAddress;
+}
+
+/// F-0071: `terminal_outputs` leave no change, so the rest of the inputs is
+/// miner fee. Refuse a fee far above the estimate. `tx_hex` carries the contract
+/// input's unlock and unsigned fee and funding inputs. No-op for other calls.
+fn refuseHighTerminalFee(options: ?types.CallOptions, contract_satoshis: i64, tx_hex: []const u8, fee_rate: i64) ContractError!void {
+    const o = options orelse return;
+    const outputs = o.terminal_outputs orelse return;
+    if (o.allow_high_fee) return;
+    var fee: i128 = contract_satoshis;
+    var unsigned_inputs: usize = 0;
+    if (o.funding_utxos) |coins| for (coins) |coin| {
+        fee += coin.satoshis;
+        unsigned_inputs += 1;
+    };
+    if (o.fee_utxo) |coin| {
+        fee += coin.satoshis;
+        unsigned_inputs += 1;
+    }
+    for (outputs) |output| fee -= output.satoshis;
+    // 41 of the 148 bytes of an unsigned P2PKH input are in the tx.
+    const size_bytes = tx_hex.len / 2 + 107 * unsigned_inputs;
+    const bound = call_mod.terminalFeeBound(size_bytes, fee_rate);
+    if (fee > bound) return errors_mod.raiseTerminalFeeTooHigh(fee, bound, size_bytes);
+}
+
+/// The part of `script_hex` after the OP_CODESEPARATOR at byte `code_sep_idx`
+/// (all of it when null or -1). The script comes from the tracked UTXO, which a
+/// caller or provider can set, so an offset outside it is refused with the error
+/// `call` gives when computeOpPushTx refuses the same offset; slicing panicked.
+fn scriptAfterCodeSep(script_hex: []const u8, code_sep_idx: ?i32) ContractError![]const u8 {
+    const idx = code_sep_idx orelse return script_hex;
+    if (idx < -1) return ContractError.CallFailed;
+    const hex_offset: usize = @intCast((@as(i64, idx) + 1) * 2);
+    if (hex_offset > script_hex.len) return ContractError.CallFailed;
+    return script_hex[hex_offset..];
+}
+
+/// F-0262: whether a call of `method` needs the BIP-143 preimage of the spend.
+/// A StatefulSmartContract checks one at every method entry, mutable state or
+/// not; a SmartContract does when the method declares a SigHashPreimage param.
+fn needsPreimage(artifact: *const types.RunarArtifact, method: *const types.ABIMethod) bool {
+    if (artifact.parentStateful()) return true;
+    for (method.params) |p| {
+        if (std.mem.eql(u8, p.type_name, "SigHashPreimage")) return true;
+    }
+    return false;
+}
+
+/// F-0262: see `StatelessChangeParamsUnsupported`.
+fn refuseStatelessChangeParams(artifact: *const types.RunarArtifact, method: *const types.ABIMethod) ContractError!void {
+    if (artifact.state_fields.len > 0) return;
+    for (method.params) |p| {
+        if (std.mem.eql(u8, p.name, "_changePKH") or std.mem.eql(u8, p.name, "_changeAmount")) {
+            return ContractError.StatelessChangeParamsUnsupported;
+        }
+    }
+}
+
+/// Refuses the options that describe a continuation output (F-1345).
+fn refuseContinuationOptions(options: ?types.CallOptions) ContractError!void {
+    const o = options orelse return;
+    const has_outputs = if (o.outputs) |v| v.len > 0 else false;
+    const has_state = if (o.new_state) |v| v.len > 0 else false;
+    if (has_outputs or has_state or o.satoshis != 0) return ContractError.TerminalContinuationOptionsUnsupported;
+}
 
 /// A `finalizeCallWithLateArgs` late argument: the hex value of user arg
 /// `index`, a byte-string param whose value is only known after signing (for
@@ -319,6 +432,12 @@ fn checkFixedWidthArgs(params: []const types.ABIParam, args: []const types.State
         }
         try state_mod.checkFixedWidthValue(a, p.type_name);
     }
+}
+
+/// Is `a` the `.int = 0` marker that asks for the outpoints of every input?
+fn isAutoPrevouts(p: types.ABIParam, a: types.StateValue) bool {
+    return a == .int and a.int == 0 and std.mem.eql(u8, p.name, AUTO_PREVOUTS_PARAM_NAME) and
+        (std.mem.eql(u8, p.type_name, "ByteString") or std.mem.eql(u8, p.type_name, "Ripemd160"));
 }
 
 /// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
@@ -362,13 +481,25 @@ fn typedArgOk(v: types.StateValue, leaf: []const u8, fixed_array: bool) bool {
     };
 }
 
-/// F-0162: `typedArgOk` over every (param, arg) pair.
+/// F-1743: every `.bytes` in `v` is even-length hex. The arg encoder copies the
+/// text into the script, so anything else gives a transaction that is not hex.
+fn bytesAreHex(v: types.StateValue) bool {
+    return switch (v) {
+        .bytes => |b| script_utils.isHexBytes(b),
+        .array_value => |items| for (items) |i| {
+            if (!bytesAreHex(i)) break false;
+        } else true,
+        else => true,
+    };
+}
+
+/// F-0162, F-1743: `typedArgOk` and `bytesAreHex` over every (param, arg) pair.
 fn typedArgsOk(params: []const types.ABIParam, args: []const types.StateValue) bool {
     const n = @min(params.len, args.len);
     for (params[0..n], args[0..n]) |p, a| {
         const leaf = state_mod.unwrapFixedArrayLeaf(p.type_name);
         const fixed_array = std.mem.startsWith(u8, std.mem.trim(u8, p.type_name, " "), "FixedArray<");
-        if (!typedArgOk(a, leaf, fixed_array)) return false;
+        if (!typedArgOk(a, leaf, fixed_array) or !bytesAreHex(a)) return false;
     }
     return true;
 }
@@ -876,7 +1007,11 @@ pub const RunarContract = struct {
         const prov = provider orelse self.provider orelse return ContractError.NoProviderOrSigner;
         const sign = signer_val orelse self.signer orelse return ContractError.NoProviderOrSigner;
 
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change.
+        try requireChangeAddress(options.funding_signer, options.change_address);
+        const funding_sign = options.funding_signer orelse sign;
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
 
         const change_address = options.change_address orelse address;
@@ -932,7 +1067,6 @@ pub const RunarContract = struct {
         // Sign all P2PKH inputs. Funding inputs are signed by fundingSigner when
         // set (issue #134): the deploy signer may not own the funding coins.
         // Defaults to the connected signer.
-        const funding_sign = options.funding_signer orelse sign;
         var signed_tx = try self.allocator.dupe(u8, deploy_result.tx_hex);
         errdefer self.allocator.free(signed_tx);
 
@@ -986,6 +1120,17 @@ pub const RunarContract = struct {
     /// (`error.ChangeAddressMismatch`, message in `sdk_errors`).
     fn computeChangePkhHex(self: *RunarContract, sign: signer_mod.Signer, options: ?types.CallOptions) ![]u8 {
         const explicit_pub: ?[]const u8 = if (options) |o| o.change_pub_key else null;
+        // F-0072: with a funding_signer the caller named who gets the change, and
+        // the covenant pays it to that pubkey hash (76a914<pkh>88ac).
+        if (options) |o| if (o.funding_signer != null and explicit_pub == null) {
+            const named: []const u8 = o.change_address orelse "";
+            if (named.len > 0) {
+                const script = try deploy_mod.buildP2PKHScript(self.allocator, named);
+                defer self.allocator.free(script);
+                if (script.len != 50) return ContractError.CallFailed;
+                return self.allocator.dupe(u8, script[6..46]);
+            }
+        };
         const pub_key_hex: []const u8 = if (explicit_pub) |e| try self.allocator.dupe(u8, e) else try sign.getPublicKey(self.allocator);
         defer self.allocator.free(pub_key_hex);
         const pub_key_bytes = try state_mod.hexToBytes(self.allocator, pub_key_hex);
@@ -1048,7 +1193,6 @@ pub const RunarContract = struct {
 
         // Resolve method
         const method = self.findMethod(method_name) orelse return ContractError.MethodNotFound;
-        _ = method;
 
         const is_stateful = self.artifact.state_fields.len > 0;
         // parent_stateful gates the issue-#42/#44 terminal sighash subscript
@@ -1059,6 +1203,10 @@ pub const RunarContract = struct {
         // exclusively drives state-continuation output construction (a
         // zero-mutable contract has no state to continue).
         const parent_stateful = self.artifact.parentStateful();
+        // F-0262: the OP_PUSH_TX path below is also the one that fills a
+        // stateless method's SigHashPreimage param.
+        const needs_preimage = needsPreimage(self.artifact, method);
+        if (needs_preimage) try refuseStatelessChangeParams(self.artifact, method);
 
         // Determine method index for method selector
         const public_methods = try self.getPublicMethods();
@@ -1090,6 +1238,8 @@ pub const RunarContract = struct {
         // N-038: "has a continuation" for the state auto-compute below. A
         // SIGHASH_SINGLE method continues without a _changePKH param.
         const has_continuation = abi_method.hasContinuation();
+        const is_terminal_method = isTerminalMethod(self.artifact, abi_method);
+        if (is_terminal_method) try refuseContinuationOptions(options);
 
         // Drop auto-injected continuation params AND intent-intrinsic
         // witness params (`_prevOutScript_<i>`, `_serialisedOutputs`) from
@@ -1180,6 +1330,8 @@ pub const RunarContract = struct {
             resolved_filled = i + 1;
         }
 
+        try self.refuseUnsignable(method, sig_indices.items, needs_preimage);
+
         // Soft heuristic (issue #106): warn only for likely OR-CHECKSIG, not
         // genuine multi-sig. Two or more AUTO-signed Sig slots on an OR-CHECKSIG
         // method means every branch gets a real signature, and the branch that
@@ -1195,7 +1347,11 @@ pub const RunarContract = struct {
             );
         }
 
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if (options) |o| if (o.terminal_outputs == null) try requireChangeAddress(o.funding_signer, o.change_address);
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
         const change_address = if (options) |o| (o.change_address orelse address) else address;
 
@@ -1338,10 +1494,11 @@ pub const RunarContract = struct {
         // needs op_push_tx + the issue-#44 subscript trim) but produces NO
         // state-continuation output — it spends fully, exactly like a terminal
         // call. Fold it into the terminal-suppression logic below.
-        const no_state_continuation = parent_stateful and !is_stateful;
+        // F-0262: so does a stateless method that takes a SigHashPreimage.
+        const no_state_continuation = needs_preimage and !is_stateful;
         const suppress_continuation = is_terminal_call or no_state_continuation;
 
-        if (is_stateful and !is_terminal_call) {
+        if (is_stateful and !is_terminal_call and !is_terminal_method) {
             new_satoshis = contract_utxo.satoshis;
             if (options) |o| {
                 if (o.satoshis > 0) new_satoshis = o.satoshis;
@@ -1362,9 +1519,10 @@ pub const RunarContract = struct {
             //     and the on-chain hashOutputs equality check would fail.
             //   - no explicit state: auto-compute both from ANF.
             const has_explicit_state = if (options) |o| o.new_state != null else false;
+            const spend = SpendContext.init(contract_utxo.satoshis, new_satoshis, options);
             if (has_multi_output) {
                 if (has_continuation and self.artifact.anf_json != null) {
-                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs);
+                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs, spend);
                 }
                 const code_part = try self.getCodePartHex();
                 defer self.allocator.free(code_part);
@@ -1398,7 +1556,7 @@ pub const RunarContract = struct {
                 // tx builder via stateful_contract_outputs below.
             } else if (has_explicit_state) {
                 if (has_continuation and self.artifact.anf_json != null) {
-                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs);
+                    anf_data_outputs = try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &anf_ordered_outputs, spend);
                 }
                 const ns = options.?.new_state.?;
                 // D25: see `boundState`.
@@ -1409,12 +1567,7 @@ pub const RunarContract = struct {
                 new_locking_script = try self.getLockingScript();
             } else if (has_continuation and self.artifact.anf_json != null) {
                 // Auto-compute new state + data outputs from ANF IR
-                anf_data_outputs = try self.autoComputeState(method_name, user_params, resolved_args, &anf_ordered_outputs, .{
-                    .input_amount = contract_utxo.satoshis,
-                    .new_amount = new_satoshis,
-                    .locktime = if (options) |o| (o.locktime orelse 0) else 0,
-                    .sequence = if (options) |o| o.sequence else null,
-                });
+                anf_data_outputs = try self.autoComputeState(method_name, user_params, resolved_args, &anf_ordered_outputs, spend);
                 new_locking_script = try self.getLockingScript();
             } else {
                 new_locking_script = try self.getLockingScript();
@@ -1504,6 +1657,11 @@ pub const RunarContract = struct {
                     }
                 }
                 has_raw_ordered = true;
+            } else if (state_count >= 2 and !has_multi_output) {
+                // F-0456: only one continuation would be built, but the covenant
+                // commits to every `addOutput`. Pass `options.outputs` with one
+                // entry per addOutput, in source order.
+                return ContractError.RawOutputLayoutUnsupported;
             }
         }
 
@@ -1519,7 +1677,7 @@ pub const RunarContract = struct {
         var method_selector_hex: ?[]u8 = null;
         defer if (method_selector_hex) |ms| self.allocator.free(ms);
 
-        if (is_stateful and public_methods.len > 1) {
+        if (needs_preimage and public_methods.len > 1) {
             method_selector_hex = try state_mod.encodeScriptNumber(self.allocator, @intCast(method_index));
         }
 
@@ -1685,6 +1843,10 @@ pub const RunarContract = struct {
                 new_locking_script.len / 2
             else if (has_multi_output and multi_outputs_hex.items.len > 0)
                 multi_outputs_hex.items[0].script.len / 2
+            else if (is_terminal_method or no_state_continuation)
+                // No continuation, but the unlock still carries a preimage (and
+                // maybe codePart) as long as the spent script (F-1345).
+                contract_utxo.script.len / 2
             else
                 0;
 
@@ -1701,8 +1863,9 @@ pub const RunarContract = struct {
             const num_contract_inputs: usize = 1 + extra_contract_utxos.len;
             const per_contract_input_overhead: i64 = 2 * @as(i64, @intCast(funding_lock_len)) + 512;
             var contract_input_bytes: i64 = @as(i64, @intCast(num_contract_inputs)) * per_contract_input_overhead;
-            if (parent_stateful) {
+            if (needs_preimage) {
                 const su = try self.buildStatefulUnlockScript(
+                    abi_method,
                     "00" ** 72, resolved_args, method_uses_code_part, change_pkh_hex,
                     0, needs_new_amount, new_satoshis, "00" ** 181, method_selector_hex, witness_hex,
                 );
@@ -1710,6 +1873,7 @@ pub const RunarContract = struct {
                 self.allocator.free(su);
                 for (extra_resolved_args) |earg| {
                     const eu = try self.buildStatefulUnlockScript(
+                        abi_method,
                         "00" ** 72, earg, method_uses_code_part, change_pkh_hex,
                         0, needs_new_amount, new_satoshis, "00" ** 181, method_selector_hex, witness_hex,
                     );
@@ -1772,11 +1936,11 @@ pub const RunarContract = struct {
         // ---------------------------------------------------------------
         // Stateless path
         // ---------------------------------------------------------------
-        // Gated on parent_stateful (NOT is_stateful): a StatefulSmartContract
+        // Gated on needs_preimage (NOT is_stateful): a StatefulSmartContract
         // with zero mutable fields routes through the OP_PUSH_TX stateful path
         // below so its auto-injected checkPreimage gets a preimage AND its user
         // checkSig is signed over the trimmed subscript (issue #44).
-        if (!parent_stateful) {
+        if (!needs_preimage) {
             // F-0642: this path never substitutes the real prevouts, so an
             // auto-resolved `allPrevouts` would be broadcast as its zero
             // placeholder. Refuse it rather than send bytes that cannot be the
@@ -1813,6 +1977,7 @@ pub const RunarContract = struct {
                 stateless_build_opts_ptr,
             ) catch return ContractError.CallFailed;
             defer call_result.deinit(self.allocator);
+            try refuseHighTerminalFee(options, contract_utxo.satoshis, call_result.tx_hex, fee_rate);
 
             // Sign P2PKH funding inputs
             var signed_tx = try self.allocator.dupe(u8, call_result.tx_hex);
@@ -1842,7 +2007,8 @@ pub const RunarContract = struct {
 
             // Now sign the contract input's Sig params
             for (sig_indices.items) |idx| {
-                const real_sig = try sign.sign(self.allocator, signed_tx, 0, contract_utxo.script, contract_utxo.satoshis, null);
+                const sig_subscript = try self.userSigSubscript(method, sig_indices.items, idx, contract_utxo.script, contract_utxo.script);
+                const real_sig = try sign.sign(self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis, null);
                 defer self.allocator.free(real_sig);
                 // F-0021: allocate the replacement BEFORE releasing the old value; a
                 // failed allocation after the release left a freed pointer in the
@@ -1882,6 +2048,7 @@ pub const RunarContract = struct {
 
         // First pass: build with placeholder unlocking script
         const placeholder_unlock = try self.buildStatefulUnlockScript(
+            abi_method,
             "00" ** 72, // placeholder sig
             resolved_args,
             method_uses_code_part,
@@ -1907,6 +2074,7 @@ pub const RunarContract = struct {
         }
         for (extra_resolved_args) |earg| {
             const u = try self.buildStatefulUnlockScript(
+                abi_method,
                 "00" ** 72,
                 earg,
                 method_uses_code_part,
@@ -1958,9 +2126,9 @@ pub const RunarContract = struct {
         // contract_outputs (raw_ordered_hex), so the single new_locking_script
         // slot must be empty to avoid double-emitting it (finding G1).
         const stateful_new_locking_script: []const u8 =
-            if (suppress_continuation or has_multi_output or has_raw_ordered) "" else new_locking_script;
+            if (suppress_continuation or is_terminal_method or has_multi_output or has_raw_ordered) "" else new_locking_script;
         const stateful_new_satoshis: i64 =
-            if (suppress_continuation or has_multi_output or has_raw_ordered) 0 else new_satoshis;
+            if (suppress_continuation or is_terminal_method or has_multi_output or has_raw_ordered) 0 else new_satoshis;
 
         const build_opts: call_mod.CallBuildOptions = .{
             .contract_outputs = stateful_contract_outputs,
@@ -2034,6 +2202,7 @@ pub const RunarContract = struct {
 
         // Build first real unlocking script
         const first_unlock = try self.buildStatefulUnlockScript(
+            abi_method,
             ptx_result.sig_hex,
             resolved_args,
             method_uses_code_part,
@@ -2052,6 +2221,7 @@ pub const RunarContract = struct {
         // prepareCall does. Keeping the zero-preimage placeholder here under-
         // sized each extra input by (real preimage - 181) bytes.
         const extra_unlock_ctx: ExtraUnlockCtx = .{
+            .abi_method = abi_method,
             .options = options,
             .resolved_args = resolved_args,
             .user_params = user_params,
@@ -2109,6 +2279,15 @@ pub const RunarContract = struct {
         }
 
         self.allocator.free(first_unlock);
+        if ((is_terminal_method or no_state_continuation) and !is_terminal_call and change_amount <= 0 and data_outputs_hex.items.len == 0) {
+            // F-1345: with no change the tx would have no output at all.
+            ptx_result.deinit(self.allocator);
+            return ContractError.InsufficientFunds;
+        }
+        refuseHighTerminalFee(options, contract_utxo.satoshis, signed_tx, fee_rate) catch |err| {
+            ptx_result.deinit(self.allocator);
+            return err;
+        };
 
         // Re-sign P2PKH funding inputs. Input layout in the tx:
         //   0:                       primary contract input
@@ -2155,14 +2334,17 @@ pub const RunarContract = struct {
         // the placeholder-sized tx, and the slightly smaller real sig just means
         // a marginally higher miner fee. This matches the Python/Go SDK approach.
         if (sig_indices.items.len > 0) {
-            var sig_subscript = contract_utxo.script;
-            if (code_sep_idx) |cs| {
+            // F-0204: without scriptCodeParams a stateless contract's own
+            // checkSig is signed over the whole script.
+            var legacy_subscript = contract_utxo.script;
+            if (if (parent_stateful) code_sep_idx else null) |cs| {
                 const hex_offset: usize = @intCast((@as(usize, @intCast(cs)) + 1) * 2);
-                if (hex_offset <= sig_subscript.len) {
-                    sig_subscript = sig_subscript[hex_offset..];
+                if (hex_offset <= legacy_subscript.len) {
+                    legacy_subscript = legacy_subscript[hex_offset..];
                 }
             }
             for (sig_indices.items) |idx| {
+                const sig_subscript = try self.userSigSubscript(method, sig_indices.items, idx, contract_utxo.script, legacy_subscript);
                 const real_sig = try sign.sign(self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis, null);
                 resolved_args[idx].deinit(self.allocator);
                 resolved_args[idx] = .{ .bytes = real_sig };
@@ -2189,6 +2371,7 @@ pub const RunarContract = struct {
 
         // Build final unlocking script
         const final_unlock = try self.buildStatefulUnlockScript(
+            abi_method,
             ptx_result.sig_hex,
             resolved_args,
             method_uses_code_part,
@@ -2251,7 +2434,7 @@ pub const RunarContract = struct {
         // fully spent (no continuation) — drop the current UTXO. For
         // non-terminal stateful calls, the continuation lives at output 0
         // of the broadcast tx.
-        if (suppress_continuation) {
+        if (suppress_continuation or is_terminal_method) {
             // Terminal call or zero-mutable stateful spend: fully spent, no
             // continuation UTXO to track.
             if (self.current_utxo) |*old| {
@@ -2284,7 +2467,9 @@ pub const RunarContract = struct {
                 .txid = txid,
                 .output_index = 0,
                 .satoshis = new_satoshis,
-                .script = new_locking_script,
+                // F-0448: with `options.outputs`, `new_locking_script` is empty
+                // and output 0 is the first spec's script.
+                .script = if (has_multi_output) multi_outputs_hex.items[0].script else new_locking_script,
             });
         }
 
@@ -2342,12 +2527,12 @@ pub const RunarContract = struct {
             try errors_mod.assertScriptHexUnderLimit(contract_utxo.script, errors_mod.MAX_SCRIPT_BYTES, ctx);
         }
 
-        const is_stateful = self.artifact.state_fields.len > 0;
-        if (is_stateful) {
+        const abi_method = self.findMethod(method_name) orelse return ContractError.MethodNotFound;
+        if (needsPreimage(self.artifact, abi_method)) {
+            try refuseStatelessChangeParams(self.artifact, abi_method);
             return self.prepareCallStateful(method_name, args, prov, sign, options);
         }
 
-        const abi_method = self.findMethod(method_name) orelse return ContractError.MethodNotFound;
         // N-412: pre-resolve the intent-witness pushes (WitnessValueMissing if
         // a `_prevOutScript_<i>` / `_serialisedOutputs` value was not set);
         // they go after the args, before the selector, and ride on the
@@ -2356,7 +2541,7 @@ pub const RunarContract = struct {
         defer self.allocator.free(witness_hex);
         // N-149: same user-arg filter as call() (shared `isSdkSuppliedParam`,
         // is_stateful == false on this path): intent-witness params are
-        // SDK-supplied; SigHashPreimage is a user arg on a stateless contract.
+        // SDK-supplied. A method that takes a SigHashPreimage left above.
         var user_param_count: usize = 0;
         for (abi_method.params) |p| {
             if (!types.isSdkSuppliedParam(p, false)) user_param_count += 1;
@@ -2377,6 +2562,10 @@ pub const RunarContract = struct {
         try checkFixedWidthArgs(stateless_user_params, args);
         // F-0162: numeric / boolean args take native values.
         if (!typedArgsOk(stateless_user_params, args)) return ContractError.InvalidMethodArg;
+        // F-0991: as in call() (F-0642), a stateless method gets no outpoints.
+        for (stateless_user_params, args) |p, a| {
+            if (isAutoPrevouts(p, a)) return ContractError.InvalidMethodArg;
+        }
 
         // ---- Resolve user args ------------------------------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2402,9 +2591,14 @@ pub const RunarContract = struct {
             }
             resolved_filled = i + 1;
         }
+        try self.refuseUnsignable(abi_method, sig_idx_list.items, false);
 
         // ---- Funding UTXOs + change address -----------------------------
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if (options) |o| if (o.terminal_outputs == null) try requireChangeAddress(o.funding_signer, o.change_address);
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
         const change_address = if (options) |o| (o.change_address orelse address) else address;
 
@@ -2421,16 +2615,11 @@ pub const RunarContract = struct {
             }
         }
         // N-276 (port of N-227 Part 2 / N-258): this branch is prepareCall's
-        // entire non-stateful path (entered whenever is_stateful is false --
-        // the dispatch to prepareCallStateful above only catches real
-        // StatefulSmartContracts). It has NO per-input unlock builder for
-        // ANY non-stateful shape (plain SmartContract or zero-mutable-field
-        // StatefulSmartContract): it never reads
-        // options.additional_contract_inputs outside the terminal check
-        // above. Unlike call() (which threads extras for the zero-mutable
-        // case via its own `!parent_stateful` gate), there is no
-        // "legitimate" merge path here to preserve, so this refusal is
-        // unconditional within this branch.
+        // path for a method that needs no preimage (the dispatch to
+        // prepareCallStateful above takes the rest). It has NO per-input
+        // unlock builder: it never reads options.additional_contract_inputs
+        // outside the terminal check above, so this refusal is unconditional
+        // within this branch.
         if (options) |o| {
             if (o.additional_contract_inputs) |aci| {
                 if (aci.len > 0) return ContractError.AdditionalContractInputsUnsupported;
@@ -2516,6 +2705,7 @@ pub const RunarContract = struct {
             stateless_build_opts_ptr,
         ) catch return ContractError.CallFailed;
         defer call_result.deinit(self.allocator);
+        try refuseHighTerminalFee(options, contract_utxo.satoshis, call_result.tx_hex, fee_rate);
 
         // ---- Sign P2PKH funding inputs (so external signer only owns Sig) ----
         var signed_tx = try self.allocator.dupe(u8, call_result.tx_hex);
@@ -2546,8 +2736,8 @@ pub const RunarContract = struct {
         // ---- Compute BIP-143 sighash for input 0 ------------------------
         // BIP-143 is invariant under scriptSig contents (it hashes the
         // *subscript* — the locking script of the input being signed —
-        // not the unlocking script). Every Sig placeholder in the same
-        // input therefore needs the same sighash, so we compute it once.
+        // not the unlocking script). The sighashes differ only when the Sigs
+        // cover different parts of the script (F-0204).
         var sighashes = try self.allocator.alloc([]const u8, sig_idx_list.items.len);
         var sighashes_filled: usize = 0;
         errdefer {
@@ -2556,15 +2746,13 @@ pub const RunarContract = struct {
             if (sighashes.len > 0) self.allocator.free(sighashes);
         }
 
-        if (sig_idx_list.items.len > 0) {
-            const sh_hex = try computeBip143Sighash(
-                self.allocator, signed_tx, 0, contract_utxo.script, contract_utxo.satoshis,
+        for (sig_idx_list.items, 0..) |idx, i| {
+            sighashes[i] = try computeBip143Sighash(
+                self.allocator, signed_tx, 0,
+                try self.userSigSubscript(abi_method, sig_idx_list.items, idx, contract_utxo.script, contract_utxo.script),
+                contract_utxo.satoshis,
             );
-            defer self.allocator.free(sh_hex);
-            for (sighashes, 0..) |_, i| {
-                sighashes[i] = try self.allocator.dupe(u8, sh_hex);
-                sighashes_filled = i + 1;
-            }
+            sighashes_filled = i + 1;
         }
 
         const sig_indices_owned = try self.allocator.dupe(usize, sig_idx_list.items);
@@ -2595,8 +2783,9 @@ pub const RunarContract = struct {
     /// The post-call state: an explicit `options.new_state` wins; otherwise,
     /// as in `call()` and every other SDK's prepareCall, it is derived from the
     /// artifact's ANF (`anfJson`). Without either the state is left as it is,
-    /// as the other SDKs do. A method whose ANF emits data or raw outputs is
-    /// refused (PrepareCallExtraOutputsUnsupported): prepare cannot carry them.
+    /// as the other SDKs do. A method whose ANF emits data or raw outputs, and
+    /// `options.outputs` / `options.data_outputs`, are refused
+    /// (PrepareCallExtraOutputsUnsupported): prepare cannot carry them.
     fn prepareCallStateful(
         self: *RunarContract,
         method_name: []const u8,
@@ -2606,6 +2795,10 @@ pub const RunarContract = struct {
         options: ?types.CallOptions,
     ) !types.PreparedCall {
         const contract_utxo = self.current_utxo.?;
+        // F-0262: false for a StatefulSmartContract without mutable state and
+        // for a stateless method that takes a SigHashPreimage. Neither has a
+        // continuation output.
+        const is_stateful = self.artifact.state_fields.len > 0;
         // Funding (and terminal fee) inputs are signed by fundingSigner when set
         // (issue #134); the method's own Sig args stay with the connected signer.
         const funding_sign = if (options) |o| (o.funding_signer orelse sign) else sign;
@@ -2634,17 +2827,18 @@ pub const RunarContract = struct {
         }
         // _codePart prefix decision (issue #100); see other call site.
         const method_uses_code_part = abi_method.uses_code_part orelse needs_change;
+        const is_terminal_method = isTerminalMethod(self.artifact, abi_method);
+        if (is_terminal_method) try refuseContinuationOptions(options);
 
         // ---- Filter user params ------------------------------------------
         // Drop auto-injected continuation params AND intent-intrinsic
         // witness params (`_prevOutScript_<i>`, `_serialisedOutputs`) from
         // the user-facing arg count check. Witness values come from
         // setPrevOutScript / setSerialisedOutputs, not the args slice.
-        // Shared with call() and the typed-wrapper codegen (N-149); this
-        // path is only entered for stateful contracts.
+        // Shared with call() and the typed-wrapper codegen (N-149).
         var user_param_count: usize = 0;
         for (abi_method.params) |p| {
-            if (!types.isSdkSuppliedParam(p, true)) user_param_count += 1;
+            if (!types.isSdkSuppliedParam(p, is_stateful)) user_param_count += 1;
         }
         if (args.len != user_param_count) return ContractError.ArgCountMismatch;
 
@@ -2653,7 +2847,7 @@ pub const RunarContract = struct {
         {
             var idx: usize = 0;
             for (abi_method.params) |p| {
-                if (!types.isSdkSuppliedParam(p, true)) {
+                if (!types.isSdkSuppliedParam(p, is_stateful)) {
                     user_params[idx] = p;
                     idx += 1;
                 }
@@ -2677,6 +2871,10 @@ pub const RunarContract = struct {
         var sig_idx_list: std.ArrayListUnmanaged(usize) = .empty;
         defer sig_idx_list.deinit(self.allocator);
 
+        // F-0991: until the inputs are chosen, `allPrevouts` holds zeros for
+        // this input, every additional contract input and one funding input.
+        const n_extra_inputs = if (options) |o| (if (o.additional_contract_inputs) |aci| aci.len else 0) else 0;
+
         for (args, 0..) |arg, i| {
             const param_type = user_params[i].type_name;
             if (std.mem.eql(u8, param_type, "Sig") and arg == .int and arg.int == 0) {
@@ -2684,14 +2882,23 @@ pub const RunarContract = struct {
                 resolved_args[i] = .{ .bytes = try self.allocator.dupe(u8, "00" ** 72) };
             } else if (std.mem.eql(u8, param_type, "PubKey") and arg == .int and arg.int == 0) {
                 resolved_args[i] = .{ .bytes = try sign.getPublicKey(self.allocator) };
+            } else if (isAutoPrevouts(user_params[i], arg)) {
+                const zeros = try self.allocator.alloc(u8, 36 * 2 * (1 + n_extra_inputs + 1));
+                @memset(zeros, '0');
+                resolved_args[i] = .{ .bytes = zeros };
             } else {
                 resolved_args[i] = try arg.clone(self.allocator);
             }
             resolved_filled = i + 1;
         }
+        try self.refuseUnsignable(abi_method, sig_idx_list.items, true);
 
         // ---- Funding UTXOs + change address ------------------------------
-        const address = try sign.getAddress(self.allocator);
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if (options) |o| if (o.terminal_outputs == null) try requireChangeAddress(o.funding_signer, o.change_address);
+        const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
         const change_address = if (options) |o| (o.change_address orelse address) else address;
 
@@ -2699,6 +2906,15 @@ pub const RunarContract = struct {
         // supplies `terminal_outputs`, the prepared tx has no continuation
         // and no change; funding inputs come from `funding_utxos`.
         const is_terminal_call = if (options) |o| o.terminal_outputs != null else false;
+        // F-0991: the prepared tx cannot carry these outputs. They used to be
+        // left out with no error.
+        if (is_stateful and !is_terminal_call) {
+            if (options) |o| {
+                const has_outputs = if (o.outputs) |v| v.len > 0 else false;
+                const has_data_outputs = if (o.data_outputs) |v| v.len > 0 else false;
+                if (has_outputs or has_data_outputs) return ContractError.PrepareCallExtraOutputsUnsupported;
+            }
+        }
         // N-271: see the identical guard in `call()` -- this builder also
         // lays out exactly one contract input for a terminal call.
         if (is_terminal_call) {
@@ -2717,6 +2933,10 @@ pub const RunarContract = struct {
         // valid when finalizeCall swaps input 0's placeholder for the real Sig.
         const extra_contract_utxos: []const types.UTXO =
             if (options) |o| (if (o.additional_contract_inputs) |aci| aci else &.{}) else &.{};
+        // N-276: no prepareCall merge for a contract without mutable state.
+        if (!is_stateful and extra_contract_utxos.len > 0) {
+            return ContractError.AdditionalContractInputsUnsupported;
+        }
         // D25: see `refuseSingleMerge`.
         try self.refuseSingleMerge(method_name, extra_contract_utxos.len);
         // Per-input arg overrides (additional_contract_input_args) are not
@@ -2784,21 +3004,15 @@ pub const RunarContract = struct {
             state_before = null;
         }
         var new_satoshis: i64 = contract_utxo.satoshis;
-        if (options) |o| {
-            if (o.satoshis > 0) new_satoshis = o.satoshis;
-            if (o.new_state) |ns| {
-                // D25: see `boundState`.
-                const vals = try self.boundState(ns, contract_utxo);
-                for (self.state) |*s| s.deinit(self.allocator);
-                if (self.state.len > 0) self.allocator.free(self.state);
-                self.state = vals;
-            }
-        }
+        const explicit_satoshis = if (options) |o| o.satoshis > 0 else false;
+        if (explicit_satoshis) new_satoshis = options.?.satoshis;
+        const explicit_state = if (options) |o| (if (is_stateful) o.new_state else null) else null;
         // No explicit state: derive it from the ANF, as call() and every other
         // SDK's prepareCall do. Errors from the interpreter propagate (fail
         // closed); the errdefer above restores the starting state.
-        const has_explicit_state = if (options) |o| o.new_state != null else false;
-        if (!has_explicit_state and !is_terminal_call and abi_method.hasContinuation() and self.artifact.anf_json != null) {
+        // F-0991: with an explicit state the ANF still runs, as in call(), for
+        // the outputs the method emits.
+        if (is_stateful and !is_terminal_call and abi_method.hasContinuation() and self.artifact.anf_json != null) {
             var ordered: std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry) = .empty;
             defer {
                 for (ordered.items) |out| {
@@ -2806,12 +3020,11 @@ pub const RunarContract = struct {
                 }
                 ordered.deinit(self.allocator);
             }
-            const data_outs = try self.autoComputeState(method_name, user_params, resolved_args, &ordered, .{
-                .input_amount = contract_utxo.satoshis,
-                .new_amount = new_satoshis,
-                .locktime = if (options) |o| (o.locktime orelse 0) else 0,
-                .sequence = if (options) |o| o.sequence else null,
-            });
+            const spend = SpendContext.init(contract_utxo.satoshis, new_satoshis, options);
+            const data_outs = if (explicit_state != null)
+                try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &ordered, spend)
+            else
+                try self.autoComputeState(method_name, user_params, resolved_args, &ordered, spend);
             defer {
                 for (data_outs) |d| self.allocator.free(d.script);
                 if (data_outs.len > 0) self.allocator.free(data_outs);
@@ -2820,16 +3033,27 @@ pub const RunarContract = struct {
             for (ordered.items) |out| {
                 if (out.kind == .raw) has_raw = true;
             }
-            if (data_outs.len > 0 or has_raw) return ContractError.PrepareCallExtraOutputsUnsupported;
+            // F-0456: nor can it carry a second state continuation.
+            if (data_outs.len > 0 or has_raw or ordered.items.len >= 2) return ContractError.PrepareCallExtraOutputsUnsupported;
+            // F-0991: the covenant commits to the amount of `addOutput(N, ...)`.
+            if (!explicit_satoshis and ordered.items.len == 1) new_satoshis = ordered.items[0].satoshis;
+        }
+        if (explicit_state) |ns| {
+            // D25: see `boundState`.
+            const vals = try self.boundState(ns, contract_utxo);
+            for (self.state) |*s| s.deinit(self.allocator);
+            if (self.state.len > 0) self.allocator.free(self.state);
+            self.state = vals;
         }
 
         // Continuation locking script — empty for terminal calls.
-        const new_locking_script: []u8 = if (is_terminal_call)
+        const no_continuation = is_terminal_call or is_terminal_method or !is_stateful;
+        const new_locking_script: []u8 = if (no_continuation)
             try self.allocator.alloc(u8, 0)
         else
             try self.getLockingScript();
         errdefer self.allocator.free(new_locking_script);
-        const stateful_new_satoshis: i64 = if (is_terminal_call) 0 else new_satoshis;
+        const stateful_new_satoshis: i64 = if (no_continuation) 0 else new_satoshis;
         const stateful_change_address: ?[]const u8 =
             if (is_terminal_call) null else change_address;
 
@@ -2864,6 +3088,7 @@ pub const RunarContract = struct {
         const method_selector_opt: ?[]const u8 = if (method_selector_buf.len > 0) method_selector_buf else null;
 
         const placeholder_unlock = try self.buildStatefulUnlockScript(
+            abi_method,
             "00" ** 72, resolved_args,
             method_uses_code_part, change_pkh_opt, 0,
             needs_new_amount, new_satoshis,
@@ -2882,6 +3107,7 @@ pub const RunarContract = struct {
         }
         for (extra_contract_utxos) |_| {
             const u = try self.buildStatefulUnlockScript(
+                abi_method,
                 "00" ** 72, resolved_args,
                 method_uses_code_part, change_pkh_opt, 0,
                 needs_new_amount, new_satoshis,
@@ -2918,7 +3144,13 @@ pub const RunarContract = struct {
         // blind to, plus the 2*fundingLockLen + 512 per-input overhead. N-286:
         // every additional contract input counts too, as in call().
         {
-            const funding_lock_len: usize = if (new_locking_script.len > 0) new_locking_script.len / 2 else 0;
+            const funding_lock_len: usize = if (new_locking_script.len > 0)
+                new_locking_script.len / 2
+            else if (is_terminal_method or !is_stateful)
+                // See `call()`: sized from the spent script (F-1345).
+                contract_utxo.script.len / 2
+            else
+                0;
             const per_contract_input_overhead: i64 = 2 * @as(i64, @intCast(funding_lock_len)) + 512;
             var contract_input_bytes: i64 =
                 contractInputSerializedBytes(placeholder_unlock.len) + per_contract_input_overhead;
@@ -2952,6 +3184,17 @@ pub const RunarContract = struct {
         var signed_tx = try self.allocator.dupe(u8, call_result.tx_hex);
         errdefer self.allocator.free(signed_tx);
 
+        // F-0991: the inputs are final now, so put the real outpoints in place.
+        // The rebuild below then pays for their real length, the additional
+        // contract inputs copy them, and finalizeCall gets them in
+        // `PreparedCall.resolved_args`.
+        for (user_params, args, resolved_args) |p, arg, *resolved| {
+            if (!isAutoPrevouts(p, arg)) continue;
+            const outpoints = try extractAllPrevoutsHex(self.allocator, signed_tx);
+            resolved.deinit(self.allocator);
+            resolved.* = .{ .bytes = outpoints };
+        }
+
         try signFundingInputs(self, &signed_tx, funding_sign, additional_utxos.items, 1 + extra_contract_utxos.len, call_result.input_count);
 
         // Issue #123: build the preimage under the method's declared @sighash
@@ -2969,6 +3212,7 @@ pub const RunarContract = struct {
         // fee/change is sized from real bytes on every contract input (N-293,
         // same order as call() and TS).
         const extra_unlock_ctx: ExtraUnlockCtx = .{
+            .abi_method = abi_method,
             .options = options,
             .resolved_args = resolved_args,
             .user_params = user_params,
@@ -2996,6 +3240,7 @@ pub const RunarContract = struct {
         // ---- Pass 2: rebuild with real preimage + real change_amount -----
         {
             const first_unlock = try self.buildStatefulUnlockScript(
+                abi_method,
                 ptx_result.sig_hex, resolved_args,
                 method_uses_code_part, change_pkh_opt, change_amount,
                 needs_new_amount, new_satoshis,
@@ -3028,6 +3273,15 @@ pub const RunarContract = struct {
             rebuild_result.deinit(self.allocator);
             self.allocator.free(first_unlock);
         }
+        if ((is_terminal_method or !is_stateful) and !is_terminal_call and change_amount <= 0) {
+            // F-1345: with no change the tx would have no output at all.
+            ptx_result.deinit(self.allocator);
+            return ContractError.InsufficientFunds;
+        }
+        refuseHighTerminalFee(options, contract_utxo.satoshis, signed_tx, fee_rate) catch |err| {
+            ptx_result.deinit(self.allocator);
+            return err;
+        };
 
         try signFundingInputs(self, &signed_tx, funding_sign, additional_utxos.items, 1 + extra_contract_utxos.len, 1 + extra_contract_utxos.len + additional_utxos.items.len);
 
@@ -3043,6 +3297,7 @@ pub const RunarContract = struct {
         // Insert the final placeholder unlock (real preimage + placeholder Sig)
         // into the tx so finalizeCall just splices Sig and broadcasts.
         const final_placeholder = try self.buildStatefulUnlockScript(
+            abi_method,
             ptx_result.sig_hex, resolved_args,
             method_uses_code_part, change_pkh_opt, change_amount,
             needs_new_amount, new_satoshis,
@@ -3069,10 +3324,11 @@ pub const RunarContract = struct {
         // ---- BIP-143 sighash for the contract input ---------------------
         // Subscript honours the OP_CODESEPARATOR boundary: only the bytes
         // after the separator participate in the sighash.
-        var sig_subscript: []const u8 = contract_utxo.script;
-        if (code_sep_idx >= 0) {
+        // F-0204: without scriptCodeParams, not for a stateless contract.
+        var legacy_subscript: []const u8 = contract_utxo.script;
+        if (code_sep_idx >= 0 and self.artifact.parentStateful()) {
             const hex_offset: usize = @intCast((@as(usize, @intCast(code_sep_idx)) + 1) * 2);
-            if (hex_offset <= sig_subscript.len) sig_subscript = sig_subscript[hex_offset..];
+            if (hex_offset <= legacy_subscript.len) legacy_subscript = legacy_subscript[hex_offset..];
         }
 
         var sighashes = try self.allocator.alloc([]const u8, sig_idx_list.items.len);
@@ -3083,15 +3339,13 @@ pub const RunarContract = struct {
             if (sighashes.len > 0) self.allocator.free(sighashes);
         }
 
-        if (sig_idx_list.items.len > 0) {
-            const sh_hex = try computeBip143Sighash(
-                self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis,
+        for (sig_idx_list.items, 0..) |idx, i| {
+            sighashes[i] = try computeBip143Sighash(
+                self.allocator, signed_tx, 0,
+                try self.userSigSubscript(abi_method, sig_idx_list.items, idx, contract_utxo.script, legacy_subscript),
+                contract_utxo.satoshis,
             );
-            defer self.allocator.free(sh_hex);
-            for (sighashes, 0..) |_, i| {
-                sighashes[i] = try self.allocator.dupe(u8, sh_hex);
-                sighashes_filled = i + 1;
-            }
+            sighashes_filled = i + 1;
         }
 
         // Take ownership of opaque plumbing the finalize step needs.
@@ -3284,8 +3538,11 @@ pub const RunarContract = struct {
         if (signatures.len != prepared.sig_indices.len) {
             return ContractError.SignatureCountMismatch;
         }
-        // Refuse bad late arguments before `prepared` is mutated, so a
-        // mistake can be corrected and finalize retried.
+        // Refuse bad signatures and late arguments before `prepared` is
+        // mutated, so a mistake can be corrected and finalize retried.
+        for (signatures) |sig_hex| {
+            if (!script_utils.isHexBytes(sig_hex)) return ContractError.SignatureNotHex;
+        }
         try self.checkLateArgs(prepared, late_args);
 
         // Splice each external signature into resolved_args at the
@@ -3317,6 +3574,7 @@ pub const RunarContract = struct {
             // is pushed) -- pass an empty slice rather than a now-nonexistent
             // prepared.op_push_tx_sig.
             break :blk try self.buildStatefulUnlockScript(
+                self.findMethod(prepared.method_name) orelse return ContractError.MethodNotFound,
                 &[_]u8{},
                 prepared.resolved_args,
                 prepared.method_uses_code_part,
@@ -3385,7 +3643,7 @@ pub const RunarContract = struct {
             for (late_args[0..k]) |prev| {
                 if (prev.index == la.index) return ContractError.LateArgDuplicateIndex;
             }
-            const param = userParamAt(m.params, prepared.is_stateful, la.index) orelse
+            const param = userParamAt(m.params, self.artifact.state_fields.len > 0, la.index) orelse
                 return ContractError.LateArgIndexOutOfRange;
             if (la.index >= prepared.resolved_args.len) return ContractError.LateArgIndexOutOfRange;
             const is_sig_slot = std.mem.indexOfScalar(usize, prepared.sig_indices, la.index) != null;
@@ -3429,7 +3687,7 @@ pub const RunarContract = struct {
 
     /// D25: an owned copy of a caller-supplied post-state (`new_state`, or an
     /// `outputs` entry's state) with the hidden `_spentOutpointHash` field of
-    /// a 'bind' contract set to the only value its covenant accepts for this
+    /// a bound contract set to the only value its covenant accepts for this
     /// spend: sha256 of the spent outpoint (the auto-derived path gets the
     /// same value from the ANF interpreter). The field is compiler-owned and
     /// always last, so a caller may pass the user fields only (it is
@@ -3499,10 +3757,10 @@ pub const RunarContract = struct {
         change_amount: i64,
     ) ![]u8 {
         const inp_idx = 1 + ei;
-        var sig_subscript = xu.script;
+        var legacy_subscript = xu.script;
         if (ctx.code_sep_idx) |cs| {
             const off: usize = @intCast((@as(usize, @intCast(cs)) + 1) * 2);
-            if (off <= sig_subscript.len) sig_subscript = sig_subscript[off..];
+            if (off <= legacy_subscript.len) legacy_subscript = legacy_subscript[off..];
         }
         // Per-input args: copy primary resolved_args (real prevouts already
         // substituted on the final pass), sign the auto-signed Sig slots for
@@ -3518,6 +3776,7 @@ pub const RunarContract = struct {
             n_init += 1;
         }
         for (ctx.sig_indices) |idx| {
+            const sig_subscript = try self.userSigSubscript(ctx.abi_method, ctx.sig_indices, idx, xu.script, legacy_subscript);
             const real_sig = try ctx.sign.sign(self.allocator, signed_tx, inp_idx, sig_subscript, xu.satoshis, null);
             per_input_args[idx].deinit(self.allocator);
             per_input_args[idx] = .{ .bytes = real_sig };
@@ -3533,15 +3792,24 @@ pub const RunarContract = struct {
                         // was signed for THIS input above and stays signed; an
                         // explicit caller value there is overwritten (TS reference).
                         if (std.mem.indexOfScalar(usize, ctx.sig_indices, oi) != null) continue;
-                        // `.int = 0` means "auto-resolve" for Sig/ByteString
+                        // `.int = 0` means "auto-resolve" for Sig/PubKey/ByteString
                         // (same convention as the primary args). For other
                         // types, a literal 0 user value is taken at face.
                         if (ov == .int and ov.int == 0) {
                             const ptype = ctx.user_params[oi].type_name;
                             if (std.mem.eql(u8, ptype, "Sig")) {
+                                const sig_subscript = try self.userSigSubscript(ctx.abi_method, ctx.sig_indices, oi, xu.script, legacy_subscript);
                                 const real_sig = try ctx.sign.sign(self.allocator, signed_tx, inp_idx, sig_subscript, xu.satoshis, null);
                                 per_input_args[oi].deinit(self.allocator);
                                 per_input_args[oi] = .{ .bytes = real_sig };
+                                continue;
+                            }
+                            // F-0463: the signer's key, as in the sizing pass.
+                            // Without this an OP_0 reached the unlock.
+                            if (std.mem.eql(u8, ptype, "PubKey")) {
+                                const pk = try ctx.sign.getPublicKey(self.allocator);
+                                per_input_args[oi].deinit(self.allocator);
+                                per_input_args[oi] = .{ .bytes = pk };
                                 continue;
                             }
                             // Name-gated exactly like the primary resolution:
@@ -3584,6 +3852,7 @@ pub const RunarContract = struct {
         defer xptx.deinit(self.allocator);
 
         return self.buildStatefulUnlockScript(
+            ctx.abi_method,
             xptx.sig_hex,
             per_input_args,
             ctx.method_uses_code_part,
@@ -3604,6 +3873,7 @@ pub const RunarContract = struct {
     /// but ignored.
     fn buildStatefulUnlockScript(
         self: *const RunarContract,
+        abi_method: *const types.ABIMethod,
         op_sig_hex: []const u8,
         resolved_args: []const types.StateValue,
         needs_code_part: bool,
@@ -3631,11 +3901,20 @@ pub const RunarContract = struct {
             try script.appendSlice(self.allocator, encoded);
         }
 
-        // User args
-        for (resolved_args) |arg| {
-            const encoded = try state_mod.encodeArg(self.allocator, arg);
+        // User args. F-0262: without mutable state the SigHashPreimage param is
+        // one of them; its slot takes `preimage_hex`, not the caller's value.
+        const is_stateful = self.artifact.state_fields.len > 0;
+        var preimage_pushed = false;
+        for (resolved_args, 0..) |arg, i| {
+            const param = userParamAt(abi_method.params, is_stateful, i);
+            const is_preimage = param != null and std.mem.eql(u8, param.?.type_name, "SigHashPreimage");
+            const encoded = if (is_preimage)
+                try state_mod.encodePushData(self.allocator, preimage_hex)
+            else
+                try state_mod.encodeArg(self.allocator, arg);
             defer self.allocator.free(encoded);
             try script.appendSlice(self.allocator, encoded);
+            if (is_preimage) preimage_pushed = true;
         }
 
         // _changePKH + _changeAmount (for stateful methods that need change)
@@ -3657,7 +3936,7 @@ pub const RunarContract = struct {
         }
 
         // Preimage
-        {
+        if (!preimage_pushed) {
             const encoded = try state_mod.encodePushData(self.allocator, preimage_hex);
             defer self.allocator.free(encoded);
             try script.appendSlice(self.allocator, encoded);
@@ -3961,6 +4240,10 @@ pub const RunarContract = struct {
                 return error.MalformedScript;
         }
 
+        // F-0308: a script of another contract would put foreign code into the
+        // next continuation.
+        if (!try script_utils.isDeployedFromArtifact(allocator, artifact, utxo.script)) return error.MalformedScript;
+
         return contract;
     }
 
@@ -4003,6 +4286,26 @@ pub const RunarContract = struct {
         }
     }
 
+    /// What the interpreter must know of the transaction being built.
+    const SpendContext = struct {
+        /// F-024 (R14): the spent UTXO's satoshis (`extractAmount(txPreimage)`)
+        /// and the continuation's (`continuationAmount()` = `_newAmount`).
+        input_amount: i64,
+        new_amount: i64,
+        /// D12 D2: the call tx's nLockTime and input-0 nSequence override.
+        locktime: u32,
+        sequence: ?u32,
+
+        fn init(input_amount: i64, new_amount: i64, options: ?types.CallOptions) SpendContext {
+            return .{
+                .input_amount = input_amount,
+                .new_amount = new_amount,
+                .locktime = if (options) |o| (o.locktime orelse 0) else 0,
+                .sequence = if (options) |o| o.sequence else null,
+            };
+        }
+    };
+
     /// Auto-compute state transitions from the ANF IR embedded in the artifact.
     /// Also returns any data outputs declared via `this.addDataOutput(...)` in
     /// the method body, allocated from `self.allocator`. Caller owns both the
@@ -4020,10 +4323,7 @@ pub const RunarContract = struct {
         user_params: []types.ABIParam,
         resolved_args: []const types.StateValue,
         ordered_out: ?*std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry),
-        // F-024 (R14): the spent UTXO's satoshis (`extractAmount(txPreimage)`)
-        // and the continuation's (`continuationAmount()` = `_newAmount`).
-        // D12 D2: the call tx's nLockTime and input-0 nSequence override.
-        continuation: struct { input_amount: i64, new_amount: i64, locktime: u32 = 0, sequence: ?u32 = null },
+        spend: SpendContext,
     ) ![]anf_interp.DataOutputEntry {
         const empty: []anf_interp.DataOutputEntry = &.{};
         const anf_json = self.artifact.anf_json orelse return empty;
@@ -4059,8 +4359,8 @@ pub const RunarContract = struct {
         // F-024 (R14): a default single-output continuation reads both amounts,
         // and the state the script re-derives must match. The interpreter binds
         // them only for a method that declares the matching implicit params.
-        try named_args.put("txPreimage", .{ .int = continuation.input_amount });
-        try named_args.put("_newAmount", .{ .int = continuation.new_amount });
+        try named_args.put("txPreimage", .{ .int = spend.input_amount });
+        try named_args.put("_newAmount", .{ .int = spend.new_amount });
 
         // R67: extractScriptCode(txPreimage) gets the contract's OWN real
         // codePart (post-OP_CODESEPARATOR, CompactSize-prefixed exactly as
@@ -4084,10 +4384,7 @@ pub const RunarContract = struct {
             }
         }
         const code_sep_idx = try self.getCodeSepIndex(method_index_for_sep);
-        const script_code_body = if (code_sep_idx) |idx|
-            spent_script_hex[@as(usize, @intCast(idx + 1)) * 2 ..]
-        else
-            spent_script_hex;
+        const script_code_body = try scriptAfterCodeSep(spent_script_hex, code_sep_idx);
         const script_code_hex = try std.fmt.allocPrint(work, "{s}{s}", .{
             try writeVarIntHex(work, script_code_body.len / 2), script_code_body,
         });
@@ -4098,8 +4395,8 @@ pub const RunarContract = struct {
         // the transaction this call builds, instead of the historical dummies
         // (0 / 0xfffffffe / none) that made a state field derived from them
         // diverge from the script.
-        mock_env.locktime = continuation.locktime;
-        mock_env.sequence = call_mod.resolveInputSequence(continuation.locktime, continuation.sequence);
+        mock_env.locktime = spend.locktime;
+        mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
         // F-0470: the intent witnesses the unlocking script will carry.
         try self.bindIntentWitnesses(&mock_env, method_name);
@@ -4228,6 +4525,7 @@ pub const RunarContract = struct {
         user_params: []types.ABIParam,
         resolved_args: []const types.StateValue,
         ordered_out: ?*std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry),
+        spend: SpendContext,
     ) ![]anf_interp.DataOutputEntry {
         const empty: []anf_interp.DataOutputEntry = &.{};
         const anf_json = self.artifact.anf_json orelse return empty;
@@ -4251,6 +4549,11 @@ pub const RunarContract = struct {
                 try named_args.put(param.name, stateValueToAnf(resolved_args[i])); // F-0641
             }
         }
+        // F-0991: as in autoComputeState. Without them `extractAmount` was the
+        // interpreter's 10000-sat default and `addOutput(extractAmount(..), ..)`
+        // built a continuation the covenant rejects.
+        try named_args.put("txPreimage", .{ .int = spend.input_amount });
+        try named_args.put("_newAmount", .{ .int = spend.new_amount });
 
         var ctor_anf_args = try work.alloc(anf_interp.ANFValue, self.constructor_args.len);
         for (self.constructor_args, 0..) |arg, i| {
@@ -4282,16 +4585,15 @@ pub const RunarContract = struct {
             }
         }
         const code_sep_idx = try self.getCodeSepIndex(method_index_for_sep);
-        const script_code_body = if (code_sep_idx) |idx|
-            spent_script_hex[@as(usize, @intCast(idx + 1)) * 2 ..]
-        else
-            spent_script_hex;
+        const script_code_body = try scriptAfterCodeSep(spent_script_hex, code_sep_idx);
         const script_code_hex = try std.fmt.allocPrint(work, "{s}{s}", .{
             try writeVarIntHex(work, script_code_body.len / 2), script_code_body,
         });
         var mock_env = anf_interp.MockEnv.init(work);
         defer mock_env.deinit();
         mock_env.script_code_hex = script_code_hex;
+        mock_env.locktime = spend.locktime;
+        mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         // D12 D2 / D25: the real spent outpoint, so an add_output's hidden
         // `_spentOutpointHash = sha256(extractOutpoint(txPreimage))` state
         // value is the one the covenant computes (36 zero bytes otherwise).
@@ -4604,7 +4906,136 @@ pub const RunarContract = struct {
         return 0x41;
     }
 
+    /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
+    /// params of `param_type` share, or null when the artifact records none.
+    /// When they do not share one: refused if a single digest cannot cover them,
+    /// which for Sigs means that every path in `scriptCodePaths` checks two parts.
+    /// Otherwise a spend takes one of the other paths: the result is the part they
+    /// share, or null when it depends on the branch, which the SDK cannot see. `slots` limits this to the params at these arg indices (the
+    /// params the SDK supplies itself come after the user's, so an arg index is a
+    /// param index).
+    fn recordedSeparator(
+        self: *const RunarContract,
+        method: *const types.ABIMethod,
+        param_type: []const u8,
+        slots: ?[]const usize,
+    ) ContractError!?i32 {
+        const entries = self.artifact.script_code_params orelse return null;
+        var found: ?i32 = null;
+        var differ = false;
+        var undecided = false;
+        for (entries) |e| {
+            if (!std.mem.eql(u8, e.method, method.name)) continue;
+            for (method.params, 0..) |p, i| {
+                if (slots) |wanted| if (std.mem.indexOfScalar(usize, wanted, i) == null) continue;
+                if (!std.mem.eql(u8, p.type_name, param_type) or !std.mem.eql(u8, p.name, e.param)) continue;
+                if (e.separator == -2) undecided = true;
+                if (found != null and found.? != e.separator) differ = true;
+                found = e.separator;
+            }
+        }
+        if (!differ and !undecided) return found;
+        if (!undecided and std.mem.eql(u8, param_type, "Sig")) {
+            var spendable = false;
+            var same = true;
+            var shared: ?i32 = null;
+            for (self.artifact.script_code_paths orelse &.{}) |path| {
+                if (!std.mem.eql(u8, path.method, method.name)) continue;
+                const part = onePart(entries, method, slots, path) catch continue;
+                if (spendable and part != shared) same = false;
+                shared = part;
+                spendable = true;
+            }
+            if (spendable) return if (same) shared else null;
+        }
+        errors_mod.recordNoSingleScriptCode(method.name, param_type);
+        return ContractError.NoSingleScriptCode;
+    }
+
+    /// The part that the params of `path` at the arg indices `slots` cover, null
+    /// when it lists none of them.
+    fn onePart(
+        entries: []const types.ScriptCodeParam,
+        method: *const types.ABIMethod,
+        slots: ?[]const usize,
+        path: types.ScriptCodePath,
+    ) error{DifferentParts}!?i32 {
+        var part: ?i32 = null;
+        for (path.params) |name| {
+            const at = for (method.params, 0..) |p, i| {
+                if (std.mem.eql(u8, p.name, name)) break i;
+            } else continue;
+            if (slots) |wanted| if (std.mem.indexOfScalar(usize, wanted, at) == null) continue;
+            for (entries) |e| {
+                if (!std.mem.eql(u8, e.method, method.name) or !std.mem.eql(u8, e.param, name)) continue;
+                if (part != null and part.? != e.separator) return error.DifferentParts;
+                part = e.separator;
+            }
+        }
+        return part;
+    }
+
+    /// Refuses a call no single digest covers, before anything is built (F-0204).
+    fn refuseUnsignable(
+        self: *const RunarContract,
+        method: *const types.ABIMethod,
+        sig_indices: []const usize,
+        needs_preimage: bool,
+    ) ContractError!void {
+        if (sig_indices.len > 0) _ = try self.recordedSeparator(method, "Sig", sig_indices);
+        if (needs_preimage) _ = try self.recordedSeparator(method, "SigHashPreimage", null);
+    }
+
+    /// Byte offset, in the deployed script, of the separator at this position in
+    /// `code_separator_indices`.
+    fn separatorOffset(self: *const RunarContract, position: i32) !i32 {
+        if (std.math.cast(usize, position)) |i| {
+            if (self.code_script) |cs| {
+                const real_offsets = try findCodesepOffsets(self.allocator, cs);
+                defer self.allocator.free(real_offsets);
+                if (i < real_offsets.len) return real_offsets[i];
+            } else if (i < self.artifact.code_separator_indices.len) {
+                return try self.adjustCodeSepOffset(self.artifact.code_separator_indices[i]);
+            }
+        }
+        errors_mod.recordCodeSeparatorNotFound(position);
+        return ContractError.CodeSeparatorNotFound;
+    }
+
+    /// The part of `script` the user Sig at arg index `sig_index` covers: the one
+    /// the compiler recorded for it, else the one recorded for all of
+    /// `sig_indices`, else `legacy_subscript` (an artifact without
+    /// `scriptCodeParams`). Borrows from its arguments.
+    fn userSigSubscript(
+        self: *const RunarContract,
+        method: *const types.ABIMethod,
+        sig_indices: []const usize,
+        sig_index: usize,
+        script: []const u8,
+        legacy_subscript: []const u8,
+    ) ![]const u8 {
+        const position = (try self.recordedSeparator(method, "Sig", &.{sig_index})) orelse
+            (try self.recordedSeparator(method, "Sig", sig_indices)) orelse return legacy_subscript;
+        if (position == -1) return script;
+        return scriptAfterCodeSep(script, try self.separatorOffset(position));
+    }
+
+    /// The byte offset of the OP_CODESEPARATOR the method's covenant preimage
+    /// starts after, or null.
+    ///
+    /// F-0250: the artifact's `scriptCodeParams` names it. The lookup by method
+    /// index below is for artifacts without that field: `code_separator_indices`
+    /// has one entry per emitted separator, not one per method.
     pub fn getCodeSepIndex(self: *const RunarContract, method_index: usize) !?i32 {
+        var public_index: usize = 0;
+        for (self.artifact.abi.methods) |*m| {
+            if (!m.is_public) continue;
+            if (public_index == method_index) {
+                if (try self.recordedSeparator(m, "SigHashPreimage", null)) |position| return try self.separatorOffset(position);
+                break;
+            }
+            public_index += 1;
+        }
         if (self.code_script) |cs| {
             const real_offsets = try findCodesepOffsets(self.allocator, cs);
             defer self.allocator.free(real_offsets);
@@ -6399,7 +6830,7 @@ test "resolveTerminalOutputs converts addresses and script_hex into ContractOutp
 test "RunarContract.fromUtxo detects inscription in code script" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"P2PKH","version":"1","compilerVersion":"1.0","script":"76a914","asm":"OP_DUP OP_HASH160",
+        \\{"contractName":"P2PKH","version":"1","compilerVersion":"1.0","script":"76a914000000000000000000000000000000000000000088ac","asm":"OP_DUP OP_HASH160",
         \\"abi":{"constructor":{"params":[{"name":"pubKeyHash","type":"Addr"}]},"methods":[{"name":"unlock","params":[],"isPublic":true}]},
         \\"stateFields":[],"constructorSlots":[],"buildTimestamp":"2024-01-01"}
     ;
@@ -6617,15 +7048,17 @@ test "deploy signs funding inputs with fundingSigner when set (#134)" {
     try std.testing.expect(!std.mem.eql(u8, pub_a, pub_b));
 
     // WITH fundingSigner = B: the funding input pushes B's pubkey, not A's.
-    // (The change output is a P2PKH to A's hash160 — the full pubkey A only
-    // appears in the tx if A signs an input.)
+    // (The full pubkey A only appears in the tx if A signs an input.)
     {
         var contract = try RunarContract.init(allocator, &artifact, &.{});
         defer contract.deinit();
         var prov = provider_mod.MockProvider.init(allocator, "testnet");
         defer prov.deinit();
-        try prov.addUtxo(addr_a, .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 100_000, .script = "76a914" ++ "00" ** 20 ++ "88ac" });
-        const txid = try contract.deploy(prov.provider(), signer_a.signer(), .{ .satoshis = 1000, .funding_signer = signer_b.signer() });
+        // F-0072: the SDK looks for the coins at B's address, and the caller names the change address.
+        const addr_b = try signer_b.signer().getAddress(allocator);
+        defer allocator.free(addr_b);
+        try prov.addUtxo(addr_b, .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 100_000, .script = "76a914" ++ "00" ** 20 ++ "88ac" });
+        const txid = try contract.deploy(prov.provider(), signer_a.signer(), .{ .satoshis = 1000, .funding_signer = signer_b.signer(), .change_address = addr_b });
         allocator.free(txid);
         const txs = prov.getBroadcastedTxs();
         try std.testing.expectEqual(@as(usize, 1), txs.len);
@@ -7016,7 +7449,7 @@ const N163 = struct {
             defer ns.deinit();
             std.debug.print("N-163: {s} with a wide operand returned count={any}\n", .{ what, ns.get("count") });
             return error.TestUnexpectedResult;
-        } else |_| {}
+        } else |err| try std.testing.expectEqual(error.ScriptNumberError, err);
     }
 };
 

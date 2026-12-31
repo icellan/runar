@@ -9,6 +9,7 @@ from __future__ import annotations
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 from runar_compiler.frontend.diagnostic import PY_NONE_VALUE  # X-0014
+from runar_compiler.frontend.diagnostic import PY_IMPORT_ALIAS, py_import_alias_renames  # F-0427
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -26,6 +27,7 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     PY_BYTES_NON_ASCII,
+    PY_CHAINED_COMPARISON,
     PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
     invalid_escape_sequence_message,
@@ -467,6 +469,11 @@ def _tokenize_raw(source: str, lex: list | None = None, file_name: str = "") -> 
                 while i + 2 < n:
                     if source[i] == quote and source[i + 1] == quote and source[i + 2] == quote:
                         break
+                    # F-0216: a backslash escapes the next character, so an
+                    # escaped quote never closes the string (CPython).
+                    if source[i] == "\\":
+                        i += 1
+                        col += 1
                     if source[i] == "\n":
                         line += 1
                         col = 0
@@ -683,11 +690,15 @@ class _PyParser:
         self.block_depth = 0
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
+        # F-0916: the first `<`-class operator of the comparison parsed last.
+        self._last_relational: Token | None = None
 
     def _bind_local(self, name: str, raw_name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
         """N-046: ``name = init`` is an assignment when the method already
         bound ``name``, otherwise a declaration."""
-        if name in self.declared_locals:
+        # F-0466: `self` is the receiver, never a local. Left as an assignment to
+        # a name nothing declares, it is refused by the type checker.
+        if raw_name == "self" or name in self.declared_locals:
             return AssignmentStmt(target=Identifier(name=name), value=init, source_location=loc)
         # F-0035: a block-local declaration that shadows a parameter is refused.
         if self.block_depth > 1 and name in self.method_params:
@@ -820,6 +831,12 @@ class _PyParser:
         # Skip import statements
         while self.check_ident("from") or self.check_ident("import"):
             while not self.check(TOK_NEWLINE) and not self.check(TOK_EOF):
+                if (
+                    self.check_ident("as")
+                    and self.pos + 1 < len(self.tokens)
+                    and py_import_alias_renames(self.tokens[self.pos - 1].value, self.tokens[self.pos + 1].value)
+                ):
+                    self.add_error(f"line {self.peek().line}: {PY_IMPORT_ALIAS}")
                 self.advance()
             self.skip_newlines()
 
@@ -858,15 +875,23 @@ class _PyParser:
             if self.check(TOK_DEDENT) or self.check(TOK_EOF):
                 break
 
-            # Decorators: @public (any others make a private method). N-050: a
-            # method may carry several (`@public @staticmethod`), so read them all.
+            # Decorators: @public. N-050: a method may carry several (`@public
+            # @staticmethod`), so read them all. F-0425: any other one is
+            # refused, not dropped: a misspelled `@public` made the method
+            # private, so the script lost that spending path.
             if self.check(TOK_AT):
                 decorators: list[str] = []
+                unknown: list[Diagnostic] = []
                 sighash_specs: list[str | None] = []
                 while self.check(TOK_AT):
                     self.advance()
+                    dec_loc = self.loc()
                     dec_name = self.expect(TOK_IDENT).value
                     decorators.append(dec_name)
+                    if dec_name not in ("public", "staticmethod", "classmethod"):
+                        unknown.append(Diagnostic(
+                            message=f"unsupported decorator @{dec_name} (expected @public)",
+                            severity=Severity.ERROR, loc=dec_loc))
                     # N-093: ``@public(sighash="FLAGS")`` is the native
                     # spelling of the ``@sighash`` directive.
                     if dec_name == "public" and self.check(TOK_LPAREN):
@@ -896,8 +921,11 @@ class _PyParser:
                     if self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].value == "__init__":
                         # N-303: the TS reference decides "constructor" from the
                         # name alone; decorators on __init__ are ignored.
+                        if constructor is not None:
+                            self.add_error("duplicate constructor")
                         constructor = self.parse_constructor(properties)
                         continue
+                    self.errors.extend(unknown)
                     method = self.parse_method(
                         "public" if "public" in decorators else "private", sighash_specs,
                     )
@@ -909,6 +937,8 @@ class _PyParser:
             # def __init__ or def method
             if self.check_ident("def"):
                 if self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].value == "__init__":
+                    if constructor is not None:
+                        self.add_error("duplicate constructor")
                     constructor = self.parse_constructor(properties)
                 else:
                     method = self.parse_method("private")
@@ -1353,6 +1383,12 @@ class _PyParser:
     def _parse_for(self, loc: SourceLocation) -> Statement:
         self.expect_ident("for")
         var_tok = self.expect(TOK_IDENT)
+        if var_tok.value == "self":  # F-0466
+            self.errors.append(Diagnostic(
+                message="'self' is the contract and cannot be a loop variable",
+                severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col),
+            ))
         var_name = self.declare(var_tok.value)
         # F-0428: Python keeps the loop variable bound after the loop; Rúnar
         # scopes it to the body. A loop variable that names an existing local
@@ -1582,10 +1618,40 @@ class _PyParser:
             left = BinaryExpr(op="&", left=left, right=right, source_location=start)
         return left
 
+    # F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+    # comparison operators on one level; this parser folds left over two
+    # levels. A second comparison operator in one unparenthesised comparison
+    # is refused. _note_relational and _note_equality run before every token
+    # of their loops.
+    def _note_relational(self, first: Token | None) -> Token | None:
+        tok = self.peek()
+        if tok.kind not in (TOK_LT, TOK_LTEQ, TOK_GT, TOK_GTEQ):
+            self._last_relational = first
+            return first
+        if first is not None:
+            self._refuse_chain(tok)
+            return first
+        return tok
+
+    def _note_equality(self, count: int) -> int:
+        rel, self._last_relational = self._last_relational, None
+        tok = self.peek()
+        is_eq = tok.kind in (TOK_EQEQ, TOK_NOTEQ)
+        if is_eq and (count > 0 or rel is not None):
+            self._refuse_chain(tok)
+        elif count > 0 and rel is not None:
+            self._refuse_chain(rel)
+        return count + is_eq
+
+    def _refuse_chain(self, tok: Token) -> None:
+        self.errors.append(lex_error(PY_CHAINED_COMPARISON, self.file_name, tok.line, tok.col))
+
     def _parse_equality(self) -> Expression:
         start = self.loc()
         left = self._parse_comparison()
+        count = 0
         while True:
+            count = self._note_equality(count)
             if self.match(TOK_EQEQ):
                 right = self._parse_comparison()
                 left = BinaryExpr(op="===", left=left, right=right, source_location=start)
@@ -1599,7 +1665,9 @@ class _PyParser:
     def _parse_comparison(self) -> Expression:
         start = self.loc()
         left = self._parse_shift()
+        first = None
         while True:
+            first = self._note_relational(first)
             if self.match(TOK_LT):
                 right = self._parse_shift()
                 left = BinaryExpr(op="<", left=left, right=right, source_location=start)

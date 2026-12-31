@@ -259,7 +259,7 @@ describe('N-027 Auction.bid adds the bid to the pot (@bsv/sdk Spend)', () => {
  * (nothing on-chain can check a deploy — X can still lock 1 sat; it is the
  * join that now refuses to put O's bet into such a game), the payout methods'
  * correctness, a timeout / refund path, or AG-BUG-055's separate `move()`
- * ninth-square deadlock.
+ * ninth-square deadlock (see tictactoe-full-board.test.ts).
  */
 for (const example of ['TicTacToe', 'TicTacToe.v2']) {
   const F97_BET = 1_000;

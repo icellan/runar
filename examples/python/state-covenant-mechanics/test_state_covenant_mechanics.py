@@ -3,7 +3,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from conftest import load_contract
 
-from runar import hash256
+from runar import hash256, ALICE, BOB
 
 contract_mod = load_contract(
     str(Path(__file__).parent / "StateCovenantMechanics.runar.py")
@@ -22,8 +22,8 @@ def test_advance_state_runs_natively():
     on chain; the second test covers the host-side rejection."""
     old_root = b"\x11" * 32
     new_root = b"\x22" * 32
-    c = StateCovenantMechanics(old_root, 5, b"\x33" * 32)
-    c.advance_state(new_root, 6, hash256(old_root + new_root), old_root)
+    c = StateCovenantMechanics(old_root, 5, b"\x33" * 32, ALICE.pub_key)
+    c.advance_state(ALICE.test_sig, new_root, 6, hash256(old_root + new_root), old_root)
     assert c.state_root == new_root
     assert c.block_number == 6
 
@@ -31,12 +31,26 @@ def test_advance_state_runs_natively():
 def test_advance_state_rejects_wrong_batch_hash():
     old_root = b"\x11" * 32
     new_root = b"\x22" * 32
-    c = StateCovenantMechanics(old_root, 5, b"\x33" * 32)
+    c = StateCovenantMechanics(old_root, 5, b"\x33" * 32, ALICE.pub_key)
     try:
-        c.advance_state(new_root, 6, b"\x00" * 32, old_root)
+        c.advance_state(ALICE.test_sig, new_root, 6, b"\x00" * 32, old_root)
     except AssertionError:
         pass
     else:
         raise AssertionError("a wrong batch hash must be rejected")
     assert c.state_root == old_root
     assert c.block_number == 5
+
+
+def test_advance_state_rejects_wrong_signer():
+    """F-0200: the transition is valid; only the signature is by another key."""
+    old_root = b"\x11" * 32
+    new_root = b"\x22" * 32
+    c = StateCovenantMechanics(old_root, 5, b"\x33" * 32, ALICE.pub_key)
+    try:
+        c.advance_state(BOB.test_sig, new_root, 6, hash256(old_root + new_root), old_root)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("a signature by another key must be rejected")
+    assert c.state_root == old_root

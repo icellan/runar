@@ -451,9 +451,9 @@ class StackLowerTest {
      *
      * <p>Note: a method that calls {@code addRawOutput} declares its own
      * outputs, so no state continuation is auto-injected (D18). The
-     * stateful preamble alone already emits OP_SIZE and well over 30 ops,
-     * so of the three assertions only OP_NUM2BIN (absent from that
-     * preamble) is specific to the raw output.
+     * stateful preamble and the addOutput already emit OP_SIZE, OP_NUM2BIN
+     * and well over 30 ops, so the two opcode counts are compared with the
+     * same method without the raw output.
      */
     @Test
     void addRawOutputEmitsSizeAndNum2BinForSatoshis() {
@@ -468,21 +468,24 @@ class StackLowerTest {
                 R(Bigint count) { super(count); this.count = count; }
                 @Public
                 void send(ByteString scriptBytes) {
-                    // Terminal raw-output method: no state write (a state
-                    // write here without addOutput is the D18 refusal).
+                    // The addOutput is there because a path with a raw
+                    // output alone is the F-0163 refusal.
                     this.addRawOutput(1000L, scriptBytes);
+                    this.addOutput(1000L, this.count);
                 }
             }
             """;
         StackProgram p = compile(src, "R.runar.java");
         StackMethod m = findMethod(p, "send");
         List<StackOp> ops = m.ops();
+        List<StackOp> bare = findMethod(
+            compile(src.replace("this.addRawOutput(1000L, scriptBytes);", ""), "R.runar.java"), "send").ops();
 
         // OP_SIZE for the varint-length prefix; OP_NUM2BIN for the
         // 8-byte satoshis prefix.
-        assertTrue(countOpcode(ops, "OP_SIZE") >= 1,
+        assertTrue(countOpcode(ops, "OP_SIZE") > countOpcode(bare, "OP_SIZE"),
             "addRawOutput must emit OP_SIZE for scriptBytes length prefix");
-        assertTrue(countOpcode(ops, "OP_NUM2BIN") >= 1,
+        assertTrue(countOpcode(ops, "OP_NUM2BIN") > countOpcode(bare, "OP_NUM2BIN"),
             "addRawOutput must emit OP_NUM2BIN for satoshis prefix");
         // The method should produce a non-trivial sequence (the empty
         // baseline of 0 ops would mean dispatch failed).
@@ -1059,7 +1062,7 @@ class StackLowerTest {
             """;
         StackProgram p = compile(src, "H.runar.java");
         StackMethod m = findMethod(p, "verify");
-        // SHA-256 compress is ~74KB script: many thousand ops.
+        // SHA-256 compress is ~23KB script: many thousand ops.
         assertTrue(totalOps(m.ops()) > 1000,
             "sha256Compress dispatch must reach Sha256.java and emit > 1000 ops; got "
                 + totalOps(m.ops()));
@@ -1533,6 +1536,50 @@ class StackLowerTest {
             "00000000547954797c93537a78937b7551557953797c937b78937b75537a755100567954"
                 + "797c93537a78937b7551577a53797c937b7c93777b75009c77777777",
             PipelineTestSupport.hex(src, "LoopNestedCarriedRebind.runar.ts"));
+    }
+
+    /**
+     * F-0032: a local the body assigns WITHOUT reading it first. The body's last read
+     * consumed the live value, so the next lap and the code after the loop read an
+     * older one. Executed on @bsv/sdk Spend in all seven tiers by
+     * conformance/negatives/f0032-loop-local-value-execution-parity.test.ts.
+     */
+    @Test
+    void localAssignedInALoopWithoutAReadFirstKeepsItsValue() throws Exception {
+        String src = """
+            import { SmartContract, assert } from 'runar-lang';
+
+            class LoopLocalKept extends SmartContract {
+              constructor() {
+                super();
+              }
+
+              public verify(step: bigint, eAcc: bigint, eSum: bigint) {
+                let acc = 0n;
+                let sum = 0n;
+                for (let i = 0n; i < 2n; i++) {
+                  acc = step + i;
+                  sum = sum + acc;
+                }
+                for (let i = 0n; i < 2n; i++) {
+                  if (step > 0n) {
+                    for (let j = 0n; j < 2n; j++) {
+                      acc = step + j + 5n;
+                    }
+                  }
+                  sum = sum + acc;
+                }
+                assert(acc === eAcc);
+                assert(sum === eSum);
+              }
+            }
+            """;
+        assertEquals(
+            "00000055797c937b757c78935155797c937b757c789300557900a0630056797c935593"
+                + "5157797c9355936752797668547a75537a7893537a7551567900a0630057797c935593"
+                + "51587a7c93559367567a7552797668547a75547a75537a7893537a75547a7b7c9d7b9c"
+                + "77",
+            PipelineTestSupport.hex(src, "LoopLocalKept.runar.ts"));
     }
 
     /**

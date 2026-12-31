@@ -133,6 +133,35 @@ class RpcHelperSafetyTest {
     }
 
     @Test
+    @DisplayName("F-1960: createFunded does not send unless the node is on regtest")
+    void createFundedRefusesNonRegtest() throws IOException {
+        for (String chain : List.of("main", "test", "")) {
+            requests.clear();
+            String url = stubNode(body -> switch (method(body)) {
+                case "getblockchaininfo" -> ok("{\"chain\":\"" + chain + "\"}");
+                default -> ok("null");
+            });
+            RpcClient rpc = new RpcClient(url, "u", "p", "svnode");
+            RuntimeException e = assertThrows(RuntimeException.class,
+                () -> IntegrationWallet.createFunded(rpc, 1.0), "chain=" + chain);
+            assertTrue(e.getMessage().contains("not regtest"), e.getMessage());
+            assertFalse(methodsSeen().contains("sendtoaddress"), "sent on chain=" + chain);
+            server.stop(0);
+        }
+    }
+
+    @Test
+    @DisplayName("F-1960 control: createFunded sends on regtest")
+    void createFundedSendsOnRegtest() throws IOException {
+        String url = stubNode(body -> switch (method(body)) {
+            case "getblockchaininfo" -> ok("{\"chain\":\"regtest\"}");
+            default -> ok("null");
+        });
+        IntegrationWallet.createFunded(new RpcClient(url, "u", "p", "svnode"), 1.0);
+        assertTrue(methodsSeen().contains("sendtoaddress"), "never funded: " + methodsSeen());
+    }
+
+    @Test
     @DisplayName("GK-BUG-003: Teranode coinbase-maturity target is 15,101 (Chronicle at 15,000), matching teranode.sh")
     void teranodeMaturityTargetMatchesTeranodeSh() throws IOException {
         String url = stubNode(body -> switch (method(body)) {

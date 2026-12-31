@@ -180,3 +180,54 @@ describe('F-0409: an --ir helper parameter named like a property is refused by e
     }, 900_000);
   }
 });
+
+/** `ir` with binding / loop variable `from` of method `method` (and its reads) renamed to `to`. */
+function renameLocal(ir: Ir, method: string, from: string, to: string): string {
+  const out = JSON.parse(JSON.stringify(ir)) as Ir;
+  const i = out.methods.findIndex((m) => m.name === method);
+  const before = JSON.stringify(out.methods[i]);
+  const after = before.split(`"${from}"`).join(`"${to}"`).split(`"@ref:${from}"`).join(`"@ref:${to}"`);
+  expect(after, `${method} mentions ${from}`).not.toBe(before);
+  out.methods[i] = JSON.parse(after);
+  return JSON.stringify(out);
+}
+
+const LOCALS = `import { StatefulSmartContract, assert } from 'runar-lang';
+export class Locals extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  private h(x: bigint): bigint { const y = x + 1n; return y * 2n; }
+  public go(x: bigint) {
+    const k = x + 5n;
+    for (let i = 0n; i < 2n; i++) { assert(this.count + i > 0n); }
+    this.count = this.count + k + this.h(x);
+  }
+}`;
+
+describe('F-0987: an --ir binding or loop variable named like a property is refused by every tier', () => {
+  const sentence = (m: string, what: string): string =>
+    `IR validation: method '${m}': ${what} 'count' has the name of a property; ` +
+    `stack lowering resolves this.count by name and would read the ${what}, so the frontends bind it as 'count@local'`;
+  const cases: Array<[string, string, string]> = [
+    ['go', 'k', 'binding'],
+    ['go', 'i', 'loop variable'],
+    ['h', 'y', 'binding'],
+  ];
+  for (const [method, from, what] of cases) {
+    it(`refused: ${what} ${from} of ${method} renamed to count`, () => {
+      const path = write(renameLocal(irOf(LOCALS, 'Locals.runar.ts'), method, from, 'count'));
+      for (const tier of IR_TIERS) {
+        const r = judge(tier, path);
+        expect(r.verdict, `${tier.id}: ${r.diag.slice(0, 80)}`).toBe('rejected');
+        expect(r.diag, tier.id).toContain(sentence(method, what));
+      }
+    }, 900_000);
+
+    it(`control: ${what} ${from} of ${method} renamed to count@local keeps the script`, () => {
+      const ir = irOf(LOCALS, 'Locals.runar.ts');
+      const renamed = write(renameLocal(ir, method, from, 'count@local'));
+      const plain = write(JSON.stringify(ir));
+      for (const tier of IR_TIERS) expect(compileHex(tier, renamed), tier.id).toBe(compileHex(tier, plain));
+    }, 900_000);
+  }
+});

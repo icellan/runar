@@ -34,11 +34,17 @@ import (
 //
 // What this test proves: the Go SDK's `claim()` call on a zero-mutable-field
 // StatefulSmartContract broadcasts a tx whose actual fee (computed from the
-// REAL broadcast bytes: sum(known input satoshis) - sum(output satoshis))
-// meets the 100 sat/KB floor `MockProvider.GetFeeRate()` reports. It also
-// relies on `MockProvider.Broadcast`'s default-on script-interpreter
-// validation (see sdk_provider.go) to prove the rebuilt unlock is still a
-// VALID spend of the locking script — not just correctly sized.
+// REAL broadcast bytes: sum(input satoshis) - sum(output satoshis), each input
+// valued by the deploy tx output it spends) meets the 100 sat/KB floor
+// `MockProvider.GetFeeRate()` reports. `MockProvider.Broadcast`'s default-on
+// script-interpreter validation (see sdk_provider.go) runs every input, the
+// covenant included (asserted below), so the rebuilt unlock is still a VALID
+// spend of the locking script — not just correctly sized.
+//
+// F-0978: this test used to assume that the second input was the seeded
+// 100,000-sat coin. Deploy spends that coin and the call spends the deploy's
+// CHANGE, so the fee it computed was thousands of sats too high and a call
+// missing the N-227 rebuild still passed.
 //
 // What this test does NOT prove: the same fix in TypeScript (already fixed,
 // N-085), Rust, Python, Zig, Ruby or Java — each tier is a separate item
@@ -111,7 +117,8 @@ class AllReadonlyCleanstack extends StatefulSmartContract {
 	})
 
 	contract := NewRunarContract(&art, []interface{}{pubKey})
-	if _, _, err := contract.Deploy(provider, signer, DeployOptions{Satoshis: 5000, ChangeAddress: addr}); err != nil {
+	deployTxid, _, err := contract.Deploy(provider, signer, DeployOptions{Satoshis: 5000, ChangeAddress: addr})
+	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
 
@@ -123,10 +130,20 @@ class AllReadonlyCleanstack extends StatefulSmartContract {
 	}
 
 	txs := provider.GetBroadcastedTxs()
-	callHex := txs[len(txs)-1]
+	if len(txs) != 2 {
+		t.Fatalf("expected a deploy and a call broadcast, got %d", len(txs))
+	}
+	deployTx, parseErr := transaction.NewTransactionFromHex(txs[0])
+	if parseErr != nil {
+		t.Fatalf("parse deploy tx: %v", parseErr)
+	}
+	callHex := txs[1]
 	callTx, parseErr := transaction.NewTransactionFromHex(callHex)
 	if parseErr != nil {
 		t.Fatalf("parse broadcast tx: %v", parseErr)
+	}
+	if got := provider.LastValidatedInputCount(); got != len(callTx.Inputs) {
+		t.Fatalf("the interpreter ran %d of the call's %d inputs", got, len(callTx.Inputs))
 	}
 
 	var totalOut int64
@@ -134,13 +151,15 @@ class AllReadonlyCleanstack extends StatefulSmartContract {
 		totalOut += int64(o.Satoshis)
 	}
 
-	// Total input value: the contract's own deployed UTXO (5000 sats) plus,
-	// if a second input is present, the ONE funding UTXO this test registered
-	// (100000 sats) — this test controls the entire UTXO universe, so the
-	// input count alone determines which UTXOs were actually spent.
-	totalIn := int64(5000)
-	if len(callTx.Inputs) > 1 {
-		totalIn += 100000
+	// Total input value: every coin the call can spend is an output of the
+	// deploy tx (the contract coin and the deploy change), so look each input
+	// up there. MockProvider names a broadcast by the txid Deploy returned.
+	var totalIn int64
+	for i, in := range callTx.Inputs {
+		if in.SourceTXID == nil || in.SourceTXID.String() != deployTxid || int(in.SourceTxOutIndex) >= len(deployTx.Outputs) {
+			t.Fatalf("call input %d does not spend a deploy output", i)
+		}
+		totalIn += int64(deployTx.Outputs[in.SourceTxOutIndex].Satoshis)
 	}
 
 	actualFee := totalIn - totalOut

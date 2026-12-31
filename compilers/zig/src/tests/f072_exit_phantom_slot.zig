@@ -8,8 +8,8 @@
 //! every tier emitted 7c00a0697c519d7c55a0697c9177, which the five-push
 //! witness (0, b=6, a=1, x=1, y=999) spends. This tier's `call assert` lowering
 //! (reachable only through compile-ir) was already phantom-free; the `super`
-//! branch is dead (constructors are never stack-lowered and the loader refuses
-//! `super` elsewhere) and had its push removed for consistency.
+//! branch had its push removed too. It is dead: constructors are never
+//! stack-lowered, and typecheck and the IR loader refuse `super` in a method.
 //!
 //! Proves: the Zig tier emits the hand-derived 7c00a069519d55a06991 on the
 //! source path (both fold modes) and on the compile-ir path for `call exit`

@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const types = @import("../ir/types.zig");
+const required_fields = @import("../ir/required_fields.zig");
 const opcodes = @import("../codegen/opcodes.zig");
 const stateful_templates = @import("helpers/stateful_templates.zig");
 const crypto_builtins = @import("helpers/crypto_builtins.zig");
@@ -278,16 +279,15 @@ const LowerError = error{
     /// inherit different parent slots, or the parent's post-ENDIF model is not
     /// the inherited order the arms were rolled into.
     BranchLayoutMismatch,
-    /// F-0031: a conditional reassigns a local while an earlier, dead copy of
-    /// it still sits between the adopted results and the stale slots. The
-    /// post-ENDIF sink would lift that copy above the result and every later
-    /// read of the local would take the stale value, so it is refused.
-    ConditionalReassignsLocalOverStaleCopy,
     /// X-0032: a conditional's arm reassigns a local only inside a nested
     /// conditional, so the local is not among the conditional's declared
     /// results and the result trim would drop its new value while an earlier
     /// copy stays deeper: every later read would take that earlier copy.
     ConditionalReassignsLocalOnlyInNestedConditional,
+    /// F-0032: one arm of a conditional gives up a slot of a name that is read
+    /// after the conditional. Matching the sibling arm would drop its live
+    /// value and leave an earlier copy for that read.
+    ConditionalArmGivesUpLiveSlot,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
     /// ignoring them: an unbound ref is never consumed, so it stays live on the
@@ -316,6 +316,17 @@ const LowerError = error{
     /// to fall through to the builtin of that name, skipping every IR rule
     /// keyed on kind `call`. The sentence is in `methodCallTargetDiag()`.
     MethodCallTarget,
+    /// A method uses the array a private method returned. The sentence is in
+    /// `returnedArrayDiag()`.
+    ReturnedArrayUsed,
+    /// F-0815: a method's maximum stack depth exceeds MAX_STACK_DEPTH
+    /// (spec/stack-ir.md: the compiler MUST verify it never exceeds 800). The
+    /// sentence is in `stackDepthDiag()`.
+    MaxStackDepthExceeded,
+    /// F-0529: a public method whose body does not end with an assert (or an
+    /// `if` whose arms both do, or a terminal raw_script with out_arity 1).
+    /// The spend would be decided by whatever the body leaves on the stack.
+    PublicMethodMissingTerminalAssert,
 };
 
 // ============================================================================
@@ -454,6 +465,7 @@ const BindingsTask = struct {
         const terminal_if_idx = t.terminal_if_idx;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            if (t.idx + 1 < t.bindings.len) try self.refuseUnreadResult(t.bindings[t.idx]);
             self.current_source_loc = null;
             t.idx += 1;
         }
@@ -462,6 +474,7 @@ const BindingsTask = struct {
             const binding = t.bindings[idx];
             self.current_idx = idx;
             self.current_binding = &t.bindings[idx]; // F-0048
+            self.scope_bindings = t.bindings; // F-0404: a loop body lowered before this binding set its own
             self.current_source_loc = binding.source_loc;
             const child: ?LowerTask = if (terminal_assert_idx != null and idx == terminal_assert_idx.?)
                 switch (binding.value) {
@@ -506,6 +519,11 @@ const InlineTask = struct {
     /// name are owned by `owned_push_data`.
     hidden_names: std.ArrayListUnmanaged([]const u8) = .empty,
     hidden_suffix: []const u8 = "",
+    /// The names the helper owns.
+    own_names: std.StringHashMapUnmanaged(void) = .empty,
+    /// The slot origins its body lowers under, and the caller's, restored after it.
+    slot_origins: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+    prev_origins: ?*const std.StringHashMapUnmanaged(?[]const u8) = null,
     saved: ?struct {
         last_uses: std.StringHashMapUnmanaged(usize),
         force_copy_bindings: std.StringHashMapUnmanaged(void),
@@ -520,6 +538,42 @@ const InlineTask = struct {
     /// F-0130: the caller's `declared_arm`, cleared while the body lowers.
     prev_declared_arm: ?DeclaredArm = null,
     prev_in_inlined_helper: bool = false,
+    /// F-0032: the caller's `live_at_end`, cleared while the body lowers.
+    prev_live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
+    /// The caller's array metadata while the body lowers: the helper's arrays
+    /// and the caller's share no names either way.
+    prev_arrays: ?struct {
+        elements: std.StringHashMapUnmanaged([]const []const u8),
+        lengths: std.StringHashMapUnmanaged(usize),
+    } = null,
+    /// The caller's own bindings while the body lowers, for its `@ref:` aliases
+    /// after the call: with the helper's names left there, each of them was
+    /// copied and the original stayed on the stack.
+    prev_local_bindings: ?std.StringHashMapUnmanaged(void) = null,
+    prev_span_outputs: std.StringHashMapUnmanaged(void) = .empty,
+    /// The slots below the helper's arguments (see `dropHelperLeftovers`).
+    caller_slots: []const ?[]const u8 = &.{},
+
+    fn restoreLocalBindings(t: *InlineTask) void {
+        const prev = t.prev_local_bindings orelse return;
+        t.ctx.local_bindings.deinit(t.ctx.allocator);
+        t.ctx.local_bindings = prev;
+        t.prev_local_bindings = null;
+        t.ctx.span_outputs.deinit(t.ctx.allocator);
+        t.ctx.span_outputs = t.prev_span_outputs;
+    }
+
+    fn restoreArrays(t: *InlineTask) void {
+        const prev = t.prev_arrays orelse return;
+        const self = t.ctx;
+        var it = self.array_elements.valueIterator();
+        while (it.next()) |elems| self.allocator.free(elems.*);
+        self.array_elements.deinit(self.allocator);
+        self.array_lengths.deinit(self.allocator);
+        self.array_elements = prev.elements;
+        self.array_lengths = prev.lengths;
+        t.prev_arrays = null;
+    }
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
@@ -532,21 +586,43 @@ const InlineTask = struct {
             t.prev_in_inlined_helper = t.ctx.in_inlined_helper;
             t.ctx.declared_arm = null;
             t.ctx.in_inlined_helper = true;
+            t.prev_live_at_end = t.ctx.live_at_end;
+            t.ctx.live_at_end = null;
+            t.prev_arrays = .{ .elements = t.ctx.array_elements, .lengths = t.ctx.array_lengths };
+            t.ctx.array_elements = .empty;
+            t.ctx.array_lengths = .empty;
+            t.prev_local_bindings = t.ctx.local_bindings;
+            t.ctx.local_bindings = .empty;
+            t.prev_span_outputs = t.ctx.span_outputs;
+            t.ctx.span_outputs = .empty;
+            t.prev_origins = t.ctx.slot_origins;
+            t.ctx.slot_origins = &t.slot_origins;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
+        t.restoreArrays();
+        t.ctx.live_at_end = t.prev_live_at_end;
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
         t.ctx.outer_protected_refs = t.prev_protected;
+        t.ctx.slot_origins = t.prev_origins;
         try t.ctx.inlineMethodCallTail(t);
         return null;
     }
 
     fn destroy(t: *InlineTask) void {
         const self = t.ctx;
+        t.restoreArrays();
+        t.restoreLocalBindings();
+        self.allocator.free(t.caller_slots);
         if (self.outer_protected_refs == @as(?*const std.StringHashMapUnmanaged(void), &t.protected)) {
             self.outer_protected_refs = t.prev_protected;
         }
         t.protected.deinit(self.allocator);
+        if (self.slot_origins == @as(?*const std.StringHashMapUnmanaged(?[]const u8), &t.slot_origins)) {
+            self.slot_origins = t.prev_origins;
+        }
+        t.slot_origins.deinit(self.allocator);
+        t.own_names.deinit(self.allocator);
         if (t.saved) |saved| {
             self.force_copy_bindings.deinit(self.allocator);
             self.force_copy_bindings = saved.force_copy_bindings;
@@ -576,8 +652,14 @@ const IfTask = struct {
     ie: types.ANFIfExpr,
     terminal_assert: bool,
     base_stack: StackMap = .{},
-    /// F-0130: how often the parent holds each name, for `declared_arm`.
+    /// How often the parent holds each name when the arms begin (F-0130, F-0032).
     parent_counts: std.StringHashMapUnmanaged(usize) = .empty,
+    /// F-0032: names an enclosing loop reads again although nothing after this
+    /// `if` in its body does, unless the rest of the body rebinds them, and for
+    /// each arm its `live_at_end`.
+    live_after: std.StringHashMapUnmanaged(void) = .empty,
+    then_live_at_end: std.StringHashMapUnmanaged(usize) = .empty,
+    else_live_at_end: std.StringHashMapUnmanaged(usize) = .empty,
     pre_if_names: std.StringHashMapUnmanaged(void) = .empty,
     protected_refs: std.StringHashMapUnmanaged(void) = .empty,
     then_ctx: LowerCtx,
@@ -598,9 +680,17 @@ const IfTask = struct {
             },
             else => {
                 try t.parent.lowerIfTail(t);
+                try t.parent.forgetArmArrays(t.ie.then_bindings);
+                try t.parent.forgetArmArrays(t.ie.else_bindings orelse &.{});
                 return null;
             },
         }
+    }
+
+    /// F-0032: whether `name` is read after this `if`: by the code that follows
+    /// it, or by a later lap of an enclosing loop.
+    fn readLater(t: *const IfTask, name: []const u8) bool {
+        return t.protected_refs.contains(name) or t.live_after.contains(name);
     }
 
     fn destroy(t: *IfTask) void {
@@ -609,6 +699,9 @@ const IfTask = struct {
         t.then_ctx.deinit();
         t.protected_refs.deinit(allocator);
         t.pre_if_names.deinit(allocator);
+        t.else_live_at_end.deinit(allocator);
+        t.then_live_at_end.deinit(allocator);
+        t.live_after.deinit(allocator);
         t.parent_counts.deinit(allocator);
         t.base_stack.deinit(allocator);
         allocator.destroy(t);
@@ -637,13 +730,28 @@ const LoopTask = struct {
     awaiting_child: bool = false,
     /// F-0165: slots named like the iterator before this lap pushed it.
     shadowed: usize = 0,
+    /// F-0032: see the set-up in `startLoopTask`.
+    reaching: std.StringHashMapUnmanaged(void) = .empty,
+    live_mid: std.StringHashMapUnmanaged(void) = .empty,
+    live_final: std.StringHashMapUnmanaged(void) = .empty,
+    end_of_mid_lap: std.StringHashMapUnmanaged(usize) = .empty,
+    end_of_final_lap: std.StringHashMapUnmanaged(usize) = .empty,
+    drop_superseded: std.StringHashMapUnmanaged(usize) = .empty,
+    prev_live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
+
+    /// F-0032: the body binding `name` has just been lowered.
+    fn dropSuperseded(t: *LoopTask, name: []const u8) !void {
+        if (t.drop_superseded.get(name)) |held| try t.ctx.dropSupersededSlots(name, held);
+    }
 
     fn step(t: *LoopTask) LowerError!?LowerTask {
         const self = t.ctx;
         const fl = &t.fl;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            try self.refuseUnreadResult(fl.body_bindings[t.j.?]);
             try self.dropRebindPredecessors(fl.body_bindings[t.j.?].name); // F-0130
+            try t.dropSuperseded(fl.body_bindings[t.j.?].name);
             self.current_source_loc = t.loop_loc;
             t.j = t.j.? + 1;
         }
@@ -696,6 +804,13 @@ const LoopTask = struct {
                             try self.last_uses.put(self.allocator, ref, fl.body_bindings.len);
                         }
                     }
+                    const live = if (is_final_iteration) &t.live_final else &t.live_mid;
+                    var reaching_it = t.reaching.keyIterator();
+                    while (reaching_it.next()) |k| {
+                        if (live.contains(k.*)) try self.last_uses.put(self.allocator, k.*, fl.body_bindings.len);
+                    }
+                    t.prev_live_at_end = self.live_at_end;
+                    self.live_at_end = if (is_final_iteration) &t.end_of_final_lap else &t.end_of_mid_lap;
 
                     // F-259: each body binding's ops carry that binding's own location
                     // (a binding without one keeps the loop's). The iteration-variable
@@ -708,6 +823,7 @@ const LoopTask = struct {
                 const binding = fl.body_bindings[idx];
                 self.current_idx = idx;
                 self.current_binding = null; // F-0048: a loop body never consumes state
+                self.scope_bindings = fl.body_bindings; // F-0404
                 if (binding.source_loc) |loc| self.current_source_loc = loc;
                 const child = self.lowerBindingTask(binding) catch |err| {
                     self.current_source_loc = t.loop_loc;
@@ -718,11 +834,13 @@ const LoopTask = struct {
                     return c;
                 }
                 try self.dropRebindPredecessors(binding.name); // F-0130
+                try t.dropSuperseded(binding.name);
                 self.current_source_loc = t.loop_loc;
                 t.j = idx + 1;
             }
             self.last_uses.deinit(self.allocator);
             self.last_uses = t.enclosing_last_uses;
+            self.live_at_end = t.prev_live_at_end;
 
                 // Remove iteration variable if still on stack.
                 //
@@ -768,6 +886,15 @@ const LoopTask = struct {
             self.force_copy_bindings.deinit(self.allocator);
             self.force_copy_bindings = saved.force_copy_bindings;
         }
+        if (self.live_at_end) |live| {
+            if (live == &t.end_of_mid_lap or live == &t.end_of_final_lap) self.live_at_end = t.prev_live_at_end;
+        }
+        t.drop_superseded.deinit(self.allocator);
+        t.end_of_final_lap.deinit(self.allocator);
+        t.end_of_mid_lap.deinit(self.allocator);
+        t.live_final.deinit(self.allocator);
+        t.live_mid.deinit(self.allocator);
+        t.reaching.deinit(self.allocator);
         t.outer_arrays.deinit(self.allocator);
         t.outer_refs.deinit(self.allocator);
         self.allocator.destroy(t);
@@ -827,6 +954,23 @@ const ArmOut = struct {
     converged: bool,
 };
 
+/// Whether an `if` arm or loop body inside `value`, at any depth, binds `name`,
+/// or a loop iterates it.
+fn bindsNested(value: types.ANFValue, name: []const u8) bool {
+    switch (value) {
+        .@"if" => |ie| return bindsName(ie.then, name) or bindsName(ie.@"else", name),
+        .loop => |lp| return std.mem.eql(u8, lp.iter_var, name) or bindsName(lp.body, name),
+        else => return false,
+    }
+}
+
+fn bindsName(bindings: []const types.ANFBinding, name: []const u8) bool {
+    for (bindings) |b| {
+        if (std.mem.eql(u8, b.name, name) or bindsNested(b.value, name)) return true;
+    }
+    return false;
+}
+
 const LowerCtx = struct {
     allocator: Allocator,
     /// N-280: owns `instructions`, `instruction_source_locs` and the arms'
@@ -858,13 +1002,16 @@ const LowerCtx = struct {
     /// like checkMultiSig can bring each element to TOS at the use site.
     /// Mirrors TS `arrayElements` in `05-stack-lower.ts`.
     array_elements: std.StringHashMapUnmanaged([]const []const u8),
+    /// Element slices dropped from `array_elements`. Freed with the context, not
+    /// before: a `LoopTask`'s snapshot may still borrow them.
+    retired_elements: std.ArrayListUnmanaged([]const []const u8) = .empty,
     owned_push_data: std.ArrayListUnmanaged([]u8),
     scope_bindings: []const types.ANFBinding,
     copy_ref_aliases: bool,
     current_idx: usize,
     in_branch: bool,
     /// F-0130: also set on the arms of an `if` without results that is nested
-    /// in such an arm (it then carries the enclosing results).
+    /// in such an arm (its own, empty, results apply).
     /// F-0130: set on the arm of an `if` that declares results. Null everywhere
     /// else, and while an inlined helper's body is lowered. See
     /// `dropRebindPredecessors`.
@@ -875,6 +1022,34 @@ const LowerCtx = struct {
     /// body binds can also name a slot of the CALLER that is live across the
     /// call.
     in_inlined_helper: bool = false,
+    /// True when the public method being lowered reaches an `asm()` span that
+    /// pops slots (`raw_script` with `in_arity` above 0), in every arm context
+    /// too. Such a span finds its operands by position, so an inlined helper may
+    /// leave only its result. See `dropHelperLeftovers`.
+    slots_read_by_position: bool = false,
+    /// Names of slots that hold an output of an `asm()` span, in the method being
+    /// lowered. A call or an `if` whose result is such a slot adds its own name,
+    /// so the output is still known after it was renamed.
+    span_outputs: std.StringHashMapUnmanaged(void) = .empty,
+    /// Names of the slots that `asm()` spans popped in this context, without the
+    /// own slots of inlined helpers. `lowerIfTail` keeps those the arm
+    /// inherited.
+    span_pops: std.ArrayListUnmanaged(?[]const u8) = .empty,
+    /// While helpers are inlined in this context: the name a slot had in the body
+    /// the context lowers, or null for a slot that one of the helpers owns. A name
+    /// that is not in the map stands for itself. Owned by the `InlineTask`.
+    slot_origins: ?*const std.StringHashMapUnmanaged(?[]const u8) = null,
+    /// How many outputs of `asm()` spans helpers left; numbers the next one.
+    helper_outputs: usize = 0,
+    /// F-0032: enclosing-loop locals whose value at the end of the sequence
+    /// being lowered is read again, by the next lap or after the loop. The
+    /// last-use map does not say so for a name the sequence does not read last,
+    /// so `lowerIfExpr` checks this map before it lets a stale copy of such a
+    /// name win. Owned by the `LoopTask` / `IfTask`. Emits nothing.
+    live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
+    /// In an `if` arm: how often the parent held each name when the arm began.
+    /// Owned by the `IfTask`.
+    parent_counts: ?*const std.StringHashMapUnmanaged(usize) = null,
     /// Refs from the enclosing scope that must not be consumed inside branches
     /// (used by lowerIfExpr to protect outer values). Mirrors TS
     /// `outerProtectedRefs` — a pointer so it can be shared without copying.
@@ -945,6 +1120,8 @@ const LowerCtx = struct {
         self.last_uses.deinit(self.allocator);
         self.local_bindings.deinit(self.allocator);
         self.force_copy_bindings.deinit(self.allocator);
+        self.span_outputs.deinit(self.allocator);
+        self.span_pops.deinit(self.allocator);
         self.array_lengths.deinit(self.allocator);
         // Free the element slice arrays (the inner []const u8 strings are
         // owned by the ANF program, not by us).
@@ -953,6 +1130,8 @@ const LowerCtx = struct {
             self.allocator.free(entry.value_ptr.*);
         }
         self.array_elements.deinit(self.allocator);
+        for (self.retired_elements.items) |elems| self.allocator.free(elems);
+        self.retired_elements.deinit(self.allocator);
         for (self.owned_push_data.items) |data| self.allocator.free(data);
         self.owned_push_data.deinit(self.allocator);
         self.updated_props.deinit(self.allocator);
@@ -1037,6 +1216,10 @@ const LowerCtx = struct {
     fn emit(self: *LowerCtx, inst: types.StackInstruction) !void {
         try self.instructions.append(self.inst_allocator, inst);
         try self.instruction_source_locs.append(self.inst_allocator, self.current_source_loc);
+        // F-0815: sample the depth at every instruction, as every peer's
+        // `emitOp` does, so a transient slot (the index OP_ROLL / OP_PICK
+        // consume) counts toward the maximum.
+        self.trackDepth();
     }
 
     fn emitOp(self: *LowerCtx, op: Opcode) !void {
@@ -1619,10 +1802,36 @@ const LowerCtx = struct {
             }
         }
         if (drain_depths.items.len == 0) return;
+        if (self.slots_read_by_position) {
+            for (drain_depths.items) |at| {
+                if (!self.isSpanOutput(self.stack.peekAtDepth(at) orelse continue)) continue;
+                std.log.warn(arm_output_message, .{});
+                return LowerError.UnsupportedOperation;
+            }
+        }
         std.mem.sort(usize, drain_depths.items, {}, std.sort.desc(usize));
         for (drain_depths.items) |depth| {
             try removeBranchValueAtDepth(self, depth);
         }
+    }
+
+    /// The call or `if` `b` has just been lowered as a statement: refuse it when it
+    /// left a value on top that nothing reads (a returned value that is not used, or
+    /// the last local of a helper or an arm; ANF cannot tell the two apart). An `asm()`
+    /// span would pop it as an operand. An output of a span is meant to stay.
+    fn refuseUnreadResult(self: *const LowerCtx, b: types.ANFBinding) LowerError!void {
+        if (!self.slots_read_by_position) return;
+        switch (b.value) {
+            .method_call, .@"if" => {},
+            else => return,
+        }
+        const top = self.stack.peekAtDepth(0) orelse return;
+        if (!std.mem.eql(u8, top, b.name) or self.last_uses.contains(b.name)) return;
+        if (self.leavesSpanOutput()) return;
+        std.log.warn("stack lowering: nothing reads the value that a call or an `if` leaves here, and an asm() span in this method " ++
+            "pops its operands by position, so it could pop that value. To pass it to the span, assign it: " ++
+            "`const v = this.f(x);`. If not, remove the local that the called method or the arm ends with.", .{});
+        return LowerError.UnsupportedOperation;
     }
 
     /// F-0130: a loop body in the arm of an `if` that declares results has just
@@ -1658,6 +1867,13 @@ const LowerCtx = struct {
         }
         const held = arm.parent_counts.get(name) orelse 0;
         if (held == 0) return;
+        try self.dropSupersededSlots(name, held);
+    }
+
+    /// `name` has just been bound, on top of the stack: drop the slots under it
+    /// that carry the same name, shallowest first, until `held` are left. Emits
+    /// nothing when `name` is not on top.
+    fn dropSupersededSlots(self: *LowerCtx, name: []const u8, held: usize) !void {
         if (self.stack.depth() == 0) return;
         const top = self.stack.peekAtDepth(0) orelse return;
         if (!std.mem.eql(u8, top, name)) return;
@@ -1832,6 +2048,13 @@ const LowerCtx = struct {
     // Last-use analysis
     // ========================================================================
 
+    /// The name an `@ref:<name>` load_const reads.
+    fn refTarget(value: types.ANFValue) ?[]const u8 {
+        if (value != .load_const or value.load_const.value != .string) return null;
+        const s = value.load_const.value.string;
+        return if (std.mem.startsWith(u8, s, "@ref:")) s[5..] else null;
+    }
+
     /// `computeLastUses` seeded with the array_literal metadata of an
     /// ENCLOSING scope (F-081): an if-arm or loop body can consume an array
     /// declared before it, and its own bindings do not contain that
@@ -1856,35 +2079,21 @@ const LowerCtx = struct {
                 try array_elems.put(self.allocator, entry.key_ptr.*, entry.value_ptr.*);
             }
         }
-        for (bindings) |binding| {
-            switch (binding.value) {
-                .array_literal => |al| {
-                    try array_elems.put(self.allocator, binding.name, al.elements);
-                },
-                // F-081: `const sigs = [a, b]` lowers to `t = array_literal`
-                // plus the alias `sigs = @ref:t`, and checkMultiSig reads the
-                // ALIAS. Without following it the elements got no last-use at
-                // all and were consumed at the first checkMultiSig, so a
-                // second read failed.
-                .load_const => |lc| switch (lc.value) {
-                    .string => |str| {
-                        if (std.mem.startsWith(u8, str, "@ref:")) {
-                            if (array_elems.get(str[5..])) |elems| {
-                                try array_elems.put(self.allocator, binding.name, elems);
-                            }
-                        }
-                    },
-                    else => {},
-                },
-                else => {},
-            }
-        }
+        // Followed in binding order: a name bound to a second array keeps the
+        // first one's elements alive for the reads before that.
         for (bindings, 0..) |binding, idx| {
             // array_literal is metadata-only — do NOT advance its elements'
             // last-use to here; defer to the array's consumer.
-            switch (binding.value) {
-                .array_literal => continue,
-                else => {},
+            if (binding.value == .array_literal) {
+                try array_elems.put(self.allocator, binding.name, binding.value.array_literal.elements);
+                continue;
+            }
+            // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
+            // the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
+            // Without following it the elements got no last-use at all and were
+            // consumed at the first checkMultiSig, so a second read failed.
+            if (refTarget(binding.value)) |target| {
+                if (array_elems.get(target)) |elems| try array_elems.put(self.allocator, binding.name, elems);
             }
             try self.scanValueForRefs(binding.value, idx, &array_elems);
         }
@@ -2005,11 +2214,12 @@ const LowerCtx = struct {
                     try self.putLastUseExpanding(ado.script_bytes, idx, array_elems);
                 }
             },
-            .array_literal => {
-                // array_literal is metadata-only — skip; computeLastUses
-                // pre-screens these out so scanValueForRefs never receives a
-                // top-level array_literal, and nested ones (if-branches etc.)
-                // are similarly metadata-only.
+            .array_literal => |al| {
+                // Only a literal nested in an arm or a loop body gets here
+                // (computeLastUses skips the ones of its own sequence). Its
+                // consumer is in that block too, but reads it through a name
+                // this scope does not know, so the block needs the elements.
+                for (al.elements) |e| try self.putLastUseExpanding(e, idx, array_elems);
             },
             .raw_script => {
                 // Opaque byte span — no SSA operand refs. Stack effect is
@@ -2041,6 +2251,9 @@ const LowerCtx = struct {
     /// private call, an if, a loop) returns the task that does so instead, for
     /// the caller to run (N-264). Otherwise returns null.
     fn lowerBindingTask(self: *LowerCtx, binding: types.ANFBinding) LowerError!?LowerTask {
+        const binds_array = binding.value == .array_literal or
+            (if (refTarget(binding.value)) |target| self.array_elements.contains(target) else false);
+        try self.forgetArrays(binding.name, binds_array);
         switch (binding.value) {
             .add_output => |ao| try self.lowerAddOutput(binding.name, ao),
             .add_raw_output => |aro| try self.lowerAddRawOutput(binding.name, aro),
@@ -2058,14 +2271,7 @@ const LowerCtx = struct {
                 const legacy_op = types.BinOperator.fromTsString(bop.op) orelse return LowerError.UnsupportedOperation;
                 try self.lowerBinaryOp(binding.name, .{ .op = legacy_op, .left = bop.left, .right = bop.right, .result_type = bop.result_type });
             },
-            .call => |c| {
-                if (std.mem.eql(u8, c.func, "super")) {
-                    try self.stack.push(self.allocator, binding.name);
-                    self.trackDepth();
-                } else {
-                    try self.lowerBuiltinCall(binding.name, .{ .name = c.func, .args = c.args });
-                }
-            },
+            .call => |c| try self.lowerBuiltinCall(binding.name, .{ .name = c.func, .args = c.args }),
             .method_call => |mc| return try self.lowerMethodCallTask(binding.name, mc),
             .@"if" => |ie| return try self.startIfTask(binding.name, .{ .condition = ie.cond, .then_bindings = ie.then, .else_bindings = if (ie.@"else".len > 0) ie.@"else" else null, .results = ie.results }, false),
             // Issue #121: carry start/step so the unroll pushes
@@ -2105,19 +2311,21 @@ const LowerCtx = struct {
         try self.emit(.{ .raw_bytes = .{ .bytes = decoded, .in_arity = in_arity, .out_arity = out_arity } });
 
         var i: usize = 0;
-        while (i < in_n) : (i += 1) _ = self.stack.pop();
+        while (i < in_n) : (i += 1) try self.noteSpanPop(self.stack.pop());
 
         if (out_n == 1) {
             try self.stack.push(self.allocator, bind_name);
+            try self.span_outputs.put(self.allocator, bind_name, {});
         } else {
             var j: usize = 0;
             while (j < out_n) : (j += 1) {
-                const slot = try std.fmt.allocPrint(self.allocator, "{s}.{d}", .{ bind_name, j });
+                const slot = try std.fmt.allocPrint(self.allocator, "{s}#{d}", .{ bind_name, j });
                 // The slot name is owned by the program lifetime alongside other
                 // allocations — track via owned_push_data ([]u8) cast to []const u8
                 // via append on slots list (StackMap stores []const u8 references).
                 try self.owned_push_data.append(self.allocator, slot);
                 try self.stack.push(self.allocator, slot);
+                try self.span_outputs.put(self.allocator, slot, {});
             }
         }
         self.trackDepth();
@@ -2151,7 +2359,48 @@ const LowerCtx = struct {
         // the lifetime contract local).
         const copy = try self.allocator.alloc([]const u8, elements.len);
         @memcpy(copy, elements);
-        try self.array_elements.put(self.allocator, bind_name, copy);
+        try self.setArrayElements(bind_name, copy);
+    }
+
+    /// Record `elems` (owned by this context from here on) as the elements of
+    /// `name`.
+    fn setArrayElements(self: *LowerCtx, name: []const u8, elems: []const []const u8) !void {
+        if (try self.array_elements.fetchPut(self.allocator, name, elems)) |old| {
+            try self.retired_elements.append(self.allocator, old.value);
+        }
+    }
+
+    /// `name` is bound again, here or in an arm of a conditional that just
+    /// ended: an array holding it as an element now names the wrong value, and
+    /// an array called `name` is gone unless this binding replaces it
+    /// (`binds_array`). Pass 4 never leaves such an array to be read; if one is,
+    /// the read is refused.
+    fn forgetArrays(self: *LowerCtx, name: []const u8, binds_array: bool) !void {
+        var gone: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer gone.deinit(self.allocator);
+        var it = self.array_elements.iterator();
+        while (it.next()) |entry| {
+            const same = !binds_array and std.mem.eql(u8, entry.key_ptr.*, name);
+            const holds = for (entry.value_ptr.*) |e| {
+                if (std.mem.eql(u8, e, name)) break true;
+            } else false;
+            if (same or holds) try gone.append(self.allocator, entry.key_ptr.*);
+        }
+        for (gone.items) |array| {
+            try self.retired_elements.append(self.allocator, self.array_elements.fetchRemove(array).?.value);
+            _ = self.array_lengths.remove(array);
+        }
+    }
+
+    /// `forgetArrays` for every name an arm of a conditional that just ended
+    /// binds.
+    fn forgetArmArrays(self: *LowerCtx, arm: []const types.ANFBinding) !void {
+        if (self.array_elements.count() == 0) return;
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        defer names.deinit(self.allocator);
+        try collectDeepBindingNames(self.allocator, arm, &names);
+        var it = names.keyIterator();
+        while (it.next()) |name| try self.forgetArrays(name.*, false);
     }
 
     // ========================================================================
@@ -2268,18 +2517,14 @@ const LowerCtx = struct {
         // X-0004 / X-0005: the caller's slots that carry one of the helper's
         // own names are out of the helper's sight while its body is lowered.
         try self.hideCallerSlots(t, @min(args.len, method.params.len));
+        if (self.slots_read_by_position) {
+            const slots = self.stack.slots.items;
+            t.caller_slots = try self.allocator.dupe(?[]const u8, slots[0 .. slots.len - bound]);
+        }
 
-        // Match TS reference compiler: `inlineMethodCall` calls
-        // `this.lowerBindings(method.body)`, which overwrites
-        // `this.localBindings` with the inlined method's body binding names.
-        // TS does NOT restore the caller's localBindings afterwards — this
-        // "bug" is load-bearing: subsequent `@ref:<caller_binding>` lookups
-        // after the inlining miss the caller's scope and fall back to
-        // `consume=false` (PICK/DUP), keeping values alive. Zig previously
-        // restored local_bindings which caused divergent byte output.
-        //
-        // last_uses IS restored because in TS `lastUses` is a local variable
-        // inside each `lowerBindings` call, so the caller's analysis survives.
+        // last_uses is restored after the body, like `prev_local_bindings`: in
+        // TS `lastUses` is a local variable inside each `lowerBindings` call, so
+        // the caller's analysis survives.
         // A caller-scope slot the helper reads and the caller reads again after
         // this call must survive the helper's body: protect it exactly as
         // lowerIf protects a parent-scope ref still needed after the `if`. One
@@ -2297,7 +2542,14 @@ const LowerCtx = struct {
             const later = if (self.last_uses.get(n)) |last| last > self.current_idx else false;
             if (later and self.stack.findDepth(n) != null) try t.protected.put(self.allocator, n, {});
         }
-        t.has_protected = t.protected.count() > 0;
+        // An enclosing `if` protects names of its own scope. A parameter or local
+        // of the helper that shares one gives up its slot at its last read as
+        // always; kept, it would be an operand of the next `asm()` span.
+        if (self.slots_read_by_position) {
+            var oit = t.own_names.keyIterator();
+            while (oit.next()) |n| _ = t.protected.remove(n.*);
+        }
+        t.has_protected = t.protected.count() > 0 or self.slots_read_by_position;
 
         t.saved = .{
             .last_uses = self.last_uses,
@@ -2309,6 +2561,128 @@ const LowerCtx = struct {
         self.force_copy_bindings = .empty;
         self.copy_ref_aliases = false;
         return .{ .inline_call = t };
+    }
+
+    /// An `asm()` span popped the slot `name`.
+    fn noteSpanPop(self: *LowerCtx, name: ?[]const u8) LowerError!void {
+        var origin = name;
+        if (name) |n| {
+            if (self.slot_origins) |origins| {
+                if (origins.get(n)) |o| origin = o orelse return;
+            }
+        }
+        try self.span_pops.append(self.allocator, origin);
+    }
+
+    /// An arm of an `if` in a method whose slots are read by position: the slots
+    /// of the enclosing scope (`parent`) that its `asm()` spans popped, sorted
+    /// into `pops`, and how many span outputs it leaves.
+    fn armSpanEffect(
+        self: *const LowerCtx,
+        parent: *const StackMap,
+        pops: *std.ArrayListUnmanaged([]const u8),
+    ) LowerError!usize {
+        for (self.span_pops.items) |popped| {
+            const n = popped orelse {
+                for (parent.slots.items) |slot| {
+                    if (slot != null) continue;
+                    try pops.append(self.allocator, "");
+                    break;
+                }
+                continue;
+            };
+            if (parent.count(n) > 0) try pops.append(self.allocator, n);
+        }
+        std.mem.sort([]const u8, pops.items, {}, nameLessThan);
+        var counts = try self.stack.nameCounts(self.allocator);
+        defer counts.deinit(self.allocator);
+        var outputs: usize = 0;
+        var it = counts.iterator();
+        while (it.next()) |e| {
+            if (self.isSpanOutput(e.key_ptr.*)) outputs += e.value_ptr.* -| parent.count(e.key_ptr.*);
+        }
+        return outputs;
+    }
+
+    /// OP_ENDIF needs the same slots from both arms. Where only one arm has an
+    /// `asm()` span that pops a slot of the enclosing scope or leaves an output,
+    /// the other would have to drop that slot or push a made-up output, and the
+    /// next span would pop a value the source never put there. Refuse instead.
+    fn refuseUnequalSpanEffects(self: *LowerCtx, then_ctx: *const LowerCtx, else_ctx: *const LowerCtx) LowerError!void {
+        var then_pops: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer then_pops.deinit(self.allocator);
+        var else_pops: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer else_pops.deinit(self.allocator);
+        const then_outputs = try then_ctx.armSpanEffect(&self.stack, &then_pops);
+        const else_outputs = try else_ctx.armSpanEffect(&self.stack, &else_pops);
+        if (then_outputs > 1 or else_outputs > 1) {
+            std.log.warn(arm_output_message, .{});
+            return LowerError.UnsupportedOperation;
+        }
+        var same = then_outputs == else_outputs and then_pops.items.len == else_pops.items.len;
+        if (same) {
+            for (then_pops.items, else_pops.items) |a, b| same = same and std.mem.eql(u8, a, b);
+        }
+        if (!same) {
+            std.log.warn("stack lowering: the arms of an `if` have asm() spans with different effects on the stack: only one arm " ++
+                "leaves an output, or the arms pop different slots of the enclosing scope (a missing `else` " ++
+                "counts as an arm that does neither). The other path would get an operand the source does " ++
+                "not have. Give both arms spans with the same effect, or move the span out of the `if`.", .{});
+            return LowerError.UnsupportedOperation;
+        }
+        for (then_ctx.span_pops.items) |n| try self.noteSpanPop(n);
+        self.helper_outputs = @max(then_ctx.helper_outputs, else_ctx.helper_outputs);
+    }
+
+    /// Whether the slot `name` holds an output of an `asm()` span.
+    fn isSpanOutput(self: *const LowerCtx, name: []const u8) bool {
+        return std.mem.endsWith(u8, name, span_output_suffix) or self.span_outputs.contains(name);
+    }
+
+    /// Whether the top slot, the result an `if` arm or a helper leaves, is a
+    /// span output.
+    fn leavesSpanOutput(self: *const LowerCtx) bool {
+        return self.isSpanOutput(self.stack.peekAtDepth(0) orelse return false);
+    }
+
+    /// Drop what an inlined helper leaves on the stack besides its result: an
+    /// unread parameter or local. Everywhere else the method epilogue removes
+    /// it, but an `asm()` span in the caller would pop it as if it were a value
+    /// the caller computed. The outputs of a span in the helper stay: leaving
+    /// them there is what the span declares.
+    ///
+    /// `caller_slots` are the slots below the helper's arguments when its body
+    /// started. The body can consume some of them; what is left of them is still
+    /// at the bottom, in the same order.
+    fn dropHelperLeftovers(
+        self: *LowerCtx,
+        caller_slots: []const ?[]const u8,
+        result_on_top: bool,
+    ) LowerError!void {
+        const slots = try self.allocator.dupe(?[]const u8, self.stack.slots.items);
+        defer self.allocator.free(slots);
+        var own: usize = 0;
+        var c: usize = 0;
+        while (own < slots.len) : (own += 1) {
+            while (c < caller_slots.len and !sameSlotName(caller_slots[c], slots[own])) c += 1;
+            if (c >= caller_slots.len) break;
+            c += 1;
+        }
+        const end = if (result_on_top) slots.len - 1 else slots.len;
+        var i = own;
+        while (i < end) : (i += 1) {
+            const d = slots.len - 1 - i;
+            const n = slots[i] orelse "";
+            if (std.mem.endsWith(u8, n, span_output_suffix)) continue;
+            if (self.isSpanOutput(n)) {
+                self.helper_outputs += 1;
+                const kept = try std.fmt.allocPrint(self.allocator, "{s}#{d}{s}", .{ n, self.helper_outputs, span_output_suffix });
+                try self.owned_push_data.append(self.allocator, kept);
+                try self.stack.renameAtDepth(self.allocator, d, kept);
+            } else {
+                try removeBranchValueAtDepth(self, d);
+            }
+        }
     }
 
     /// The part of `inlineMethodCall` after the body is lowered (N-264).
@@ -2325,6 +2699,11 @@ const LowerCtx = struct {
                 result_on_top = std.mem.eql(u8, top_name, method.body[method.body.len - 1].name);
             }
         }
+
+        const top_is_span_output = self.leavesSpanOutput();
+        if (self.slots_read_by_position) try self.dropHelperLeftovers(t.caller_slots, result_on_top);
+        t.restoreLocalBindings();
+        if (result_on_top and top_is_span_output) try self.span_outputs.put(self.allocator, bind_name, {});
 
         // X-0004 / X-0005: what the helper left below its result under a name
         // it hid from the caller (an unread parameter, an unread local) must
@@ -2403,6 +2782,14 @@ const LowerCtx = struct {
         defer helper_names.deinit(self.allocator);
         try inlinedHelperNames(self.allocator, method, &helper_names);
         const reads = try self.helperReads(method);
+        for (helper_names.items) |n| try t.own_names.put(self.allocator, n, {});
+        for (self.program.properties) |prop| _ = t.own_names.remove(prop.name);
+        var reads_it = reads.keyIterator();
+        while (reads_it.next()) |n| _ = t.own_names.remove(n.*);
+        for (method.params) |p| try t.own_names.put(self.allocator, p.name, {});
+        if (self.slot_origins) |origins| t.slot_origins = try origins.clone(self.allocator);
+        var own_it = t.own_names.keyIterator();
+        while (own_it.next()) |n| try t.slot_origins.put(self.allocator, n.*, null);
 
         var level: u64 = 0;
         var d: usize = 0;
@@ -2435,6 +2822,8 @@ const LowerCtx = struct {
             if (!is_param and exempt) continue;
             const hidden = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, suffix });
             try self.owned_push_data.append(self.allocator, hidden);
+            const origin = if (self.slot_origins) |origins| origins.get(n) orelse n else n;
+            try t.slot_origins.put(self.allocator, hidden, origin);
             var known = false;
             for (t.hidden_names.items) |h| {
                 if (std.mem.eql(u8, h, n)) known = true;
@@ -2460,7 +2849,7 @@ const LowerCtx = struct {
                     if (self.array_elements.get(ref_name)) |elems| {
                         const copy = try self.allocator.alloc([]const u8, elems.len);
                         @memcpy(copy, elems);
-                        try self.array_elements.put(self.allocator, bind_name, copy);
+                        try self.setArrayElements(bind_name, copy);
                         if (self.array_lengths.get(ref_name)) |len| {
                             try self.array_lengths.put(self.allocator, bind_name, len);
                         }
@@ -2735,6 +3124,7 @@ const LowerCtx = struct {
         unpack,
         assert,
         substr,
+        array_access,
         reverseBytes,
         safediv,
         safemod,
@@ -2747,7 +3137,6 @@ const LowerCtx = struct {
         log2,
         clamp,
         checkPreimage,
-        deserializeState,
         // R-069: `exit`, `pack` and the `toByteString` cast were absent from
         // `builtin_map`, so contracts the other six tiers compile were
         // rejected here with InvalidBuiltin.
@@ -2770,8 +3159,6 @@ const LowerCtx = struct {
         extractSequence,
         extractOutputs,
         buildChangeOutput,
-        getStateScript,
-        buildStateOutput,
         computeStateOutput,
         computeStateOutputHash,
         sign,
@@ -2860,6 +3247,10 @@ const LowerCtx = struct {
     // `slhDsaVerify` used to be listed too: no typechecker registers them, so
     // they were reachable only from `--ir` input, where the six other tiers
     // refuse them as unknown functions. An unlisted name is InvalidBuiltin.
+    // F-0410: the same held for `buildStateOutput`, `getStateScript` and
+    // `deserializeState`. The last two have ANF kinds of their own.
+    // Every name here except `super` (constructor only) needs an arity rule in
+    // ir/builtin_arity.zig, or `--ir` accepts it with any argument count.
     const builtin_map = std.StaticStringMap(BuiltinId).initComptime(.{
         .{ "sha256", .sha256 },
         .{ "hash160", .hash160 },
@@ -2882,6 +3273,7 @@ const LowerCtx = struct {
         .{ "unpack", .unpack },
         .{ "assert", .assert },
         .{ "substr", .substr },
+        .{ "__array_access", .array_access },
         .{ "reverseBytes", .reverseBytes },
         .{ "safediv", .safediv },
         .{ "safemod", .safemod },
@@ -2894,7 +3286,6 @@ const LowerCtx = struct {
         .{ "log2", .log2 },
         .{ "clamp", .clamp },
         .{ "checkPreimage", .checkPreimage },
-        .{ "deserializeState", .deserializeState },
         .{ "exit", .exit_builtin },
         .{ "pack", .pack },
         .{ "toByteString", .byte_string_cast },
@@ -2912,8 +3303,6 @@ const LowerCtx = struct {
         .{ "extractSequence", .extractSequence },
         .{ "extractOutputs", .extractOutputs },
         .{ "buildChangeOutput", .buildChangeOutput },
-        .{ "getStateScript", .getStateScript },
-        .{ "buildStateOutput", .buildStateOutput },
         .{ "computeStateOutput", .computeStateOutput },
         .{ "computeStateOutputHash", .computeStateOutputHash },
         .{ "sign", .sign },
@@ -3022,6 +3411,7 @@ const LowerCtx = struct {
             .unpack => try self.lowerSimpleUnaryBuiltin(bind_name, args, .op_bin2num),
             .assert => try self.lowerAssertBuiltin(bind_name, args),
             .substr => try self.lowerSubstr(bind_name, args),
+            .array_access => try self.lowerArrayAccess(bind_name, args),
             .reverseBytes => try self.lowerReverseBytes(bind_name, args),
             .safediv => try self.lowerSafeDiv(bind_name, args),
             .safemod => try self.lowerSafeMod(bind_name, args),
@@ -3038,7 +3428,6 @@ const LowerCtx = struct {
             // checkPreimage() into a dedicated check_preimage node carrying the
             // sighash flag). Default flag (0 = ALL|FORKID) is correct here.
             .checkPreimage => try self.lowerCheckPreimage(bind_name, args, 0, false),
-            .deserializeState => try self.lowerDeserializeState(bind_name, args),
             .exit_builtin => try self.lowerExitBuiltin(bind_name, args),
             .byte_string_cast => try self.lowerByteStringCast(bind_name, args),
             .pack => try self.lowerPack(bind_name, args),
@@ -3058,8 +3447,7 @@ const LowerCtx = struct {
             => try self.lowerExtractor(bind_name, id, args),
             .sign => try self.lowerSign(bind_name, args),
             .buildChangeOutput => try self.lowerBuildChangeOutput(bind_name, args),
-            .getStateScript => try self.lowerGetStateScript(bind_name),
-            .buildStateOutput, .computeStateOutput => try self.lowerComputeStateOutput(bind_name, args),
+            .computeStateOutput => try self.lowerComputeStateOutput(bind_name, args),
             .computeStateOutputHash => try self.lowerComputeStateOutputHash(bind_name, args),
             .verifyRabinSig => try self.lowerCryptoBuiltin(bind_name, args, .verify_rabin_sig),
             .verifyWOTS, .verifyWOTSPlus => {
@@ -3507,7 +3895,7 @@ const LowerCtx = struct {
         if (n_args < 10) return LowerError.InvalidBuiltin;
 
         const depth_arg = args[n_args - 1];
-        const depth_value = self.findConstantInt(depth_arg) orelse {
+        const depth_value = self.literalIntAt(depth_arg) orelse {
             std.log.warn(
                 "merkleRootPoseidon2KB: depth (last argument) must be a compile-time constant integer literal",
                 .{},
@@ -3529,8 +3917,9 @@ const LowerCtx = struct {
         if (n_args != expected_args) return LowerError.InvalidBuiltin;
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if (self.stack.findDepth(depth_arg) != null) {
-            try self.bringToTopAuto(depth_arg);
+        // A depth binding that is read again stays.
+        if (self.stack.findDepth(depth_arg) != null and self.operandConsume(depth_arg, args)) {
+            try self.bringToTop(depth_arg, true);
             try self.emitOp(.op_drop);
             _ = self.stack.pop();
         }
@@ -3594,7 +3983,7 @@ const LowerCtx = struct {
 
         // Extract depth constant from ANF binding
         const depth_arg = args[3];
-        const depth_value = self.findConstantInt(depth_arg) orelse {
+        const depth_value = self.literalIntAt(depth_arg) orelse {
             // R-238: not "unknown builtin" either — the builtin is fine, its
             // depth is not a compile-time constant.
             std.log.warn(
@@ -3615,8 +4004,9 @@ const LowerCtx = struct {
         }
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if (self.stack.findDepth(depth_arg) != null) {
-            try self.bringToTopAuto(depth_arg);
+        // A depth binding that is read again stays.
+        if (self.stack.findDepth(depth_arg) != null and self.operandConsume(depth_arg, args)) {
+            try self.bringToTop(depth_arg, true);
             try self.emitOp(.op_drop);
             _ = self.stack.pop();
         }
@@ -3644,18 +4034,26 @@ const LowerCtx = struct {
         self.trackDepth();
     }
 
-    /// Look up a binding name in scope_bindings to find a compile-time constant integer.
-    fn findConstantInt(self: *const LowerCtx, name: []const u8) ?i64 {
-        for (self.scope_bindings) |binding| {
+    /// F-0404: the integer literal `name` holds at `current_idx` of the body
+    /// being lowered, or null. The last binding of the name before that index
+    /// must be that literal, and nothing nested in between may bind the name. A
+    /// name bound only outside the body (a parameter, an enclosing scope, the
+    /// caller of an inlined helper) has no literal here.
+    fn literalIntAt(self: *const LowerCtx, name: []const u8) ?i64 {
+        var i = self.current_idx;
+        while (i > 0) {
+            i -= 1;
+            const binding = self.scope_bindings[i];
             if (std.mem.eql(u8, binding.name, name)) {
-                switch (binding.value) {
+                return switch (binding.value) {
                     .load_const => |lc| switch (lc.value) {
-                        .integer => |n| return std.math.cast(i64, n),
-                        else => return null,
+                        .integer => |n| std.math.cast(i64, n),
+                        else => null,
                     },
-                    else => return null,
-                }
+                    else => null,
+                };
             }
+            if (bindsNested(binding.value, name)) return null;
         }
         return null;
     }
@@ -3922,6 +4320,43 @@ const LowerCtx = struct {
         self.trackDepth();
     }
 
+    /// `__array_access(data, index)`: the unsigned value of the byte of data at
+    /// index (F-1420). OP_SPLIT fails when index is negative or past the end,
+    /// and the second one when index is the length.
+    ///
+    ///     OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
+    fn lowerArrayAccess(self: *LowerCtx, bind_name: []const u8, args: []const []const u8) !void {
+        if (args.len < 2) return LowerError.InvalidBuiltin;
+        try self.bringToTopOperand(args[0], args); // data
+        try self.bringToTopOperand(args[1], args); // index
+
+        // [data, index] -> [left, right]
+        try self.emitOp(.op_split);
+        _ = self.stack.pop();
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, null);
+        try self.stack.push(self.allocator, null);
+
+        // [left, right] -> [right]
+        try self.emitOp(.op_nip);
+        _ = self.stack.pop();
+
+        try self.emitPushInt(1);
+        try self.stack.push(self.allocator, null);
+        self.trackDepth();
+
+        // [right, 1] -> [byte, rest] -> [byte]
+        try self.emitOp(.op_split);
+        try self.emitOp(.op_drop);
+        _ = self.stack.pop();
+
+        try self.emitUnsignedBin2Num();
+        _ = self.stack.pop();
+
+        try self.stack.push(self.allocator, bind_name);
+        self.trackDepth();
+    }
+
     fn lowerSubstr(self: *LowerCtx, bind_name: []const u8, args: []const []const u8) !void {
         if (args.len < 3) return LowerError.InvalidBuiltin;
         try self.bringToTopOperand(args[0], args); // s
@@ -4182,7 +4617,10 @@ const LowerCtx = struct {
             try self.emitOp(.op_mod);
             try self.closeIfOp();
         }
-        try self.emitOp(.op_drop);
+        // Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+        // partial remainder, not the gcd: abort (F-0049).
+        try self.emitOp(.op_not);
+        try self.emitOp(.op_verify);
         try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }
@@ -6325,6 +6763,17 @@ const LowerCtx = struct {
             }
         }
 
+        // F-0032: see `IfTask.live_after`.
+        if (self.live_at_end) |live| {
+            var live_it = live.iterator();
+            while (live_it.next()) |entry| {
+                if (entry.value_ptr.* <= self.current_idx + 1) try t.live_after.put(self.allocator, entry.key_ptr.*, {});
+            }
+            try lastRebinds(self.allocator, &t.live_after, ie.then_bindings, &t.then_live_at_end);
+            try lastRebinds(self.allocator, &t.live_after, ie.else_bindings orelse &.{}, &t.else_live_at_end);
+        }
+        t.parent_counts = try t.base_stack.nameCounts(self.allocator);
+
         const then_ctx = &t.then_ctx;
         then_ctx.stack = try t.base_stack.clone(self.allocator);
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
@@ -6334,21 +6783,16 @@ const LowerCtx = struct {
         // results trims its arms down to them; every other `if` keeps its
         // existing paths. The else-arm takes the same value in `lowerIfMid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
+        then_ctx.slots_read_by_position = self.slots_read_by_position;
+        then_ctx.helper_outputs = self.helper_outputs;
+        then_ctx.live_at_end = &t.then_live_at_end;
+        then_ctx.parent_counts = &t.parent_counts;
         // An `if` WITHOUT results nested in such an arm gets the rule too,
-        // against its own parent's counts and with the enclosing results:
-        // whatever its arms leave behind flows straight into the enclosing
-        // arm's trim.
-        const enclosing_results: ?[]const []const u8 = if (ie.results.len > 0)
-            ie.results
-        else if (self.declared_arm) |arm|
-            arm.results
-        else
-            null;
-        if (enclosing_results) |er| {
-            if (!t.terminal_assert and !self.in_inlined_helper) {
-                t.parent_counts = try t.base_stack.nameCounts(self.allocator);
-                then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = er };
-            }
+        // against its own parent's counts: whatever its arms leave behind
+        // flows straight into the enclosing arm's trim, results of the
+        // enclosing `if` included.
+        if ((ie.results.len > 0 or self.declared_arm != null) and !t.terminal_assert and !self.in_inlined_helper) {
+            then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = ie.results };
         }
         then_ctx.copy_ref_aliases = self.copy_ref_aliases;
         then_ctx.script_level_code_separator = self.script_level_code_separator;
@@ -6406,6 +6850,10 @@ const LowerCtx = struct {
         else_ctx.in_branch = true;
         else_ctx.declared_arm = then_ctx.declared_arm; // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
+        else_ctx.slots_read_by_position = self.slots_read_by_position;
+        else_ctx.helper_outputs = self.helper_outputs;
+        else_ctx.live_at_end = &t.else_live_at_end;
+        else_ctx.parent_counts = &t.parent_counts;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
         else_ctx.script_level_code_separator = self.script_level_code_separator;
         else_ctx.renamed_params = try self.renamed_params.clone(self.allocator); // N-007, see then_ctx
@@ -6437,6 +6885,8 @@ const LowerCtx = struct {
             _ = else_ctx.stack.pop();
             try else_ctx.stack.push(self.allocator, null);
         }
+
+        if (self.slots_read_by_position and !terminal_assert) try self.refuseUnequalSpanEffects(then_ctx, else_ctx);
 
         // Phase 1: collect consumed names from both directions.
         //
@@ -6503,18 +6953,29 @@ const LowerCtx = struct {
             const held = pre_if_counts.get(name) orelse 0;
             const then_held = then_counts.get(name) orelse 0;
             const else_held = else_counts.get(name) orelse 0;
-            const then_lost = if (held > then_held) held - then_held else 0;
-            const else_lost = if (held > else_held) held - else_held else 0;
-            if (then_lost > else_lost) {
-                var j: usize = 0;
-                while (j < then_lost - else_lost) : (j += 1) {
+            // An arm can also hold MORE copies of a name than the parent: two
+            // conditionals in a row that rebind it leave a slot each. The sibling
+            // then drops every copy beyond the ones the other arm still has, not one
+            // per slot the other arm lost. The same number unless the arm has extras.
+            if (then_held < @min(held, else_held)) {
+                var j = then_held;
+                while (j < else_held) : (j += 1) {
                     try consumed_names.append(self.allocator, name);
                 }
-            } else if (else_lost > then_lost) {
-                var j: usize = 0;
-                while (j < else_lost - then_lost) : (j += 1) {
+            } else if (else_held < @min(held, then_held)) {
+                var j = else_held;
+                while (j < then_held) : (j += 1) {
                     try else_consumed_names.append(self.allocator, name);
                 }
+            }
+        }
+
+        // F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+        // sibling, its live value. That is only right for a name nothing reads
+        // again. Checked rather than assumed. Emits no opcodes.
+        for ([_][]const []const u8{ consumed_names.items, else_consumed_names.items }) |names| {
+            for (names) |name| {
+                if (t.readLater(name)) return LowerError.ConditionalArmGivesUpLiveSlot;
             }
         }
 
@@ -6600,7 +7061,7 @@ const LowerCtx = struct {
                     // opcodes). Same rule as the TS reference; the lowerer is
                     // an error-enum channel, so the name is the diagnostic.
                     if (arm_ctx.stack.peekAtDepth(n_declared)) |doomed| {
-                        if (t.protected_refs.contains(doomed) and arm_ctx.stack.count(doomed) > 1) {
+                        if (t.readLater(doomed) and arm_ctx.stack.count(doomed) > 1) {
                             var doomed_is_result = false;
                             for (ie.results) |r| {
                                 if (std.mem.eql(u8, r, doomed)) doomed_is_result = true;
@@ -6645,6 +7106,51 @@ const LowerCtx = struct {
                         );
                         return LowerError.BranchResultDepthMismatch;
                     }
+                }
+            }
+        }
+
+        // Besides its value, an arm can leave unread locals of a private method
+        // called there: the last one is on top when the method returns nothing,
+        // and one named like a leftover of an earlier call is not drained. When
+        // the arms leave different ones, phase 3 or the depth check after
+        // OP_ENDIF refuses, so drop them. The value is the slot named like the
+        // arm's last binding. When only one arm has one, the conditional has no
+        // value: drop that slot too. A slot of a property is state, which no use
+        // list names: leave it to the checks.
+        if (n_declared == 0 and !terminal_assert and !self.slots_read_by_position and
+            ie.then_bindings.len > 0 and else_bindings.len > 0)
+        {
+            var arm_counts = try then_ctx.stack.nameCounts(self.allocator);
+            defer arm_counts.deinit(self.allocator);
+            var base = self.stack.depth();
+            var held_it = pre_if_counts.iterator();
+            while (held_it.next()) |entry| base -= entry.value_ptr.* -| (arm_counts.get(entry.key_ptr.*) orelse 0);
+            const a = then_ctx.stack.depth() -| base;
+            const b = else_ctx.stack.depth() -| base;
+            var differ = a != b;
+            if (a == b and a >= 2) {
+                for (0..a) |d| {
+                    const then_name = then_ctx.stack.peekAtDepth(d) orelse "";
+                    if (then_name.len == 0 or !sameSlotName(then_name, else_ctx.stack.peekAtDepth(d))) differ = true;
+                }
+            }
+            const keep: usize = if (a > 0 and b > 0 and
+                sameSlotName(then_ctx.stack.peekAtDepth(0), ie.then_bindings[ie.then_bindings.len - 1].name) and
+                sameSlotName(else_ctx.stack.peekAtDepth(0), else_bindings[else_bindings.len - 1].name)) 1 else 0;
+            var drop = differ and (keep == 1 or !self.last_uses.contains(bind_name));
+            for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
+                for (keep..@max(keep, arm_ctx.stack.depth() -| base)) |d| {
+                    const name = arm_ctx.stack.peekAtDepth(d) orelse continue;
+                    if (t.readLater(name)) drop = false;
+                    for (self.program.properties) |prop| {
+                        if (std.mem.eql(u8, prop.name, name)) drop = false;
+                    }
+                }
+            }
+            if (drop) {
+                for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
+                    while (arm_ctx.stack.depth() > base + keep) try removeBranchValueAtDepth(arm_ctx, keep);
                 }
             }
         }
@@ -6870,7 +7376,7 @@ const LowerCtx = struct {
         for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
             if (arm_ctx.stack.depth() == 0) continue;
             if (arm_ctx.stack.peekAtDepth(0)) |top| {
-                if (!std.mem.eql(u8, top, bind_name) and t.protected_refs.contains(top) and self.stack.findDepth(top) != null) {
+                if (!std.mem.eql(u8, top, bind_name) and t.readLater(top) and self.stack.findDepth(top) != null) {
                     stale_fallback_adopt = true;
                 }
             }
@@ -6969,24 +7475,21 @@ const LowerCtx = struct {
                 const window_size = n_declared + sink_below;
                 // F-0031: the lift is only sound for slots the results do not shadow.
                 // `x = x + 1n` copies `x` when the name is read again later, so the
-                // previous value stays behind as a dead slot still NAMED `x`. Lifting
-                // that slot puts it above the adopted result `x`, names resolve to
-                // their shallowest slot, and every later read of `x` takes the stale
-                // value: the script accepts what the source rejects. Refuse instead.
-                // Emits no opcodes, so it moves no bytes; some correctly compiling
-                // programs are now refused (n512 lists the measured ones).
-                // The lowerer is an error-enum channel, so the name is the
-                // diagnostic.
+                // previous value stays behind as a dead slot still NAMED `x`. Lifted
+                // above the adopted result `x` it would win every later read. Leave the
+                // results on top then: the stack map already describes that layout, and
+                // an enclosing arm rolls its inherited slots back into its parent's
+                // order itself (#178).
+                var lifts = sink_below;
                 var dd: usize = n_declared;
                 while (dd < window_size) : (dd += 1) {
-                    if (self.stack.peekAtDepth(dd)) |dead| {
-                        for (ie.results) |r| {
-                            if (std.mem.eql(u8, r, dead)) return LowerError.ConditionalReassignsLocalOverStaleCopy;
-                        }
+                    const dead = self.stack.peekAtDepth(dd) orelse continue;
+                    for (ie.results) |r| {
+                        if (std.mem.eql(u8, r, dead)) lifts = 0;
                     }
                 }
                 var sj: usize = 0;
-                while (sj < sink_below) : (sj += 1) {
+                while (sj < lifts) : (sj += 1) {
                     // N-231: TS emits `push(window_size - 1) +
                     // roll(depth=window_size - 1)`, which its peephole folds to
                     // OP_SWAP / OP_ROT at 1 / 2 (the roll used to carry depth
@@ -7115,6 +7618,12 @@ const LowerCtx = struct {
             return LowerError.BranchResultDepthMismatch;
         }
 
+        if (self.stack.peekAtDepth(0)) |top| {
+            if (std.mem.eql(u8, top, bind_name) and (then_ctx.leavesSpanOutput() or else_ctx.leavesSpanOutput())) {
+                try self.span_outputs.put(self.allocator, bind_name, {});
+            }
+        }
+
         self.trackDepth();
 
         if (then_ctx.max_depth > self.max_depth) self.max_depth = then_ctx.max_depth;
@@ -7218,6 +7727,161 @@ const LowerCtx = struct {
                 for (al.elements) |e| try out.put(allocator, e, {});
             },
             .raw_script => {},
+        }
+    }
+
+    /// F-0032: which names a binding sequence reads and rebinds, path by path.
+    ///
+    /// The two arms of an `if` are alternatives: a rebinding in one arm only is
+    /// not on every path, and a read in one arm does not see the other arm's
+    /// rebinding. A loop body counts as run once, which gives the same three
+    /// sets as running it any larger number of times; a loop with a zero count
+    /// binds nothing (its reads are still counted, as `collectValueRefs` counts
+    /// them).
+    const NameFlow = struct {
+        /// Read on some path before that path rebinds the name.
+        read_first: std.StringHashMapUnmanaged(void) = .empty,
+        /// Rebound on every path.
+        always_bound: std.StringHashMapUnmanaged(void) = .empty,
+        /// Read on some path and not rebound after that read.
+        read_last: std.StringHashMapUnmanaged(void) = .empty,
+
+        fn deinit(f: *NameFlow, a: Allocator) void {
+            f.read_first.deinit(a);
+            f.always_bound.deinit(a);
+            f.read_last.deinit(a);
+        }
+
+        fn addReads(f: *NameFlow, a: Allocator, refs: *const std.StringHashMapUnmanaged(void)) !void {
+            var it = refs.keyIterator();
+            while (it.next()) |k| {
+                if (!f.always_bound.contains(k.*)) try f.read_first.put(a, k.*, {});
+                try f.read_last.put(a, k.*, {});
+            }
+        }
+
+        /// Append the flow of the code that runs next.
+        fn then(f: *NameFlow, a: Allocator, next: *const NameFlow) !void {
+            var first_it = next.read_first.keyIterator();
+            while (first_it.next()) |k| {
+                if (!f.always_bound.contains(k.*)) try f.read_first.put(a, k.*, {});
+            }
+            var bound_it = next.always_bound.keyIterator();
+            while (bound_it.next()) |k| {
+                try f.always_bound.put(a, k.*, {});
+                _ = f.read_last.remove(k.*);
+            }
+            var last_it = next.read_last.keyIterator();
+            while (last_it.next()) |k| try f.read_last.put(a, k.*, {});
+        }
+
+        fn of(a: Allocator, bindings: []const types.ANFBinding) error{OutOfMemory}!NameFlow {
+            var flow: NameFlow = .{};
+            errdefer flow.deinit(a);
+            for (bindings) |b| {
+                switch (b.value) {
+                    .@"if" => |ie| {
+                        var cond: std.StringHashMapUnmanaged(void) = .empty;
+                        defer cond.deinit(a);
+                        try cond.put(a, ie.cond, {});
+                        try flow.addReads(a, &cond);
+
+                        var t = try of(a, ie.then);
+                        defer t.deinit(a);
+                        var e = try of(a, ie.@"else");
+                        defer e.deinit(a);
+                        // The arms as one step: reads of either, rebindings of both.
+                        var arms: NameFlow = .{};
+                        defer arms.deinit(a);
+                        for ([_]*const NameFlow{ &t, &e }) |arm| {
+                            var first_it = arm.read_first.keyIterator();
+                            while (first_it.next()) |k| try arms.read_first.put(a, k.*, {});
+                            var last_it = arm.read_last.keyIterator();
+                            while (last_it.next()) |k| try arms.read_last.put(a, k.*, {});
+                        }
+                        var bound_it = t.always_bound.keyIterator();
+                        while (bound_it.next()) |k| {
+                            if (e.always_bound.contains(k.*)) try arms.always_bound.put(a, k.*, {});
+                        }
+                        try flow.then(a, &arms);
+                    },
+                    .loop => |lp| {
+                        var body = try of(a, lp.body);
+                        defer body.deinit(a);
+                        if (lp.count == 0) body.always_bound.clearRetainingCapacity();
+                        try flow.then(a, &body);
+                    },
+                    else => {
+                        var refs: std.StringHashMapUnmanaged(void) = .empty;
+                        defer refs.deinit(a);
+                        try collectValueRefs(a, b.value, &refs);
+                        try flow.addReads(a, &refs);
+                    },
+                }
+                try flow.always_bound.put(a, b.name, {});
+                _ = flow.read_last.remove(b.name);
+            }
+            return flow;
+        }
+    };
+
+    /// F-0032: for each of `names`, one more than the index of the last of
+    /// `bindings` that rebinds it on every path, or 0 when none does.
+    fn lastRebinds(
+        allocator: Allocator,
+        names: *const std.StringHashMapUnmanaged(void),
+        bindings: []const types.ANFBinding,
+        out: *std.StringHashMapUnmanaged(usize),
+    ) !void {
+        if (names.count() == 0) return;
+        var names_it = names.keyIterator();
+        while (names_it.next()) |k| try out.put(allocator, k.*, 0);
+        for (bindings, 0..) |_, i| {
+            var f = try NameFlow.of(allocator, bindings[i .. i + 1]);
+            defer f.deinit(allocator);
+            var bound_it = f.always_bound.keyIterator();
+            while (bound_it.next()) |k| {
+                if (out.getPtr(k.*)) |last| last.* = i + 1;
+            }
+        }
+    }
+
+    /// F-0032: the names whose LAST read in a loop body can consume the value
+    /// the lap ends with: the read is not followed by a rebinding on some path.
+    ///
+    /// The last-use map knows nothing past the end of the body, so that read
+    /// ROLLs the slot away. When the next lap or the code after the loop still
+    /// reads the name, it finds the slot of an EARLIER value under the same
+    /// name: `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)`
+    /// checked `e` against the value `acc` had before the loop, byte-identically
+    /// in all seven tiers. `LoopTask` keeps such a slot when the value is live
+    /// at the end of the lap.
+    ///
+    /// `x + x` is left out: a name read by both operands is copied for each of
+    /// them, so its slot survives anyway.
+    fn lastReadsReachingEnd(
+        allocator: Allocator,
+        body: []const types.ANFBinding,
+        out: *std.StringHashMapUnmanaged(void),
+    ) !void {
+        var decided: std.StringHashMapUnmanaged(void) = .empty;
+        defer decided.deinit(allocator);
+        var i = body.len;
+        while (i > 0) {
+            i -= 1;
+            var f = try NameFlow.of(allocator, body[i .. i + 1]);
+            defer f.deinit(allocator);
+            const copied = switch (body[i].value) {
+                .bin_op => |bop| std.mem.eql(u8, bop.left, bop.right),
+                else => false,
+            };
+            var last_it = f.read_last.keyIterator();
+            while (last_it.next()) |k| {
+                if (!copied and !decided.contains(k.*)) try out.put(allocator, k.*, {});
+            }
+            var bound_it = f.always_bound.keyIterator();
+            while (bound_it.next()) |k| try decided.put(allocator, k.*, {});
+            try collectValueRefs(allocator, body[i].value, &decided);
         }
     }
 
@@ -7442,13 +8106,54 @@ const LowerCtx = struct {
             }
         }
 
+        // F-0032: the body's rebound locals whose value is still read once a lap
+        // ends, by the next lap (`live_mid`) or after the last one
+        // (`live_final`). What the enclosing scope reads is asked precisely: a
+        // read that comes after a rebinding there does not see this loop's value.
+        {
+            var flow = try NameFlow.of(self.allocator, fl.body_bindings);
+            defer flow.deinit(self.allocator);
+            const enclosing = self.scope_bindings;
+            var after = try NameFlow.of(self.allocator, enclosing[@min(self.current_idx + 1, enclosing.len)..]);
+            defer after.deinit(self.allocator);
+            var deep_it = deep_body_names.keyIterator();
+            while (deep_it.next()) |k| {
+                const name = k.*;
+                if (std.mem.eql(u8, name, fl.var_name)) continue;
+                const live_past_enclosing = (if (self.live_at_end) |live| live.contains(name) else false) or
+                    (if (self.last_uses.get(name)) |lu| lu >= enclosing.len else false);
+                const read_after_loop = after.read_first.contains(name) or
+                    (!after.always_bound.contains(name) and live_past_enclosing);
+                if (read_after_loop) try t.live_final.put(self.allocator, name, {});
+                if (read_after_loop or flow.read_first.contains(name)) {
+                    try t.live_mid.put(self.allocator, name, {});
+                }
+            }
+            try lastRebinds(self.allocator, &t.live_mid, fl.body_bindings, &t.end_of_mid_lap);
+            try lastRebinds(self.allocator, &t.live_final, fl.body_bindings, &t.end_of_final_lap);
+            try lastReadsReachingEnd(self.allocator, fl.body_bindings, &t.reaching);
+            // A name `collectLoopCarriedRebinds` already protects keeps the slot
+            // each rebinding shadows, as it always did. For the others the
+            // superseded slot is dropped at the rebinding, so that a later `if`
+            // cannot pick a stale copy. An arm goes on holding the name as often
+            // as its parent does: the reconcile in `lowerIfTail` counts
+            // same-named slots.
+            var reaching_it = t.reaching.keyIterator();
+            while (reaching_it.next()) |k| {
+                const name = k.*;
+                if (outer_refs.contains(name)) continue;
+                if (!t.live_final.contains(name) and !(fl.count > 1 and t.live_mid.contains(name))) continue;
+                const held = if (self.parent_counts) |pc| pc.get(name) orelse 0 else 0;
+                try t.drop_superseded.put(self.allocator, name, @max(1, held));
+            }
+        }
+
         // F-081: an outer array_literal binding is metadata only — its
         // ELEMENTS are the stack slots. Protecting the array name protects
         // nothing, so the first iteration consumed the elements and the
         // second failed. Protect the elements themselves. The snapshot's
-        // slices are borrowed from `self.array_elements`, which only grows
-        // while the body lowers (an overwrite would free a body-local copy,
-        // never one of these outer entries).
+        // slices are borrowed from `self.array_elements`; one that is dropped
+        // while the body lowers stays allocated (see `retired_elements`).
         t.outer_arrays = try self.array_elements.clone(self.allocator);
         const outer_arrays = &t.outer_arrays;
         {
@@ -7650,6 +8355,159 @@ const check_preimage_sighash_tail = "7e21038ff83d8cf12121491609c4939dc11c4aa3550
 // Public API
 // ============================================================================
 
+/// The constructor is no spend method whatever its flag says: an `--ir` file can
+/// mark it `isPublic: true`, and it must not get a dispatch arm. By name, as in
+/// the peer tiers (stack.go `LowerToStack`).
+fn isSpendMethod(method: types.ANFMethod) bool {
+    return method.is_public and !std.mem.eql(u8, method.name, "constructor");
+}
+
+/// Refuse a method that uses the array a private method returned.
+///
+/// An array has no stack slot: only the body that builds it knows the names of its
+/// elements. Such a call used to reach checkMultiSig when a temporary of the caller
+/// happened to have the name of an array in the helper, which could be another array
+/// than the returned one: the wrong keys could sign. A call whose result is ignored
+/// is legal.
+fn refuseReturnedArrays(allocator: Allocator, program: types.ANFProgram) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The private methods whose last binding is an array. Repeated until it
+    // stops growing, for a method that returns the result of another one.
+    var returning: NameSet = .empty;
+    while (true) {
+        const size = returning.count();
+        for (program.methods) |m| {
+            if (m.is_public or std.mem.eql(u8, m.name, "constructor") or returning.contains(m.name)) continue;
+            if (try endsInArray(a, methodBindings(m), &returning)) try returning.put(a, m.name, {});
+        }
+        if (returning.count() == size) break;
+    }
+    if (returning.count() == 0) return;
+
+    // N-264: explicit work lists, here and in endsInArray, not recursion.
+    const Work = struct {
+        method: []const u8,
+        body: []const types.ANFBinding,
+        /// Binding -> the private method whose array it is.
+        results: std.StringHashMapUnmanaged([]const u8),
+    };
+    var work: std.ArrayListUnmanaged(Work) = .empty;
+    var i = program.methods.len;
+    while (i > 0) {
+        i -= 1;
+        const m = program.methods[i];
+        if (isSpendMethod(m)) try work.append(a, .{ .method = m.name, .body = methodBindings(m), .results = .empty });
+    }
+    var seen: NameSet = .empty;
+    while (work.pop()) |next| {
+        var results = next.results;
+        for (next.body) |b| {
+            if (results.count() > 0) {
+                var refs: NameSet = .empty;
+                try LowerCtx.collectValueRefs(a, b.value, &refs);
+                var it = refs.keyIterator();
+                while (it.next()) |ref| {
+                    const helper = results.get(ref.*) orelse continue;
+                    setReturnedArrayDiag(next.method, helper);
+                    return LowerError.ReturnedArrayUsed;
+                }
+            }
+            _ = results.remove(b.name);
+            switch (b.value) {
+                .@"if" => |ie| {
+                    try work.append(a, .{ .method = next.method, .body = ie.then, .results = try results.clone(a) });
+                    try work.append(a, .{ .method = next.method, .body = ie.@"else", .results = try results.clone(a) });
+                    if (try helperArrayAtEnd(a, b.value, &returning)) |helper| try results.put(a, b.name, helper);
+                },
+                .loop => |lp| try work.append(a, .{ .method = next.method, .body = lp.body, .results = try results.clone(a) }),
+                .method_call => |mc| {
+                    if (returning.contains(mc.method)) try results.put(a, b.name, mc.method);
+                    const callee = findPrivateMethod(program.methods, mc.method) orelse continue;
+                    if ((try seen.getOrPut(a, callee.name)).found_existing) continue;
+                    try work.append(a, .{ .method = callee.name, .body = methodBindings(callee), .results = .empty });
+                },
+                else => {},
+            }
+        }
+    }
+}
+
+/// The private method whose array is the value of an arm of `value`, as in
+/// `c ? this.mk() : [a, b]`. `a` is an arena.
+fn helperArrayAtEnd(a: Allocator, value: types.ANFValue, returning: *const NameSet) Allocator.Error!?[]const u8 {
+    var work: std.ArrayListUnmanaged(types.ANFValue) = .empty;
+    try work.append(a, value);
+    while (work.pop()) |next| switch (next) {
+        .method_call => |mc| if (returning.contains(mc.method)) return mc.method,
+        .@"if" => |ie| for ([_][]const types.ANFBinding{ ie.@"else", ie.then }) |arm| {
+            if (arm.len > 0) try work.append(a, arm[arm.len - 1].value);
+        },
+        else => {},
+    };
+    return null;
+}
+
+/// Whether the last binding of `body` can be an array; `returning` are the
+/// methods that return one. `a` is an arena.
+fn endsInArray(a: Allocator, body: []const types.ANFBinding, returning: *const NameSet) Allocator.Error!bool {
+    // The bindings of a body up to one of them; the body is an arm of the last
+    // binding of `up`.
+    const Position = struct { body: []const types.ANFBinding, up: ?*const @This() };
+    var work: std.ArrayListUnmanaged(Position) = .empty;
+    try work.append(a, .{ .body = body, .up = null });
+    var seen: std.AutoHashMapUnmanaged(*const types.ANFBinding, void) = .empty;
+    while (work.pop()) |popped| {
+        if (popped.body.len == 0) continue;
+        const last = &popped.body[popped.body.len - 1];
+        if ((try seen.getOrPut(a, last)).found_existing) continue;
+        switch (last.value) {
+            .array_literal => return true,
+            .method_call => |mc| if (returning.contains(mc.method)) return true,
+            .@"if" => |ie| {
+                const at = try a.create(Position);
+                at.* = popped;
+                try work.append(a, .{ .body = ie.then, .up = at });
+                try work.append(a, .{ .body = ie.@"else", .up = at });
+            },
+            .load_const => {
+                const target = LowerCtx.refTarget(last.value) orelse continue;
+                var scope: ?*const Position = &popped;
+                search: while (scope) |s| : (scope = s.up) {
+                    var end = s.body.len - 1;
+                    while (end > 0) : (end -= 1) {
+                        if (!std.mem.eql(u8, s.body[end - 1].name, target)) continue;
+                        try work.append(a, .{ .body = s.body[0..end], .up = s.up });
+                        break :search;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+threadlocal var returned_array_buf: [1024]u8 = undefined;
+threadlocal var returned_array_len: usize = 0;
+
+fn setReturnedArrayDiag(method: []const u8, helper: []const u8) void {
+    const msg = std.fmt.bufPrint(&returned_array_buf, "method '{s}' uses the array that private method '{s}' returns, " ++
+        "but the elements of a returned array are not known at compile time: build the array in the method that uses it", .{ method, helper }) catch {
+        returned_array_len = 0;
+        return;
+    };
+    returned_array_len = msg.len;
+}
+
+/// The sentence recorded by the last `ReturnedArrayUsed` refusal on this thread.
+pub fn returnedArrayDiag() []const u8 {
+    if (returned_array_len == 0) return "a method uses the array that a private method returns";
+    return returned_array_buf[0..returned_array_len];
+}
+
 /// Lower an ANF program to Stack IR.
 ///
 /// Each public method is lowered into its own StackMethod. The multi-method
@@ -7660,6 +8518,8 @@ const check_preimage_sighash_tail = "7e21038ff83d8cf12121491609c4939dc11c4aa3550
 /// `OP_DUP, OP_NOT, OP_IF, OP_DROP` (which is semantically equivalent
 /// but byte-divergent from the canonical TS output).
 pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgram {
+    try refuseReturnedArrays(allocator, program);
+
     var methods = std.ArrayListUnmanaged(types.StackMethod).empty;
     defer methods.deinit(allocator);
     var owned_push_data = std.ArrayListUnmanaged([]u8).empty;
@@ -7672,7 +8532,7 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
     // disagree about which layout a method was lowered for.
     var script_level_code_separator = false;
     for (program.methods) |method| {
-        if (!method.is_public) continue;
+        if (!isSpendMethod(method)) continue;
         if (methodUsesCodePartFull(methodBindings(method), program.properties, program.methods)) {
             script_level_code_separator = true;
             break;
@@ -7680,13 +8540,14 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
     }
 
     for (program.methods) |method| {
-        if (!method.is_public) continue;
+        if (!isSpendMethod(method)) continue;
 
         var ctx = LowerCtx.init(allocator, program);
         defer ctx.deinit();
 
         try setupMethodStack(&ctx, program, method);
         ctx.copy_ref_aliases = false;
+        ctx.slots_read_by_position = try reachesRawScriptInput(allocator, method, program.methods);
         ctx.script_level_code_separator = script_level_code_separator;
 
         // W3 / BoolBamboozle: a public method's `boolean` parameters arrive
@@ -7722,8 +8583,17 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
         if (method.is_public) {
             try ctx.cleanupExcessStack();
         }
-        if (!method.is_public or (!endsWithAssert(bindings) and !endsWithTerminalRawScript(bindings))) {
-            try ctx.emitOp(.op_1);
+        // F-0815: the static depth check every peer tier runs at this point
+        // (after the CLEANSTACK cleanup), with their sentence.
+        if (ctx.max_depth > MAX_STACK_DEPTH) {
+            setStackDepthDiag(method.name, ctx.max_depth);
+            return LowerError.MaxStackDepthExceeded;
+        }
+        // F-0529: this used to append OP_1, which made such a method spendable
+        // by anyone. Both the source and the --ir path refuse it before here
+        // (N-071); a direct caller of `lower` has no other guard.
+        if (!endsWithAssert(bindings) and !endsWithTerminalRawScript(bindings)) {
+            return LowerError.PublicMethodMissingTerminalAssert;
         }
 
         const flat = try ctx.flattenStream(allocator);
@@ -7940,6 +8810,22 @@ fn flattenBindings(
     }
 }
 
+/// Marks an output of an `asm()` span that an inlined helper left on the stack.
+const span_output_suffix = "#@asm";
+
+const arm_output_message = "stack lowering: an asm() span in an arm of an `if` leaves an output below a later value of that arm. " ++
+    "A conditional leaves at most one value, so the output would be dropped and a later " ++
+    "asm() span would pop the wrong operands. Let the arm end with the span, and give it one output.";
+
+fn nameLessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+fn sameSlotName(a: ?[]const u8, b: ?[]const u8) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return std.mem.eql(u8, a.?, b.?);
+}
+
 fn sliceHasName(names: []const []const u8, name: []const u8) bool {
     for (names) |n| {
         if (std.mem.eql(u8, n, name)) return true;
@@ -8085,7 +8971,9 @@ fn paramRunarType(param: types.ANFParam) types.RunarType {
 /// type is fixed-width (`fixedWidthStateBytes`), except a `PubKey` whose value
 /// only ever reaches checkSig / checkMultiSig / hash160. That exemption keeps
 /// a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte digest
-/// consume such a key without copying its bytes anywhere. `Sig` is never
+/// consume such a key without copying its bytes anywhere. A raw_script (asm)
+/// takes its operands by stack position, so one with inputs that the method
+/// reaches ends the exemption for all its keys (F-0408). `Sig` is never
 /// gated (variable-width DER). Mirrored by `paramWidthGate?` in
 /// runar-verification/RunarVerification/Pipeline.lean and by the TS reference
 /// (`paramNeedsWidthGate` in 05-stack-lower.ts).
@@ -8097,8 +8985,305 @@ fn paramNeedsWidthGate(
 ) Allocator.Error!bool {
     const t = paramRunarType(param);
     if (LowerCtx.fixedWidthStateBytes(t) == 0) return false;
-    if (t == .pub_key) return !try onlyVerifiedParam(allocator, param.name, method, methods);
+    if (t == .pub_key) {
+        return !try onlyVerifiedParam(allocator, param.name, method, methods) or
+            try reachesRawScriptInput(allocator, method, methods);
+    }
     return true;
+}
+
+/// Does `m`, or a private method it reaches through calls, hold a raw_script
+/// that takes a stack operand?
+fn reachesRawScriptInput(
+    allocator: Allocator,
+    m: types.ANFMethod,
+    methods: []const types.ANFMethod,
+) Allocator.Error!bool {
+    // Grows while it is read: a reached helper's bindings join the end.
+    var reached = std.ArrayListUnmanaged(types.ANFBinding).empty;
+    defer reached.deinit(allocator);
+    try flattenBindings(allocator, methodBindings(m), &reached);
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(allocator);
+    var i: usize = 0;
+    while (i < reached.items.len) : (i += 1) {
+        switch (reached.items[i].value) {
+            .raw_script => |rs| if (rs.in_arity > 0) return true,
+            .method_call => |mc| {
+                const callee = findPrivateMethod(methods, mc.method) orelse continue;
+                if ((try seen.getOrPut(allocator, callee.name)).found_existing) continue;
+                try flattenBindings(allocator, methodBindings(callee), &reached);
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// F-0408: the first use of a PubKey parameter that `paramNeedsWidthGate` does
+/// not see.
+///
+/// The gate follows `load_param` bindings, which is how every frontend reads a
+/// parameter. `--ir` input can also name the parameter's slot directly, or read
+/// it through a name some method on the way gave it (an inlined helper's
+/// undeclared `load_param` finds whatever slot carries that name). This walk
+/// follows the key by name through every method it reaches and ignores order and
+/// rebinding, so it can see too many uses, never too few. Every allocation is
+/// the caller's arena's.
+///
+/// A key named like a mutable property waits under `__param_<name>` (issue
+/// #130), so there the name itself means the state slot, not the key.
+const KeyWalk = struct {
+    const Names = std.StringHashMapUnmanaged(void);
+    const Holder = struct { m: types.ANFMethod, names: Names };
+    const Use = struct { method: []const u8, binding: []const u8 };
+
+    arena: Allocator,
+    methods: []const types.ANFMethod,
+    properties: []const types.ANFProperty,
+    key: []const u8,
+    /// The methods the key may be live in, each with the names that may hold it.
+    reached: std.ArrayListUnmanaged(Holder) = .empty,
+    /// Those names over all methods: what an undeclared read may find.
+    anywhere: Names = .empty,
+    returning: Names = .empty,
+    changed: bool = true,
+
+    fn add(self: *KeyWalk, names: *Names, name: []const u8) Allocator.Error!void {
+        const entry = try names.getOrPut(self.arena, name);
+        if (!entry.found_existing) self.changed = true;
+    }
+
+    fn holds(self: *const KeyWalk, at: usize, name: []const u8) bool {
+        return self.reached.items[at].names.contains(name);
+    }
+
+    /// The index in `reached` of `m` (method names are unique, D15).
+    fn reach(self: *KeyWalk, m: types.ANFMethod) Allocator.Error!usize {
+        for (self.reached.items, 0..) |h, i| {
+            if (std.mem.eql(u8, h.m.name, m.name)) return i;
+        }
+        try self.reached.append(self.arena, .{ .m = m, .names = .empty });
+        self.changed = true;
+        return self.reached.items.len - 1;
+    }
+
+    /// Does the last binding of `bs`, its value, hold the key?
+    fn tailHolds(self: *const KeyWalk, at: usize, bs: []const types.ANFBinding) Allocator.Error!bool {
+        return bs.len > 0 and try self.refHolds(at, bs[bs.len - 1].name);
+    }
+
+    /// Does an operand of `v` yield the key? Reads the operands `directRefsContain` does.
+    fn refsHold(self: *const KeyWalk, at: usize, v: types.ANFValue) Allocator.Error!bool {
+        return switch (v) {
+            .load_const => |lc| switch (lc.value) {
+                .string => |s| std.mem.startsWith(u8, s, "@ref:") and try self.refHolds(at, s[5..]),
+                else => false,
+            },
+            .bin_op => |bop| self.anyHolds(at, &.{ bop.left, bop.right }),
+            .unary_op => |uop| self.refHolds(at, uop.operand),
+            .call => |c| self.anyHolds(at, c.args),
+            .method_call => |mc| try self.refHolds(at, mc.object) or try self.anyHolds(at, mc.args),
+            .@"if" => |ie| self.refHolds(at, ie.cond),
+            .assert => |a| self.refHolds(at, a.value),
+            .update_prop => |up| self.refHolds(at, up.value),
+            .check_preimage => |cp| self.refHolds(at, cp.preimage),
+            .deserialize_state => |ds| self.refHolds(at, ds.preimage),
+            .add_output => |ao| try self.anyHolds(at, &.{ ao.satoshis, ao.preimage }) or
+                try self.anyHolds(at, ao.state_values) or try self.anyHolds(at, ao.state_refs),
+            .add_raw_output => |aro| self.anyHolds(at, &.{ aro.satoshis, aro.script_bytes }),
+            .add_data_output => |ado| self.anyHolds(at, &.{ ado.satoshis, ado.script_bytes }),
+            .array_literal => |al| self.anyHolds(at, al.elements),
+            .load_param, .load_prop, .get_state_script, .loop, .raw_script => false,
+        };
+    }
+
+    fn anyHolds(self: *const KeyWalk, at: usize, refs: []const []const u8) Allocator.Error!bool {
+        for (refs) |r| {
+            if (try self.refHolds(at, r)) return true;
+        }
+        return false;
+    }
+
+    /// Does the operand `ref` in method `at` yield the key?
+    fn refHolds(self: *const KeyWalk, at: usize, ref: []const u8) Allocator.Error!bool {
+        if (self.holds(at, ref)) return true;
+        if (!self.outerHolds(ref)) return false;
+        if (std.mem.indexOfScalar(u8, ref, '#') != null) return true;
+        var seen: Names = .empty;
+        return !try self.leavesSlot(ref, self.reached.items[at].m, &seen);
+    }
+
+    /// May a slot some other method named `name`, or a hidden one (`__param_k`,
+    /// `k#@1`), hold the key?
+    fn outerHolds(self: *const KeyWalk, name: []const u8) bool {
+        var slot = name[0 .. std.mem.indexOfScalar(u8, name, '#') orelse name.len];
+        if (std.mem.startsWith(u8, slot, "__param_")) slot = slot["__param_".len..];
+        return std.mem.eql(u8, slot, self.key) or self.anywhere.contains(slot) or self.anywhere.contains(name);
+    }
+
+    /// Does every binding of `name` in `m` leave a stack slot of that name? One
+    /// that leaves none (an assert, an array literal, a call of a helper without
+    /// a result) still satisfies the IR scope rule, and an operand naming it
+    /// then finds an outer slot. A name no binding of `m` has is a parameter or
+    /// a loop iterator, which has a slot. `seen` holds the names already being
+    /// checked.
+    fn leavesSlot(self: *const KeyWalk, name: []const u8, m: types.ANFMethod, seen: *Names) Allocator.Error!bool {
+        const id = try std.fmt.allocPrint(self.arena, "{s}\n{s}", .{ m.name, name });
+        if ((try seen.getOrPut(self.arena, id)).found_existing) return true;
+        var flat: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
+        try flattenBindings(self.arena, methodBindings(m), &flat);
+        for (flat.items) |b| {
+            if (!std.mem.eql(u8, b.name, name)) continue;
+            const leaves = switch (b.value) {
+                .load_const => |lc| switch (lc.value) {
+                    .string => |s| !std.mem.startsWith(u8, s, "@ref:") or try self.leavesSlot(s[5..], m, seen),
+                    else => true,
+                },
+                .call => |c| !sliceHasName(&.{ "assert", "exit", "super" }, c.func),
+                .@"if" => |ie| ie.results.len == 0 and try self.tailLeavesSlot(ie.then, m, seen) and
+                    try self.tailLeavesSlot(ie.@"else", m, seen),
+                .method_call => |mc| blk: {
+                    const callee = findPrivateMethod(self.methods, mc.method) orelse break :blk false;
+                    break :blk try self.tailLeavesSlot(methodBindings(callee), callee, seen);
+                },
+                .raw_script => |rs| rs.out_arity == 1,
+                .assert, .update_prop, .deserialize_state, .array_literal, .loop => false,
+                else => true,
+            };
+            if (!leaves) return false;
+        }
+        return true;
+    }
+
+    fn tailLeavesSlot(self: *const KeyWalk, bs: []const types.ANFBinding, m: types.ANFMethod, seen: *Names) Allocator.Error!bool {
+        return bs.len > 0 and try self.leavesSlot(bs[bs.len - 1].name, m, seen);
+    }
+
+    fn property(self: *const KeyWalk, name: []const u8) ?types.ANFProperty {
+        for (self.properties) |p| {
+            if (std.mem.eql(u8, p.name, name)) return p;
+        }
+        return null;
+    }
+
+    /// Does a read of `name` in method `at` (0 is the key's own) yield the key?
+    /// `prop` is the property a `load_prop` names, if it is declared.
+    fn readHolds(self: *KeyWalk, at: usize, name: []const u8, prop: ?types.ANFProperty) Allocator.Error!bool {
+        if (prop) |p| return !p.readonly and self.anywhere.contains(name);
+        for (self.reached.items[at].m.params) |p| {
+            if (std.mem.eql(u8, p.name, name)) {
+                return self.holds(at, name) or (at == 0 and std.mem.eql(u8, name, self.key));
+            }
+        }
+        if (self.outerHolds(name)) {
+            try self.add(&self.reached.items[at].names, name);
+        }
+        return self.holds(at, name);
+    }
+
+    /// One pass over a block of method `at`; the first binding that uses the key.
+    fn block(self: *KeyWalk, at: usize, bs: []const types.ANFBinding) Allocator.Error!?[]const u8 {
+        for (bs) |b| {
+            const held = switch (b.value) {
+                .load_param => |lp| try self.readHolds(at, lp.name, null),
+                .load_prop => |lp| try self.readHolds(at, lp.name, self.property(lp.name)),
+                .get_state_script => blk: {
+                    for (self.properties) |p| {
+                        if (!p.readonly and self.anywhere.contains(p.name)) return b.name;
+                    }
+                    break :blk false;
+                },
+                .load_const, .array_literal => try self.refsHold(at, b.value),
+                .method_call => |mc| blk: {
+                    const callee = findPrivateMethod(self.methods, mc.method);
+                    if (callee == null or self.holds(at, mc.object)) {
+                        if (try self.refsHold(at, b.value)) return b.name;
+                        break :blk false;
+                    }
+                    const to = try self.reach(callee.?);
+                    for (mc.args, 0..) |arg, i| {
+                        if (i >= callee.?.params.len) break;
+                        if (!try self.refHolds(at, arg)) continue;
+                        try self.add(&self.reached.items[to].names, callee.?.params[i].name);
+                        try self.add(&self.anywhere, callee.?.params[i].name);
+                    }
+                    break :blk self.returning.contains(callee.?.name);
+                },
+                .call => |c| blk: {
+                    if (!sliceHasName(&pubkey_verify_funcs, c.func) and try self.refsHold(at, b.value)) return b.name;
+                    break :blk false;
+                },
+                .@"if" => |ie| blk: {
+                    if (try self.refsHold(at, b.value)) return b.name;
+                    if (try self.block(at, ie.then)) |used| return used;
+                    if (try self.block(at, ie.@"else")) |used| return used;
+                    break :blk try self.tailHolds(at, ie.then) or try self.tailHolds(at, ie.@"else");
+                },
+                .loop => |lp| blk: {
+                    if (try self.block(at, lp.body)) |used| return used;
+                    break :blk try self.tailHolds(at, lp.body);
+                },
+                else => blk: {
+                    if (try self.refsHold(at, b.value)) return b.name;
+                    break :blk false;
+                },
+            };
+            if (held) {
+                try self.add(&self.reached.items[at].names, b.name);
+                try self.add(&self.anywhere, b.name);
+            }
+        }
+        return null;
+    }
+
+    fn find(self: *KeyWalk, method: types.ANFMethod) Allocator.Error!?Use {
+        const at_key = try self.reach(method);
+        const renamed = if (self.property(self.key)) |p| !p.readonly else false;
+        if (!renamed) {
+            try self.add(&self.reached.items[at_key].names, self.key);
+            try self.add(&self.anywhere, self.key);
+        }
+        while (self.changed) {
+            self.changed = false;
+            var at: usize = 0;
+            while (at < self.reached.items.len) : (at += 1) {
+                const m = self.reached.items[at].m;
+                if (try self.block(at, methodBindings(m))) |used| return .{ .method = m.name, .binding = used };
+                if (try self.tailHolds(at, methodBindings(m))) try self.add(&self.returning, m.name);
+            }
+        }
+        return null;
+    }
+};
+
+/// F-0408: refuse an `--ir` program whose script leaves out the width gate of a
+/// PubKey parameter and still copies the parameter somewhere. Run on the ANF
+/// that was lowered, where the gate was decided. The source path does not run
+/// it: the frontends read a parameter's value through `load_param`. Shared
+/// diagnostic, 7 tiers, left on the required_fields channel main.zig prints.
+pub fn checkIrPubKeyWidthGates(
+    allocator: Allocator,
+    program: types.ANFProgram,
+) error{ PubKeyWidthGateHidden, OutOfMemory }!void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    for (program.methods) |m| {
+        if (!m.is_public or std.mem.eql(u8, m.name, "constructor")) continue;
+        for (m.params) |p| {
+            if (paramRunarType(p) != .pub_key) continue;
+            if (try paramNeedsWidthGate(arena.allocator(), p, m, program.methods)) continue;
+            var walk = KeyWalk{ .arena = arena.allocator(), .methods = program.methods, .properties = program.properties, .key = p.name };
+            const use = try walk.find(m) orelse continue;
+            required_fields.setDiag(
+                "IR validation: method '{s}': PubKey parameter '{s}' is used by binding '{s}' of method '{s}' " ++
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; " ++
+                    "its width gate (#180/#213) would be left out",
+                .{ m.name, p.name, use.binding, use.method },
+            );
+            return error.PubKeyWidthGateHidden;
+        }
+    }
 }
 
 pub fn methodBindings(method: types.ANFMethod) []const types.ANFBinding {
@@ -8112,8 +9297,7 @@ fn endsWithAssert(bindings: []const types.ANFBinding) bool {
         // TS reference compiler propagates `terminalAssert=true` into the
         // last `if` binding, and both branches leave a truthy value on the
         // stack instead of executing OP_VERIFY. Treat such a terminal `if`
-        // as ending-with-assert so we don't append an extra OP_1 at the
-        // method tail.
+        // as ending-with-assert.
         .@"if" => |ie| endsWithAssert(ie.then) and endsWithAssert(ie.@"else"),
         else => false,
     };
@@ -8121,8 +9305,7 @@ fn endsWithAssert(bindings: []const types.ANFBinding) bool {
 
 /// Returns true when the last binding is a `raw_script` with declared
 /// out_arity 1. Mirrors the validator's `endsWithTerminalAsm` rule — such a
-/// terminal asm({...}) leaves a single truthy value on the stack, so the
-/// stack lowerer must NOT append a trailing OP_1.
+/// terminal asm({...}) leaves the single value that decides the spend.
 fn endsWithTerminalRawScript(bindings: []const types.ANFBinding) bool {
     if (bindings.len == 0) return false;
     return switch (bindings[bindings.len - 1].value) {
@@ -8218,6 +9401,29 @@ fn setMethodCallTargetDiag(target: []const u8) void {
 pub fn methodCallTargetDiag() []const u8 {
     if (method_call_target_len == 0) return "method_call does not name a private method of this contract";
     return method_call_target_buf[0..method_call_target_len];
+}
+
+/// F-0815: spec/stack-ir.md's static stack-depth limit, as in every peer tier.
+pub const MAX_STACK_DEPTH: u32 = 800;
+
+/// F-0815: the peers' sentence for a method over MAX_STACK_DEPTH.
+pub const stack_depth_fmt = "method '{s}' exceeds maximum stack depth of 800 (actual: {d}). Simplify the contract logic";
+
+threadlocal var stack_depth_buf: [1024]u8 = undefined;
+threadlocal var stack_depth_len: usize = 0;
+
+fn setStackDepthDiag(method_name: []const u8, actual: u32) void {
+    const msg = std.fmt.bufPrint(&stack_depth_buf, stack_depth_fmt, .{ method_name, actual }) catch {
+        stack_depth_len = 0;
+        return;
+    };
+    stack_depth_len = msg.len;
+}
+
+/// The sentence recorded by the last `MaxStackDepthExceeded` refusal on this thread.
+pub fn stackDepthDiag() []const u8 {
+    if (stack_depth_len == 0) return "method exceeds maximum stack depth of 800";
+    return stack_depth_buf[0..stack_depth_len];
 }
 
 pub const ir_output_delegation_error = "output intrinsics must be called from the public method or an inlined helper; --ir method_call delegation is not supported";
@@ -8942,6 +10148,59 @@ test "lower simple P2PKH contract" {
     try std.testing.expect(!found_verify);
 }
 
+/// The tail a public method body must have (F-0529), for tests whose subject is
+/// what comes before it.
+const assert_tail = [_]types.ANFBinding{
+    .{ .name = "_ok", .value = .{ .load_const = .{ .value = .{ .boolean = true } } } },
+    .{ .name = "_end", .value = .{ .assert = .{ .value = "_ok" } } },
+};
+
+// F-0529: `lower` appended OP_1 to a public method that does not end with an
+// assert, so an empty body, or one that only computes, was spendable by anyone.
+//
+// Does NOT prove: that source or --ir reaches this check; both refuse such a
+// method earlier (N-071).
+test "lower refuses a public method that does not end with an assert (F-0529)" {
+    const allocator = std.testing.allocator;
+    const computes = [_]types.ANFBinding{
+        .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 42 } } } },
+    };
+    for ([_][]const types.ANFBinding{ &.{}, &computes }) |body| {
+        const method = types.ANFMethod{ .name = "spend", .is_public = true, .params = &.{}, .bindings = @constCast(body) };
+        const program = types.ANFProgram{
+            .contract_name = "Open",
+            .properties = &.{},
+            .methods = @constCast(&[_]types.ANFMethod{method}),
+        };
+        try std.testing.expectError(error.PublicMethodMissingTerminalAssert, lower(allocator, program));
+    }
+}
+
+// An --ir file can mark the constructor public. Lowered as a method, a
+// constructor that ends with an assert became dispatch arm 0, spendable without
+// a key. The script bytes are pinned for all tiers by
+// conformance/negatives/f0529-public-constructor.json.
+test "lower skips a constructor marked public" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const no_assert = [_]types.ANFBinding{
+        .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 42 } } } },
+    };
+    for ([_][]const types.ANFBinding{ &assert_tail, &no_assert }) |ctor_body| {
+        const program = types.ANFProgram{
+            .contract_name = "Marked",
+            .properties = &.{},
+            .methods = @constCast(&[_]types.ANFMethod{
+                .{ .name = "constructor", .is_public = true, .params = &.{}, .bindings = @constCast(ctor_body) },
+                .{ .name = "spend", .is_public = true, .params = &.{}, .bindings = @constCast(&assert_tail) },
+            }),
+        };
+        const result = try lower(arena.allocator(), program);
+        try std.testing.expectEqual(@as(usize, 1), result.methods.len);
+        try std.testing.expectEqualStrings("spend", result.methods[0].name);
+    }
+}
+
 test "lower arithmetic bindings" {
     const allocator = std.testing.allocator;
 
@@ -8954,7 +10213,7 @@ test "lower arithmetic bindings" {
                 .right = "y",
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "add",
@@ -9000,7 +10259,7 @@ test "lower literal push" {
     const bindings = [_]types.ANFBinding{
         .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 42 } } } },
         .{ .name = "t1", .value = .{ .load_const = .{ .value = .{ .boolean = true } } } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "test_method",
@@ -9041,7 +10300,7 @@ test "lower hash builtin" {
                 .args = &[_][]const u8{"data"},
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "hashIt",
@@ -9090,7 +10349,7 @@ test "lower sha256Compress builtin" {
                 .args = &[_][]const u8{ "state", "block" },
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "compress",
@@ -9146,7 +10405,7 @@ test "lower sha256Finalize builtin" {
                 .args = &[_][]const u8{ "state", "remaining", "bit_len" },
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "finalize",
@@ -9215,7 +10474,7 @@ test "lower if expression" {
     const bindings = [_]types.ANFBinding{
         .{ .name = "cond", .value = .{ .load_const = .{ .value = .{ .boolean = true } } } },
         .{ .name = "result", .value = .{ .@"if" = &if_expr } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "choose",
@@ -9272,7 +10531,7 @@ test "lower for loop unrolling" {
 
     const bindings = [_]types.ANFBinding{
         .{ .name = "loop_result", .value = .{ .loop = &loop_val } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "looper",
@@ -9327,7 +10586,7 @@ test "lower for loop keeps outer const alive across iterations (fix 5)" {
     const bindings = [_]types.ANFBinding{
         .{ .name = "base", .value = .{ .load_const = .{ .value = .{ .integer = 5 } } } },
         .{ .name = "loop_result", .value = .{ .loop = &loop_val } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "looper",
@@ -9457,10 +10716,10 @@ test "lower multi-method produces one StackMethod per public method" {
 
     const bindings1 = [_]types.ANFBinding{
         .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 1 } } } },
-    };
+    } ++ assert_tail;
     const bindings2 = [_]types.ANFBinding{
         .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 2 } } } },
-    };
+    } ++ assert_tail;
 
     var methods_arr = [_]types.ANFMethod{
         .{ .name = "methodA", .is_public = true, .params = &.{}, .bindings = @constCast(&bindings1) },

@@ -128,6 +128,7 @@ public final class JavaParser {
         if (loneCr != null) {
             throw new ParseException(loneCr);
         }
+        refuseUnicodeEscape(source);
         // F-213: measure (A) is recomputed over javac's tree (javac's parser
         // cannot be instrumented) BEFORE the converter recurses into it;
         // measure (B) runs on the converted contract. A StackOverflowError
@@ -140,6 +141,29 @@ public final class JavaParser {
             refuseExtraTopLevelDeclarations(classTree, filename, unit);
             return convertClass(classTree, filename, unit);
         }, ParseException::new);
+    }
+
+    /**
+     * Refuses a Unicode escape anywhere in the source, on the raw text and before
+     * javac sees it. javac turns one into its character before it looks for
+     * comments, strings or tokens, and none of the six other tiers' lexers does:
+     * an escaped line feed after {@code //} was code here and a comment there. A
+     * backslash starts one only if an even number of backslashes stands directly
+     * before it (JLS 3.3). Line is 1 + the number of {@code \n} before it; column
+     * is 1 + the UTF-8 bytes between the last {@code \n} and it.
+     */
+    private static void refuseUnicodeEscape(String source) {
+        for (int i = source.indexOf('\\'); i >= 0; i = source.indexOf('\\', i + 1)) {
+            if (source.startsWith("\\", i + 1)) {
+                i++;
+            } else if (source.startsWith("u", i + 1)) {
+                String before = source.substring(0, i);
+                long line = 1 + before.chars().filter(c -> c == '\n').count();
+                int col = before.substring(before.lastIndexOf('\n') + 1).getBytes(StandardCharsets.UTF_8).length + 1;
+                throw new ParseException("unicode escape (\\u) at line " + line + ", column " + col
+                    + " is not allowed in a .runar.java source file; write the character itself");
+            }
+        }
     }
 
     // ---------------------------------------------------------------
@@ -218,7 +242,9 @@ public final class JavaParser {
         }
         // N-407: javac takes Unicode letters into identifiers; the TS
         // reference (01-parse-java.ts) refuses every non-ASCII character
-        // outside a comment or a literal as an unexpected character.
+        // outside a comment or a literal as an unexpected character. So it does
+        // with a control character, which javac skips inside a name (NUL, DEL)
+        // or reads as the end of the file (SUB).
         List<String> nonAscii = nonAsciiOutsideLiterals(source, filename);
         if (!nonAscii.isEmpty()) {
             throw new ParseException(String.join("\n  ", nonAscii));
@@ -380,6 +406,8 @@ public final class JavaParser {
     }
 
     private static void bareTarget(Expression e, List<Set<String>> scope, Set<String> props) {
+        // F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+        while (e instanceof IndexAccessExpr x) e = x.object();
         if (e instanceof Identifier id && props.contains(id.name())) {
             for (Set<String> s : scope) {
                 if (s.contains(id.name())) return;
@@ -601,7 +629,7 @@ public final class JavaParser {
         String name = isConstructor ? "constructor" : m.getName().toString();
         SighashDirective.Result sighash = isConstructor
             ? null
-            : SighashDirective.resolveNativeSighash(name, vis == Visibility.PUBLIC, sighashSpecs(m.getModifiers()));
+            : SighashDirective.resolveNativeSighash(name, vis == Visibility.PUBLIC, sighashSpecs(m.getModifiers(), cu));
         if (sighash != null && sighash.isError()) {
             throw new ParseException(sighash.error());
         }
@@ -811,6 +839,13 @@ public final class JavaParser {
             // A bare block inside a block flattens.
             throw new ParseException("nested blocks are unsupported in " + filename + " (at " + loc.line() + ":" + loc.column() + ")");
         }
+        if (s.getKind() == Tree.Kind.ASSERT) {
+            // F-0789: the Java `assert` statement is not Rúnar's assertion; the
+            // shared sentence names assertThat (it used to be the generic
+            // "unsupported statement kind ASSERT").
+            throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                + LexDiag.JAVA_ASSERT_STATEMENT);
+        }
         throw new ParseException("unsupported statement kind " + s.getKind() + " in " + filename);
     }
 
@@ -987,6 +1022,14 @@ public final class JavaParser {
                     radix = (int) ((Number) radixLit.getValue()).longValue();
                 }
                 try {
+                    // F-0458: java.math.BigInteger also reads non-ASCII digits;
+                    // every tier refuses those.
+                    if (!decStr.chars().allMatch(ch -> ch < 128)) {
+                        throw new NumberFormatException("only ASCII digits are supported");
+                    }
+                    if (!isPlainString(litTree, decStr, cu)) {
+                        throw new NumberFormatException("the string must be one literal without escapes");
+                    }
                     return new BigIntLiteral(new BigInteger(decStr, radix));
                 } catch (NumberFormatException nfe) {
                     throw new ParseException(
@@ -1030,6 +1073,25 @@ public final class JavaParser {
         try {
             CharSequence text = cu.cu().getSourceFile().getCharContent(true);
             return start < text.length() && text.charAt((int) start) == '-';
+        } catch (IOException e) {
+            throw new ParseException("cannot read source text: " + e.getMessage());
+        }
+    }
+
+    /**
+     * F-0458: whether the source text of {@code lt} is {@code value} in double
+     * quotes and nothing else. javac hands over a decoded value: it has already
+     * read escapes and text blocks and folded {@code "a" + "b"}. The six other
+     * tiers do none of that, so such a literal is refused where its value becomes
+     * script bytes or sighash flags. The end is compared too: a folded
+     * {@code "ab" + ""} starts with the text of {@code "ab"}.
+     */
+    private static boolean isPlainString(LiteralTree lt, String value, Unit cu) {
+        long start = cu.positions().getStartPosition(cu.cu(), lt);
+        if (start < 0 || cu.positions().getEndPosition(cu.cu(), lt) != start + value.length() + 2) return false;
+        try {
+            String text = cu.cu().getSourceFile().getCharContent(true).toString();
+            return text.startsWith('"' + value + '"', (int) start);
         } catch (IOException e) {
             throw new ParseException("cannot read source text: " + e.getMessage());
         }
@@ -1101,6 +1163,9 @@ public final class JavaParser {
             if (!isByteStringFactoryReceiver(ms.getExpression())) {
                 throw new ParseException(LexDiag.JAVA_FROM_HEX_RECEIVER);
             }
+            if (!isPlainString(hex, hs, cu)) {
+                throw new ParseException("ByteString.fromHex takes one string literal without escapes in " + filename);
+            }
             return new ByteStringLiteral(hs, locationOf(hex, cu, filename));
         }
         // Recognise asm("<hex>", in_arity, out_arity) — the asm() intrinsic
@@ -1111,6 +1176,9 @@ public final class JavaParser {
             && !mi.getArguments().isEmpty()
             && mi.getArguments().get(0) instanceof LiteralTree body
             && body.getValue() instanceof String bodyStr) {
+            if (!isPlainString(body, bodyStr, cu)) {
+                throw new ParseException("asm takes one string literal without escapes in " + filename);
+            }
             List<Expression> asmArgs = new ArrayList<>(mi.getArguments().size());
             asmArgs.add(new ByteStringLiteral(bodyStr));
             for (int i = 1; i < mi.getArguments().size(); i++) {
@@ -1407,10 +1475,11 @@ public final class JavaParser {
     /**
      * N-093: the flag text of each {@code @Sighash} annotation in {@code mods},
      * or {@code null} for one whose argument is not exactly one string literal
+     * without escapes or tabs
      * ({@code @Sighash}, {@code @Sighash(1)}, {@code @Sighash(value = "...")},
      * ...), which is refused as a malformed spelling.
      */
-    private static List<String> sighashSpecs(ModifiersTree mods) {
+    private static List<String> sighashSpecs(ModifiersTree mods, Unit cu) {
         List<String> specs = new ArrayList<>();
         if (mods == null) return specs;
         for (AnnotationTree a : mods.getAnnotations()) {
@@ -1418,8 +1487,10 @@ public final class JavaParser {
             List<? extends ExpressionTree> args = a.getArguments();
             if (args.size() == 1
                 && args.get(0) instanceof LiteralTree lit
-                && lit.getKind() == Tree.Kind.STRING_LITERAL) {
-                specs.add((String) lit.getValue());
+                && lit.getValue() instanceof String flags
+                && isPlainString(lit, flags, cu)
+                && flags.indexOf('\t') < 0) {
+                specs.add(flags);
             } else {
                 specs.add(null);
             }
@@ -1492,9 +1563,9 @@ public final class JavaParser {
      * N-407: {@code file:line:col: Unexpected character '<c>'} (0-based raw
      * character column, as {@link #javacDiagnosticLocation}) for every
      * non-ASCII character outside a comment, a string or text block, or a
-     * char literal. Only reached once javac accepted the source, so those
-     * constructs are well formed. Java's backslash-u Unicode escapes are not
-     * decoded here.
+     * char literal, and every control character other than a tab or a line
+     * break. Only reached once javac accepted the source, so those constructs
+     * are well formed (up to a SUB, where javac stops reading).
      */
     private static List<String> nonAsciiOutsideLiterals(String source, String filename) {
         List<String> out = new ArrayList<>();
@@ -1536,7 +1607,7 @@ public final class JavaParser {
             if (c == '\n') {
                 line++;
                 lineStart = i + 1;
-            } else if (c >= 0x80) {
+            } else if (c >= 0x7f || (c < 0x20 && c != '\t' && c != '\r')) {
                 int cp = source.codePointAt(i);
                 out.add(filename + ":" + line + ":" + (i - lineStart) + ": Unexpected character '"
                     + new String(Character.toChars(cp)) + "'");

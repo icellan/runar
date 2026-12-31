@@ -66,6 +66,7 @@ txindex=1
 excessiveblocksize=1000000000
 maxstackmemoryusageconsensus=100000000
 genesisactivationheight=1
+chronicleactivationheight=1
 minminingtxfee=0.00000001
 zmqpubhashblock=tcp://*:28332
 zmqpubhashtx=tcp://*:28332
@@ -76,6 +77,11 @@ zmqpubinvalidtx=tcp://*:28332
 invalidtxsink=ZMQ
 
 EOL
+    elif ! grep -Eq '^[[:space:]]*chronicleactivationheight=1[[:space:]]*$' "$D/bitcoin.conf"; then
+      # The settle scripts use opcodes that Chronicle re-enabled (OP_2MUL). The
+      # file and the chain next to it are the user's, so only say it.
+      echo "WARNING: $D/bitcoin.conf has no chronicleactivationheight=1 line, so the node may reject every settle spend." >&2
+      echo "To start over with a new chain, stop the node, delete $D and run start again." >&2
     fi
 
   done

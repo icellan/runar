@@ -400,7 +400,8 @@ func (p *rbParser) tokenize(source string) []rbToken {
 				var val strings.Builder
 				for pos < len(line) && line[pos] != '\'' {
 					if line[pos] == '\\' && pos+1 < len(line) {
-						pos++ // skip backslash
+						val.WriteByte(line[pos]) // F-0426: an escape keeps its backslash (never read as a hex digit)
+						pos++
 						val.WriteByte(line[pos])
 						pos++
 					} else {
@@ -425,7 +426,8 @@ func (p *rbParser) tokenize(source string) []rbToken {
 				var val strings.Builder
 				for pos < len(line) && line[pos] != '"' {
 					if line[pos] == '\\' && pos+1 < len(line) {
-						pos++ // skip backslash
+						val.WriteByte(line[pos]) // F-0426: an escape keeps its backslash (never read as a hex digit)
+						pos++
 						val.WriteByte(line[pos])
 						pos++
 					} else {
@@ -642,7 +644,6 @@ var rbSpecialNames = map[string]string{
 	"extract_sequence":    "extractSequence",
 	"extract_version":     "extractVersion",
 	"extract_amount":      "extractAmount",
-	"extract_nsequence":   "extractNSequence",
 	"extract_hash_prevouts": "extractHashPrevouts",
 	"extract_hash_sequence": "extractHashSequence",
 	"extract_outpoint":    "extractOutpoint",
@@ -990,6 +991,10 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 					errLoc := ps.loc
 					p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &errLoc})
 				}
+				if constructor != nil {
+					loc := method.SourceLocation
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				constructor = &method
 			} else {
 				specs := make([]*string, len(pendingSighash))
@@ -1305,6 +1310,10 @@ func (p *rbParser) parseMethod(pendingVisibility string, pendingParamTypes map[s
 
 	isPublic := pendingVisibility == "public"
 	methodName := p.idents.declare(rawName, rbConvertName(rawName))
+	// F-0284: the class loop finds the constructor by this name.
+	if methodName == "constructor" {
+		p.errors = append(p.errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
+	}
 
 	visibility := "private"
 	if isPublic {
@@ -1404,6 +1413,14 @@ func (p *rbParser) autoGenerateConstructor(properties []PropertyNode) MethodNode
 // Statements
 // ---------------------------------------------------------------------------
 
+// F-0217: Ruby keywords that this parser has no token for. None of them can
+// start a statement as a name; a property of that name made `begin` or
+// `break` a statement without effect.
+var rbReservedStatementWords = map[string]bool{
+	"alias": true, "begin": true, "break": true, "case": true, "ensure": true, "module": true, "next": true,
+	"redo": true, "rescue": true, "retry": true, "then": true, "undef": true, "until": true, "when": true, "while": true, "yield": true,
+}
+
 func (p *rbParser) parseStatements() []Statement {
 	var stmts []Statement
 
@@ -1418,9 +1435,21 @@ func (p *rbParser) parseStatements() []Statement {
 			break
 		}
 
+		reported := len(p.errors)
 		stmt := p.parseStatement()
 		if stmt != nil {
 			stmts = append(stmts, stmt)
+		}
+		// F-0217: a statement ends at its line break or at a block closer. Without
+		// this, `x = 0 if false` left the modifier `if` to open a block that a later
+		// `end` closed, with the statements between them as its body. Not reported
+		// when the statement already was.
+		if next := p.peek(); len(p.errors) == reported && next.kind != rbTokNewline && next.kind != rbTokEOF &&
+			next.kind != rbTokEnd && next.kind != rbTokElse && next.kind != rbTokElsif {
+			p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(next.value), p.fileName, next.line, next.col))
+			for p.peek().kind != rbTokNewline && p.peek().kind != rbTokEOF {
+				p.advance()
+			}
 		}
 		p.skipNewlines()
 	}
@@ -1471,7 +1500,7 @@ func (p *rbParser) parseStatementInner() Statement {
 	}
 
 	// Variable declaration or expression statement starting with ident
-	if p.check(rbTokIdent) {
+	if p.check(rbTokIdent) && !rbReservedStatementWords[p.peek().value] {
 		return p.parseIdentStatement(loc)
 	}
 
@@ -1500,6 +1529,8 @@ func (p *rbParser) parseAssertStatement(loc SourceLocation) Statement {
 	// `assert (x) or y`, which natively asserts only x.)
 	var expr Expression
 	if p.check(rbTokLParen) {
+		// X-0030: with a space Ruby reads a parenthesised expression.
+		p.kwStrictNext = p.parenTouches(p.pos)
 		p.advance()
 		expr = p.parseExpression()
 		p.expect(rbTokRParen)
@@ -1772,7 +1803,7 @@ func (p *rbParser) parseReturnStatement(loc SourceLocation) Statement {
 	p.advance() // 'return'
 	var value Expression
 	if !p.check(rbTokNewline) && !p.check(rbTokEnd) && !p.check(rbTokEOF) {
-		value = p.parseExpression()
+		value = p.parseStrictExpression()
 	}
 	return ReturnStmt{Value: value, SourceLocation: loc}
 }
@@ -1782,7 +1813,7 @@ func (p *rbParser) parseSuperCall(loc SourceLocation) Statement {
 	p.expect(rbTokLParen)
 	var args []Expression
 	for !p.check(rbTokRParen) && !p.check(rbTokEOF) {
-		args = append(args, p.parseExpression())
+		args = append(args, p.parseStrictExpression())
 		if !p.match(rbTokComma) {
 			break
 		}
@@ -1810,7 +1841,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 	// being split into an orphaned index read and a rogue rhs.
 	for p.check(rbTokLBracket) {
 		p.advance()
-		index := p.parseExpression()
+		index := p.parseStrictExpression()
 		if !p.match(rbTokRBracket) {
 			break
 		}
@@ -1819,7 +1850,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 
 	// Simple assignment: @var = expr | @var[i] = expr
 	if p.match(rbTokAssign) {
-		value := p.parseAssignedValue()
+		value := p.parseStrictExpression()
 		return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 	}
 
@@ -1834,7 +1865,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 
 	for kind, binOp := range compoundOps {
 		if p.match(kind) {
-			right := p.parseAssignedValue()
+			right := p.parseStrictExpression()
 			value := BinaryExpr{Op: binOp, Left: target, Right: right}
 			return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 		}
@@ -1856,7 +1887,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 	if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == rbTokAssign {
 		p.advance() // consume ident
 		p.advance() // consume '='
-		value := p.parseAssignedValue()
+		value := p.parseStrictExpression()
 		camelName := p.idents.declare(rawName, rbConvertName(rawName))
 
 		if p.declaredLocals[camelName] {
@@ -1886,7 +1917,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 
 	// Simple assignment (e.g. a.b = expr)
 	if p.match(rbTokAssign) {
-		value := p.parseAssignedValue()
+		value := p.parseStrictExpression()
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	}
 
@@ -1901,7 +1932,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 
 	for kind, binOp := range compoundOps {
 		if p.match(kind) {
-			right := p.parseAssignedValue()
+			right := p.parseStrictExpression()
 			value := BinaryExpr{Op: binOp, Left: expr, Right: right}
 			return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 		}
@@ -1935,21 +1966,62 @@ func (p *rbParser) parseExpression() Expression {
 	return expr
 }
 
-// parseAssignedValue parses an assignment right-hand side (X-0030 rule R1
-// of checkKeywordMix).
-func (p *rbParser) parseAssignedValue() Expression {
+// parseStrictExpression parses an expression that may not hold an `or` /
+// `and` at its depth 0 (X-0030): an assignment right-hand side (rule R1 of
+// checkKeywordMix), a `return` value, or an argument or index parsed on its
+// own (rule R5).
+func (p *rbParser) parseStrictExpression() Expression {
 	p.kwStrictNext = true
 	return p.parseExpression()
 }
 
 // rbKwGroup is one parenthesis/bracket group of checkKeywordMix.
 type rbKwGroup struct {
-	firstKw, andAfterOr, pendingNot, notHit int
-	sawOr, sawSym                           bool
+	firstKw, andAfterOr, pendingNot, notHit, notAt int
+	sawOr, sawSym, strict, sawEq                   bool
 }
 
-func newRbKwGroup() rbKwGroup {
-	return rbKwGroup{firstKw: -1, andAfterOr: -1, pendingNot: -1, notHit: -1}
+func newRbKwGroup(strict bool) rbKwGroup {
+	return rbKwGroup{strict: strict, firstKw: -1, andAfterOr: -1, pendingNot: -1, notHit: -1, notAt: -1}
+}
+
+// parenTouches reports whether token i is a `(` right after token i-1 on the
+// same line, as in `f(` and `not(`.
+func (p *rbParser) parenTouches(i int) bool {
+	if i < 1 || i >= len(p.tokens) || p.tokens[i].kind != rbTokLParen {
+		return false
+	}
+	w := p.tokens[i-1]
+	return w.line == p.tokens[i].line && w.col+len(w.value) == p.tokens[i].col
+}
+
+// endsOperand reports whether the token at i may follow the `)` of a
+// `not(...)` (rule R8 of checkKeywordMix).
+func (p *rbParser) endsOperand(i int) bool {
+	switch p.tokens[i].kind {
+	case rbTokRParen, rbTokRBracket, rbTokComma, rbTokOr, rbTokAnd, rbTokPipePipe, rbTokAmpAmp,
+		rbTokQuestion, rbTokColon:
+		return true
+	}
+	return false
+}
+
+// notNeedsParens reports whether Ruby refuses the `not` at token i unless a
+// `(` touches it (rule R6 of checkKeywordMix).
+func (p *rbParser) notNeedsParens(i int) bool {
+	switch p.tokens[i-1].kind {
+	case rbTokPipePipe, rbTokAmpAmp, rbTokQuestion, rbTokColon, rbTokComma:
+		return true
+	case rbTokLBracket:
+		// After a value the `[` is an index, not an array literal.
+		switch p.tokens[i-2].kind {
+		case rbTokIdent, rbTokIvar, rbTokNumber, rbTokString, rbTokHexString, rbTokTrue,
+			rbTokFalse, rbTokNil, rbTokRParen, rbTokRBracket:
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // checkKeywordMix (X-0030) refuses a keyword `or` / `and` / `not` wherever
@@ -1968,6 +2040,17 @@ func newRbKwGroup() rbKwGroup {
 //   - R4: a `not` followed in its group by `||`, `&&` or `?` before the next
 //     `or` / `and` (`not b || d` is `not (b || d)`).
 //
+// And, because Ruby itself gives a SyntaxError:
+//   - R5: an `or` / `and` directly in call parentheses (`f(b or d)`; not
+//     `f (b or d)`), in `[...]`, or in a `return` value;
+//   - R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an array
+//     literal, unless `(` touches it (`b || not(d)` is Ruby);
+//   - R7: a second `==` / `!=` in one comparison (`b == d == e`).
+//
+// And, because Ruby reads `not(x) == y` as `(!x) == y`:
+//   - R8: a `not` whose `(` touches it, when an operator follows the matching
+//     `)`.
+//
 // The earliest offending token is reported with the X-0029 sentence.
 func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
 	best := -1
@@ -1976,30 +2059,43 @@ func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
 			best = i
 		}
 	}
-	judge := func(g rbKwGroup, depth0 bool) {
-		if depth0 && strict {
-			take(g.firstKw)
-		}
-		if g.sawSym {
+	judge := func(g rbKwGroup) {
+		if g.strict || g.sawSym {
 			take(g.firstKw)
 		}
 		take(g.andAfterOr)
 		take(g.notHit)
 	}
-	stack := []rbKwGroup{newRbKwGroup()}
+	stack := []rbKwGroup{newRbKwGroup(strict)}
 	for i := start; i < end && i < len(p.tokens); i++ {
 		g := &stack[len(stack)-1]
 		switch p.tokens[i].kind {
-		case rbTokLParen, rbTokLBracket:
-			stack = append(stack, newRbKwGroup())
+		case rbTokLParen:
+			ng := newRbKwGroup(p.parenTouches(i) && p.tokens[i-1].kind == rbTokIdent)
+			if p.parenTouches(i) && p.tokens[i-1].kind == rbTokNot {
+				ng.notAt = i - 1
+			}
+			stack = append(stack, ng)
+		case rbTokLBracket:
+			stack = append(stack, newRbKwGroup(true))
 		case rbTokRParen, rbTokRBracket:
 			if len(stack) > 1 {
-				judge(stack[len(stack)-1], false)
+				judge(*g)
+				if i+1 < end && !p.endsOperand(i+1) {
+					take(g.notAt)
+				}
 				stack = stack[:len(stack)-1]
 			}
 		case rbTokComma:
-			judge(*g, len(stack) == 1)
-			*g = newRbKwGroup()
+			judge(*g)
+			*g = newRbKwGroup(g.strict)
+		case rbTokEqEq, rbTokNotEq:
+			if g.sawEq {
+				take(i)
+			}
+			g.sawEq = true
+		case rbTokColon:
+			g.sawEq = false
 		case rbTokOr, rbTokAnd:
 			if g.firstKw < 0 {
 				g.firstKw = i
@@ -2010,12 +2106,17 @@ func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
 				g.andAfterOr = i
 			}
 			g.pendingNot = -1
+			g.sawEq = false
 		case rbTokNot:
 			if g.pendingNot < 0 {
 				g.pendingNot = i
 			}
+			if p.notNeedsParens(i) && !p.parenTouches(i+1) {
+				take(i)
+			}
 		case rbTokPipePipe, rbTokAmpAmp, rbTokQuestion:
 			g.sawSym = true
+			g.sawEq = false
 			if g.pendingNot >= 0 && g.notHit < 0 {
 				g.notHit = g.pendingNot
 			}
@@ -2024,7 +2125,7 @@ func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
 	for len(stack) > 0 {
 		g := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		judge(g, len(stack) == 0)
+		judge(g)
 	}
 	if best >= 0 {
 		t := p.tokens[best]
@@ -2114,6 +2215,12 @@ func (p *rbParser) parseNot() Expression {
 	return p.parseBitwiseOr()
 }
 
+// refusePrecedence is F-0296: it refuses expr at the operator the parser is on.
+func (p *rbParser) refusePrecedence(expr string) {
+	tok := p.peek()
+	p.errors = append(p.errors, lexDiag(hostPrecedenceMsg(".runar.rb", "Ruby", expr), p.fileName, tok.line, tok.col))
+}
+
 func (p *rbParser) parseBitwiseOr() Expression {
 	start := p.loc()
 	left := p.parseBitwiseXor()
@@ -2126,7 +2233,13 @@ func (p *rbParser) parseBitwiseOr() Expression {
 
 func (p *rbParser) parseBitwiseXor() Expression {
 	start := p.loc()
+	at := p.pos
 	left := p.parseBitwiseAnd()
+	// F-0296: Ruby gives `|` and `^` one level, so `a | b ^ c` is `(a | b) ^ c`
+	// there and `a | (b ^ c)` here. Refused; `a ^ b | c` reads the same in both.
+	if p.tokens[at-1].kind == rbTokPipe && p.check(rbTokCaret) {
+		p.refusePrecedence("a | b ^ c")
+	}
 	for p.match(rbTokCaret) {
 		right := p.parseBitwiseAnd()
 		left = BinaryExpr{Op: "^", Left: left, Right: right, SourceLocation: start}
@@ -2257,7 +2370,12 @@ func (p *rbParser) parseUnary() Expression {
 
 // parsePower handles ** (right-associative, maps to pow() call)
 func (p *rbParser) parsePower() Expression {
+	at := p.pos
 	base := p.parsePostfix()
+	// F-0296: Ruby binds `~` tighter than `**`; this parser does not.
+	if p.tokens[at-1].kind == rbTokTilde && p.check(rbTokStarStar) {
+		p.refusePrecedence("~a ** b")
+	}
 	if p.match(rbTokStarStar) {
 		exp := nested(&p.nest, p.loc(), p.parsePower) // right-recursive for right-associativity
 		return CallExpr{Callee: Identifier{Name: "pow"}, Args: []Expression{base, exp}}

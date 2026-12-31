@@ -156,11 +156,11 @@ RSpec.describe 'FunctionPatterns' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 10_000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
       contract.call(
         'deposit',
         [nil, 50],
-        provider, wrong_wallet[:signer],
+        provider, signer,
         Runar::SDK::CallOptions.new(new_state: { 'balance' => 150 })
       )
     end

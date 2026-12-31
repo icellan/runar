@@ -29,7 +29,9 @@ package frontend
 // reachable from the method body, including transitively via
 // private-method calls.
 type MethodEffects struct {
-	MutatesState   bool // mutates a non-readonly property (assignment or ++/--)
+	MutatesState bool // mutates a non-readonly property (assignment or ++/--)
+	// WrittenProps: the mutable properties it writes, MutatesState by name.
+	WrittenProps   map[string]bool
 	HasStateOutput bool // calls this.addOutput(...) or this.addRawOutput(...)
 	HasDataOutput  bool // calls this.addDataOutput(...)
 	UsesPreimage   bool // calls checkPreimage(...) (manually, outside auto-injected one)
@@ -75,11 +77,11 @@ func ComputeSideEffectSummary(contract *ContractNode) SideEffectSummary {
 
 	inProgress := make(map[string]bool)
 
-	// writesMutableProperty: a write target that is a mutable property, or an
+	// recordWrite records a write whose target is a mutable property, or an
 	// element of one (this.arr[i], this.grid[i][j]). The element form matters
 	// before FixedArray expansion (validate / typecheck see the unexpanded
 	// contract, D18); after it, element writes are already plain property writes.
-	writesMutableProperty := func(target Expression) bool {
+	recordWrite := func(target Expression, into *MethodEffects) {
 		t := target
 		for {
 			ia, ok := t.(IndexAccessExpr)
@@ -89,7 +91,14 @@ func ComputeSideEffectSummary(contract *ContractNode) SideEffectSummary {
 			t = ia.Object
 		}
 		pa, ok := t.(PropertyAccessExpr)
-		return ok && mutableProps[pa.Property]
+		if !ok || !mutableProps[pa.Property] {
+			return
+		}
+		into.MutatesState = true
+		if into.WrittenProps == nil {
+			into.WrittenProps = make(map[string]bool)
+		}
+		into.WrittenProps[pa.Property] = true
 	}
 
 	var effectsFor func(methodName string, body []Statement) MethodEffects
@@ -120,6 +129,12 @@ func ComputeSideEffectSummary(contract *ContractNode) SideEffectSummary {
 		if source.MutatesState {
 			target.MutatesState = true
 		}
+		for name := range source.WrittenProps {
+			if target.WrittenProps == nil {
+				target.WrittenProps = make(map[string]bool)
+			}
+			target.WrittenProps[name] = true
+		}
 		if source.HasStateOutput {
 			target.HasStateOutput = true
 		}
@@ -143,9 +158,7 @@ func ComputeSideEffectSummary(contract *ContractNode) SideEffectSummary {
 	collectStmt = func(stmt Statement, into *MethodEffects) {
 		switch s := stmt.(type) {
 		case AssignmentStmt:
-			if writesMutableProperty(s.Target) {
-				into.MutatesState = true
-			}
+			recordWrite(s.Target, into)
 			// #123 F3: both sides may contain calls — an output intrinsic could
 			// hide in the target's index/object as well as the value.
 			collectExpr(s.Target, into)
@@ -183,16 +196,12 @@ func ComputeSideEffectSummary(contract *ContractNode) SideEffectSummary {
 	collectExpr = func(expr Expression, into *MethodEffects) {
 		switch e := expr.(type) {
 		case IncrementExpr:
-			if writesMutableProperty(e.Operand) {
-				into.MutatesState = true
-			}
+			recordWrite(e.Operand, into)
 			// F-0177: the operand may still hold a call
 			// (`this.arr[this.h()]++`), whose helper's effects must surface.
 			collectExpr(e.Operand, into)
 		case DecrementExpr:
-			if writesMutableProperty(e.Operand) {
-				into.MutatesState = true
-			}
+			recordWrite(e.Operand, into)
 			collectExpr(e.Operand, into)
 		case CallExpr:
 			// this.X(...) or member.X(...) — output intrinsics or

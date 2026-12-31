@@ -15,6 +15,11 @@
  * stateless input got an extra trailing preimage push, which made input 1 (and
  * input 2 in the concrete variant) unspendable.
  *
+ * `signatureFirst` (F-0204) is a second call: SigThenPre.spend, which checks its
+ * signature before the preimage, next to a P2PKH input. Its transaction is the
+ * `sigFirstFunded` case of sdk-call/script-code-params.json, which all seven SDKs
+ * replay through call().
+ *
  * multi-contract.ts is TS-only: no other SDK implements it, so there is no
  * peer tier to agree with. The oracle is the script engine: the generator
  * refuses to write a vector whose inputs do not all validate on @bsv/sdk
@@ -38,6 +43,7 @@ import {
 } from '../../packages/runar-sdk/src/multi-contract.js';
 import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
 import type { RunarArtifact } from '../../packages/runar-ir-schema/src/index.js';
+import { SCRIPT_CODE_SHAPES } from '../sdk-call/script-code/shapes.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const VECTOR_PATH = join(__dirname, 'vectors.json');
@@ -50,8 +56,8 @@ const SOURCES = {
 const PRIV = '0000000000000000000000000000000000000000000000000000000000000001';
 const COV_TAG = 7n;
 
-function compileHere(file: string): RunarArtifact {
-  const r = compile(readFileSync(join(__dirname, file), 'utf8'), { fileName: file });
+function compileHere(file: string, source = readFileSync(join(__dirname, file), 'utf8')): RunarArtifact {
+  const r = compile(source, { fileName: file });
   if (!r.artifact) throw new Error(`compile failed for ${file}: ${JSON.stringify(r.diagnostics)}`);
   return r.artifact;
 }
@@ -80,6 +86,7 @@ export interface Vector {
   utxos: VectorUtxo[];
   outputs: Array<{ satoshis: number; script: string }>;
   variants: VectorVariant[];
+  signatureFirst: Omit<VectorVariant, 'name'> & { utxos: VectorUtxo[]; outputs: Vector['outputs'] };
 }
 
 /** Run input `i` of `txHex` on @bsv/sdk's Spend (real ECDSA, real BIP-143, clean stack). */
@@ -157,6 +164,34 @@ async function buildVariant(name: string, covPreimage: string | null): Promise<V
   };
 }
 
+/** F-0204: a null Sig that is checked before the preimage, next to a P2PKH input. */
+async function buildSignatureFirst(): Promise<Vector['signatureFirst']> {
+  const signer = new LocalSigner(PRIV);
+  const pubKey = await signer.getPublicKey();
+  const pkh = Utils.toHex(Hash.hash160(Utils.toArray(pubKey, 'hex')));
+  const { name, source } = SCRIPT_CODE_SHAPES.find((s) => s.name === 'SigThenPre')!;
+  const contract = new RunarContract(compileHere(`${name}.runar.ts`, source), [pubKey]);
+  const p2pkh = new RunarContract(compileHere(SOURCES.p2pkh), [pkh]);
+  const utxos: VectorUtxo[] = [
+    { txid: '31'.repeat(32), outputIndex: 0, satoshis: 5000, script: contract.getLockingScript() },
+    { txid: '22'.repeat(32), outputIndex: 1, satoshis: 50000, script: p2pkh.getLockingScript() },
+  ];
+  const outputs = [{ satoshis: 54910, script: p2pkh.getLockingScript() }];
+  const inputs: MultiContractCallInput[] = [
+    { contract, method: 'spend', args: [null, null], utxo: utxos[0], signer },
+    { contract: p2pkh, method: 'unlock', args: [null, pubKey], utxo: utxos[1], signer },
+  ];
+  const a = await assembleMultiContractCall(inputs, outputs, { dryRun: false });
+  return {
+    utxos,
+    outputs,
+    txHex: a.txHex,
+    unlockingScripts: a.unlocks,
+    preimages: a.preimages,
+    skeletonLengths: inputs.map((inp) => buildContractUnlockSkeleton(inp).length),
+  };
+}
+
 export async function buildVector(): Promise<Vector> {
   const { outputs, utxos, pubKey, changePKH } = await buildInputs(null);
   const nullVariant = await buildVariant('null-preimage', null);
@@ -172,6 +207,7 @@ export async function buildVector(): Promise<Vector> {
     utxos,
     outputs,
     variants: [nullVariant, concreteVariant],
+    signatureFirst: await buildSignatureFirst(),
   };
 }
 
@@ -186,8 +222,12 @@ async function main(): Promise<void> {
     console.log('sdk-multi-contract vector up to date');
     return;
   }
-  for (const v of vector.variants) {
-    vector.utxos.forEach((u, i) => {
+  const calls = [
+    ...vector.variants.map((v) => ({ ...v, utxos: vector.utxos })),
+    { ...vector.signatureFirst, name: 'signature-first' },
+  ];
+  for (const v of calls) {
+    v.utxos.forEach((u, i) => {
       const r = spendInput(v.txHex, i, u);
       if (!r.valid) throw new Error(`refusing to write: ${v.name} input ${i} fails Spend: ${r.error ?? 'invalid'}`);
     });

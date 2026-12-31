@@ -153,9 +153,10 @@ class N095SyntheticArrayChainTest {
     void loaderRecoversTheChainFromOurOwnAnf() throws Exception {
         AnfProgram loaded = AnfLoader.parse(emitIr(GRID_SRC, "Grid2x2.runar.ts"));
 
-        assertEquals(4, loaded.properties().size());
+        // The fifth property is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+        assertEquals(5, loaded.properties().size());
         int[][] want = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
-        for (int i = 0; i < loaded.properties().size(); i++) {
+        for (int i = 0; i < 4; i++) {
             AnfProperty p = loaded.properties().get(i);
             List<AnfProperty.SyntheticArrayLevel> chain = p.syntheticArrayChain();
             assertNotNull(chain, "leaf " + i + ": the loader dropped the chain");

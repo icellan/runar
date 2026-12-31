@@ -1,7 +1,7 @@
 //! Main RunarContract runtime wrapper for deploying and interacting with
 //! compiled Rúnar contracts on BSV.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use sha2::{Sha256, Digest};
 use bsv::transaction::Transaction as BsvTransaction;
 use bsv::transaction::beef::Beef;
@@ -10,10 +10,10 @@ use super::state::{serialize_state, extract_state_from_script, encode_push_data,
 use super::oppushtx::compute_op_push_tx_preimage_with_code_sep_sighash;
 use super::deployment::{
     build_deploy_transaction, select_utxos,
-    build_p2pkh_script_from_address, encode_varint,
+    encode_varint,
     to_little_endian_32, to_little_endian_64, reverse_hex,
 };
-use super::calling::{build_call_transaction_ext, resolve_input_sequence, CallTxOptions, ContractOutput, AdditionalContractInput};
+use super::calling::{build_call_transaction_ext, resolve_input_sequence, terminal_fee_bound, CallTxOptions, ContractOutput, AdditionalContractInput, TERMINAL_FEE_FLOOR_SATS};
 use super::script_utils::extract_constructor_args;
 use super::provider::Provider;
 use super::signer::Signer;
@@ -353,8 +353,13 @@ fn no_covenant_user_sig_digest(
             _ => return Ok(String::new()),
         }
     }
-    let sep = if parent_stateful { code_sep_idx } else { -1 };
-    let pre = compute_op_push_tx_preimage_with_code_sep_sighash(tx_hex, 0, script, satoshis, sep, 0x41)?;
+    user_sig_digest_at(tx_hex, script, satoshis, if parent_stateful { code_sep_idx } else { -1 })
+}
+
+/// The ALL|FORKID digest of input 0 over the script part after the separator at
+/// `sep_idx` (-1 = the whole script).
+fn user_sig_digest_at(tx_hex: &str, script: &str, satoshis: i64, sep_idx: i64) -> Result<String, String> {
+    let pre = compute_op_push_tx_preimage_with_code_sep_sighash(tx_hex, 0, script, satoshis, sep_idx, 0x41)?;
     Ok(compute_bip143_sighash(&pre))
 }
 
@@ -761,7 +766,17 @@ impl RunarContract {
         signer: &dyn Signer,
         options: &DeployOptions,
     ) -> Result<(String, TransactionData), String> {
-        let address = signer.get_address()?;
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change.
+        super::script_utils::require_change_address(
+            "RunarContract.deploy", &options.funding_signer, &options.change_address,
+        )?;
+        let funding_signer: &dyn Signer = options
+            .funding_signer
+            .as_ref()
+            .map(|fs| fs.as_signer())
+            .unwrap_or(signer);
+        let address = funding_signer.get_address()?;
         let change_address = options
             .change_address
             .as_deref()
@@ -800,7 +815,7 @@ impl RunarContract {
         let utxos = select_utxos(&all_utxos, options.satoshis, locking_script.len() / 2, Some(fee_rate), 0, 0);
 
         // Build the deploy transaction
-        let change_script = build_p2pkh_script_from_address(change_address);
+        let change_script = super::script_utils::try_build_p2pkh_script(change_address)?;
         let (tx_hex, input_count) = build_deploy_transaction(
             &locking_script,
             &utxos,
@@ -813,11 +828,6 @@ impl RunarContract {
         // Sign all inputs. Funding inputs are signed by funding_signer when set
         // (issue #134): the deploy signer may not own the funding coins.
         // Defaults to the connected signer.
-        let funding_signer: &dyn Signer = options
-            .funding_signer
-            .as_ref()
-            .map(|fs| fs.as_signer())
-            .unwrap_or(signer);
         let mut signed_tx = tx_hex;
         for i in 0..input_count {
             let utxo = &utxos[i];
@@ -902,13 +912,12 @@ impl RunarContract {
             // state_fields) still injects checkPreimage at entry, so the trim
             // is gated on `parent_stateful` (artifact parent_class), NOT
             // `is_stateful` (issue #44).
-            let mut subscript = contract_utxo.script.clone();
-            if prepared.parent_stateful && prepared.code_sep_idx >= 0 {
-                let trim_pos = ((prepared.code_sep_idx as usize) + 1) * 2;
-                if trim_pos <= subscript.len() {
-                    subscript = subscript[trim_pos..].to_string();
-                }
-            }
+            // F-0204: that is the rule for an artifact without
+            // `script_code_params`; with the field, each Sig gets the part the
+            // compiler recorded for it.
+            let subscript = self.sig_subscript(
+                &contract_utxo.script, self.find_method_index(method_name), idx, prepared.sig_sep_idx,
+            )?;
             let sig = signer.sign(
                 &prepared.tx_hex, 0,
                 &subscript, contract_utxo.satoshis, None,
@@ -1000,6 +1009,34 @@ impl RunarContract {
         // continuation builders AND terminal var-length-state readers — issue
         // #100). Older artifacts lack it; fall back to the legacy rule.
         let method_uses_code_part = method.uses_code_part.unwrap_or(method_needs_change);
+        // F-1345: a terminal stateful method has no continuation output.
+        // Without `terminal_outputs` the contract value goes back to the caller
+        // as change; re-creating the contract here would report e.g. a burn
+        // that never happened. Options that describe a continuation are
+        // refused. An artifact without the flag keeps the continuation: absent
+        // also means "not terminal".
+        let is_terminal_method = is_stateful && method.is_terminal == Some(true);
+        if let (true, Some(o)) = (is_terminal_method, options) {
+            let mut unusable: Vec<&str> = Vec::new();
+            if o.outputs.as_ref().map_or(false, |v| !v.is_empty()) {
+                unusable.push("CallOptions.outputs");
+            }
+            if o.new_state.as_ref().map_or(false, |m| !m.is_empty()) {
+                unusable.push("CallOptions.new_state");
+            }
+            if o.satoshis.is_some() {
+                unusable.push("CallOptions.satoshis");
+            }
+            if !unusable.is_empty() {
+                return Err(format!(
+                    "RunarContract.prepareCall: method '{}' is terminal and has no continuation output, \
+                     so {} cannot be used. Pass terminal_outputs to choose the outputs, or omit it to \
+                     return the contract value as change.",
+                    method_name,
+                    unusable.join(", ")
+                ));
+            }
+        }
         // Drop auto-injected continuation params AND intent-intrinsic witness
         // params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
         // user-facing arg count check. Witness values come from
@@ -1032,7 +1069,18 @@ impl RunarContract {
             &format!("{}.call({})", self.artifact.contract_name, method_name),
         )?;
 
-        let address = signer.get_address()?;
+        // F-0072: the coins that pay are the funding signer's, so look them up
+        // at its address and never guess who gets the change. A call with
+        // terminal_outputs looks up no coins and has no change output.
+        if let Some(o) = options.filter(|o| o.terminal_outputs.is_none()) {
+            super::script_utils::require_change_address(
+                "RunarContract.prepareCall", &o.funding_signer, &o.change_address,
+            )?;
+        }
+        let address = match options.and_then(|o| o.funding_signer.as_ref()) {
+            Some(fs) => fs.as_signer().get_address()?,
+            None => signer.get_address()?,
+        };
         let change_address = options
             .and_then(|o| o.change_address.as_deref())
             .unwrap_or(&address);
@@ -1073,7 +1121,7 @@ impl RunarContract {
         // F-0162: numeric / boolean args take native values, and no Auto
         // survives auto-resolution.
         for (i, param) in user_params.iter().enumerate() {
-            if let Some(problem) = typed_arg_problem(&param.param_type, &resolved_args[i], true) {
+            if let Some(problem) = method_arg_problem(&param.param_type, &resolved_args[i], true) {
                 return Err(format!(
                     "RunarContract.prepareCall: method '{}' arg '{}' ({}) {}",
                     method_name, param.name, param.param_type, problem
@@ -1110,6 +1158,20 @@ impl RunarContract {
         // the unlocking script.
         let needs_op_push_tx = preimage_index.is_some() || is_stateful;
 
+        // F-0204: refuse a method no single digest covers before building anything.
+        if !sig_indices.is_empty() {
+            self.recorded_separator(self.find_method_index(method_name), "Sig", Some(&sig_indices))?;
+        }
+        // A preimage the caller supplied needs no lookup. A contract with state
+        // fields takes none from the caller: the SDK supplies them all.
+        let null_preimages: Vec<usize> = (0..args.len())
+            .filter(|&i| user_params[i].param_type == "SigHashPreimage" && matches!(args[i], SdkValue::Auto))
+            .collect();
+        let preimage_slots = if is_stateful { None } else { Some(null_preimages.as_slice()) };
+        let recorded =
+            self.recorded_separator(self.find_method_index(method_name), "SigHashPreimage", preimage_slots)?;
+        recorded.map(|p| self.separator_offset(p)).transpose()?;
+
         // Compute method selector (needed for both terminal and non-terminal)
         let mut method_selector_hex = String::new();
         if is_stateful {
@@ -1128,21 +1190,32 @@ impl RunarContract {
         }
 
         // Compute change PKH for stateful methods that need it
-        let change_pkh_hex = if is_stateful && method_needs_change {
-            let change_pub_key_hex = options
-                .and_then(|o| o.change_pub_key.as_deref())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| signer.get_public_key().unwrap_or_default());
-            let pub_key_bytes: Vec<u8> = (0..change_pub_key_hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&change_pub_key_hex[i..i + 2], 16).unwrap_or(0))
-                .collect();
-            let hash = compute_hash160(&pub_key_bytes);
+        // F-0072: with a funding_signer the caller named who gets the change, and
+        // the covenant pays it to that pubkey hash (76a914<pkh>88ac).
+        let named_change = options
+            .filter(|o| o.funding_signer.is_some() && o.change_pub_key.is_none())
+            .and_then(|o| o.change_address.as_deref());
+        let change_pkh_hex = if let (true, Some(address)) = (is_stateful && method_needs_change, named_change) {
+            super::script_utils::try_build_p2pkh_script(address)?[6..46].to_string()
+        } else if is_stateful && method_needs_change {
+            let change_pub_key_hex = match options.and_then(|o| o.change_pub_key.as_deref()) {
+                Some(k) => k.to_string(),
+                None => signer.get_public_key()?,
+            };
+            // F-0613: the change is paid to this hash. A key that is not one
+            // hashes to an address nobody can spend from.
+            if !matches!(change_pub_key_hex.len(), 66 | 130) || !super::script_utils::is_hex_bytes(&change_pub_key_hex) {
+                return Err(format!(
+                    "RunarContract.prepareCall: the change public key must be 33 or 65 bytes of hex, got {:?}",
+                    change_pub_key_hex
+                ));
+            }
+            let hash = compute_hash160(&super::script_utils::hex_to_bytes(&change_pub_key_hex));
             let pkh_hex = hash.iter().map(|b| format!("{:02x}", b)).collect::<String>();
             // N-426: refuse before any signing/broadcast when the explicit change
             // address is not the key the covenant's _changePKH enforces.
             if let Some(explicit) = options.and_then(|o| o.change_address.as_deref()) {
-                if super::script_utils::build_p2pkh_script(explicit)
+                if super::script_utils::try_build_p2pkh_script(explicit)?
                     != super::script_utils::build_p2pkh_script(&pkh_hex)
                 {
                     return Err(format!(
@@ -1168,10 +1241,10 @@ impl RunarContract {
         // -------------------------------------------------------------------
         if let Some(ref terminal_outputs) = options.and_then(|o| o.terminal_outputs.as_ref()) {
             return self.prepare_call_terminal(
-                method_name, &mut resolved_args, signer,
+                method_name, &mut resolved_args, provider, signer,
                 options, terminal_outputs, &current_utxo,
                 is_stateful, parent_stateful, needs_op_push_tx, method_needs_change, method_uses_code_part,
-                &sig_indices, &prevouts_indices, preimage_index,
+                &sig_indices, &prevouts_indices, preimage_index, preimage_slots,
                 &method_selector_hex, &change_pkh_hex, &witness_hex,
             );
         }
@@ -1318,7 +1391,7 @@ impl RunarContract {
                 // — BIP-143's scriptCode carries the `OP_RETURN <state>` tail.
                 let utxo_script_hex = current_utxo.script.as_str();
                 let method_index = self.find_method_index(method_name);
-                let code_sep_idx = self.get_code_sep_index(method_index);
+                let code_sep_idx = self.get_code_sep_index(method_index, preimage_slots);
                 let script_code_body = if code_sep_idx >= 0 {
                     &utxo_script_hex[(code_sep_idx as usize + 1) * 2..]
                 } else {
@@ -1434,7 +1507,11 @@ impl RunarContract {
                     }
                 }).collect()
             );
-        } else if is_stateful {
+            // F-0448: outputs[0] is the tracked continuation, so its state is
+            // the next state.
+            let tracked_state = with_outpoint_binding(&outputs[0].state);
+            self.merge_state(tracked_state);
+        } else if is_stateful && !is_terminal_method {
             // For single-output continuations, the on-chain script uses the input amount
             // (extracted from the preimage). The SDK output must match.
             //
@@ -1473,14 +1550,10 @@ impl RunarContract {
             // Explicit newState takes priority (backward compat); otherwise
             // auto-compute from ANF IR if available.
             if let Some(new_state) = options.and_then(|o| o.new_state.as_ref()) {
-                for (k, v) in with_outpoint_binding(new_state) {
-                    self.state.insert(k, v);
-                }
+                self.merge_state(with_outpoint_binding(new_state));
             } else if method_has_continuation {
                 if let Some(computed) = auto_computed_state.take() {
-                    for (k, v) in computed {
-                        self.state.insert(k, v);
-                    }
+                    self.merge_state(computed);
                 }
             }
             new_locking_script = Some(self.get_locking_script());
@@ -1553,13 +1626,27 @@ impl RunarContract {
                     new_satoshis = Some(state_entry.satoshis);
                 }
             }
+        } else if is_stateful && !has_multi_output {
+            // F-0456: the single-continuation branch above can only build one of
+            // two or more `addOutput` continuations, and the covenant commits to
+            // all of them.
+            let state_count = anf_ordered_outputs.len();
+            if state_count >= 2 {
+                return Err(format!(
+                    "RunarContract.call('{}'): the method emits {} state continuations, but \
+                     without CallOptions.outputs the SDK builds only one and the covenant \
+                     would reject the spend. Pass CallOptions.outputs with one entry per \
+                     addOutput, in source order.",
+                    method_name, state_count,
+                ));
+            }
         }
 
         // Fetch fee rate and funding UTXOs for all contract types.
         // For stateful contracts with change output support, the change output
         // is verified by the on-chain script (hashOutputs check).
         let fee_rate = provider.get_fee_rate()?;
-        let change_script_str = build_p2pkh_script_from_address(change_address);
+        let change_script_str = super::script_utils::try_build_p2pkh_script(change_address)?;
         // D12 SDK-F3: a UTXO-lookup failure is an error, not "no funding" (which
         // built a zero-fee spend).
         let all_funding_utxos = provider.get_utxos(&address)?;
@@ -1601,7 +1688,7 @@ impl RunarContract {
                                 }
                             }
                             // F-0162: numeric / boolean args take native values.
-                            if let Some(problem) = resolved.get(i).and_then(|v| typed_arg_problem(&param.param_type, v, false)) {
+                            if let Some(problem) = resolved.get(i).and_then(|v| method_arg_problem(&param.param_type, v, false)) {
                                 return Err(format!(
                                     "RunarContract.prepareCall (additional contract input): method '{}' arg '{}' ({}) {}",
                                     method_name, param.name, param.param_type, problem
@@ -1649,7 +1736,10 @@ impl RunarContract {
             .as_ref()
             .map(|s| s.len())
             .or_else(|| contract_outputs.as_ref().and_then(|c| c.first()).map(|o| o.script.len()))
-            .unwrap_or(0)
+            // A terminal method has no continuation, but its unlock still
+            // carries a preimage (and maybe codePart) as long as the spent
+            // script (F-1345).
+            .unwrap_or(if is_terminal_method { current_utxo.script.len() } else { 0 })
             / 2;
         // C2: contract-input unlock bytes. select_utxos / estimate_deploy_fee
         // otherwise model ONLY the funding inputs (148-byte P2PKH each) +
@@ -1816,7 +1906,10 @@ impl RunarContract {
         let mut final_preimage = String::new();
 
         let method_index = self.find_method_index(method_name);
-        let code_sep_idx = self.get_code_sep_index(method_index);
+        let code_sep_idx = self.get_code_sep_index(method_index, preimage_slots);
+        let recorded_sig_sep = self.recorded_sig_separator(method_index, &sig_indices)?;
+        // The part an extra contract input's Sigs cover.
+        let extra_sig_sep_idx = recorded_sig_sep.unwrap_or(code_sep_idx);
         // Issue #123: build the OP_PUSH_TX preimage under the method's declared
         // @sighash mode (default 0x41 = ALL|FORKID).
         let sig_hash_type = self.get_sig_hash_type(method_index);
@@ -1847,14 +1940,8 @@ impl RunarContract {
                 // Only sign Sig params for extra inputs, not the primary
                 if input_idx > 0 {
                     // In stateful contracts, user checkSig is AFTER OP_CODESEPARATOR — trim.
-                    let mut sig_subscript = subscript.to_string();
-                    if code_sep_idx >= 0 {
-                        let trim_pos = ((code_sep_idx as usize) + 1) * 2;
-                        if trim_pos <= sig_subscript.len() {
-                            sig_subscript = sig_subscript[trim_pos..].to_string();
-                        }
-                    }
                     for &idx in sig_indices {
+                        let sig_subscript = self.sig_subscript(subscript, method_index, idx, extra_sig_sep_idx)?;
                         let real_sig = signer.sign(tx, input_idx, &sig_subscript, sats, None)?;
                         resolved_args[idx] = SdkValue::Bytes(real_sig);
                     }
@@ -1972,6 +2059,15 @@ impl RunarContract {
             )?;
             signed_tx = rebuilt_tx;
             change_amount = rebuilt_change;
+            if is_terminal_method && change_amount <= 0 && resolved_data_outputs.is_empty() {
+                // F-1345: with no change the tx would have no output at all.
+                return Err(format!(
+                    "RunarContract.prepareCall: insufficient funds: the inputs of terminal method '{}' \
+                     do not cover the fee, so nothing would be returned. Fund the signer address (or pass \
+                     funding_signer) and call again.",
+                    method_name
+                ));
+            }
 
             // Second pass: recompute with final tx (preimage changes with unlock size)
             // N-213/N-253: build_stateful_unlock computes no OP_PUSH_TX
@@ -2059,14 +2155,8 @@ impl RunarContract {
                     let extra_pre = compute_op_push_tx_preimage_with_code_sep_sighash(
                         tx, i + 1, &mu.script, mu.satoshis, code_sep_idx, sig_hash_type,
                     )?;
-                    let mut sig_subscript = mu.script.clone();
-                    if code_sep_idx >= 0 {
-                        let trim_pos = ((code_sep_idx as usize) + 1) * 2;
-                        if trim_pos <= sig_subscript.len() {
-                            sig_subscript = sig_subscript[trim_pos..].to_string();
-                        }
-                    }
                     for &idx in &sig_indices {
+                        let sig_subscript = self.sig_subscript(&mu.script, method_index, idx, extra_sig_sep_idx)?;
                         input_args[idx] = SdkValue::Bytes(signer.sign(tx, i + 1, &sig_subscript, mu.satoshis, None)?);
                     }
                     if let Some(idx) = preimage_index {
@@ -2192,7 +2282,9 @@ impl RunarContract {
             &final_preimage, &signed_tx, &current_utxo.script, current_utxo.satoshis,
             code_sep_idx, sig_hash_type,
         )?;
-        if final_preimage.is_empty() && !sig_indices.is_empty() {
+        if let Some(sep) = recorded_sig_sep {
+            sighash = user_sig_digest_at(&signed_tx, &current_utxo.script, current_utxo.satoshis, sep)?;
+        } else if final_preimage.is_empty() && !sig_indices.is_empty() {
             sighash = no_covenant_user_sig_digest(
                 &self.artifact, method_name, &signed_tx, &current_utxo.script, current_utxo.satoshis, code_sep_idx, parent_stateful,
             )?;
@@ -2232,6 +2324,7 @@ impl RunarContract {
             has_multi_output,
             contract_outputs: prepared_contract_outputs,
             code_sep_idx,
+            sig_sep_idx: recorded_sig_sep.unwrap_or(if parent_stateful { code_sep_idx } else { -1 }),
             intent_witness_hex: witness_hex,
             state_after: Some(self.state.clone()),
         })
@@ -2533,6 +2626,7 @@ impl RunarContract {
         &mut self,
         method_name: &str,
         resolved_args: &mut Vec<SdkValue>,
+        provider: &dyn Provider,
         signer: &dyn Signer,
         options: Option<&CallOptions>,
         terminal_outputs: &[TerminalOutput],
@@ -2545,6 +2639,7 @@ impl RunarContract {
         sig_indices: &[usize],
         _prevouts_indices: &[usize],
         preimage_index: Option<usize>,
+        preimage_slots: Option<&[usize]>,
         method_selector_hex: &str,
         change_pkh_hex: &str,
         witness_hex: &str,
@@ -2566,7 +2661,8 @@ impl RunarContract {
             ));
         }
 
-        let term_code_sep_idx = self.get_code_sep_index(self.find_method_index(method_name));
+        let term_code_sep_idx = self.get_code_sep_index(self.find_method_index(method_name), preimage_slots);
+        let recorded_sig_sep = self.recorded_sig_separator(self.find_method_index(method_name), sig_indices)?;
         // Issue #123: terminal calls build the preimage under the method's mode.
         let term_sig_hash_type = self.get_sig_hash_type(self.find_method_index(method_name));
 
@@ -2718,6 +2814,27 @@ impl RunarContract {
             }
         }
 
+        // F-0071: terminal_outputs leave no change, so the rest of the inputs is
+        // miner fee. Refuse a fee far above the estimate before anything is signed.
+        let fee = current_utxo.satoshis + fee_utxo.map_or(0, |u| u.satoshis)
+            - terminal_outputs.iter().map(|o| o.satoshis).sum::<i64>();
+        if fee > TERMINAL_FEE_FLOOR_SATS && !options.is_some_and(|o| o.allow_high_fee) {
+            // The fee input is still unsigned: 41 of its 148 bytes are in the tx.
+            let size_bytes = term_tx.len() / 2 + if fee_utxo.is_some() { 107 } else { 0 };
+            let fee_rate = provider.get_fee_rate()?;
+            super::deployment::check_fee_rate("RunarContract.prepareCall terminal", Some(fee_rate))?;
+            let bound = terminal_fee_bound(size_bytes, fee_rate);
+            if fee > bound {
+                return Err(format!(
+                    "RunarContract.prepareCall({}): refusing to pay {} sats as miner fee; the limit for this \
+                     {}-byte transaction is {} sats. A call with terminal_outputs has no change output, so all \
+                     input value above the outputs is fee. Add an output for the surplus, use a smaller fee \
+                     coin, or set allow_high_fee to pay it.",
+                    method_name, fee, size_bytes, bound,
+                ));
+            }
+        }
+
         // Sign the fee input (issue #118). Its BIP-143 P2PKH sighash covers only
         // hashPrevouts / hashOutputs / its own outpoint — NOT input 0's scriptSig
         // — so it stays valid even though input 0 was finalized above. Owned by
@@ -2742,7 +2859,9 @@ impl RunarContract {
             &final_preimage, &term_tx, &current_utxo.script, current_utxo.satoshis,
             term_code_sep_idx, term_sig_hash_type,
         )?;
-        if final_preimage.is_empty() && !sig_indices.is_empty() {
+        if let Some(sep) = recorded_sig_sep {
+            sighash = user_sig_digest_at(&term_tx, &current_utxo.script, current_utxo.satoshis, sep)?;
+        } else if final_preimage.is_empty() && !sig_indices.is_empty() {
             sighash = no_covenant_user_sig_digest(
                 &self.artifact, method_name, &term_tx, &current_utxo.script, current_utxo.satoshis, term_code_sep_idx, parent_stateful,
             )?;
@@ -2773,6 +2892,7 @@ impl RunarContract {
             has_multi_output: false,
             contract_outputs: vec![],
             code_sep_idx: term_code_sep_idx,
+            sig_sep_idx: recorded_sig_sep.unwrap_or(if parent_stateful { term_code_sep_idx } else { -1 }),
             intent_witness_hex: witness_hex.to_string(),
             state_after: None,
         })
@@ -2789,9 +2909,40 @@ impl RunarContract {
 
     /// Update state values directly (for stateful contracts).
     pub fn set_state(&mut self, new_state: HashMap<String, SdkValue>) {
-        for (k, v) in new_state {
-            self.state.insert(k, v);
+        self.merge_state(new_state);
+    }
+
+    /// Apply `update` to the tracked state, FixedArray fields in grouped form
+    /// only (F-0448). The interpreter boundary prefers the scalar names of a
+    /// field (`grid__0`) to its grouped value, so a scalar kept from an earlier
+    /// call would hide a grouped value written later. In `update` the grouped
+    /// value wins, as in `serialize_state`; scalars without it are folded into
+    /// the tracked grouped value.
+    fn merge_state(&mut self, update: HashMap<String, SdkValue>) {
+        let mut merged = self.state.clone();
+        merged.extend(update.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for field in self.artifact.state_fields.as_deref().unwrap_or(&[]) {
+            let Some(fa) = &field.fixed_array else { continue };
+            if !update.contains_key(&field.name) {
+                let given = fa.synthetic_names.iter().filter(|n| merged.contains_key(*n)).count();
+                let has_grouped = matches!(merged.get(&field.name), Some(SdkValue::Array(_)));
+                // An incomplete array with nothing to complete it from stays as
+                // it is: regrouping would fill the missing elements with zeros.
+                if given == 0 || (given < fa.synthetic_names.len() && !has_grouped) {
+                    continue;
+                }
+                let one = std::slice::from_ref(field);
+                // flatten_fixed_array_state refuses a wrong shape.
+                let flat = flatten_fixed_array_state(&merged, one);
+                if let Some(value) = regroup_fixed_array_state(&flat, one).remove(&field.name) {
+                    merged.insert(field.name.clone(), value);
+                }
+            }
+            for name in &fa.synthetic_names {
+                merged.remove(name);
+            }
         }
+        self.state = merged;
     }
 
     // -----------------------------------------------------------------------
@@ -3178,6 +3329,15 @@ impl RunarContract {
             }
         }
 
+        // F-0308: a script of another contract would put foreign code into the
+        // next continuation.
+        if !crate::sdk::script_utils::is_deployed_from_artifact(&contract.artifact, &utxo.script)? {
+            return Err(format!(
+                "RunarContract::from_utxo: the script was not produced from the artifact {}",
+                contract.artifact.contract_name
+            ));
+        }
+
         Ok(contract)
     }
 
@@ -3308,7 +3468,103 @@ impl RunarContract {
         result
     }
 
-    /// Get the byte offset of an `OP_CODESEPARATOR` for a given method index.
+    /// F-0204 / F-0250: the `script_code_params` separator that all of the
+    /// method's params of `param_type` share; `None` when the artifact records
+    /// none. When they do not share one: an error if a single digest cannot
+    /// cover them, which for Sigs means that every path in `script_code_paths`
+    /// checks two parts. Otherwise a spend takes one of the other paths: the
+    /// result is the part they share, or `None` when it depends on the branch,
+    /// which the SDK cannot see. `slots` limits this to the params
+    /// at these arg indices (the params the SDK supplies itself come after the
+    /// user's, so an arg index is a param index).
+    fn recorded_separator(
+        &self,
+        method_index: usize,
+        param_type: &str,
+        slots: Option<&[usize]>,
+    ) -> Result<Option<i64>, String> {
+        let Some(entries) = &self.artifact.script_code_params else { return Ok(None) };
+        let Some(method) = self.artifact.abi.methods.iter().filter(|m| m.is_public).nth(method_index) else {
+            return Ok(None);
+        };
+        let mut parts: HashMap<&str, i64> = HashMap::new();
+        for (i, p) in method.params.iter().enumerate() {
+            if p.param_type != param_type || slots.is_some_and(|s| !s.contains(&i)) {
+                continue;
+            }
+            for e in entries.iter().filter(|e| e.method == method.name && e.param == p.name) {
+                parts.insert(&p.name, e.separator);
+            }
+        }
+        let separators: HashSet<i64> = parts.values().copied().collect();
+        if separators.len() < 2 && !separators.contains(&-2) {
+            return Ok(separators.into_iter().next());
+        }
+        if param_type == "Sig" && !separators.contains(&-2) {
+            let needed = |params: &[String]| -> HashSet<i64> {
+                params.iter().filter_map(|p| parts.get(p.as_str()).copied()).collect()
+            };
+            let paths = self.artifact.script_code_paths.iter().flatten().filter(|p| p.method == method.name);
+            let single: Vec<HashSet<i64>> = paths.map(|p| needed(&p.params)).filter(|n| n.len() <= 1).collect();
+            if let Some(first) = single.first() {
+                let same = single.iter().all(|n| n == first);
+                return Ok(if same { first.iter().next().copied() } else { None });
+            }
+        }
+        Err(format!(
+            "RunarContract: method '{}' checks its {} params against more than one part of the \
+             locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; \
+             refusing to build the call (F-0204)",
+            method.name, param_type
+        ))
+    }
+
+    /// The part of `script` that the Sig at arg index `sig_index` covers: the
+    /// one recorded for it, else what follows the separator at `fallback`
+    /// (-1 = the whole script).
+    fn sig_subscript(&self, script: &str, method_index: usize, sig_index: usize, fallback: i64) -> Result<String, String> {
+        let sep_idx = self.recorded_sig_separator(method_index, &[sig_index])?.unwrap_or(fallback);
+        let start = usize::try_from(sep_idx).map_or(0, |i| (i + 1) * 2);
+        Ok(script.get(start..).unwrap_or(script).to_string())
+    }
+
+    /// Byte offset, in the deployed script, of the separator at this position
+    /// in `code_separator_indices`.
+    fn separator_offset(&self, position: i64) -> Result<i64, String> {
+        let offset = usize::try_from(position).ok().and_then(|i| match &self.code_script {
+            Some(code_script) => find_codesep_offsets(code_script).get(i).copied(),
+            None => {
+                let template = self.artifact.code_separator_indices.as_ref()?.get(i)?;
+                Some(self.adjust_code_sep_offset(*template))
+            }
+        });
+        offset.map(|o| o as i64).ok_or_else(|| {
+            format!(
+                "RunarContract: scriptCodeParams names OP_CODESEPARATOR {position}, which the script does not have (F-0204)"
+            )
+        })
+    }
+
+    /// The separator offset whose following script part the method's user Sigs
+    /// cover (-1 = the whole script), or `None` when the artifact does not
+    /// record it or there is no Sig to sign (the caller passed every signature).
+    fn recorded_sig_separator(&self, method_index: usize, sig_indices: &[usize]) -> Result<Option<i64>, String> {
+        if sig_indices.is_empty() {
+            return Ok(None);
+        }
+        match self.recorded_separator(method_index, "Sig", Some(sig_indices))? {
+            Some(position) if position != -1 => self.separator_offset(position).map(Some),
+            whole_or_none => Ok(whole_or_none),
+        }
+    }
+
+    /// Get the byte offset of the `OP_CODESEPARATOR` the method's covenant
+    /// preimage starts after, or -1 if there is none.
+    ///
+    /// F-0250: the artifact's `script_code_params` names it. The lookup by
+    /// method index below is for artifacts without that field:
+    /// `code_separator_indices` has one entry per emitted separator, not one
+    /// per method.
     ///
     /// When `code_script` is set (i.e., the contract is loaded from chain, OR
     /// the deploy script has already been built from real constructor args),
@@ -3323,7 +3579,16 @@ impl RunarContract {
     ///
     /// Falls back to the legacy template-adjusted offset for synthetic /
     /// unit-test paths that have no `code_script` available.
-    fn get_code_sep_index(&self, method_index: usize) -> i64 {
+    ///
+    /// `preimage_slots`: see [`Self::recorded_separator`].
+    fn get_code_sep_index(&self, method_index: usize, preimage_slots: Option<&[usize]>) -> i64 {
+        // `prepare_call` has already refused a method with no single part, and a
+        // separator the script does not have.
+        if let Ok(Some(position)) = self.recorded_separator(method_index, "SigHashPreimage", preimage_slots) {
+            if let Ok(offset) = self.separator_offset(position) {
+                return offset;
+            }
+        }
         if let Some(ref code_script) = self.code_script {
             if let Some(ref indices) = self.artifact.code_separator_indices {
                 let real_offsets = find_codesep_offsets(code_script);
@@ -3777,6 +4042,22 @@ fn typed_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) 
     check(value, leaf, fixed_array, refuse_auto_all)
 }
 
+/// [`typed_arg_problem`] for a method arg, plus F-0613: `encode_arg` pushes
+/// every `SdkValue::Bytes` as hex, so text that is not hex would become a
+/// corrupt push. Constructor args have the same rule in
+/// `check_byte_string_ctor_args`.
+fn method_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) -> Option<&'static str> {
+    fn hex_ok(v: &SdkValue) -> bool {
+        match v {
+            SdkValue::Bytes(h) => super::script_utils::is_hex_bytes(h),
+            SdkValue::Array(items) => items.iter().all(hex_ok),
+            _ => true,
+        }
+    }
+    typed_arg_problem(param_type, value, refuse_auto_all)
+        .or_else(|| (!hex_ok(value)).then_some("must be an even-length hex string"))
+}
+
 /// Encode an argument value as a Bitcoin Script push data element.
 pub(crate) fn encode_arg(value: &SdkValue) -> String {
     match value {
@@ -4197,6 +4478,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }
@@ -4293,6 +4576,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         RunarContract::new(artifact, vec![]);
@@ -4338,6 +4623,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4382,6 +4669,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4435,6 +4724,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4476,6 +4767,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4509,6 +4802,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5249,6 +5544,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5332,6 +5629,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5381,6 +5680,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5617,6 +5918,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5651,6 +5954,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5685,6 +5990,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5719,6 +6026,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5778,6 +6087,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }
@@ -5918,6 +6229,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         // Deployed script bakes tag = 42 at the slot (push 1 byte 0x2a).
@@ -6149,6 +6462,8 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -6158,10 +6473,10 @@ mod tests {
         placeholder.code_script = Some("51ab52ab".to_string());
 
         // Byte-walked offsets: method 0 -> 1, method 1 -> 3, independent of args.
-        assert_eq!(real.get_code_sep_index(0), 1);
-        assert_eq!(real.get_code_sep_index(1), 3);
-        assert_eq!(placeholder.get_code_sep_index(0), real.get_code_sep_index(0));
-        assert_eq!(placeholder.get_code_sep_index(1), real.get_code_sep_index(1));
+        assert_eq!(real.get_code_sep_index(0, None), 1);
+        assert_eq!(real.get_code_sep_index(1, None), 3);
+        assert_eq!(placeholder.get_code_sep_index(0, None), real.get_code_sep_index(0, None));
+        assert_eq!(placeholder.get_code_sep_index(1, None), real.get_code_sep_index(1, None));
     }
 
     // -----------------------------------------------------------------------
@@ -6335,7 +6650,7 @@ mod tests {
             )
         };
         let contract = RunarContract::new(artifact, vec![SdkValue::Int(1000)]);
-        let _ = contract.get_code_sep_index(0);
+        let _ = contract.get_code_sep_index(0, None);
     }
 
     /// N-075: the multi-output continuation path (`CallOptions.outputs`) built

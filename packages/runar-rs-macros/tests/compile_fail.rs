@@ -16,4 +16,9 @@ fn compile_fail_cases() {
     t.compile_fail("tests/compile_fail/contract_on_enum.rs");
     t.compile_fail("tests/compile_fail/stateful_contract_on_enum.rs");
     t.compile_fail("tests/compile_fail/unsafe_contract_on_enum.rs");
+    // F-0199: a contract that would run on Rust's operators is refused.
+    t.compile_fail("tests/compile_fail/contract_outside_native_contract.rs");
+    // Forms the operator rewrite cannot see into are refused, not left as they are.
+    t.compile_fail("tests/compile_fail/native_contract_pattern.rs");
+    t.compile_fail("tests/compile_fail/native_contract_macro.rs");
 }

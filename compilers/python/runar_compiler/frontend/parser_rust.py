@@ -20,9 +20,12 @@ from runar_compiler.frontend.ast_nodes import (
     ReturnStmt, Expression, Statement, is_primitive_type,
 )
 from runar_compiler.frontend.parser_dispatch import ParseResult
+from runar_compiler.frontend.constructor_writes import INIT_STATEMENT_MESSAGE
 from runar_compiler.frontend.input_limits import NestingCounter, SourceNestingError, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    OUTSIDE_CONTRACT,
+    RUST_OUTSIDE_FUNCTION,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -37,6 +40,32 @@ from runar_compiler.frontend.sighash_directive import lost_directive_message, re
 # ---------------------------------------------------------------------------
 # Token types
 # ---------------------------------------------------------------------------
+
+# X-0052: which impl blocks may hold contract methods. Same sentences in all
+# seven tiers.
+_NESTED_IMPL_MESSAGE = (
+    "impl block inside another item (module, function or macro): a contract's "
+    "impl blocks must be at the top level of the file"
+)
+_SECOND_CONTRACT_MESSAGE = (
+    "more than one contract struct in the file: a contract file holds exactly one contract struct"
+)
+_NESTED_CONTRACT_MESSAGE = (
+    "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file"
+)
+# F-0425: an attribute the parser does not know is refused, not dropped. A
+# misspelled #[readonly] made the field mutable state, and with it the contract
+# a stateful one; a misspelled #[sighash(...)] lost the sighash type.
+_UNSUPPORTED_FIELD_ATTR = "unsupported attribute #[{}] on a contract field (expected readonly or embed_always)"
+_UNSUPPORTED_METHOD_ATTR = "unsupported attribute #[{}] on a contract method (expected sighash)"
+_UNSUPPORTED_CFG_MESSAGE = (
+    "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item "
+    "under it is not part of the contract"
+)
+# F-0215: every tier's .runar.rs parser emits these verbatim.
+_INCREMENT_MESSAGE = "'++' is not supported in .runar.rs source; write x += 1 to increment"
+_DECREMENT_MESSAGE = "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice"
+_RAW_STRING_MESSAGE = 'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string'
 
 # D10 -- the diagnostic every tier shares. A `tx_preimage` field is the
 # implicit preimage of a stateful contract; in a contract that resolves to
@@ -387,6 +416,15 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 col += 2
                 continue
 
+        # F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+        if ch in "+-" and pos + 1 < n and chars[pos + 1] == ch:
+            kind, msg = (TOK_PLUS, _INCREMENT_MESSAGE) if ch == "+" else (TOK_MINUS, _DECREMENT_MESSAGE)
+            lex.append(lex_error(msg, file_name, l, c))
+            tokens += [Token(kind, ch, l, c), Token(kind, ch, l, c + 1)]
+            pos += 2
+            col += 2
+            continue
+
         # Single-character tokens
         single_map = {
             "(": TOK_LPAREN,
@@ -490,6 +528,15 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                     tokens.append(Token(TOK_ASSERT_EQ_MACRO, "assert_eq!", l, c))
                 continue
 
+            # X-0052: a raw string has no escapes, so read as an ordinary string
+            # `r"\"` ran on and the text of the next string became code.
+            if word in ("r", "br", "cr"):
+                q = pos
+                while q < n and chars[q] == "#":
+                    q += 1
+                if q < n and chars[q] == '"':
+                    lex.append(lex_error(_RAW_STRING_MESSAGE, file_name, l, c))
+
             kw_kind = _KEYWORDS.get(word)
             if kw_kind is not None:
                 tokens.append(Token(kw_kind, word, l, c))
@@ -521,6 +568,11 @@ class _RustParser:
         self.declared: list[tuple[str, str]] = []
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
+        # The text of the attribute parsed last, for the exact comparison with
+        # a known attribute and for messages: names, `::` and parentheses, cut
+        # off with ` ...` at anything else. The compact text skips the rest,
+        # so `#[readonly = false]` read as `#[readonly]` (F-0425).
+        self.attr_text = ""
 
     def declare(self, raw: str) -> str:
         """Convert a DECLARED identifier and record it for the F-017
@@ -601,9 +653,19 @@ class _RustParser:
             return ("sighash", "".join(t.value for t in inner) if ok else None, content, loc)
         return ("other", None, content, loc)
 
+    def _set_attr_text(self, toks: list[Token]) -> None:
+        self.attr_text = ""
+        for i, t in enumerate(toks):
+            known = t.kind in (TOK_IDENT, TOK_COLONCOLON, TOK_LPAREN, TOK_RPAREN)
+            if not known or (i > 0 and t.kind == TOK_IDENT and toks[i - 1].kind == TOK_IDENT):
+                self.attr_text += " ..." if self.attr_text else "..."
+                return
+            self.attr_text += t.value
+
     def parse_attribute(self) -> str:
         """Parse #[...] attribute content. The #[ token is already current."""
         self.advance()  # consume #[
+        start = self.pos
         attr = ""
         depth = 1
         while depth > 0 and not self.check(TOK_EOF):
@@ -614,6 +676,7 @@ class _RustParser:
             elif tok.kind == TOK_RBRACKET:
                 depth -= 1
                 if depth == 0:
+                    self._set_attr_text(self.tokens[start:self.pos])
                     self.advance()
                     break
                 self.advance()
@@ -713,17 +776,28 @@ class _RustParser:
         ctor_loc = SourceLocation(file=self.file_name, line=1, column=0)
         # D10: where a `tx_preimage` field was declared, if one was.
         tx_preimage_loc: SourceLocation | None = None
+        # X-0052: the type each impl block names, checked once the contract is known.
+        impl_types: list[tuple[str, SourceLocation]] = []
+        depth = 0  # open brackets of the items being skipped
+        outside_function = False
 
         while not self.check(TOK_EOF):
             # Attribute: #[...]
             if self.check(TOK_HASH_BRACKET):
                 attr = self.parse_attribute()
 
-                if attr in (
+                if self.attr_text in (
                     "runar::contract",
                     "runar::stateful_contract",
                     "runar::unsafe_contract",
                 ):
+                    # X-0052: exactly one contract struct, at the top level.
+                    if contract_name:
+                        self.errors.append(Diagnostic(
+                            message=_SECOND_CONTRACT_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                    if depth != 0:
+                        self.errors.append(Diagnostic(
+                            message=_NESTED_CONTRACT_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
                     if attr == "runar::stateful_contract":
                         parent_class = "StatefulSmartContract"
                     elif attr == "runar::unsafe_contract":
@@ -757,8 +831,15 @@ class _RustParser:
                                 self.errors.append(Diagnostic(
                                     message=lost_directive_message("@sighash"),
                                     severity=Severity.ERROR, loc=attr_loc))
-                            elif field_attr == "readonly":
+                            elif self.attr_text == "readonly":
                                 readonly = True
+                            elif field_attr.startswith(("cfg(", "cfg_attr(")):
+                                self.errors.append(Diagnostic(
+                                    message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                            else:
+                                self.errors.append(Diagnostic(
+                                    message=_UNSUPPORTED_FIELD_ATTR.format(self.attr_text),
+                                    severity=Severity.ERROR, loc=self.loc()))
 
                         # Skip optional `pub` visibility modifier
                         if self.check(TOK_PUB):
@@ -801,12 +882,36 @@ class _RustParser:
                         "'impl ContractName { ... }' block instead"
                     )
                     continue
+                elif attr == "cfg(test)":
+                    # X-0052: conditional compilation decides what is in the contract.
+                    self.skip_test_only_item()
+                elif attr.startswith(("cfg(", "cfg_attr(")) and depth == 0:
+                    self.errors.append(Diagnostic(
+                        message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
                 else:
                     # Unknown attribute, skip
                     continue
             elif self.check(TOK_IMPL):
+                if depth != 0:
+                    self.errors.append(Diagnostic(
+                        message=_NESTED_IMPL_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                    self.advance()
+                    continue
+                if self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].kind == TOK_IDENT:
+                    impl_types.append((self.tokens[self.pos + 1].value, self.loc()))
                 methods.extend(self.parse_impl_block())
             else:
+                if self.peek().kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                    depth += 1
+                elif self.peek().kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                    if depth == 0:
+                        self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
+                    else:
+                        depth -= 1
+                elif self.check(TOK_FN) or (self.check(TOK_SELF) and not outside_function):
+                    # F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                    outside_function = True
+                    self.errors.append(Diagnostic(message=RUST_OUTSIDE_FUNCTION, severity=Severity.ERROR, loc=self.loc()))
                 self.advance()
 
         # Determine parent class from property mutability. The explicit
@@ -837,6 +942,15 @@ class _RustParser:
                 source_file=self.file_name,
             )
 
+        for name, impl_loc in impl_types:
+            if name != contract_name:
+                self.errors.append(Diagnostic(
+                    message=(
+                        f"impl block for '{name}' is not allowed in a contract file: only the "
+                        f"contract struct '{contract_name}' may have impl blocks; move it to another file"
+                    ),
+                    severity=Severity.ERROR, loc=impl_loc))
+
         # Extract init() method as property initializers, if present.
         # init() is a special private method that sets default values.
         final_methods: list[MethodNode] = []
@@ -849,11 +963,15 @@ class _RustParser:
                         message=lost_directive_message("@sighash"),
                         severity=Severity.ERROR, loc=m.source_location))
                 for stmt in m.body:
+                    prop = None
                     if isinstance(stmt, AssignmentStmt) and isinstance(stmt.target, PropertyAccessExpr):
-                        for prop in properties:
-                            if prop.name == stmt.target.property:
-                                prop.initializer = stmt.value
-                                break
+                        prop = next((p for p in properties if p.name == stmt.target.property), None)
+                    if prop is None:
+                        self.errors.append(Diagnostic(
+                            message=INIT_STATEMENT_MESSAGE,
+                            severity=Severity.ERROR, loc=stmt.source_location))
+                    else:
+                        prop.initializer = stmt.value
             else:
                 final_methods.append(m)
         methods = final_methods
@@ -901,11 +1019,38 @@ class _RustParser:
 
     # -- Impl block parsing --------------------------------------------------
 
+    def skip_test_only_item(self) -> None:
+        """X-0052: skip the item under ``#[cfg(test)]``. rustc leaves it out of
+        the contract, so its impl blocks and functions are not contract
+        methods. ``const``, ``static``, ``use`` and ``type`` items end at their
+        ``;``: a ``}`` at depth 0 can close a block operand (``{1} + {2}``). Any
+        other item also ends at the ``}`` of its body."""
+        loc = self.loc()
+        depth = 0
+        item = "unknown"  # then "const", "semi" or "block"
+        while not self.check(TOK_EOF):
+            kind = self.peek().kind
+            value = self.peek().value
+            if depth == 0 and item == "const":
+                item = "block" if value in ("fn", "unsafe", "async", "extern") else "semi"
+            elif depth == 0 and item == "unknown" and kind not in (TOK_HASH_BRACKET, TOK_LPAREN, TOK_PUB):
+                item = "const" if value == "const" else "semi" if value in ("static", "use", "type") else "block"
+            if kind in (TOK_LPAREN, TOK_LBRACKET, TOK_HASH_BRACKET, TOK_LBRACE):
+                depth += 1
+            elif kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                if depth == 0:
+                    return  # the enclosing block ends
+                depth -= 1
+            self.advance()
+            if depth == 0 and (kind == TOK_SEMI or (kind == TOK_RBRACE and item != "semi")):
+                return
+        self.errors.append(Diagnostic(
+            message="unterminated #[cfg(test)] item", severity=Severity.ERROR, loc=loc))
+
     def parse_impl_block(self) -> list[MethodNode]:
         """Parse a bare ``impl ContractName { ... }`` block, returning its methods.
 
-        The type name is consumed and discarded (unrelated ``impl`` blocks merge
-        the same way they did under the old ``#[runar::methods]`` gate).
+        The caller checks the type name (X-0052).
         ``pub fn`` marks a public spending entry point; bare ``fn`` is a private
         helper.
         """
@@ -921,6 +1066,8 @@ class _RustParser:
             # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             # #[embed_always] on a method annotates nothing and is refused.
             sighash_specs: list[str | None] = []
+            unknown: list[Diagnostic] = []
+            test_only = False
             while self.check(TOK_HASH_BRACKET):
                 kind, flags, method_attr, attr_loc = self._parse_directive_attribute()
                 if kind == "sighash":
@@ -929,11 +1076,24 @@ class _RustParser:
                     self.errors.append(Diagnostic(
                         message=lost_directive_message("@embedAlways"),
                         severity=Severity.ERROR, loc=attr_loc))
-                elif method_attr == "public":
+                elif self.attr_text == "public":
                     self.add_error(
                         "#[public] is no longer supported — use 'pub fn' "
                         "for public methods"
                     )
+                elif method_attr == "cfg(test)":
+                    test_only = True
+                elif method_attr.startswith(("cfg(", "cfg_attr(")):
+                    self.errors.append(Diagnostic(
+                        message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                else:
+                    unknown.append(Diagnostic(
+                        message=_UNSUPPORTED_METHOD_ATTR.format(self.attr_text),
+                        severity=Severity.ERROR, loc=self.loc()))
+            if test_only:
+                self.skip_test_only_item()
+                continue
+            self.errors.extend(unknown)
 
             visibility = "private"
             if self.check(TOK_PUB):
@@ -968,7 +1128,9 @@ class _RustParser:
             raw_name = self.peek().value
             self.advance()
         else:
-            self.advance()
+            # Any other token, `self` included, used to be skipped and the
+            # method named `unknown`.
+            self.expect(TOK_IDENT)
 
         name = self.declare(raw_name)
 
@@ -1105,7 +1267,9 @@ class _RustParser:
                 var_name = self.declare(self.peek().value)
                 self.advance()
             else:
-                self.advance()
+                # F-0466: any other token, `self` included, used to be skipped
+                # and the local named `unknown`.
+                self.expect(TOK_IDENT)
 
             var_type: TypeNode | None = None
             if self.check(TOK_COLON):

@@ -100,6 +100,8 @@ fn expectRefused(mode: Mode) !void {
     const want = try std.mem.concat(allocator, u8, &.{ template[0..idx], other, template[idx + "{changeAddress}".len ..] });
     defer allocator.free(want);
 
+    // F-1730: a message left by another test must not satisfy the check below.
+    errors_mod.last_change_address_error = null;
     var n: usize = 99;
     try std.testing.expectError(error.ChangeAddressMismatch, run(.{ .change_address = other }, mode, &n));
     try std.testing.expectEqual(@as(usize, 0), n);
@@ -108,6 +110,33 @@ fn expectRefused(mode: Mode) !void {
 
 test "N-426: prepareCall refuses change_address for another key without change_pub_key" {
     try expectRefused(.prepare);
+}
+
+test "F-1730: a refusal text that does not fit its buffer is cut, not dropped" {
+    const long = "9" ** 700;
+    errors_mod.raiseChangeAddressMismatch(long) catch {};
+    const change = errors_mod.last_change_address_error.?.messageSlice();
+    errors_mod.recordSingleMergeRefusal(long);
+    errors_mod.recordNoSingleScriptCode(long, "Sig");
+    const no_single = errors_mod.lastScriptCodeMessage();
+    errors_mod.recordPqPubKeyRefusal(long, "WOTS+", 104, 1);
+    const Case = struct { got: []const u8, start: []const u8, size: usize };
+    for ([_]Case{
+        .{ .got = change, .start = "changeAddress 999", .size = 512 },
+        .{ .got = errors_mod.lastSingleMergeMessage(), .start = "RunarContract.call(999", .size = 640 },
+        .{ .got = no_single, .start = "RunarContract: method '999", .size = 512 },
+        .{ .got = errors_mod.lastPqPubKeyMessage(), .start = "RunarContract: constructor arg '999", .size = 512 },
+    }) |c| {
+        try std.testing.expectEqual(c.size, c.got.len);
+        try std.testing.expect(std.mem.startsWith(u8, c.got, c.start));
+        try std.testing.expect(std.mem.endsWith(u8, c.got, "9..."));
+    }
+    // Whichever piece is the one that overflows, a number included.
+    for (200..512) |n| {
+        errors_mod.recordPqPubKeyRefusal(long[0..n], "WOTS+", 104, 1234567890);
+        const got = errors_mod.lastPqPubKeyMessage();
+        try std.testing.expect(std.mem.endsWith(u8, got, "...") or std.mem.endsWith(u8, got, "(PQ-F1)"));
+    }
 }
 
 test "N-426: call refuses change_address for another key without change_pub_key" {

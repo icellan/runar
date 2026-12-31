@@ -265,4 +265,13 @@ func TestP2KB_MerkleDepth1_WrongRoot_Rejected(t *testing.T) {
 			t.Logf("limb %d perturbation correctly rejected: %v", limb, err)
 		})
 	}
+
+	// Control: the honest root, with the same arguments, is accepted.
+	contract := runar.NewRunarContract(artifact, []interface{}{packPoseidon2KBRoot(vec.Expected)})
+	if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 100000}); err != nil {
+		t.Fatalf("control deploy: %v", err)
+	}
+	if _, _, err := contract.Call("verify", spendArgs(), provider, signer, nil); err != nil {
+		t.Fatalf("control: the honest root must be accepted: %v", err)
+	}
 }

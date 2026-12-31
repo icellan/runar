@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { Transaction, UnlockingScript } from '@bsv/sdk';
 import { encodePushData } from '../../packages/runar-sdk/src/contract.js';
 import { buildContractUnlockSkeleton } from '../../packages/runar-sdk/src/multi-contract.js';
+import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
 import { buildInputs, buildVector, spendInput, VECTOR_PATH, type Vector } from './generate.js';
 
 const vector: Vector = JSON.parse(readFileSync(VECTOR_PATH, 'utf8'));
@@ -77,5 +78,54 @@ describe('F-0158 sdk-multi-contract vector — stateful + stateless P2PKH + stat
         expect(len).toBeGreaterThanOrEqual(v.unlockingScripts[i]!.length / 2);
       });
     }
+  });
+});
+
+/**
+ * F-0204: a null Sig is signed over the part of the locking script the artifact
+ * records for it. `SigThenPre.spend` checks its signature before the preimage,
+ * so that is the whole script; the assembler used to sign the part after the
+ * OP_CODESEPARATOR.
+ *
+ * multi-contract.ts is TS-only, but this transaction (the contract, then a P2PKH
+ * input, to one P2PKH output) is also the one `call()` builds for the
+ * `sigFirstFunded` case of sdk-call/script-code-params.json, which every SDK
+ * replays. Equality with that case ties the assembler to the other tiers.
+ */
+describe('F-0204 sdk-multi-contract vector — a signature checked before the preimage', () => {
+  const c = vector.signatureFirst;
+  const pin = JSON.parse(
+    readFileSync(new URL('../sdk-call/script-code-params.json', import.meta.url), 'utf8'),
+  );
+
+  it('every input is accepted by Spend', () => {
+    const tx = Transaction.fromHex(c.txHex);
+    expect(tx.inputs.map((inp) => inp.unlockingScript!.toHex())).toEqual(c.unlockingScripts);
+    expect(c.utxos.map((u, i) => spendInput(c.txHex, i, u))).toEqual([{ valid: true }, { valid: true }]);
+  });
+
+  it('is byte for byte the transaction all seven SDKs replay', () => {
+    expect(c.utxos).toEqual([pin.contracts.SigThenPre.contractUtxo, pin.fundingUtxo]);
+    expect(c.txHex).toBe(pin.cases.sigFirstFunded.broadcastTxHex);
+  });
+
+  it('the signature the assembler made before F-0204 is refused by Spend', async () => {
+    const script = c.utxos[0]!.script;
+    // The artifact's offset, moved by the 33 bytes the key adds to its placeholder.
+    const separator = pin.contracts.SigThenPre.artifact.codeSeparatorIndices[0] + 33;
+    expect(script.slice(separator * 2, separator * 2 + 2)).toBe('ab');
+    const signer = new LocalSigner(vector.privKeyHex);
+    const unlockOver = async (part: string) =>
+      encodePushData(await signer.sign(c.txHex, 0, part, c.utxos[0]!.satoshis)) + encodePushData(c.preimages[0]!);
+    expect(await unlockOver(script)).toBe(c.unlockingScripts[0]);
+    const tx = Transaction.fromHex(c.txHex);
+    tx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(await unlockOver(script.slice((separator + 1) * 2)));
+    expect(spendInput(tx.toHex(), 0, c.utxos[0]!).valid).toBe(false);
+  });
+
+  it('the recorded skeleton lengths are never below the real unlock', () => {
+    c.skeletonLengths.forEach((len, i) => {
+      expect(len).toBeGreaterThanOrEqual(c.unlockingScripts[i]!.length / 2);
+    });
   });
 });

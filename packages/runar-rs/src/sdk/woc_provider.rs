@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::types::{TransactionData, TxInput, TxOutput, Utxo};
 use super::provider::Provider;
 use super::errors::{assert_script_hex_under_limit, MAX_SCRIPT_BYTES};
+use super::script_utils::is_bare_p2pkh_script;
 
 // ---------------------------------------------------------------------------
 // WhatsOnChainProvider
@@ -153,6 +154,9 @@ impl Provider for WhatsOnChainProvider {
     /// must be an output whose value equals the listed value. Any failure is
     /// an error; no UTXO is returned with an empty script.
     ///
+    /// Outputs whose script is not a bare P2PKH are left out (F-0198): they can
+    /// be ordinals or tokens, which a fee input would destroy.
+    ///
     /// Note: WoC caps this legacy listing at about 1000 entries, so an
     /// address holding more UTXOs is returned truncated.
     fn get_utxos(&self, address: &str) -> Result<Vec<Utxo>, String> {
@@ -202,6 +206,9 @@ impl Provider for WhatsOnChainProvider {
                 &script, MAX_SCRIPT_BYTES,
                 &format!("WhatsOnChainProvider.get_utxos({})", address),
             )?;
+            if !is_bare_p2pkh_script(&script) {
+                continue;
+            }
             utxos.push(Utxo {
                 txid,
                 output_index: tx_pos as u32,
@@ -435,6 +442,47 @@ mod tests {
                 Err(e) => assert!(e.contains(want), "{}: error {:?} does not contain {:?}", name, e, want),
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // F-0198: the WhatsOnChain and RPC providers returned ordinal and token
+    // outputs from get_utxos, and deploy and call spent them as fee inputs.
+    // Proves: over conformance/sdk-woc/funding-script-vectors.json both return
+    // only the bare P2PKH outputs. The effect on deploy is shown by the TS test
+    // f0198-funding-listing-scripts.test.ts. Does not prove: anything about an
+    // ordinal in a bare P2PKH output.
+    // -----------------------------------------------------------------------
+    #[test]
+    fn f0198_funding_listings_hold_bare_p2pkh_only() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/sdk-woc/funding-script-vectors.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let address = v["address"].as_str().unwrap();
+        let expected: Vec<_> = v["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["txid"].as_str().unwrap().to_string(),
+                    e["outputIndex"].as_u64().unwrap() as u32,
+                    e["satoshis"].as_i64().unwrap(),
+                    e["script"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert!(!expected.is_empty() && expected.len() < v["outputs"].as_array().unwrap().len());
+        let rows = |utxos: Vec<Utxo>| -> Vec<_> {
+            utxos.into_iter().map(|u| (u.txid, u.output_index, u.satoshis, u.script)).collect()
+        };
+
+        let woc = woc_at(address, v["unspentBody"].as_str().unwrap(), &v["rawTxHex"]);
+        assert_eq!(rows(woc.get_utxos(address).unwrap()), expected, "WhatsOnChainProvider");
+
+        let reply = serde_json::json!({ "result": v["listunspent"], "error": null, "id": "x" });
+        let url = serve_routes(HashMap::from([("/".to_string(), reply.to_string())]));
+        let rpc = crate::sdk::RPCProvider::new(&url, "u", "p");
+        assert_eq!(rows(rpc.get_utxos(address).unwrap()), expected, "RPCProvider");
     }
 
     // -----------------------------------------------------------------------

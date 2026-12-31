@@ -89,8 +89,9 @@ export function extractOutpoint(_txPreimage: SigHashPreimage): ByteString {
 }
 
 /**
- * Extract the input index (4-byte little-endian within the outpoint).
- * This is the vout index of the UTXO being spent: preimage bytes [100..104).
+ * Extract the output index (vout) of the outpoint being spent: preimage bytes
+ * [100..104), little-endian. Despite the name, it is not the position of the
+ * input in the spending transaction.
  */
 export function extractInputIndex(_txPreimage: SigHashPreimage): bigint {
   return compilerStub('extractInputIndex');

@@ -49,7 +49,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_STRUCT_INIT_DOT};
+use super::diagnostic::{char_index_positions, host_precedence_message, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
@@ -412,7 +412,8 @@ fn tokenize(
             // a line break (escaped or not) or end of file is unterminated.
             while pos < chars.len() && chars[pos] != '"' && chars[pos] != '\n' && chars[pos] != '\r' {
                 if chars[pos] == '\\' && pos + 1 < chars.len() && chars[pos + 1] != '\n' && chars[pos + 1] != '\r' {
-                    pos += 1; // skip backslash
+                    val.push(chars[pos]); // F-0426: an escape keeps its backslash (never read as a hex digit)
+                    pos += 1;
                     val.push(chars[pos]);
                     pos += 1;
                 } else if chars[pos] == '\\' {
@@ -658,6 +659,8 @@ impl<'a> ZigParser<'a> {
         self.skip_runar_import();
 
         // Look for `pub const Name = struct { ... };`
+        // F-0424: the import, one contract struct, and nothing else.
+        let mut outside: Option<SourceLocation> = None;
         while *self.peek() != Token::Eof {
             if *self.peek() == Token::Pub
                 && *self.peek_at(1) == Token::Const
@@ -665,8 +668,17 @@ impl<'a> ZigParser<'a> {
                 && *self.peek_at(3) == Token::Eq
             {
                 if let Some(contract) = self.try_parse_contract_decl() {
+                    if outside.is_none() && *self.peek() != Token::Eof {
+                        outside = Some(self.loc());
+                    }
+                    if let Some(l) = outside {
+                        self.errors.push(format!("{}:{}:{}: {}", l.file, l.line, l.column, OUTSIDE_CONTRACT));
+                    }
                     return Some(contract);
                 }
+            }
+            if outside.is_none() {
+                outside = Some(self.loc());
             }
             self.advance();
         }
@@ -748,6 +760,7 @@ impl<'a> ZigParser<'a> {
         let mut properties: Vec<PropertyNode> = Vec::new();
         let mut methods: Vec<MethodNode> = Vec::new();
         let mut constructor: Option<MethodNode> = None;
+        let mut saw_marker = false;
 
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             // Contract marker: `pub const Contract = runar.SmartContract;`
@@ -756,6 +769,7 @@ impl<'a> ZigParser<'a> {
                 && matches!(self.peek_at(2), Token::Ident(ref n) if n == "Contract")
             {
                 parent_class = self.parse_contract_marker();
+                saw_marker = true;
                 continue;
             }
 
@@ -763,6 +777,9 @@ impl<'a> ZigParser<'a> {
             if *self.peek() == Token::Pub && *self.peek_at(1) == Token::Fn {
                 if let Some(method) = self.parse_method(true) {
                     if method.name == "constructor" {
+                        if constructor.is_some() {
+                            self.errors.push("duplicate constructor".to_string());
+                        }
                         constructor = Some(method);
                     } else {
                         methods.push(method);
@@ -775,6 +792,9 @@ impl<'a> ZigParser<'a> {
             if *self.peek() == Token::Fn {
                 if let Some(method) = self.parse_method(false) {
                     if method.name == "constructor" {
+                        if constructor.is_some() {
+                            self.errors.push("duplicate constructor".to_string());
+                        }
                         constructor = Some(method);
                     } else {
                         methods.push(method);
@@ -800,6 +820,10 @@ impl<'a> ZigParser<'a> {
 
         self.expect(&Token::RBrace); // }
         self.match_tok(&Token::Semicolon); // optional ;
+        if !saw_marker {
+            let l = self.ctor_loc.clone();
+            self.errors.push(format!("{}:{}:{}: {}", l.file, l.line, l.column, ZIG_MISSING_CONTRACT_MARKER));
+        }
 
         // Collect set of property names mutated in any method body so we can
         // mark them as non-readonly in stateful contracts (matches TS rule).
@@ -1060,6 +1084,10 @@ impl<'a> ZigParser<'a> {
         // stays a helper (the multi-method golden's computeThreshold), like R9.
         if is_public && receiver_name.is_none() && method_name != "init" {
             self.errors.push(static_method_message(&method_name));
+        }
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(format!("{}:{}:{}: {}", start_loc.file, start_loc.line, start_loc.column, METHOD_NAMED_CONSTRUCTOR));
         }
 
         // Return type. N-093: `runar.Sighash("FLAGS")` in its place is the
@@ -1739,6 +1767,26 @@ impl<'a> ZigParser<'a> {
         left
     }
 
+    /// F-0296: Zig gives `&`, `^` and `|` one left-associative level, so an
+    /// operator that binds tighter here groups differently after one that binds
+    /// looser. `at` is the first token of the operand just parsed.
+    fn check_bitwise_mix(&mut self, at: usize) {
+        let expr = match (self.tokens.get(at.wrapping_sub(1)), self.peek()) {
+            (Some(Token::BitOr), Token::BitXor) => "a | b ^ c",
+            (Some(Token::BitOr), Token::BitAnd) => "a | b & c",
+            (Some(Token::BitXor), Token::BitAnd) => "a ^ b & c",
+            _ => return,
+        };
+        let l = self.loc();
+        self.errors.push(format!(
+            "{}:{}:{}: {}",
+            l.file,
+            l.line,
+            l.column - 1,
+            host_precedence_message(".runar.zig", "Zig", expr)
+        ));
+    }
+
     fn parse_bit_or(&mut self) -> Expression {
         let start = self.loc();
         let mut left = self.parse_bit_xor();
@@ -1779,7 +1827,9 @@ impl<'a> ZigParser<'a> {
 
     fn parse_bit_and(&mut self) -> Expression {
         let start = self.loc();
+        let at = self.pos;
         let mut left = self.parse_equality();
+        self.check_bitwise_mix(at);
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::BitAnd {
             self.advance();

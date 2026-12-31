@@ -127,14 +127,14 @@ def test_point_property_lowers_without_error():
 
 def test_point_method_emits_ec_primitive_opcodes():
     """The `check_x` method calls ec_point_x(self.pt). The ec_point_x emitter
-    drops a known opcode count (233 ops, see test_ec.py:41). Verify the
+    drops a known opcode count (476 ops, see test_ec.py). Verify the
     lowering goes through that path by checking opcode totals are within an
     expected band.
     """
     _, methods = _lower_ec_primitives()
     check_x = next(m for m in methods if m.name == "checkX")
-    # ec_point_x alone is 233 ops; the rest of the method (load_param /
+    # ec_point_x alone is 476 ops; the rest of the method (load_param /
     # equality / assert / param-shuffling) adds <100 more.
-    assert 233 <= len(check_x.ops) <= 400, (
+    assert 476 <= len(check_x.ops) <= 576, (
         f"check_x op count out of band: {len(check_x.ops)}"
     )

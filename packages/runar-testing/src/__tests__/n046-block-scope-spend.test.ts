@@ -119,6 +119,7 @@ class OwnerPayout extends StatefulSmartContract {
     const valid = len(destination) > 0n;
     assert(valid);
     this.addRawOutput(50000n, destination);
+    this.addOutput(1000n, this.nonce);
   }
 }
 `;

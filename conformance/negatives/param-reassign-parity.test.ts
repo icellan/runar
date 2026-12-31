@@ -54,11 +54,12 @@ import { isCiEnv } from '../env.js';
 
 /** Ports #170: PR 1402 hex chars, ShadowParam 1386 (C=1 binding blob, -12 hex each). N-360: 1414 (was 1420) / 1398 (was 1404).
  *  PR B (#180/#213): PR 1416 (was 1402), ShadowParam 1400 (was 1386) (+7 B: entry width gate on `_changePKH`).
- *  D25: PR 1330, ShadowParam 1314 (-43 B: the mutate-only contract commits under SIGHASH_SINGLE, no change segment or gate). */
-const PR_SHA256 = 'b852e3479547a5ddca06a4348167ade11210695690a740496e76fea21f323fe8';
-const PR_HEX_LEN = 1330;
-const SHADOW_PARAM_SHA256 = '1ff55dce7b59abb720363d0aa90abf9d1b6bce5150205f7bfd66857c413f268a';
-const SHADOW_PARAM_HEX_LEN = 1314;
+ *  D25: PR 1330, ShadowParam 1314 (-43 B: the mutate-only contract commits under SIGHASH_SINGLE, no change segment or gate).
+ *  Spent-outpoint field (2026-12-28): PR 1386, ShadowParam 1370 (+28 B: the state ends with `_spentOutpointHash`). */
+const PR_SHA256 = '08b097a571c5910b785cfb3367f6074e6c0122787181ef23ec538fee6cf4ff56';
+const PR_HEX_LEN = 1386;
+const SHADOW_PARAM_SHA256 = '5ec9999c3f351a86e29b3a59f1f179ef2238a073662c865cffc55f27f5917cf1';
+const SHADOW_PARAM_HEX_LEN = 1370;
 const SL_HEX = '788b7852937c9d0000a07777';
 
 const PR_SOURCES: Record<string, string> = {
@@ -295,7 +296,7 @@ describe('N-129 / N-360 PR spend executes correctly on @bsv/sdk', () => {
     const r = await spend();
     expect(r.vmError ?? '', 'honest spend rejected').toBe('');
     expect(r.vmAccepted).toBe(true);
-    expect(r.continuationState).toEqual({ count: 6n });
+    expect(r.continuationState).toEqual({ count: 6n, _spentOutpointHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   }, 120_000);
 
   for (const stale of [5n, 0n]) {

@@ -317,7 +317,7 @@ test "R-073: the Solidity surface is refused too" {
         \\contract CellProbe is StatefulSmartContract {
         \\    bigint[3] cells = [0, 0, 0];
         \\
-        \\    constructor() {}
+        \\    constructor() { super(); }
         \\
         \\    function setBad(bytes v) public {
         \\        this.cells[0] = v;
@@ -393,7 +393,8 @@ test "R-073 control: correct element writes and an element read still compile" {
     // W1: +12, four zero-pad sites; ports #170: -24, two C=1 binding blobs.
     // D25: 2584 -> 2502, the mutate-only contract defaults to SIGHASH_SINGLE|FORKID
     // (no change segment, no `_changePKH` gate); equals the TS reference, both fold modes.
-    try std.testing.expectEqual(@as(usize, 2502), hex.len);
+    // 2502 -> 2562: _spentOutpointHash; equals the TS reference.
+    try std.testing.expectEqual(@as(usize, 2562), hex.len);
     try std.testing.expect(std.mem.startsWith(u8, hex, "61ab76009c63757676aa517f"));
 }
 
@@ -409,7 +410,8 @@ test "R-073 control: FixedArray<ByteString,2> written with a ByteString still co
     // W1: +6, two zero-pad sites; ports #170: -12, one C=1 binding blob.
     // D25: 1952 -> 1866, the mutate-only contract defaults to SIGHASH_SINGLE|FORKID
     // (no change segment, no `_changePKH` gate); equals the TS reference, both fold modes.
-    try std.testing.expectEqual(@as(usize, 1866), hex.len);
+    // 1866 -> 1914: _spentOutpointHash; equals the TS reference.
+    try std.testing.expectEqual(@as(usize, 1914), hex.len);
     try std.testing.expect(std.mem.startsWith(u8, hex, "61ab7676aa517f517f"));
 }
 

@@ -30,6 +30,10 @@ public record Inscription(String contentType, String data) {
      * Builds a 1sat ordinals envelope from the given content type and
      * hex-encoded data payload. The {@code data} argument is already
      * hex — callers that have raw bytes should hex-encode first.
+     *
+     * <p>A 1-byte field is pushed as {@code 01 <byte>}, not as OP_1..OP_16 /
+     * OP_1NEGATE, in all seven SDKs (F-0060). The OP_IF branch is never
+     * executed, so the MINIMALDATA rule does not apply to it.
      */
     public static String buildEnvelope(String contentType, String dataHex) {
         byte[] ctBytes = contentType.getBytes(StandardCharsets.UTF_8);
@@ -37,9 +41,9 @@ public record Inscription(String contentType, String data) {
         StringBuilder sb = new StringBuilder();
         // OP_FALSE (00) OP_IF (63) PUSH3 "ord" (03 6f7264) OP_1 (51)
         sb.append("00").append("63").append("03").append("6f7264").append("51");
-        sb.append(ScriptUtils.encodePushData(ctHex));
+        sb.append(ScriptUtils.encodePushDataState(ctHex));
         sb.append("00"); // OP_0 — content delimiter
-        sb.append(ScriptUtils.encodePushData(dataHex));
+        sb.append(ScriptUtils.encodePushDataState(dataHex));
         sb.append("68"); // OP_ENDIF
         return sb.toString();
     }
@@ -81,6 +85,19 @@ public record Inscription(String contentType, String data) {
         return null;
     }
 
+    /** True when {@code hex} is one whole envelope, with nothing before or after it. */
+    static boolean isExactlyOneEnvelope(String hex) {
+        if (!hex.startsWith("0063036f726451")) return false;
+        int pos = 14;
+        if (readField(hex, pos) == null) return false;
+        pos += fieldSize(hex, pos);
+        if (!hex.startsWith("00", pos)) return false;
+        pos += 2;
+        if (readField(hex, pos) == null) return false;
+        pos += fieldSize(hex, pos);
+        return hex.startsWith("68", pos) && pos + 2 == hex.length();
+    }
+
     /** Reads {@code OP_1 <ct-push> OP_0 <data-push> OP_ENDIF} at {@code pos}. */
     private static Inscription parseEnvelopeBody(String hex, int pos) {
         if (!hex.startsWith("51", pos)) return null;
@@ -101,8 +118,8 @@ public record Inscription(String contentType, String data) {
     /**
      * Reads one envelope field at {@code offset} as hex, or {@code null}.
      * Besides {@link #readPush}, accepts OP_1..OP_16 / OP_1NEGATE as the 1-byte
-     * value 0x01..0x10 / 0x81: {@link #buildEnvelope} emits that MINIMALDATA
-     * form for those values (F-0060). Kept out of {@link #readPush}, which also
+     * value 0x01..0x10 / 0x81: the Go, Java and Zig builders used to write that
+     * MINIMALDATA form (F-0060). Kept out of {@link #readPush}, which also
      * drives the outer script walk.
      */
     private static String readField(String hex, int offset) {

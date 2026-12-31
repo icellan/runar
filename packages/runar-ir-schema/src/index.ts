@@ -120,6 +120,8 @@ export type {
   TemplateDigestPiece,
   RunarArtifact,
   PqPubKeyParam,
+  ScriptCodeParam,
+  ScriptCodePath,
   LeanCertificate,
 } from './artifact.js';
 
@@ -143,6 +145,8 @@ export type { AbiValueEncoding } from './abi-type-encoding.js';
 // Canonical JSON
 export {
   canonicalJsonStringify,
+  canonicalWireJson,
+  hasUnsafeIntegerToken,
   canonicalise,
 } from './canonical-json.js';
 
@@ -163,3 +167,4 @@ export {
   pqPubKeyParamMessage,
 } from './pq-pubkey.js';
 export type { PqPubKeyRequirement } from './pq-pubkey.js';
+export { scriptCodeParams, SCRIPT_CODE_WHOLE, SCRIPT_CODE_UNDECIDED } from './script-code-params.js';

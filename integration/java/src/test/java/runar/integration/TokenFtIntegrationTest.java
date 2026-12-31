@@ -102,12 +102,8 @@ class TokenFtIntegrationTest extends IntegrationBase {
         args.add(null);
         args.add(recipient.pubKeyHex());
         args.add(BigInteger.valueOf(5000));
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("send", args, null, provider, attacker.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        NodeRejection.assertOnlyChangeRejected(provider, attacker, owner, signer ->
+            contract.call("send", args, null, provider, signer.signer()));
     }
 
     @Test
@@ -191,46 +187,43 @@ class TokenFtIntegrationTest extends IntegrationBase {
 
         // Supply inflation: input 0 claims its partner holds 1600 (really 600),
         // input 1 claims ITS partner holds 1400 (really 400), which between them
-        // would mint 1000 tokens from nothing. The two inputs then compute
-        // different outputs, and hashOutputs forces one output set, so the node
-        // rejects. Mirrors the Go and Zig tiers' equivalents.
+        // would mint 1000 tokens from nothing. The control makes the honest claims,
+        // 600 and 400.
+        // The claimed output agrees with input 0's args, so hashOutputs matches there.
+        // Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+        // on both inputs, and hashOutputs on input 1, which builds a different output.
+        // Neither can be isolated with two token inputs.
         UTXO utxo1 = c1.currentUtxo();
         UTXO utxo2 = c2.currentUtxo();
         String parent1 = provider.getRawTransaction(utxo1.txid());
         String parent2 = provider.getRawTransaction(utxo2.txid());
 
-        ArrayList<Object> args = new ArrayList<>();
-        args.add(null);
-        args.add(BigInteger.valueOf(1600));
-        args.add(null);
-        args.add(parent2);
-        args.add(BigInteger.valueOf(outputSats));
+        NodeRejection.assertOnlyChangeRejected(provider, 1600L, 600L, claimed -> {
+            ArrayList<Object> args = new ArrayList<>();
+            args.add(null);
+            args.add(BigInteger.valueOf(claimed));
+            args.add(null);
+            args.add(parent2);
+            args.add(BigInteger.valueOf(outputSats));
 
-        ArrayList<Object> input1Args = new ArrayList<>();
-        input1Args.add(null);
-        input1Args.add(BigInteger.valueOf(1400));
-        input1Args.add(null);
-        input1Args.add(parent1);
-        input1Args.add(BigInteger.valueOf(outputSats));
+            ArrayList<Object> input1Args = new ArrayList<>();
+            input1Args.add(null);
+            input1Args.add(BigInteger.valueOf(claimed - 200));
+            input1Args.add(null);
+            input1Args.add(parent1);
+            input1Args.add(BigInteger.valueOf(outputSats));
 
-        java.util.Map<String, Object> lied = new java.util.LinkedHashMap<>();
-        lied.put("owner", owner.pubKeyHex());
-        lied.put("balance", b1);
-        lied.put("mergeBalance", BigInteger.valueOf(1600));
+            java.util.Map<String, Object> merged = new java.util.LinkedHashMap<>();
+            merged.put("owner", owner.pubKeyHex());
+            merged.put("balance", b1);
+            merged.put("mergeBalance", BigInteger.valueOf(claimed));
 
-        CallOptions opts = new CallOptions(lied, null, null)
-            .withAdditionalContractInputs(List.of(c2.currentUtxo()))
-            .withAdditionalContractInputArgs(List.of(input1Args));
+            CallOptions opts = new CallOptions(merged, null, null)
+                .withAdditionalContractInputs(List.of(utxo2))
+                .withAdditionalContractInputArgs(List.of(input1Args));
 
-        // The `merge` test above is the honest-balance control over this exact
-        // setup: it succeeds, so a failure here is the covenant rejecting the
-        // lie rather than the SDK declining to build the transaction.
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            c1.callWithOptions("merge", args, opts, provider, owner.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+            c1.callWithOptions("merge", args, opts, provider, owner.signer());
+        });
     }
 
     @Test

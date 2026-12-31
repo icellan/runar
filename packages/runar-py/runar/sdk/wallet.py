@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from abc import ABC, abstractmethod
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -166,6 +167,20 @@ def _check_arc_accepted(body: bytes, local_txid: str) -> str:
     return local_txid
 
 
+def _verify_raw_tx_txid(txid: str, raw_hex: str, source: str) -> None:
+    """Refuse ``raw_hex`` unless it is non-empty hex whose reversed double
+    SHA-256 is ``txid`` (F-0584). The overlay service is untrusted, and the
+    cache can be filled by a path that did not check."""
+    if not re.fullmatch(r'(?:[0-9a-fA-F]{2})+', raw_hex):
+        raise RuntimeError(f'WalletProvider: {source} for tx {txid} is not a non-empty hex string')
+    raw = bytes.fromhex(raw_hex)
+    got = hashlib.sha256(hashlib.sha256(raw).digest()).digest()[::-1].hex()
+    if got != txid.lower():
+        raise RuntimeError(
+            f'WalletProvider: txid mismatch: {source} hashes to {got}, requested {txid}'
+        )
+
+
 class WalletProvider(Provider):
     """Provider implementation backed by a BRC-100 wallet.
 
@@ -216,26 +231,31 @@ class WalletProvider(Provider):
         self._tx_cache[txid] = raw_hex
 
     def _fetch_raw_tx(self, txid: str) -> str:
-        """Fetch raw tx hex: cache first, then overlay, then raise."""
+        """Fetch raw tx hex: cache first, then overlay, then raise. The bytes
+        must hash to ``txid`` whichever they came from (F-0584)."""
         cached = self._tx_cache.get(txid)
         if cached:
+            _verify_raw_tx_txid(txid, cached, 'the cached raw tx')
             return cached
 
+        overlay_error: Exception | None = None
         if self.overlay_url:
             try:
                 url = f'{self.overlay_url}/api/tx/{txid}/hex'
                 req = Request(url, method='GET')
                 resp = urlopen(req, timeout=30)
-                raw_hex = resp.read().decode('utf-8').strip()
+                raw_hex = resp.read().decode('utf-8', errors='replace').strip()
+            except (HTTPError, OSError) as e:
+                overlay_error = e
+            else:
+                _verify_raw_tx_txid(txid, raw_hex, 'the overlay answer')
                 self._tx_cache[txid] = raw_hex
                 return raw_hex
-            except (HTTPError, OSError):
-                pass
 
         raise RuntimeError(
             f'WalletProvider: could not fetch tx {txid} '
-            f'(not in cache{", overlay returned error" if self.overlay_url else ""})'
-        )
+            f'(not in cache{f", overlay error: {overlay_error}" if self.overlay_url else ""})'
+        ) from overlay_error
 
     # -- Provider interface --------------------------------------------------
 
@@ -274,23 +294,17 @@ class WalletProvider(Provider):
         return utxos
 
     def get_transaction(self, txid: str) -> TransactionData:
-        """Fetch transaction data from cache or overlay."""
-        cached = self._tx_cache.get(txid)
-        if cached:
-            try:
-                return _parse_raw_tx_to_data(txid, cached)
-            except Exception:
-                pass
+        """Fetch transaction data from cache or overlay.
 
-        if self.overlay_url:
-            try:
-                raw_hex = self._fetch_raw_tx(txid)
-                return _parse_raw_tx_to_data(txid, raw_hex)
-            except Exception:
-                pass
-
-        # Minimal fallback
-        return TransactionData(txid=txid, version=1)
+        Raises when the transaction cannot be fetched, does not hash to
+        ``txid`` or does not parse. F-0584: every one of those used to return
+        an empty TransactionData, which a caller cannot tell from a real one.
+        """
+        raw_hex = self._fetch_raw_tx(txid)
+        try:
+            return _parse_raw_tx_to_data(txid, raw_hex)
+        except ValueError as e:
+            raise RuntimeError(f'WalletProvider: raw tx for {txid} did not parse: {e}') from e
 
     def broadcast(self, tx) -> str:
         """Broadcast a transaction via BSV Broadcaster, or via ARC when
@@ -507,7 +521,7 @@ def _parse_raw_tx_to_data(txid: str, raw_hex: str) -> TransactionData:
     inputs: list[TxInput] = []
     for inp in tx['inputs']:
         inputs.append(TxInput(
-            txid=inp['prev_txid_bytes'].hex(),
+            txid=inp['prev_txid_bytes'][::-1].hex(),
             output_index=inp['prev_output_index'],
             script='',
             sequence=inp['sequence'],

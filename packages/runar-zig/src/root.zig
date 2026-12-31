@@ -155,7 +155,14 @@ pub const compileCheckSource = compile_check.compileCheckSource;
 pub const compileCheckFile = compile_check.compileCheckFile;
 pub const bigint = builtins.SignedBigint.from;
 
-pub const assert = builtins.assert;
+/// Only the rewritten copy of a contract has an assertion, so a native test of a
+/// contract whose operators still are Zig's does not compile (F-0199).
+pub const assert = @compileError(
+    "a .runar.zig contract runs natively only through its rewritten copy, whose operators follow Script: " ++
+        "build the test from scriptOperators() in runar-zig's build.zig, see packages/runar-zig/README.md",
+);
+/// For the source that script_operators_rewrite.zig writes, not for contracts.
+pub const script_operators = @import("script_operators.zig");
 pub const sha256 = builtins.sha256;
 pub const ripemd160 = builtins.ripemd160;
 pub const hash160 = builtins.hash160;
@@ -268,6 +275,7 @@ test "root exports compile helpers and fixtures" {
 
 test {
     _ = @import("base.zig");
+    _ = @import("base_f1742_onchain_state_test.zig");
     _ = @import("builtins.zig");
     _ = @import("sdk_der.zig"); // F-0668: run sdk_der.zig's own tests
     _ = @import("builtins_n111_ec_gates_test.zig");
@@ -299,6 +307,7 @@ test {
     _ = @import("sdk_state_rabin_width_test.zig");
     _ = @import("sdk_state_boolean_spelling_test.zig");
     _ = @import("sdk_state_fixed_array_test.zig");
+    _ = @import("sdk_f0450_fixed_array_shape_test.zig");
     _ = @import("sdk_fixed_array_call_continuation_test.zig");
     _ = @import("sdk_artifact_fixed_array_trust_test.zig");
     _ = @import("sdk_anf_interpreter.zig");
@@ -308,6 +317,7 @@ test {
     _ = @import("sdk_anf_interpreter_n030_math_test.zig");
     _ = @import("sdk_anf_interpreter_f274_test.zig");
     _ = @import("sdk_anf_interpreter_n171_test.zig");
+    _ = @import("sdk_anf_interpreter_f1420_test.zig");
     _ = @import("sdk_anf_parse_failclosed_test.zig");
     _ = @import("sdk_f0470_intent_witness_call_test.zig");
     _ = @import("sdk_f0473_boolean_initial_value_test.zig");
@@ -334,12 +344,15 @@ test {
     _ = @import("sdk_f0162_typed_numeric_args_test.zig");
     _ = @import("sdk_n073_ctor_arg_width_test.zig");
     _ = @import("sdk_satcounter_continuation_test.zig");
+    _ = @import("sdk_f0456_two_continuations_refused_test.zig");
     _ = @import("sdk_f024_continuation_amount_test.zig");
     _ = @import("sdk_n189_scriptcode_intent_test.zig");
     _ = @import("sdk_d12_prepare_state_test.zig");
     _ = @import("sdk_d12_pq_pubkey_length_test.zig");
     _ = @import("sdk_anf_interpreter_d12_test.zig");
     _ = @import("sdk_anf_interpreter_f0161_test.zig");
+    _ = @import("sdk_anf_interpreter_f0202_test.zig");
+    _ = @import("sdk_anf_interpreter_f0488_test.zig");
     _ = @import("sdk_n227_zero_mutable_field_fee_floor_test.zig");
     _ = @import("sdk_n038_sighash_single_call_test.zig");
     _ = @import("sdk_d25_twin_input_test.zig");
@@ -351,6 +364,9 @@ test {
     _ = @import("sdk_n434_oppushtx_alloc_failure_test.zig");
     _ = @import("sdk_f0021_contract_alloc_failure_test.zig");
     _ = @import("sdk_n426_change_address_guard_test.zig");
+    _ = @import("sdk_f0071_terminal_fee_bound_test.zig");
+    _ = @import("sdk_fee_rate_zero_test.zig");
+    _ = @import("sdk_f0072_funding_signer_change_test.zig");
     _ = @import("sdk_n412_stateless_intent_witness_test.zig");
     _ = @import("sdk_mock_broadcast_validation_test.zig");
     _ = @import("sdk_always_ack_allowlist_test.zig");
@@ -379,9 +395,20 @@ test {
     _ = @import("runtime_vectors_test.zig");
     _ = @import("wots_plus_test.zig");
     _ = @import("sdk_wots_plus_wallet_test.zig");
+    _ = @import("sdk_f1345_terminal_call_no_continuation_test.zig");
     _ = @import("builtins_math_onchain_test.zig");
+    _ = @import("builtins_f0199_native_operators_test.zig");
     _ = @import("builtins_n171_substr_onchain_test.zig");
     _ = @import("builtins_n173_panic_text_test.zig");
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
+    _ = @import("sdk_f0262_preimage_params_test.zig");
+    _ = @import("sdk_f0204_script_code_params_test.zig");
+    _ = @import("sdk_f0451_input_validation_test.zig");
+    _ = @import("sdk_f0463_merge_null_args_test.zig");
+    _ = @import("sdk_f0448_outputs_then_call_test.zig");
+    _ = @import("sdk_f0448_array_outputs_test.zig");
+    _ = @import("sdk_f0392_change_pkh_test.zig");
+    _ = @import("sdk_f0991_prepare_call_parity_test.zig");
+    _ = @import("sdk_f1743_method_arg_hex_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }

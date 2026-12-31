@@ -42,7 +42,7 @@ module Runar
       #
       # 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
       # so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-      # also far above what the wire needs: the deepest of the 211 checked-in
+      # also far above what the wire needs: the deepest of the 213 checked-in
       # conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
       # tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
       # bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -186,8 +186,9 @@ module Runar
       MAX_WIRE_NESTING = 100
 
       # Raises ArgumentError if nesting exceeds MAX_WIRE_NESTING, a single
-      # string exceeds MAX_ENVELOPE_FIELD_BYTES, or the finished document
-      # exceeds MAX_ENVELOPE_PAYLOAD_BYTES.
+      # string exceeds MAX_ENVELOPE_FIELD_BYTES, the finished document exceeds
+      # MAX_ENVELOPE_PAYLOAD_BYTES, or an integer lies outside
+      # -(2^53-1)..2^53-1 (pass a larger value as a string, F-0056).
       def self.canonical_json(value)
         out = String.new
         canonical_append(out, value, 1)
@@ -196,8 +197,49 @@ module Runar
           raise ArgumentError,
                 "canonical JSON: output exceeds #{MAX_ENVELOPE_PAYLOAD_BYTES} bytes (actual #{out.bytesize})"
         end
+        if unsafe_integer_token?(out)
+          raise ArgumentError,
+                'canonical JSON: an integer outside -(2^53-1)..2^53-1 is not allowed on the wire; pass it as a string'
+        end
         out
       end
+
+      MAX_SAFE_INTEGER_DIGITS = ((2**53) - 1).to_s.freeze
+      private_constant :MAX_SAFE_INTEGER_DIGITS
+
+      # Does JSON text hold an integer token outside -(2^53-1)..2^53-1 (I-JSON,
+      # RFC 7493 section 2.2)? An integer token is an optional '-' and digits,
+      # with no fraction and no exponent; digits inside a string do not count.
+      # The text must be valid JSON. F-0056.
+      def self.unsafe_integer_token?(text)
+        limit = MAX_SAFE_INTEGER_DIGITS.length
+        n = text.bytesize
+        i = 0
+        while i < n
+          b = text.getbyte(i)
+          if b == 0x22 # quote: skip the string
+            i += 1
+            while i < n && (c = text.getbyte(i)) != 0x22
+              i += c == 0x5c ? 2 : 1
+            end
+            i += 1
+          elsif b == 0x2d || b.between?(0x30, 0x39) # - or a digit
+            start = b == 0x2d ? i + 1 : i
+            i = start
+            i += 1 while i < n && text.getbyte(i).between?(0x30, 0x39)
+            finish = i
+            i += 1 while i < n && '0123456789+-.eE'.include?(text.getbyte(i).chr)
+            next if i > finish # a fraction or an exponent: not an integer token
+
+            digits = text.byteslice(start, finish - start)
+            return true if digits.length > limit || (digits.length == limit && digits > MAX_SAFE_INTEGER_DIGITS)
+          else
+            i += 1
+          end
+        end
+        false
+      end
+      private_class_method :unsafe_integer_token?
 
       # +depth+ is the 1-based nesting level of the container being written
       # (outermost = 1); scalars ignore it.
@@ -237,23 +279,17 @@ module Runar
           # G1: depth guard on entry to the container, before children.
           raise ArgumentError, "canonical JSON: nesting exceeds #{MAX_WIRE_NESTING}" if depth > MAX_WIRE_NESTING
 
-          # Sort keys (must be strings) by UTF-16 code-unit order.
-          # Dedup the stringified-key list — a Hash with both "k" and :k
-          # collapses to one entry; the string-key form takes precedence.
-          keys = value.keys.map(&:to_s).uniq.sort_by { |k| k.encode('UTF-16BE').bytes }
+          # any?, not find: a nil or false key is itself falsy.
+          bad_key = ->(k) { !k.is_a?(String) && !k.is_a?(Symbol) }
+          if value.keys.any?(&bad_key)
+            raise KeyError, "canonical JSON: object key #{value.keys.find(&bad_key).inspect} is not a String or Symbol"
+          end
+
+          # Sort keys by UTF-16 code-unit order.
+          entries = unique_string_keys(value).sort_by { |k, _| k.encode('UTF-16BE').bytes }
           out << '{'
           first = true
-          keys.each do |k|
-            # Use explicit key-presence (key? / fetch) — `value[k] || value[k.to_sym]`
-            # silently rewrites legitimately-falsy values (false, nil, 0, "")
-            # to the symbol-key variant, breaking canonical form. RFC 8785 D4.
-            v = if value.key?(k)
-                  value[k]
-                elsif value.key?(k.to_sym)
-                  value[k.to_sym]
-                else
-                  raise KeyError, "canonical JSON: missing key #{k.inspect}"
-                end
+          entries.each do |k, v|
             out << ',' unless first
             first = false
             append_json_string(out, k)
@@ -265,6 +301,22 @@ module Runar
           raise TypeError, "canonical JSON: unsupported type #{value.class}"
         end
       end
+
+      # +hash+ with every key as a String. Raises ArgumentError when two keys
+      # have the same JSON form ("k" and :k, or one text in two encodings):
+      # keeping either one would sign data the caller did not pass (F-0248).
+      def self.unique_string_keys(hash)
+        seen = {}
+        hash.each_with_object({}) do |(key, value), out|
+          name = key.to_s
+          form = name.encode('UTF-16BE')
+          raise ArgumentError, "canonical JSON: duplicate object key #{name.inspect}" if seen[form]
+
+          seen[form] = true
+          out[name] = value
+        end
+      end
+      private_class_method :unique_string_keys
 
       def self.append_json_string(out, str)
         # G2: string-byte guard on the RAW input, before escaping, so the bound
@@ -399,8 +451,11 @@ module Runar
           }
         end
 
+        # Copy the five fields. A field that is missing (nil) or has a wrong
+        # type is kept as it is, not converted: verify_envelope refuses it with
+        # missing-fields (F-0061).
         def self.from_h(h)
-          new(h['payload'], h['sig'], h['pubkey'], h['nonce'].to_i, h['expiresAt'].to_i)
+          new(h['payload'], h['sig'], h['pubkey'], h['nonce'], h['expiresAt'])
         end
       end
 
@@ -410,21 +465,19 @@ module Runar
       def self.sign_envelope(data:, signer:, pubkey:, ttl_ms: 30_000, now_ms: nil)
         nonce = now_ms || (Time.now.to_f * 1000).to_i
         expires_at = nonce + ttl_ms
-        merged = data.transform_keys(&:to_s).merge('nonce' => nonce, 'expiresAt' => expires_at)
+        merged = unique_string_keys(data).merge('nonce' => nonce, 'expiresAt' => expires_at)
         payload = canonical_json(merged)
         digest = Digest::SHA256.digest(payload)
         sig_bytes = signer.call(digest)
         SignedEnvelope.new(payload, sig_bytes.unpack1('H*'), pubkey, nonce, expires_at)
       end
 
-      I64_MIN = -(2**63)
-      I64_MAX = (2**63) - 1
-
-      # GK-BUG-009: a parsed JSON integer token inside the signed 64-bit range.
-      def self.i64_integer?(value)
-        value.is_a?(Integer) && value >= I64_MIN && value <= I64_MAX
+      # An Integer or Float that is not 0 and fits a finite double: what
+      # TypeScript accepts for an outer nonce / expiresAt (F-0061).
+      def self.nonzero_number?(value)
+        (value.is_a?(Integer) || value.is_a?(Float)) && value != 0 && value.to_f.finite?
       end
-      private_class_method :i64_integer?
+      private_class_method :nonzero_number?
 
       # Verify a signed envelope. Returns a Hash with :ok (bool),
       # :reason (one of VERIFY_REASONS or nil), and :data (parsed payload
@@ -445,13 +498,10 @@ module Runar
           end
         end
 
-        # 1. Field presence.
+        # 1. Field presence + types.
         unless envelope.is_a?(SignedEnvelope) &&
-               envelope.payload && !envelope.payload.empty? &&
-               envelope.sig && !envelope.sig.empty? &&
-               envelope.pubkey && !envelope.pubkey.empty? &&
-               envelope.nonce && envelope.nonce != 0 &&
-               envelope.expiresAt && envelope.expiresAt != 0
+               [envelope.payload, envelope.sig, envelope.pubkey].all? { |s| s.is_a?(String) && !s.empty? } &&
+               nonzero_number?(envelope.nonce) && nonzero_number?(envelope.expiresAt)
           return { ok: false, reason: 'missing-fields', data: nil }
         end
 
@@ -494,11 +544,13 @@ module Runar
         return { ok: false, reason: 'bad-json', data: nil } if payload_has_duplicate_key?(envelope.payload)
 
         # 4. Inner nonce / expiresAt must match outer fields. GK-BUG-009: and
-        #    each must be a JSON integer token in i64 range. JSON.parse gives
-        #    an Integer only for an integer token (1.0 / 1e3 are Floats that
-        #    compare == to the Integer), and Ruby Integers are unbounded, so
-        #    both the type and the i64 range are checked explicitly.
-        if !i64_integer?(parsed['nonce']) || !i64_integer?(parsed['expiresAt']) ||
+        #    each must be a JSON integer token. JSON.parse gives an Integer
+        #    only for an integer token (1.0 / 1e3 are Floats that compare == to
+        #    the Integer). F-0056: no integer anywhere in the payload may lie
+        #    outside -(2^53-1)..2^53-1, where TypeScript reads a rounded value
+        #    and the other tiers the exact one.
+        if unsafe_integer_token?(envelope.payload) ||
+           !parsed['nonce'].is_a?(Integer) || !parsed['expiresAt'].is_a?(Integer) ||
            parsed['nonce'] != envelope.nonce || parsed['expiresAt'] != envelope.expiresAt
           return { ok: false, reason: 'envelope-mismatch', data: parsed }
         end

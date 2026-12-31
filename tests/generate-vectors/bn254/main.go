@@ -524,11 +524,10 @@ func advFrom(v G1Vector) G1AdvVector {
 // omega-partner abort (bn254_g1_adversarial.json).
 //
 // NOT emitted, on purpose:
-//   - any O operand to add (O + O, O + Q, Q + O: F-0084, a deferred user
-//     decision). For Q != O the native Bn254G1Add answers Q and the compiled
-//     script returns an off-curve value; O + O agrees today only because the
-//     script's Fermat inverse gives inv(0) = 0. Either outcome of F-0084 could
-//     change what these vectors must say.
+//   - any O operand to add (O + O, O + Q, Q + O). They were left out while
+//     F-0084 was undecided. It is fixed: the native Bn254G1Add and the compiled
+//     script both answer the other operand, executed in
+//     compilers/go/codegen/f0063_bn254_point_gates_test.go.
 //   - non-canonical encodings such as (1+p, 2): the script's R-141 gate rejects
 //     them, the native Bn254G1OnCurve reduces mod p and accepts.
 //

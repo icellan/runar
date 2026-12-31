@@ -26,6 +26,7 @@ import type {
   PrimitiveTypeName,
   Statement,
   Expression,
+  ArrayLiteralExpr,
   SourceLocation,
 } from '../ir/index.js';
 import type { ParseResult } from './01-parse.js';
@@ -37,6 +38,7 @@ import { identifierCollisionMessage } from './snake-to-camel.js';
 import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
+import { INIT_EXPORTED_MESSAGE, INIT_STATEMENT_MESSAGE } from './constructor-writes.js';
 import { lostDirectiveMessage, resolveNativeSighash, unknownGoDirectiveMessage } from './sighash-directive.js';
 
 // ---------------------------------------------------------------------------
@@ -75,6 +77,22 @@ const KEYWORDS = new Map<string, TokenType>([
   ['return', 'return'], ['var', 'var'],
   ['true', 'true'], ['false', 'false'],
 ]);
+
+/**
+ * F-0425: the options of a contract field's struct tag, or null when the tag is
+ * anything but one `runar:"..."` key with known options. A misspelled key or
+ * option used to be dropped, which made the field mutable state.
+ */
+function runarTagOptions(tag: string): string[] | null {
+  const value = /^\s*runar:"([^"]*)"\s*$/.exec(tag)?.[1]!.trim();
+  if (value === '') return []; // `runar:""` spells a mutable field
+  const options = value?.split(',').map((o) => o.trim());
+  return options?.every((o) => o === 'readonly' || o === 'embedAlways') ? options : null;
+}
+const QUOTED_STRUCT_TAG = "unsupported struct tag: a contract field's tag must be written in backquotes";
+function unsupportedStructTagMessage(tag: string): string {
+  return `unsupported struct tag \`${tag}\` (expected runar:"readonly", runar:"embedAlways" or both in one tag)`;
+}
 
 /**
  * N-093: a Go DSL directive comment `//runar:<name> <args>` (Go's own
@@ -680,6 +698,7 @@ class GoParser extends ParserCore<GoToken> {
     if (this.current().type === 'package') {
       this.advance();
       if (this.current().type === 'ident') this.advance();
+      while (this.current().type === ';') this.advance();
     }
 
     // Skip `import runar "..."`
@@ -690,12 +709,17 @@ class GoParser extends ParserCore<GoToken> {
 
     // Parse top-level declarations
     while (this.current().type !== 'eof') {
-      if (this.current().type === 'type') {
+      const t = this.current();
+      if (t.type === ';') {
+        this.advance();
+      } else if (t.type === 'type' && this.tokens[this.pos + 2]?.type === 'struct') {
         structs.push(this.parseStructDecl());
-      } else if (this.current().type === 'func') {
+      } else if (t.type === 'func') {
         funcs.push(this.parseFuncDecl());
+      } else if (t.type === 'type' || t.type === 'var' || (t.type === 'ident' && t.value === 'const')) {
+        this.skipIgnoredDecl();
       } else {
-        this.advance(); // skip unknown top-level tokens
+        this.refuseNonDeclaration();
       }
     }
     this.reportStrayDirectives();
@@ -730,6 +754,10 @@ class GoParser extends ParserCore<GoToken> {
       if (f.receiverType === null && (f.goName === 'init' || f.goName === 'main')) {
         continue;
       }
+      if (f.method.name === 'init' && f.goName !== 'init' && f.method.params.length === 0) {
+        this.errors.push(makeDiagnostic(INIT_EXPORTED_MESSAGE, 'error', f.method.sourceLocation));
+        continue;
+      }
       methods.push(f.method);
     }
 
@@ -741,13 +769,13 @@ class GoParser extends ParserCore<GoToken> {
         for (const stmt of m.body) {
           if (stmt.kind === 'assignment' && stmt.target.kind === 'property_access') {
             const propName = stmt.target.property;
-            for (let i = 0; i < properties.length; i++) {
-              if (properties[i]!.name === propName) {
-                properties[i] = { ...properties[i]!, initializer: stmt.value };
-                break;
-              }
+            const i = properties.findIndex((p) => p.name === propName);
+            if (i >= 0) {
+              properties[i] = { ...properties[i]!, initializer: stmt.value };
+              continue;
             }
           }
+          this.errors.push(makeDiagnostic(INIT_STATEMENT_MESSAGE, 'error', stmt.sourceLocation));
         }
       } else {
         finalMethods.push(m);
@@ -833,6 +861,75 @@ class GoParser extends ParserCore<GoToken> {
   // Import skipping
   // -----------------------------------------------------------------------
 
+  /**
+   * F-0256: consume one package-scope `const` / `var` / non-contract `type`
+   * declaration, up to a `;` or a line break where Go inserts one. A
+   * declaration that starts inside it means that it is unfinished: that is
+   * refused, or the declaration would vanish with it.
+   */
+  private skipIgnoredDecl(): void {
+    const first = this.advance();
+    let prev = first;
+    let depth = 0;
+    for (;;) {
+      const t = this.current();
+      const complete = prev !== first &&
+        ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(prev.type);
+      if (depth === 0 && complete && t.line > prev.line) return;
+      const closes = t.type === ')' || t.type === ']' || t.type === '}';
+      if (t.type === 'eof' || (depth === 0 && (closes || t.type === ';'))) {
+        if (depth > 0 || !complete) this.refuseUnfinishedDecl(first);
+        return;
+      }
+      if (this.startsFuncDecl() || (depth === 0 && (['type', 'var', 'import', 'package'].includes(t.type) ||
+          (t.type === 'ident' && t.value === 'const')))) {
+        this.refuseUnfinishedDecl(first);
+        return;
+      }
+      if (t.type === '(' || t.type === '[' || t.type === '{') depth++;
+      else if (closes) depth--;
+      prev = this.advance();
+    }
+  }
+
+  /** F-0256: at `func Name` or `func (...) Name(`, which only a declaration has. */
+  private startsFuncDecl(): boolean {
+    if (this.current().type !== 'func') return false;
+    let i = this.pos + 1;
+    if (this.tokens[i]?.type === '(') {
+      let depth = 0;
+      do {
+        const type = this.tokens[i]?.type;
+        if (type === undefined || type === 'eof') return false;
+        if (type === '(') depth++;
+        else if (type === ')') depth--;
+        i++;
+      } while (depth > 0);
+      return this.tokens[i]?.type === 'ident' && this.tokens[i + 1]?.type === '(';
+    }
+    return this.tokens[i]?.type === 'ident';
+  }
+
+  private refuseUnfinishedDecl(first: GoToken): void {
+    const t = this.current();
+    this.errors.push(makeDiagnostic(
+      `unexpected ${t.value || 'end of file'} in the ${first.value} declaration at line ${first.line}`, 'error', this.loc()));
+  }
+
+  /**
+   * F-0256: the current token begins no top-level declaration. Report it, as
+   * go/parser does, and resume at the next one. It used to be skipped, so a
+   * stray `}` ended a method early and the statements after it, a signature
+   * check included, vanished.
+   */
+  private refuseNonDeclaration(): void {
+    this.errors.push(makeDiagnostic(`expected declaration, found ${this.current().value}`, 'error', this.loc()));
+    do {
+      this.advance();
+    } while (!['func', 'type', 'var', 'eof'].includes(this.current().type) &&
+      !(this.current().type === 'ident' && this.current().value === 'const'));
+  }
+
   private skipImports(): void {
     while (this.current().type === 'import') {
       this.advance();
@@ -846,18 +943,69 @@ class GoParser extends ParserCore<GoToken> {
       } else {
         // import runar "..."
         // Could be: import ident "string"
-        while (this.current().type !== 'eof') {
-          const t = this.current().type;
-          if (t === 'type' || t === 'func' || t === 'import' || t === 'package' || t === 'var') break;
-          this.advance();
-        }
+        if (this.current().type === 'ident' || this.current().type === '.') this.advance();
+        if (this.current().type === 'string' || this.current().type === 'hexstring') this.advance();
       }
+      while (this.current().type === ';') this.advance();
     }
   }
 
   // -----------------------------------------------------------------------
   // Struct declaration
   // -----------------------------------------------------------------------
+
+  /**
+   * F-0273: refuse every embedded field of a contract struct that is not
+   * exactly `runar.<Base>` by value. A stateful base under a second import
+   * name, an alias or a dot import compiled as a stateless contract. The parser
+   * is at the first token of the body and does not move. A struct without a
+   * base is left alone: it is not the contract (F-010).
+   */
+  private refuseOtherEmbeds(): void {
+    const toks = this.tokens;
+    const type = (i: number): string => toks[i]?.type ?? 'eof';
+    // A field ends where Go puts a `;`: at the line break after such a token.
+    const breaks = (i: number): boolean => toks[i]!.line > toks[i - 1]!.line &&
+      ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(type(i - 1));
+    const ends = (i: number): boolean => ['eof', ';', '}', 'string', 'backtick'].includes(type(i)) || breaks(i);
+    const isBase = (i: number): boolean => toks[i]?.value === 'runar' && type(i + 1) === '.' &&
+      ['SmartContract', 'StatefulSmartContract', 'UnsafeSmartContract'].includes(toks[i + 2]?.value ?? '');
+    const refused: SourceLocation[] = [];
+    let hasBase = false;
+    let i = this.pos;
+    while (type(i) !== '}' && type(i) !== 'eof') {
+      if (type(i) === ';') { i++; continue; }
+      const start = i;
+      let embedded = true; // or no field at all
+      if (type(i) === 'backtick' || type(i) === 'string') {
+        embedded = false; // the tag of an embedded base
+      } else if (type(i) === '*' && isBase(i + 1)) {
+        hasBase = true;
+        embedded = false; // goPointerBaseMessage
+      } else if (type(i) === 'ident' && type(i + 1) === '.') {
+        const base = isBase(i);
+        hasBase ||= base;
+        embedded = !base || !ends(i + 3);
+      } else if (type(i) === 'ident') {
+        // `Name[int]` is embedded, `Name [2]int` is not.
+        let end = i + 1;
+        if (type(end) === '[' && !breaks(end)) {
+          while (type(end) !== ']' && type(end) !== '}' && type(end) !== 'eof') end++;
+          if (type(end) === ']') end++;
+        }
+        embedded = ends(end);
+      }
+      if (embedded) refused.push({ file: this.file, line: toks[start]!.line, column: toks[start]!.column });
+      for (let depth = 0; type(i) !== 'eof';) {
+        if (embedded && isBase(i)) hasBase = true; // `(runar.<Base>)`
+        if ('([{'.includes(type(i))) depth++;
+        else if (')]}'.includes(type(i))) depth--;
+        i++;
+        if (depth <= 0 && (type(i) === ';' || type(i) === '}' || type(i) === 'eof' || breaks(i))) break;
+      }
+    }
+    if (hasBase) for (const loc of refused) this.errors.push(makeDiagnostic(GO_EMBEDDED_FIELD, 'error', loc));
+  }
 
   private parseStructDecl(): {
     name: string;
@@ -877,6 +1025,7 @@ class GoParser extends ParserCore<GoToken> {
 
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
     let embedsBase = false;
+    this.refuseOtherEmbeds();
     // F-0742: the first recognized base embedding, to refuse a second one.
     let firstBase: string | null = null;
     const properties: PropertyNode[] = [];
@@ -908,6 +1057,20 @@ class GoParser extends ParserCore<GoToken> {
         continue;
       }
 
+      // F-0273: a pointer embedding of a base is refused. It counts as the base
+      // from here on, so the refusal is the only diagnostic for it.
+      if (this.current().type === '*' && this.tokens[this.pos + 1]?.value === 'runar' &&
+          this.tokens[this.pos + 2]?.type === '.') {
+        const base = this.tokens[this.pos + 3]?.value;
+        if (base === 'SmartContract' || base === 'StatefulSmartContract' || base === 'UnsafeSmartContract') {
+          for (let i = 0; i < 4; i++) this.advance();
+          this.errors.push(makeDiagnostic(goPointerBaseMessage(base), 'error', propLoc));
+          parentClass = base;
+          embedsBase = true;
+          continue;
+        }
+      }
+
       // Property: Name Type [`runar:"readonly"`]
       // Handle comma-separated field names: X, Y runar.Bigint
       const fieldNames: string[] = [];
@@ -928,10 +1091,16 @@ class GoParser extends ParserCore<GoToken> {
       let embedAlways = false;
       if (this.current().type === 'backtick') {
         const tagValue = this.current().value;
-        const runarTag = /(?:^|\s)runar:"([^"]*)"/.exec(tagValue);
-        const options = runarTag ? runarTag[1]!.split(',').map((o) => o.trim()) : [];
-        if (options.includes('readonly')) readonly = true;
-        if (options.includes('embedAlways')) embedAlways = true;
+        const options = runarTagOptions(tagValue);
+        if (options === null) this.errors.push(makeDiagnostic(unsupportedStructTagMessage(tagValue), 'error', this.loc()));
+        else {
+          readonly = options.includes('readonly');
+          embedAlways = options.includes('embedAlways');
+        }
+        this.advance();
+      } else if (this.current().type === 'string') {
+        // F-0425: a double-quoted tag is refused: the compilers read it differently.
+        this.errors.push(makeDiagnostic(QUOTED_STRUCT_TAG, 'error', this.loc()));
         this.advance();
       }
 
@@ -1659,32 +1828,39 @@ class GoParser extends ParserCore<GoToken> {
       // and the legacy bracket-list form (`[a, b, c]`).
       const saved = this.pos;
       this.advance(); // skip '['
-      const isCompositeDims: number[] = [];
+      // The declared lengths, outermost first, as exact decimal text.
+      const dims: string[] = [];
       // Collect all leading `[N]` dimensions.
       if (this.current().type === 'number') {
-        const maybeLen = parseInt(this.current().value, 10);
+        const maybeLen = this.current().value;
         // Peek one more token to see if it's ']'.
         if (this.tokens[this.pos + 1]?.type === ']') {
           // Composite path: consume `N]` plus any additional `[M]` dims.
           this.advance(); // skip number
           this.advance(); // skip ']'
-          isCompositeDims.push(maybeLen);
+          dims.push(maybeLen);
           while (this.current().type === '[' && this.tokens[this.pos + 1]?.type === 'number' && this.tokens[this.pos + 2]?.type === ']') {
             this.advance(); // '['
-            isCompositeDims.push(parseInt(this.advance().value, 10));
+            dims.push(this.advance().value);
             this.advance(); // ']'
           }
           // Consume the element type: `runar.Bigint`, `bool`, etc.
+          let elemType = '';
           if (this.current().type === 'ident' && this.current().value === 'runar' && this.tokens[this.pos + 1]?.type === '.') {
             this.advance(); // runar
             this.advance(); // .
-            this.advance(); // type name
+            elemType = `runar.${this.advance().value}`; // type name
           } else if (this.current().type === 'ident') {
-            this.advance();
+            elemType = this.advance().value;
           }
           // Now expect `{` — composite literal body.
           if (this.current().type === '{') {
-            return this.parseGoBraceLiteral();
+            const lit = this.parseGoBraceLiteral();
+            const problem = goArrayLiteralProblem(lit, dims, elemType);
+            if (problem !== null) {
+              this.errors.push(makeDiagnostic(problem, 'error', { file: this.file, line: t.line, column: t.column }));
+            }
+            return lit;
           }
           // Not a composite literal after all — roll back.
           this.pos = saved;
@@ -1827,7 +2003,7 @@ class GoParser extends ParserCore<GoToken> {
    * Parse a Go composite literal body: `{elem, elem, ...}`. Each element may
    * itself be a nested `{ ... }` for multi-dimensional arrays.
    */
-  private parseGoBraceLiteral(): Expression {
+  private parseGoBraceLiteral(): ArrayLiteralExpr {
     this.expect('{');
     const elements: Expression[] = [];
     while (this.current().type !== '}' && this.current().type !== 'eof') {
@@ -1851,6 +2027,42 @@ class GoParser extends ParserCore<GoToken> {
 export function goPredeclaredShadowMessage(name: string): string {
   return `'${name}' shadows the predeclared constant '${name}'; ` +
     'shadowing true or false is not supported in .runar.go source, rename it';
+}
+
+/**
+ * F-0271 / F-0278 / F-0280 — the type of an array composite literal is checked
+ * against its elements, then dropped (`array_literal` holds the elements
+ * only). Every tier's .runar.go parser emits these verbatim.
+ */
+export function goArrayLiteralCountMessage(declared: string, listed: number): string {
+  return `array literal type declares length ${declared} but the literal lists ${listed}; ` +
+    'list every element in .runar.go source (Go fills omitted elements with zero values, Rúnar does not)';
+}
+export const goArrayLiteralNestingMessage =
+  'array literal nesting does not match its type; each [N] of the type needs one level of { } in the literal';
+export function goArrayLiteralElementTypeMessage(spelled: string): string {
+  return `unsupported array literal element type '${spelled}' in .runar.go source`;
+}
+
+/** The diagnostic for a composite literal that does not match its type, or null. */
+function goArrayLiteralProblem(lit: ArrayLiteralExpr, dims: string[], elemType: string): string | null {
+  // Go spellings only: a Rúnar name (`bigint`) or `runar.int64` is not Go.
+  if (!Object.hasOwn(GO_TYPE_MAP, elemType.replace(/^runar\./, '')) || elemType === 'runar.int64' || elemType === 'runar.bool') {
+    return goArrayLiteralElementTypeMessage(elemType);
+  }
+  return goArrayLiteralMismatch(lit, dims);
+}
+
+/** Compares a literal with the declared lengths, outermost first. */
+function goArrayLiteralMismatch(lit: ArrayLiteralExpr, dims: string[]): string | null {
+  const [declared, ...inner] = dims;
+  if (declared !== String(lit.elements.length)) return goArrayLiteralCountMessage(declared!, lit.elements.length);
+  for (const el of lit.elements) {
+    if ((el.kind === 'array_literal') !== inner.length > 0) return goArrayLiteralNestingMessage;
+    const problem = el.kind === 'array_literal' ? goArrayLiteralMismatch(el, inner) : null;
+    if (problem !== null) return problem;
+  }
+  return null;
 }
 
 /** F-0272 — every tier's .runar.go parser emits this verbatim. */
@@ -1881,6 +2093,21 @@ export function goSecondBaseMessage(first: string, second: string): string {
   return `a second Rúnar base embedding 'runar.${second}' (after 'runar.${first}'); ` +
     'a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract';
 }
+
+/**
+ * F-0273 — every tier's .runar.go parser emits this verbatim, at a pointer
+ * embedding of a base. Four tiers skipped the `*` and compiled the struct; the
+ * Go tier skipped the field, so `*runar.StatefulSmartContract` beside
+ * `runar.SmartContract` compiled as a stateless contract.
+ */
+export function goPointerBaseMessage(base: string): string {
+  return `pointer embedding '*runar.${base}' is not supported in .runar.go source; embed the base by value: runar.${base}`;
+}
+
+/** F-0273 — every tier's .runar.go parser emits this verbatim. */
+const GO_EMBEDDED_FIELD =
+  'embedded field in a contract struct is not supported in .runar.go source; ' +
+  'embed exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract, by value and under the import name runar';
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */
 export function goBareStringLiteralMessage(lit: string): string {
@@ -1955,10 +2182,9 @@ export function parseGoSource(source: string, fileName?: string): ParseResult {
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseGoSource');
   const file = fileName ?? 'contract.runar.go';
-  // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
-  // allowed on .runar.go: N-439/N-440).
-  const sep = loneCarriageReturnResult(source, file, true);
-  if (sep) return sep;
+  // X-0007 / X-0008: the dispatcher's lone-CR and separator refusal, here too.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const directives: GoDirective[] = [];
   const tokens = tokenize(source, file, errors, directives);

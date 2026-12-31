@@ -124,7 +124,8 @@ export interface AssembledMultiContractCall {
  * input 1") are the caller's responsibility to honor here.
  *
  * @throws if a method is unknown/non-public, an arg count mismatches, a UTXO
- *         or required signer/changePKH is missing, a method declares
+ *         or required signer/changePKH is missing, the outputs add up to more
+ *         satoshis than the inputs hold, a method declares
  *         intent-intrinsic witness params (unsupported in v1), or — with
  *         `dryRun` (default) — an assembled input fails offline validation.
  */
@@ -173,6 +174,17 @@ export async function assembleMultiContractCall(
   };
 
   const skeleton = build(inputs.map(() => ''));
+
+  // F-1736: the inputs are the whole input set, so the outputs cannot exceed
+  // them. `build` has refused an output amount that is not a whole number; the
+  // negated comparison also refuses an input whose satoshis are NaN.
+  const totalIn = utxos.reduce((sum, u) => sum + u.satoshis, 0);
+  const totalOut = outputs.reduce((sum, o) => sum + o.satoshis, 0);
+  if (!(totalOut <= totalIn)) {
+    throw new Error(
+      `assembleMultiContractCall: the outputs total ${totalOut} satoshis but the inputs hold ${totalIn}`,
+    );
+  }
 
   const unlocks: string[] = [];
   const preimages: string[] = [];
@@ -343,6 +355,14 @@ function checkDeclaredChange(
   return lastIsChangeToPKH;
 }
 
+/** Arg indices of the preimages the SDK supplies; undefined = all of them. */
+function nullPreimages(
+  inp: MultiContractCallInput, userParams: ReadonlyArray<{ type: string }>, isStateful: boolean,
+): number[] | undefined {
+  if (isStateful) return undefined;
+  return userParams.flatMap((p, a) => (p.type === 'SigHashPreimage' && inp.args[a] === null ? [a] : []));
+}
+
 async function unlockForInput(
   skeleton: BsvTransaction,
   inputIndex: number,
@@ -368,19 +388,20 @@ async function unlockForInput(
   // signature is derived on-chain from the preimage, so only the preimage is
   // pushed (buildStatefulPrefix pushes no signature).
   const { preimageHex } = inp.contract.computeOpPushTxPreimageWithCodeSep(
-    skeleton, inputIndex, utxo.script, utxo.satoshis, methodIndex,
+    skeleton, inputIndex, utxo.script, utxo.satoshis, methodIndex, nullPreimages(inp, userParams, isStateful),
   );
 
-  // Resolve user args; sign null Sig params over the trimmed subscript.
+  // Resolve user args; sign null Sig params over the part they are checked against.
+  const sigIndices = userParams.flatMap((p, a) => (p.type === 'Sig' && inp.args[a] === null ? [a] : []));
   let argsHex = '';
   for (let a = 0; a < userParams.length; a++) {
     let value = inp.args[a];
-    if (userParams[a]!.type === 'Sig' && value === null) {
+    if (sigIndices.includes(a)) {
       if (!inp.signer) {
         throw new Error(`${label}: arg ${a} is a null Sig but no \`signer\` was provided`);
       }
-      const trimmed = inp.contract.getSubscriptForSigning(utxo.script, methodIndex);
-      value = await inp.signer.sign(skeletonHex, inputIndex, trimmed, utxo.satoshis);
+      const subscript = inp.contract.getSubscriptForSigning(utxo.script, methodIndex, sigIndices, a);
+      value = await inp.signer.sign(skeletonHex, inputIndex, subscript, utxo.satoshis);
     }
     // N-411: a zero-mutable StatefulSmartContract's txPreimage is a user
     // arg (null); it resolves to the preimage computed above.
@@ -520,7 +541,8 @@ export function buildContractUnlockSkeleton(
     methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   } = resolveUnlockMethod(input, label);
   const scriptHex = (input.utxo ?? input.contract.getUtxo())?.script ?? input.contract.getLockingScript();
-  const subscriptLen = input.contract.getSubscriptForSigning(scriptHex, methodIndex).length / 2;
+  const subscriptLen = input.contract
+    .covenantSubscript(scriptHex, methodIndex, nullPreimages(input, userParams, isStateful)).length / 2;
   const varintLen = subscriptLen < 0xfd ? 1 : subscriptLen <= 0xffff ? 3 : 5;
   const preimagePlaceholder = '00'.repeat(156 + varintLen + subscriptLen);
 

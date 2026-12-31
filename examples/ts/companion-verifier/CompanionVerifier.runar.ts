@@ -21,13 +21,19 @@ import type { PubKey, Sig, ByteString, Sha256 } from 'runar-lang';
  *  1. PREVOUTS BINDING -- `allPrevouts` (unlock data) is bound to THIS tx:
  *     hash256(allPrevouts) === hashPrevouts(preimage).
  *  2. POSITIONAL CONVENTION -- this covenant is input 0; the companion is
- *     input 1; the companion UTXO is output 0 of its parent tx.
+ *     input 1; the companion UTXO is output 0 or 1 of its parent tx (`split`
+ *     puts the change in output 1).
  *  3. PARENT BINDING -- the supplied parent tx is bound by hash:
  *     hash256(parentTx) === txid in the companion's outpoint. Outpoint txids
  *     are in INTERNAL byte order -- the same order hash256 produces -- so the
  *     comparison is like-for-like, NO byte reversal (the classic footgun).
  *  4. STRUCTURAL WALK -- deterministic parse of the parent's bytes (bounded
- *     multi-input skip, 1..3 inputs) to output 0's locking script.
+ *     multi-input skip, 1..3 inputs, unlocking scripts of at most 65535 bytes)
+ *     to the companion output's locking script. A length read wrongly would put
+ *     the walk inside bytes the parent's spender chose, so every other length
+ *     encoding is refused.
+ *     A companion in output 1 also needs an output 0 with a script of 253 to
+ *     65535 bytes, as every AttributedToken script has.
  *  5. TEMPLATE IDENTITY -- hash256 of that script with the attribute slots
  *     EXCISED must equal the known template hash: the companion runs the
  *     expected contract's code, so a hand-built look-alike script fails.
@@ -135,14 +141,14 @@ class CompanionVerifier extends StatefulSmartContract {
     assert(substr(allPrevouts, 0n, 36n) === myOutpoint);
     const companionOutpoint = substr(allPrevouts, 36n, 36n);
     const companionTxid = substr(companionOutpoint, 0n, 32n);
-    // vout must be 0 (sign-safe read of 4-byte LE)
+    // vout must be 0 or 1 (sign-safe read of 4-byte LE)
     const companionVout = bin2num(cat(substr(companionOutpoint, 32n, 4n), this.pad00));
-    assert(companionVout === 0n);
+    assert(companionVout <= 1n);
 
     // -- 3. Bind the supplied parent tx by hash. Internal byte order both sides; no reversal. --
     assert(hash256(companionParentTx) === companionTxid);
 
-    // -- 4. Walk to output 0's locking script. --
+    // -- 4. Walk to the companion output's locking script. --
     // version(4) | inCount(varint) | inputs... | outCount(varint) | outputs... | locktime(4)
     // Bounded multi-input walk (1..3 inputs -- the general profile). inCount is
     // a 1-byte varint by construction: >3 rejects, and a 0xfd/0xfe/0xff marker
@@ -150,13 +156,19 @@ class CompanionVerifier extends StatefulSmartContract {
     const inCount = bin2num(cat(substr(companionParentTx, 4n, 1n), this.pad00));
     assert(inCount >= 1n);
     assert(inCount <= 3n);
-    // each input: outpoint(36) + scriptLen varint (1-byte only, sign-safe;
-    // P2PKH unlock ~107B) + script + sequence(4)
+    // each input: outpoint(36) + scriptLen varint + script + sequence(4).
+    // The varint is 1 byte, or 0xfd + LE16 for 253 to 65535 bytes (a covenant
+    // spend, which carries its preimage). 0xfe and 0xff are refused.
     let off = 5n;
     for (let i = 0n; i < 3n; i++) {
       if (i < inCount) {
-        const sl = bin2num(cat(substr(companionParentTx, off + 36n, 1n), this.pad00));
-        assert(sl < 253n);
+        let sl = bin2num(cat(substr(companionParentTx, off + 36n, 1n), this.pad00));
+        assert(sl <= 253n);
+        if (sl === 253n) {
+          sl = bin2num(cat(substr(companionParentTx, off + 37n, 2n), this.pad00));
+          assert(sl >= 253n);
+          off = off + 2n;
+        }
         off = off + 36n + 1n + sl + 4n;
       }
     }
@@ -170,13 +182,21 @@ class CompanionVerifier extends StatefulSmartContract {
       outCount = bin2num(cat(substr(companionParentTx, off + 1n, 2n), this.pad00));
       outHdr = 3n;
     }
-    assert(outCount >= 1n);
-    // output 0 = value(8) + scriptLen(varint) + script. Companion scripts are
+    assert(outCount > companionVout);
+    off = off + outHdr;
+    if (companionVout === 1n) {
+      // The companion is split's change output. Skip output 0, a token script.
+      const firstMarker = bin2num(cat(substr(companionParentTx, off + 8n, 1n), this.pad00));
+      assert(firstMarker === 253n);
+      const firstLen = bin2num(cat(substr(companionParentTx, off + 9n, 2n), this.pad00));
+      off = off + 11n + firstLen;
+    }
+    // output = value(8) + scriptLen(varint) + script. Companion scripts are
     // >252B -> the varint MUST be 0xfd + LE16 (also rejects short scripts like P2PKH).
-    const marker = bin2num(cat(substr(companionParentTx, off + outHdr + 8n, 1n), this.pad00));
+    const marker = bin2num(cat(substr(companionParentTx, off + 8n, 1n), this.pad00));
     assert(marker === 253n);
-    const scriptLen = bin2num(cat(substr(companionParentTx, off + outHdr + 9n, 2n), this.pad00));
-    const scriptStart = off + outHdr + 11n;
+    const scriptLen = bin2num(cat(substr(companionParentTx, off + 9n, 2n), this.pad00));
+    const scriptStart = off + 11n;
     assert(len(companionParentTx) >= scriptStart + scriptLen);
     const companionScript = substr(companionParentTx, scriptStart, scriptLen);
 

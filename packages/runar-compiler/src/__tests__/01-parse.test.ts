@@ -684,7 +684,7 @@ describe('Pass 1: Parse', () => {
       expect(typeof err.loc!.column).toBe('number');
     });
 
-    it('warns or errors on multiple variable declarations in one statement', () => {
+    it('refuses multiple variable declarations in one statement', () => {
       const source = `
         class C extends SmartContract {
           readonly x: bigint;
@@ -696,12 +696,10 @@ describe('Pass 1: Parse', () => {
         }
       `;
       const result = parse(source);
-      const diagnostics = result.errors;
-      expect(diagnostics.some(d => d.message.includes('multiple')
-        || d.message.includes('Multiple')
-        || d.message.includes('one variable')
-        || d.message.includes('single')
-      )).toBe(true);
+      const errors = result.errors.filter(e => e.severity === 'error');
+      expect(errors.map(e => e.message)).toEqual([
+        expect.stringContaining('Multiple variable declarations in a single statement are not supported (2 declared)'),
+      ]);
     });
 
     it('warns about == usage and maps it to ===', () => {

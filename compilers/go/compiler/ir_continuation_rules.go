@@ -33,6 +33,8 @@ func checkIRNoDroppedContinuation(program *ir.ANFProgram) error {
 			return errors.New(frontend.DroppedContinuationMessage(m.Name))
 		case frontend.VerdictDeadWrite:
 			return errors.New(frontend.DeadStateWriteMessage(m.Name))
+		case frontend.VerdictUnboundOutput:
+			return errors.New(frontend.UnboundOutputMessage(m.Name))
 		}
 	}
 	return nil
@@ -69,7 +71,18 @@ func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMeth
 	if !declares(method.Body, map[string]bool{}) {
 		return ""
 	}
+	if v := frontend.PathVerdict(irExits(method, privates, false)); v != "" {
+		return v
+	}
+	if frontend.PathsDropped(irExits(method, privates, true)) {
+		return frontend.VerdictUnboundOutput
+	}
+	return ""
+}
 
+// irExits is the set of exit states of an ANF method body. unbound: see
+// frontend's sourcePaths.unbound.
+func irExits(method *ir.ANFMethod, privates map[string]*ir.ANFMethod, unbound bool) map[int]bool {
 	exitsOf := map[string]map[int]bool{}
 	inProgress := map[string]bool{}
 	orAll := func(s map[int]bool, bits int) map[int]bool {
@@ -96,7 +109,13 @@ func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMeth
 			v := &bindings[i].Value
 			switch {
 			case v.Kind == "update_prop":
-				s = orAll(s, irPathW|irPathD)
+				if !unbound {
+					s = orAll(s, irPathW|irPathD)
+				}
+			case v.Kind == "add_raw_output" || v.Kind == "add_data_output":
+				if unbound {
+					s = orAll(s, irPathW|irPathD)
+				}
 			case v.Kind == "add_output":
 				out := map[int]bool{}
 				for x := range s {
@@ -141,7 +160,7 @@ func irContinuationVerdict(method *ir.ANFMethod, privates map[string]*ir.ANFMeth
 		}
 		return s
 	}
-	return frontend.PathVerdict(run(method.Body, map[int]bool{0: true}))
+	return run(method.Body, map[int]bool{0: true})
 }
 
 // Must match frontend's pathW / pathA / pathD (frontend.PathThen and

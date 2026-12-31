@@ -271,6 +271,30 @@ function encodePushBigInt(n: bigint): { hex: string; asm: string } {
   return { hex: encodePushBigIntHex(n), asm: `<${bytesToHex(numBytes)}>` };
 }
 
+/**
+ * Number of script opcodes in a raw byte span, a push with its data counting
+ * as one. This is the parse every script interpreter does, so it is what the
+ * source map's `opcodeIndex` has to agree with (F-0197). The span may be any
+ * bytes: a push whose length or data runs past the end of the span counts as
+ * one opcode and takes the rest of it.
+ */
+function countOpcodes(bytes: Uint8Array): number {
+  let count = 0;
+  for (let i = 0; i < bytes.length; count++) {
+    const op = bytes[i++]!;
+    if (op >= 0x01 && op <= 0x4b) {
+      i += op;
+      continue;
+    }
+    // OP_PUSHDATA1/2/4: a 1/2/4-byte little-endian length, then the data.
+    const lenBytes = op === 0x4c ? 1 : op === 0x4d ? 2 : op === 0x4e ? 4 : 0;
+    let len = 0;
+    for (let k = 0; k < lenBytes; k++) len += (bytes[i + k] ?? 0) * 256 ** k;
+    i += lenBytes + len;
+  }
+  return count;
+}
+
 // ---------------------------------------------------------------------------
 // Emit context — accumulates hex and ASM output
 // ---------------------------------------------------------------------------
@@ -442,7 +466,9 @@ class EmitContext {
    *
    * No re-encoding takes place — the bytes go out as supplied. ASM column
    * shows `<raw N bytes>` so the human-readable disassembly is honest about
-   * the opacity. Source-map gets a single entry for the whole span.
+   * the opacity. Source-map gets a single entry for the whole span, at its
+   * first opcode; the opcode index then moves past every opcode in the span
+   * (F-0197).
    *
    * Records a `RawScriptSpan` capturing the span's offset, length, and the
    * declared stack-effect arities so the static analyzer can treat the
@@ -458,7 +484,7 @@ class EmitContext {
     }
     this.appendHex(hex);
     this.appendAsm(`<raw ${bytes.length} bytes>`);
-    this.nextOpcodeIndex();
+    this.opcodeIndex += countOpcodes(bytes);
     this.rawScriptSpans.push({
       offset,
       length: bytes.length,

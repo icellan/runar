@@ -1,0 +1,8 @@
+error: a pattern compares with Rust's ==; use `if` with == in a contract
+  --> tests/compile_fail/native_contract_pattern.rs:10:17
+   |
+10 | /                 match self.count {
+11 | |                     5 => true,
+12 | |                     _ => false,
+13 | |                 }
+   | |_________________^

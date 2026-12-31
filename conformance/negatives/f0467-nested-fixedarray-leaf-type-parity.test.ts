@@ -23,11 +23,9 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // diagnostic sentence, so the rule follows the declared leaf type; the
 // controls NestCtl / NestCtlBytes (well-typed values) compile to one hex in
 // all seven tiers.
-// What it does NOT prove: nesting deeper than two levels (the Zig AST
-// records no leaf type there; it stays permissive, and three-level grids
-// diverge in Zig for other reasons, reported separately), or a nested grid
-// in a `.runar.java` source (the Zig Java parser records no nested length or
-// leaf; the Java surface has no working FixedArray spelling).
+// What it does NOT prove: nesting deeper than two levels
+// (f0210-deep-fixed-array-parity.test.ts), or a nested grid in a
+// `.runar.java` source (the Java surface has no working FixedArray spelling).
 //
 // Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
 // rebuilt from this source (CI pins Zig 0.16.0).

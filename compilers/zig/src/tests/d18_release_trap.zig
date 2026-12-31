@@ -147,11 +147,11 @@ test "D18: the IR loader refuses a write on the raw-output branch" {
     try refusedIr("src/tests/d18_write_on_raw_branch.ir.json", "write-on-raw-branch-sibling-add-output");
 }
 
-test "D18: the IR loader accepts terminal-branch-writes-nothing" {
+test "F-0163: the IR loader accepts a raw output beside an addOutput" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const ir = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/tests/d18_terminal_branch_writes_nothing.ir.json", a, .limited(1 << 20));
+    const ir = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/tests/f0163_raw_and_add_output.ir.json", a, .limited(1 << 20));
     _ = try json.parseANFProgram(a, ir);
 }
 
@@ -236,6 +236,42 @@ test "D27: the IR loader refuses a write after the last add_output" {
     defer arena.deinit();
     const want = try corpusText(arena.allocator(), "dropped-continuation-cases.json", "refuse_after_last", "write-after-add-output");
     try irRefusedWith("src/tests/d27_write_after_add_output.ir.json", want);
+}
+
+test "F-0163: every raw or data output that names no input is refused with the shared text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = try corpus(a, "dropped-continuation-cases.json");
+    var failed: usize = 0;
+    for ([_][]const u8{ "refuse_unbound_output", "refuse_unbound_output_explicit" }) |key| {
+        const cases = c.object.get(key).?.array.items;
+        try std.testing.expect(cases.len >= 13);
+        for (cases) |case| {
+            const fe = try frontend(a, str(case, "src"), str(case, "file"));
+            if (!contains(fe.errors, str(case, "error"))) {
+                std.debug.print("{s}: not refused\n", .{str(case, "name")});
+                failed += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+// A program with no hidden spent-outpoint field, and a SIGHASH_SINGLE method.
+test "F-0163: the IR loader refuses an explicit raw arm and a SINGLE raw output" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try irRefusedWith("src/tests/d18_terminal_branch_writes_nothing.ir.json", try corpusText(a, "dropped-continuation-cases.json", "refuse_unbound_output_explicit", "terminal-branch-writes-nothing"));
+    try irRefusedWith("src/tests/f0163_single_raw_output.ir.json", try corpusText(a, "dropped-continuation-cases.json", "refuse_unbound_output", "single-sighash-raw-output"));
+}
+
+test "F-0163: the IR loader refuses a raw arm beside an add_output arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const want = try corpusText(arena.allocator(), "dropped-continuation-cases.json", "refuse_unbound_output", "raw-arm-beside-add-output-arm");
+    try irRefusedWith("src/tests/f0163_raw_arm_beside_add_output_arm.ir.json", want);
 }
 
 test "D26: every locktime refuse shape is refused with the shared text" {

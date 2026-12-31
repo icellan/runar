@@ -15,8 +15,10 @@ fn test_compile() {
     .unwrap();
 }
 
-#[path = "RawOutputTest.runar.rs"]
-mod contract;
+runar::native_contract! {
+    #[path = "RawOutputTest.runar.rs"]
+    mod contract;
+}
 
 #[test]
 fn native_add_output_methods_compile_and_run() {

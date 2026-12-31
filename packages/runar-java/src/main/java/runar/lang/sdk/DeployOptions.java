@@ -16,16 +16,15 @@ public final class DeployOptions {
 
     /**
      * P2PKH change address for the funding surplus. {@code null} → the
-     * deploy signer's own address.
+     * deploy signer's own address. Required when {@link #fundingSigner} is set.
      */
     public final String changeAddress;
 
     /**
-     * Signer for the P2PKH funding inputs (issue #134). When the funding
-     * UTXOs are owned by a different key than the connected deploy signer,
-     * set this so the funding inputs are signed by their real owner. The
-     * funding-UTXO lookup still uses the deploy signer's address (mirroring
-     * the TS SDK). {@code null} → the deploy signer (zero behaviour change).
+     * The signer whose coins fund the deploy (issue #134). The SDK looks up the
+     * funding UTXOs at this signer's address and signs those inputs with it.
+     * {@link #changeAddress} is then required: the SDK does not guess who gets
+     * the change (F-0072). {@code null} → the deploy signer.
      */
     public final Signer fundingSigner;
 

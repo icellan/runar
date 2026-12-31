@@ -1138,11 +1138,19 @@ fn eval_value(
     let result = match kind {
         "load_param" => {
             let name = str_field(value, "name");
+            // F-0202: a private helper's parameter slot holds the caller's
+            // stack item, so its raw bytes (seeded under the param name by the
+            // `method_call` arm) follow the load. A public method's params have
+            // no entry: this clears.
+            alias_script_bytes(script_bytes, &name, binding_name);
             env.get(&name).cloned().unwrap_or(Val::Undefined)
         }
 
         "load_prop" => {
             let name = str_field(value, "name");
+            // F-0488: the property slot keeps the exact bytes `update_prop`
+            // left there.
+            alias_script_bytes(script_bytes, &name, binding_name);
             env.get(&name).cloned().unwrap_or(Val::Undefined)
         }
 
@@ -1514,18 +1522,39 @@ fn eval_value(
                 if let Some(v) = env.get("txPreimage") {
                     child_env.insert("txPreimage".to_string(), v.clone());
                 }
-                // Map params to args
+                // Map params to args. F-0202: a private method has its own
+                // binding-name scope, so it gets its own side map, never the
+                // caller's; the raw stack bytes of each argument cross the
+                // boundary under the parameter's name.
+                // F-0488: so do the bytes of each property, in both directions.
+                let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+                copy_property_script_bytes(anf, script_bytes, &mut child_script_bytes);
                 for (i, param) in method.params.iter().enumerate() {
                     if let Some(arg_val) = call_args.get(i) {
                         child_env.insert(param.name.clone(), arg_val.clone());
                     }
+                    match arg_names.get(i).and_then(|n| script_bytes.get(n)) {
+                        Some(raw) => {
+                            child_script_bytes.insert(param.name.clone(), raw.clone());
+                        }
+                        None => {
+                            child_script_bytes.remove(&param.name);
+                        }
+                    }
                 }
-                // A private method has its own binding-name scope, so its
-                // byte-array-op results get a fresh side map (mirrors the TS
-                // reference, which calls evalBindings with a default `{}`).
-                let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
                 eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code)?;
+                // The call's value IS the helper's last binding: carry its raw
+                // bytes out, or clear a stale entry under this binding's name.
+                match method.body.last().and_then(|b| child_script_bytes.get(&b.name).cloned()) {
+                    Some(raw) => {
+                        script_bytes.insert(binding_name.to_string(), raw);
+                    }
+                    None => {
+                        script_bytes.remove(binding_name);
+                    }
+                }
                 // Copy property updates back to caller env
+                copy_property_script_bytes(anf, &child_script_bytes, script_bytes);
                 for prop in &anf.properties {
                     if let Some(v) = child_env.get(&prop.name) {
                         env.insert(prop.name.clone(), v.clone());
@@ -1669,6 +1698,9 @@ fn eval_value(
             let val_name = str_field(value, "value");
             let new_val = env.get(&val_name).cloned().unwrap_or(Val::Undefined);
             env.insert(name.clone(), new_val.clone());
+            // F-0488: the script renames the value's slot to the property; no
+            // re-encoding happens until the state is serialized at the end.
+            alias_script_bytes(script_bytes, &val_name, &name);
             state_delta.insert(name, new_val);
             Val::Undefined
         }
@@ -1860,6 +1892,7 @@ fn builtin_is_modelled(func: &str) -> bool {
             | "sha256" | "hash256" | "hash160" | "ripemd160"
             | "assert"
             | "num2bin" | "int2str" | "bin2num" | "pack" | "unpack" | "cat" | "substr" | "reverseBytes" | "len"
+            | "__array_access"
             | "left" | "right" | "split"
             | "abs" | "min" | "max" | "within" | "safediv" | "safemod" | "clamp" | "sign"
             | "pow" | "sqrt" | "gcd" | "divmod" | "log2" | "bool" | "mulDiv" | "percentOf"
@@ -1969,7 +2002,7 @@ fn verify_wots_val(args: &[Val]) -> Result<Val, String> {
 }
 
 /// Minimal Script-number encoding of an arbitrary-width integer.
-fn encode_script_num_big(n: &num_bigint::BigInt) -> Vec<u8> {
+pub(crate) fn encode_script_num_big(n: &num_bigint::BigInt) -> Vec<u8> {
     let mut out = n.magnitude().to_bytes_le();
     if out == [0u8] || out.is_empty() {
         return Vec::new();
@@ -2032,8 +2065,9 @@ fn decode_script_num(bytes: &[u8]) -> i64 {
 /// value and disagrees with the deployed script (NEW-006: `2 << 8` is a 1-byte
 /// `0x00` on the stack but `[]` when re-minimized from `0`).
 ///
-/// Mirrors `05-stack-lower.ts`, which carries its `rawSlots` marker across the
-/// same constructs, and the TS SDK interpreter's `aliasScriptBytes`.
+/// The same holds for `update_prop` and `load_prop` (F-0488): `05-stack-lower.ts`
+/// renames or copies the stack slot in every one of these cases and never emits
+/// an `OP_BIN2NUM`. Mirrors the TS SDK interpreter's `aliasScriptBytes`.
 ///
 /// CLEARS when the source has no entry: the alias target is a freshly pushed,
 /// minimal value, so a stale entry left by an earlier binding of the SAME name
@@ -2049,9 +2083,28 @@ fn alias_script_bytes(script_bytes: &mut HashMap<String, Vec<u8>>, from: &str, t
     }
 }
 
+/// Copy (or clear) the raw stack bytes of every property across a helper-call
+/// boundary.
+fn copy_property_script_bytes(
+    anf: &ANFProgram,
+    from: &HashMap<String, Vec<u8>>,
+    to: &mut HashMap<String, Vec<u8>>,
+) {
+    for prop in &anf.properties {
+        match from.get(&prop.name) {
+            Some(bytes) => {
+                to.insert(prop.name.clone(), bytes.clone());
+            }
+            None => {
+                to.remove(&prop.name);
+            }
+        }
+    }
+}
+
 /// OP_AND / OP_OR / OP_XOR on raw stack bytes. `Err` (carrying the same message
 /// the deployed opcode fails with) on a length mismatch.
-fn script_num_bitwise_bytes(op: &str, av: &[u8], bv: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn script_num_bitwise_bytes(op: &str, av: &[u8], bv: &[u8]) -> Result<Vec<u8>, String> {
     if av.len() != bv.len() {
         let name = match op {
             "&" => "OP_AND",
@@ -2072,7 +2125,7 @@ fn script_num_bitwise_bytes(op: &str, av: &[u8], bv: &[u8]) -> Result<Vec<u8>, S
 }
 
 /// OP_INVERT: flip every bit of the operand's raw stack bytes (length-preserving).
-fn script_num_invert_bytes(av: &[u8]) -> Vec<u8> {
+pub(crate) fn script_num_invert_bytes(av: &[u8]) -> Vec<u8> {
     av.iter().map(|b| !b).collect()
 }
 
@@ -2081,7 +2134,7 @@ fn script_num_invert_bytes(av: &[u8]) -> Vec<u8> {
 /// numeric shift count (read as a number on-chain, so only `val`'s bytes are
 /// length-significant). `Err` on a negative shift. Uses `BigUint` so the shift
 /// math is exact for the full script-number range (matches the TS BigInt ref).
-fn script_num_shift_bytes(op: &str, val: &[u8], shift: i64) -> Result<Vec<u8>, String> {
+pub(crate) fn script_num_shift_bytes(op: &str, val: &[u8], shift: i64) -> Result<Vec<u8>, String> {
     if shift < 0 {
         return Err(if op == "<<" {
             "OP_LSHIFT: negative shift".to_string()
@@ -2190,8 +2243,9 @@ fn eval_bin_op(op: &str, left: &Val, right: &Val, result_type: &str) -> Result<V
         let rh = right.as_hex();
         return Ok(match op {
             "+" => Val::Bytes(format!("{}{}", lh, rh)),
-            "==" | "===" => Val::Bool(lh == rh),
-            "!=" | "!==" => Val::Bool(lh != rh),
+            // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+            "==" | "===" => Val::Bool(lh.eq_ignore_ascii_case(&rh)),
+            "!=" | "!==" => Val::Bool(!lh.eq_ignore_ascii_case(&rh)),
             // D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings are byte-wise
             // over equal-length operands and abort on a length mismatch. This
             // used to return "", a value the script never produces.
@@ -2332,6 +2386,13 @@ fn sha256_finalize_val(args: &[Val]) -> Result<Val, String> {
     }
     let bit_len_u64 = u64::try_from(&bit_len)
         .map_err(|_| format!("sha256Finalize: msgBitLen must be in [0, 2^64), got {}", bit_len))?;
+    // F-0389: 512*k + 8*len(remaining), k >= 0.
+    if !matches!(bit_len_u64.checked_sub(remaining.len() as u64 * 8), Some(d) if d % 512 == 0) {
+        return Err(format!(
+            "sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got {}",
+            bit_len
+        ));
+    }
     let blocks = if remaining.len() + 1 + 8 <= 64 { 1 } else { 2 };
     let mut padded = vec![0u8; blocks * 64];
     padded[..remaining.len()].copy_from_slice(&remaining);
@@ -2481,6 +2542,12 @@ fn split_builtin_aborts(func: &str, args: &[Val]) -> bool {
             let length = args.get(2).map(|v| v.to_i64()).unwrap_or(0);
             start < 0 || length < 0 || (start + length) * 2 > hex.len() as i64
         }
+        // F-1420: `data[i]` needs a byte AT `i`, so the length itself is out.
+        "__array_access" => {
+            let hex = args.first().map(|v| v.as_hex()).unwrap_or_default();
+            let index = args.get(1).map(|v| v.to_i64()).unwrap_or(-1);
+            index < 0 || index >= (hex.len() / 2) as i64
+        }
         _ => false,
     }
 }
@@ -2562,6 +2629,13 @@ fn eval_call(
             let start = args.get(1).map(|v| v.to_i64()).unwrap_or(0) as usize;
             let len = args.get(2).map(|v| v.to_i64()).unwrap_or(0) as usize;
             Val::Bytes(hex[start * 2..start * 2 + len * 2].to_string())
+        }
+        // F-1420: `data[i]`, the unsigned value of one byte. Bounds already
+        // verified by `split_builtin_aborts` above.
+        "__array_access" => {
+            let hex = args.first().map(|v| v.as_hex()).unwrap_or_default();
+            let at = args.get(1).map(|v| v.to_i64()).unwrap_or(0) as usize * 2;
+            i64::from_str_radix(&hex[at..at + 2], 16).map_or(Val::Undefined, Val::Int)
         }
         "reverseBytes" => {
             let hex = args.first().map(|v| v.as_hex()).unwrap_or_default();
@@ -3274,6 +3348,41 @@ mod tests {
     // ops act on the operands' minimal script-number bytes, NOT their numeric
     // value. AND/OR/XOR abort on length mismatch; shifts abort on a negative
     // count. Mirrors packages/runar-testing vm/utils scriptNumber* helpers.
+    /// F-0199: the byte-op helpers against the shared table of native integer
+    /// operators, which was derived on @bsv/sdk Spend and cross-checked on
+    /// go-sdk. Proves every single byte-op row whose operands fit i64.
+    #[test]
+    fn f0199_byte_ops_match_the_shared_script_table() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../runar-zig/src/fixtures/f0199-native-operators-onchain.json"
+        ))
+        .unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut checked = 0;
+        for row in doc["rows"].as_array().unwrap() {
+            let rpn: Vec<&str> = row["rpn"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+            let (op, args) = rpn.split_last().unwrap();
+            let Ok(args) = args.iter().map(|t| t.parse::<i64>()).collect::<Result<Vec<_>, _>>() else {
+                continue;
+            };
+            let a = encode_script_num(args[0]);
+            let got = match *op {
+                "not" => Ok(script_num_invert_bytes(&a)),
+                "shl" => script_num_shift_bytes("<<", &a, args[1]),
+                "shr" => script_num_shift_bytes(">>", &a, args[1]),
+                "and" => script_num_bitwise_bytes("&", &a, &encode_script_num(args[1])),
+                "or" => script_num_bitwise_bytes("|", &a, &encode_script_num(args[1])),
+                "xor" => script_num_bitwise_bytes("^", &a, &encode_script_num(args[1])),
+                _ => continue,
+            }
+            .map_or("abort".to_string(), |b| b.iter().map(|x| format!("{x:02x}")).collect());
+            assert_eq!(got, row["bytes"].as_str().unwrap(), "{rpn:?}");
+            checked += 1;
+        }
+        assert!(checked > 80, "only {checked} rows");
+    }
+
     #[test]
     fn test_bitwise_shift_byte_array_semantics() {
         fn bin(op: &str, a: i64, b: i64) -> Result<i64, ()> {

@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Test;
  *   <li>maxFundingInputs: more funding inputs than the cap is a refusal, not a
  *       silent sweep.</li>
  *   <li>fundingSigner: the P2PKH funding input is signed by it (its pubkey is
- *       pushed); the method signer still funds the lookup and gets the change.</li>
+ *       pushed), its coins fund the call and changeAddress is required (F-0072).</li>
  * </ul>
  *
  * <p>Proves: each option reaches the stateless tx, in call() and in
@@ -200,8 +200,10 @@ class N418StatelessCallOptionsTest {
     void fundingSignerSignsTheFundingInput() throws Exception {
         LocalSigner other = new LocalSigner(OTHER_PRIV);
         Fixture f = fresh(ScriptUtils.buildP2PKHScript(other.address()));
+        f.provider().addUtxo(other.address(), f.funding());
         RunarContract.CallOutcome out = f.contract().callWithOptions("peek", peekArgs(),
-            new CallOptions(null, null, null).withFundingSigner(other), f.provider(), f.signer());
+            new CallOptions(null, null, null).withFundingSigner(other).withChangeAddress(other.address()),
+            f.provider(), f.signer());
         RawTx tx = RawTxParser.parse(out.rawTxHex());
         String fundScriptSig = tx.inputs.get(1).scriptSigHex;
         assertTrue(fundScriptSig.endsWith(ScriptUtils.encodePushData(ScriptUtils.bytesToHex(other.pubKey()))),

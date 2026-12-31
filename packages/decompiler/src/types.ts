@@ -81,6 +81,13 @@ export interface DecompileResult {
   diff?: VerifyDiff;
   /** Which recovery layer produced this candidate. */
   recoveryPath: RecoveryPath;
+  /**
+   * Byte offsets of `OP_0`s that `source` shows as a literal zero (or `false`)
+   * but that may be constructor placeholders. Set only when the caller gave no
+   * `constructorSlots`: `ok` proves byte identity, and a placeholder has the
+   * same byte as a zero, so it cannot rule this out.
+   */
+  ambiguousPlaceholderOffsets?: number[];
 }
 
 export type VerifyResult =

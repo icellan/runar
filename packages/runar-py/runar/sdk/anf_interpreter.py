@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from runar._ripemd160 import ripemd160_digest
 
@@ -764,7 +764,10 @@ def _run_method(
         if name in current_state:
             env[name] = current_state[name]
         elif prop.get('initialValue') is not None:
-            env[name] = prop['initialValue']
+            # F-0290: an integer is written as "<n>n", as in load_const below.
+            # Kept as a string it took the ByteString arm of a binary operator.
+            init = prop['initialValue']
+            env[name] = int(init[:-1]) if isinstance(init, str) and _BIGINT_RE.match(init) else init
         elif name in ctor_idx and ctor_idx[name] < len(constructor_args):
             env[name] = constructor_args[ctor_idx[name]]
 
@@ -849,7 +852,8 @@ def _eval_bindings(
     # non-minimal) length of a prior op's result instead of re-minimising its
     # numeric value. ``env`` stays pure (decoded ints) so state serialization
     # is unaffected. Threaded through nested if/loop branches (shared map);
-    # private-method bodies get a fresh map (see ``_eval_method_call``).
+    # private-method bodies get their own map, seeded with their arguments'
+    # bytes (see ``_eval_method_call``).
     script_bytes: Optional[Dict[str, bytes]] = None,
     # Source-ordered state-class outputs (state continuation + raw), finding G1.
     # Threaded through every recursive walk site alongside ``raw_outputs``.
@@ -988,9 +992,16 @@ def _eval_value(
             if pname in env:
                 return env[pname]
             raise WitnessBytesMissingError(pname)
+        # F-0202: a private helper's parameter slot holds the caller's stack
+        # item, so its raw bytes (seeded under the param name by
+        # ``_eval_method_call``) follow the load. A public method's params have
+        # no entry: this clears.
+        _alias_script_bytes(script_bytes, pname, binding_name)
         return env.get(pname)
 
     if kind == 'load_prop':
+        # F-0488: the property slot keeps the exact bytes update_prop left there.
+        _alias_script_bytes(script_bytes, value['name'], binding_name)
         return env.get(value['name'])
 
     if kind == 'load_const':
@@ -1139,6 +1150,8 @@ def _eval_value(
             intent=intent, state_outputs=state_outputs,
             continuation_taint=continuation_taint,
             ordered_outputs=ordered_outputs,
+            arg_names=value.get('args', []), binding_name=binding_name,
+            caller_script_bytes=script_bytes,
         )
 
     if kind == 'if':
@@ -1231,6 +1244,9 @@ def _eval_value(
         new_val = env.get(value['value'])
         env[value['name']] = new_val
         state_delta[value['name']] = new_val
+        # F-0488: the script renames the value's slot to the property; no
+        # re-encoding happens until the state is serialized at the end.
+        _alias_script_bytes(script_bytes, value['value'], value['name'])
         return None
 
     # add_output -- process stateValues to update mutable properties and
@@ -1430,10 +1446,11 @@ def _truncate_mod(a: int, b: int) -> int:
 def _eval_bytes_bin_op(op: str, left: str, right: str) -> Any:
     if op == '+':  # cat
         return left + right
+    # F-0626: OP_EQUAL compares bytes, so hex case must not matter.
     if op in ('==', '==='):
-        return left == right
+        return left.lower() == right.lower()
     if op in ('!=', '!=='):
-        return left != right
+        return left.lower() != right.lower()
     # D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and the
     # script aborts when the operands differ in length. This used to return
     # '' (an invented value the covenant refuses).
@@ -1500,7 +1517,7 @@ def _sha256_compress(state_hex: Any, block_hex: Any) -> str:
 def _sha256_finalize(state_hex: Any, remaining_hex: Any, msg_bit_len: Any) -> str:
     """sha256Finalize as the compiled script computes it, refusing exactly what
     the script refuses (F-114 state size, F-142 remaining length, GK-BUG-013
-    msgBitLen domain) with the diagnostics every tier shares."""
+    and F-0389 msgBitLen) with the diagnostics every tier shares."""
     from runar.builtins import sha256_compress
 
     state = bytes.fromhex(str(state_hex or ''))
@@ -1513,6 +1530,11 @@ def _sha256_finalize(state_hex: Any, remaining_hex: Any, msg_bit_len: Any) -> st
         raise ValueError(f'sha256Finalize: remaining must be 0-119 bytes, got {len(remaining)}')
     if not 0 <= msg_bit_len < 1 << 64:
         raise ValueError(f'sha256Finalize: msgBitLen must be in [0, 2^64), got {msg_bit_len}')
+    excess = msg_bit_len - 8 * len(remaining)
+    if excess < 0 or excess % 512 != 0:
+        raise ValueError(
+            f'sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512, got {msg_bit_len}'
+        )
     blocks = 1 if len(remaining) + 1 + 8 <= 64 else 2
     padded = (remaining + b'\x80').ljust(blocks * 64 - 8, b'\x00') + msg_bit_len.to_bytes(8, 'big')
     out = state
@@ -1622,6 +1644,15 @@ def _eval_call(
                 f'substr: start {start}, length {length} is outside a {len(hex_str) // 2}-byte value'
             )
         return hex_str[start * 2:(start + length) * 2]
+    # F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+    # script fails when there is no byte at `i`; it does not wrap or clamp.
+    if func == '__array_access':
+        hex_str = str(args[0] or '')
+        index = _to_int(args[1])
+        size = len(hex_str) // 2
+        if not 0 <= index < size:
+            raise ValueError(f'index {index} is outside a ByteString of {size} bytes')
+        return int(hex_str[index * 2:index * 2 + 2], 16)
     if func == 'reverseBytes':
         hex_str = str(args[0] or '')
         # D12: the compiled script reverses only the first 520 bytes, so a
@@ -1724,11 +1755,14 @@ def _eval_call(
         return x
     if func == 'gcd':
         a, b = abs(_to_int(args[0])), abs(_to_int(args[1]))
-        # The script unrolls exactly 256 Euclid steps (N-030).
+        # The script unrolls exactly 256 Euclid steps and aborts when they do
+        # not reach a zero remainder (N-030, F-0049).
         for _ in range(256):
             if not b:
                 break
             a, b = b, a % b
+        if b:
+            raise ValueError('gcd: operands need more than 256 Euclid rounds')
         return a
     if func == 'divmod':
         return _abort_div(_to_int(args[0]), _to_int(args[1]), 'divmod')
@@ -1838,11 +1872,16 @@ def _eval_method_call(
     state_outputs: Optional[List[dict]] = None,
     continuation_taint: Optional[set] = None,
     ordered_outputs: Optional[List[dict]] = None,
+    arg_names: Sequence[str] = (),
+    binding_name: str = '',
+    caller_script_bytes: Optional[Dict[str, bytes]] = None,
 ) -> Any:
     if data_outputs is None:
         data_outputs = []
     if raw_outputs is None:
         raw_outputs = []
+    if caller_script_bytes is None:
+        caller_script_bytes = {}
     # Look up private method in ANF IR
     if anf and method:
         for m in anf.get('methods', []):
@@ -1861,25 +1900,50 @@ def _eval_method_call(
                     # (ports #172).
                     if 'txPreimage' in caller_env:
                         new_env['txPreimage'] = caller_env['txPreimage']
-                # Map method params to passed args
+                # Map method params to passed args. F-0202: the helper has its
+                # own binding-name scope, so it gets its own side map, never
+                # the caller's; the raw stack bytes of each argument cross the
+                # boundary under the parameter's name.
+                # F-0488: so do the bytes of each property, in both directions.
+                method_script_bytes: Dict[str, bytes] = {}
+                for prop in anf.get('properties', []):
+                    if prop['name'] in caller_script_bytes:
+                        method_script_bytes[prop['name']] = caller_script_bytes[prop['name']]
                 params = m.get('params', [])
                 for i, param in enumerate(params):
                     if i < len(args):
                         new_env[param['name']] = args[i]
+                    if i < len(arg_names) and arg_names[i] in caller_script_bytes:
+                        method_script_bytes[param['name']] = caller_script_bytes[arg_names[i]]
+                    else:
+                        method_script_bytes.pop(param['name'], None)
                 # Evaluate method body (strict mode propagates into the callee)
                 body = m.get('body', [])
                 child_delta: Dict[str, Any] = {}
                 _eval_bindings(
                     body, new_env, child_delta, data_outputs, raw_outputs,
                     anf, strict, intent, state_outputs, continuation_taint,
+                    script_bytes=method_script_bytes,
                     ordered_outputs=ordered_outputs,
                 )
+                # The call's value IS the helper's last binding: carry its raw
+                # bytes out, or clear a stale entry under this binding's name.
+                returned = method_script_bytes.get(body[-1]['name']) if body else None
+                if returned is not None:
+                    caller_script_bytes[binding_name] = returned
+                else:
+                    caller_script_bytes.pop(binding_name, None)
                 # Propagate state delta back
                 if state_delta is not None:
                     state_delta.update(child_delta)
                 if caller_env is not None:
                     for k, v in child_delta.items():
                         caller_env[k] = v
+                for k in child_delta:
+                    if k in method_script_bytes:
+                        caller_script_bytes[k] = method_script_bytes[k]
+                    else:
+                        caller_script_bytes.pop(k, None)
                 # Return last binding's value
                 if body:
                     return new_env.get(body[-1]['name'])
@@ -2194,9 +2258,9 @@ def _alias_script_bytes(script_bytes: Dict[str, bytes], frm: str, to: str) -> No
     and disagrees with the deployed script (NEW-006: ``2 << 8`` is a 1-byte
     ``0x00`` on the stack but ``b''`` when re-minimised from ``0``).
 
-    Mirrors ``compilers/python/runar_compiler/codegen/stack.py`` (and the TS
-    ``05-stack-lower.ts``), which carries its raw-slot marker across the same
-    constructs.
+    The same holds for ``update_prop`` and ``load_prop`` (F-0488):
+    ``compilers/python/runar_compiler/codegen/stack.py`` renames or copies the
+    stack slot in every one of these cases and never emits an ``OP_BIN2NUM``.
 
     CLEARS when the source has no entry: the alias target is then a freshly
     pushed, minimal value, so a stale entry left by an earlier binding of the

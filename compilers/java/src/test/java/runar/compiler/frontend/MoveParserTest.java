@@ -283,7 +283,7 @@ class MoveParserTest {
         String src = """
             module Demo {
                 public fun go(contract: &Demo, a: u64, b: u64) {
-                    assert_eq!(a, b, 0);
+                    assert_eq!(a, b);
                 }
             }
             """;

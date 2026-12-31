@@ -113,7 +113,7 @@ RSpec.describe 'Merkle proof verification' do # rubocop:disable RSpec/DescribeCl
 
   it 'rejects wrong leaf on-chain' do
     tree = build_test_tree
-    proof, _leaf = get_proof(tree, 0)
+    proof, leaf = get_proof(tree, 0)
     wrong_leaf = sha256_hex('ff')
 
     artifact = compile_source_merkle(MERKLE_SHA256_SOURCE, 'MerkleSha256Test.runar.ts')
@@ -125,8 +125,8 @@ RSpec.describe 'Merkle proof verification' do # rubocop:disable RSpec/DescribeCl
 
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
-      contract.call('verify', [wrong_leaf, proof, 0], provider, wallet[:signer])
+    expect_only_change_rejected(provider, bad: wrong_leaf, good: leaf) do |leaf_hex|
+      contract.call('verify', [leaf_hex, proof, 0], provider, wallet[:signer])
     end
   end
 end

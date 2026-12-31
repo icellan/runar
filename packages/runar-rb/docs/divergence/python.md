@@ -44,7 +44,6 @@ lacks:
 | `safe_div` | `safediv` | Missing | Would produce `safeDiv` via generic camelCase |
 | `safe_mod` | `safemod` | Missing | Would produce `safeMod` via generic camelCase |
 | `div_mod` | `divmod` | Missing | Would produce `divMod` instead of `divmod` |
-| `extract_nsequence` | `extractNSequence` | Missing | Would produce `extractNsequence` (wrong case) |
 
 The Python compiler's own parser (`parser_python.py`) includes these mappings. The
 asymmetry is only in the TS compiler's Python parser.
@@ -68,7 +67,7 @@ not affect Ruby.
 
 **Status:** The TS Python parser uses `snakeToCamel` for method calls in postfix
 position (e.g., `obj.method()`), while the TS Ruby parser uses the full
-`mapBuiltinName` table. This means special-case names like `extract_nsequence` would
+`mapBuiltinName` table. This means special-case names like `safe_div` would
 be incorrectly converted when called as methods in Python.
 
 Low practical impact — most builtins are called as free functions, not method chains.

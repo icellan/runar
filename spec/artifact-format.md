@@ -41,6 +41,8 @@ When the Rúnar compiler processes a `.ts` source file, it produces a `.json` ar
     "rawScriptSpans": [ ... ],
     "unsoundPrimitives": [ ... ],
     "pqPubKeyParams": [ ... ],
+    "scriptCodeParams": [ ... ],
+    "scriptCodePaths": [ ... ],
     "buildTimestamp": "string"
 }
 ```
@@ -108,6 +110,14 @@ When the Rúnar compiler processes a `.ts` source file, it produces a `.json` ar
 }
 ```
 
+Method entries may carry these optional fields (full definitions in `abi.md` §4.2):
+
+| Field | Type | Description |
+|---|---|---|
+| `isTerminal` | `boolean` | Stateful method that builds no continuation. Absent means false |
+| `usesCodePart` | `boolean` | The unlocking script must supply `_codePart`. Absent means false |
+| `sigHashType` | `number` | Non-default BIP-143 sighash byte for the preimage. Absent means `0x41` |
+
 ### 3.5 `script`
 
 - **Type**: `string` (hexadecimal)
@@ -158,7 +168,7 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, t
 
 | Field | Type | Description |
 |---|---|---|
-| `opcodeIndex` | `number` | Index of the opcode in the compiled script |
+| `opcodeIndex` | `number` | 0-based index of the opcode in the compiled script, a push with its data counting as one. Every opcode of `script` counts, also those in a `rawScriptSpans` range (section 3.17) and those in a branch that is not taken. A raw span has at most one mapping, at its first opcode |
 | `sourceFile` | `string` | Source file name |
 | `line` | `number` | 1-based line number in source |
 | `column` | `number` | 0-based column in source |
@@ -201,6 +211,13 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, t
 | `index` | `number` | Declaration position of the property among ALL contract properties (after `FixedArray` expansion), initialized and readonly properties included. Use it only to order state fields: it is monotonic but neither 0-based-contiguous nor a constructor-argument position |
 | `ctorParamIndex` | `number` (optional) | Position in `abi.constructor.params` of the constructor argument that seeds this field at deploy, i.e. its position among the properties that have no `initialValue`, the expanded leaves of one `FixedArray` counted once (for any source-compiled contract this is also the position `constructorSlots[].paramIndex` uses, since no constructor parameter can be a `FixedArray`). Present exactly when `initialValue` is absent. SDKs seed the field from `constructorArgs[ctorParamIndex]` and refuse a field that carries neither `initialValue` nor `ctorParamIndex` (an artifact that predates the field must be recompiled) |
 | `initialValue` | (optional) | Compile-time default of an initialized property; the field is not a constructor argument |
+| `encoding` | `string` (optional) | Wire form of the field: `num2bin-le8` (bigint, 8 bytes little-endian sign-magnitude), `bool1` (1 byte), `raw` (fixed-size byte types, no framing) or `pushdata` (variable length, push-data framed) |
+| `byteLength` | `number` (optional) | Serialized length. Omitted for `pushdata` fields. For a `FixedArray` field, the total over its leaves |
+| `byteOffset` | `number` (optional) | Offset from the byte after `OP_RETURN`. Omitted when any preceding field is variable-length |
+| `tailOffset` | `number` (optional) | Negative offset from the end of the locking script. Omitted when this or any following field is variable-length |
+| `fixedArray` | `object` (optional) | On a regrouped `FixedArray` field: `elementType`, `length` and the `syntheticNames` of its scalar leaves |
+
+The four layout descriptors (`encoding`, `byteLength`, `byteOffset`, `tailOffset`) are additive and are emitted by the TypeScript compiler only. Do not require them: an artifact from any other compiler omits them. `annotateStateFieldLayout` in `runar-ir-schema` computes them from `type`, `index` and, for a `FixedArray` field, `fixedArray.syntheticNames`.
 
 For stateless contracts (no mutable properties), this field is omitted.
 
@@ -243,8 +260,15 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 ### 3.13 `templateDigest`
 
 - **Type**: `TemplateDigest`
-- **Required**: No (present whenever `constructorSlots` is)
-- **Description**: The recipe for recomputing the slot-excised template identity hash — the digest of the locking script with every constructor-argument slot removed. Two deployments of the same contract with different constructor arguments share a template digest; this is what lets a verifier recognise the contract behind an on-chain script.
+- **Required**: No (emitted by the TypeScript compiler only, whenever it emits `constructorSlots`)
+- **Description**: The recipe for recomputing the slot-excised template identity hash — the digest of the code part with every constructor slot's value bytes removed. Two deployments share a digest only when their arguments also have the same push headers, so values of different lengths give different digests. This is what lets a verifier recognise the contract behind an on-chain script.
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `"hash256-excised-slots"` | `hash256` (double SHA-256) over the resolved code part (the template with constructor args, codeSepIndex values and `codePartLenSlots` lengths filled in; no state section) with each constructor slot's VALUE bytes removed. The push header of a `data` or multi-byte `scriptnum` push stays in the hashed bytes. A single-opcode value (`OP_0`, `OP_1`..`OP_16`, `OP_1NEGATE`, a boolean) has no header, and its opcode byte is removed. `computeTemplateHash` in `runar-sdk` is the reference |
+| `pieces` | `object[]` | Alternating code and slot pieces in script order, starting and ending with a code piece |
+
+Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset` (the slot's offset in the template script) and `slot` (the constructor parameter name, when known).
 
 ### 3.14 `codeSepIndexSlots`
 
@@ -262,12 +286,12 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 
 - **Type**: `number` / `number[]`
 - **Required**: No (present only for stateful contracts)
-- **Description**: Byte offset(s) of `OP_CODESEPARATOR` in the locking script, needed to compute the BIP-143 sighash subscript. `codeSeparatorIndices` is indexed by public method (index 0 = first public method); `codeSeparatorIndex` is the single-method form. **Multi-method contracts must use `codeSeparatorIndices`** — the singular field names only one separator and signing against it for a different method produces a sighash the script will not accept.
+- **Description**: Byte offset(s) of `OP_CODESEPARATOR` in the locking script, needed to compute the BIP-143 sighash subscript. `codeSeparatorIndices` has one entry per **emitted** separator, in script order, not one per public method: a stateless method without `checkPreimage` emits none, and a method with several emits several. `codeSeparatorIndex` is the last of them. Which separator a method's params are checked after is in [`scriptCodeParams`](#320-scriptcodeparams--scriptcodepaths); do not index `codeSeparatorIndices` by method.
 
 ### 3.17 `rawScriptSpans`
 
 - **Type**: `RawScriptSpan[]`
-- **Required**: No (present only when the contract uses `asm(...)`)
+- **Required**: No (present only when the script has a raw span: a `checkPreimage` binding block or an `asm(...)` body)
 - **Description**: Byte ranges produced by `raw_script` ANF nodes. These bytes are opaque: the stack analyzer cannot model their effect and relies on the declared arity, so a consumer must treat these ranges as unanalysable rather than as ordinary script.
 
 ### 3.18 `unsoundPrimitives`
@@ -283,7 +307,23 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 - **Description**: Constructor params passed directly as the public key of `verifyWOTS`, `verifyWOTSPlus` or a `verifySLHDSA_SHA2_*` verifier. `index` is the param's position in `abi.constructor.params`, `scheme` the verifier builtin, `length` the exact byte length that verifier splits its key at (WOTS+ 64; SLH-DSA 128s/128f 32, 192s/192f 48, 256s/256f 64). A key of any other length deploys fine and then refuses every valid signature, so all seven SDKs refuse a wrong-length value at construction, before anything is broadcast, with the same message. Entries are sorted by (`index`, `scheme`); the value is byte-identical across the seven compilers.
 - **Rules**: Computed from the final ANF: a property load (directly, or through a local alias) reaching the verifier's third argument, in any method including private helpers. Not covered: a key passed to a private helper as an argument, a key supplied at spend time (e.g. hash-committed), a FixedArray element, and an initialized property. For artifacts that predate the field, the SDKs fall back to the same walk over top-level `anf` (stateful artifacts only).
 
-### 3.20 `buildTimestamp`
+### 3.20 `scriptCodeParams` / `scriptCodePaths`
+
+- **Type**: `{ method: string, param: string, separator: number }[]`
+- **Required**: No, **absent**, not empty, when no method has an entry
+- **Description**: Which part of the locking script each `Sig` and `SigHashPreimage` param of a public method is checked against. A BIP-143 digest covers the script after the last executed `OP_CODESEPARATOR`, and `checkPreimage` emits one, so a `checkSig` before it and a `checkSig` after it need different digests. `separator` is the position in `codeSeparatorIndices` of the last separator executed before the check. `-1` means none: the whole script. `-2` means every path checks the param against more than one part: no single digest covers it.
+- **Rules**: Computed from the final ANF, following branches, loops, private helpers and local aliases, for contracts that emit at least one separator. For a `StatefulSmartContract` it is recorded only when it differs from what an SDK infers without it (the separator at method entry), for example when the method calls `checkPreimage` itself. A method has no entry when its `checkPreimage` argument is not a `SigHashPreimage` param, or when the part depends on the path taken: some path checks its `Sig` params, or its `SigHashPreimage` params, against a different part than another path does, and not every path needs two parts. Such a method can be spendable on one path with the part an SDK uses without the field, so it is left to that rule and not refused. The whole field is absent when an `asm` body contains the byte `0xab`, because the compiler does not interpret it. Entries follow method order, then param order. The value is byte-identical across the seven compilers, and it does not change the script or the ANF. An SDK signs the `Sig` params the caller left to it over the recorded part, and builds the covenant preimage over the part recorded for the `SigHashPreimage` param it supplies. When the `Sig` params it signs record different parts, `scriptCodePaths` (below) decides. When one of them records `-2`, when the `SigHashPreimage` params it supplies record different parts or `-2`, or when a recorded preimage part names a separator the script does not have, the SDK refuses the call before it builds or broadcasts anything.
+- **Artifacts and methods without an entry**: call building behaves as it did before the field existed. The SDKs then index `codeSeparatorIndices` by public method and do not know the statement order, so some spends of stateless contracts that call `checkPreimage` are rejected by the network. Recompile the contract to get the field; the locking script does not change, so existing outputs can be spent with the new artifact.
+
+#### `scriptCodePaths`
+
+- **Type**: `{ method: string, params: string[] }[]`
+- **Required**: No, **absent**, not empty, when no method has an entry
+- **Description**: Written for a method with `scriptCodeParams` entries whose `Sig` params cover different parts. Each entry lists `Sig` params of the method that one path through it checks together. Sets that contain another listed set are left out. An entry with no `params` means that some path checks none of them, or that the compiler does not know which ones are checked together.
+- **Rules**: Computed with `scriptCodeParams`. Branch conditions are not compared, so an entry can describe a path that no spend takes. A check of one of several params (for example a local that a branch reassigns) gives one entry per param; `checkMultiSig` of an array literal checks all of its elements. When a method has more than 64 such sets, one entry with no `params` is written instead. `params` follows param order; entries follow method order, then the positions of their params. The value is byte-identical across the seven compilers.
+- **Use**: Suppose the `Sig` params an SDK signs record different parts. If every entry of the method holds two of them with different parts, every spend needs two digests: the SDK refuses the call before it builds or broadcasts anything. An artifact without entries for the method is refused too. Otherwise at least one path needs a single digest, and the SDK does not know which path the spend takes. `call` then signs each `Sig` over its own recorded part. `prepareCall` returns one sighash per `Sig` in the Java and Zig SDKs, each over that `Sig`'s part. In the other five it returns one sighash for all of them. If the entries that need a single digest all need the same part, it covers that part. Otherwise it is the sighash returned before the field existed (the part after the separator the covenant preimage uses), and an external signer that needs the other part has to compute that digest itself.
+
+### 3.21 `buildTimestamp`
 
 - **Type**: `string` (ISO 8601)
 - **Required**: Yes
@@ -291,7 +331,7 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 - **Example**: `"2025-06-15T10:30:00Z"`
 - **Rules**: UTC timezone. Informational only -- not used for artifact identity.
 
-### 3.21 `leanCertificate`
+### 3.22 `leanCertificate`
 
 - **Type**: `{ theorem: string, deployment: "direct" | "canonical-ctor", fold: "fold-off" | "fold-on", compilerAxioms: number, nativeDecideInTCB: boolean, scriptSha256?: string }`
 - **Required**: No — **absent** unless compiled with `runar compile --verify-lean`
@@ -452,4 +492,4 @@ The SDK SHOULD reject artifacts with a `version` major number it does not suppor
 | Version | Changes |
 |---|---|
 | `0.1.0` | Initial specification |
-| `1.0.0-rc.1` | Current. Adds `parentClass`, top-level `anf`, `templateDigest`, `codeSepIndexSlots`, `codeSeparatorIndex` / `codeSeparatorIndices`, `rawScriptSpans`, `unsoundPrimitives` |
+| `1.0.0-rc.1` | Current. Adds `parentClass`, top-level `anf`, `templateDigest`, `codeSepIndexSlots`, `codeSeparatorIndex` / `codeSeparatorIndices`, `rawScriptSpans`, `unsoundPrimitives`, `scriptCodeParams`, `scriptCodePaths`, the ABI method fields `isTerminal`, `usesCodePart`, `sigHashType`, and the ANF `check_preimage` fields `sighashFlag`, `bindingVariant` |

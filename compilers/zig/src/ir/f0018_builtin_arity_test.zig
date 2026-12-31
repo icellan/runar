@@ -93,3 +93,23 @@ test "a name outside the table is not this rule's business" {
         \\{"name":"x","value":{"kind":"call","func":"notABuiltin","args":["t0","t0","t0"]}}
     );
 }
+
+// F-0410: the compiler's own intrinsics are not in the signature table, so the
+// rule above skipped them.
+test "a compiler intrinsic takes exactly its own count" {
+    try expectAccepted(
+        \\{"name":"x","value":{"kind":"call","func":"computeStateOutputHash","args":["t0","t0"]}}
+    );
+    try expectRefused(
+        \\{"name":"x","value":{"kind":"call","func":"computeStateOutput","args":[]}}
+    , "IR validation: method unlock binding x calls computeStateOutput() with 0 argument(s); it takes 3");
+    try expectRefused(
+        \\{"name":"x","value":{"kind":"call","func":"computeStateOutput","args":["t0","t0","t0","t0"]}}
+    , "IR validation: method unlock binding x calls computeStateOutput() with 4 argument(s); it takes 3");
+    try expectRefused(
+        \\{"name":"x","value":{"kind":"call","func":"computeStateOutputHash","args":["t0","t0","t0"]}}
+    , "IR validation: method unlock binding x calls computeStateOutputHash() with 3 argument(s); it takes 2");
+    try expectRefused(
+        \\{"name":"x","value":{"kind":"call","func":"__array_access","args":["t0"]}}
+    , "IR validation: method unlock binding x calls __array_access() with 1 argument(s); it takes 2");
+}

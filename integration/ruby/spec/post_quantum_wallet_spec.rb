@@ -108,4 +108,19 @@ RSpec.describe 'PostQuantumWallet' do # rubocop:disable RSpec/DescribeClass
     # Contract is deployed with correct hash commitments
     expect(contract.get_utxo).not_to be_nil
   end
+
+  it 'spends with both signatures and rejects an ECDSA signature the WOTS+ key never authorised' do
+    provider = create_provider
+    wallet   = create_funded_wallet(provider)
+    kp       = wots_keygen("\x42" + ("\x00" * 31), "\x01" + ("\x00" * 31))
+
+    ecdsa_sig, unlock = deploy_hybrid_and_sign(provider, wallet, 'examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts', kp[:pk])
+
+    # The attack the contract stops. The WOTS+ signature is genuine but covers
+    # other bytes, so the ECDSA half verifies and only verifyWOTS can refuse the
+    # spend. The honest signature is then accepted.
+    expect_only_change_rejected(provider, bad: flip_bit(ecdsa_sig), good: ecdsa_sig) do |message|
+      provider.broadcast(unlock.call(wots_sign([message].pack('H*'), kp[:sk], kp[:pub_seed])))
+    end
+  end
 end

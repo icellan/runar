@@ -15,18 +15,18 @@ import org.junit.jupiter.api.Test;
 
 /**
  * X-0007 — a lone carriage return ({@code \r} not followed by {@code \n}) is
- * refused on the .runar.ts/.sol/.move/.rs/.zig/.rb/.java surfaces by
- * {@link ParserDispatch#parse}, before any tokenizer runs, with the diagnostic
+ * refused on the .runar.ts/.sol/.move/.rs/.zig/.rb/.java/.go surfaces by
+ * {@link ParserDispatch#parse}, before any tokenizer runs (.runar.go since F-0263), with the diagnostic
  * every tier shares. Line = 1 + the LFs before the CR; column = 1 + the UTF-8
  * bytes since the last LF.
  *
- * <p>What this proves: the guard fires for each of those seven surfaces (and
+ * <p>What this proves: the guard fires for each of those eight surfaces (and
  * for no file name, which means .runar.ts), reports the first lone CR at the
- * right position, and stays silent on CRLF, on .runar.go and .runar.py (out of
- * scope: N-439/N-440 and X-0006) and on an unknown extension.
+ * right position, and stays silent on CRLF, on .runar.py (X-0006: a line
+ * break there) and on an unknown extension.
  * <p>The per-format entries ({@code TsParser}, {@code SolParser},
  * {@code MoveParser}, {@code RustParser}, {@code ZigParser}, {@code RbParser},
- * {@code JavaParser} {@code .parse}) carry the same guard, as they carry the
+ * {@code JavaParser}, {@code GoParser} {@code .parse}) carry the same guard, as they carry the
  * size guard (N-136): called directly on each format's comment-CR P2PKH they
  * throw the shared diagnostic instead of returning a contract.
  * What it does NOT prove: end-to-end compiles or the other tiers (see
@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
 class X0007LoneCrTest {
 
     private static final String[] EXTS = {
-        ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java",
+        ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go",
     };
 
     private static String msg(int line, int col) {
@@ -52,7 +52,9 @@ class X0007LoneCrTest {
             new Refused("X.runar.move", "// é\r", 1, 6),
             new Refused("X.runar.java", "x\r\r\ny\r", 1, 2),
             new Refused(null, "// c\rclass X {}", 1, 5),
-            new Refused("", "// c\rclass X {}", 1, 5)));
+            new Refused("", "// c\rclass X {}", 1, 5),
+            // F-0263: inside a backtick string too, where Go discards the CR.
+            new Refused("X.runar.go", "package p\nvar x = `a\rb`", 2, 11)));
         for (String ext : EXTS) {
             cases.add(new Refused("X" + ext, "\r", 1, 1));
             cases.add(new Refused("X" + ext, "a // c\rb", 1, 7));
@@ -68,7 +70,6 @@ class X0007LoneCrTest {
     @Test
     void guardSilent() {
         List<String[]> cases = new ArrayList<>(List.of(
-            new String[] {"X.runar.go", "a // c\rb"},
             new String[] {"X.runar.py", "a  # c\rb"},
             new String[] {"X.txt", "\r"}));
         for (String ext : EXTS) cases.add(new String[] {"X" + ext, "a\r\nb\r\n"});
@@ -100,7 +101,8 @@ class X0007LoneCrTest {
             new Direct("rust/p2pkh/P2PKH.runar.rs", "//", RustParser::parse),
             new Direct("zig/p2pkh/P2PKH.runar.zig", "//", ZigParser::parse),
             new Direct("ruby/p2pkh/P2PKH.runar.rb", "#", RbParser::parse),
-            new Direct("java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java", "//", JavaParser::parse));
+            new Direct("java/src/main/java/runar/examples/p2pkh/P2PKH.runar.java", "//", JavaParser::parse),
+            new Direct("go/p2pkh/P2PKH.runar.go", "//", GoParser::parse));
         Path examples = Path.of("..", "..", "examples");
         for (Direct d : entries) {
             String raw = Files.readString(examples.resolve(d.rel()), StandardCharsets.UTF_8);

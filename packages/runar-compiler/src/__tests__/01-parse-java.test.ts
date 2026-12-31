@@ -719,7 +719,7 @@ class C extends SmartContract {
 `;
       const result = parseJavaSource(src, 'C.runar.java');
       const errors = result.errors.filter(e => e.severity === 'error');
-      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message)).toContain("'while' loops are unsupported; use a bounded for-loop");
     });
   });
 });
@@ -810,6 +810,41 @@ describe('N-023: bare property assignment on the Java surface', () => {
   for (const [label, body, params] of accepted) {
     it(`accepts ${label}`, () => {
       expect(errorsOf(bareCounter(body, params ?? ''))).toEqual([]);
+    });
+  }
+});
+
+// F-1388: the bare-property rule (N-023) looked only at an identifier target,
+// so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+// unshadowed property parsed without the diagnostic. Proves: the write target
+// is followed through its index chain, with the N-023 shadowing rules, and
+// bare indexed reads stay accepted. Does not prove: anything past the parser
+// (validation or stack lowering refused these writes before this rule did).
+describe('F-1388: indexed write through a bare property on the Java surface', () => {
+  for (const body of [
+    'count[0] = Bigint.ONE;',
+    'count[0][1] = Bigint.ONE;',
+    'count[0] += Bigint.ONE;',
+    'count[0]++;',
+    '--count[0];',
+    'if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }',
+    'assertThat((count[0]++).gt(Bigint.ZERO));',
+  ]) {
+    it(`refuses ${body}`, () => {
+      expect(errorsOf(bareCounter(body))).toEqual([BARE_MSG]);
+    });
+  }
+  for (const [body, params] of [
+    ['this.count[0] = Bigint.ONE;', ''],
+    ['this.count[0]++;', ''],
+    ['Bigint count = this.count;\n        count[0] = Bigint.ONE;', ''],
+    ['count[0] = Bigint.ONE;', 'Bigint count'],
+    ['for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }', ''],
+    ['this.count = count[0];', ''],
+    ['this.count[count] = Bigint.ONE;', ''],
+  ] as const) {
+    it(`accepts ${body} (${params})`, () => {
+      expect(errorsOf(bareCounter(body, params))).toEqual([]);
     });
   }
 });

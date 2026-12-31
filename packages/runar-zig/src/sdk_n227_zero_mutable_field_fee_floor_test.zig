@@ -20,11 +20,16 @@
 //!
 //! Proves: the Zig SDK's `claim()` call on a zero-mutable-field
 //! StatefulSmartContract broadcasts a tx whose actual fee (computed from the
-//! REAL broadcast bytes this test parses itself: sum of known input
-//! satoshis minus sum of output satoshis) meets the 100 sat/KB floor
-//! `MockProvider`'s fee rate reports — i.e. this tier is ALREADY correct, no
+//! REAL broadcast bytes this test parses itself: sum of input satoshis, each
+//! input valued by the deploy tx output it spends, minus sum of output
+//! satoshis) meets the 100 sat/KB floor `MockProvider`'s fee rate reports — i.e. this tier is ALREADY correct, no
 //! production fix was needed. A one-line self-mutation of the fee
 //! comparison below (flip `>=` to `<`) shows the assertion is not vacuous.
+//!
+//! F-0978: this test used to assume that the second input was the seeded
+//! 100,000-sat coin. Deploy spends that coin and the call spends the deploy's
+//! CHANGE, so the fee it computed was thousands of sats too high and an
+//! underpaying call would have passed.
 //!
 //! Does NOT prove: on-chain acceptance (Zig ships no ScriptVM — see
 //! CLAUDE.md); nor anything about TypeScript (fixed separately, N-085), Go,
@@ -69,38 +74,54 @@ fn readVarint(bytes: []const u8, pos: *usize) u64 {
     }
 }
 
+/// The fields the fee needs, in fixed storage so nothing is freed: neither tx
+/// here has more than two inputs or outputs.
 const ParsedTx = struct {
-    input_count: usize,
-    total_output_satoshis: i64,
+    input_count: usize = 0,
+    prev_txids: [4][64]u8 = undefined, // display order
+    prev_vouts: [4]usize = undefined,
+    output_count: usize = 0,
+    output_satoshis: [4]i64 = undefined,
 };
 
 fn parseTx(allocator: std.mem.Allocator, hex_str: []const u8) !ParsedTx {
     const bytes = try allocator.alloc(u8, hex_str.len / 2);
     defer allocator.free(bytes);
     _ = try std.fmt.hexToBytes(bytes, hex_str);
+    var tx: ParsedTx = .{};
     var pos: usize = 0;
 
     pos += 4; // version
-    const input_count: usize = @intCast(readVarint(bytes, &pos));
-    for (0..input_count) |_| {
-        pos += 32 + 4; // prev txid + prev index
+    tx.input_count = @intCast(readVarint(bytes, &pos));
+    try std.testing.expect(tx.input_count <= tx.prev_vouts.len);
+    for (0..tx.input_count) |i| {
+        var txid: [32]u8 = bytes[pos..][0..32].*;
+        std.mem.reverse(u8, &txid);
+        tx.prev_txids[i] = std.fmt.bytesToHex(txid, .lower);
+        pos += 32;
+        tx.prev_vouts[i] = std.mem.readInt(u32, bytes[pos..][0..4], .little);
+        pos += 4;
         const script_len: usize = @intCast(readVarint(bytes, &pos));
         pos += script_len;
         pos += 4; // sequence
     }
-    const output_count: usize = @intCast(readVarint(bytes, &pos));
-    var total_output_satoshis: i64 = 0;
-    for (0..output_count) |_| {
-        total_output_satoshis += std.mem.readInt(i64, bytes[pos..][0..8], .little);
+    tx.output_count = @intCast(readVarint(bytes, &pos));
+    try std.testing.expect(tx.output_count <= tx.output_satoshis.len);
+    for (0..tx.output_count) |i| {
+        tx.output_satoshis[i] = std.mem.readInt(i64, bytes[pos..][0..8], .little);
         pos += 8;
         const script_len: usize = @intCast(readVarint(bytes, &pos));
         pos += script_len;
     }
 
-    return .{ .input_count = input_count, .total_output_satoshis = total_output_satoshis };
+    return tx;
 }
 
-test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
+const Via = enum { call, prepare };
+
+/// Deploy AllReadonlyCleanstack, spend it with claim(), and hold the broadcast
+/// call to the fee floor.
+fn expectClaimPaysFeeFloor(via: Via) !void {
     const allocator = std.testing.allocator;
     var artifact = try types.RunarArtifact.fromJson(allocator, ARTIFACT_JSON);
     defer artifact.deinit();
@@ -131,21 +152,37 @@ test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
     // SigHashPreimage). is_stateful is false here, so neither param is
     // hidden from the caller — mirrors the TS N-085 repro's [null, null].
     const args = [_]types.StateValue{ .{ .int = 0 }, .{ .int = 0 } };
-    const call_txid = try contract.call("claim", &args, prov.provider(), signer.signer(), .{});
+    const call_txid = switch (via) {
+        .call => try contract.call("claim", &args, prov.provider(), signer.signer(), .{}),
+        .prepare => blk: {
+            var prepared = try contract.prepareCall("claim", &args, prov.provider(), signer.signer(), .{});
+            defer prepared.deinit(allocator);
+            try std.testing.expectEqual(@as(usize, 1), prepared.sighashes.len);
+            // Only its size matters here: a DER signature plus its sighash byte
+            // is at most 72 bytes, and MockProvider runs no script.
+            const sigs = [_][]const u8{"30" ** 72};
+            break :blk try contract.finalizeCall(&prepared, &sigs, prov.provider());
+        },
+    };
     defer allocator.free(call_txid);
 
     const txs = prov.getBroadcastedTxs();
-    const call_hex = txs[txs.len - 1];
-    const parsed = try parseTx(allocator, call_hex);
+    try std.testing.expectEqual(@as(usize, 2), txs.len); // the deploy and the call
+    const deploy_tx = try parseTx(allocator, txs[0]);
+    const call_hex = txs[1];
+    const call_tx = try parseTx(allocator, call_hex);
 
-    // Total input value: the contract's own deployed UTXO (5000 sats) plus,
-    // if more than one input is present, the ONE funding UTXO this test
-    // registered (100000 sats) — this test controls the entire UTXO
-    // universe, so the input count alone determines which UTXOs were spent.
-    var total_in: i64 = 5_000;
-    if (parsed.input_count > 1) total_in += 100_000;
+    // Total input value: every coin the call can spend is an output of the
+    // deploy tx (the contract coin and the deploy change), so look each input
+    // up there. MockProvider names a broadcast by the txid deploy returned.
+    var actual_fee: i64 = 0;
+    for (0..call_tx.input_count) |i| {
+        try std.testing.expectEqualStrings(deploy_txid, &call_tx.prev_txids[i]);
+        try std.testing.expect(call_tx.prev_vouts[i] < deploy_tx.output_count);
+        actual_fee += deploy_tx.output_satoshis[call_tx.prev_vouts[i]];
+    }
+    for (call_tx.output_satoshis[0..call_tx.output_count]) |sats| actual_fee -= sats;
 
-    const actual_fee = total_in - parsed.total_output_satoshis;
     const fee_rate = try prov.provider().getFeeRate();
     const tx_size_bytes: i64 = @intCast(call_hex.len / 2);
     const required_fee: i64 = @divFloor(tx_size_bytes * fee_rate + 999, 1000);
@@ -154,4 +191,16 @@ test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
     // this to `actual_fee < required_fee` makes the assertion fail, proving
     // it is not vacuous.
     try std.testing.expect(actual_fee >= required_fee);
+}
+
+test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
+    try expectClaimPaysFeeFloor(.call);
+}
+
+// F-0249: prepareCall() chose its path by whether the contract has mutable
+// state, so this contract took the one that prices the call without its
+// preimage. It dispatches on the method's preimage parameter now (F-0262). The
+// signature is a stand-in, so this does not prove the prepared spend valid.
+test "F-0249: prepareCall + finalizeCall of claim() pays the fee floor" {
+    try expectClaimPaysFeeFloor(.prepare);
 }

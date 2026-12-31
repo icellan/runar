@@ -79,7 +79,8 @@ class TestSighashTypeSurvivesExpansion:
         r = _ok(_sighash_src("/** @sighash SINGLE|FORKID */", _ARRAY_PROP))
         # OP_DATA_1 0x43 -- the sighash flag pinned into the OP_PUSH_TX binding.
         assert "0143" in r.script_hex, "emitted script pins the DEFAULT 0x41, not the declared 0x43"
-        assert "0141" not in r.script_hex
+        # OP_SIZE <65> OP_NUMEQUALVERIFY pins the state length: 1 + 4 bigints + _spentOutpointHash.
+        assert "0141" not in r.script_hex.replace("8201419d", "")
         abi = next(m for m in r.artifact.abi.methods if m.name == "bump")
         assert abi.sig_hash_type == SINGLE_FORKID
 

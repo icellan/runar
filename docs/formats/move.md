@@ -23,7 +23,7 @@ module P2PKH {
     use runar::types::{Addr, PubKey, Sig};
     use runar::crypto::{hash160, check_sig};
 
-    resource struct P2PKH {
+    struct P2PKH {
         pub_key_hash: Addr,
     }
 
@@ -45,14 +45,16 @@ module ContractName {
 }
 ```
 
-The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. The contract model (stateless vs stateful) is determined by the struct keyword: plain `struct` for stateless contracts (SmartContract), `resource struct` for stateful contracts (StatefulSmartContract).
+The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. A contract is stateful (StatefulSmartContract) when its struct is a `resource struct`, names the base class (`struct Name has StatefulSmartContract`), has a `&mut` field, or is taken by a function as `contract: &mut Name`. Otherwise it is stateless (SmartContract). Abilities after `has`, such as `key` or `store`, have no effect. An `unsafe module` stays an UnsafeSmartContract in every case.
+
+A file holds exactly one module, and a module holds at most one struct. A second struct, a second module, and any other source before or after the module are refused, including a `use` line before `module`. Inside the module, anything that is not a `use` line, the struct or a function (for example a `const`, a `friend` line or a misspelled `public`) is refused. `public` stands alone before `fun`: `public(friend) fun`, `public friend fun` and `public entry fun` are refused.
 
 ### Resource Struct
 
 ```move
 // Stateful contract — mutable state persists across transactions
 resource struct Counter {
-    count: bigint,           // mutable by default in resource struct
+    count: &mut bigint,      // mutable
 }
 
 // Stateless contract — all fields are readonly (baked into locking script)
@@ -63,13 +65,14 @@ struct CovenantVault {
 }
 ```
 
-In stateful contracts (`resource struct`), fields are mutable by default. Use `&mut Type` prefix to explicitly mark mutable fields when you need to distinguish mutable from immutable properties:
+A field is mutable only when its type starts with `&mut`. Every other field is readonly, also in a `resource struct`:
 
 ```move
 resource struct FungibleToken {
     owner: &mut PubKey,           // mutable — updated on transfer
     balance: &mut bigint,         // mutable — adjusted on transfer/merge
     merge_balance: &mut bigint,   // mutable — used during merge
+    #[embed_always]               // unread fields are otherwise dropped from the script
     token_id: ByteString,         // immutable — baked into locking script
 }
 ```
@@ -84,7 +87,7 @@ Properties can have default values using `= value` syntax in the resource struct
 resource struct BoundedCounter {
     count: &mut bigint = 0,          // mutable with default
     max_count: bigint,               // no default — required in constructor
-    active: Bool = true,             // default value
+    active: Bool = true,             // readonly with default
 }
 ```
 
@@ -147,7 +150,7 @@ assert!(condition, 0);
 assert_eq!(a, b);     // equivalent to assert!(a == b, 0)
 ```
 
-Both use the macro call syntax (`!`). `assert!` maps to `assert(expr)` and `assert_eq!(a, b)` maps to `assert(a === b)`. The second argument is an error code (conventionally `0`).
+Both use the macro call syntax (`!`). `assert!` maps to `assert(expr)` and `assert_eq!(a, b)` maps to `assert(a === b)`. The second argument of `assert!` is an error code (conventionally `0`). It must be an integer literal, and it is not in the script. `assert_eq!` takes two arguments only: an error code there is an error.
 
 ### Property Access
 
@@ -163,7 +166,7 @@ The `contract` parameter is passed explicitly as the first function argument wit
 
 ### Reference Stripping
 
-Move uses `&` and `&mut` references extensively. The Runar Move parser strips these from regular parameters:
+Move uses `&` and `&mut` references extensively. The Runar Move parser strips `&` from regular parameters:
 
 ```move
 public fun settle(contract: &OraclePriceFeed, price: &bigint, sig: &Sig) {
@@ -171,7 +174,7 @@ public fun settle(contract: &OraclePriceFeed, price: &bigint, sig: &Sig) {
 }
 ```
 
-References have no semantic effect in the Runar compilation model -- there is no heap, no borrow checker, and all values are stack-based. The `contract` parameter's reference type (`&` vs `&mut`) does have semantic meaning: it determines whether the function can mutate contract state.
+`&` has no semantic effect in the Runar compilation model -- there is no heap, no borrow checker, and all values are stack-based. `&mut` on a parameter other than the contract is an error: a method gets a copy, so its writes would not reach the caller. The `contract` parameter's reference type (`&` vs `&mut`) does have semantic meaning: it determines whether the function can mutate contract state.
 
 ### State Mutation
 
@@ -181,6 +184,16 @@ contract.highest_bidder = bidder;
 ```
 
 Unlike TypeScript Runar, Move syntax does not have `++` and `--` operators. Use explicit assignment. The function must take `contract: &mut ContractName` to mutate state.
+
+### Unary Operators
+
+Rúnar-Move accepts unary `-` and unary `~` on integers, although Move itself has neither on its unsigned integer
+types. They compile to `OP_NEGATE` and `OP_INVERT`, as on the other surfaces.
+
+### Operator Precedence
+
+Bitwise `&`, `^` and `|` bind looser than comparisons (the C order), unlike Move. `x & mask == 0` groups as
+`x & (mask == 0)` and fails to type-check. Write `(x & mask) == 0`.
 
 ### Bounded Loops
 
@@ -266,7 +279,7 @@ module P2PKH {
     use runar::types::{Addr, PubKey, Sig};
     use runar::crypto::{hash160, check_sig};
 
-    resource struct P2PKH {
+    struct P2PKH {
         pub_key_hash: Addr,
     }
 
@@ -282,7 +295,7 @@ module P2PKH {
 ```move
 module Counter {
     resource struct Counter {
-        count: bigint,
+        count: &mut bigint,
     }
 
     public fun increment(contract: &mut Counter) {
@@ -303,7 +316,7 @@ module Escrow {
     use runar::types::{PubKey, Sig};
     use runar::crypto::{check_sig};
 
-    resource struct Escrow {
+    struct Escrow {
         buyer: PubKey,
         seller: PubKey,
         arbiter: PubKey,
@@ -326,12 +339,12 @@ module Escrow {
 ```move
 module Auction {
     use runar::types::{PubKey, Sig};
-    use runar::crypto::{check_sig, extract_amount, extract_locktime};
+    use runar::crypto::{check_sig, extract_amount, extract_locktime, extract_sequence};
 
     resource struct Auction {
         auctioneer: PubKey,
-        highest_bidder: PubKey,
-        highest_bid: bigint,
+        highest_bidder: &mut PubKey,
+        highest_bid: &mut bigint,
         deadline: bigint,
     }
 
@@ -340,7 +353,7 @@ module Auction {
         assert!(bid_amount > contract.highest_bid, 0);
         // The bid must be paid into the pot (continuation = prior pot + bid).
         assert!(continuation_amount() >= extract_amount(contract.tx_preimage) + bid_amount, 0);
-        assert!(extract_locktime(contract.tx_preimage) < contract.deadline, 0);
+        // No deadline check: nLockTime is a not-before only, so "bid before T" cannot be enforced.
 
         contract.highest_bidder = bidder;
         contract.highest_bid = bid_amount;
@@ -350,6 +363,8 @@ module Auction {
         assert!(check_sig(sig, contract.auctioneer), 0);
         assert!(extract_locktime(contract.tx_preimage) >= contract.deadline, 0);
         assert!(extract_locktime(contract.tx_preimage) < 500000000, 0);
+        // Without a non-final sequence consensus ignores nLockTime.
+        assert!(extract_sequence(contract.tx_preimage) != 4294967295, 0);
     }
 }
 ```
@@ -361,7 +376,7 @@ module OraclePriceFeed {
     use runar::types::{PubKey, Sig, ByteString, RabinSig, RabinPubKey};
     use runar::crypto::{check_sig, verify_rabin_sig, num2bin};
 
-    resource struct OraclePriceFeed {
+    struct OraclePriceFeed {
         oracle_pub_key: RabinPubKey,
         receiver: PubKey,
     }
@@ -404,12 +419,13 @@ module CovenantVault {
 ```move
 module FungibleToken {
     use runar::types::{PubKey, Sig, ByteString};
-    use runar::crypto::{check_sig, hash256, extract_hash_prevouts, extract_outpoint, substr};
+    use runar::crypto::{check_sig};
 
     resource struct FungibleToken {
         owner: &mut PubKey,
         balance: &mut bigint,
         merge_balance: &mut bigint,
+        #[embed_always]
         token_id: ByteString,
     }
 
@@ -432,26 +448,10 @@ module FungibleToken {
 
         contract.add_output(output_satoshis, to, contract.balance + contract.merge_balance, 0);
     }
-
-    public fun merge(contract: &mut FungibleToken, sig: Sig, other_balance: bigint, all_prevouts: ByteString, output_satoshis: bigint) {
-        assert!(check_sig(sig, contract.owner), 0);
-        assert!(output_satoshis >= 1, 0);
-        assert!(other_balance >= 0, 0);
-
-        assert!(hash256(all_prevouts) == extract_hash_prevouts(contract.tx_preimage), 0);
-
-        let my_outpoint: ByteString = extract_outpoint(contract.tx_preimage);
-        let first_outpoint: ByteString = substr(all_prevouts, 0, 36);
-        let my_balance: bigint = contract.balance + contract.merge_balance;
-
-        if (my_outpoint == first_outpoint) {
-            contract.add_output(output_satoshis, contract.owner, my_balance, other_balance);
-        } else {
-            contract.add_output(output_satoshis, contract.owner, other_balance, my_balance);
-        }
-    }
 }
 ```
+
+`merge` is left out of this snippet: it must authenticate the other input's balance against its parent transaction, and a balance passed as a plain argument can be any number. The [`token-ft` example](../../examples/move/token-ft/FungibleTokenExample.runar.move) does this through the companion's parent transaction. Supply is not fixed either: the constructor is permissionless and nothing binds a UTXO to a genesis transaction. The `#[embed_always]` attribute keeps the unread `tokenId` in the locking script.
 
 ### SimpleNFT
 
@@ -462,7 +462,9 @@ module SimpleNFT {
 
     resource struct SimpleNFT {
         owner: &mut PubKey,
+        #[embed_always]
         token_id: ByteString,
+        #[embed_always]
         metadata: ByteString,
     }
 

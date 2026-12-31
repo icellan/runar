@@ -41,8 +41,8 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
-    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_CHAINED_COMPARISON, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -556,6 +556,21 @@ fn refuse_code_after_close(line: &str, after_close: usize, file: &str, line_num:
     }
 }
 
+/// F-0216: the byte offset of the closing triple quote `needle` in `text`. A
+/// backslash escapes the next character, so an escaped quote never closes the
+/// string (CPython); one at the end of the line escapes the line break.
+fn find_triple_close(text: &str, needle: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if text[i..].starts_with(needle) {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// X-0006: replace every `\r` not followed by `\n` with `\n`.
 fn normalize_lone_cr(source: &str) -> std::borrow::Cow<'_, str> {
     if !source.contains('\r') {
@@ -606,7 +621,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
         // until we find the closing triple-quote.
         if let Some(q) = in_triple_quote {
             let needle: String = std::iter::repeat(q).take(3).collect();
-            if let Some(close_at) = line.find(&needle) {
+            if let Some(close_at) = find_triple_close(line, &needle) {
                 refuse_code_after_close(line, close_at + 3, file, line_num, errors);
                 in_triple_quote = None;
             }
@@ -625,7 +640,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
             let needle: String = std::iter::repeat(q).take(3).collect();
             // Check for closing triple-quote on the same line (after the opener)
             let after_open = &stripped[3..];
-            if let Some(close_rel) = after_open.find(&needle) {
+            if let Some(close_rel) = find_triple_close(after_open, &needle) {
                 // Single-line docstring
                 let after_close = (line.len() - stripped.len()) + 3 + close_rel + 3;
                 refuse_code_after_close(line, after_close, file, line_num, errors);
@@ -929,6 +944,10 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
                         {
                             break;
                         }
+                        // F-0216: see find_triple_close.
+                        if chars[pos] == '\\' {
+                            pos += 1;
+                        }
                         pos += 1;
                     }
                     if pos + 2 < chars.len() {
@@ -1070,6 +1089,8 @@ struct PyParser<'a> {
     loop_vars: Vec<(String, String, SourceLocation)>,
     /// F-0035: statement-list nesting; 1 is the method body itself.
     block_depth: usize,
+    /// F-0916: the first `<`-class operator of the comparison parsed last.
+    last_relational: Option<SourceLocation>,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
 }
@@ -1092,6 +1113,7 @@ impl<'a> PyParser<'a> {
             method_params: std::collections::HashSet::new(),
             loop_vars: Vec::new(),
             block_depth: 0,
+            last_relational: None,
             nest: NestingCounter::new(),
         }
     }
@@ -1277,10 +1299,15 @@ impl<'a> PyParser<'a> {
             }
 
             // Decorators
+            // F-0425: any decorator but these is refused, not dropped: a
+            // misspelled `@public` made the method private, so the script lost
+            // that spending path. The last two have their own refusal (N-050).
             let mut decorators: Vec<String> = Vec::new();
+            let mut unknown: Vec<Diagnostic> = Vec::new();
             let mut sighash_specs: Vec<Option<String>> = Vec::new();
             while *self.peek() == Token::At {
                 self.advance(); // '@'
+                let dec_loc = self.loc();
                 let dec_name = match self.advance() {
                     Token::Ident(name) => name,
                     other => {
@@ -1295,6 +1322,9 @@ impl<'a> PyParser<'a> {
                     let specs = self.parse_public_decorator_args();
                     sighash_specs.extend(specs);
                 }
+                if !matches!(dec_name.as_str(), "public" | "staticmethod" | "classmethod") {
+                    unknown.push(Diagnostic::error(format!("unsupported decorator @{dec_name} (expected @public)"), Some(dec_loc)));
+                }
                 decorators.push(dec_name);
                 self.skip_newlines();
             }
@@ -1303,12 +1333,20 @@ impl<'a> PyParser<'a> {
             if *self.peek() == Token::Def {
                 let method = self.parse_method_def(&decorators, &sighash_specs);
                 if method.name == "constructor" {
-                    constructor = Some(method);
+                    if constructor.is_some() {
+                        self.errors.push(Diagnostic::error("duplicate constructor", Some(method.source_location.clone())));
+                    }
+                    constructor = Some(method); // N-303: decorators on __init__ are ignored.
                 } else {
+                    self.errors.append(&mut unknown);
                     methods.push(method);
                 }
                 self.skip_newlines();
                 continue;
+            }
+            if let Some(last) = decorators.last() {
+                let loc = self.loc();
+                self.errors.push(Diagnostic::error(format!("expected 'def' after @{last} decorator"), Some(loc)));
             }
 
             // Property: name: Type
@@ -1357,29 +1395,30 @@ impl<'a> PyParser<'a> {
         })
     }
 
+    /// Skip the rest of an import line, refusing any alias on it (F-0427).
+    fn skip_imported_names(&mut self) {
+        let mut name = String::new();
+        while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+            let text = py_token_text(self.peek());
+            if text == "as" && self.tokens.get(self.pos + 1).is_some_and(|t| py_import_alias_renames(&name, &py_token_text(t))) {
+                let loc = self.loc();
+                self.errors.push(Diagnostic::error(PY_IMPORT_ALIAS, Some(loc)));
+            }
+            name = text;
+            self.advance();
+        }
+    }
+
     fn parse_import_line(&mut self) {
         // from X import Y, Z, ...
         // or: import X
         if *self.peek() == Token::From {
             self.advance(); // 'from'
-            // consume module path
-            while *self.peek() != Token::Import
-                && *self.peek() != Token::Newline
-                && *self.peek() != Token::Eof
-            {
-                self.advance();
-            }
-            if self.match_tok(&Token::Import) {
-                // consume imported names
-                while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
-                    self.advance();
-                }
-            }
+            // consume the module path and the imported names
+            self.skip_imported_names();
         } else if *self.peek() == Token::Import {
             self.advance();
-            while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
-                self.advance();
-            }
+            self.skip_imported_names();
         }
         self.skip_newlines();
     }
@@ -1618,6 +1657,10 @@ impl<'a> PyParser<'a> {
 
         let is_public = decorators.contains(&"public".to_string());
         let method_name = self.idents.declare(&raw_name, method_ast_name(&raw_name));
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(Diagnostic::error(METHOD_NAMED_CONSTRUCTOR, Some(def_loc.clone())));
+        }
 
         let sighash_type = match resolve_native_sighash(&method_name, is_public, sighash_specs) {
             Some(Ok(v)) => Some(v),
@@ -2444,11 +2487,47 @@ impl<'a> PyParser<'a> {
         left
     }
 
+    /// F-0916: Python reads `a == b == c` as `a == b and b == c`, with all
+    /// comparison operators on one level; this parser folds left over two
+    /// levels. A second comparison operator in one unparenthesised comparison
+    /// is refused. note_relational and note_equality run before every token of
+    /// their loops.
+    fn note_relational(&mut self, first: Option<SourceLocation>) -> Option<SourceLocation> {
+        if !matches!(self.peek(), Token::Lt | Token::Le | Token::Gt | Token::Ge) {
+            self.last_relational = first.clone();
+            return first;
+        }
+        let at = self.loc();
+        if first.is_some() {
+            self.refuse_chain(&at);
+            return first;
+        }
+        Some(at)
+    }
+
+    fn note_equality(&mut self, count: usize) -> usize {
+        let rel = self.last_relational.take();
+        let is_eq = matches!(self.peek(), Token::EqEq | Token::NotEq);
+        if is_eq && (count > 0 || rel.is_some()) {
+            let at = self.loc();
+            self.refuse_chain(&at);
+        } else if let (true, Some(at)) = (count > 0, &rel) {
+            self.refuse_chain(at);
+        }
+        count + usize::from(is_eq)
+    }
+
+    fn refuse_chain(&mut self, at: &SourceLocation) {
+        self.errors.push(lex_error(PY_CHAINED_COMPARISON, self.file, at.line, at.column - 1));
+    }
+
     fn parse_equality(&mut self) -> Expression {
         let start = self.loc();
         let mut left = self.parse_comparison();
         let mut dt = DepthTracker::new();
+        let mut count = 0;
         loop {
+            count = self.note_equality(count);
             match self.peek() {
                 Token::EqEq => {
                     self.advance();
@@ -2486,7 +2565,9 @@ impl<'a> PyParser<'a> {
         let start = self.loc();
         let mut left = self.parse_shift();
         let mut dt = DepthTracker::new();
+        let mut first = None;
         loop {
+            first = self.note_relational(first);
             match self.peek() {
                 Token::Lt => {
                     self.advance();
@@ -2751,7 +2832,7 @@ impl<'a> PyParser<'a> {
                         let arg_refs: Vec<&Expression> = args.iter().collect();
                         if !self.grow(&mut dt, &expr, &[]) || !self.grow(&mut dt, &expr, &arg_refs) { break; }
                         // Handle self.method(...) -> this.method(...)
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        if matches!(&expr, Expression::Identifier { name, .. } if name == "self") {
                             expr = Expression::CallExpr {
                                 callee: Box::new(Expression::MemberExpr {
                                     object: Box::new(Expression::Identifier {
@@ -2775,7 +2856,7 @@ impl<'a> PyParser<'a> {
                         }
                     } else {
                         // Property access
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        if matches!(&expr, Expression::Identifier { name, .. } if name == "self") {
                             expr = Expression::PropertyAccess { property: prop, source_location: None };
                             dt = DepthTracker::new();
                         } else {
@@ -2829,9 +2910,11 @@ impl<'a> PyParser<'a> {
             Token::HexStringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::StringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::SelfKw => {
-                // self -> this
+                // F-0254: kept as `self`. The postfix loop folds `self.x` into the
+                // contract property, so a source-level `this` (an ordinary name in
+                // Python) must not share its spelling.
                 Expression::Identifier {
-                    name: "this".to_string(),
+                    name: "self".to_string(),
                     source_location: None,
                 }
             }

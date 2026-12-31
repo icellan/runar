@@ -5,10 +5,13 @@ import runar.lang.annotations.Public;
 import runar.lang.annotations.Readonly;
 import runar.lang.types.Bigint;
 import runar.lang.types.ByteString;
+import runar.lang.types.PubKey;
 import runar.lang.types.Sha256;
+import runar.lang.types.Sig;
 
 import static runar.lang.Builtins.assertThat;
 import static runar.lang.Builtins.bin2num;
+import static runar.lang.Builtins.checkSig;
 import static runar.lang.Builtins.hash256;
 import static runar.lang.Builtins.substr;
 
@@ -37,23 +40,36 @@ import static runar.lang.Builtins.substr;
  *   <li>Side-chain anchor verifying main-chain commitments.</li>
  *   <li>Oracle covenant referencing price feed covenant's data.</li>
  * </ul>
+ *
+ * <p>Only the owner can spend: every method needs a signature by the owner key. Everything else the methods
+ * check is public data, so without the signature anyone could take the funds. An ALL|FORKID signature commits to
+ * every output, so a published witness cannot be reused in a transaction that pays someone else.
+ *
+ * <p>THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY,
+ * anyone who sees the spend can change the parts of the transaction the flag leaves out.
  */
 class CrossCovenantRef extends SmartContract {
 
     @Readonly Sha256 sourceScriptHash;
+    @Readonly PubKey owner;
 
-    CrossCovenantRef(Sha256 sourceScriptHash) {
-        super(sourceScriptHash);
+    CrossCovenantRef(Sha256 sourceScriptHash, PubKey owner) {
+        super(sourceScriptHash, owner);
         this.sourceScriptHash = sourceScriptHash;
+        this.owner = owner;
     }
 
     /** Verify a referenced output and extract a 32-byte state root. */
     @Public
     void verifyAndExtract(
+        Sig sig,
         ByteString referencedOutput,
         ByteString expectedStateRoot,
         Bigint stateRootOffset
     ) {
+        // Only the owner can spend.
+        assertThat(checkSig(sig, this.owner));
+
         // Step 1: Hash the referenced output and verify it matches the committed hash256 digest. The digest is the hash256 of the whole argument, every byte of it.
         ByteString outputHash = hash256(referencedOutput);
         assertThat(outputHash.equals(this.sourceScriptHash));
@@ -68,11 +84,15 @@ class CrossCovenantRef extends SmartContract {
     /** Verify a referenced output and extract a numeric value. */
     @Public
     void verifyAndExtractNumeric(
+        Sig sig,
         ByteString referencedOutput,
         Bigint expectedValue,
         Bigint valueOffset,
         Bigint valueLen
     ) {
+        // Only the owner can spend.
+        assertThat(checkSig(sig, this.owner));
+
         ByteString outputHash = hash256(referencedOutput);
         assertThat(outputHash.equals(this.sourceScriptHash));
 

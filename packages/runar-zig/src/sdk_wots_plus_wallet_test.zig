@@ -545,7 +545,19 @@ test "stateful prepareCall: an explicit new_state still takes priority over the 
     defer c7.deinit();
     const want = try c7.getLockingScript();
     defer a.free(want);
-    try std.testing.expectEqualStrings(want, fx.prepared.new_locking_script);
+    // The same script, except that its last field, zero at deploy, is sha256 of the
+    // spent outpoint: txid in wire order, then the 4-byte little-endian vout.
+    const spent = fx.contract.getCurrentUtxo().?;
+    var outpoint: [36]u8 = undefined;
+    _ = try std.fmt.hexToBytes(outpoint[0..32], spent.txid);
+    std.mem.reverse(u8, outpoint[0..32]);
+    std.mem.writeInt(u32, outpoint[32..36], @intCast(spent.output_index), .little);
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&outpoint, &hash, .{});
+    const field = std.fmt.bytesToHex(hash, .lower);
+    const got = fx.prepared.new_locking_script;
+    try std.testing.expectEqualStrings(want[0 .. want.len - 64], got[0 .. got.len - 64]);
+    try std.testing.expectEqualStrings(&field, got[got.len - 64 ..]);
 }
 
 const LATE_DATA_SRC =

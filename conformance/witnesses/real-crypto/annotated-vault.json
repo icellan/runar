@@ -4,8 +4,8 @@
   "signerKey": "alice",
   "note": "N-044: memo (mutable ByteString) is serialized BEFORE owner (mutable PubKey) and balance, so the on-chain reader must decode memo's PUSHDATA length to find owner. Before the fix every tier read that length with bare OP_BIN2NUM (signed): a 128-byte memo (4c 80) read as length 0 and the memo's first 33 bytes became owner. Memos below begin with bob's (the stranger's) compressed pubkey, the attack shape. The owner is alice throughout. N-045: owner (PubKey) is now width-checked (OP_SIZE 33 OP_NUMEQUALVERIFY) before the continuation commit. No method takes a fixed-width argument, so the WideHash attack has no entry point here; every accept spend above re-proves the honest path through the new check.",
   "goldenHashes": {
-    "expected-script.hex": "0dff0e16cf5291814d7d5695f81d27b74653498423b056039a61e88e6306f896",
-    "expected-ir.json": "3948abe5099e7842ba37b65e7c3be9c4d652983bfadfb07ec58a84d65e19b926"
+    "expected-script.hex": "292f3c25e6389e69b2b0082117e5b8d6a3e24337851a497230c9d19a1b576d0a",
+    "expected-ir.json": "a73a7b99bdb7bcc07ac193486ac871a3f33b87f72fa339bcb5e9b978e53080ff"
   },
   "constructorArgs": [
     "eeeeeeeeeeeeeeeeeeee",
@@ -22,13 +22,7 @@
       ],
       "expect": "accept",
       "note": "owner withdraw with a 10-byte memo",
-      "expectedState": {
-        "memo": "0xeeeeeeeeeeeeeeeeeeee",
-        "owner": {
-          "$pubkey": "alice"
-        },
-        "balance": "1000n"
-      }
+      "noContinuation": true
     },
     {
       "method": "withdraw",
@@ -53,7 +47,10 @@
         "owner": {
           "$pubkey": "alice"
         },
-        "balance": "1000n"
+        "balance": "1000n",
+        "_spentOutpointHash": {
+          "$spentOutpointHash": "deploy:0"
+        }
       }
     },
     {
@@ -87,13 +84,7 @@
       ],
       "expect": "accept",
       "note": "N-044: the real owner's withdraw with the same 128-byte memo (pre-fix: REJECTED, the owner read as bob)",
-      "expectedState": {
-        "memo": "0x03d6bfe100d1600c0d8f769501676fc74c3809500bd131c8a549f88cf616c21f350000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-        "owner": {
-          "$pubkey": "alice"
-        },
-        "balance": "1000n"
-      }
+      "noContinuation": true
     },
     {
       "method": "withdraw",
@@ -109,13 +100,7 @@
       ],
       "expect": "accept",
       "note": "N-044: a 129-byte memo (4c 81) read as -1 pre-fix and OP_SPLIT aborted, bricking the UTXO for the owner too",
-      "expectedState": {
-        "memo": "0x03d6bfe100d1600c0d8f769501676fc74c3809500bd131c8a549f88cf616c21f35000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-        "owner": {
-          "$pubkey": "alice"
-        },
-        "balance": "1000n"
-      }
+      "noContinuation": true
     },
     {
       "method": "withdraw",
@@ -131,13 +116,7 @@
       ],
       "expect": "accept",
       "note": "N-044: a 255-byte memo (4c ff), last PUSHDATA1 length",
-      "expectedState": {
-        "memo": "0x03d6bfe100d1600c0d8f769501676fc74c3809500bd131c8a549f88cf616c21f35000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-        "owner": {
-          "$pubkey": "alice"
-        },
-        "balance": "1000n"
-      }
+      "noContinuation": true
     },
     {
       "method": "withdraw",
@@ -153,13 +132,7 @@
       ],
       "expect": "accept",
       "note": "N-044: a 256-byte memo takes the PUSHDATA2 frame (4d 00 01)",
-      "expectedState": {
-        "memo": "0x03d6bfe100d1600c0d8f769501676fc74c3809500bd131c8a549f88cf616c21f3500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-        "owner": {
-          "$pubkey": "alice"
-        },
-        "balance": "1000n"
-      }
+      "noContinuation": true
     },
     {
       "method": "withdraw",

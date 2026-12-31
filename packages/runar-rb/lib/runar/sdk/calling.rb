@@ -29,7 +29,7 @@ module Runar
     # @param change_address [String] Base58Check address or 40-char hex pubkey hash for change
     # @param change_script [String] pre-built change script hex (overrides +change_address+)
     # @param additional_utxos [Array<Utxo>, nil] P2PKH UTXOs used to fund fees
-    # @param fee_rate [Integer] satoshis per kilobyte (minimum 1)
+    # @param fee_rate [Integer] satoshis per kilobyte (0 is valid, negative raises)
     # @param options [Hash, nil] optional extensions:
     #   - +:contract_outputs+ [Array<Hash>] each +{script:, satoshis:}+ for multi-output
     #   - +:additional_contract_inputs+ [Array<Hash>] each +{utxo:, unlocking_script:}+
@@ -111,8 +111,7 @@ module Runar
       outputs_size += P2PKH_OUTPUT_SIZE if has_change_recipient
 
       estimated_size = TX_OVERHEAD + inputs_size + outputs_size
-      rate           = [1, fee_rate].max
-      fee            = (estimated_size * rate + 999) / 1000
+      fee            = fee_for_size(estimated_size, fee_rate)
       change         = total_input - contract_output_sats - fee
 
       # Fail closed only when the inputs cannot cover the (non-change) contract
@@ -284,7 +283,27 @@ module Runar
       contract_output_size = 8 + varint_byte_size(locking_script_byte_len) + locking_script_byte_len
       change_output_size = P2PKH_OUTPUT_SIZE
       tx_size = TX_OVERHEAD + contract_input_size + funding_inputs_size + contract_output_size + change_output_size
-      (tx_size * [1, fee_rate].max + 999) / 1000
+      fee_for_size(tx_size, fee_rate)
+    end
+
+    # What a terminal call may always burn as fee (F-0071).
+    TERMINAL_FEE_FLOOR_SATS = 50_000
+    # Above the floor, a terminal call may pay this many times the estimated fee (F-0071).
+    TERMINAL_FEE_MULTIPLE = 10
+
+    # The highest fee a terminal call with +terminal_outputs+ may pay without
+    # +CallOptions#allow_high_fee+ (F-0071). Identical in all seven SDKs:
+    #
+    #   max(50_000, 10 * ceil(tx_size_bytes * max(fee_rate, 100) / 1000))
+    #
+    # The estimate is the one the builders use (size times sat/KB). A provider
+    # rate below the 100 sat/KB default does not lower the bound, so a caller who
+    # pays the default rate for a large script is never refused.
+    #
+    # @return [Integer] satoshis
+    def terminal_fee_bound(tx_size_bytes, fee_rate)
+      estimate = [fee_for_size(tx_size_bytes, fee_rate), fee_for_size(tx_size_bytes, 100)].max
+      [TERMINAL_FEE_FLOOR_SATS, TERMINAL_FEE_MULTIPLE * estimate].max
     end
 
     # ---------------------------------------------------------------------------

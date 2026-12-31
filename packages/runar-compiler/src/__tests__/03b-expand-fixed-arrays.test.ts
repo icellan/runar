@@ -153,12 +153,9 @@ describe('expandFixedArrays', () => {
           public m() { assert(true); }
         }
       `;
-      // First see if the parser rejects void as an element type. If so,
-      // ensure our pass is defensive by passing an AST manually.
-      const result = expand(src);
-      // Either parser error or our pass error.
-      const combined = result.errors.map(e => e.message).join('|');
-      expect(combined.length).toBeGreaterThan(0);
+      expect(expand(src).errors.map(e => e.message)).toEqual([
+        "FixedArray element type cannot be 'void' (property 'board')",
+      ]);
     });
 
     it('rejects initializer length mismatch', () => {

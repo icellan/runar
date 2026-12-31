@@ -25,11 +25,9 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //     are refused by all seven, Zig with `cannot parse 'new BigInteger("<s>",
 //     <radix>)'` (Go and Rust use the same words).
 // What it does NOT prove:
-//   - ("-z", 36): Zig now folds it to -35 as Go, Rust, Python, Ruby and Java
-//     do; the TS tier refuses a signed string with a non-10 radix (open TS
-//     gap, see conformance/runner/__tests__/f0135-java-biginteger-signed-string.test.ts);
-//   - radix-10 strings Java rejects but some tiers accept ("0x10", "12L",
-//     "1_0"): the Zig radix-10 path is unchanged and those stay open;
+//   - signed strings with a radix ("-z", 36) and other strings Java rejects
+//     ("0x10", "12L", "1_0"): F-0458 closed those, see
+//     f0458-java-biginteger-string-digits-parity.test.ts;
 //   - spend behaviour beyond the pinned bytes.
 //
 // Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is

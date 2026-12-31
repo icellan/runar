@@ -1,7 +1,7 @@
 import {
-  SmartContract, assert, hash256, substr, bin2num,
+  SmartContract, assert, checkSig, hash256, substr, bin2num,
 } from 'runar-lang';
-import type { ByteString, Sha256 } from 'runar-lang';
+import type { ByteString, PubKey, Sha256, Sig } from 'runar-lang';
 
 /**
  * CrossCovenantRef — Demonstrates reading another covenant's output.
@@ -21,29 +21,44 @@ import type { ByteString, Sha256 } from 'runar-lang';
  * - Bridge covenant reading state covenant's state root
  * - Side-chain anchor verifying main-chain commitments
  * - Oracle covenant referencing price feed covenant's data
+ *
+ * Only the owner can spend: every method needs a signature by the owner key. Everything else the methods check
+ * is public data, so without the signature anyone could take the funds. An ALL|FORKID signature commits to every
+ * output, so a published witness cannot be reused in a transaction that pays someone else.
+ *
+ * THE SIGHASH FLAG IS NOT PINNED. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY, anyone
+ * who sees the spend can change the parts of the transaction the flag leaves out.
  */
 class CrossCovenantRef extends SmartContract {
   /** hash256 digest of the complete referenced-output bytes (not of the locking script alone). */
   readonly sourceScriptHash: Sha256;
+  /** The key that must sign every spend. */
+  readonly owner: PubKey;
 
-  constructor(sourceScriptHash: Sha256) {
-    super(sourceScriptHash);
+  constructor(sourceScriptHash: Sha256, owner: PubKey) {
+    super(sourceScriptHash, owner);
     this.sourceScriptHash = sourceScriptHash;
+    this.owner = owner;
   }
 
   /**
    * Verify a referenced output and extract a 32-byte state root from it.
    *
+   * @param sig - The owner's signature over the spending transaction (ALL|FORKID)
    * @param referencedOutput - The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
    *                           (a serialized output, amount + varint + script, is hashed whole, amount included)
    * @param expectedStateRoot - The state root we expect to find in the referenced output
    * @param stateRootOffset - Byte offset from byte 0 of the hashed bytes (not script-relative) where the state root starts
    */
   public verifyAndExtract(
+    sig: Sig,
     referencedOutput: ByteString,
     expectedStateRoot: ByteString,
     stateRootOffset: bigint,
   ) {
+    // Only the owner can spend.
+    assert(checkSig(sig, this.owner));
+
     // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
     // This authenticates the bytes only; whether they came from the expected covenant depends on how the digest was obtained.
     const outputHash = hash256(referencedOutput);
@@ -60,17 +75,22 @@ class CrossCovenantRef extends SmartContract {
   /**
    * Verify a referenced output and extract a numeric value from it.
    *
+   * @param sig - The owner's signature over the spending transaction (ALL|FORKID)
    * @param referencedOutput - The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
    * @param expectedValue - The numeric value we expect to find
    * @param valueOffset - Byte offset from byte 0 of the hashed bytes (not script-relative)
    * @param valueLen - Length in bytes of the numeric value
    */
   public verifyAndExtractNumeric(
+    sig: Sig,
     referencedOutput: ByteString,
     expectedValue: bigint,
     valueOffset: bigint,
     valueLen: bigint,
   ) {
+    // Only the owner can spend.
+    assert(checkSig(sig, this.owner));
+
     const outputHash = hash256(referencedOutput);
     assert(outputHash === this.sourceScriptHash);
 

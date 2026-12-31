@@ -15,6 +15,15 @@ const secp256k1_order: [32]u8 = .{
     0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
 };
 
+/// BIP 62's low-S rule for secp256k1. `der` must pass isStrictDerSignature,
+/// so the S bytes are minimal apart from one 0x00 sign pad.
+pub fn hasLowS(der: []const u8) bool {
+    var s = der[6 + @as(usize, der[3]) ..];
+    if (s[0] == 0) s = s[1..];
+    if (s.len != 32) return s.len > 0 and s.len < 32;
+    return std.mem.order(u8, s, &secp256k1_half_order) != .gt;
+}
+
 /// Strip leading zeros from an integer byte slice, returning the minimal
 /// start index. Always keeps at least 1 byte. If the first remaining byte
 /// has bit 7 set, a 0x00 padding byte is needed for DER sign-bit.

@@ -75,12 +75,50 @@ class Anyone extends UnsafeSmartContract {
 | `in_arity` | How many stack elements the span consumes |
 | `out_arity` | How many it produces |
 
+With a type argument (`bigint`, `boolean` or `ByteString`), `asm()` is an expression whose value is the one element it
+leaves: `const x: bigint = asm<bigint>({ body: '52', in_arity: 0, out_arity: 1 });`
+
 **The compiler does not interpret `body`.** It lowers to a `raw_script` IR node
 (`spec/ir-format.md` §4.19) that is opaque to every analysis:
 
 - dead-code elimination must not remove it, so it is always emitted;
 - the stack model cannot verify `in_arity` / `out_arity` — it trusts them, and a
   wrong number silently corrupts the stack shape of everything after it;
+- with `in_arity` above 0 the body may consume any parameter, so every `PubKey`
+  parameter of the method is checked to be 33 bytes at entry;
+- with `in_arity` above 0 the span pops the top stack slots, and names none of the
+  values. With `in_arity: 1` that is the value of the statement right before it.
+  With more, each `const` with a computed value holds one slot, and a private
+  method leaves its result and nothing else, except the outputs of a span inside
+  it. A plain copy (`const v = u;`) holds no slot of its own when `u` is not read
+  again: it renames the slot of `u`;
+- a slot lasts until the last read of its local. `const z = e + 1n;` as the last
+  read of `e` frees its slot, so a span after it does not find `e`. Three locals
+  keep a slot that nothing reads any more: one read twice in that last operation
+  (`e + e`, `this.k(e, e)`), a `let` that is assigned again without being read
+  (the slot of its old value), and one that a loop body never reads (one slot per
+  lap). A last read in an arm of an `if` frees the slot on every path, also where
+  that arm does not run. The variable of a loop has a slot too, above those of the
+  enclosing code, until its last read in the lap or else the end of the lap: a span
+  in the body that pops more than the body computed pops it;
+- in a method with such a span, a call or an `if` whose value nothing reads is
+  refused, unless that value is the output of a span. Write
+  `const v = this.k(x);` to pass a returned value to the span, and remove an unread
+  local at the end of a private method or an arm;
+- in a method with such a span, the arms of an `if` must do the same to the slots
+  below them. When a span in one arm leaves an output, the other arm must leave one
+  too; when a span in one arm pops a slot of the enclosing code, a span in the other
+  must pop the same slot. A missing `else` is an arm that does neither. Anything
+  else is refused, because the other path would reach the next span with other
+  operands. An arm can leave one output, as its last value: an output below a later
+  value of the arm is refused. An `if` whose arms decide the method, with the last
+  `assert` or span of the method in each, is exempt;
+- the method the span is in, and every private method that one calls, is
+  compiled as written: no constant folding, no EC rewrites, no dead-code
+  elimination. An EC expression the compiler would rewrite away costs its full
+  size there, over 400 KB for `ecMulGen(0n)`; keep such expressions in another
+  public method;
+- a value the span popped is gone. Reading that local after the span is refused;
 - no type information crosses it.
 
 This is the one place where the compiler's guarantees stop and the burden of
@@ -204,6 +242,8 @@ private square(x: bigint): bigint {
 - Cannot be called from outside the contract.
 - Recursion (direct or mutual) is disallowed.
 
+> **Warning:** do not give a private method the name of a built-in. In `.runar.ts` the compiler refuses the bare call: `checkSig(sig, pk)` in a class with a private `checkSig` does not compile (`Private method 'checkSig' is named like a built-in function, ...`). `this.checkSig(...)` is not refused: it runs your method, so no signature is checked unless the method checks one. A few built-ins (`assert`, `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`, `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal) stay the built-in on a bare call, so your method of that name is silently skipped. The other surfaces have their own refusal rules; see [the grammar](../spec/grammar.md).
+
 ---
 
 ## Types
@@ -216,6 +256,8 @@ private square(x: bigint): bigint {
 | `boolean` | `true` or `false` | `OP_TRUE` (0x01) or `OP_FALSE` (empty) |
 
 `bigint` literals use the `n` suffix: `0n`, `42n`, `-1n`.
+
+> **Byte order.** All Bitcoin Script numbers are little-endian (sign-magnitude), and hex of contract bytes is in Script order: the number `256n` is `0001`, not `0100`. This rule is about numbers. Fixed-format values keep their own order; a `Point`, for example, is big-endian `x` then `y`.
 
 A `boolean` parameter of a public method arrives from the unlocking script,
 where the spender can write any bytes at all. The compiler therefore emits a
@@ -257,6 +299,28 @@ A value computed inside the script (a `split()` half, a `cat` result, a preimage
 | `RabinPubKey` | Rabin public key | `bigint` |
 
 Both are subtypes of `bigint`.
+
+### ByteString index
+
+```typescript
+const version: bigint = header[0n];                  // 0 to 255
+assert(header[1n] + header[2n] * 256n === expected);
+```
+
+- `data[i]` is the unsigned value of the byte at index `i`, a `bigint`. It works on every `ByteString` type (`PubKey`, `Sha256`, `Point`, ...).
+- The script fails when there is no byte at `i`: a negative index, or one equal to or greater than the length. This holds for a literal index too; it is not a compile error.
+- A byte is read-only. `data[i] = v`, `data[i] += v` and `data[i]++` do not compile.
+- For the byte as a `ByteString`, use `substr(data, i, 1n)`.
+- `tsc` and editors do not know this rule. They refuse a `bigint` index and give a byte the type `string`. The Rúnar compiler is the one that decides.
+
+In a contract that runs as native code:
+
+| Tier | `data[i]` |
+|---|---|
+| Python, Ruby, TypeScript | The byte, or an exception where the script fails. |
+| Go | A `uint8`; write `runar.Bigint(data[i])`. It panics where the script fails. |
+| Zig | A `u8`; write `data[@intCast(i)]`. It panics where the script fails, in Debug and ReleaseSafe builds. |
+| Rust, Java | Does not compile natively. Test it with `TestContract`, or with the SDK's ANF interpreter. |
 
 ### FixedArray
 
@@ -522,6 +586,8 @@ assert(condition);            // fails the script if condition is false
 assert(condition, "message"); // message is stripped at compile time; TestContract reports it when the assert fails
 ```
 
+The message must be a string literal. The compiler refuses any other second argument, because a check written there would not be in the script.
+
 `assert` compiles to `OP_VERIFY` (or the condition is left on the stack if it is the final statement).
 
 ### Return (private methods only)
@@ -563,16 +629,31 @@ helper as an `if`/`else`, or as guards at its top level. The full rule is in
 | Function | Signature | Opcode(s) |
 |----------|-----------|-----------|
 | `checkSig` | `(sig: Sig, pk: PubKey) => boolean` | `OP_CHECKSIG` |
-| `checkMultiSig` | `(sigs: Sig[], pks: PubKey[]) => boolean` | `OP_CHECKMULTISIG` |
+| `checkMultiSig` | `(sigs: Sig[], pks: PubKey[]) => boolean` | `OP_CHECKMULTISIG`. The arrays may be locals and may be reassigned in an `if`, a ternary or a loop, but every path must leave the same number of elements: the count is fixed at compile time. An array returned by a private method cannot be used: build it in the method that calls `checkMultiSig`. A key listed twice counts twice: in a 2-of-3 list with one key twice, the holder of that key can spend alone. This is a valid way to give a signer more weight, so the compiler warns about it and does not refuse it. The warning covers the same name or the same literal written twice in one list; it cannot see that two names hold one key. |
 | `hash256` | `(data: ByteString) => Sha256` | `OP_HASH256` (double SHA-256) |
 | `hash160` | `(data: ByteString) => Ripemd160` | `OP_HASH160` (SHA-256 then RIPEMD-160) |
 | `sha256` | `(data: ByteString) => Sha256` | `OP_SHA256` |
 | `ripemd160` | `(data: ByteString) => Ripemd160` | `OP_RIPEMD160` |
 | `checkPreimage` | `(preimage: SigHashPreimage) => boolean` | Verifies sighash preimage matches current transaction (OP_PUSH_TX pattern). Auto-injected for `StatefulSmartContract`; manually callable for stateless covenants. A public method's `SigHashPreimage` parameter must be passed to `checkPreimage` exactly once, on every path, as an asserted condition (`assert(checkPreimage(p))`, or a conjunct of an `&&` chain inside `assert`), or the method does not compile; a discarded, negated or `if`-tested call does not count, and the compile fails with `public method '<m>' must assert checkPreimage(<p>) on every path` (spec/type-system.md 4.2-4.3). Any property holding a `SigHashPreimage` (readonly or mutable, or a `FixedArray` of them) is refused at its declaration with `property '<name>' cannot hold a SigHashPreimage: ...`: a preimage stored in a property was fixed before the spending transaction existed and can never pass `checkPreimage`, so pass the preimage as a method parameter instead (spec/type-system.md 4.3). |
 | `sha256Compress` | `(state: ByteString, block: ByteString) => ByteString` | One round of SHA-256 compression. Takes a 32-byte intermediate state and a 64-byte message block, returns the updated 32-byte state. Inlines ~3000 opcodes. |
-| `sha256Finalize` | `(state: ByteString, remaining: ByteString, msgBitLen: bigint) => ByteString` | Finalize a partial SHA-256 hash. Applies padding to the remaining bytes (< 64 bytes) and runs 1-2 final compression rounds. Returns the final 32-byte hash. Aborts unless `msgBitLen` is in [0, 2^64), the range the 8-byte length field holds; every off-chain implementation refuses the same range. |
+| `sha256Finalize` | `(state: ByteString, remaining: ByteString, msgBitLen: bigint) => ByteString` | Finalize a partial SHA-256 hash. Applies padding to the remaining bytes (0 to 119 bytes: up to 55 run one final compression, 56 to 119 run two; 120 or more aborts). Returns the final 32-byte hash. `msgBitLen` is the length of the whole message in bits: `8 * len(remaining)` plus 512 for each 64-byte block already compressed into `state`. Aborts unless `msgBitLen` is in [0, 2^64), the range the 8-byte length field holds, and `msgBitLen - 8 * len(remaining)` is a non-negative multiple of 512; every off-chain implementation refuses the same values. The number of blocks behind `state` is not checked, because the script cannot see it. If the spender chooses `state` or `msgBitLen` and the block count matters, check it in the contract. |
 | `blake3Compress` | `(chainingValue: ByteString, block: ByteString) => ByteString` | BLAKE3 single-block compression. Takes a 32-byte chaining value and a 64-byte block, returns the 32-byte hash. Hardcodes blockLen=64, counter=0, flags=11 (CHUNK_START\|CHUNK_END\|ROOT), so it cannot chain blocks or compress tree parent nodes. Inlines ~10,000 opcodes (~11 KB). |
-| `blake3Hash` | `(message: ByteString) => ByteString` | BLAKE3 hash for messages up to 64 bytes. Zero-pads the message to 64 bytes and calls the compression function with the BLAKE3 IV as the chaining value. Returns the 32-byte hash. |
+| `blake3Hash` | `(message: ByteString) => ByteString` | BLAKE3 hash for messages up to 64 bytes. Zero-pads the message to 64 bytes and calls the compression function with the BLAKE3 IV as the chaining value and the real message length as blockLen. Returns the 32-byte hash. |
+
+#### Using partial SHA-256 safely
+
+`sha256Compress` and `sha256Finalize` do not check how the midstate was produced. Matching a digest with them shows
+that the spender knows a midstate and a tail that lead to it, not the whole message.
+
+- **Trusted digest.** Compare the result with a digest the spender cannot choose. If the spender supplies the digest,
+  any consistent midstate, tail and length pass, because the script cannot check that the midstate was reached from the
+  SHA-256 initial value.
+- **The split is not unique.** One message can be presented as different midstate and `remaining` pairs, for example
+  with 2 or with 66 bytes left. Parse fields of `remaining` from its end, or constrain `msgBitLen` and `len(remaining)`
+  so only one split is accepted.
+- **Length extension.** Anyone who knows `sha256(m)` and the length of `m` can compute the digest of `m`, its padding
+  and further bytes, without knowing `m`. Do not use `sha256(secret || data)` to authenticate data.
+- **Domain.** `remaining` is 0 to 119 bytes; 120 or more aborts the script.
 
 ### Byte Operations
 
@@ -631,7 +712,7 @@ helper as an `if`/`else`, or as guards at its top level. The full rule is in
 | `sign` | `(n: bigint) => bigint` | `OP_DUP OP_IF OP_DUP OP_ABS OP_SWAP OP_DIV OP_ENDIF` — returns -1, 0, or 1 (guards against div-by-zero when n=0) |
 | `pow` | `(base: bigint, exp: bigint) => bigint` | 32-iteration bounded conditional multiply loop. **Domain: `0 <= exp <= 32`, enforced.** An exponent outside it makes the script FAIL (`OP_DUP <0> <33> OP_WITHIN OP_VERIFY`) rather than return `base ** 32`. The constant folder and the reference interpreter refuse on the same bound. |
 | `sqrt` | `(n: bigint) => bigint` | 256-round Newton's method with a convergence break: `next = (guess + n/guess) / 2; guess = min(guess, next)`. `OP_MIN` is the break — integer Newton reaches `floor(sqrt(n))` and then oscillates between it and `floor+1`, so clamping to the running minimum makes `floor(sqrt(n))` a fixed point. **Domain: `0 <= n < 2^495`, enforced.** A negative `n`, or one needing more than 62 script bytes, makes the script FAIL rather than return a wrong root (`OP_DUP <0> OP_GREATERTHANOREQUAL OP_VERIFY` and `OP_SIZE <63> OP_LESSTHAN OP_VERIFY`). The constant folder and the reference interpreter refuse on the same bound. |
-| `gcd` | `(a: bigint, b: bigint) => bigint` | 256-iteration Euclidean algorithm |
+| `gcd` | `(a: bigint, b: bigint) => bigint` | 256-round Euclidean algorithm. **Domain: operands that need at most 256 rounds, enforced.** Past that the script FAILS (`OP_NOT OP_VERIFY` on the last remainder) rather than return a partial remainder. Every pair in which one operand is below 2^177 fits; above that it depends on the values. Two consecutive Fibonacci numbers of about 180 bits need 257 rounds. The constant folder and the reference interpreter refuse on the same bound. |
 | `divmod` | `(a: bigint, b: bigint) => bigint` | `OP_2DUP OP_DIV OP_ROT OP_ROT OP_MOD OP_DROP` — **Warning:** Despite the name, `divmod` only returns the quotient. The remainder is computed internally but discarded. |
 | `log2` | `(n: bigint) => bigint` | Exact floor(log2(n)) for **every** `n > 0`, with no width cap, read off the operand's minimal Script-number encoding (`OP_SIZE` plus a scan of the top byte; branch-free, 46 bytes). **Domain: `n > 0`, enforced.** `n <= 0` makes the script FAIL (`OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY`). The constant folder and the reference interpreter refuse on the same bound. |
 
@@ -715,29 +796,60 @@ continuation to the input that made it, per contract:
   (a wallet funding input first) lays out `[change, continuation]`. A wrong
   layout is refused by the node, not a fund loss. Independent instances can now
   be batched in one transaction, each continuation at its own input's index. An
-  explicit `@sighash ALL|FORKID` on such a method is a compile error: it is the
-  one sibling that would let its input reuse another's output.
+  explicit `@sighash ALL|FORKID` on such a method is a compile error. These
+  contracts also carry the `_spentOutpointHash` field described next: SINGLE
+  keeps two inputs of this contract apart, but a second contract could pay
+  exactly the next-state script at the same index and share that one output.
 - **The contract mixes a default continuation with `addOutput` methods, data
   outputs, or a method that cannot run under SINGLE**: every continuation of the
   contract (default or `addOutput`) carries `sha256(extractOutpoint(txPreimage))`
   in a hidden last state field, `_spentOutpointHash` (`Sha256`, 32 zero bytes at
   deploy, not a constructor parameter; the name is reserved). Two inputs can
-  then never rebuild the same output list. Cost: about 54 bytes of script and 32
-  bytes of state on every UTXO. The SDKs fill the field themselves; a caller
+  then never rebuild the same output list. Raw and data outputs carry no such
+  hash (F-0163, below). Cost: about 25 to 35 bytes of script per method
+  that makes a continuation, and 32 bytes of state, on every UTXO. The SDKs fill the field themselves; a caller
   that builds a continuation script by hand must set it to the sha256 of the
   spent outpoint (32-byte txid in wire order, then the 4-byte little-endian
   vout).
+  `this.getStateScript()` includes the field, so its result is 32 bytes longer
+  than the fields the contract declares.
 - **Every continuation method sizes its own outputs** (`addOutput` /
-  `addRawOutput` only): no binding is added. Such a method's outputs are the
+  `addRawOutput` only) **and one of them runs under `@sighash SINGLE`** (with or
+  without `ANYONECANPAY`): every `addOutput` of the contract carries the same
+  field, also in the methods that run under `ALL`. An `ALL` method that merges
+  several inputs of the contract into one output can then no longer be spent.
+  Put the merge in a contract with no `SINGLE` method.
+- **Every continuation method sizes its own outputs, none under `SINGLE`**: no
+  binding is added. Such a method's outputs are the
   author's to conserve, and so is their aliasing: two UTXOs that reach the same
-  outputs are satisfied by one set of them. `FungibleToken.merge` relies on
+  outputs are satisfied by one set of them. A path with only raw or data outputs
+  is a compile error (F-0163, below). `FungibleToken.merge` relies on
   exactly that many-to-one shape. Where the method checks a signature, the
   signer consented to the whole transaction; where it checks none and
   re-creates the contract with `addOutput(extractAmount(...), ...)`, anyone can
   take the twin's value, and every compiler warns.
 
 UTXOs locked by a script compiled before this change stay unbound; a script
-change cannot fix them.
+change cannot fix them. The SDKs still spend them with the artifact they were
+deployed with, which has no `_spentOutpointHash` field. `--ir` input from an
+older compiler that needs the field and lacks it is refused; compile it again
+from source.
+
+**What the field does not cover.** It makes the continuation script different for
+every spent UTXO, so a payment whose script was fixed without knowing that UTXO
+can no longer double as the continuation. A second contract in the same
+transaction can still share the output, and lose its payment, when its own script
+rules let the paid script be that continuation:
+
+- its state or constructor names this contract's live outpoint, for example
+  "pay exactly the next state of UTXO X";
+- it lets the spender choose the paid script or state, for example a method that
+  takes the output script as a parameter and checks only the amount.
+
+The loss is on the paying contract; this contract keeps its full value. A
+contract that pays another one must fix the paid script itself, or make its own
+output different per spent UTXO, for example by requiring
+`sha256(extractOutpoint(this.txPreimage))` in it.
 
 `continuationAmount()` is a read-only view of that same `_newAmount`, so a
 contract can state a stricter rule, for example a join that must add a bet:
@@ -787,10 +899,10 @@ method 'm' writes contract state on a path that reaches no addOutput(): a method
 
 Refused shapes include a write with only raw outputs, a write on a raw-output
 branch beside an `addOutput` branch, and a write before an `addOutput` that only
-one branch reaches. A path that writes nothing ends the contract by design and
-is accepted (for example `if (c) { this.addRawOutput(...) } else {
-this.addOutput(sats, this.count + 1n) }`); `addDataOutput` keeps the default
-continuation and is no trigger.
+one branch reaches. This rule does not refuse a path that writes nothing: it
+ends the contract by design. If that path declares raw or data outputs, F-0163
+(below) refuses it. `addDataOutput` keeps the default continuation and is no
+trigger.
 
 #### A state write after the last addOutput (error, D27)
 
@@ -807,6 +919,56 @@ method 'm' writes contract state after the last addOutput() on a path: a method 
 
 Pass the new value to `addOutput(...)` instead. A write between two
 `addOutput` calls is observed by the second one and is accepted.
+
+#### An output list that names no input (error, F-0163)
+
+This rule applies to every stateful contract. A raw or data output does not say
+which input it pays for. In a method that calls `addOutput` or `addRawOutput`, a
+path that declares a raw or data output and reaches no `addOutput` therefore
+commits to an output list that two UTXOs of the contract can share. Spent in one
+transaction, both are satisfied by one such list, and the second input's value
+leaves as anyone's change. Every compiler refuses the path (on the `--ir` path
+too):
+
+```
+method 'm' declares a raw or data output on a path that reaches no addOutput(): such an output does not name the input it pays for, so two UTXOs spent in one transaction would both be satisfied by ONE output and the other input's value would leave as anyone's change (twin-input theft). This holds under every @sighash mode. End the contract in a method that declares no outputs and checks a signature instead. Calling addOutput() on the path fixes it only in a contract that also has a method with a compiler-made continuation
+```
+
+A signature check does not exempt the path: the signer can be the one who takes
+the change.
+
+The rule holds under every sighash mode. Under `@sighash SINGLE|FORKID` each
+input commits to the output at its own index, so two inputs of one method need
+two outputs. But another input in the transaction can commit to a whole output
+list, through a sibling method or in another contract that pays the same script,
+and the output of the SINGLE method can be one entry of that list. One output
+then again pays for two inputs. The compiler sees one contract at a time and
+cannot rule this out.
+
+End the contract in a method that declares no outputs and checks a signature.
+Sign with `ALL|FORKID`, so that the signer commits to the whole transaction and
+its outputs:
+
+```ts
+public close(sig: Sig) {
+  assert(checkSig(sig, this.owner));
+}
+```
+
+A contract that also has a method with a default continuation, or an `addOutput`
+method under `@sighash SINGLE`, can instead call `addOutput` on the path: there it carries the hidden `_spentOutpointHash` field
+(see "One continuation per input" above). In a contract without that field
+`addOutput` names no input either. The compiler accepts such a path, but
+conserving its value across inputs is the author's job.
+
+A method whose only output calls are `addDataOutput` keeps the default
+continuation, which names its input, and this rule accepts it.
+
+The rule sees declared outputs only. A method that checks the outputs itself
+(with `extractOutputHash` or `requireOutputP2PKH`) can have the same flaw: two
+UTXOs, each of which only requires that output 0 pays the owner, are both
+satisfied by one output 0. The compiler does not detect this. In such a method,
+require a signature under `ALL|FORKID` from the party the coins are owed to.
 
 #### A locktime gate without a domain pin (error, D26)
 
@@ -849,6 +1011,10 @@ method 'm' compares currentBlockHeight() against a Unix-timestamp bound: current
 
 > These functions are experimental and APIs may change.
 
+> **Warning (`verifyWOTS`, `verifyWOTSPlus`):** a WOTS+ key must never sign twice. Two signatures under one key can
+> be enough to forge a third, and the script cannot detect reuse. Fund a locking script once, and never re-sign a
+> pending spend. No compiler or SDK enforces this.
+
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `verifyWOTS` | `(msg, sig, pubkey) => boolean` | WOTS+ verification (w=16, SHA-256). One-time use per keypair. Sig: 2,144 B. |
@@ -862,6 +1028,8 @@ method 'm' compares currentBlockHeight() against a Unix-timestamp bound: current
 
 > **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 hashes these four parameter sets with SHA-512, and SHA-512's 64-bit word arithmetic is not expressible in Bitcoin Script (no `OP_SHA512`, issue #137). These four functions use SHA-256 throughout, at the FIPS 205 parameter shapes, in all seven compilers and SDKs. They verify signatures made by the repo's own SDK signers, but a standard `SLH-DSA-SHA2-192s/192f/256s/256f` signature from a FIPS 205 implementation will not verify. FIPS 205 itself specifies SHA-256 for the 128s/128f sets, so this limit does not apply to them (the 128s set is checked against a NIST ACVP vector; see `docs/test-skips.md`).
 
+> **All six verify the internal interface.** The script hashes `msg` as given, which is FIPS 205 `slh_verify_internal`. A standard pure-mode `slh_sign` signature over a message `M` is made over `0x00 || len(ctx) || ctx || M`, so it does not verify when the contract receives `M`. It verifies only if `msg` is exactly those bytes (`0x0000 || M` for an empty context). HashSLH-DSA signatures likewise wrap the message and do not verify over `M`. The Rúnar SDK signers sign the internal interface.
+
 ### Elliptic Curve (secp256k1)
 
 On-chain elliptic curve operations over the secp256k1 curve. These are synthesized from base Bitcoin Script opcodes (`OP_ADD`, `OP_MUL`, `OP_MOD`, etc.) via field arithmetic -- there are no dedicated EC opcodes. The `Point` type is a 64-byte `ByteString` subtype encoding affine coordinates as `x[32] || y[32]` in big-endian unsigned format (no prefix byte).
@@ -874,10 +1042,10 @@ On-chain elliptic curve operations over the secp256k1 curve. These are synthesiz
 | `ecNegate` | `(p: Point) => Point` | Point negation: `(x, p - y)` |
 | `ecOnCurve` | `(p: Point) => boolean` | Verify point satisfies `y^2 === x^3 + 7 (mod p)` **and** that both coordinates are canonical (`x < p`, `y < p`) |
 | `ecModReduce` | `(value: bigint, mod: bigint) => bigint` | Modular reduction: `((value % mod) + mod) % mod` |
-| `ecEncodeCompressed` | `(p: Point) => ByteString` | Encode point as 33-byte compressed public key (02/03 prefix + x) |
+| `ecEncodeCompressed` | `(p: Point) => ByteString` | Encode point as 33-byte compressed public key (02/03 prefix + x). Aborts unless `x < p` and `y < p` |
 | `ecMakePoint` | `(x: bigint, y: bigint) => Point` | Construct a 64-byte Point from x and y coordinates |
-| `ecPointX` | `(p: Point) => bigint` | Extract x-coordinate from a Point |
-| `ecPointY` | `(p: Point) => bigint` | Extract y-coordinate from a Point |
+| `ecPointX` | `(p: Point) => bigint` | Extract x-coordinate from a Point. Aborts unless `x < p` and `y < p` |
+| `ecPointY` | `(p: Point) => bigint` | Extract y-coordinate from a Point. Aborts unless `x < p` and `y < p` |
 
 #### EC Constants
 
@@ -922,6 +1090,8 @@ These can be combined with bitwise OR (e.g., `SigHash.ALL | SigHash.FORKID` = `0
 
 > **Note on `ecOnCurve` / `p256OnCurve` / `p384OnCurve`:** these also reject **non-canonical** coordinates (`x >= p` or `y >= p`). Coordinates decode as unsigned integers and the field arithmetic reduces mod `p`, so `(x + p)‖y` would otherwise be a second accepted encoding of the same point — and `ecAdd` / `pNNNAdd` detect doubling by comparing the *raw* x-coordinates, so two accepted encodings of one point take the chord path and return an off-curve result. Gate every untrusted `Point` on the on-curve check before doing arithmetic with it.
 
+> **Note on `ecPointX` / `ecPointY` / `ecEncodeCompressed` / `p256EncodeCompressed` / `p384EncodeCompressed`:** these abort unless the operand has the right length and **both** coordinates are below `p`, also when only one of them is returned (F-0044). Each point therefore has one accepted encoding, and a nullifier or key hash made from the result cannot be passed a second time with `(x + p)‖y` or `x‖(y + p)`. They do **not** check that the point is on the curve, and the point at infinity is accepted: `ecEncodeCompressed(O)` is `02` followed by 32 zero bytes. A contract that hashes or compares the raw bytes of a `Point` without calling any EC builtin on it still has to check the coordinates itself, for example with `ecOnCurve`.
+
 ### Elliptic Curve (NIST P-256 / P-384)
 
 The same construction over the two NIST prime curves, `secp256r1` and `secp384r1`. Both have curve parameter `a = -3`, so the curve equation is `y² = x³ - 3x + b (mod p)`. `P256Point` is a 64-byte `ByteString` subtype (`x[32] || y[32]`) and `P384Point` a 96-byte one (`x[48] || y[48]`), both big-endian unsigned with no prefix byte.
@@ -933,7 +1103,7 @@ The same construction over the two NIST prime curves, `secp256r1` and `secp384r1
 | `p256MulGen` / `p384MulGen` | `(k: bigint) => Point` | Scalar multiplication by the hardcoded generator |
 | `p256Negate` / `p384Negate` | `(p) => Point` | Point negation: `(x, p - y)` |
 | `p256OnCurve` / `p384OnCurve` | `(p) => boolean` | Curve equation **and** coordinate canonicity (`x < p`, `y < p`) |
-| `p256EncodeCompressed` / `p384EncodeCompressed` | `(p) => ByteString` | 33- / 49-byte compressed encoding (`02`/`03` prefix + x) |
+| `p256EncodeCompressed` / `p384EncodeCompressed` | `(p) => ByteString` | 33- / 49-byte compressed encoding (`02`/`03` prefix + x). Aborts unless `x < p` and `y < p` |
 | `verifyECDSA_P256` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)` (the script hashes `msg`; pass the raw message, not a digest): 64-byte `sig` = `r[32]‖s[32]`, 33-byte compressed `pubkey` |
 | `verifyECDSA_P384` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)`, **not SHA-384** (see the note below; pass the raw message, not a digest): 96-byte `sig` = `r[48]‖s[48]`, 49-byte compressed `pubkey` |
 
@@ -967,6 +1137,24 @@ These primitives are synthesized from base opcodes, so they are **large** — la
 | `p384Mul` / `p384MulGen` | 927,350 / 927,449 | **1.85× over** |
 | `verifyECDSA_P256` | 974,024 | **1.95× over** |
 | `verifyECDSA_P384` | 1,987,394 | **3.97× over** |
+
+Conformance fixtures over the default, as compiled locking-script sizes taken from their goldens (constant folding off, before constructor arguments are spliced in). Your own contracts can exceed it too.
+
+| Contract or builtin | Locking script bytes |
+|---|---:|
+| `verifySLHDSA_SHA2_128f` contract | 533,848 |
+| `verifySLHDSA_SHA2_256f` contract | 733,839 |
+| `verifySLHDSA_SHA2_192f` contract | 787,976 |
+| SchnorrZKP | 876,208 |
+| P-256 primitives | 927,607 |
+| P256Wallet (hybrid) | 955,755 |
+| R1K1Wallet (hybrid) | 956,217 |
+| EC demo, EC primitives | 1,338,021 |
+| P-384 primitives | 1,882,652 |
+| P384Wallet (hybrid) | 1,958,727 |
+| BN254 pairing (Go compiler only) | 4,723,146 |
+
+The `128s`, `192s` and `256s` SLH-DSA verifier contracts (188,579, 276,565 and 369,152 bytes) are under it.
 
 The BSV node default is `DEFAULT_MAX_SCRIPT_SIZE_POLICY_AFTER_GENESIS = 500 * ONE_KILOBYTE` (500,000 B), applied **per script** — the locking script and each unlocking script are checked separately (`src/policy/policy.h`). So a single `verifyECDSA_P256` call puts the locking script over the default on its own, before any contract logic; `verifyECDSA_P384` puts it 4× over. Even one `ecMul` plus modest surrounding logic will exceed it. There is no consensus limit in play here (`maxscriptsizepolicy` is unlimited within consensus, and `maxtxsizepolicy` defaults to 10 MB), so acceptance depends entirely on the receiving miner: a node on stock policy rejects the transaction as non-standard, a node running `maxscriptsizepolicy ≥ 2 MB` accepts and mines it. Coordinate with the target pool before the first mainnet broadcast, the same way [`docs/fri-verifier-measurements.md`](fri-verifier-measurements.md) does for the SP1 FRI verifier.
 
@@ -1093,9 +1281,10 @@ continuation too: it hashes only the method's own output, the one SINGLE
 commits, so the method takes no `_changePKH` / `_changeAmount` parameters. A
 caller may still add a change output after the continuation. The covenant does
 not cover it; the funding input's own signature does. Because SINGLE does not
-pin the value of an explicit output, an `addOutput` / `addRawOutput` method
-under SINGLE must emit exactly one output carrying the full protected amount
-(for example `extractAmount(this.txPreimage)`). A mutate-only method's default
+pin the value of an explicit output, an `addOutput` method under SINGLE must
+emit exactly one output carrying the full protected amount (for example
+`extractAmount(this.txPreimage)`). An `addRawOutput` alone is refused under
+SINGLE too (F-0163, above). A mutate-only method's default
 continuation is pinned by the `_newAmount` floor, and is SINGLE by default in a
 contract whose continuation methods are all mutate-only (see "One continuation
 per input" above). See
@@ -1130,12 +1319,14 @@ method without the directive gets. Its only failure case for an honest spend
 has probability 2⁻²⁵⁶.
 
 `all` saves 46 bytes by skipping the reduction that keeps the derived
-signature canonical. Roughly half of all honest spends then carry a high-S or
-non-minimal signature, which the node refuses when the spending transaction has
-nVersion 1. **Every Rúnar SDK builds nVersion 1 transactions**, so spending an
-`all` output through the SDKs fails unpredictably. Use it only when you build
-the spending transaction yourself with nVersion greater than 1. The compiler cannot see the spending transaction and does not check
-this for you.
+signature canonical. In exchange, no spend of an `all` output is accepted at
+nVersion 1. About half of spends carry a non-minimally encoded number, which is
+non-standard (nodes will not relay it), and about half carry a high-S signature,
+which is consensus-invalid. **Every Rúnar SDK builds nVersion 1 transactions**
+and none lets you override it, so an `all` output cannot be spent through the
+SDKs. Use it only when you build the spending transaction yourself with nVersion
+greater than 1. The compiler cannot see the spending transaction and does not
+check this for you.
 
 Rules:
 

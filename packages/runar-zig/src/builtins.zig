@@ -596,8 +596,9 @@ pub fn substr(bytes: base.ByteString, start: base.Bigint, len: base.Bigint) base
 }
 
 pub fn num2bin(value: anytype, size: base.Bigint) base.ByteString {
-    if (size < 0) return &.{};
-    const size_usize = std.math.cast(usize, size) orelse return &.{};
+    // CONTRACT-ABORT: OP_NUM2BIN fails on a negative size; it does not yield
+    // the empty string (F-0199).
+    const size_usize = std.math.cast(usize, size) orelse @panic("num2bin: size is negative");
     // CONTRACT-ABORT: in-contract builtin; OOM = script-abort.
     var script_num = scriptNumFromValue(std.heap.page_allocator, value) catch @panic("OOM");
     defer script_num.deinit();
@@ -670,9 +671,15 @@ fn nistNegate(comptime Int: type, comptime coord_len: usize, prime: Int, point: 
 }
 
 /// `02`/`03` (the parity of y) followed by x, for a raw `x || y` NIST point.
-fn nistEncodeCompressed(comptime coord_len: usize, point: base.ByteString, what: []const u8) base.ByteString {
+/// Aborts on a wrong width or a coordinate that is not below the field prime,
+/// as the emitted script does (F-0044).
+fn nistEncodeCompressed(comptime Int: type, comptime coord_len: usize, prime: Int, point: base.ByteString, what: []const u8) base.ByteString {
     // CONTRACT-ABORT: the emitted script guards the point width.
     if (point.len != 2 * coord_len) @panic(what);
+    const x = std.mem.readInt(Int, point[0..coord_len], .big);
+    const y = std.mem.readInt(Int, point[coord_len..][0..coord_len], .big);
+    // CONTRACT-ABORT: the emitted script guards coordinate canonicity.
+    if (x >= prime or y >= prime) @panic(what);
     // CONTRACT-ABORT: in-contract builtin; page_allocator failure = script-abort.
     const out = std.heap.page_allocator.alloc(u8, 1 + coord_len) catch @panic("OOM");
     out[0] = 0x02 | (point[2 * coord_len - 1] & 1);
@@ -687,7 +694,7 @@ pub fn p256Negate(point: base.P256Point) base.P256Point {
 
 /// N-375: 33-byte compressed encoding of a 64-byte P-256 point.
 pub fn p256EncodeCompressed(point: base.P256Point) base.ByteString {
-    return nistEncodeCompressed(32, point, "p256EncodeCompressed: point must be 64 bytes");
+    return nistEncodeCompressed(u256, 32, p256_field_prime, point, "p256EncodeCompressed: point must be 64 bytes with canonical coordinates");
 }
 
 /// N-375: P-384 negation, `(x, p - y)`, of a 96-byte `x || y` point.
@@ -697,7 +704,7 @@ pub fn p384Negate(point: base.P384Point) base.P384Point {
 
 /// N-375: 49-byte compressed encoding of a 96-byte P-384 point.
 pub fn p384EncodeCompressed(point: base.P384Point) base.ByteString {
-    return nistEncodeCompressed(48, point, "p384EncodeCompressed: point must be 96 bytes");
+    return nistEncodeCompressed(u384, 48, p384_field_prime, point, "p384EncodeCompressed: point must be 96 bytes with canonical coordinates");
 }
 
 pub fn bin2num(bytes: base.ByteString) i64 {
@@ -741,15 +748,27 @@ pub fn clamp(value: base.Bigint, lo: base.Bigint, hi: base.Bigint) base.Bigint {
     return @min(@max(value, lo), hi);
 }
 
+/// Truncated quotient; `b` is not zero. minInt(i64) / -1 is 2^63 on chain and
+/// does not fit i64. Panic in every build mode: `@divTrunc` is undefined there in
+/// ReleaseFast and ReleaseSmall (F-0199).
+fn checkedDiv(a: base.Bigint, b: base.Bigint) base.Bigint {
+    // CONTRACT-ABORT: refuse a quotient the native Bigint cannot hold.
+    if (b == -1 and a == std.math.minInt(base.Bigint)) @panic("integer overflow: minInt(i64) / -1 does not fit i64");
+    return @divTrunc(a, b);
+}
+
 /// Script: `OP_DUP OP_0NOTEQUAL OP_VERIFY OP_DIV` — a zero divisor fails.
 pub fn safediv(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
     assert(rhs != 0);
-    return @divTrunc(lhs, rhs);
+    return checkedDiv(lhs, rhs);
 }
 
 /// Script: `OP_DUP OP_0NOTEQUAL OP_VERIFY OP_MOD` — a zero divisor fails.
 pub fn safemod(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
     assert(rhs != 0);
+    // minInt(i64) % -1 overflows the machine division; the remainder is 0
+    // (F-0199).
+    if (rhs == -1) return 0;
     return @rem(lhs, rhs);
 }
 
@@ -758,7 +777,7 @@ pub fn safemod(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
 pub fn divmod(lhs: base.Bigint, rhs: base.Bigint) base.Bigint {
     // CONTRACT-ABORT: OP_DIV by zero fails the script.
     if (rhs == 0) @panic("divmod: division by zero");
-    return @divTrunc(lhs, rhs);
+    return checkedDiv(lhs, rhs);
 }
 
 pub fn abs(value: base.Bigint) base.Bigint {
@@ -803,7 +822,7 @@ pub fn pow(base_value: base.Bigint, exponent: base.Bigint) base.Bigint {
 pub fn mulDiv(a: base.Bigint, b: base.Bigint, divisor: base.Bigint) base.Bigint {
     // CONTRACT-ABORT: OP_DIV by zero fails the script.
     if (divisor == 0) @panic("mulDiv: division by zero");
-    return @divTrunc(checkedMul(a, b), divisor);
+    return checkedDiv(checkedMul(a, b), divisor);
 }
 
 /// Script: `<amount> <bps> OP_MUL 10000 OP_DIV` — basis points, truncated
@@ -867,8 +886,7 @@ fn lengthPanic(comptime prefix: []const u8, got: usize) noreturn {
     @panic(msg);
 }
 
-fn bitLenPanic(got: base.Bigint) noreturn {
-    const prefix = "sha256Finalize: msgBitLen must be in [0, 2^64)";
+fn bitLenPanic(comptime prefix: []const u8, got: base.Bigint) noreturn {
     var buf: [128]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, prefix ++ ", got {d}", .{got}) catch prefix;
     @panic(msg);
@@ -894,7 +912,13 @@ pub fn sha256Finalize(chaining_value: base.ByteString, remaining: base.ByteStrin
     // (the 9th byte of its 9-byte OP_NUM2BIN form must be 0x00), and every
     // tier's off-chain sha256Finalize refuses the same range with this text.
     // Bigint is i64 here, so a negative is the only out-of-domain value.
-    if (total_len < 0) bitLenPanic(total_len);
+    if (total_len < 0) bitLenPanic("sha256Finalize: msgBitLen must be in [0, 2^64)", total_len);
+    // F-0389: the state sits on a 64-byte block boundary, so the total length is
+    // 512*k + 8*len(remaining), k >= 0. The compiled script aborts on any other.
+    const excess = total_len - @as(base.Bigint, @intCast(remaining.len * 8));
+    if (excess < 0 or @rem(excess, 512) != 0) {
+        bitLenPanic("sha256Finalize: msgBitLen must be 8 * remaining length plus a multiple of 512", total_len);
+    }
 
     const blocks: usize = if (remaining.len + 1 + 8 <= 64) 1 else 2;
     const total_bytes = blocks * 64;
@@ -1454,12 +1478,16 @@ pub fn ecPointX(point: base.Point) base.BigintBig {
     // N-173: "EC point must be 64 bytes" (with "EC") matches the shared
     // diagnostic text (runar-lang/src/runtime/builtins.ts's ecDecode).
     if (point.len != 64) lengthPanic("ecPointX: EC point must be 64 bytes", point.len);
+    // F-0044: the script requires x < p and y < p, also the one it drops.
+    _ = ecDecodeCanonical(point) catch @panic("ecPointX: point coordinate is not a canonical field element (x and y must be < p)");
     return std.mem.readInt(u256, point[0..32], .big);
 }
 
 pub fn ecPointY(point: base.Point) base.BigintBig {
     // CONTRACT-ABORT: in-contract EC builtin; malformed Point = script-abort.
     if (point.len != 64) lengthPanic("ecPointY: EC point must be 64 bytes", point.len);
+    // F-0044: the same gate as ecPointX.
+    _ = ecDecodeCanonical(point) catch @panic("ecPointY: point coordinate is not a canonical field element (x and y must be < p)");
     return std.mem.readInt(u256, point[32..64], .big);
 }
 
@@ -1469,7 +1497,8 @@ pub fn ecPointY(point: base.Point) base.BigintBig {
 //     the all-zero identity O are ACCEPTED (R-053), so they use raw affine
 //     field arithmetic rather than bsvz, which decodes on-curve points only.
 //   - ecMul: on-curve OR O (R-157) -- exactly what `parsePoint` admits.
-//   - ecEncodeCompressed: width only; parity from y's last byte; O -> 02||0^32.
+//   - ecPointX / ecPointY / ecEncodeCompressed: 64 bytes and x, y < p (F-0044);
+//     no curve check; O -> 0, 0 and 02||0^32.
 // Each `*Checked` variant returns the abort as an error; the plain builtin
 // (called from contract bodies) panics on it, as the script aborts.
 
@@ -1586,7 +1615,7 @@ pub fn ecModReduce(value: base.Bigint, modulus: base.Bigint) base.Bigint {
 }
 
 pub fn ecEncodeCompressedChecked(point: base.Point) EcBuiltinError!base.ByteString {
-    if (point.len != 64) return EcBuiltinError.InvalidPointLength;
+    _ = try ecDecodeCanonical(point);
     var out: [33]u8 = undefined;
     out[0] = if (point[63] & 1 == 0) 0x02 else 0x03;
     @memcpy(out[1..33], point[0..32]);
@@ -1790,6 +1819,8 @@ fn parseChecksigDer(sig: []const u8) ?bsvz.crypto.DerSignature {
     const pure = if (sig.len == @as(usize, sig[1]) + 3) sig[0 .. sig.len - 1] else sig;
     // F-242: strict DER (BIP66), as OP_CHECKSIG on a node.
     if (!der_mod.isStrictDerSignature(pure)) return null;
+    // F-0137: and low S, which OP_CHECKSIG also requires.
+    if (!der_mod.hasLowS(pure)) return null;
     return bsvz.crypto.DerSignature.fromDer(pure) catch null;
 }
 
@@ -3153,6 +3184,20 @@ fn expectSlhExactSigLength(
     try std.testing.expect(!verify_fn(message, sig[0 .. sig.len - 1], pk));
 }
 
+test "F-1630: SLH-DSA verify rejects a public key of the wrong length" {
+    const a = std.testing.allocator;
+    const pk = try decodeEmbeddedHexAlloc(a, @embedFile("fixtures/slh-sha2-128f-pk.hex"));
+    defer a.free(pk);
+    const sig = try decodeEmbeddedHexAlloc(a, @embedFile("fixtures/slh-sha2-128f-sig.hex"));
+    defer a.free(sig);
+    try std.testing.expect(verifySLHDSA_SHA2_128f("128f", sig, pk));
+    try std.testing.expect(!verifySLHDSA_SHA2_128f("128f", sig, pk[0 .. pk.len - 1]));
+    try std.testing.expect(!verifySLHDSA_SHA2_128f("128f", sig, ""));
+    const long = try std.mem.concat(a, u8, &.{ pk, &[_]u8{0} });
+    defer a.free(long);
+    try std.testing.expect(!verifySLHDSA_SHA2_128f("128f", sig, long));
+}
+
 test "F-232: SLH-DSA verify rejects trailing or truncated signatures (128s ACVP, 128f)" {
     const a = std.testing.allocator;
     {
@@ -3217,6 +3262,30 @@ test "verifySLHDSA_SHA2_256f accepts a real deterministic signature and rejects 
     );
 }
 
+// F-0137: checkSig and checkMultiSig refuse a high S, as OP_CHECKSIG does.
+// Every vector solves the ECDSA equation, so only the low-S rule can refuse
+// one; the two at (n-1)/2 and (n+1)/2 pin the bound. Does not touch the signed
+// envelope, which accepts a high S on purpose.
+test "checkSig applies low-S to the shared vectors (F-0137)" {
+    const Vector = struct { id: []const u8, pubkey: []const u8, sig: []const u8, ok: bool };
+    const allocator = std.testing.allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "../../conformance/sdk-der/low-s-vectors.json", allocator, .limited(1024 * 1024));
+    defer allocator.free(bytes);
+    const parsed = try std.json.parseFromSlice(struct { vectors: []const Vector }, allocator, bytes, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.vectors.len > 0);
+    for (parsed.value.vectors) |v| {
+        var sig_buf: [80]u8 = undefined;
+        var pk_buf: [65]u8 = undefined;
+        const sig = try std.fmt.hexToBytes(&sig_buf, v.sig);
+        const pk = try std.fmt.hexToBytes(&pk_buf, v.pubkey);
+        try std.testing.expectEqual(v.ok, checkSig(sig, pk));
+        try std.testing.expectEqual(v.ok, checkMultiSig(&.{sig}, &.{pk}));
+        sig_buf[sig.len] = 0x41;
+        try std.testing.expectEqual(v.ok, checkSig(sig_buf[0 .. sig.len + 1], pk));
+    }
+}
+
 // F-242 (CL-BUG-160): strict DER (BIP66). checkSig parsed through the Zig std
 // ECDSA fromDer, which left-pads each INTEGER into a 32-byte buffer and checks
 // the sign bit of that BUFFER: for an r or s shorter than 32 bytes the check
@@ -3240,7 +3309,9 @@ test "checkSig refuses non-canonical DER INTEGERs shorter than 32 bytes (F-242)"
         priv_bytes[31] = @intCast(k & 0xff);
         const priv = try bsvz.crypto.PrivateKey.fromBytes(priv_bytes);
         const pub_key = try priv.publicKey();
-        const sig = try priv.signSha256(test_message);
+        // F-0137: bsvz signs with a high S about half the time, and checkSig
+        // refuses that; canonicalized, only the DER shape can refuse it.
+        const sig = der_mod.canonicalizeDer(try priv.signSha256(test_message));
         const der = sig.asSlice();
         try std.testing.expect(checkSig(der, &pub_key.bytes));
 
@@ -3281,7 +3352,8 @@ test "checkSig refuses non-canonical DER INTEGERs shorter than 32 bytes (F-242)"
     try std.testing.expect(found_short > 0 and found_pad > 0);
 }
 
-test "non-SLH PQ stubs still fail closed" {
+// F-1630: neither function is a stub. These are real verifiers given junk.
+test "verifyRabinSig and verifyWOTS reject malformed input" {
     try std.testing.expect(!verifyRabinSig("msg", "sig", "pad", ""));
     try std.testing.expect(!verifyWOTS("msg", "sig", "pub"));
 }

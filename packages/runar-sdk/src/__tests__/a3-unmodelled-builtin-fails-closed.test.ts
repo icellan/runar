@@ -30,8 +30,8 @@
  * `packages/runar-testing`: `extractSigHashType` and `computeStateOutput` are
  * hit (89 + 82 times in runar-sdk alone) — so a blanket throw would have
  * broken every stateful call. They are allowlisted by name.
- * `__array_access` (ByteString `data[i]`) is NOT: it is a value-producing
- * operation the interpreter genuinely does not model, i.e. the same defect.
+ * `__array_access` (ByteString `data[i]`) is value-producing, so it is not one
+ * of them: F-1420 models it, and it refuses an index with no byte.
  */
 import { describe, it, expect } from 'vitest';
 import type { ANFProgram } from 'runar-ir-schema';
@@ -169,8 +169,8 @@ describe('A-3 — an unmodelled builtin must fail closed, naming itself', () => 
     expect((outcome as { message: string }).message).toBe('verifyWOTS: msg must be hex-encoded bytes');
   });
 
-  it('RED: `__array_access` (ByteString data[i]) is refused — it is a value-producing op the interpreter does not model', () => {
-    expect(probe('__array_access')).toMatchObject({ kind: 'refused' });
+  it('F-1420: `__array_access` (ByteString data[i]) never evaluates to undefined; without a byte to read it throws', () => {
+    expect(probe('__array_access')).toEqual({ kind: 'threw-other', message: 'index 0 is outside a ByteString of 0 bytes' });
   });
 
   it('INVARIANT: no runar-lang builtin may silently evaluate to undefined beyond the two documented exemptions', () => {

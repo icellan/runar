@@ -10,42 +10,33 @@ import { TestContract } from 'runar-testing';
  *
  * `currentBlockHeight()` is one of the three cross-tier intent intrinsics that
  * this audit also found documented only in a niche pattern doc. It desugars to
- * a read of the preimage's locktime, so the deadline comparison is a REAL
- * guard — and a guard is only tested by the call that must fail.
+ * a read of the preimage's locktime, which the spender chooses. A lower bound on
+ * it holds a spend back until that height; an upper bound proves nothing (F-0258).
+ * A guard is only tested by the call that must fail. The same cases run on the
+ * compiled script in tests/f0258-block-height-gate.test.ts.
  */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FILE = 'IntentCurrentBlockHeight.runar.ts';
 const source = readFileSync(join(__dirname, FILE), 'utf8');
 
-describe('IntentCurrentBlockHeight (a deadline guard on the preimage locktime)', () => {
-  it('spends before the deadline and advances the counter', () => {
-    const c = TestContract.fromSource(source, { deadline: 800_000n, count: 0n }, FILE);
-    c.setMockPreimage({ locktime: 799_999n });
-    const r = c.call('spend', {});
-    expect(r.success, r.error).toBe(true);
-    expect(c.state.count).toBe(1n);
+const spendAt = (locktime: bigint, sequence = 0xfffffffen, count = 0n) => {
+  const c = TestContract.fromSource(source, { deadline: 800_000n, count }, FILE);
+  c.setMockPreimage({ locktime, sequence });
+  return { success: c.call('spend', {}).success, count: c.state.count };
+};
+
+describe('IntentCurrentBlockHeight (not spendable before a block height)', () => {
+  it('spends at and after the deadline and advances the counter', () => {
+    expect(spendAt(800_000n)).toEqual({ success: true, count: 1n });
+    expect(spendAt(800_001n)).toEqual({ success: true, count: 1n });
   });
 
-  it('spends exactly AT the deadline — the comparison is <=', () => {
-    const c = TestContract.fromSource(source, { deadline: 800_000n, count: 0n }, FILE);
-    c.setMockPreimage({ locktime: 800_000n });
-    expect(c.call('spend', {}).success).toBe(true);
+  it('FAILS with an nLockTime below the deadline and keeps the counter', () => {
+    expect(spendAt(799_999n, 0xfffffffen, 5n)).toEqual({ success: false, count: 5n });
+    expect(spendAt(0n, 0xfffffffen, 5n)).toEqual({ success: false, count: 5n });
   });
 
-  it('FAILS past the deadline', () => {
-    const c = TestContract.fromSource(source, { deadline: 800_000n, count: 0n }, FILE);
-    c.setMockPreimage({ locktime: 800_001n });
-    expect(
-      c.call('spend', {}).success,
-      'if this passes, the height guard is decoration and the contract is ' +
-        'spendable forever',
-    ).toBe(false);
-  });
-
-  it('a failed spend does not advance the counter', () => {
-    const c = TestContract.fromSource(source, { deadline: 10n, count: 5n }, FILE);
-    c.setMockPreimage({ locktime: 999n });
-    c.call('spend', {});
-    expect(c.state.count).toBe(5n);
+  it('FAILS with a final sequence, for which consensus ignores nLockTime', () => {
+    expect(spendAt(800_000n, 0xffffffffn, 5n)).toEqual({ success: false, count: 5n });
   });
 });

@@ -121,15 +121,19 @@ class P2PKHIntegrationTest extends IntegrationBase {
         );
         contract.deploy(provider, a.signer(), 5_000L);
 
+        // With the other signer's own pubkey the hash160 guard refuses first; the accepted
+        // control below is the owner's signature and pubkey over the same spend.
+        NodeRejection.assertNodeRejected(provider, () ->
+            contract.call("unlock", java.util.Arrays.asList(null, b.pubKeyHex()), null, provider, b.signer()),
+            NodeRejection.SCRIPT_VERIFY_FAILED);
+
         java.util.List<Object> args = new java.util.ArrayList<>();
         args.add(null);
-        args.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("unlock", args, null, provider, b.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        // Both spends push the owner's pubkey, so the hash160 guard passes and
+        // only checkSig can refuse the other signer.
+        args.add(a.pubKeyHex());
+        NodeRejection.assertOnlyChangeRejected(provider, b, a, signer ->
+            contract.call("unlock", args, null, provider, signer.signer()));
     }
 
     @Test

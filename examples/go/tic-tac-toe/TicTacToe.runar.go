@@ -23,6 +23,10 @@ import runar "github.com/icellan/runar/packages/runar-go"
 //   - State-mutating: Join, Move — produce a continuation UTXO.
 //   - Non-mutating terminal: MoveAndWin, MoveAndTie, Cancel — spend
 //     the UTXO and enforce payout outputs via ExtractOutputHash.
+//
+// No timeout: if a player stops playing, the pot stays locked until both
+// players sign Cancel. For real money, add a deadline after which the waiting
+// player is paid.
 type TicTacToe struct {
 	runar.StatefulSmartContract
 	PlayerX     runar.PubKey      `runar:"readonly"`
@@ -87,6 +91,9 @@ func (c *TicTacToe) Move(position runar.Bigint, player runar.PubKey, sig runar.S
 	runar.Assert(c.Status == 1)
 	runar.Assert(runar.CheckSig(sig, player))
 	c.assertCorrectPlayer(player)
+	// The ninth mark must go through MoveAndWin or MoveAndTie, which pay out. A full
+	// board leaves no legal move, so only cancel could free the pot.
+	runar.Assert(c.countOccupied() < 8)
 	c.placeMove(position)
 	if c.Turn == 1 {
 		c.Turn = 2

@@ -98,13 +98,13 @@ class N130CompoundAssignTest {
      * _changePKH entry width gate.
      */
     private static final String ARITH_TS_SHA256 =
-        "e6dcd39c54c479329ca49f8a7fd8213c10636dd4611c19aac67beff37de53b73";
-    private static final int ARITH_TS_HEX_LEN = 1720; // D25: mutate-only contract -> SIGHASH_SINGLE
+        "10b125796eb4cd8d72cb15fefddee4876332ae6ec65eef1262badaff63129f5e";
+    private static final int ARITH_TS_HEX_LEN = 1770; // mutate-only contract: SIGHASH_SINGLE and _spentOutpointHash
 
     /** sha256 of the TS reference script hex for Compound.runar.java. */
     private static final String COMPOUND_TS_SHA256 =
-        "b5dfecc5b3778c5ba32fc7e2d9a741e54fea41d48aeb2ce15289511e24116117";
-    private static final int COMPOUND_TS_HEX_LEN = 1800; // D25
+        "dc197210964624cd9bad87cd95755aa43195651d7c0394c8c150033cc6636cc8";
+    private static final int COMPOUND_TS_HEX_LEN = 1846; // the same
 
     @Test
     void arithmeticCompoundAssignmentsMatchTheTsReference(@TempDir Path tmp) throws Exception {
@@ -161,7 +161,7 @@ class N130CompoundAssignTest {
     // #180 / #213 (PR B): re-pinned to the TS tier; _changePKH entry width gate, 879 -> 886 B.
     // D25: re-pinned to the TS tier; the mutate-only method commits under SIGHASH_SINGLE.
     private static final String UNIT_LOOP_TS_SHA256 =
-        "1138bbf01ca82d0835f2aaec4934db44e14b03a332432e3ac1bc0f4452d5c119";
+        "3b23b08ee713485902a708ca5e3fa7ea53bce51f6b3e161cb47f626c45ddb84f";
 
     /** A unit-step {@code i += Bigint.ONE} loop update compiles exactly like {@code i++}. */
     @Test

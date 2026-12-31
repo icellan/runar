@@ -107,7 +107,7 @@ pub(crate) fn assert_no_reserved_ir_names(json_str: &str) -> Result<(), String> 
                     if kind == "assert" {
                         check(v.get("value"), false)?;
                     }
-                    for key in ["args", "stateValues", "elements"] {
+                    for key in ["args", "stateValues", "elements", "results"] {
                         if let Some(Value::Array(list)) = v.get(key) {
                             for r in list {
                                 check(Some(r), false)?;

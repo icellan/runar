@@ -19,8 +19,11 @@
  *               SIGHASH_SINGLE|FORKID (an ALL|ANYONECANPAY|FORKID directive
  *               becomes SINGLE|ANYONECANPAY|FORKID). BIP-143 SINGLE commits
  *               hashOutputs to output[inputIndex] alone, so consensus gives
- *               every input its own output, and the F-024 floor
- *               (`_newAmount >= extractAmount`) pins its value. An explicit
+ *               every input of this contract its own output, and the F-024
+ *               floor (`_newAmount >= extractAmount`) pins its value. Another
+ *               contract can still pay exactly the next-state script at that
+ *               index, so these continuations also carry the hidden outpoint
+ *               field described under 'bind'. An explicit
  *               `@sighash ALL|FORKID` on such a method is refused: it is the
  *               sibling that would reopen the twin.
  *   'bind'      the contract has at least one auto-continuation method (no
@@ -29,12 +32,16 @@
  *               cannot run under SINGLE). Every continuation of the contract
  *               carries `sha256(extractOutpoint(txPreimage))` in a hidden last
  *               state field, so two inputs can never rebuild the same output
- *               list. +32 bytes of state on every UTXO.
+ *               list. +32 bytes of state on every UTXO. Raw and data outputs
+ *               carry no such field (F-0163, continuation-rules.ts).
  *   'explicit'  every continuation-producing method sizes its own outputs
- *               (addOutput / addRawOutput). The author owns conservation there
- *               (as `FungibleToken.merge`'s deliberate many-to-one shows); the
- *               aliasing is documented and an unsigned
- *               `addOutput(extractAmount(...))` is warned about.
+ *               (addOutput / addRawOutput). A path that declares only raw or
+ *               data outputs is refused, as in 'bind' (F-0163). On an addOutput
+ *               path the author owns conservation (`FungibleToken.merge` is
+ *               many-to-one on purpose); the aliasing is documented and an
+ *               unsigned `addOutput(extractAmount(...))` is warned about. A
+ *               contract with a SIGHASH_SINGLE continuation carries the hidden
+ *               field in every addOutput of every method, as in 'bind'.
  *   'none'      stateless, or no public method produces a continuation.
  *
  * The six native tiers carry the same classification, the same field name and
@@ -59,7 +66,7 @@ import {
   FLAG_FORKID,
 } from './sighash-directive.js';
 
-/** The hidden state field of a 'bind' contract (reserved; last mutable property). */
+/** The hidden spent-outpoint state field (reserved; last mutable property). */
 export const TWIN_BINDING_FIELD = '_spentOutpointHash';
 
 /** SIGHASH_SINGLE|FORKID. */
@@ -186,6 +193,17 @@ function classify(contract: ContractNode): Classification {
   return { cls: allSingleEligible ? 'single' : 'bind', continuationMethods };
 }
 
+/**
+ * Whether the contract's continuations must carry the hidden spent-outpoint field:
+ * every 'bind' contract, and every contract with a SIGHASH_SINGLE continuation. SINGLE
+ * keeps two inputs of one contract apart, but another contract can pay exactly the
+ * next-state script at the same index and share that output.
+ */
+function needsOutpointField({ cls, continuationMethods }: Classification): boolean {
+  if (cls === 'single' || cls === 'bind') return true;
+  return continuationMethods.some((m) => ((m.sighashType ?? BASE_ALL) & BASE_TYPE_MASK) === BASE_SINGLE);
+}
+
 /** The contract's D25 class (read by the injection pass and tests). */
 export function continuationClass(contract: ContractNode): ContinuationClass {
   return classify(contract).cls;
@@ -196,12 +214,13 @@ export function continuationClass(contract: ContractNode): ContinuationClass {
  * checks so every later pass (sighash validation, typecheck guards, ANF
  * lowering, the assembler's ABI) sees the effective mode. In a 'single'
  * contract it sets each continuation method's `sighashType`; it refuses an
- * explicit pure-ALL directive there; in an 'explicit' contract it warns about
- * unsigned value-conserving addOutput methods. Idempotent.
+ * explicit pure-ALL directive there; in an 'explicit' contract without the
+ * outpoint field it warns about unsigned value-conserving addOutput methods. Idempotent.
  */
 export function resolveContinuationBinding(contract: ContractNode): CompilerDiagnostic[] {
   const diags: CompilerDiagnostic[] = [];
-  const { cls, continuationMethods } = classify(contract);
+  const classification = classify(contract);
+  const { cls, continuationMethods } = classification;
   if (cls === 'single') {
     for (const m of continuationMethods) {
       const mode = m.sighashType;
@@ -215,7 +234,7 @@ export function resolveContinuationBinding(contract: ContractNode): CompilerDiag
         }
       }
     }
-  } else if (cls === 'explicit') {
+  } else if (cls === 'explicit' && !needsOutpointField(classification)) {
     const privates = privatesOf(contract);
     for (const m of continuationMethods) {
       const mode = m.sighashType;
@@ -287,15 +306,14 @@ function unsignedValueConservingAddOutput(
 }
 
 /**
- * D25 injection, run after typecheck (before fixed-array expansion): a 'bind'
- * contract gains the hidden `_spentOutpointHash: Sha256 = 0x00..00` as its
+ * D25 injection, run after typecheck (before fixed-array expansion): a contract
+ * that needs the outpoint field (`needsOutpointField`) gains the hidden `_spentOutpointHash: Sha256 = 0x00..00` as its
  * LAST property. ANF lowering then writes it in every auto-continuation and
  * appends it to every addOutput (`stateful-scaffold.ts`). The zero initializer
- * keeps it out of the constructor ABI. Returns the contract unchanged for any
- * other class.
+ * keeps it out of the constructor ABI. Returns any other contract unchanged.
  */
 export function injectContinuationBinding(contract: ContractNode): ContractNode {
-  if (classify(contract).cls !== 'bind') return contract;
+  if (!needsOutpointField(classify(contract))) return contract;
   if (contract.properties.some((p) => p.name === TWIN_BINDING_FIELD)) return contract;
   const loc = contract.constructor.sourceLocation;
   const field: PropertyNode = {

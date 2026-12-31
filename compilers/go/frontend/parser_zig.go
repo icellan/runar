@@ -378,7 +378,7 @@ func (p *zigParser) tokenize(source string) []zigToken {
 			// a line break (escaped or not) or end of file is unterminated.
 			for pos < len(source) && peek() != '"' && peek() != '\n' && peek() != '\r' {
 				if peek() == '\\' {
-					advance() // skip backslash
+					val.WriteByte(advance()) // F-0426: an escape keeps its backslash (never read as a hex digit)
 					if pos >= len(source) || peek() == '\n' || peek() == '\r' {
 						break
 					}
@@ -653,16 +653,28 @@ func (p *zigParser) parseContract() (*ContractNode, error) {
 	}
 
 	// Find `pub const Name = struct { ... };`
+	// F-0424: the import, one contract struct, and nothing else.
+	var outside *zigToken
 	for p.peek().kind != zigTokEOF {
 		if p.check(zigTokPub) &&
 			p.peekAt(1).kind == zigTokConst &&
 			p.peekAt(3).kind == zigTokAssign {
 			contract := p.tryParseContractDecl()
 			if contract != nil {
+				if outside == nil && !p.check(zigTokEOF) {
+					t := p.peek()
+					outside = &t
+				}
+				if outside != nil {
+					p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, outside.line, outside.col))
+				}
 				return contract, nil
 			}
 		}
-		p.advance()
+		t := p.advance()
+		if outside == nil {
+			outside = &t
+		}
 	}
 
 	return nil, fmt.Errorf("expected Zig contract declaration `pub const Name = struct { ... };`")
@@ -720,6 +732,7 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 	var properties []PropertyNode
 	var methods []MethodNode
 	var constructor *MethodNode
+	sawMarker := false
 
 	for !p.check(zigTokRBrace) && !p.check(zigTokEOF) {
 		// Contract marker: `pub const Contract = runar.SmartContract;`
@@ -728,6 +741,7 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 			p.peekAt(2).kind == zigTokIdent &&
 			p.peekAt(2).value == "Contract" {
 			p.parseContractMarker()
+			sawMarker = true
 			continue
 		}
 
@@ -736,6 +750,10 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 			method := p.parseMethod(true, &properties)
 			if method != nil {
 				if method.Name == "constructor" {
+					if constructor != nil {
+						loc := method.SourceLocation
+						p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+					}
 					constructor = method
 				} else {
 					methods = append(methods, *method)
@@ -749,6 +767,10 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 			method := p.parseMethod(false, &properties)
 			if method != nil {
 				if method.Name == "constructor" {
+					if constructor != nil {
+						loc := method.SourceLocation
+						p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+					}
 					constructor = method
 				} else {
 					methods = append(methods, *method)
@@ -771,6 +793,9 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 
 	p.expect(zigTokRBrace)
 	p.match(zigTokSemicolon)
+	if !sawMarker {
+		p.errors = append(p.errors, lexDiag(ZigMissingContractMarkerMsg, p.fileName, p.ctorLoc.Line, p.ctorLoc.Column))
+	}
 
 	// Collect set of property names that are mutated in any method body.
 	mutatedProps := make(map[string]bool)
@@ -897,6 +922,10 @@ func (p *zigParser) parseMethod(isPublic bool, properties *[]PropertyNode) *Meth
 	// a helper (the multi-method golden's computeThreshold), like R9.
 	if isPublic && receiverName == "" && name != "init" {
 		p.errors = append(p.errors, Diagnostic{Message: StaticMethodMsg(name), Severity: SeverityError, Loc: &loc})
+	}
+	// F-0284: the class loop finds the constructor by this name.
+	if name == "constructor" {
+		p.errors = append(p.errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
 	}
 
 	// Return type. N-093: `runar.Sighash("FLAGS")` in its place is the
@@ -1493,6 +1522,25 @@ func (p *zigParser) parseAnd() Expression {
 	return left
 }
 
+// checkBitwiseMix is F-0296: Zig gives `&`, `^` and `|` one left-associative
+// level, so an operator that binds tighter here groups differently after one
+// that binds looser. at is the first token of the operand just parsed.
+func (p *zigParser) checkBitwiseMix(at int) {
+	before, op := p.tokens[at-1].kind, p.peek()
+	expr := ""
+	switch {
+	case op.kind == zigTokCaret && before == zigTokPipe:
+		expr = "a | b ^ c"
+	case op.kind == zigTokAmp && before == zigTokPipe:
+		expr = "a | b & c"
+	case op.kind == zigTokAmp && before == zigTokCaret:
+		expr = "a ^ b & c"
+	default:
+		return
+	}
+	p.errors = append(p.errors, lexDiag(hostPrecedenceMsg(".runar.zig", "Zig", expr), p.fileName, op.line, op.col))
+}
+
 func (p *zigParser) parseBitwiseOr() Expression {
 	start := p.loc()
 	left := p.parseBitwiseXor()
@@ -1515,7 +1563,9 @@ func (p *zigParser) parseBitwiseXor() Expression {
 
 func (p *zigParser) parseBitwiseAnd() Expression {
 	start := p.loc()
+	at := p.pos
 	left := p.parseEquality()
+	p.checkBitwiseMix(at)
 	for p.match(zigTokAmp) {
 		right := p.parseEquality()
 		left = BinaryExpr{Op: "&", Left: left, Right: right, SourceLocation: start}

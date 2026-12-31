@@ -121,6 +121,15 @@ class TestMove:
         with pytest.raises(AssertionError):
             game.move(0, PLAYER_X, ALICE.test_sig)
 
+    def test_move_rejects_ninth_mark(self):
+        """A full board would leave no legal move, only a cancel signed by both."""
+        game = make_playing_game()
+        for i, position in enumerate([0, 1, 2, 4, 3, 5, 7, 6]):
+            who, key = (PLAYER_X, ALICE) if i % 2 == 0 else (PLAYER_O, BOB)
+            game.move(position, who, key.test_sig)
+        with pytest.raises(AssertionError):
+            game.move(8, PLAYER_X, ALICE.test_sig)
+
     def test_move_rejects_when_not_playing(self):
         """Cannot move when game status is not 'playing'."""
         game = make_game()

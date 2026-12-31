@@ -89,18 +89,18 @@ describe('ParamShadowBranchArm — compiled script on the Spend engine', () => {
   it('set(5, true) with state 5 is ACCEPTED and commits count 5', async () => {
     const v = await spend(5n, 5n, true);
     expect(v.ok, v.error).toBe(true);
-    expect(v.state).toEqual({ count: 5n });
+    expect(v.state).toEqual({ count: 5n, _spentOutpointHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
   it('set(7, false) skips the arm, is ACCEPTED and commits count 7', async () => {
     const v = await spend(5n, 7n, false);
     expect(v.ok, v.error).toBe(true);
-    expect(v.state).toEqual({ count: 7n });
+    expect(v.state).toEqual({ count: 7n, _spentOutpointHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
   it('set(5, true) with state 7 is ACCEPTED (the guard reads the argument, not the state)', async () => {
     const v = await spend(7n, 5n, true);
     expect(v.ok, v.error).toBe(true);
-    expect(v.state).toEqual({ count: 5n });
+    expect(v.state).toEqual({ count: 5n, _spentOutpointHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 });

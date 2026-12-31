@@ -66,6 +66,7 @@ from runar_compiler.frontend.side_effect_summary import (
     continuation_shape_for,
 )
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT
+from runar_compiler.frontend.array_locals import ArrayLocalPlan, plan_array_locals
 from runar_compiler.frontend.continuation_binding import TWIN_BINDING_FIELD
 from runar_compiler.frontend.loop_var_write import (
     find_loop_variable_writes,
@@ -347,6 +348,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
     ctor_ctx.lift_untrusted_inputs = True
     for p in contract.constructor.params:
         ctor_ctx.register_param_type(p.name, _type_node_to_string(p.type))
+    ctor_ctx.array_plan = _array_plan_of(contract.constructor.body)
     ctor_ctx.lower_statements(contract.constructor.body)
     result.append(ANFMethod(
         name="constructor",
@@ -463,6 +465,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
                 embed_injected = True
 
             # Lower the developer's method body
+            method_ctx.array_plan = _array_plan_of(method.body)
             method_ctx.lower_statements(method.body)
 
             # Determine state continuation type.
@@ -567,7 +570,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
                     # Single-output continuation: build raw output bytes, then
                     # splice in any declared data outputs, then concat with
                     # change, then hash.
-                    # D25: a 'bind' contract first records the spent outpoint
+                    # D25: a bound contract first records the spent outpoint
                     # in its hidden last state field, so this continuation
                     # differs from every other input's and no two inputs can
                     # share one output list.
@@ -630,6 +633,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
             if not embed_injected and embed_fields and method.visibility == "public":
                 _emit_embed_always_preservation(method_ctx, embed_fields)
                 embed_injected = True
+            method_ctx.array_plan = _array_plan_of(method.body)
             method_ctx.lower_statements(method.body)
             # Private methods can also call the intent intrinsics; capture
             # their auto-injected witness params so a public method that
@@ -651,6 +655,17 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
 
 # N-016: suffix of the binding name of a local that shadows a property.
 SHADOW_LOCAL_SUFFIX = "@local"
+
+
+def _array_plan_of(body: list[Statement], bound_params: list[str] | None = None) -> ArrayLocalPlan:
+    """The plan for one body's array locals (see array_locals.py)."""
+    return plan_array_locals(body, bound_params or [], _collect_expression_reads, _branch_ends_with_return)
+
+
+def _array_element_name(array: str, i: int) -> str:
+    """The binding of element ``i`` of a scalar array local. No identifier can
+    spell it."""
+    return f"{array}@e{i}"
 
 
 def _source_local_name(binding_name: str) -> str:
@@ -834,6 +849,14 @@ class _LowerCtx:
         self._scope_renames: dict[str, str] = {}
         # N-046: source names of the loop variables in scope.
         self._loop_vars: set[str] = set()
+        # How the array locals of the body being lowered are bound (see
+        # array_locals.py).
+        self.array_plan = ArrayLocalPlan()
+        # Array locals bound element by element: binding name -> element count.
+        self._scalar_arrays: dict[str, int] = {}
+        # The other array locals in scope, by binding name. They have no stack
+        # slot.
+        self._slotless_arrays: set[str] = set()
         self.current_source_loc: SourceLocation | None = None
         # Param substitution stack used when inlining a private method's
         # body into this context. When the inlined body references that
@@ -911,6 +934,11 @@ class _LowerCtx:
             or eff.calls_require_output_p2pkh
             or eff.calls_extract_prev_output_script
         )
+
+    def props_written_by(self, name: str) -> list[str]:
+        """The properties a call to ``name`` writes, in contract declaration order."""
+        eff = (self._side_effects or {}).get(name)
+        return [p.name for p in self._contract.properties if eff and p.name in eff.written_props]
 
     def get_private_method(self, name: str) -> MethodNode | None:
         for m in self._contract.methods:
@@ -994,7 +1022,7 @@ class _LowerCtx:
 
     @property
     def binds_outpoint(self) -> bool:
-        """D25: the contract carries the hidden spent-outpoint field ('bind' class)."""
+        """D25: the contract carries the hidden spent-outpoint field."""
         return any(p.name == TWIN_BINDING_FIELD for p in self._contract.properties)
 
     def add_output_ref(self, ref: str) -> None:
@@ -1071,8 +1099,15 @@ class _LowerCtx:
             set(self._local_names),
             dict(self._local_aliases),
             set(self._loop_vars),
+            self.array_plan,
+            self._scalar_arrays,
+            self._slotless_arrays,
+            # F-0622: the caller's statement goes on after the helper returns.
+            self.current_source_loc,
         )
         self._scope_renames = {}
+        self._scalar_arrays = {}
+        self._slotless_arrays = set()
         self.method_scope.inlined_bodies.append(set())
         return saved
 
@@ -1083,6 +1118,10 @@ class _LowerCtx:
             self._local_names,
             self._local_aliases,
             self._loop_vars,
+            self.array_plan,
+            self._scalar_arrays,
+            self._slotless_arrays,
+            self.current_source_loc,
         ) = saved
 
     def local_target(self, name: str) -> str:
@@ -1183,6 +1222,9 @@ class _LowerCtx:
         # value, so a rename made inside it ends with it.
         sub._scope_renames = dict(self._scope_renames)
         sub._loop_vars = set(self._loop_vars)
+        sub.array_plan = self.array_plan
+        sub._scalar_arrays = dict(self._scalar_arrays)
+        sub._slotless_arrays = set(self._slotless_arrays)
         # Deep-copy the inlined-param alias stack. ``_inline_private_method_call``
         # pushes the caller's argument refs onto the CURRENT context before
         # lowering the private body; without this, an if arm / loop body /
@@ -1285,19 +1327,128 @@ class _LowerCtx:
                 # F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
                 if not self.bindings or self.bindings[-1].name != ref:
                     self.emit(_make_load_const_string(f"@ref:{ref}"))
+        else:
+            # F-0529: a statement kind this pass does not know used to vanish.
+            raise ValueError(f"ANF lowering: cannot lower a statement of type {type(stmt).__name__}")
 
         self.current_source_loc = None
 
+    def _array_element_refs(self, array: str) -> list[str]:
+        """The current refs of a scalar array local's elements."""
+        names = [_array_element_name(array, i) for i in range(self._scalar_arrays[array])]
+        return [self.get_local_alias(name) or name for name in names]
+
+    def _local_binding(self, expr: Expression | None) -> str | None:
+        """The binding a bare identifier names, or None if it names a parameter
+        (or ``expr`` is no identifier)."""
+        if not isinstance(expr, Identifier):
+            return None
+        renamed = self._scope_renames.get(expr.name)
+        if renamed is not None:
+            return renamed
+        if self.get_param_alias(expr.name) is not None or self.is_param(expr.name):
+            return None
+        return self.local_name(expr.name)
+
+    def _scalar_array_of(self, expr: Expression | None) -> str | None:
+        """The binding of ``expr`` if it names a scalar array local."""
+        binding = self._local_binding(expr)
+        return binding if binding in self._scalar_arrays else None
+
+    def _is_slotless_array(self, expr: Expression | None) -> bool:
+        """Whether ``expr`` is an array value that gets no stack slot."""
+        if isinstance(expr, ArrayLiteralExpr):
+            return True
+        binding = self._local_binding(expr)
+        return binding in self._scalar_arrays or binding in self._slotless_arrays
+
+    def _lower_array_elements(self, expr: Expression | None) -> list[str] | None:
+        """The element refs of an array value, or None if they are not known here."""
+        if isinstance(expr, ArrayLiteralExpr):
+            self._refuse_read_before_increment(expr.elements)
+            return [self.lower_expr_to_ref(e) for e in expr.elements]
+        array = self._scalar_array_of(expr)
+        return None if array is None else self._array_element_refs(array)
+
+    def _bind_array_elements(self, array: str, refs: list[str]) -> None:
+        """Bind each element of a scalar array local."""
+        for i, ref in enumerate(refs):
+            name = _array_element_name(array, i)
+            self.add_local(name)
+            self.emit_named(name, _make_load_const_string("@ref:" + ref))
+        self._scalar_arrays[array] = len(refs)
+
+    def _lower_array_value(self, name: str, value: Expression | None) -> str:
+        """Lower the value bound to the local ``name``. An array that holds locals
+        reassigned before it is read gets copies of them."""
+        copied = self.array_plan.snapshots.get(name)
+        refs = self._lower_array_elements(value) if copied else None
+        if refs is None:
+            return self.lower_expr_to_ref(value)
+        for i, ref in enumerate(refs):
+            source = value.elements[i] if isinstance(value, ArrayLiteralExpr) else value
+            if isinstance(source, Identifier) and source.name in copied:
+                refs[i] = self.emit(_make_load_const_string("@ref:" + ref))
+        return self.emit(ANFValue(kind="array_literal", elements=refs))
+
+    def _assign_scalar_array(self, array: str, stmt: AssignmentStmt) -> None:
+        """Lower ``target = value`` for the scalar array local bound as ``array``."""
+        value = stmt.value
+        if isinstance(value, TernaryExpr):
+            # ``k = c ? a : b`` is ``if (c) { k = a; } else { k = b; }``.
+            self._lower_if_statement(IfStmt(
+                condition=value.condition,
+                then=[dataclasses.replace(stmt, value=value.consequent)],
+                else_=[dataclasses.replace(stmt, value=value.alternate)],
+                source_location=stmt.source_location,
+            ))
+            return
+        refs = self._lower_array_elements(value)
+        if refs is None:
+            raise ValueError(
+                f"Array local '{_source_local_name(array)}' is assigned a value whose elements are not known at "
+                "compile time: assign an array literal or another array local"
+            )
+        self._bind_array_elements(array, refs)
+
+    def _require_same_array_lengths(self, block: _LowerCtx) -> None:
+        """The element count of an array local is fixed at compile time, so a nested
+        block may not change it for the code after the block."""
+        for array, count in sorted(self._scalar_arrays.items()):
+            inner = block._scalar_arrays.get(array)
+            if inner is not None and inner != count:
+                raise ValueError(
+                    f"Array local '{_source_local_name(array)}' has {count} element(s) before a conditional or loop "
+                    f"that assigns it {inner}: the number of elements must be the same on every path"
+                )
+
     def _lower_variable_decl(self, stmt: VariableDeclStmt) -> None:
-        value_ref = self.lower_expr_to_ref(stmt.init)
+        if stmt.name in self.array_plan.scalar:
+            refs = self._lower_array_elements(stmt.init)
+            if refs is not None:
+                array = self.declare_local(stmt.name)
+                self.add_local(array)
+                self._bind_array_elements(array, refs)
+                return
+        value_ref = self._lower_array_value(stmt.name, stmt.init)
+        slotless = self._is_slotless_array(stmt.init)
         # N-046 / N-047: a declaration reusing an enclosing binding's name is
         # alpha-renamed (see ``declare_local``).
         binding_name = self.declare_local(stmt.name)
         self.add_local(binding_name)
+        if slotless:
+            self._slotless_arrays.add(binding_name)
         self.emit_named(binding_name, _make_load_const_string("@ref:" + value_ref))
 
     def _lower_assignment(self, stmt: AssignmentStmt) -> None:
-        value_ref = self.lower_expr_to_ref(stmt.value)
+        if isinstance(stmt.target, Identifier):
+            target = self.local_target(stmt.target.name)
+            if target in self._scalar_arrays:
+                self._assign_scalar_array(target, stmt)
+                return
+            value_ref = self._lower_array_value(stmt.target.name, stmt.value)
+        else:
+            value_ref = self.lower_expr_to_ref(stmt.value)
 
         # this.x = expr -> update_prop
         if isinstance(stmt.target, PropertyAccessExpr):
@@ -1309,8 +1460,9 @@ class _LowerCtx:
             self.emit_named(self.local_target(stmt.target.name), _make_load_const_string("@ref:" + value_ref))
             return
 
-        # For other targets, lower the target expression
-        self.lower_expr_to_ref(stmt.target)
+        # F-0529: any other target used to be lowered as a read, dropping the
+        # write. The type checker refuses one from source (F-0034).
+        raise ValueError(f"ANF lowering: cannot assign to a target of type {type(stmt.target).__name__}")
 
     def _lower_if_statement(
         self, stmt: IfStmt, reads_after: frozenset[str] = frozenset()
@@ -1327,6 +1479,8 @@ class _LowerCtx:
         if stmt.else_:
             else_ctx.lower_statements(stmt.else_, reads_after)
         self.sync_counter(else_ctx)
+        self._require_same_array_lengths(then_ctx)
+        self._require_same_array_lengths(else_ctx)
 
         # 2026-04-30 audit finding F2: when a branch contains output
         # intrinsics, append a cat-chain inside each branch so the
@@ -1360,7 +1514,16 @@ class _LowerCtx:
         #
         # Fix: give both arms the SAME result set in the SAME order by appending
         # an explicit rebind of every merged local to each arm.
+        #
+        # A local an arm reassigns only inside a NESTED `if` changes on that arm
+        # just the same (X-0032), so it is appended when something reads it after this
+        # `if`. An arm that emits outputs has no second result to give, so there the
+        # nested names stay out and stack lowering refuses what it cannot represent.
         merged_locals = self._collect_branch_merged_locals(then_ctx, else_ctx)
+        if not branch_has_outputs:
+            merged_locals += self._collect_nested_merged_locals(
+                then_ctx, else_ctx, reads_after, merged_locals,
+            )
 
         if branch_has_outputs:
             reason = _branch_output_rejection_reason(
@@ -1380,8 +1543,8 @@ class _LowerCtx:
         # writes, in contract declaration order -- so all seven tiers derive the
         # same list from the same source. ``results[0]`` is the deepest slot.
         arm_props: list[str] = []
-        _collect_updated_props(then_ctx.bindings, arm_props)
-        _collect_updated_props(else_ctx.bindings, arm_props)
+        _collect_updated_props(then_ctx.bindings, self, arm_props)
+        _collect_updated_props(else_ctx.bindings, self, arm_props)
         result_names = list(merged_locals) + [
             p.name for p in self._contract.properties if p.name in arm_props
         ]
@@ -1481,6 +1644,10 @@ class _LowerCtx:
         ))
 
         if branch_has_outputs:
+            # F-0251: the concats above were minted after the arms' counters were
+            # synced. Sync again so no later temporary reuses one of their names.
+            self.sync_counter(then_ctx)
+            self.sync_counter(else_ctx)
             # Register the if's value once with the parent's continuation
             # tracker. CRITICAL: pick the right tracker. If either
             # branch produces a STATE output, the parent must take the
@@ -1508,7 +1675,8 @@ class _LowerCtx:
         if not declares_results and then_ctx.bindings and else_ctx.bindings:
             then_last = then_ctx.bindings[-1]
             else_last = else_ctx.bindings[-1]
-            if then_last.name == else_last.name and self.is_local(then_last.name):
+            if (then_last.name == else_last.name and self.is_local(then_last.name)
+                    and then_last.name not in self._slotless_arrays):
                 self.set_local_alias(then_last.name, if_name)
 
     def _collect_branch_merged_locals(self, then_ctx, else_ctx) -> list[str]:
@@ -1525,6 +1693,10 @@ class _LowerCtx:
         def last_rebind_order(branch) -> list[str]:
             last_index: dict[str, int] = {}
             for i, b in enumerate(branch.bindings):
+                # An array without a slot has nothing to merge, and nothing reads
+                # it after the ``if`` (array_locals.py would have made it scalar).
+                if b.name in self._slotless_arrays:
+                    continue
                 # N-360: a reassigned parameter merges like a local (by its slot name).
                 if self.is_local(b.name) or self.is_param_slot(b.name):
                     last_index[b.name] = i
@@ -1535,6 +1707,45 @@ class _LowerCtx:
             if name not in merged:
                 merged.append(name)
         return merged
+
+    def _collect_nested_merged_locals(
+        self, then_ctx, else_ctx, reads_after: frozenset[str], direct_locals: list[str]
+    ) -> list[str]:
+        """X-0032: the locals an arm reassigns only inside an ``if`` nested in it, at any
+        depth, and that are read after this ``if``. In the order their first nested
+        reassignment appears, then-arm first.
+
+        Left out of the results, such a local's new value was one of the slots the
+        stack lowerer trims as dead, and later reads took an earlier copy.
+
+        Only live names are listed: one nothing reads again needs no result, and
+        listing it would grow the script for nothing.
+
+        What a loop body assigns directly is not listed, also in a nested arm: stack
+        lowering updates that slot in place (F-0130).
+        """
+        nested: list[str] = []
+
+        def visit(bindings, in_nested_arm: bool) -> None:
+            for b in bindings:
+                if b.value.kind == "if":
+                    visit(b.value.then or [], True)
+                    visit(b.value.else_ or [], True)
+                elif b.value.kind == "loop":
+                    visit(b.value.body or [], False)
+                elif (
+                    in_nested_arm
+                    and (self.is_local(b.name) or self.is_param_slot(b.name))
+                    and b.name not in self._slotless_arrays
+                    and _source_local_name(b.name) in reads_after
+                    and b.name not in direct_locals
+                    and b.name not in nested
+                ):
+                    nested.append(b.name)
+
+        visit(then_ctx.bindings, False)
+        visit(else_ctx.bindings, False)
+        return nested
 
     def _lower_for_statement(
         self, stmt: ForStmt, reads_after: frozenset[str] = frozenset()
@@ -1584,6 +1795,7 @@ class _LowerCtx:
             body_ctx._loop_vars.add(stmt.init.name)
         body_ctx.lower_statements(stmt.body, frozenset(body_reads))
         self.sync_counter(body_ctx)
+        self._require_same_array_lengths(body_ctx)
 
         # N-006 backstop for R-127 (mirrors Go's F-005 fix). An output
         # intrinsic in the body registered its ref on body_ctx, which is
@@ -1609,10 +1821,7 @@ class _LowerCtx:
     # Expression lowering (the core ANF conversion)
     # -------------------------------------------------------------------
 
-    def lower_expr_to_ref(self, expr: Expression | None) -> str:
-        if expr is None:
-            return self.emit(_make_load_const_int(0))
-
+    def lower_expr_to_ref(self, expr: Expression) -> str:
         if isinstance(expr, BigIntLiteral):
             return self.emit(_make_load_const_int(expr.value))
 
@@ -1732,7 +1941,9 @@ class _LowerCtx:
             element_refs = [self.lower_expr_to_ref(elem) for elem in expr.elements]
             return self.emit(ANFValue(kind="array_literal", elements=element_refs))
 
-        return self.emit(_make_load_const_int(0))
+        # F-0529: a missing expression, or a kind this pass does not know, used
+        # to become the number 0.
+        raise ValueError(f"ANF lowering: cannot lower an expression of type {type(expr).__name__}")
 
     def _lower_identifier(self, id_node: Identifier) -> str:
         name = id_node.name
@@ -1740,6 +1951,11 @@ class _LowerCtx:
         # 'this' is not a value in ANF
         if name == "this":
             return self.emit(_make_load_const_string("@this"))
+
+        # An array local bound element by element is rebuilt where it is read.
+        array = self._scalar_array_of(id_node)
+        if array is not None:
+            return self.emit(ANFValue(kind="array_literal", elements=self._array_element_refs(array)))
 
         # N-046 / N-047: a declaration that shadowed an enclosing binding is
         # the innermost binding of its name, ahead of params and param aliases.
@@ -2036,7 +2252,7 @@ class _LowerCtx:
             arg_refs = self._lower_args(flat_args)
             satoshis = arg_refs[0]
             state_values = arg_refs[1:]
-            # D25: a 'bind' contract's hidden last state field is the spent outpoint.
+            # D25: a bound contract's hidden last state field is the spent outpoint.
             if self.binds_outpoint:
                 state_values.append(_emit_outpoint_binding(self))
             ref = self.emit(ANFValue(kind="add_output", satoshis=satoshis, state_values=state_values, preimage=""))
@@ -2091,7 +2307,7 @@ class _LowerCtx:
                 arg_refs = self._lower_args(flat_args)
                 satoshis = arg_refs[0]
                 state_values = arg_refs[1:]
-                # D25: a 'bind' contract's hidden last state field is the spent outpoint.
+                # D25: a bound contract's hidden last state field is the spent outpoint.
                 if self.binds_outpoint:
                     state_values.append(_emit_outpoint_binding(self))
                 ref = self.emit(ANFValue(kind="add_output", satoshis=satoshis, state_values=state_values, preimage=""))
@@ -2271,6 +2487,7 @@ class _LowerCtx:
             self.add_local(binding_name)
             self.emit_named(binding_name, _make_load_const_string("@ref:" + arg_refs[i]))
         start_index = len(self.bindings)
+        self.array_plan = _array_plan_of(method.body, [method.params[i].name for i in reassigned])
         self.lower_statements(method.body)
         self.leave_inlined_scope(caller_scope)
         end_index = len(self.bindings)
@@ -2739,7 +2956,7 @@ def _branch_output_rejection_reason(
     #    wherever in the arm it sits.
     written_props: list[str] = []
     for _, branch_ctx, _ in arms:
-        _collect_updated_props(branch_ctx.bindings, written_props)
+        _collect_updated_props(branch_ctx.bindings, branch_ctx, written_props)
     if written_props:
         return (
             f"assigns contract properties ({', '.join(written_props)}) "
@@ -2755,10 +2972,14 @@ def _branch_output_rejection_reason(
     return None
 
 
-def _collect_updated_props(bindings: list[ANFBinding], out: list[str]) -> None:
+def _collect_updated_props(bindings: list[ANFBinding], ctx: "_LowerCtx", out: list[str]) -> None:
     """Append every property name an ANF binding list assigns, including the
     ones nested inside an ``if`` arm or a ``loop`` body -- a nested write is just
-    as much a named slot the enclosing arm leaves behind.
+    as much a named slot the enclosing arm leaves behind -- and the ones a private
+    method called from it makes, itself or through the methods it calls. Stack
+    lowering inlines that method into the arm, so its writes are slots of the arm
+    too: left out of the declared results, the trim to them dropped the new value
+    and the continuation committed to the old one.
     """
     for binding in bindings:
         value = binding.value
@@ -2766,10 +2987,12 @@ def _collect_updated_props(bindings: list[ANFBinding], out: list[str]) -> None:
             if value.name not in out:
                 out.append(value.name)
         elif value.kind == "if":
-            _collect_updated_props(value.then or [], out)
-            _collect_updated_props(value.else_ or [], out)
+            _collect_updated_props(value.then or [], ctx, out)
+            _collect_updated_props(value.else_ or [], ctx, out)
         elif value.kind == "loop":
-            _collect_updated_props(value.body or [], out)
+            _collect_updated_props(value.body or [], ctx, out)
+        elif value.kind == "method_call":
+            out.extend(p for p in ctx.props_written_by(value.method) if p not in out)
 
 
 # F-024 (R14): the one diagnostic every tier emits for a misplaced continuationAmount().

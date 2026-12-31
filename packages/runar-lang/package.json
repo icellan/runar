@@ -15,6 +15,14 @@
       "import": "./dist/runtime/index.js",
       "default": "./dist/runtime/index.js"
     },
+    "./vitest": {
+      "types": "./dist/vitest.d.ts",
+      "default": "./dist/vitest.js"
+    },
+    "./script-operators": {
+      "types": "./dist/script-operators.d.ts",
+      "default": "./dist/script-operators.js"
+    },
     "./tokens": {
       "types": "./dist/tokens/index.d.ts",
       "default": "./dist/tokens/index.js"
@@ -25,13 +33,16 @@
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/rewrite-tokens.mjs dist",
     "test": "vitest run",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit"
   },
   "files": ["dist"],
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/icellan/runar",

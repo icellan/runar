@@ -23,8 +23,9 @@ require (
 // `use ./compilers/go` and `use ./packages/runar-go` directives resolve both
 // modules to this local checkout, so no `replace` is needed here). Standalone,
 // non-workspace builds (GOWORK=off) and `go get` of this module are NOT
-// currently supported: compilers/go v1.0.0-rc.1 above is not a published tag
-// (published compilers/go tags top out at v0.4.5), and the latest published
-// tag of this module does not contain packages compilers/go's current source
-// already imports from it. Closing that cycle with real tags is tracked as
-// N-204; until then, build and test via `go.work`, not `go get`.
+// currently supported: the compilers/go version required above is not a
+// published tag (published compilers/go tags top out at v0.4.5), and the latest
+// published tag of this module does not contain packages compilers/go's current
+// source already imports from it. scripts/bump-version.sh moves the requirement
+// with each release. Closing that cycle with real tags is tracked as N-204;
+// until then, build and test via `go.work`, not `go get`.

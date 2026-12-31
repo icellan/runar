@@ -57,6 +57,11 @@ const EXECUTING: Record<string, Coverage> = {
     file: 'conformance/go-only-parity/go-only-parity.test.ts',
     marker: 'F-091: bn254G1Add omega-partner pair — executed on @bsv/sdk Spend',
   },
+  // F-0063: the base-point gate, executed in every tier.
+  bn254G1ScalarMul: {
+    file: 'conformance/go-only-parity/go-only-parity.test.ts',
+    marker: 'F-0063: bn254G1ScalarMul base point — executed on @bsv/sdk Spend',
+  },
   // N-083: the same filename-regex miss that hid F-091 from this ratchet
   // also hid compilers/go/codegen/r119_field_canonicity_test.go, whose
   // koalabear subtest already drives EmitKBFieldAdd/Sub/Mul/Inv through the
@@ -130,7 +135,6 @@ const REMAINING_REASON =
 const REMAINING = [
   'kbExt4Mul1', 'kbExt4Mul2', 'kbExt4Mul3',
   'kbExt4Inv1', 'kbExt4Inv2', 'kbExt4Inv3',
-  'bn254G1ScalarMul',
 ] as const;
 
 const dupes = (xs: readonly string[]) => xs.filter((x, i) => xs.indexOf(x) !== i);

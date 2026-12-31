@@ -59,8 +59,15 @@ Section 13b for the conformance proof.
 
 ## 3. Installation
 
-`runar-zig` is published as a Zig package. Add it to your project's
-`build.zig.zon`:
+`runar-zig` is used from a checkout of the Rúnar repository: Zig has no central
+registry, the repository root is not a Zig package, and the compile check builds
+the compiler from `compilers/zig`. Clone it next to your project:
+
+```bash
+git clone https://github.com/icellan/runar ../runar
+```
+
+Then add a path dependency to your project's `build.zig.zon`:
 
 ```zig
 .{
@@ -68,11 +75,7 @@ Section 13b for the conformance proof.
     .version = "0.1.0",
     .fingerprint = 0x1234567890abcdef,
     .dependencies = .{
-        .runar_zig = .{
-            .url = "https://github.com/icellan/runar/archive/refs/tags/runar-zig-v1.0.0-rc.1.tar.gz",
-            // After fetching once, `zig fetch --save` writes the hash here.
-            .hash = "<filled in by `zig fetch --save`>",
-        },
+        .runar_zig = .{ .path = "../runar/packages/runar-zig" },
     },
     .paths = .{
         "build.zig",
@@ -515,8 +518,8 @@ members plus whatever the provider, signer and builders return.
 ```zig
 pub const DeployOptions = struct {
     satoshis: i64,             // amount locked into the contract output
-    change_address: ?[]const u8 = null, // defaults to the signer's address
-    funding_signer: ?Signer = null,     // signs the P2PKH funding inputs when a different key owns them; defaults to the connected signer
+    change_address: ?[]const u8 = null, // defaults to the signer's address; required with funding_signer
+    funding_signer: ?Signer = null,     // another signer whose coins pay for the deploy; needs change_address
     acknowledge_unsound: []const []const u8 = &.{}, // builtins the caller accepts although the compiler does not claim them sound; must name each one when the artifact declares unsound_primitives, ignored otherwise
 };
 ```
@@ -604,20 +607,25 @@ pub const CallOptions = struct {
     satoshis: i64 = 0,                        // override continuation amount
     change_address: ?[]const u8 = null,
     change_pub_key: ?[]const u8 = null,       // key (hex) whose hash160 is the covenant's _changePKH; defaults to the signer's key
-    new_state: ?[]const StateValue = null,    // skip ANF auto-state
+    new_state: ?[]const StateValue = null,    // state of the continuation; see 9b for the interpreter
     outputs: ?[]const OutputSpec = null,      // several continuation outputs { satoshis, state }; wins over new_state
     data_outputs: ?[]const ContractOutput = null, // skip addDataOutput resolution
     terminal_outputs: ?[]const ContractOutput = null, // methods that fully spend the contract UTXO: exactly these outputs, no continuation, no change
     funding_utxos: ?[]const UTXO = null,      // extra P2PKH funding inputs for terminal calls
     fee_utxo: ?UTXO = null,                   // one P2PKH input consumed entirely as fee on a terminal call
+    allow_high_fee: bool = false,             // allow a terminal_outputs call to pay a fee far above the estimate
     additional_contract_inputs: ?[]const UTXO = null, // more contract UTXOs spent in the same call (e.g. merge)
     additional_contract_input_args: ?[]const []const StateValue = null, // per-input arg overrides for the above
     locktime: ?u32 = null,                    // nLockTime of the call tx; non-zero also defaults sequence to 0xfffffffe
     sequence: ?u32 = null,                    // nSequence written on every input
-    funding_signer: ?Signer = null,           // signs the P2PKH funding / fee inputs when a different key owns them
+    funding_signer: ?Signer = null,           // another signer whose coins pay for the call; needs change_address
     max_funding_inputs: ?usize = null,        // cap on funding inputs added to a non-terminal call
 };
 ```
+
+To pay with another key's coins, set `funding_signer`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `change_address`: the SDK fails without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `change_pub_key` is not needed. A call with `terminal_outputs` has no change output and needs no `change_address`. The error is `error.FundingSignerNeedsChangeAddress`.
+
+A call with `terminal_outputs` has no change output, so all input value above the outputs is miner fee. The SDK fails when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `allow_high_fee` to pay the fee on purpose. The error is `error.TerminalFeeTooHigh`; the numbers are in `sdk_errors.last_terminal_fee_error`.
 
 `args` is a slice of `StateValue` — the user-visible parameters in the
 order declared on the public method. Auto-injected stateful parameters
@@ -739,6 +747,14 @@ The fields a signing UI reads on `PreparedCall`:
 | `sighashes` | one 32-byte BIP-143 digest per `Sig` placeholder, hex (64 characters) |
 | `sig_indices` | for each entry of `sighashes`, the index of the matching `Sig` among the method's user-visible arguments |
 
+The digest covers the part of the locking script the method checks the `Sig`
+against, which the compiler records in the artifact's `scriptCodeParams`, so
+digests differ when the `Sig` params cover different parts. A call is refused
+before anything is built when every path through the method checks two SDK-signed
+`Sig` params against different parts. When the part depends on which branch runs, the
+compiler records nothing for the method, and the SDK behaves as it does for an
+artifact without the field: a stateless method is signed over the whole script.
+
 The remaining fields are opaque state `finalizeCall` consumes. Call
 `prepared.deinit(allocator)` when done.
 
@@ -769,11 +785,26 @@ defer allocator.free(txid);
 
 `signatures` must hold exactly one entry per element of
 `prepared.sig_indices`, in the same order; any other count fails with
-`error.SignatureCountMismatch`. `prepareCall` supports stateless contracts and
+`error.SignatureCountMismatch`, and an entry that is not hex with
+`error.SignatureNotHex`. `prepareCall` supports stateless contracts and
 stateful contracts whose public methods take `Sig` parameters. BIP-143 leaves
 the input scripts out of the sighash, so a real DER signature that is a byte or
 two shorter than the placeholder does not invalidate the signature; the
 transaction pays a marginally higher effective fee.
+
+`options.new_state` sets the state of the continuation, in `call` and in
+`prepareCall`. The SDK still runs the method in its interpreter to learn the
+outputs and their amounts, so a method whose arithmetic leaves the `i64` range
+returns `error.ScriptNumberError`. An artifact without `anf` is not
+interpreted.
+
+The prepared transaction carries one state continuation and the change.
+`prepareCall` returns `error.PrepareCallExtraOutputsUnsupported` for a method
+that emits data outputs, raw outputs or a second continuation, and for
+`options.outputs` or `options.data_outputs`; use `call()` for those.
+As in `call()`, `.{ .int = 0 }` for a `ByteString` argument named `allPrevouts`
+is replaced by the outpoints of every input. On a stateless method it returns
+`error.InvalidMethodArg`.
 
 `finalizeCallWithLateArgs` additionally fills byte-string arguments whose value
 is only known after signing (a WOTS+ signature over the sha256 of the ECDSA
@@ -1042,8 +1073,9 @@ shapes for non-P2PKH outputs):
   — largest-first selection that re-estimates fees as it iterates so it
   stops as soon as `total >= target + fee`.
 
-Fee rate is satoshis per KB (the SDK divides by 1000 internally). Pass
-`0` to fall back to the default of `100`.
+Fee rate is satoshis per KB (the SDK divides by 1000 internally). `0`
+is a valid rate: the transaction pays no fee. The builders return
+`error.InvalidFeeRate` for a negative rate.
 
 `MockProvider.fee_rate` defaults to `100` and is exposed as a public
 field for tests that want to model rate spikes.
@@ -1081,7 +1113,9 @@ comment of [src/sdk_codegen.zig](src/sdk_codegen.zig) for the full list):
   parameters and the compiler-injected stateful parameters are not part of
   the wrapper signature;
 - `prepare<Method>` / `finalize<Method>` for every method with a `Sig`
-  parameter, forwarding to `prepareCall` / `finalizeCall` ([section 9b](#9b-multi-signer-preparecall--finalizecall));
+  parameter, forwarding to `prepareCall` / `finalizeCall` ([section 9b](#9b-multi-signer-preparecall--finalizecall)).
+  They take the same options struct, but a non-empty `outputs` returns
+  `error.PrepareCallExtraOutputsUnsupported`;
 - for stateful contracts, one accessor per state field that decodes it from
   the contract's current state.
 
@@ -1117,6 +1151,27 @@ inventory):
 | `runar.MockSigner` | [src/sdk_signer.zig](src/sdk_signer.zig) | 72-byte zero-DER signature; deterministic 33-byte placeholder pubkey. |
 | `runar.MockProvider` | [src/sdk_provider.zig](src/sdk_provider.zig) | In-memory UTXO store + fake-txid broadcaster. |
 | `runar.MockWalletClient` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | Deterministic BRC-100 wallet for `WalletProvider`/`WalletSigner` tests. |
+
+The native stateful runtime (`runar.StatefulSmartContract`) writes its state in
+the on-chain encoding, the one `RunarContract` uses. Tell it the types of the
+mutable properties first, in declaration order: natively `PubKey` and
+`ByteString` are the same Zig type, but only a `ByteString` has a length in front
+on chain.
+
+```zig
+var runtime = runar.StatefulSmartContract.init(allocator);
+defer runtime.deinit();
+runtime.setStateTypes(&.{ "PubKey", "bigint" });
+try runtime.setContinuationEnvelope(code_part_and_op_return, "");
+```
+
+Then `getStateScript`, the continuation scripts of `addOutput` and `hashOutputs`
+have the bytes of a deployed contract, if the envelope holds its code part and
+the `0x6a` separator. Without `setStateTypes`, a state of only `bigint` and
+`boolean` values works too; for a byte value `addOutput` records the values but
+leaves the scripts empty, and `hashOutputs` returns `error.StateTypesNotSet`.
+Two things are not modelled: a `FixedArray` property, and the hidden
+`_spentOutpointHash` that the compiler adds to some contracts.
 
 Real hashes (`sha256`, `hash160`, `hash256`, `ripemd160`, `blake3Hash`)
 and post-quantum verifiers (`verifyRabinSig`, `verifyWOTS`,
@@ -1154,6 +1209,23 @@ To run only the SDK tests:
 cd packages/runar-zig
 zig build test
 ```
+
+Zig's integer operators are not Script's: `5 & 256` is 0 in Zig and aborts on chain. So a test that runs a contract must
+be built from the copy of its directory that `scriptOperators()` writes, in which `<< >> & | ^ ~`, arithmetic and
+comparisons follow the compiled script:
+
+```zig
+const src = @import("runar_zig").scriptOperators(
+    b,
+    runar_dep.path("src/script_operators_rewrite.zig"),
+    b.path("src"),
+);
+// then, in the test module: .root_source_file = src.path(b, "Counter_test.zig")
+```
+
+The test keeps its `@import("Counter.runar.zig")`; the copy points it at the rewritten contract. A contract with a
+`runar.assert` that is built without this does not compile. A method without an assertion does compile, and then runs on
+Zig's operators. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
 
 ### 13b. Integration testing
 
@@ -1235,6 +1307,11 @@ accepted broadcast is `error.MineFailed`, not a silent success; the tx is in
 the mempool and `rpc.lastError()` names its txid and the mine failure. Use
 `RPCProvider.init` for testnet/mainnet nodes that already have a
 confirmation path.
+
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed. The refusal is
+`error.TransportError` with the reason in `rpc.lastError()`.
 
 `getUtxos` reads `listunspent` (amount in BTC, rounded to satoshis; each
 script held to the MAX_SCRIPT_BYTES bound) and `getRawTransaction` /
@@ -1503,11 +1580,19 @@ pub const ContractError = error{
     OutOfMemory,
     InsufficientFunds,
     SignatureCountMismatch,
+    SignatureNotHex,
     RawOutputLayoutUnsupported,
     TerminalAdditionalContractInputsUnsupported,
     AdditionalContractInputsUnsupported,
+    // a preimage-checking method of a contract without mutable state takes a
+    // `_changePKH` or `_changeAmount` param; no SDK builds a valid spend of it
+    StatelessChangeParamsUnsupported,
     SingleContinuationMergeUnsupported,
+    NoSingleScriptCode, // no single digest covers the params the SDK signs; text in lastScriptCodeMessage()
+    CodeSeparatorNotFound, // scriptCodeParams names a separator the script does not have; same text
     ChangeAddressMismatch,
+    FundingSignerNeedsChangeAddress, // funding_signer without change_address
+    TerminalFeeTooHigh, // a terminal_outputs call would pay far more fee than the estimate; numbers in last_terminal_fee_error
     LateArgIndexOutOfRange,
     LateArgSigSlot,
     LateArgNotByteString,
@@ -1516,6 +1601,9 @@ pub const ContractError = error{
     LateArgLengthMismatch,
     LateArgDuplicateIndex,
     PrepareCallExtraOutputsUnsupported,
+    // `outputs`, `new_state` or `satoshis` passed to a terminal stateful method,
+    // which has no continuation output
+    TerminalContinuationOptionsUnsupported,
 };
 
 pub const RunarContract = struct {
@@ -1961,6 +2049,7 @@ pub fn opPushTxPubKeyHex(allocator: std.mem.Allocator) ![]u8;
 ```zig
 pub const DeployError = error{
     InsufficientFunds, NoUtxos, InvalidScript, OutOfMemory, BuildFailed,
+    InvalidFeeRate,
 };
 
 pub const DeployResult = struct { tx_hex: []u8, input_count: usize, pub fn deinit(self: *DeployResult, allocator: std.mem.Allocator) void; };
@@ -2224,10 +2313,10 @@ failure modes without a catch-all.
 |-----------|--------|----------|
 | `ProviderError` | [src/sdk_provider.zig](src/sdk_provider.zig) | `NotFound`, `BroadcastFailed`, `NetworkError`, `OutOfMemory` |
 | `SignerError` | [src/sdk_signer.zig](src/sdk_signer.zig) | `InvalidKey`, `SigningFailed`, `OutOfMemory`, `InvalidEncoding`, `InvalidLength`, `InvalidTransaction` |
-| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `SingleContinuationMergeUnsupported`, `ChangeAddressMismatch`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported` |
+| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `SignatureNotHex`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `FundingSignerNeedsChangeAddress`, `TerminalFeeTooHigh`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
 | `OpPushTxError` | [src/sdk_oppushtx.zig](src/sdk_oppushtx.zig) | `InvalidKey`, `InvalidTransaction`, `SigningFailed`, `InvalidEncoding`, `OutOfMemory` |
 | `WalletError` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | `WalletUnavailable`, `ActionFailed`, `SigningFailed`, `KeyDerivationFailed`, `InsufficientFunds`, `OutOfMemory`, `InvalidOutpoint` |
-| `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed` |
+| `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed`, `InvalidFeeRate` |
 | `RPCError` | [src/sdk_rpc_provider.zig](src/sdk_rpc_provider.zig) | `TransportError`, `ProtocolError`, `RPCError`, `OutOfMemory`, `InvalidResponse` |
 | `InterpreterError` | [src/sdk_anf_interpreter.zig](src/sdk_anf_interpreter.zig) | `MethodNotFound`, `OutOfMemory`; the strict entry points return `StrictError`: `MethodNotFound`, `OutOfMemory`, `AssertionFailure`, `MissingWitness`, `ScriptNumberError`, `NotModelled` |
 | `TokenWalletError` | [src/sdk_token_wallet.zig](src/sdk_token_wallet.zig) | `NoUtxos`, `ProviderError`, `SignerError`, `OutOfMemory`, `InsufficientBalance` |
@@ -2464,6 +2553,13 @@ it before signing. Reaching for the language's own JSON encoder instead is the
 mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
+
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `canonicalJson` and `signEnvelope` return `error.UnsafeInteger`
+for one, and `verifyEnvelope` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay

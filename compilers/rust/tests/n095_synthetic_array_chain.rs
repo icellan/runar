@@ -105,7 +105,9 @@ fn emitted_property_keys_are_all_declared_in_the_schema() {
 fn expanded_leaves_carry_the_camel_case_chain() {
     let ir = emit_ir(GRID_SOURCE, "Grid2x2.runar.ts");
     let props = ir["properties"].as_array().expect("properties");
-    assert_eq!(props.len(), 4, "expected 4 expanded leaves");
+    // The fifth property is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+    assert_eq!(props.len(), 5, "expected 4 expanded leaves and the outpoint field");
+    let props = &props[..4];
 
     let want = [(0, 0), (0, 1), (1, 0), (1, 1)];
     for (i, prop) in props.iter().enumerate() {
@@ -159,8 +161,8 @@ fn self_ir_round_trip_still_regroups() {
     for (label, artifact) in [("source", &from_source), ("ir", &from_ir)] {
         assert_eq!(
             artifact.state_fields.len(),
-            1,
-            "{label}: expected 1 regrouped state field, got {:?}",
+            2,
+            "{label}: expected 1 regrouped state field and the outpoint field, got {:?}",
             artifact
                 .state_fields
                 .iter()
@@ -206,10 +208,9 @@ fn foreign_anf_with_the_settled_spelling_regroups() {
             if let Some(v) = obj.get("initialValue") {
                 out.insert("initialValue".into(), v.clone());
             }
-            out.insert(
-                "syntheticArrayChain".into(),
-                obj["syntheticArrayChain"].clone(),
-            );
+            if let Some(chain) = obj.get("syntheticArrayChain") {
+                out.insert("syntheticArrayChain".into(), chain.clone());
+            }
             Value::Object(out)
         })
         .collect();
@@ -217,7 +218,7 @@ fn foreign_anf_with_the_settled_spelling_regroups() {
 
     let artifact = compile_from_ir_str(&serde_json::to_string(&ir).expect("serialize"))
         .expect("compile from foreign IR");
-    assert_eq!(artifact.state_fields.len(), 1);
+    assert_eq!(artifact.state_fields.len(), 2);
     assert_eq!(artifact.state_fields[0].name, "grid");
     assert!(artifact.state_fields[0].fixed_array.is_some());
 }

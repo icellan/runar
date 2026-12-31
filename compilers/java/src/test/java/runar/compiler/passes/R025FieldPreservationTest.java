@@ -80,7 +80,8 @@ class R025FieldPreservationTest {
             sighashSrc("/** @sighash SINGLE|FORKID */", ARRAY_PROP), "Boardy.runar.ts");
         assertTrue(hex.contains("0143"),
             "emitted script pins the DEFAULT 0x41, not the declared 0x43");
-        assertFalse(hex.contains("0141"), "default flag byte must not survive");
+        // OP_SIZE <65> OP_NUMEQUALVERIFY pins the state length: 1 + 4 bigints + _spentOutpointHash.
+        assertFalse(hex.replace("8201419d", "").contains("0141"), "default flag byte must not survive");
     }
 
     @Test

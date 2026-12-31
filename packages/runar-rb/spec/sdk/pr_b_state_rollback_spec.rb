@@ -77,7 +77,7 @@ RSpec.describe 'PR B: a refused broadcast leaves the local state untouched' do
 
       provider.refuse = false
       contract.call('bump', [7])
-      expect(contract.get_state).to eq('n' => 1)
+      expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
     end
   end
 
@@ -92,17 +92,17 @@ RSpec.describe 'PR B: a refused broadcast leaves the local state untouched' do
       prepared = contract.prepare_call('bump', [7])
       provider.refuse = true
       expect { contract.finalize_call(prepared, {}) }.to raise_error(/refused/)
-      expect(contract.get_state).to eq('n' => 0)
+      expect(contract.get_state).to eq('n' => 0, '_spentOutpointHash' => '00' * 32)
       expect(contract.get_utxo.to_h).to eq(utxo_before)
 
       provider.refuse = false
       contract.finalize_call(prepared, {})
-      expect(contract.get_state).to eq('n' => 1)
+      expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
       utxo_after = contract.get_utxo.to_h
 
       provider.refuse = true
       expect { contract.finalize_call(prepared, {}) }.to raise_error(/refused/)
-      expect(contract.get_state).to eq('n' => 1)
+      expect(contract.get_state).to match('n' => 1, '_spentOutpointHash' => /\A\h{64}\z/)
       expect(contract.get_utxo.to_h).to eq(utxo_after)
     end
   end

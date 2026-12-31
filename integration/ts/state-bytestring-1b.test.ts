@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 import {
   assertOnChainState,
   assertOnChainByteString1B,
@@ -49,16 +49,16 @@ describe('StateByteString1B (regtest)', () => {
 
   it('rejects wrong-length tag on-chain (len !== 1)', async () => {
     const artifact = compileContract(SOURCE);
-    const contract = new RunarContract(artifact, ['05']);
     const provider = createProvider();
     const { signer } = await createFundedWallet(provider);
 
-    await contract.deploy(provider, signer, { satoshis: 10_000 });
-    await expectNodeRejected(provider, () =>
-      contract.call('setTag', ['abcd'], provider, signer),
-    );
-    await expectNodeRejected(provider, () =>
-      contract.call('setTag', [''], provider, signer),
-    );
+    // Each control spends its contract, so each pair deploys its own.
+    for (const bad of ['abcd', '']) {
+      const contract = new RunarContract(artifact, ['05']);
+      await contract.deploy(provider, signer, { satoshis: 10_000 });
+      await expectOnlyChangeRejected(provider, { bad, good: 'ab' }, (tag) =>
+        contract.call('setTag', [tag], provider, signer),
+      );
+    }
   });
 });

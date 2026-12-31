@@ -9,6 +9,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findInscriptionEnvelope, stripInscriptionEnvelope } from '../ordinals/envelope.js';
 import { RunarContract } from '../contract.js';
+import { MalformedScriptError } from '../errors.js';
 import type { RunarArtifact } from '../types.js';
 
 const dir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../conformance/sdk-matches-artifact');
@@ -40,10 +41,15 @@ if (name !== undefined) {
   let out: unknown;
   if (name === 'fromUtxo') {
     const genuine = fx.cases.find((c) => c.name === 'stateless-genuine')!.prefix;
-    const c = RunarContract.fromUtxo(fx.artifacts.stateless!, {
-      txid: '00'.repeat(32), outputIndex: 0, satoshis: 1000, script: genuine + '4efbffffff',
-    });
-    out = { inscription: c.inscription };
+    // F-0308: a script with a trailer is refused, after the envelope walk.
+    try {
+      RunarContract.fromUtxo(fx.artifacts.stateless!, {
+        txid: '00'.repeat(32), outputIndex: 0, satoshis: 1000, script: genuine + '4efbffffff',
+      });
+      out = { refused: false };
+    } catch (e) {
+      out = { refused: e instanceof MalformedScriptError };
+    }
   } else {
     const hex = envelopeCases[name];
     if (hex === undefined) throw new Error(`unknown case ${name}`);

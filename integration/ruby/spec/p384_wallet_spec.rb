@@ -2,11 +2,8 @@
 
 # P384Wallet integration spec — Hybrid ECDSA + NIST P-384 contract.
 #
-# Ported from integration/ts/p384-wallet.test.ts. The full spend path
-# requires raw-transaction construction with both an ECDSA signature
-# and a P-384 signature; this spec covers the compile-and-deploy half
-# so a regression in the P-384 codegen module is caught at the SDK
-# level.
+# The spend leg builds the transaction by hand (deploy_hybrid_and_sign): an
+# ECDSA signature over the transaction, then a P-384 signature over that.
 
 require 'spec_helper'
 
@@ -57,5 +54,20 @@ RSpec.describe 'P384Wallet' do # rubocop:disable RSpec/DescribeClass
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 50_000))
 
     expect(contract.get_utxo).not_to be_nil
+  end
+
+  it 'spends with both signatures and rejects an ECDSA signature the P-384 key never authorised' do
+    provider = create_provider
+    wallet   = create_funded_wallet(provider)
+    kp       = Runar::NistECDSA.p384_keygen
+
+    ecdsa_sig, unlock = deploy_hybrid_and_sign(provider, wallet, 'examples/ts/p384-wallet/P384Wallet.runar.ts', kp[:pk_compressed])
+
+    # The attack the contract stops. The P-384 signature is genuine but covers
+    # other bytes, so the ECDSA half verifies and only verifyECDSA_P384 can refuse the
+    # spend. The honest signature is then accepted.
+    expect_only_change_rejected(provider, bad: flip_bit(ecdsa_sig), good: ecdsa_sig) do |message|
+      provider.broadcast(unlock.call(Runar::NistECDSA.p384_sign_hex(message, kp[:sk])))
+    end
   end
 end

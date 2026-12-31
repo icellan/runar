@@ -89,7 +89,10 @@ func TestTicTacToeV2_ByteIdenticalToV1(t *testing.T) {
 	// D25 took it 7804 -> 7715: join and move (the only continuation methods; moveAndWin / moveAndTie / cancel* are terminal) are mutate-only, so the contract commits them under SIGHASH_SINGLE|FORKID and drops their change params and change segment (-89). The TS tier emits the same 7715 bytes.
 	// F-0097 took it 7715 -> 7729: join also asserts extractAmount(txPreimage) == betAmount, so the deploy must hold exactly the bet (+14).
 	// F-0169 took it 7729 -> 7988: the lift no longer flattens an if/else-if property-update chain inside a private helper, so placeMove's position dispatch takes the declared-results path (+259); equals the TS reference.
-	const expectedBytes = 7988 // F-0169: +259; Ports #170: -36 (six C=1 binding blobs); W1: +18 bytes, six 32-bit-extractor zero-pad sites; F-024: +36; N-027: +17; N-045: +8; N-216: -2; N-376: -54; N-397: -3; PR B: +42; D25: -89; F-0097: +14
+	// AG-BUG-055 took it 7988 -> 8106: move asserts countOccupied() < 8, so the ninth mark goes through moveAndWin or moveAndTie (+118); equals the TS reference.
+	// A SIGHASH_SINGLE contract carries _spentOutpointHash, which took it 8106 -> 8225 (+119); equals the TS reference.
+	// An inlined private call no longer leaves the caller's later locals twice on the stack, which took it 8225 -> 8010 (-215); equals the TS reference.
+	const expectedBytes = 8010 // caller locals after a call: -215; outpoint field: +119; AG-BUG-055: +118; F-0169: +259; Ports #170: -36 (six C=1 binding blobs); W1: +18 bytes, six 32-bit-extractor zero-pad sites; F-024: +36; N-027: +17; N-045: +8; N-216: -2; N-376: -54; N-397: -3; PR B: +42; D25: -89; F-0097: +14
 	if v1Bytes != expectedBytes {
 		t.Errorf("v1 script length = %d bytes, want %d", v1Bytes, expectedBytes)
 	}

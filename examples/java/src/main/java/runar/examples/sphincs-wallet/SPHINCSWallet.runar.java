@@ -1,3 +1,10 @@
+// SPENDING SAFETY, READ BEFORE USE
+// THE SIGHASH FLAG IS NOT PINNED. The contract accepts whatever sighash byte the ECDSA signature
+// carries. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY, anyone who sees the
+// spend can reuse the unlocking script with the uncommitted inputs or outputs changed.
+// HASH160 COMMITMENT. The SLH-DSA public key is committed as a 160-bit hash160, which gives
+// about 80 bits against a Grover search for a second preimage, below the 128 bits of sha256.
+
 package runar.examples.sphincswallet;
 
 import runar.lang.SmartContract;
@@ -38,6 +45,12 @@ import static runar.lang.Builtins.verifySLHDSA_SHA2_128s;
  *
  * <p>Unlike WOTS+ (one-time), SLH-DSA is stateless and the same keypair
  * can sign many messages -- it is NIST FIPS 205 standardized.
+ *
+ * <p>The on-chain check is the FIPS 205 internal interface (slh_verify_internal):
+ * the message is the ECDSA signature bytes with no 0x00 || len(ctx) || ctx
+ * prefix. Sign it with an internal-interface signer, as the Runar SDK signers
+ * do. A standard pure-mode slh_sign signature over the same bytes does not
+ * verify.
  *
  * <h2>Constructor</h2>
  * <ul>

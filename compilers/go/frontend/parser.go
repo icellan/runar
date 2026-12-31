@@ -62,6 +62,14 @@ func ParseSource(source []byte, fileName string) *ParseResult {
 	// N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
 	if result != nil {
 		normalizeLoopConditions(result.Contract)
+		// F-0284: later passes drop a method named `constructor` by name.
+		if result.Contract != nil && len(result.Errors) == 0 {
+			for i := range result.Contract.Methods {
+				if m := &result.Contract.Methods[i]; m.Name == "constructor" {
+					result.Errors = append(result.Errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &m.SourceLocation})
+				}
+			}
+		}
 	}
 	return result
 }
@@ -84,10 +92,10 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 
 	// X-0007: a lone CR is refused before any tokenizer sees it (see
 	// LoneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a line
-	// break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+	// break).
 	// X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-	// every surface, .runar.py and .runar.go included (same scan, same position
-	// rule; the lone-CR part stays off there).
+	// every surface, .runar.py included (same scan, same position rule; the
+	// lone-CR part stays off there).
 	loneCRAllowed := hasAnySuffix(lower, loneCRExemptSurfaces)
 	if fileName == "" || loneCRAllowed || hasAnySuffix(lower, loneCRSurfaces) {
 		if msg := lineBreakGuardMessage(source, loneCRAllowed); msg != "" {
@@ -139,15 +147,17 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 // return (\r not followed by \n). Most of their tokenizers ended a `//` / `#`
 // comment at \n only, so a lone CR after a comment hid the next statement (a
 // checkSig assert vanished from the script) while an editor showed it on its
-// own line; the seven tiers disagreed per format. .runar.py is absent (X-0006:
-// a line break there) and so is .runar.go (N-439/N-440: discarded inside a
-// backtick raw literal; open for a user decision). Same list and message in
-// all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
-var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"}
+// own line; the seven tiers disagreed per format. On .runar.go three tiers
+// compiled the text behind the comment, a public method included; a lone CR
+// inside a backtick raw literal, which Go discards, is refused there too
+// (F-0263, user decision). .runar.py is absent (X-0006: a line break there).
+// Same list and message in all seven tiers (TS reference: 01-parse.ts
+// LONE_CR_SURFACES).
+var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java", ".runar.go"}
 
 // loneCRExemptSurfaces (X-0008): a lone CR is allowed there, the separators are
 // not.
-var loneCRExemptSurfaces = []string{".runar.py", ".runar.go"}
+var loneCRExemptSurfaces = []string{".runar.py"}
 
 func hasAnySuffix(s string, suffixes []string) bool {
 	for _, x := range suffixes {
@@ -166,8 +176,8 @@ func LoneCarriageReturnMessage(source []byte) string {
 }
 
 // lineBreakGuardMessage scans source once for the first refused character: a
-// lone CR (\r not followed by \n; skipped when loneCRAllowed, i.e. on .runar.py
-// and .runar.go) or one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029
+// lone CR (\r not followed by \n; skipped when loneCRAllowed, i.e. on .runar.py)
+// or one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029
 // (E2 80 A9). Editors may render these as line breaks while the surface
 // tokenizers do not, which hid a statement after a comment (X-0007, X-0008).
 // Line is 1 + the number of '\n' before it; column is 1 + the bytes between
@@ -208,8 +218,8 @@ scan:
 
 // loneCRGuardResult is the X-0007 / X-0008 refusal for the exported
 // per-format parsers of the loneCRSurfaces (Parse, ParseSolidity, ParseMove,
-// ParseRustMacro, ParseRuby, ParseZig, ParseJava), which ParseSource also
-// guards: like the size guard (F-177), a direct call must not get around it.
+// ParseRustMacro, ParseRuby, ParseZig, ParseJava, ParseGoContract), which
+// ParseSource also guards: like the size guard (F-177), a direct call must not get around it.
 // Nil when there is nothing to refuse.
 func loneCRGuardResult(source []byte) *ParseResult {
 	if msg := LoneCarriageReturnMessage(source); msg != "" {
@@ -218,8 +228,8 @@ func loneCRGuardResult(source []byte) *ParseResult {
 	return nil
 }
 
-// separatorGuardResult is the X-0008 refusal for ParseGoContract and
-// ParsePython: the separators only, a lone CR stays allowed there.
+// separatorGuardResult is the X-0008 refusal for ParsePython: the separators
+// only, a lone CR stays allowed there.
 func separatorGuardResult(source []byte) *ParseResult {
 	if msg := lineBreakGuardMessage(source, true); msg != "" {
 		return directiveGuardResult(msg)
@@ -445,6 +455,10 @@ func parseTsSurface(source []byte, fileName string) *ParseResult {
 	// chaining is disallowed; refuse it.
 	p.checkOptionalChaining(root)
 
+	// F-0029: tree-sitter keeps a unicode escape in a name as text, so
+	// `sha\u0032\u0035\u0036` was not seen as the name `sha256`. Refuse it.
+	p.checkIdentifierEscapes(root)
+
 	// tree-sitter is error-tolerant: malformed source still yields a tree, with
 	// the bad region marked ERROR/MISSING. Walking such a tree silently DROPS
 	// whatever failed to resolve (a statement parser returning nil is simply
@@ -546,6 +560,24 @@ func (p *parseContext) checkOptionalChaining(root *sitter.Node) {
 	tsWalk(root, func(n *sitter.Node) bool {
 		if n.Type() == "optional_chain" || n.Type() == "?." {
 			p.errors = append(p.errors, lexDiag(OptionalChainingMsg, p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
+			return false
+		}
+		return true
+	})
+}
+
+// checkIdentifierEscapes refuses the first name in the tree that holds a
+// backslash. A TypeScript name may spell its characters as `\uXXXX` or
+// `\u{X}`; Rúnar takes none of them, as the Python, Zig, Ruby and Java tiers.
+func (p *parseContext) checkIdentifierEscapes(root *sitter.Node) {
+	// A name's text is a slice of p.source, so without a backslash there is
+	// nothing to refuse; skip the full-tree walk (CPU cost on large input).
+	if bytes.IndexByte(p.source, '\\') < 0 {
+		return
+	}
+	tsWalk(root, func(n *sitter.Node) bool {
+		if strings.Contains(n.Type(), "identifier") && n.ChildCount() == 0 && strings.Contains(p.nodeText(n), "\\") {
+			p.errors = append(p.errors, lexDiag("Unexpected character '\\'", p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
 			return false
 		}
 		return true
@@ -809,9 +841,38 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 	var methods []MethodNode
 	var methodSpans, propSpans [][2]uint32
 
+	refuse := func(at *sitter.Node, message string) {
+		loc := p.loc(at)
+		p.errors = append(p.errors, Diagnostic{Message: message, Severity: SeverityError, Loc: &loc})
+	}
+	// `@d export class P`, then every decorator in the class.
+	if n := node.Parent(); n != nil && n.Type() == "export_statement" {
+		if d := p.findChildByType(n, "decorator"); d != nil {
+			refuse(d, DecoratorMsg)
+		}
+	}
+	tsWalk(node, func(n *sitter.Node) bool {
+		if n.Type() == "decorator" {
+			refuse(n, DecoratorMsg)
+		}
+		return true
+	})
+
 	for i := 0; i < int(body.ChildCount()); i++ {
 		member := body.Child(i)
 		switch member.Type() {
+		case "{", "}", ";", ",", "comment", "decorator":
+		case "class_static_block":
+			refuse(member, UnsupportedClassMemberMsg("static initializer block"))
+		case "index_signature":
+			refuse(member, UnsupportedClassMemberMsg("index signature"))
+		case "method_signature", "abstract_method_signature":
+			// An accessor or a constructor without a body holds nothing.
+			if name := p.getMethodName(member); accessorKind(member) == "" && name != "constructor" {
+				refuse(member, MethodWithoutBodyMsg(name))
+			}
+		default:
+			refuse(member, UnsupportedClassMemberMsg(member.Type()))
 		case "public_field_definition":
 			propSpans = append(propSpans, memberCommentSpans(member)...)
 			prop := p.parseProperty(member)
@@ -829,13 +890,28 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 				if hasPublicModifier(p, member) {
 					loc := p.loc(member)
 					p.errors = append(p.errors, Diagnostic{Message: PublicAccessorMsg(name), Severity: SeverityError, Loc: &loc})
+				} else if name == "" {
+					refuse(member, NonIdentifierMemberNameMsg)
+				} else if mayHoldCheck(member) {
+					refuse(member, CallInIgnoredMemberMsg("accessor '"+name+"'"))
 				}
 				continue
 			}
 			if name == "constructor" {
+				if constructor != nil {
+					// F-0284: the last one used to replace the others.
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				ctor := p.parseConstructor(member)
 				constructor = &ctor
 			} else {
+				if name == "" {
+					// F-0284: a quoted or computed name (`public 'constructor'()`)
+					// used to become a spending path with an empty name.
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: NonIdentifierMemberNameMsg, Severity: SeverityError, Loc: &loc})
+				}
 				methodSpans = append(methodSpans, memberCommentSpans(member)...)
 				method := p.parseMethod(member)
 				methods = append(methods, method)
@@ -864,6 +940,24 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 		Methods:     methods,
 		SourceFile:  p.fileName,
 	}
+}
+
+// mayHoldCheck reports whether node is or contains a call (a tagged template is
+// one), `new` or `throw`. TypeScript also reads a call where the tree-sitter grammar
+// does not: a template on the line after its tag, and `await (n)` / `yield (n)`
+// outside an async function or a generator. It reads no comment in a line that
+// starts with `-->`. So those four kinds count as well.
+func mayHoldCheck(node *sitter.Node) bool {
+	found := false
+	tsWalk(node, func(n *sitter.Node) bool {
+		switch n.Type() {
+		case "call_expression", "new_expression", "throw_statement",
+			"template_string", "await_expression", "yield_expression", "html_comment":
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // accessorKind returns "get" or "set" for a get/set accessor
@@ -910,6 +1004,9 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 			isStatic = true
 		case "property_identifier":
 			nameStr = p.nodeText(child)
+		case "private_property_identifier":
+			// `#n` was dropped the same way.
+			nonIdentName = true
 		case "string", "number", "computed_property_name":
 			// F-0176: a quoted, numeric or computed name. It used to leave
 			// nameStr empty, so the property was dropped without a word
@@ -947,6 +1044,10 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	// class; `this.x` does not read it). Dropped after its type is checked,
 	// as the TS reference does.
 	if isStatic {
+		if mayHoldCheck(node) {
+			loc := p.loc(node)
+			p.errors = append(p.errors, Diagnostic{Message: CallInIgnoredMemberMsg("static property '" + nameStr + "'"), Severity: SeverityError, Loc: &loc})
+		}
 		return nil
 	}
 
@@ -2466,6 +2567,16 @@ func (p *parseContext) parseAsmCall(callNode, argsNode *sitter.Node) Expression 
 	for i := 0; i < int(objNode.ChildCount()); i++ {
 		prop := objNode.Child(i)
 		if prop.Type() != "pair" {
+			// F-0264: any other entry is refused, not skipped; a skipped
+			// arity fell back to its default.
+			if prop.IsNamed() && prop.Type() != "comment" {
+				loc := p.loc(prop)
+				p.errors = append(p.errors, Diagnostic{
+					Message:  fmt.Sprintf("asm() object-literal entries must be plain property assignments (got '%s'). Shorthand, spread, and method shorthand are not supported.", tsObjectEntryKind(prop)),
+					Severity: SeverityError,
+					Loc:      &loc,
+				})
+			}
 			continue
 		}
 		keyNode := prop.ChildByFieldName("key")
@@ -2521,6 +2632,28 @@ func (p *parseContext) parseAsmCall(callNode, argsNode *sitter.Node) Expression 
 		Args:          []Expression{bodyExpr, inArityExpr, outArityExpr},
 		AsmReturnType: asmReturnType,
 	}
+}
+
+// tsObjectEntryKind names an object-literal entry that is not a `name: value`
+// pair as the TS reference's AST does.
+func tsObjectEntryKind(entry *sitter.Node) string {
+	switch entry.Type() {
+	case "shorthand_property_identifier":
+		return "ShorthandPropertyAssignment"
+	case "spread_element":
+		return "SpreadAssignment"
+	case "method_definition":
+		for i := 0; i < int(entry.ChildCount()); i++ {
+			switch entry.Child(i).Type() {
+			case "get":
+				return "GetAccessor"
+			case "set":
+				return "SetAccessor"
+			}
+		}
+		return "MethodDeclaration"
+	}
+	return entry.Type()
 }
 
 // parseAsmGenericTypeArg parses the optional generic type argument on

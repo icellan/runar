@@ -18,7 +18,7 @@
 //! trailing `# comment` or whitespace, multi-line) still compile and keep the
 //! check_sig (`7600ad827700a0`).
 //! What it does NOT prove: anything about the other tiers (their own f0185
-//! tests), nor escaped quotes inside triple-quoted strings (F-0216).
+//! tests).
 
 use runar_compiler_rust::frontend::parser::parse_source;
 use runar_compiler_rust::compile_from_source_str;
@@ -96,6 +96,9 @@ fn accepted() -> Vec<(&'static str, String)> {
         ("''' docstring + trailing spaces", claim(&format!("        '''Verify.'''   \n        {}\n", CHECK))),
         ("two-line docstring + comment", claim(&format!("        \"\"\"Verify\n        more.\"\"\"  # c\n        {}\n", CHECK))),
         ("two-line docstring alone", claim(&format!("        \"\"\"Verify\n        more.\"\"\"\n        {}\n", CHECK))),
+        // F-0216: an escaped quote does not close the string.
+        ("escaped quotes, one line", claim(&format!("        \"\"\"a \\\"\"\" \"\"\"\n        {}\n        \"\"\"# end\"\"\"\n", CHECK))),
+        ("escaped quotes, later line", claim(&format!("        \"\"\"a\n        b \\\"\"\"\n        \"\"\"\n        {}\n        \"\"\"# end\"\"\"\n", CHECK))),
     ]
 }
 

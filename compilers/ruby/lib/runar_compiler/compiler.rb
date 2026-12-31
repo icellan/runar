@@ -14,6 +14,7 @@ require_relative "ir/method_call_targets"
 require_relative "frontend/sighash_directive"
 require_relative "frontend/binding_variant_directive"
 require_relative "frontend/embed_always_dce"
+require_relative "script_code_params"
 
 module RunarCompiler
   # -------------------------------------------------------------------------
@@ -91,6 +92,8 @@ module RunarCompiler
     :code_separator_indices,
     :raw_script_spans,
     :pq_pub_key_params,
+    :script_code_params,
+    :script_code_paths,
     :build_timestamp,
     :anf,
     :lean_certificate,
@@ -114,6 +117,8 @@ module RunarCompiler
       code_separator_indices: nil,
       raw_script_spans: nil,
       pq_pub_key_params: nil,
+      script_code_params: nil,
+      script_code_paths: nil,
       build_timestamp: "",
       anf: nil,
       lean_certificate: nil
@@ -167,6 +172,15 @@ module RunarCompiler
     unless result.contract.nil?
       require_relative "frontend/loop_condition"
       Frontend::LoopCondition.normalize_contract(result.contract)
+      # F-0284: later passes drop a method named +constructor+ by name.
+      if result.errors.empty?
+        result.contract.methods.each do |m|
+          next unless m.name == "constructor"
+
+          result.errors << Frontend::Diagnostic.new(message: Frontend::METHOD_NAMED_CONSTRUCTOR,
+                                                    severity: Frontend::Severity::ERROR, loc: m.source_location)
+        end
+      end
     end
     result
   end
@@ -181,11 +195,10 @@ module RunarCompiler
 
     # X-0007: a lone CR is refused before any tokenizer sees it (see
     # InputLimits.lone_carriage_return_message). Not on .runar.py (X-0006
-    # reads it as a line break) or .runar.go (N-439/N-440: discarded inside a
-    # raw literal).
+    # reads it as a line break).
     # X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
-    # every surface, .runar.py and .runar.go included (same scan, same position
-    # rule; the lone-CR part stays off there).
+    # every surface, .runar.py included (same scan, same position rule; the
+    # lone-CR part stays off there).
     lone_cr_allowed = file_name.downcase.end_with?(*LONE_CR_EXEMPT_SURFACES)
     if lone_cr_allowed || file_name.downcase.end_with?(*LONE_CR_SURFACES)
       lone = Frontend::InputLimits.lone_cr_guard_result(source, lone_cr_allowed)
@@ -259,14 +272,16 @@ module RunarCompiler
   # \n) is refused. Most of their tokenizers ended a +//+ / +#+ comment at \n
   # only, so a lone CR after a comment hid the next statement (a checkSig
   # assert vanished from the script) while an editor showed it on its own
-  # line; the seven tiers disagreed per format. +.runar.py+ is absent (X-0006:
-  # a line break there) and so is +.runar.go+ (N-439/N-440: discarded inside a
-  # backtick raw literal; open for a user decision). Same list and message in
-  # all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
-  LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java].freeze
+  # line; the seven tiers disagreed per format. On +.runar.go+ three tiers
+  # compiled the text behind the comment, a public method included; a lone CR
+  # inside a backtick raw literal, which Go discards, is refused there too
+  # (F-0263, user decision). +.runar.py+ is absent (X-0006: a line break there).
+  # Same list and message in all seven tiers (TS reference: 01-parse.ts
+  # LONE_CR_SURFACES).
+  LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java .runar.go].freeze
   private_constant :LONE_CR_SURFACES
-  # X-0008: a lone CR is allowed on these two surfaces, the separators are not.
-  LONE_CR_EXEMPT_SURFACES = %w[.runar.py .runar.go].freeze
+  # X-0008: a lone CR is allowed on this surface, the separators are not.
+  LONE_CR_EXEMPT_SURFACES = %w[.runar.py].freeze
   private_constant :LONE_CR_EXEMPT_SURFACES
 
   # Non-TS extension -> [human-readable surface name, format doc, native
@@ -369,7 +384,7 @@ module RunarCompiler
   def self._expand_fixed_arrays(contract)
     require_relative "frontend/expand_fixed_arrays"
     require_relative "frontend/continuation_binding"
-    # D25: a "bind" contract gains its hidden spent-outpoint state field here
+    # D25: a bound contract gains its hidden spent-outpoint state field here
     # (after typecheck, so user-facing arity rules never see it).
     Frontend.expand_fixed_arrays(Frontend::ContinuationBinding.inject(contract))
   end
@@ -712,7 +727,7 @@ module RunarCompiler
   # compileFromIR never folds IR input. Force folding off here; peephole still folds.
   def self.compile_from_ir(ir_path, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir(ir_path)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
+    _compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile from raw ANF IR JSON bytes.
@@ -722,7 +737,7 @@ module RunarCompiler
   # @return [Artifact]
   def self.compile_from_ir_bytes(data, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir_from_bytes(data)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
+    _compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile a parsed ANF program to a Runar artifact.
@@ -732,13 +747,27 @@ module RunarCompiler
   # @param constructor_args [Hash, nil] property values to bake. N-095: validated
   #   and baked as the source pipeline does (and TS compileFromANF / Rust F-103),
   #   before folding and the EC optimizer. The caller's program is not mutated.
-  # @param ir_input [Boolean] true from the IR entry points: runs F-0164 S1
-  #   (unique property names) after stack lowering.
+  #
+  # F-0251: the program is first held to the IR loader's rules
+  # (IR.checked_program), so a caller-built program is refused as the same
+  # program read from an IR file is, and the program those rules were run on is
+  # the one compiled. The IR and source entry points call
+  # _compile_from_program: the loader has run these rules already, and the
+  # source path's ANF comes from this tier's own frontend.
   # @return [Artifact]
-  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
+  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil)
+    require_relative "ir/loader"
+    _compile_from_program(IR.checked_program(program), disable_constant_folding: disable_constant_folding,
+                                   constructor_args: constructor_args, ir_input: true)
+  end
+
+  # @param ir_input [Boolean] true for a program that did not come from this
+  #   tier's frontend: runs F-0164 S1 (unique property names) after stack
+  #   lowering.
+  # @return [Artifact]
+  def self._compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
     # F-0173: a method_call must name a private method (or getStateScript).
-    # Also run here, not only in the IR loader, so a caller-built program is
-    # held to it (see ir/method_call_targets.rb).
+    # Run on the source path too (see ir/method_call_targets.rb).
     IR::MethodCallTargets.assert!(program)
 
     _assert_constructor_args_record!(program, constructor_args)
@@ -762,6 +791,13 @@ module RunarCompiler
     # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
     # keeps its own message. S2 runs in the IR loader.
     IR::RefScope.assert_unique_property_names!(program) if ir_input
+    # F-0408: no PubKey parameter is copied while its width gate is left out.
+    Codegen.assert_ir_pubkey_width_gates!(program) if ir_input
+    # F-0987: no local stands in for a property.
+    IR::RefScope.assert_local_names!(program) if ir_input
+    IR::RefScope.assert_method_call_objects!(program) if ir_input
+    # S5: no property write is missing from its if's results.
+    IR::RefScope.assert_if_results!(program) if ir_input
 
     # Peephole optimization -- runs on Stack IR before emission.
     stack_methods.each do |sm|
@@ -785,6 +821,7 @@ module RunarCompiler
       stack_methods: stack_methods
     )
   end
+  private_class_method :_compile_from_program
 
   # Compile a source file through all passes to a Runar artifact.
   #
@@ -862,7 +899,7 @@ module RunarCompiler
     warnings += Frontend::EmbedAlwaysDCE.collect_warnings(expanded_contract, program)
 
     # Feed into existing compilation pipeline (passes 4.25-6)
-    artifact = compile_from_program(program, disable_constant_folding: disable_constant_folding)
+    artifact = _compile_from_program(program, disable_constant_folding: disable_constant_folding)
     [artifact, warnings]
   end
 
@@ -1380,6 +1417,9 @@ module RunarCompiler
     )
     pq = _pq_pub_key_params(program, constructor_params.map(&:name))
     art.pq_pub_key_params = pq unless pq.empty?
+    code_parts, code_paths = ScriptCodeParams.compute(program, (cs_indices || []).length)
+    art.script_code_params = code_parts unless code_parts.empty?
+    art.script_code_paths = code_paths unless code_paths.empty?
 
     # Always include ANF IR for stateful contracts -- the SDK uses it
     # to auto-compute state transitions without requiring manual newState.
@@ -1473,7 +1513,7 @@ module RunarCompiler
       d["stateFields"] = artifact.state_fields.map do |sf|
         sfd = { "name" => sf.name, "type" => sf.type, "index" => sf.index }
         sfd["ctorParamIndex"] = sf.ctor_param_index unless sf.ctor_param_index.nil?
-        sfd["initialValue"] = sf.initial_value unless sf.initial_value.nil?
+        sfd["initialValue"] = _initial_value_to_json(sf.initial_value) unless sf.initial_value.nil?
         if sf.respond_to?(:fixed_array) && !sf.fixed_array.nil?
           sfd["fixedArray"] = {
             "elementType" => sf.fixed_array[:element_type],
@@ -1521,6 +1561,9 @@ module RunarCompiler
 
     d["pqPubKeyParams"] = artifact.pq_pub_key_params.map(&:dup) if artifact.pq_pub_key_params && !artifact.pq_pub_key_params.empty?
 
+    d["scriptCodeParams"] = artifact.script_code_params.map(&:dup) if artifact.script_code_params && !artifact.script_code_params.empty?
+    d["scriptCodePaths"] = artifact.script_code_paths.map(&:dup) if artifact.script_code_paths && !artifact.script_code_paths.empty?
+
     d["buildTimestamp"] = artifact.build_timestamp
 
     d["anf"] = _serialize_anf_program(artifact.anf) unless artifact.anf.nil?
@@ -1535,6 +1578,20 @@ module RunarCompiler
   # -------------------------------------------------------------------------
   # Helpers
   # -------------------------------------------------------------------------
+
+  # The form of a property's initial value that goes into JSON: an integer as
+  # Frontend._bigint_json_value encodes it, an array element by element,
+  # anything else unchanged. F-0290: past 2^53 - 1 a bare number is rounded by a
+  # reader that parses numbers as doubles, the TS SDK included.
+  def self._initial_value_to_json(val)
+    require_relative "frontend/anf_lower"
+
+    case val
+    when Array then val.map { |v| _initial_value_to_json(v) }
+    when Integer then Frontend._bigint_json_value(val)
+    else val
+    end
+  end
 
   # Serialize an ANFProgram to a JSON-compatible dict (camelCase keys).
   def self._serialize_anf_program(program)
@@ -1578,9 +1635,9 @@ module RunarCompiler
       d["results"] = v.results unless v.results.nil? || v.results.empty?
       d["count"] = v.count unless v.count.nil?
       d["iterVar"] = v.iter_var unless v.iter_var.nil?
-      # Loop start/step (#121). Match the TS reference byte-for-byte: start is
-      # emitted as a JS-style "Nn" bigint string, step as a plain integer.
-      d["start"] = "#{v.start}n" unless v.start.nil?
+      # Loop start/step (#121). F-0207: start is encoded as --emit-ir encodes
+      # it, a bare number up to 2**53 - 1 and an "Nn" string past it.
+      d["start"] = Frontend._bigint_json_value(v.start) unless v.start.nil?
       d["step"] = v.step unless v.step.nil?
       d["body"] = v.body.map { |b| ser_binding.call(b) } unless v.body.nil?
       d["value"] = v.value_ref unless v.value_ref.nil?
@@ -1622,7 +1679,7 @@ module RunarCompiler
       "contractName" => program.contract_name,
       "properties" => program.properties.map do |p|
         pd = { "name" => p.name, "type" => p.type, "readonly" => p.readonly }
-        pd["initialValue"] = p.initial_value unless p.initial_value.nil?
+        pd["initialValue"] = _initial_value_to_json(p.initial_value) unless p.initial_value.nil?
         # N-095: the FixedArray regrouping chain, omitted on ordinary fields.
         chain = p.synthetic_array_chain
         pd["syntheticArrayChain"] = chain unless chain.nil? || chain.empty?

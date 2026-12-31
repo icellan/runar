@@ -1,0 +1,78 @@
+{
+  "description": "F-0408: the locking script of a PubKey parameter in a contract with asm(). When asm() takes a stack operand, the #180 / #213 width gate (OP_SIZE <33> OP_NUMEQUALVERIFY OP_DROP on a copy of the key) stands at method entry; when it takes none, a key that is only verified keeps no gate. scriptHex is written by hand from that rule and is reproduced with folding off by every compiler tier, from source and from the ANF of that source (--ir). accept and reject are unlocking scripts for @bsv/sdk Spend: a 33-byte key, and keys one byte too long or too short.",
+  "cases": [
+    {
+      "name": "asm consumes the key",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(pk: PubKey) { asm({ body: '767e', in_arity: 1, out_arity: 1 }); }\n}\n",
+      "scriptHex": "768201219d75767e",
+      "accept": [
+        "21021111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "reject": [
+        "2202111111111111111111111111111111111111111111111111111111111111111111",
+        "200211111111111111111111111111111111111111111111111111111111111111"
+      ]
+    },
+    {
+      "name": "asm in the arms of an if",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(pk: PubKey, f: boolean) {\n    if (f) { asm({ body: '767e', in_arity: 1, out_arity: 1 }); } else { asm({ body: 'a9', in_arity: 1, out_arity: 1 }); }\n  }\n}\n",
+      "scriptHex": "788201219d75767600877c51879b6963767e67a968",
+      "accept": [
+        "2102111111111111111111111111111111111111111111111111111111111111111151",
+        "2102111111111111111111111111111111111111111111111111111111111111111100"
+      ],
+      "reject": [
+        "220211111111111111111111111111111111111111111111111111111111111111111151",
+        "220211111111111111111111111111111111111111111111111111111111111111111100"
+      ]
+    },
+    {
+      "name": "asm in a loop",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(pk: PubKey) {\n    for (let i = 0n; i < 2n; i++) { asm({ body: '75767e', in_arity: 2, out_arity: 1 }); }\n    asm({ body: '61', in_arity: 1, out_arity: 1 });\n  }\n}\n",
+      "scriptHex": "768201219d750075767e5175767e61",
+      "accept": [
+        "21021111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "reject": [
+        "2202111111111111111111111111111111111111111111111111111111111111111111"
+      ]
+    },
+    {
+      "name": "asm in a private helper",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  private twice(): void { asm({ body: '767e', in_arity: 1, out_arity: 1 }); }\n  public unlock(pk: PubKey) { this.twice(); asm({ body: '61', in_arity: 1, out_arity: 1 }); }\n}\n",
+      "scriptHex": "768201219d75767e61",
+      "accept": [
+        "21021111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "reject": [
+        "2202111111111111111111111111111111111111111111111111111111111111111111"
+      ]
+    },
+    {
+      "name": "asm consumes two keys",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(a: PubKey, b: PubKey) { asm({ body: '7e', in_arity: 2, out_arity: 1 }); }\n}\n",
+      "scriptHex": "788201219d75768201219d757e",
+      "accept": [
+        "2102111111111111111111111111111111111111111111111111111111111111111121021111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "reject": [
+        "220211111111111111111111111111111111111111111111111111111111111111111121021111111111111111111111111111111111111111111111111111111111111111",
+        "210211111111111111111111111111111111111111111111111111111111111111112202111111111111111111111111111111111111111111111111111111111111111111"
+      ]
+    },
+    {
+      "name": "asm consumes a value beside a key that is only verified (gated, fail closed)",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(sig: Sig, pk: PubKey, n: bigint) { assert(checkSig(sig, pk)); asm({ body: '519c', in_arity: 1, out_arity: 1 }); }\n}\n",
+      "scriptHex": "788201219d757b7bad519c",
+      "accept": [],
+      "reject": []
+    },
+    {
+      "name": "asm that takes no input beside a verified key (not gated)",
+      "source": "import { UnsafeSmartContract, asm, assert, checkSig } from 'runar-lang';\nimport type { PubKey, Sig } from 'runar-lang';\n\nclass AsmKey extends UnsafeSmartContract {\n  constructor() { super(); }\n  public unlock(sig: Sig, pk: PubKey) { assert(checkSig(sig, pk)); asm({ body: '51', in_arity: 0, out_arity: 1 }); }\n}\n",
+      "scriptHex": "ad51",
+      "accept": [],
+      "reject": []
+    }
+  ]
+}

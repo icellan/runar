@@ -183,6 +183,8 @@ func TestCounter_Compile(t *testing.T) {
 }
 ```
 
+The test package also needs `func TestMain(m *testing.M) { runar.TestMain(m) }`; `CompileCheck` returns an error without it. See [Off-chain testing](#111-off-chain-testing).
+
 `CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, call `compiler.CompileFromSource(path)` from [`compilers/go/compiler`](../../compilers/go/compiler), which runs the whole pipeline (parse, validate, typecheck, fixed-array expansion, ANF lowering, constant folding, stack lowering, emit). It returns the compiler's own `*compiler.Artifact`; serialize it with `compiler.ArtifactToJSON` and unmarshal into `runar.RunarArtifact` to hand it to the SDK, as [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) does. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
 
 ---
@@ -264,7 +266,7 @@ txid, _, err := contract.FinalizeCall(prepared, map[int]string{
 Important details:
 
 - `PrepareCall` already signs the **funding** P2PKH inputs and the **additional contract inputs** (when present) using the provided signer. Only the primary contract input's `Sig` parameters are left as 72-byte placeholders — those are the slots in `prepared.SigIndices`.
-- `Sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(Preimage)` only when the method's covenant preimage is itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty `Preimage` but still gets a `Sighash` (over the full locking script). `Sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign `Sighash` **directly**, with no further hashing.
+- `Sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(Preimage)` only when the method's covenant preimage is itself ALL|FORKID and the method checks the `Sig` against the same part of the locking script as the preimage. A stateless method that calls `checkSig` before `checkPreimage` checks it against the whole script. The compiler records the part for each param in the artifact's `scriptCodeParams`, and the SDK signs that part; a call is refused before anything is built when every path through the method checks two SDK-signed `Sig` params against different parts. When only some paths do (signatures in different branches, some of them passed by the caller), `Call` signs each `Sig` over its own part, and `Sighash` covers the part that the remaining paths need. When those need different parts, it is the digest over the part after the `OP_CODESEPARATOR`, because one value cannot serve both and the SDK does not know the branch. When the part depends on which branch runs, the compiler records nothing for the method, and the SDK behaves as it does for an artifact without the field. An artifact without the field (compiled before it existed) behaves as it did before, so recompile it if a spend is rejected. A stateless `Sig` method without `checkPreimage` has an empty `Preimage` but still gets a `Sighash` (over the full locking script). `Sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage and the artifact has no `scriptCodeParams`: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign `Sighash` **directly**, with no further hashing.
 - `PreparedCall` has no `OpPushTxSig` field: post-BUG-100 the OP_PUSH_TX signature over the preimage is derived ON-CHAIN (against the well-known `k=1` generator-point key), so there is no spender-supplied signature to inspect.
 - `FinalizeCall` re-injects the real signatures, broadcasts, and returns the same `(txid, *TransactionData, error)` tuple as `Call`.
 
@@ -358,7 +360,9 @@ For multi-contract-input spends like merge/swap patterns, drop the extra UTXOs i
 
 ### Terminal methods
 
-When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee.
+When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee. Without `TerminalOutputs`, a terminal stateful method still spends the contract fully and returns its value, less the fee, to the change address; `Outputs`, `NewState` and `Satoshis` are refused.
+
+A call with `TerminalOutputs` has no change output, so all input value above the outputs is miner fee. The SDK returns an error when that fee is above 50,000 sats and above 10 times the estimate for the transaction's size (at the provider's fee rate, or at 100 sat/KB if that is higher). Add an output for the surplus, use smaller coins, or set `AllowHighFee` to pay the fee on purpose.
 
 ### OP_CODESEPARATOR
 
@@ -381,9 +385,11 @@ fee := runar.EstimateDeployFee(/*numInputs*/ 1, /*lockingScriptByteLen*/ 800, /*
 fee = runar.EstimateCallFee(/*lockingScriptByteLen*/ 800, /*unlockingScriptByteLen*/ 250, /*numFundingInputs*/ 1, /*feeRate*/ 100)
 ```
 
-`feeRate` is variadic on all three helpers — omit it to use the default 100 sat/KB.
+`feeRate` is variadic on all three helpers — omit it to use the default 100 sat/KB. An explicit `0` is a valid rate and gives a fee of 0. The transaction builders return an error for a negative rate; the estimators and `SelectUtxos` cannot, and count it as 100.
 
-The provider determines the live fee rate. `MockProvider.SetFeeRate` overrides it for tests; `WhatsOnChainProvider` and `GorillaPoolProvider` both return a hardcoded 100. `WalletProvider.GetFeeRate` returns the value passed to `WalletProviderOptions.FeeRate` (defaults to 100).
+To pay with another key's coins, set `FundingSigner`. The SDK looks up the funding coins at that signer's address and signs those inputs with it. You must then also set `ChangeAddress`: the SDK returns an error without it, because the change would otherwise go to an address nobody named. A stateful method pays its change to the same address, so `ChangePubKey` is not needed. A call with `TerminalOutputs` has no change output and needs no `ChangeAddress`.
+
+The provider determines the live fee rate. `MockProvider.SetFeeRate` overrides it for tests; `WhatsOnChainProvider` and `GorillaPoolProvider` both return a hardcoded 100. `WalletProvider.GetFeeRate` returns the value passed to `WalletProviderOptions.FeeRate`, rounded up to a whole sat/KB; `0` there means not set and gives 100, and a negative or non-finite value is an error.
 
 For a step-by-step look at how `Call` builds a transaction, see [`BuildCallTransaction` in sdk_calling.go](sdk_calling.go) — it is the single function that lays out inputs, contract outputs, data outputs, and the change output, and it returns the parsed `*transaction.Transaction` from `go-sdk` so you can inspect or modify before signing.
 
@@ -534,6 +540,9 @@ Method names are converted to Go PascalCase (`releaseBySeller` → `ReleaseBySel
 A `.runar.go` source file is **also a runnable Go file** because the `runar` package provides Go runtime types (`Int`, `Bigint`, `Bool`, `ByteString`, `PubKey`, ...), the base structs (`SmartContract`, `StatefulSmartContract`), and a set of mock + real crypto helpers that match the on-chain semantics. This means you can unit-test contract business logic with `go test`:
 
 ```go
+// Gives the operators in this package's contracts Bitcoin Script semantics.
+func TestMain(m *testing.M) { runar.TestMain(m) }
+
 func TestCounter_Increment(t *testing.T) {
 	c := &Counter{Count: 0}
 	c.Increment()
@@ -572,6 +581,12 @@ What the package does for crypto in test mode (be honest about this):
 
 The off-chain interpreter that the SDK uses to derive new state for stateful contracts (`ComputeNewState`, `ComputeNewStateAndDataOutputs`) lives in [`anf_interpreter.go`](anf_interpreter.go). It evaluates the artifact's ANF IR with mocked crypto and is used by `PrepareCall` to compute the continuation state without round-tripping through the chain.
 
+Go's integer operators are not Script's: `5 & 256` is 0 in Go and aborts on chain. `runar.TestMain` rebuilds the test
+binary from a copy of the package's `.runar.go` files in which `<< >> & | ^`, arithmetic and comparisons follow the
+compiled script. Without it `runar.Assert` panics and `runar.CompileCheck` returns an error. It refuses `go test -cover`,
+because Go's coverage tool ignores the rewritten files, and it refuses a `go test -c` binary that runs outside its package
+directory. See [Native operators are not Script operators](../../docs/testing-guide.md#native-operators-are-not-script-operators).
+
 ### 11.2. Integration testing against a regtest node
 
 The reference end-to-end test for `Counter` is [`integration/go/counter_test.go`](../../integration/go/counter_test.go). It exercises five paths against a real BSV regtest node:
@@ -584,7 +599,7 @@ The reference end-to-end test for `Counter` is [`integration/go/counter_test.go`
 
 The integration suite uses `RPCProvider` (or `NewRegtestRPCProvider` for auto-mining) and the helpers in [`integration/go/helpers/`](../../integration/go/helpers) to fund wallets and sign with the test SDK. The same harness ships in [`integration/`](../../integration) for all seven SDKs.
 
-The cross-SDK conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all 7 SDKs produce **byte-identical deployed locking scripts** for the same artifact + constructor args. The `stateful-counter` test case is one of 89 fixtures.
+The cross-SDK conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all 7 SDKs produce **byte-identical deployed locking scripts** for the same artifact + constructor args. The `stateful-counter` test case is one of 94 fixtures.
 
 ---
 
@@ -619,6 +634,10 @@ provider := runar.NewRPCProvider("http://127.0.0.1:18332", "rpcuser", "rpcpass")
 // Or, for regtest with auto-mine after every broadcast:
 provider := runar.NewRegtestRPCProvider("http://127.0.0.1:18332", "rpcuser", "rpcpass")
 ```
+
+The user and password go over plain `http://` only to a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. For any
+other host use an `https://` URL, or tunnel the node's RPC port to localhost; the call is refused before a connection opens. A
+URL with `user:pass@` in it is refused, and redirects are not followed.
 
 The RPC provider implements all `Provider` methods over `getrawtransaction`, `sendrawtransaction`, `listunspent`, `gettxout`, etc.
 
@@ -674,7 +693,7 @@ func AssertGroth16WitnessAssisted()
 func AssertGroth16WitnessAssistedWithMSM()
 ```
 
-Marker intrinsic recognised by the compiler to start a Mode-3 witness-assisted Groth16 verifier preamble that recomputes the public-input multi-scalar multiplication on-chain, binding the proof to the five witness scalars. The method must still fix the statement — with `pinnedPublicInputs` in the vk.json or `Groth16PublicInput(i)` assertions in its body. Has no Go runtime effect. [bn254.go](bn254.go).
+Marker intrinsic recognised by the compiler to start a Mode-3 witness-assisted Groth16 verifier preamble that recomputes the public-input multi-scalar multiplication on-chain, binding the proof to the five witness scalars. The method must still fix public inputs 0 (program verifying-key hash), 2 (exit code) and 3 (vk root), each with `pinnedPublicInputs` in the vk.json or a `Groth16PublicInput(i)` assertion in its body; leaving one open is a compile error. See "Pinning public inputs" in [compilers/go/README.md](../../compilers/go/README.md). Has no Go runtime effect. [bn254.go](bn254.go).
 
 #### `Assert`
 
@@ -761,7 +780,7 @@ Real BN254 field arithmetic over the prime `218882428718392752222464057452572750
 
 #### `Bn254G1Add` / `ScalarMul` / `Negate` / `OnCurve` (and `*P` `Point`-typed variants)
 
-Real BN254 G1 group operations. The `*P` variants take and return `Point` (`ByteString` of `x[32]||y[32]`); the non-`P` variants take raw `[]byte`. [bn254.go](bn254.go).
+Real BN254 G1 group operations. The all-zero 64-byte point is the point at infinity: adding it returns the other operand. `Bn254G1ScalarMul` panics, as the compiled script aborts, unless its point is on the curve or is the point at infinity. The `*P` variants take and return `Point` (`ByteString` of `x[32]||y[32]`); the non-`P` variants take raw `[]byte`. [bn254.go](bn254.go).
 
 #### `Bn254G2FromGnark` / `Bn254Fp12FromGnark`
 
@@ -896,7 +915,7 @@ func CompileCheck(contractFile string) error
 
 Run the Rúnar frontend (parse → validate → typecheck) on a contract source file. Auto-dispatches on extension across all nine `.runar.{ts,sol,move,go,rs,py,zig,rb,java}` formats. Returns `error` on any frontend failure with a colon-joined list of issues. [compile_check.go](compile_check.go).
 
-`CompileCheck` has no vk.json. A method that calls `AssertGroth16WitnessAssistedWithMSM` and binds its statement only through `pinnedPublicInputs` in the vk.json is therefore refused here ("does not bind the proved statement"), even though the compiler accepts it with `--groth16-wa-vk` / `CompileOptions.Groth16WAVKey`. Check such a contract with `CompileCheckWithGroth16VK`.
+`CompileCheck` has no vk.json. A method that calls `AssertGroth16WitnessAssistedWithMSM` and needs `pinnedPublicInputs` in the vk.json to bind its statement is therefore refused here ("does not bind the proved statement"), even though the compiler accepts it with `--groth16-wa-vk` / `CompileOptions.Groth16WAVKey`. Check such a contract with `CompileCheckWithGroth16VK`.
 
 #### `CompileCheckWithGroth16VK`
 
@@ -904,7 +923,7 @@ Run the Rúnar frontend (parse → validate → typecheck) on a contract source 
 func CompileCheckWithGroth16VK(contractFile, vkPath string) error
 ```
 
-`CompileCheck` with the SP1-format Groth16 vk.json the contract will be compiled with. The vk.json is loaded and validated the same way `--groth16-wa-vk` loads it (an unreadable or malformed file is an error), and its `pinnedPublicInputs` count as binding the statement of every `AssertGroth16WitnessAssistedWithMSM` method. A vk.json that pins no slot binds nothing, so a method that also binds nothing in its body is still refused. [compile_check.go](compile_check.go).
+`CompileCheck` with the SP1-format Groth16 vk.json the contract will be compiled with. The vk.json is loaded and validated the same way `--groth16-wa-vk` loads it (an unreadable or malformed file is an error), and each `pinnedPublicInputs` entry counts as fixing that slot for every `AssertGroth16WitnessAssistedWithMSM` method. Slots 0, 2 and 3 must each be fixed, by a pin or in the method body; a method that leaves one open is refused. [compile_check.go](compile_check.go).
 
 #### `ComputeNewState` / `ComputeNewStateAndDataOutputs`
 
@@ -1017,7 +1036,7 @@ Decode state values from a hex-encoded data section (the bytes after `OP_RETURN`
 
 #### `Divmod` / `Gcd` / `GcdBig` / `Log2` / `Log2Big`
 
-Builtin math helpers; map to compiler intrinsics. [runar.go](runar.go).
+Builtin math helpers; map to compiler intrinsics. `GcdBig` panics when the operands need more than 256 Euclid rounds, where the compiled script aborts. [runar.go](runar.go).
 
 #### `EcAdd` / `EcMul` / `EcMulGen` / `EcNegate` / `EcOnCurve` / `EcModReduce` / `EcEncodeCompressed` / `EcMakePoint` / `EcPointX` / `EcPointY`
 
@@ -1513,7 +1532,7 @@ func Sha256Compress(state, block ByteString) ByteString
 func Sha256Finalize(state, remaining ByteString, msgBitLen int64) ByteString
 ```
 
-Real SHA-256 compression and FIPS 180-4 padding for partial-hash verification patterns. **Panics** on wrong input lengths. [runar.go](runar.go).
+Real SHA-256 compression and FIPS 180-4 padding for partial-hash verification patterns. **Panics** on wrong input lengths, and when `msgBitLen` is not `8 * len(remaining)` plus a multiple of 512. [runar.go](runar.go).
 
 #### `Sha256Digest` / `Sha256Hash` / `Sha256` (functions)
 
@@ -1661,7 +1680,7 @@ type WalletProviderOptions struct {
 	OverlayUrl    string
 	OverlayTopics []string
 	Network       string  // default "mainnet"
-	FeeRate       float64 // default 100
+	FeeRate       float64 // sat/KB; 0 means not set and gives 100
 }
 type WalletProvider struct { /* unexported */ }
 func NewWalletProvider(opts WalletProviderOptions) *WalletProvider
@@ -1852,9 +1871,9 @@ call spending the continuation the previous broadcast created is validated too.
 ### The opt-out, and how it is governed
 
 `NewAlwaysAckMockProvider(network)`, `DisableBroadcastValidation()` and
-`EnableBroadcastValidation(false)` restore the old behaviour. Every `_test.go`
-that uses one must have an entry in **`always_ack_allowlist.json`** with a file,
-a reason and a category; `always_ack_allowlist_test.go` fails CI on unlisted
+`EnableBroadcastValidation(false)` restore the old behaviour. Every file
+that uses one, directly or through a helper, must have an entry in
+**`always_ack_allowlist.json`** with a file, a reason and a category; `always_ack_allowlist_test.go` fails CI on unlisted
 usage **and** on stale entries, so the list can only shrink.
 
 Fund-path tests with a real `LocalSigner` and a real compiled contract are **not
@@ -1883,6 +1902,13 @@ it before signing. Reaching for the language's own JSON encoder instead is the
 mistake this section exists to prevent: object key order, number formatting and
 string escaping all differ between stdlib encoders, and any of them changes the
 hash.
+
+An integer outside `-(2^53-1)..2^53-1` is refused in all seven SDKs, because
+TypeScript cannot hold it exactly. `CanonicalJSON` and `SignEnvelope` return an error
+for one, and `VerifyEnvelope` refuses a payload that holds one, in any field, with
+`envelope-mismatch`. Pass a larger value as a string. The rule is on the text
+that is written, so a float such as `1e20` (`100000000000000000000`) is refused
+too.
 
 **The signed envelope** is the wire shape used by overlay apps (the
 `runar-overlay-express` server, the `runar-react` hooks, and any non-TS overlay

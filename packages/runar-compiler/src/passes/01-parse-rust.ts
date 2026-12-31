@@ -37,8 +37,9 @@ import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.j
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
+import { INIT_STATEMENT_MESSAGE } from './constructor-writes.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 
@@ -68,7 +69,6 @@ type TokenType =
   | '<<' | '>>'
   | '&' | '|' | '^' | '~' | '!'
   | '=' | '+=' | '-=' | '*=' | '/=' | '%='
-  | '++' | '--'
   | '..'
   | 'eof';
 
@@ -91,6 +91,38 @@ const KEYWORDS = new Map<string, TokenType>([
   ['true', 'true'], ['false', 'false'],
   ['self', 'self'],
 ]);
+
+// X-0052: which impl blocks may hold contract methods. Same sentences in all
+// seven tiers.
+const NESTED_IMPL_MESSAGE =
+  "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+const SECOND_CONTRACT_MESSAGE =
+  'more than one contract struct in the file: a contract file holds exactly one contract struct';
+const NESTED_CONTRACT_MESSAGE =
+  'contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file';
+const UNSUPPORTED_CFG_MESSAGE =
+  'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract';
+const RAW_STRING_MESSAGE =
+  'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string';
+// F-0215: Rust has no `++` / `--`: it rejects the one and reads the other as two
+// minus signs, so `--x;` compiled as a statement that does nothing. Every tier
+// refuses both. A double negation with a gap (`- -x`) is read as in Rust.
+const INCREMENT_MESSAGE =
+  "'++' is not supported in .runar.rs source; write x += 1 to increment";
+const DECREMENT_MESSAGE =
+  "'--' is not supported in .runar.rs source; write x -= 1 to decrement, or -(-x) to negate twice";
+// F-0425: an attribute the parser does not know is refused, not dropped. A
+// misspelled #[readonly] made the field mutable state, and with it the contract
+// a stateful one; a misspelled #[sighash(...)] lost the sighash type.
+function unsupportedFieldAttributeMessage(attr: string): string {
+  return `unsupported attribute #[${attr}] on a contract field (expected readonly or embed_always)`;
+}
+function unsupportedMethodAttributeMessage(attr: string): string {
+  return `unsupported attribute #[${attr}] on a contract method (expected sighash)`;
+}
+function foreignImplMessage(type: string, contract: string): string {
+  return `impl block for '${type}' is not allowed in a contract file: only the contract struct '${contract}' may have impl blocks; move it to another file`;
+}
 
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): RustToken[] {
   const tokens: RustToken[] = [];
@@ -154,8 +186,13 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
     if (ch === '>' && peekN(1) === '>') { advance(); advance(); add('>>', '>>', l, c); continue; }
     if (ch === '&' && peekN(1) === '&') { advance(); advance(); add('&&', '&&', l, c); continue; }
     if (ch === '|' && peekN(1) === '|') { advance(); advance(); add('||', '||', l, c); continue; }
-    if (ch === '+' && peekN(1) === '+') { advance(); advance(); add('++', '++', l, c); continue; }
-    if (ch === '-' && peekN(1) === '-') { advance(); advance(); add('--', '--', l, c); continue; }
+    // F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+    if ((ch === '+' || ch === '-') && peekN(1) === ch) {
+      errors.push(makeDiagnostic(ch === '+' ? INCREMENT_MESSAGE : DECREMENT_MESSAGE, 'error', { file, line: l, column: c }));
+      advance(); advance();
+      add(ch, ch, l, c); add(ch, ch, l, c + 1);
+      continue;
+    }
     if (ch === '+' && peekN(1) === '=') { advance(); advance(); add('+=', '+=', l, c); continue; }
     if (ch === '-' && peekN(1) === '=') { advance(); advance(); add('-=', '-=', l, c); continue; }
     if (ch === '*' && peekN(1) === '=') { advance(); advance(); add('*=', '*=', l, c); continue; }
@@ -177,7 +214,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
       advance(); // consume opening quote
       while (pos < source.length && peek() !== '"') {
         if (peek() === '\\') {
-          advance(); // skip backslash
+          val += advance(); // F-0426: an escape keeps its backslash (never read as a hex digit)
           if (pos >= source.length) break;
           val += advance(); // take escaped char
         } else {
@@ -219,6 +256,11 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
       let val = '';
       while (pos < source.length && /[a-zA-Z0-9_]/.test(peek())) {
         val += advance();
+      }
+      // X-0052: a raw string has no escapes, so read as an ordinary string
+      // `r"\"` ran on and the text of the next string became code.
+      if (/^(r|br|cr)$/.test(val) && /#*"/y.test(source.slice(pos))) {
+        errors.push(makeDiagnostic(RAW_STRING_MESSAGE, 'error', { file, line: l, column: c }));
       }
       const kwType = KEYWORDS.get(val);
       add(kwType || 'ident', val, l, c);
@@ -403,19 +445,27 @@ class RustParser extends ParserCore<RustToken> {
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
     const properties: PropertyNode[] = [];
     const methods: MethodNode[] = [];
+    // X-0052: the type each impl block names, checked once the contract is known.
+    const implTypes: Array<{ name: string; loc: SourceLocation }> = [];
+    let depth = 0; // open brackets of the items being skipped
+    let outsideFunction = false;
 
     // Parse top-level declarations
     while (this.current().type !== 'eof') {
       // Skip attributes at top level (handled within struct/impl parsing)
       if (this.current().type === '#') {
+        const attrStart = this.pos;
         const attr = this.parseAttribute();
         // Check for #[runar::contract] / #[runar::stateful_contract] /
         // #[runar::unsafe_contract] -> next should be struct
         if (
-          attr === 'runar::contract' ||
-          attr === 'runar::stateful_contract' ||
-          attr === 'runar::unsafe_contract'
+          this.attrText === 'runar::contract' ||
+          this.attrText === 'runar::stateful_contract' ||
+          this.attrText === 'runar::unsafe_contract'
         ) {
+          // X-0052: exactly one contract struct, at the top level.
+          if (this.contractName !== '') this.errors.push(makeDiagnostic(SECOND_CONTRACT_MESSAGE, 'error', this.loc()));
+          if (depth !== 0) this.errors.push(makeDiagnostic(NESTED_CONTRACT_MESSAGE, 'error', this.loc()));
           // Optional pub keyword before struct
           if (this.current().type === 'pub') this.advance();
           if (this.current().type === 'struct') {
@@ -451,6 +501,10 @@ class RustParser extends ParserCore<RustToken> {
           ));
           continue;
         }
+        // X-0052: conditional compilation decides what is in the contract.
+        const cfg = this.cfgKind(attrStart);
+        if (cfg === 'test') this.skipTestOnlyItem();
+        else if (cfg === 'other' && depth === 0) this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
         // Other top-level attributes — skip
         continue;
       }
@@ -459,11 +513,28 @@ class RustParser extends ParserCore<RustToken> {
       // spellings) is not a contract; it falls through to the token skip below,
       // like every other tier.
       if (this.current().type === 'impl') {
+        if (depth !== 0) {
+          this.errors.push(makeDiagnostic(NESTED_IMPL_MESSAGE, 'error', this.loc()));
+          this.advance();
+          continue;
+        }
+        const target = this.tokens[this.pos + 1];
+        if (target?.type === 'ident') implTypes.push({ name: target.value, loc: this.loc() });
         const implMethods = this.parseImplBlock();
         methods.push(...implMethods);
         continue;
       }
 
+      const kind = this.current().type;
+      if (kind === '(' || kind === '[' || kind === '{') depth++;
+      else if (kind === ')' || kind === ']' || kind === '}') {
+        if (depth === 0) this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+        else depth--;
+      } else if (kind === 'fn' || (kind === 'self' && !outsideFunction)) {
+        // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+        outsideFunction = true;
+        this.errors.push(makeDiagnostic(RUST_OUTSIDE_FUNCTION, 'error', this.loc()));
+      }
       // Skip unknown top-level tokens
       this.advance();
     }
@@ -474,6 +545,12 @@ class RustParser extends ParserCore<RustToken> {
     if (this.contractName === '') {
       this.errors.push(makeDiagnostic('no Rúnar contract struct found in Rust source', 'error'));
       return { contract: null, errors: this.errors };
+    }
+
+    for (const t of implTypes) {
+      if (t.name !== this.contractName) {
+        this.errors.push(makeDiagnostic(foreignImplMessage(t.name, this.contractName), 'error', t.loc));
+      }
     }
 
     // Process init() method: extract property initializers
@@ -489,13 +566,13 @@ class RustParser extends ParserCore<RustToken> {
         for (const stmt of m.body) {
           if (stmt.kind === 'assignment' && stmt.target.kind === 'property_access') {
             const propName = stmt.target.property;
-            for (let i = 0; i < properties.length; i++) {
-              if (properties[i]!.name === propName) {
-                properties[i] = { ...properties[i]!, initializer: stmt.value };
-                break;
-              }
+            const i = properties.findIndex((p) => p.name === propName);
+            if (i >= 0) {
+              properties[i] = { ...properties[i]!, initializer: stmt.value };
+              continue;
             }
           }
+          this.errors.push(makeDiagnostic(INIT_STATEMENT_MESSAGE, 'error', stmt.sourceLocation));
         }
       } else {
         finalMethods.push(m);
@@ -564,6 +641,51 @@ class RustParser extends ParserCore<RustToken> {
     }
   }
 
+  /**
+   * X-0052: classify the attribute just parsed, whose `#` token is at `start`:
+   * exactly `cfg(test)`, another `cfg` / `cfg_attr`, or neither. Tokens other
+   * than names, parentheses and `::` do not count, as in the native tiers'
+   * attribute text. `r#cfg` is the same attribute as `cfg`.
+   */
+  private cfgKind(start: number): 'test' | 'other' | null {
+    const text = this.tokens.slice(start + 2, this.pos - 1)
+      .filter((t) => t.type === 'ident' || t.type === '(' || t.type === ')' || t.type === '::')
+      .map((t) => t.value).join('');
+    if (text === 'cfg(test)') return 'test';
+    return /^r?cfg(_attr)?\(/.test(text) ? 'other' : null;
+  }
+
+  /**
+   * X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+   * contract, so its impl blocks and functions are not contract methods.
+   * `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+   * depth 0 can close a block operand (`{1} + {2}`). Any other item also
+   * ends at the `}` of its body.
+   */
+  private skipTestOnlyItem(): void {
+    const loc = this.loc();
+    let depth = 0;
+    let kind: 'unknown' | 'const' | 'semi' | 'block' = 'unknown';
+    while (this.current().type !== 'eof') {
+      const t = this.current().type;
+      const v = this.current().value;
+      if (depth === 0 && kind === 'const') {
+        kind = ['fn', 'unsafe', 'async', 'extern'].includes(v) ? 'block' : 'semi';
+      } else if (depth === 0 && kind === 'unknown' && !['#', '(', '[', 'pub'].includes(t)) {
+        kind = v === 'const' ? 'const' : ['static', 'use', 'type'].includes(v) ? 'semi' : 'block';
+      }
+      if (t === '(' || t === '[' || t === '{') depth++;
+      else if (t === ')' || t === ']' || t === '}') {
+        if (depth === 0) return; // the enclosing block ends
+        depth--;
+      }
+      this.advance();
+      if (depth === 0 && t === ';') return;
+      if (depth === 0 && t === '}' && kind !== 'semi') return;
+    }
+    this.errors.push(makeDiagnostic('unterminated #[cfg(test)] item', 'error', loc));
+  }
+
   // -----------------------------------------------------------------------
   // Attribute parsing: #[...] -> returns the attribute content as a string
   // -----------------------------------------------------------------------
@@ -597,7 +719,27 @@ class RustParser extends ParserCore<RustToken> {
     return { kind: 'other', content };
   }
 
+  /**
+   * The text of the attribute parsed last, for the exact comparison with a
+   * known attribute and for messages: names, `::` and parentheses, cut off
+   * with ` ...` at anything else. The compact text skips the rest, so
+   * `#[readonly = false]` read as `#[readonly]` (F-0425).
+   */
+  private attrText = '';
+
+  private setAttrText(toks: RustToken[]): void {
+    this.attrText = '';
+    for (const [i, t] of toks.entries()) {
+      if (!['ident', '::', '(', ')'].includes(t.type) || (t.type === 'ident' && toks[i - 1]?.type === 'ident')) {
+        this.attrText += this.attrText === '' ? '...' : ' ...';
+        return;
+      }
+      this.attrText += t.value;
+    }
+  }
+
   private parseAttribute(): string {
+    const start = this.pos + 2; // after `#[`
     this.expect('#');
     this.expect('[');
     let content = '';
@@ -617,6 +759,7 @@ class RustParser extends ParserCore<RustToken> {
       content += this.current().value;
       this.advance();
     }
+    this.setAttrText(this.tokens.slice(start, this.pos));
     this.expect(']');
     return content;
   }
@@ -653,13 +796,18 @@ class RustParser extends ParserCore<RustToken> {
       // #[embed_always] (the native spelling of `@embedAlways`). A
       // #[sighash(...)] here annotates nothing and is refused.
       while (this.current().type === '#') {
+        const attrStart = this.pos;
         const attr = this.parseDirectiveAttribute();
         if (attr.kind === 'embed_always') {
           embedAlways = true;
         } else if (attr.kind === 'sighash') {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', attr.loc));
-        } else if (attr.content === 'readonly') {
+        } else if (this.attrText === 'readonly') {
           readonly = true;
+        } else if (this.cfgKind(attrStart) !== null) {
+          this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
+        } else {
+          this.errors.push(makeDiagnostic(unsupportedFieldAttributeMessage(this.attrText), 'error', this.loc()));
         }
       }
 
@@ -757,26 +905,42 @@ class RustParser extends ParserCore<RustToken> {
     this.expect('{');
 
     const methods: MethodNode[] = [];
+    let reported = false; // one error for a run of unexpected tokens
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       // #[public] is no longer supported — `pub fn` marks public methods.
       // Emit a migration diagnostic for any leftover attribute, then recover.
       // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
       // #[embed_always] on a method annotates nothing and is refused.
       const sighashSpecs: Array<string | null> = [];
+      const unknown: CompilerDiagnostic[] = [];
+      let testOnly = false;
       while (this.current().type === '#') {
+        const attrStart = this.pos;
         const attr = this.parseDirectiveAttribute();
+        const cfg = this.cfgKind(attrStart);
         if (attr.kind === 'sighash') {
           sighashSpecs.push(attr.flags);
         } else if (attr.kind === 'embed_always') {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@embedAlways'), 'error', attr.loc));
-        } else if (attr.content === 'public') {
+        } else if (this.attrText === 'public') {
           this.errors.push(makeDiagnostic(
             "#[public] is no longer supported — use 'pub fn' for public methods",
             'error',
             this.loc(),
           ));
+        } else if (cfg === 'test') {
+          testOnly = true;
+        } else if (cfg === 'other') {
+          this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
+        } else {
+          unknown.push(makeDiagnostic(unsupportedMethodAttributeMessage(this.attrText), 'error', this.loc()));
         }
       }
+      if (testOnly) {
+        this.skipTestOnlyItem();
+        continue;
+      }
+      this.errors.push(...unknown);
 
       // Doc comments are already handled by the tokenizer (skipped)
 
@@ -802,6 +966,8 @@ class RustParser extends ParserCore<RustToken> {
         for (const _ of sighashSpecs) {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', this.loc()));
         }
+        if (!reported) this.errors.push(makeDiagnostic("expected 'fn' in an impl block", 'error', this.loc()));
+        reported = true;
         this.advance(); // skip unknown tokens in impl block
       }
     }
@@ -1053,26 +1219,6 @@ class RustParser extends ParserCore<RustToken> {
         kind: 'assignment',
         target: expr,
         value: { kind: 'binary_expr', op: '%', left: expr, right: rhs },
-        sourceLocation: location,
-      };
-    }
-
-    // Postfix ++ / -- as statements
-    if (this.current().type === '++') {
-      this.advance();
-      this.match(';');
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand: expr, prefix: false },
-        sourceLocation: location,
-      };
-    }
-    if (this.current().type === '--') {
-      this.advance();
-      this.match(';');
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand: expr, prefix: false },
         sourceLocation: location,
       };
     }

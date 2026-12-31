@@ -70,6 +70,29 @@ pub struct ANFSyntheticArrayLevel {
     pub length: usize,
 }
 
+/// Writes a property's initial value, every integer in it as `bigint_to_json`
+/// encodes it. F-0290: an integer that arrived as a JSON number, from an IR
+/// file or a baked constructor arg, is still a number here, and past 2^53 - 1 a
+/// reader that parses numbers as doubles, the TS SDK included, rounds it.
+pub(crate) fn serialize_initial_value<S: serde::Serializer>(
+    value: &Option<serde_json::Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use crate::frontend::anf_lower::bigint_to_json;
+    fn canonical(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Array(items) => items.iter().map(canonical).collect(),
+            serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+                (Some(i), _) => bigint_to_json(&i.into()),
+                (None, Some(u)) => bigint_to_json(&u.into()),
+                _ => v.clone(),
+            },
+            _ => v.clone(),
+        }
+    }
+    value.as_ref().map(canonical).serialize(serializer)
+}
+
 /// A contract-level property (constructor parameter).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ANFProperty {
@@ -77,7 +100,11 @@ pub struct ANFProperty {
     #[serde(rename = "type")]
     pub prop_type: String,
     pub readonly: bool,
-    #[serde(rename = "initialValue", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "initialValue",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_initial_value"
+    )]
     pub initial_value: Option<serde_json::Value>,
     /// Non-empty for synthetic scalar leaves produced by the
     /// expand-fixed-arrays pass. Outermost level first. Used by the

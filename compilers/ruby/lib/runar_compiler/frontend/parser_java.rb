@@ -292,7 +292,9 @@ module RunarCompiler
               when '"' then val << '"'
               when "'" then val << "'"
               when "0" then val << "\x00"
-              else val << nx
+              # F-0458: an escape this lexer does not decode keeps its backslash,
+              # so no reader takes its letters for digits.
+              else val << "\\" << nx
               end
               i += 2
               col += 2
@@ -682,6 +684,8 @@ module RunarCompiler
       end
 
       def bare_check_target(expr, scope, props, loc)
+        # F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+        expr = expr.object while expr.is_a?(IndexAccessExpr)
         return unless expr.is_a?(Identifier) && props.include?(expr.name)
         return if scope.any? { |s| s.include?(expr.name) }
 
@@ -882,7 +886,8 @@ module RunarCompiler
           when "EmbedAlways" then embed_always_loc = ann_loc
           when "Sighash"
             sighash_loc ||= ann_loc
-            sighash_specs << (args.length == 3 && args[1].kind == TOK_STRING ? args[1].value : nil)
+            # An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+            sighash_specs << (args.length == 3 && args[1].kind == TOK_STRING && !args[1].value.match?(/[\\\t\n\r]/) ? args[1].value : nil)
           when "Override", "SuppressWarnings"
             # accepted but ignored
           else
@@ -1130,6 +1135,17 @@ module RunarCompiler
         # N-053: an empty statement `;` is a no-op, as in the TS reference.
         if check(TOK_SEMI)
           advance
+          return nil
+        end
+
+        # F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        # (it used to parse as a call to the builtin `assert`). Refuse it and
+        # skip to the `;`.
+        if check(TOK_IDENT) && peek.value == "assert"
+          @errors << Diagnostic.new(message: Frontend::JAVA_ASSERT_STATEMENT,
+                                    severity: Severity::ERROR, loc: loc)
+          advance until check(TOK_SEMI) || check(TOK_RBRACE) || check(TOK_EOF)
+          advance if check(TOK_SEMI)
           return nil
         end
 
@@ -1645,6 +1661,7 @@ module RunarCompiler
             prop_tok = expect(TOK_IDENT, "member name")
             prop = prop_tok.value
             if check(TOK_LPAREN)
+              mark_intrinsic_string(false, prop == "fromHex")
               args = parse_call_args
               # Special-case BigInteger.valueOf(<int>) -> BigIntLiteral,
               # and xxx.fromHex("hex") -> ByteStringLiteral.
@@ -1687,6 +1704,7 @@ module RunarCompiler
               expr = MemberExpr.new(object: expr, property: prop)
             end
           elsif check(TOK_LPAREN) && callable?(expr)
+            mark_intrinsic_string(name_chain && expr.is_a?(Identifier) && expr.name == "asm", false)
             name_chain = false
             args = parse_call_args
             # Static-imported `assertThat(cond)` is a builtin alias for
@@ -1908,15 +1926,13 @@ module RunarCompiler
           return parse_number(tok.value)
         end
 
-        # String literal -- bare strings are rejected, parity with Java.
+        # String literal -- the argument of X.fromHex("hex"), which the postfix
+        # layer unwraps, or the body of asm("hex", ...). F-0426: Java reads any
+        # other as text, never as hex bytes, so it is refused.
         if tok.kind == TOK_STRING
-          # Accept string literals as ByteStringLiteral with the raw hex string
-          # when the caller is fromHex(...). Outside that context, reject.
-          # The postfix layer rewrites X.fromHex("hex") by consuming this
-          # ByteStringLiteral as the sole arg. If seen standalone, callers
-          # downstream will reject it at typecheck. We emit a ByteStringLiteral
-          # so that the common fromHex use-case works byte-for-byte with
-          # the authoritative Java parser.
+          unless @pos == @hex_string_pos
+            @errors << Frontend.lex_error(JAVA_BARE_STRING, @file_name, tok.line, tok.col)
+          end
           advance
           return ByteStringLiteral.new(value: tok.value, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
@@ -2012,9 +2028,15 @@ module RunarCompiler
               end
               # F-0757: the argument list must close here.
               expect(TOK_RPAREN, "')'")
-              cleaned = str_tok.value.tr("_", "")
               begin
-                value = Integer(cleaned, radix)
+                # F-0458: one optional sign, then ASCII digits of the radix, as
+                # java.math.BigInteger reads the string. Integer() on its own
+                # also takes white space, `_` and a prefix that matches the radix.
+                digits = str_tok.value.sub(/\A[+-]/, "")
+                unless digits.match?(/\A[0-9A-Za-z]+\z/) && digits.each_char.all? { |ch| ch.to_i(36) < radix }
+                  raise ArgumentError, "expected an optional sign and digits of radix #{radix}"
+                end
+                value = Integer(str_tok.value, radix)
               rescue ArgumentError => e
                 fatal("cannot parse 'new BigInteger(#{str_tok.value.inspect}, #{radix})': #{e.message} in #{@file_name}")
               end
@@ -2071,9 +2093,21 @@ module RunarCompiler
           return Identifier.new(name: tok.value, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
-        # Fallback: consume to avoid infinite loop, surface as zero.
-        advance
-        BigIntLiteral.new(value: 0)
+        # F-0453: anything else cannot start an expression. It used to be
+        # consumed and read as 0, compiling a weaker predicate.
+        fatal("line #{tok.line}, column #{tok.col}: unexpected token #{tok.value.inspect} in #{@file_name}")
+      end
+
+      # F-0426: note the string after the current "(" as hex when the call
+      # consumes it: the first argument of a bare +asm(+, or the only argument of
+      # +X.fromHex(+, which try_lower_special_call folds or refuses. Decided on the
+      # parsed callee: +this.asm+ and +(this).fromHex+ are the contract's own methods.
+      def mark_intrinsic_string(is_asm, is_from_hex)
+        ok = case @tokens[@pos + 2]&.kind
+             when TOK_RPAREN then is_asm || is_from_hex
+             when TOK_COMMA then is_asm
+             end
+        @hex_string_pos = ok ? @pos + 1 : nil
       end
 
       def parse_number(s)
@@ -2115,11 +2149,32 @@ module RunarCompiler
       # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
       lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
       return lone_cr unless lone_cr.nil?
+      escape = unicode_escape_message(source)
+      return ParseResult.new(errors: [Diagnostic.new(message: escape, severity: Severity::ERROR)]) if escape
 
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_java_tokens(source, file_name, lex) }, lex
       )
+    end
+
+    # javac turns `\uXXXX` into its character before it looks for comments, strings
+    # or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+    # after `//` was code in the Java tier and a comment in the other six. Every tier
+    # refuses such an escape anywhere in the source, on the raw text. A backslash
+    # starts one only if an even number of backslashes stands directly before it.
+    # Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+    # the last `\n` and it.
+    # Nil when there is none.
+    def self.unicode_escape_message(source)
+      bytes = source.b
+      m = /(?<!\\)(?:\\\\)*(\\)u/n.match(bytes)
+      return nil if m.nil?
+
+      before = bytes[0, m.begin(1)]
+      line = 1 + before.count("\n")
+      col = before.bytesize - ((before.rindex("\n") || -1) + 1) + 1
+      "unicode escape (\\u) at line #{line}, column #{col} is not allowed in a .runar.java source file; write the character itself"
     end
 
     def self._parse_java_tokens(source, file_name, lex)

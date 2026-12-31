@@ -35,11 +35,10 @@ import runar.lang.runtime.MockCrypto;
  *   <li>{@link #computeNewState computeNewState(...)} — state-tracking
  *       simulation matching the Python/Go/Rust references. Skips
  *       {@code assert}, {@code check_preimage}, {@code deserialize_state},
- *       {@code get_state_script}, and {@code add_raw_output}; returns the
+ *       and {@code get_state_script}; returns the
  *       new state map merged with {@code currentState}. Crypto primitives
- *       that aren't locally implementable
- *       (BN254/Poseidon2/SLH-DSA) propagate
- *       {@link UnsupportedOperationException} from {@link MockCrypto}.</li>
+ *       it does not implement (BN254/Poseidon2/SLH-DSA) throw
+ *       {@link UnsupportedOperationException}.</li>
  *   <li>{@link #executeStrict executeStrict(...)} — strict mode: same
  *       walk as {@code computeNewState} except {@code assert} bindings
  *       evaluate their condition and throw
@@ -634,10 +633,25 @@ public final class AnfInterpreter {
         String methodName
     ) {
         // A fresh per-method-body side map for raw byte-array-op results
-        // (& | ^ << >> ~). Private method calls route through this overload,
-        // so each private method gets its own map — matching the TS/Go/Python
-        // references, which pass no scriptBytes across the private-method
-        // boundary.
+        // (& | ^ << >> ~).
+        evalBindings(anf, bindings, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, new HashMap<>());
+    }
+
+    /** {@code scriptBytes}: the body's own raw-stack-bytes side map (see the full overload). */
+    private static void evalBindings(
+        Map<String, Object> anf,
+        List<Map<String, Object>> bindings,
+        Map<String, Object> env,
+        Map<String, Object> stateDelta,
+        List<DataOutput> dataOutputs,
+        List<DataOutput> rawOutputs,
+        List<OrderedOutput> outputs,
+        boolean strict,
+        OnChainCryptoContext realCrypto,
+        WitnessContext witness,
+        String methodName,
+        Map<String, byte[]> scriptBytes
+    ) {
         // F-164 (round 2): compute the mocked-prologue-assert identity set
         // once per bindings list (fresh for the top-level method body AND
         // for each private-method-call body — both route through this
@@ -646,7 +660,7 @@ public final class AnfInterpreter {
         java.util.Set<Map<String, Object>> mockedPrologueAsserts = (strict && realCrypto == null)
             ? detectAutoInjectedPrologueAsserts(bindings)
             : java.util.Collections.emptySet();
-        evalBindings(anf, bindings, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, new java.util.HashSet<>(), new HashMap<>(), mockedPrologueAsserts);
+        evalBindings(anf, bindings, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, new java.util.HashSet<>(), scriptBytes, mockedPrologueAsserts);
     }
 
     /**
@@ -844,8 +858,19 @@ public final class AnfInterpreter {
         String kind = String.valueOf(value.getOrDefault("kind", ""));
 
         switch (kind) {
-            case "load_param":
+            case "load_param": {
+                // F-0202: a private helper's parameter slot holds the caller's
+                // stack item, so its raw bytes (seeded under the param name by
+                // evalMethodCall) follow the load. A public method's params
+                // have no entry: this clears.
+                String pname = (String) value.get("name");
+                aliasScriptBytes(scriptBytes, pname, bindingName);
+                return env.get(pname);
+            }
             case "load_prop": {
+                // F-0488: the property slot keeps the exact bytes update_prop
+                // left there.
+                aliasScriptBytes(scriptBytes, (String) value.get("name"), bindingName);
                 return env.get((String) value.get("name"));
             }
             case "load_const": {
@@ -997,7 +1022,7 @@ public final class AnfInterpreter {
                 List<String> argNames = stringList(value.get("args"));
                 List<Object> argVals = new ArrayList<>(argNames.size());
                 for (String n : argNames) argVals.add(env.get(n));
-                return evalMethodCall(anf, mname, argVals, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName);
+                return evalMethodCall(anf, mname, argVals, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, argNames, bindingName, scriptBytes);
             }
             case "if": {
                 Object cond = env.get((String) value.get("cond"));
@@ -1092,6 +1117,9 @@ public final class AnfInterpreter {
                 Object newVal = env.get((String) value.get("value"));
                 env.put(pname, newVal);
                 stateDelta.put(pname, newVal);
+                // F-0488: the script renames the value's slot to the property;
+                // no re-encoding happens until the state is serialized at the end.
+                aliasScriptBytes(scriptBytes, (String) value.get("value"), pname);
                 return null;
             }
             case "add_output": {
@@ -1175,7 +1203,10 @@ public final class AnfInterpreter {
         boolean strict,
         OnChainCryptoContext realCrypto,
         WitnessContext witness,
-        String callerMethodName
+        String callerMethodName,
+        List<String> argNames,
+        String bindingName,
+        Map<String, byte[]> callerScriptBytes
     ) {
         if (anf == null || methodName == null) return null;
         for (Map<String, Object> m : listOfObjects(anf.get("methods"))) {
@@ -1193,21 +1224,46 @@ public final class AnfInterpreter {
                 // F-024 integer input amount) or `extractAmount` in the helper
                 // answers the placeholder (ports #172).
                 if (callerEnv.containsKey("txPreimage")) callEnv.put("txPreimage", callerEnv.get("txPreimage"));
-                // Map params to args
+                // Map params to args. F-0202: the helper has its own
+                // binding-name scope, so it gets its own side map, never the
+                // caller's; the raw stack bytes of each argument cross the
+                // boundary under the parameter's name.
+                // F-0488: so do the bytes of each property, in both directions.
+                Map<String, byte[]> callScriptBytes = new HashMap<>();
+                for (Map<String, Object> p : listOfObjects(anf.get("properties"))) {
+                    byte[] raw = callerScriptBytes.get((String) p.get("name"));
+                    if (raw != null) callScriptBytes.put((String) p.get("name"), raw);
+                }
                 List<Map<String, Object>> params = listOfObjects(m.get("params"));
                 for (int i = 0; i < params.size() && i < argVals.size(); i++) {
-                    callEnv.put((String) params.get(i).get("name"), argVals.get(i));
+                    String pname = (String) params.get(i).get("name");
+                    callEnv.put(pname, argVals.get(i));
+                    byte[] raw = callerScriptBytes.get(argNames.get(i));
+                    if (raw != null) callScriptBytes.put(pname, raw);
+                    else callScriptBytes.remove(pname);
                 }
                 List<Map<String, Object>> body = listOfObjects(m.get("body"));
                 Map<String, Object> childDelta = new LinkedHashMap<>();
                 // Strict-mode failures inside a private helper still report
                 // the public method name the caller invoked. Mirrors how the
                 // TS SDK threads `methodName` through evalMethodCall.
-                evalBindings(anf, body, callEnv, childDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, callerMethodName);
+                evalBindings(anf, body, callEnv, childDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, callerMethodName, callScriptBytes);
+                // The call's value IS the helper's last binding: carry its raw
+                // bytes out, or clear a stale entry under this binding's name.
+                byte[] returned = body.isEmpty()
+                    ? null : callScriptBytes.get((String) body.get(body.size() - 1).get("name"));
+                if (returned != null) {
+                    callerScriptBytes.put(bindingName, returned);
+                } else {
+                    callerScriptBytes.remove(bindingName);
+                }
                 stateDelta.putAll(childDelta);
                 // Mirror property mutations back into caller env
                 for (Map.Entry<String, Object> e : childDelta.entrySet()) {
                     callerEnv.put(e.getKey(), e.getValue());
+                    byte[] raw = callScriptBytes.get(e.getKey());
+                    if (raw != null) callerScriptBytes.put(e.getKey(), raw);
+                    else callerScriptBytes.remove(e.getKey());
                 }
                 if (!body.isEmpty()) {
                     return callEnv.get((String) body.get(body.size() - 1).get("name"));
@@ -1261,8 +1317,9 @@ public final class AnfInterpreter {
     private static Object evalBytesBinOp(String op, String left, String right) {
         switch (op) {
             case "+":  return left + right;
-            case "==": case "===": return left.equals(right);
-            case "!=": case "!==": return !left.equals(right);
+            // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+            case "==": case "===": return left.equalsIgnoreCase(right);
+            case "!=": case "!==": return !left.equalsIgnoreCase(right);
             // D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and
             // the script aborts when the operands differ in length. This used
             // to return "" (an invented value the covenant refuses).
@@ -1343,9 +1400,10 @@ public final class AnfInterpreter {
      * deployed script (NEW-006: {@code (4n ^ 4n)} is a 1-byte {@code 0x00} on
      * the stack but empty when re-minimised from {@code 0n}).
      *
-     * <p>Mirrors {@code aliasScriptBytes} in the TS SDK's anf-interpreter, and
-     * the {@code rawSlots} marker StackLower already carries across the same
-     * constructs.
+     * <p>The same holds for {@code update_prop} and {@code load_prop} (F-0488):
+     * StackLower renames or copies the stack slot in every one of these cases
+     * and never emits an OP_BIN2NUM. Mirrors {@code aliasScriptBytes} in the TS
+     * SDK's anf-interpreter.
      *
      * <p>CLEARS when the source has no entry: the alias target is then a
      * freshly pushed, minimal value, so a stale entry left by an earlier
@@ -1364,7 +1422,7 @@ public final class AnfInterpreter {
 
     /** OP_AND/OP_OR/OP_XOR on raw stack bytes. Aborts (throws) on a length
      *  mismatch, exactly like the on-chain opcodes. */
-    static byte[] scriptNumberBitwiseBytes(String op, byte[] av, byte[] bv) {
+    public static byte[] scriptNumberBitwiseBytes(String op, byte[] av, byte[] bv) {
         if (av.length != bv.length) {
             String name = "&".equals(op) ? "OP_AND" : "|".equals(op) ? "OP_OR" : "OP_XOR";
             throw new InterpreterException(name + ": operands must be same length");
@@ -1380,7 +1438,7 @@ public final class AnfInterpreter {
     }
 
     /** OP_INVERT: flip every bit of the operand's raw stack bytes (length-preserving). */
-    static byte[] scriptNumberInvertBytes(byte[] av) {
+    public static byte[] scriptNumberInvertBytes(byte[] av) {
         byte[] result = new byte[av.length];
         for (int i = 0; i < av.length; i++) {
             result[i] = (byte) (~av[i] & 0xff);
@@ -1392,7 +1450,7 @@ public final class AnfInterpreter {
      *  preserving byte length (LSHIFT masks off overflow MSBs). {@code shift} is
      *  the numeric shift count (read as a number on-chain, so only {@code val}'s
      *  bytes are length-significant). Negative shifts abort like the opcodes. */
-    static byte[] scriptNumberShiftBytes(String op, byte[] val, BigInteger shift) {
+    public static byte[] scriptNumberShiftBytes(String op, byte[] val, BigInteger shift) {
         if (shift.signum() < 0) {
             throw new InterpreterException(
                 ("<<".equals(op) ? "OP_LSHIFT" : "OP_RSHIFT") + ": negative shift");
@@ -1653,6 +1711,18 @@ public final class AnfInterpreter {
                 }
                 return h.substring(s * 2, s * 2 + len * 2);
             }
+            // F-1420: `data[i]` on a ByteString, the unsigned value of one byte. The
+            // script fails when there is no byte at `i`; it does not wrap or clamp.
+            case "__array_access": {
+                String h = asString(args.get(0));
+                BigInteger index = toBigInt(args.get(1));
+                int size = h.length() / 2;
+                if (index.signum() < 0 || index.compareTo(BigInteger.valueOf(size)) >= 0) {
+                    throw new ArithmeticException("index " + index + " is outside a ByteString of " + size + " bytes");
+                }
+                int at = index.intValue() * 2;
+                return new BigInteger(h.substring(at, at + 2), 16);
+            }
             case "reverseBytes": {
                 String h = asString(args.get(0));
                 // D12: the compiled script reverses only the first 520 bytes,
@@ -1697,13 +1767,6 @@ public final class AnfInterpreter {
             // [0, size(data)]. Unmodelled before this (fell through to the
             // `default` arm's `null`), the same bug shape F-274 fixed for
             // `left`/`right`.
-            //
-            // `substr` is deliberately NOT fixed here: its default
-            // `extractScriptCode` mock is empty, and FungibleToken's `merge`
-            // method computes `substr(sc, 0, 1)` on that placeholder during
-            // off-chain state derivation -- a POSITIVE overflow this check
-            // would have to reject, breaking state derivation for every
-            // token-ft-shaped contract (escalated, not fixed here).
             case "split": {
                 String h = asString(args.get(0));
                 int index = toBigInt(args.get(1)).intValueExact();
@@ -1750,7 +1813,14 @@ public final class AnfInterpreter {
                 }
                 return v.sqrt();
             }
-            case "gcd":        return MockCrypto.gcd(toBigInt(args.get(0)), toBigInt(args.get(1)));
+            case "gcd": {
+                // The script aborts past 256 Euclid rounds (F-0049).
+                try {
+                    return MockCrypto.gcd(toBigInt(args.get(0)), toBigInt(args.get(1)));
+                } catch (ArithmeticException e) {
+                    throw new InterpreterException(e.getMessage());
+                }
+            }
             case "divmod": {
                 BigInteger b = toBigInt(args.get(1));
                 if (b.signum() == 0) throw new InterpreterException("divmod: division by zero");
@@ -1831,9 +1901,8 @@ public final class AnfInterpreter {
             case "verifyWOTS":
                 return verifyWots(args);
 
-            // Post-quantum / proof-system primitives — delegate to MockCrypto
-            // so they raise UnsupportedOperationException loudly. Never silently
-            // truthy.
+            // Post-quantum / proof-system primitives: refused loudly, never
+            // silently truthy.
             case "verifySLHDSA_SHA2_128s":
             case "verifySLHDSA_SHA2_128f":
             case "verifySLHDSA_SHA2_192s":
@@ -1929,8 +1998,9 @@ public final class AnfInterpreter {
     /**
      * D11: {@code sha256Finalize(state, remaining, msgBitLen)} as the compiled
      * script computes it, refusing exactly what the script refuses (F-114
-     * state size, F-142 remaining length, GK-BUG-013 msgBitLen domain) with
-     * the diagnostics every tier shares.
+     * state size, F-142 remaining length, GK-BUG-013 and F-0389 msgBitLen)
+     * with the diagnostics every tier shares. {@code MockCrypto} makes the F-0389
+     * check.
      */
     private static String sha256FinalizeHex(Object stateArg, Object remainingArg, Object bitLenArg) {
         byte[] state = HEX.parseHex(asString(stateArg));

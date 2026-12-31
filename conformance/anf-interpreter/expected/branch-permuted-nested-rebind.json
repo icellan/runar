@@ -2,7 +2,8 @@
   "state": {
     "a": "31n",
     "b": "7n",
-    "c": "9n"
+    "c": "9n",
+    "_spentOutpointHash": "6db65fd59fd356f6729140571b5bcd6bb3b83492a16e1bf0a3884442fc3c8a0e"
   },
   "dataOutputs": [],
   "rawOutputs": []

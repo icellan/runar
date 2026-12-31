@@ -145,6 +145,7 @@ module RunarCompiler
         @synthetic_scalars = {}   # synthetic scalar name => element type node
         @synthetic_arrays = {}    # synthetic intermediate array name => ArrayMeta
         @temp_counter = 0
+        @in_constructor = false   # true while the constructor body is being rewritten
         # N-048: evaluation-order state for the statement being rewritten. A
         # computed index is hoisted to a `const __idx_K` in front of its whole
         # statement, which is only sound when nothing the statement evaluates
@@ -426,7 +427,9 @@ module RunarCompiler
       # -----------------------------------------------------------------
 
       def rewrite_constructor(ctor)
+        @in_constructor = true
         new_body = rewrite_statements(ctor.body)
+        @in_constructor = false
         ConstructorNode.new(params: ctor.params, body: new_body, source_location: ctor.source_location)
       end
 
@@ -551,6 +554,19 @@ module RunarCompiler
               source_location: stmt.source_location
             )
           ]
+        end
+
+        # A write to the array itself (`this.a = <array>`) names a property that no
+        # longer exists after this pass. Out of a conditional it reached codegen and
+        # was dropped, together with the continuation when it was the method's only
+        # state write. The constructor body is not compiled, so it is left alone.
+        if !@in_constructor && stmt.target.is_a?(PropertyAccessExpr) && @array_map.key?(stmt.target.property)
+          add_error(
+            "cannot reassign entire FixedArray property '#{stmt.target.property}' " \
+            "(only element writes are supported)",
+            loc: stmt.source_location
+          )
+          return [stmt]
         end
 
         # Statement-form dispatch for `target = this.board[i]` where target is

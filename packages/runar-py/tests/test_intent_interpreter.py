@@ -18,7 +18,7 @@ Per-fixture coverage (10 tests total, 1-for-1 with the TS reference):
 
 * intent-prev-output-script:    1 success + 2 failure (wrong hash, empty witness)
 * intent-output-p2pkh:          1 success + 2 failure (wrong PKH bytes, wrong hashOutputs)
-* intent-current-block-height:  1 success + 1 failure (locktime > deadline)
+* intent-current-block-height:  1 success + 1 failure (locktime < deadline)
 * branched-readonly-len:        1 then-branch + 1 else-branch (no failure path:
                                 both arms succeed; affine-checker smoke test)
 
@@ -248,24 +248,7 @@ class TestIntentCurrentBlockHeight:
     mock locktime out of the intent context and the user assert
     enforces it against the contract's deadline property."""
 
-    def test_success_locktime_within_deadline(self):
-        anf = _compile_anf(
-            'intent-current-block-height/IntentCurrentBlockHeight.runar.ts'
-        )
-        c = IntentInterpreter(
-            anf,
-            initial_state={'deadline': 1_000_000, 'count': 0},
-            constructor_args=[1_000_000, 0],
-        )
-        c.set_mock_preimage({'locktime': 500_000})
-
-        r = c.call('spend')
-
-        assert r.success is True, r.error
-        assert r.error is None
-        assert c.state['count'] == 1
-
-    def test_failure_locktime_exceeds_deadline(self):
+    def test_success_locktime_at_or_after_deadline(self):
         anf = _compile_anf(
             'intent-current-block-height/IntentCurrentBlockHeight.runar.ts'
         )
@@ -275,6 +258,23 @@ class TestIntentCurrentBlockHeight:
             constructor_args=[100, 0],
         )
         c.set_mock_preimage({'locktime': 999_999})
+
+        r = c.call('spend')
+
+        assert r.success is True, r.error
+        assert r.error is None
+        assert c.state['count'] == 1
+
+    def test_failure_locktime_before_deadline(self):
+        anf = _compile_anf(
+            'intent-current-block-height/IntentCurrentBlockHeight.runar.ts'
+        )
+        c = IntentInterpreter(
+            anf,
+            initial_state={'deadline': 1_000_000, 'count': 0},
+            constructor_args=[1_000_000, 0],
+        )
+        c.set_mock_preimage({'locktime': 500_000})
 
         r = c.call('spend')
 

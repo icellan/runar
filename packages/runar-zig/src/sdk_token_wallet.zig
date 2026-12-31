@@ -66,11 +66,13 @@ pub const TokenWallet = struct {
         // N-076: the artifact script is the TEMPLATE; every slot (constructor
         // arg, codeSepIndex, code-part length) is a placeholder that
         // deployment replaces, so a raw prefix of it never matches a slotted
-        // deployment. With constructor slots, use the slot-aware
+        // deployment. With a slot of any kind (F-0451), use the slot-aware
         // matchesArtifact; a template with none is deployed verbatim, so its
         // literal prefix is exact.
         const prefix = self.artifact.script;
-        const slotted = self.artifact.constructor_slots.len > 0;
+        const slotted = self.artifact.constructor_slots.len > 0 or
+            self.artifact.code_sep_index_slots.len > 0 or
+            self.artifact.code_part_len_slots.len > 0;
 
         var filtered: std.ArrayListUnmanaged(types.UTXO) = .empty;
         errdefer {
@@ -97,7 +99,10 @@ pub const TokenWallet = struct {
                 }
                 // A script that is not well-formed at the artifact's slot
                 // offsets (F-238) is not an instance of this contract.
-                break :blk script_utils.matchesArtifact(self.artifact, code_hex) catch false;
+                break :blk script_utils.matchesArtifact(self.artifact, code_hex) catch |err| switch (err) {
+                    error.MalformedScript => false,
+                    error.OutOfMemory => return TokenWalletError.OutOfMemory,
+                };
             };
             if (keep) {
                 const cloned = u.clone(allocator) catch return TokenWalletError.OutOfMemory;

@@ -20,7 +20,9 @@ const continuation_binding = @import("continuation_binding.zig");
 const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
+const multisig_repeated_key = @import("multisig_repeated_key.zig");
 const loop_var_write = @import("loop_var_write.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
@@ -137,6 +139,9 @@ fn validateWithMode(
     if (try continuation_rules.releaseTrapWarning(allocator, contract)) |w| {
         try warnings.append(allocator, w);
     }
+
+    // F-0935: a key listed twice in one checkMultiSig list counts twice (advisory only).
+    try multisig_repeated_key.warn(allocator, contract, &warnings);
 
     return .{
         .errors = try errors.toOwnedSlice(allocator),
@@ -280,8 +285,8 @@ fn checkDuplicateParams(
 /// their built-in before comparing (see `builtin_arity.surfaceLookalike`), so
 /// a helper spelled like an alias is refused the same way in every tier.
 ///
-/// `.runar.ts` is not covered: a private method named exactly like a built-in
-/// there is F-0029.
+/// `.runar.ts` is not covered here: names are exact there, and the type checker
+/// refuses the bare call a private method would capture (F-0029).
 fn checkBuiltinCapturedByPrivateMethod(
     allocator: Allocator,
     contract: ContractNode,
@@ -484,19 +489,19 @@ fn isValidPropertyType(t: RunarType) bool {
         .p256_point, .p384_point,
         .fixed_array,
         => true,
-        .void, .unknown, .op_code_type, .sig_hash_type => false,
+        .void, .unknown, .op_code_type, .sig_hash_type, .this_ref => false,
+        _ => false,
     };
 }
 
 /// The diagnostic every tier shares (R3-GK010-GAPS, generalised by D9).
 pub const PREIMAGE_PROPERTY_FMT = "property '{s}' cannot hold a SigHashPreimage: a preimage stored in a property was fixed before the spending transaction existed, so it can never pass checkPreimage() and every field an extractor reads from it is unverified";
 
-/// `SigHashPreimage`, or a FixedArray of it nested up to two levels. A flat
+/// `SigHashPreimage`, or a FixedArray of it at any depth. A flat
 /// FixedArray records its element type in `fixed_array_element`; a nested
 /// `FixedArray<FixedArray<T, M>, N>` records `.fixed_array` there and the leaf
 /// `T` in `fixed_array_leaf` (F-0634: only the element used to be checked, so
-/// a grid of preimages passed). Deeper nesting records no leaf (`.unknown`)
-/// and is not covered here.
+/// a grid of preimages passed).
 fn holdsSigHashPreimage(prop: PropertyNode) bool {
     return prop.type_info == .sig_hash_preimage or
         (prop.type_info == .fixed_array and
@@ -892,7 +897,12 @@ fn validateConstructor(
     // requirement that the six other tiers enforce.
     const is_zig_constructor = mode == .zig or (format.len == 0 and isZigConstructor(ctor));
 
-    if (!is_zig_constructor and ctor.params.len > 0 and ctor.super_args.len == 0) {
+    if (ctor.super_not_first) {
+        try errors.append(allocator, .{
+            .message = "constructor must call super() as its first statement",
+            .severity = .@"error",
+        });
+    } else if (!is_zig_constructor and ctor.params.len > 0 and ctor.super_args.len == 0) {
         try errors.append(allocator, .{
             .message = "constructor must call super() with all parameters",
             .severity = .@"error",
@@ -945,7 +955,37 @@ fn validateConstructor(
         try rejectUnknownParamType(allocator, errors, param, "constructor", null, null);
     }
 
+    // As in the six other tiers. A loop header (`i < k--`) is judged only here:
+    // `ForStmt` keeps its start and bound as integers, so the check below
+    // cannot see a write in them.
+    for (ctor.body) |stmt| try validateStatement(allocator, contract, stmt, errors);
+
     try validateConstructorSlotBijection(allocator, contract, errors);
+    try checkIgnoredConstructorWrites(allocator, contract, errors);
+}
+
+/// See constructor_writes.zig.
+fn checkIgnoredConstructorWrites(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    var writes: constructor_writes.Writes = .empty;
+    defer writes.deinit(allocator);
+    try constructor_writes.find(allocator, contract, &writes);
+    for (writes.items) |w| {
+        try errors.append(allocator, .{
+            .message = switch (w.kind) {
+                .write => try std.fmt.allocPrint(allocator, constructor_writes.MESSAGE_FMT, .{w.name}),
+                .call => try std.fmt.allocPrint(allocator, constructor_writes.CALL_FMT, .{w.name}),
+                .assertion => try allocator.dupe(u8, constructor_writes.ASSERT_MESSAGE),
+                .output => try std.fmt.allocPrint(allocator, constructor_writes.OUTPUT_FMT, .{w.name}),
+            },
+            .owned_message = true,
+            .severity = .@"error",
+            .location = w.loc,
+        });
+    }
 }
 
 /// N-325: a parameter whose annotation names a type no tier recognises. Every
@@ -1224,7 +1264,7 @@ fn validateMethods(
             // `runar_public x: T`); it used to reach the ABI as a parameter of
             // type "" that no SDK can encode. `spelled_type` is empty when no
             // annotation was written and "unknown" when that word was.
-            if (p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"))) {
+            if (types.isUntypedParam(p)) {
                 try errors.append(allocator, .{
                     .message = try std.fmt.allocPrint(allocator, "Parameter '{s}' in method '{s}' must have a type annotation", .{ p.name, method.name }),
                     .owned_message = true,
@@ -1594,7 +1634,7 @@ fn mutatedName(operand: Expression) ?[]const u8 {
     while (node == .index_access) node = node.index_access.object;
     return switch (node) {
         .identifier => |name| name,
-        .property_access => |pa| if (std.mem.eql(u8, pa.object, "this") or std.mem.eql(u8, pa.object, "self")) pa.property else null,
+        .property_access => |pa| if (std.mem.eql(u8, pa.object, "this")) pa.property else null,
         else => null,
     };
 }
@@ -3028,7 +3068,7 @@ fn warnLocktimeWithoutSequenceGuard(
         var calls = StringSet{};
         defer calls.deinit(allocator);
         for (current.body) |stmt| {
-            try collectMethodCalls(allocator, stmt, &calls, false);
+            try collectMethodCalls(allocator, stmt, &calls);
         }
         var it = calls.iterator();
         while (it.next()) |entry| {
@@ -3089,7 +3129,7 @@ fn checkNoRecursion(
 
         var calls = StringSet{};
         for (method.body) |stmt| {
-            try collectMethodCalls(allocator, stmt, &calls, true);
+            try collectMethodCalls(allocator, stmt, &calls);
         }
         try call_graph.put(allocator, method.name, calls);
     }
@@ -3202,67 +3242,65 @@ fn analyzeCallGraph(
 }
 
 /// Collect method calls from statements.
-fn collectMethodCalls(allocator: Allocator, stmt: Statement, calls: *StringSet, self_receiver: bool) !void {
+fn collectMethodCalls(allocator: Allocator, stmt: Statement, calls: *StringSet) !void {
     switch (stmt) {
-        .expr_stmt => |expr| try collectMethodCallsInExpr(allocator, expr.expr, calls, self_receiver),
-        .const_decl => |cd| try collectMethodCallsInExpr(allocator, cd.value, calls, self_receiver),
+        .expr_stmt => |expr| try collectMethodCallsInExpr(allocator, expr.expr, calls),
+        .const_decl => |cd| try collectMethodCallsInExpr(allocator, cd.value, calls),
         .let_decl => |ld| {
-            if (ld.value) |v| try collectMethodCallsInExpr(allocator, v, calls, self_receiver);
+            if (ld.value) |v| try collectMethodCallsInExpr(allocator, v, calls);
         },
-        .assign => |a| try collectMethodCallsInExpr(allocator, a.value, calls, self_receiver),
+        .assign => |a| try collectMethodCallsInExpr(allocator, a.value, calls),
         .if_stmt => |if_s| {
-            try collectMethodCallsInExpr(allocator, if_s.condition, calls, self_receiver);
-            for (if_s.then_body) |s| try collectMethodCalls(allocator, s, calls, self_receiver);
+            try collectMethodCallsInExpr(allocator, if_s.condition, calls);
+            for (if_s.then_body) |s| try collectMethodCalls(allocator, s, calls);
             if (if_s.else_body) |eb| {
-                for (eb) |s| try collectMethodCalls(allocator, s, calls, self_receiver);
+                for (eb) |s| try collectMethodCalls(allocator, s, calls);
             }
         },
         .for_stmt => |fs| {
-            if (fs.update) |u| try collectMethodCalls(allocator, u.*, calls, self_receiver);
-            for (fs.body) |s| try collectMethodCalls(allocator, s, calls, self_receiver);
+            if (fs.update) |u| try collectMethodCalls(allocator, u.*, calls);
+            for (fs.body) |s| try collectMethodCalls(allocator, s, calls);
         },
-        .assert_stmt => |a| try collectMethodCallsInExpr(allocator, a.condition, calls, self_receiver),
+        .assert_stmt => |a| try collectMethodCallsInExpr(allocator, a.condition, calls),
         .return_stmt => |opt_expr_r| {
             const opt_expr = opt_expr_r.value;
-            if (opt_expr) |expr| try collectMethodCallsInExpr(allocator, expr, calls, self_receiver);
+            if (opt_expr) |expr| try collectMethodCallsInExpr(allocator, expr, calls);
         },
     }
 }
 
-fn collectMethodCallsInExpr(allocator: Allocator, expr: Expression, calls: *StringSet, self_receiver: bool) !void {
+fn collectMethodCallsInExpr(allocator: Allocator, expr: Expression, calls: *StringSet) !void {
     switch (expr) {
         .call => |c| {
             // Bare function calls that might be method references
             try calls.put(allocator, c.callee, {});
-            for (c.args) |arg| try collectMethodCallsInExpr(allocator, arg, calls, self_receiver);
+            for (c.args) |arg| try collectMethodCallsInExpr(allocator, arg, calls);
         },
         .method_call => |mc| {
-            // this.methodName() calls. N-180: the .runar.zig surface spells
-            // the receiver `self`; anf_lower inlines `self.m()` like
-            // `this.m()`, so the recursion / call-depth graph
-            // (`self_receiver`) counts it too.
-            if (std.mem.eql(u8, mc.object, "this") or (self_receiver and std.mem.eql(u8, mc.object, "self"))) {
+            // this.methodName() calls; every surface parser names the receiver
+            // `this`.
+            if (std.mem.eql(u8, mc.object, "this")) {
                 try calls.put(allocator, mc.method, {});
             }
-            for (mc.args) |arg| try collectMethodCallsInExpr(allocator, arg, calls, self_receiver);
+            for (mc.args) |arg| try collectMethodCallsInExpr(allocator, arg, calls);
         },
         .binary_op => |b| {
-            try collectMethodCallsInExpr(allocator, b.left, calls, self_receiver);
-            try collectMethodCallsInExpr(allocator, b.right, calls, self_receiver);
+            try collectMethodCallsInExpr(allocator, b.left, calls);
+            try collectMethodCallsInExpr(allocator, b.right, calls);
         },
-        .unary_op => |u| try collectMethodCallsInExpr(allocator, u.operand, calls, self_receiver),
+        .unary_op => |u| try collectMethodCallsInExpr(allocator, u.operand, calls),
         .ternary => |t| {
-            try collectMethodCallsInExpr(allocator, t.condition, calls, self_receiver);
-            try collectMethodCallsInExpr(allocator, t.then_expr, calls, self_receiver);
-            try collectMethodCallsInExpr(allocator, t.else_expr, calls, self_receiver);
+            try collectMethodCallsInExpr(allocator, t.condition, calls);
+            try collectMethodCallsInExpr(allocator, t.then_expr, calls);
+            try collectMethodCallsInExpr(allocator, t.else_expr, calls);
         },
         .index_access => |ia| {
-            try collectMethodCallsInExpr(allocator, ia.object, calls, self_receiver);
-            try collectMethodCallsInExpr(allocator, ia.index, calls, self_receiver);
+            try collectMethodCallsInExpr(allocator, ia.object, calls);
+            try collectMethodCallsInExpr(allocator, ia.index, calls);
         },
-        .increment => |inc| try collectMethodCallsInExpr(allocator, inc.operand, calls, self_receiver),
-        .decrement => |dec| try collectMethodCallsInExpr(allocator, dec.operand, calls, self_receiver),
-        .array_literal => |els| for (els) |el| try collectMethodCallsInExpr(allocator, el, calls, self_receiver),
+        .increment => |inc| try collectMethodCallsInExpr(allocator, inc.operand, calls),
+        .decrement => |dec| try collectMethodCallsInExpr(allocator, dec.operand, calls),
+        .array_literal => |els| for (els) |el| try collectMethodCallsInExpr(allocator, el, calls),
         .literal_int, .literal_bigint, .literal_bool, .literal_bytes, .identifier,
         .property_access,
         => {},
@@ -3382,7 +3420,7 @@ fn checkRabinPubKeyProvenance(
         sites: *std.StringHashMapUnmanaged(std.ArrayListUnmanaged(RabinCallSite)),
         fn visit(self: @This(), expr: Expression, _: ?SourceLocation) !void {
             const hit: ?struct { name: []const u8, args: []const Expression } = switch (expr) {
-                .method_call => |mc| if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self")) .{ .name = mc.method, .args = try rabinValueArgs(self.a, mc.args, self.scope) } else null,
+                .method_call => |mc| if (std.mem.eql(u8, mc.object, "this")) .{ .name = mc.method, .args = try rabinValueArgs(self.a, mc.args, self.scope) } else null,
                 .call => |c| .{ .name = c.callee, .args = c.args },
                 else => null,
             };
@@ -3487,6 +3525,7 @@ fn checkRabinPubKeyProvenance(
         if (p.type_info == .fixed_array and p.fixed_array_length > 0) {
             leaves = p.fixed_array_length;
             if (p.fixed_array_element == .fixed_array and p.fixed_array_nested_length > 0) leaves *= p.fixed_array_nested_length;
+            for (p.fixed_array_deeper_lengths) |len| leaves *= len;
         }
         var k: u32 = 0;
         while (k < leaves) : (k += 1) try add_output_slots.append(a, p.name);
@@ -5330,7 +5369,7 @@ test "N-401: collectMethodCalls sees a call planted only in a for-loop update" {
     const loop = Statement{ .for_stmt = .{ .var_name = "i", .init_value = 0, .bound = 3, .body = &.{}, .bound_is_const = true, .init_is_const = true, .update = &update } };
     var calls = StringSet{};
     defer calls.deinit(allocator);
-    try collectMethodCalls(allocator, loop, &calls, true);
+    try collectMethodCalls(allocator, loop, &calls);
     try testing.expect(calls.contains("m"));
 }
 

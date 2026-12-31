@@ -15,22 +15,26 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { LockingScript, Spend, Transaction } from '@bsv/sdk';
-import { buildCompilerPins, buildVector, IR_PATH, SCRIPT_PATH, VECTOR_PATH } from './generate.js';
+import {
+  buildCompilerPins, buildCounterVector, buildOldCounterVector, buildVector,
+  COUNTER_VECTOR_PATH, IR_PATH, OLD_COUNTER_VECTOR_PATH, SCRIPT_PATH, VECTOR_PATH,
+} from './generate.js';
 
 interface Vector {
+  artifact: { stateFields: Array<{ name: string }> };
   contractUtxo: { satoshis: number; script: string };
   expected: { referenceTxHex: string; input0UnlockingHex: string; outputCount: number; methodParams: string[] };
 }
 
 const vector: Vector = JSON.parse(readFileSync(VECTOR_PATH, 'utf8'));
 
-function spendInput0(tx: Transaction): { valid: boolean; error?: string } {
+function spendInput0(tx: Transaction, v: Vector = vector): { valid: boolean; error?: string } {
   const input = tx.inputs[0]!;
   const spend = new Spend({
     sourceTXID: input.sourceTXID!,
     sourceOutputIndex: input.sourceOutputIndex,
-    sourceSatoshis: vector.contractUtxo.satoshis,
-    lockingScript: LockingScript.fromHex(vector.contractUtxo.script),
+    sourceSatoshis: v.contractUtxo.satoshis,
+    lockingScript: LockingScript.fromHex(v.contractUtxo.script),
     transactionVersion: tx.version,
     otherInputs: tx.inputs.slice(1).map((inp, idx) => ({
       inputIndex: idx + 1,
@@ -90,4 +94,22 @@ describe('N-038 sdk-call vector — SIGHASH_SINGLE stateful call with change', (
     sats.outputs[0]!.satoshis = sats.outputs[0]!.satoshis! - 1;
     expect(spendInput0(sats).valid).toBe(false);
   });
+});
+
+describe('sdk-call vectors: a mutate-only contract with and without the outpoint field', () => {
+  for (const { name, path, build, fields } of [
+    { name: 'as compiled today', path: COUNTER_VECTOR_PATH, build: buildCounterVector, fields: ['count', '_spentOutpointHash'] },
+    { name: 'as compiled before the field existed', path: OLD_COUNTER_VECTOR_PATH, build: buildOldCounterVector, fields: ['count'] },
+  ]) {
+    it(`${name}: the SDK derives the recorded call and Spend accepts it`, async () => {
+      const v: Vector = JSON.parse(readFileSync(path, 'utf8'));
+      expect(JSON.parse(JSON.stringify(await build()))).toEqual(v);
+      expect(v.artifact.stateFields.map((f) => f.name)).toEqual(fields);
+      expect(v.expected.outputCount).toBe(2);
+      const tx = Transaction.fromHex(v.expected.referenceTxHex);
+      expect(spendInput0(tx, v)).toEqual({ valid: true });
+      tx.outputs[0]!.satoshis = tx.outputs[0]!.satoshis! - 1;
+      expect(spendInput0(tx, v).valid).toBe(false);
+    });
+  }
 });

@@ -586,6 +586,12 @@ public final class PyParser {
                             && source.charAt(i + 2) == quote) {
                             break;
                         }
+                        // F-0216: a backslash escapes the next character, so an
+                        // escaped quote never closes the string (CPython).
+                        if (source.charAt(i) == '\\') {
+                            i++;
+                            col++;
+                        }
                         if (source.charAt(i) == '\n') {
                             line++;
                             col = 0;
@@ -809,6 +815,8 @@ public final class PyParser {
         final List<String> errors = new ArrayList<>();
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
+        /** F-0916: the first {@code <}-class operator of the comparison parsed last. */
+        Token lastRelational = null;
         /** F-017: declared (spelling, Rúnar name) pairs. */
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
         /**
@@ -848,7 +856,9 @@ public final class PyParser {
          * bound {@code name}, otherwise a declaration.
          */
         Statement bindLocal(String name, String rawName, TypeNode type, Expression init, SourceLocation location) {
-            if (declaredLocals.contains(name)) {
+            // F-0466: `self` is the receiver, never a local. Left as an assignment
+            // to a name nothing declares, it is refused by the type checker.
+            if (rawName.equals("self") || declaredLocals.contains(name)) {
                 return new AssignmentStatement(new Identifier(name), init, location);
             }
             // F-0035: a block-local declaration that shadows a parameter is refused.
@@ -1000,7 +1010,13 @@ public final class PyParser {
 
             // Skip module-level import / from statements.
             while (checkIdent("from") || checkIdent("import")) {
-                while (!check(TokKind.NEWLINE) && !check(TokKind.EOF)) advance();
+                while (!check(TokKind.NEWLINE) && !check(TokKind.EOF)) {
+                    if (checkIdent("as") && pos + 1 < tokens.size()
+                        && LexDiag.pyImportAliasRenames(tokens.get(pos - 1).value, tokens.get(pos + 1).value)) {
+                        addError("line " + peek().line + ": " + LexDiag.PY_IMPORT_ALIAS);
+                    }
+                    advance();
+                }
                 skipNewlines();
             }
 
@@ -1039,16 +1055,22 @@ public final class PyParser {
                 skipNewlines();
                 if (check(TokKind.DEDENT) || check(TokKind.EOF)) break;
 
-                // Decorators: @public (any others make a private method). N-050:
-                // a method may carry several (`@public @staticmethod`), so read
-                // them all.
+                // Decorators: @public. N-050: a method may carry several
+                // (`@public @staticmethod`), so read them all. F-0425: any other
+                // one is refused, not dropped: a misspelled `@public` made the
+                // method private, so the script lost that spending path.
                 if (check(TokKind.AT)) {
                     List<String> decorators = new ArrayList<>();
+                    List<String> unknown = new ArrayList<>();
                     List<String> sighashSpecs = new ArrayList<>();
                     while (check(TokKind.AT)) {
                         advance();
-                        String decName = expect(TokKind.IDENT).value;
+                        Token decTok = expect(TokKind.IDENT);
+                        String decName = decTok.value;
                         decorators.add(decName);
+                        if (!decName.equals("public") && !decName.equals("staticmethod") && !decName.equals("classmethod")) {
+                            unknown.add("line " + decTok.line + ": unsupported decorator @" + decName + " (expected @public)");
+                        }
                         // N-093: `@public(sighash="FLAGS")` is the native
                         // spelling of the `@sighash` directive.
                         if (decName.equals("public") && check(TokKind.LPAREN)) {
@@ -1071,9 +1093,11 @@ public final class PyParser {
                         if (pos + 1 < tokens.size() && tokens.get(pos + 1).value.equals("__init__")) {
                             // N-303: the TS reference decides "constructor" from
                             // the name alone; decorators on __init__ are ignored.
+                            if (constructor != null) addError("duplicate constructor");
                             constructor = parseConstructor(properties);
                             continue;
                         }
+                        unknown.forEach(this::addError);
                         String visibility = decorators.contains("public") ? "public" : "private";
                         MethodNode method = parseMethod(visibility);
                         SighashDirective.Result sighash = SighashDirective.resolveNativeSighash(
@@ -1095,6 +1119,7 @@ public final class PyParser {
                 // def __init__ / def method
                 if (checkIdent("def")) {
                     if (pos + 1 < tokens.size() && tokens.get(pos + 1).value.equals("__init__")) {
+                        if (constructor != null) addError("duplicate constructor");
                         constructor = parseConstructor(properties);
                     } else {
                         methods.add(parseMethod("private"));
@@ -1561,6 +1586,10 @@ public final class PyParser {
         Statement parseFor(SourceLocation location) {
             expectIdent("for");
             Token varTok = expect(TokKind.IDENT);
+            if (varTok.value.equals("self")) { // F-0466
+                errors.add(LexDiag.at(fileName, varTok.line, varTok.col,
+                    "'self' is the contract and cannot be a loop variable"));
+            }
             String varName = idents.declare(varTok.value, pyConvertName(varTok.value));
             // F-0428: Python keeps the loop variable bound after the loop;
             // Rúnar scopes it to the body. A loop variable that names an
@@ -1800,10 +1829,44 @@ public final class PyParser {
             return left;
         }
 
+        /**
+         * F-0916: Python reads {@code a == b == c} as {@code a == b and b == c},
+         * with all comparison operators on one level; this parser folds left
+         * over two levels. A second comparison operator in one unparenthesised
+         * comparison is refused. noteRelational and noteEquality run before
+         * every token of their loops.
+         */
+        Token noteRelational(Token first) {
+            Token t = peek();
+            if (t.kind != TokKind.LT && t.kind != TokKind.LTEQ && t.kind != TokKind.GT && t.kind != TokKind.GTEQ) {
+                lastRelational = first;
+                return first;
+            }
+            if (first == null) return t;
+            refuseChain(t);
+            return first;
+        }
+
+        int noteEquality(int count) {
+            Token rel = lastRelational;
+            lastRelational = null;
+            Token t = peek();
+            boolean isEq = t.kind == TokKind.EQEQ || t.kind == TokKind.NOTEQ;
+            if (isEq && (count > 0 || rel != null)) refuseChain(t);
+            else if (count > 0 && rel != null) refuseChain(rel);
+            return isEq ? count + 1 : count;
+        }
+
+        void refuseChain(Token t) {
+            errors.add(LexDiag.at(fileName, t.line, t.col, LexDiag.PY_CHAINED_COMPARISON));
+        }
+
         Expression parseEquality() {
             SourceLocation start = loc();
             Expression left = parseComparison();
+            int count = 0;
             while (true) {
+                count = noteEquality(count);
                 if (match(TokKind.EQEQ)) {
                     Expression right = parseComparison();
                     left = new BinaryExpr(Expression.BinaryOp.EQ, left, right, start);
@@ -1820,7 +1883,9 @@ public final class PyParser {
         Expression parseComparison() {
             SourceLocation start = loc();
             Expression left = parseShift();
+            Token first = null;
             while (true) {
+                first = noteRelational(first);
                 if (match(TokKind.LT)) {
                     Expression right = parseShift();
                     left = new BinaryExpr(Expression.BinaryOp.LT, left, right, start);

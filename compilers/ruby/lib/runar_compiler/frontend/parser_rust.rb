@@ -28,6 +28,7 @@ require_relative "parse_result"
 require_relative "identifier_collision"
 require_relative "input_limits"
 require_relative "sighash_directive"
+require_relative "constructor_writes"
 
 module RunarCompiler
   module Frontend
@@ -86,8 +87,6 @@ module RunarCompiler
       TOK_STAREQ      = 39  # *=
       TOK_SLASHEQ     = 40  # /=
       TOK_PERCENTEQ   = 41  # %=
-      TOK_PLUSPLUS     = 42  # ++
-      TOK_MINUSMINUS  = 43  # --
       TOK_LSHIFT      = 44  # <<
       TOK_RSHIFT      = 45  # >>
       TOK_DOTDOT      = 46  # ..
@@ -295,6 +294,13 @@ module RunarCompiler
 
     HEX_DIGITS_SET = "0123456789abcdefABCDEF"
 
+    RUST_RAW_STRING_MESSAGE = 'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string'
+
+    # F-0215 -- every tier's .runar.rs parser emits these verbatim.
+    RUST_INCREMENT_MESSAGE = "'++' is not supported in .runar.rs source; write x += 1 to increment"
+    RUST_DECREMENT_MESSAGE = "'--' is not supported in .runar.rs source; " \
+                             "write x -= 1 to decrement, or -(-x) to negate twice"
+
     def self.tokenize_rust(source, lex = [], file_name = "")
       tokens = []
       n = source.length
@@ -365,6 +371,17 @@ module RunarCompiler
         l = line
         c = col
 
+        # F-0215: `++` and `--` are refused wherever they stand, then read as two signs.
+        if (ch == "+" || ch == "-") && source[pos + 1] == ch
+          kind, msg = ch == "+" ? [RustTokens::TOK_PLUS, RUST_INCREMENT_MESSAGE] : [RustTokens::TOK_MINUS, RUST_DECREMENT_MESSAGE]
+          lex << Frontend.lex_error(msg, file_name, l, c)
+          tokens << RustToken.new(kind: kind, value: ch, line: l, col: c)
+          tokens << RustToken.new(kind: kind, value: ch, line: l, col: c + 1)
+          pos += 2
+          col += 2
+          next
+        end
+
         # Two-character operators (check longer first)
         if pos + 1 < n
           two = source[pos, 2]
@@ -382,8 +399,6 @@ module RunarCompiler
                      when "*=" then RustTokens::TOK_STAREQ
                      when "/=" then RustTokens::TOK_SLASHEQ
                      when "%=" then RustTokens::TOK_PERCENTEQ
-                     when "++" then RustTokens::TOK_PLUSPLUS
-                     when "--" then RustTokens::TOK_MINUSMINUS
                      when "<<" then RustTokens::TOK_LSHIFT
                      when ">>" then RustTokens::TOK_RSHIFT
                      when ".." then RustTokens::TOK_DOTDOT
@@ -439,6 +454,7 @@ module RunarCompiler
           val = +""
           while pos < n && source[pos] != '"'
             if source[pos] == "\\"
+              val << source[pos] # F-0426: an escape keeps its backslash (never read as a hex digit)
               pos += 1
               col += 1
               val << source[pos] if pos < n
@@ -509,6 +525,14 @@ module RunarCompiler
             col += 1
             tokens << RustToken.new(kind: RustTokens::TOK_ASSERT_MACRO, value: "#{word}!", line: l, col: c)
             next
+          end
+
+          # X-0052: a raw string has no escapes, so read as an ordinary string
+          # `r"\"` ran on and the text of the next string became code.
+          if %w[r br cr].include?(word)
+            q = pos
+            q += 1 while q < n && source[q] == "#"
+            lex << Frontend.lex_error(RUST_RAW_STRING_MESSAGE, file_name, l, c) if q < n && source[q] == '"'
           end
 
           kw_kind = RUST_KEYWORDS[word]
@@ -627,13 +651,25 @@ module RunarCompiler
         parent_class = "SmartContract"
         properties = []
         methods = []
+        # X-0052: the type each impl block names, checked once the contract is known.
+        impl_types = []
+        depth = 0 # open brackets of the items being skipped
+        outside_function = false
 
         until check(TOK_EOF)
           # Attributes at top level
           if check(TOK_HASH)
+            attr_start = @pos
             attr = parse_attribute
-            if attr == "runar::contract" || attr == "runar::stateful_contract" ||
-               attr == "runar::unsafe_contract"
+            if @attr_text == "runar::contract" || @attr_text == "runar::stateful_contract" ||
+               @attr_text == "runar::unsafe_contract"
+              # X-0052: exactly one contract struct, at the top level.
+              if @contract_name && !@contract_name.empty?
+                @errors << Diagnostic.new(message: SECOND_CONTRACT_MESSAGE, severity: Severity::ERROR, loc: loc)
+              end
+              unless depth.zero?
+                @errors << Diagnostic.new(message: NESTED_CONTRACT_MESSAGE, severity: Severity::ERROR, loc: loc)
+              end
               # Optional pub before struct
               advance if check(TOK_PUB)
               if check(TOK_STRUCT)
@@ -663,6 +699,13 @@ module RunarCompiler
               add_error("#[runar::methods] is no longer supported -- write a bare 'impl ContractName { ... }' block instead")
               next
             end
+            # X-0052: conditional compilation decides what is in the contract.
+            cfg = cfg_kind(attr_start)
+            if cfg == :test
+              skip_test_only_item
+            elsif cfg == :other && depth.zero?
+              @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+            end
             # Other attributes -- skip
             next
           end
@@ -672,11 +715,32 @@ module RunarCompiler
           # below, like every other tier.
 
           if check(TOK_IMPL)
+            unless depth.zero?
+              @errors << Diagnostic.new(message: NESTED_IMPL_MESSAGE, severity: Severity::ERROR, loc: loc)
+              advance
+              next
+            end
+            impl_types << [peek_next.value, loc] if peek_next.kind == TOK_IDENT
             impl_methods = parse_impl_block
             methods.concat(impl_methods)
             next
           end
 
+          case peek.kind
+          when TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE then depth += 1
+          when TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE
+            if depth.zero?
+              @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
+            else
+              depth -= 1
+            end
+          when TOK_FN, TOK_SELF
+            # F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+            if check(TOK_FN) || !outside_function
+              outside_function = true
+              @errors << Frontend.lex_error(RUST_OUTSIDE_FUNCTION, @file_name, peek.line, peek.col)
+            end
+          end
           # Skip unknown top-level tokens
           advance
         end
@@ -687,6 +751,16 @@ module RunarCompiler
         if @contract_name.empty?
           add_error("no Rúnar contract struct found in Rust source")
           return nil
+        end
+
+        impl_types.each do |name, impl_loc|
+          next if name == @contract_name
+
+          @errors << Diagnostic.new(
+            message: "impl block for '#{name}' is not allowed in a contract file: only the contract struct " \
+                     "'#{@contract_name}' may have impl blocks; move it to another file",
+            severity: Severity::ERROR, loc: impl_loc
+          )
         end
 
         # Process init() method: extract property initializers
@@ -700,6 +774,7 @@ module RunarCompiler
                                         severity: Severity::ERROR, loc: m.source_location)
             end
             m.body.each do |stmt|
+              applied = false
               if stmt.is_a?(AssignmentStmt) && stmt.target.is_a?(PropertyAccessExpr)
                 prop_name = stmt.target.property
                 properties.each_with_index do |p, i|
@@ -709,10 +784,15 @@ module RunarCompiler
                       initializer: stmt.value, source_location: p.source_location,
                       synthetic_array_chain: p.synthetic_array_chain, embed_always: p.embed_always
                     )
+                    applied = true
                     break
                   end
                 end
               end
+              next if applied
+
+              @errors << Diagnostic.new(message: ConstructorWrites::INIT_STATEMENT_MESSAGE,
+                                        severity: Severity::ERROR, loc: stmt.source_location)
             end
           else
             final_methods << m
@@ -771,6 +851,67 @@ module RunarCompiler
         end
       end
 
+      # -- Which impl blocks may hold contract methods (X-0052) ---------------
+
+      NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
+      SECOND_CONTRACT_MESSAGE = 'more than one contract struct in the file: a contract file holds exactly one contract struct'
+      NESTED_CONTRACT_MESSAGE = 'contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file'
+      # F-0425: an attribute the parser does not know is refused, not dropped. A
+      # misspelled #[readonly] made the field mutable state, and with it the
+      # contract a stateful one; a misspelled #[sighash(...)] lost the sighash
+      # type.
+      UNSUPPORTED_FIELD_ATTR = "unsupported attribute #[%s] on a contract field (expected readonly or embed_always)"
+      UNSUPPORTED_METHOD_ATTR = "unsupported attribute #[%s] on a contract method (expected sighash)"
+      UNSUPPORTED_CFG_MESSAGE = 'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract'
+
+      # X-0052: classify the attribute just parsed, whose `#` token is at
+      # `start`: exactly `cfg(test)`, another `cfg` / `cfg_attr`, or neither.
+      # Tokens other than names, parentheses and `::` do not count, as in the
+      # native tiers' attribute text. `r#cfg` is the same attribute as `cfg`.
+      def cfg_kind(start)
+        toks = @tokens[(start + 2)...(@pos - 1)] || []
+        text = toks.select { |t| [TOK_IDENT, TOK_LPAREN, TOK_RPAREN, TOK_COLONCOLON].include?(t.kind) }.map(&:value).join
+        return :test if text == "cfg(test)"
+
+        :other if text.match?(/\Ar?cfg(_attr)?\(/)
+      end
+
+      # X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+      # contract, so its impl blocks and functions are not contract methods.
+      # `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+      # depth 0 can close a block operand (`{1} + {2}`). Any other item also
+      # ends at the `}` of its body.
+      def skip_test_only_item
+        start_loc = loc
+        depth = 0
+        item = :unknown # then :const, :semi or :block
+        until check(TOK_EOF)
+          kind = peek.kind
+          value = peek.value
+          if depth.zero? && item == :const
+            item = %w[fn unsafe async extern].include?(value) ? :block : :semi
+          elsif depth.zero? && item == :unknown && ![TOK_HASH, TOK_LBRACKET, TOK_LPAREN, TOK_PUB].include?(kind)
+            item = if value == "const" then :const
+                   elsif %w[static use type].include?(value) then :semi
+                   else :block
+                   end
+          end
+          case kind
+          when TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE
+            depth += 1
+          when TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE
+            return if depth.zero? # the enclosing block ends
+
+            depth -= 1
+          end
+          advance
+          next unless depth.zero?
+
+          return if kind == TOK_SEMI || (kind == TOK_RBRACE && item != :semi)
+        end
+        @errors << Diagnostic.new(message: 'unterminated #[cfg(test)] item', severity: Severity::ERROR, loc: start_loc)
+      end
+
       # -- Attribute parsing: #[...] -> string content -----------------------
 
       # N-093: classify a field/method attribute as one of the two directives.
@@ -802,7 +943,24 @@ module RunarCompiler
         { kind: :other, content: content }
       end
 
+      # The text of the attribute parsed last, for the exact comparison with a
+      # known attribute and for messages: names, `::` and parentheses, cut off
+      # with ` ...` at anything else. The compact text skips the rest, so
+      # `#[readonly = false]` read as `#[readonly]` (F-0425).
+      def set_attr_text(toks)
+        @attr_text = +""
+        toks.each_with_index do |t, i|
+          known = [TOK_IDENT, TOK_COLONCOLON, TOK_LPAREN, TOK_RPAREN].include?(t.kind)
+          if !known || (i.positive? && t.kind == TOK_IDENT && toks[i - 1].kind == TOK_IDENT)
+            @attr_text << (@attr_text.empty? ? "..." : " ...")
+            return
+          end
+          @attr_text << t.value
+        end
+      end
+
       def parse_attribute
+        start = @pos + 2 # after `#[`
         expect(TOK_HASH)
         expect(TOK_LBRACKET)
         content = +""
@@ -818,6 +976,7 @@ module RunarCompiler
           content << peek.value
           advance
         end
+        set_attr_text(@tokens[start...@pos] || [])
         expect(TOK_RBRACKET)
         content
       end
@@ -844,6 +1003,7 @@ module RunarCompiler
           # #[embed_always] (the native spelling of `@embedAlways`). A
           # #[sighash(...)] here annotates nothing and is refused.
           while check(TOK_HASH)
+            attr_start = @pos
             attr = parse_directive_attribute
             case attr[:kind]
             when :embed_always
@@ -852,7 +1012,14 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
-              is_readonly = true if attr[:content] == "readonly"
+              if @attr_text == "readonly"
+                is_readonly = true
+              elsif cfg_kind(attr_start)
+                @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+              else
+                @errors << Diagnostic.new(message: format(UNSUPPORTED_FIELD_ATTR, @attr_text),
+                                          severity: Severity::ERROR, loc: loc)
+              end
             end
           end
 
@@ -947,12 +1114,17 @@ module RunarCompiler
         expect(TOK_LBRACE)
 
         methods = []
+        reported = false # one error for a run of unexpected tokens
         while !check(TOK_RBRACE) && !check(TOK_EOF)
           # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
           # #[embed_always] on a method annotates nothing and is refused.
           sighash_specs = []
+          unknown = []
+          test_only = false
           while check(TOK_HASH)
+            attr_start = @pos
             attr = parse_directive_attribute
+            cfg = cfg_kind(attr_start)
             case attr[:kind]
             when :sighash
               sighash_specs << attr[:flags]
@@ -960,9 +1132,23 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@embedAlways"),
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
-              add_error("#[public] is no longer supported -- use 'pub fn' for public methods") if attr[:content] == "public"
+              if @attr_text == "public"
+                add_error("#[public] is no longer supported -- use 'pub fn' for public methods")
+              elsif cfg == :test
+                test_only = true
+              elsif cfg == :other
+                @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+              else
+                unknown << Diagnostic.new(message: format(UNSUPPORTED_METHOD_ATTR, @attr_text),
+                                          severity: Severity::ERROR, loc: loc)
+              end
             end
           end
+          if test_only
+            skip_test_only_item
+            next
+          end
+          @errors.concat(unknown)
 
           # `pub fn` = public spending entry point, `fn` = private helper
           is_public = false
@@ -988,6 +1174,8 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                         severity: Severity::ERROR, loc: loc)
             end
+            add_error("expected 'fn' in an impl block") unless reported
+            reported = true
             advance
           end
         end
@@ -1217,22 +1405,6 @@ module RunarCompiler
             value = BinaryExpr.new(op: bin_op, left: expr, right: right)
             return AssignmentStmt.new(target: expr, value: value, source_location: location)
           end
-        end
-
-        # Postfix ++/--
-        if match_tok(TOK_PLUSPLUS)
-          match_tok(TOK_SEMI)
-          return ExpressionStmt.new(
-            expr: IncrementExpr.new(operand: expr, prefix: false),
-            source_location: location
-          )
-        end
-        if match_tok(TOK_MINUSMINUS)
-          match_tok(TOK_SEMI)
-          return ExpressionStmt.new(
-            expr: DecrementExpr.new(operand: expr, prefix: false),
-            source_location: location
-          )
         end
 
         match_tok(TOK_SEMI)
@@ -1573,15 +1745,6 @@ module RunarCompiler
           advance if check(TOK_MUT)
           return nested { parse_unary }
         end
-        # Prefix ++/--
-        if match_tok(TOK_PLUSPLUS)
-          operand = nested { parse_unary }
-          return IncrementExpr.new(operand: operand, prefix: true)
-        end
-        if match_tok(TOK_MINUSMINUS)
-          operand = nested { parse_unary }
-          return DecrementExpr.new(operand: operand, prefix: true)
-        end
         parse_postfix
       end
 
@@ -1638,12 +1801,6 @@ module RunarCompiler
             index = parse_expression
             expect(TOK_RBRACKET)
             expr = IndexAccessExpr.new(object: expr, index: index)
-
-          # Postfix ++/--
-          elsif match_tok(TOK_PLUSPLUS)
-            expr = IncrementExpr.new(operand: expr, prefix: false)
-          elsif match_tok(TOK_MINUSMINUS)
-            expr = DecrementExpr.new(operand: expr, prefix: false)
 
           else
             break

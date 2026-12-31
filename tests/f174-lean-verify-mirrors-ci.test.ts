@@ -42,7 +42,8 @@
  * correct is outside this test's scope.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,5 +131,46 @@ describe('F-174: scripts/lean-verify.sh stays wired to and in sync with ci.yml',
     const lax = run({});
     expect(lax.status, `stderr: ${lax.stderr}`).toBe(0);
     expect(lax.stderr).toMatch(/skipping/i);
+  });
+});
+
+// The mirror of ci.yml's "Install elan" step is opt-in, and never runs when elan
+// is already there. `bash` is a stub that only records its arguments, so nothing
+// is downloaded or installed here.
+describe('F-174: scripts/lean-verify.sh installs elan only on request', () => {
+  const installerCalls = (env: Record<string, string>, elanOn: 'nowhere' | 'path' | 'home') => {
+    const dir = mkdtempSync(join(tmpdir(), 'f174-'));
+    const log = join(dir, 'bash.log');
+    const stub = (rel: string, body: string) => {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(dir, rel), 0o755);
+    };
+    try {
+      stub('bin/bash', `echo "$@" >> '${log}'`);
+      if (elanOn === 'path') stub('bin/elan', 'exit 0');
+      if (elanOn === 'home') stub('home/.elan/bin/elan', 'exit 0');
+      const run = spawnSync('/bin/bash', ['scripts/lean-verify.sh'], {
+        cwd: REPO,
+        encoding: 'utf-8',
+        env: { PATH: `${join(dir, 'bin')}:/usr/bin:/bin`, HOME: join(dir, 'home'), ...env },
+      });
+      expect(run.status, `stderr: ${run.stderr}`).toBe(0);
+      return existsSync(log) ? readFileSync(log, 'utf-8').trim() : '';
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('RUNAR_LEAN_INSTALL=1 without elan runs .github/scripts/install-elan.sh', () => {
+    expect(installerCalls({ RUNAR_LEAN_INSTALL: '1' }, 'nowhere')).toBe('.github/scripts/install-elan.sh');
+  });
+
+  it.each(['path', 'home'] as const)('RUNAR_LEAN_INSTALL=1 with elan in %s installs nothing', (where) => {
+    expect(installerCalls({ RUNAR_LEAN_INSTALL: '1' }, where)).toBe('');
+  });
+
+  it('without RUNAR_LEAN_INSTALL nothing is installed', () => {
+    expect(installerCalls({}, 'nowhere')).toBe('');
   });
 });

@@ -524,10 +524,17 @@ test "FungibleToken_TransferDeflatedBalance" {
         },
         rpc_provider.provider(),
         local_signer.signer(),
-        .{ .new_state = &[_]runar.StateValue{
-            .{ .bytes = recipient_pk },
-            .{ .int = 300 },
-            .{ .int = 0 },
+        .{ .outputs = &[_]runar.OutputSpec{
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = recipient_pk },
+                .{ .int = 300 },
+                .{ .int = 0 },
+            } },
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = owner_pk },
+                .{ .int = 200 },
+                .{ .int = 0 },
+            } },
         } },
     );
 
@@ -599,10 +606,17 @@ test "FungibleToken_TransferInflatedBalance" {
         },
         rpc_provider.provider(),
         local_signer.signer(),
-        .{ .new_state = &[_]runar.StateValue{
-            .{ .bytes = recipient_pk },
-            .{ .int = 800 },
-            .{ .int = 0 },
+        .{ .outputs = &[_]runar.OutputSpec{
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = recipient_pk },
+                .{ .int = 800 },
+                .{ .int = 0 },
+            } },
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = owner_pk },
+                .{ .int = 500 },
+                .{ .int = 0 },
+            } },
         } },
     );
 
@@ -756,10 +770,17 @@ test "FungibleToken_TransferWrongSigner" {
         },
         rpc_provider.provider(),
         wrong_signer.signer(),
-        .{ .new_state = &[_]runar.StateValue{
-            .{ .bytes = recipient_pk },
-            .{ .int = amount },
-            .{ .int = 0 },
+        .{ .outputs = &[_]runar.OutputSpec{
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = recipient_pk },
+                .{ .int = amount },
+                .{ .int = 0 },
+            } },
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = owner_pk },
+                .{ .int = initial_balance - amount },
+                .{ .int = 0 },
+            } },
         } },
     );
 
@@ -830,10 +851,17 @@ test "FungibleToken_TransferZeroAmountRejected" {
         },
         rpc_provider.provider(),
         local_signer.signer(),
-        .{ .new_state = &[_]runar.StateValue{
-            .{ .bytes = recipient_pk },
-            .{ .int = 0 },
-            .{ .int = 0 },
+        .{ .outputs = &[_]runar.OutputSpec{
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = recipient_pk },
+                .{ .int = 0 },
+                .{ .int = 0 },
+            } },
+            .{ .satoshis = output_sats, .state = &[_]runar.StateValue{
+                .{ .bytes = owner_pk },
+                .{ .int = initial_balance },
+                .{ .int = 0 },
+            } },
         } },
     );
 

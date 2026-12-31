@@ -38,7 +38,9 @@
 //!
 //! N-140 is a deliberate behaviour change since: liveness considers the
 //! names a binding DEFINES, not only its own `name`. F-108 is the other: a
-//! private method's last binding (its return value) is a liveness root.
+//! private method's last binding (its return value) is a liveness root. F-0253
+//! is the third: a method whose slots an `asm()` span reads by position is left
+//! alone (`positional_methods`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -51,10 +53,17 @@ use crate::ir::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
 /// Eliminate dead bindings across every method in the program.
 /// Returns a new program; the input is consumed.
 pub fn eliminate_dead_code(program: ANFProgram) -> ANFProgram {
+    let positional = positional_methods(&program);
     let methods: Vec<ANFMethod> = program
         .methods
         .iter()
-        .map(eliminate_dead_bindings_method)
+        .map(|m| {
+            if positional.contains(&m.name) {
+                m.clone() // F-0253
+            } else {
+                eliminate_dead_bindings_method(m)
+            }
+        })
         .collect();
 
     ANFProgram {
@@ -63,6 +72,69 @@ pub fn eliminate_dead_code(program: ANFProgram) -> ANFProgram {
         properties: program.properties,
         methods,
     }
+}
+
+/// F-0253: the methods whose stack slots a `raw_script` reads by POSITION.
+///
+/// An `asm()` span with `in_arity` above 0 pops the top slots of the stack,
+/// whatever bindings hold them, and names none of them. Deleting a binding, or
+/// moving its last use (folding `d * 3n` to `6n` drops the read of `d`),
+/// changes which value the span reads. So the constant folder, the EC optimizer
+/// and DCE leave these methods as written.
+///
+/// Private methods are inlined, so this covers every method that reaches such a
+/// span through calls, and every method those call: a helper's leftover slots
+/// stay on its caller's stack, below the result.
+pub fn positional_methods(program: &ANFProgram) -> HashSet<String> {
+    fn walk(bindings: &[ANFBinding], reads: &mut bool, calls: &mut HashSet<String>) {
+        for b in bindings {
+            match &b.value {
+                ANFValue::RawScript { in_arity, .. } => *reads |= *in_arity > 0,
+                ANFValue::MethodCall { method, .. } => {
+                    calls.insert(method.clone());
+                }
+                ANFValue::If { then, else_branch, .. } => {
+                    walk(then, reads, calls);
+                    walk(else_branch, reads, calls);
+                }
+                ANFValue::Loop { body, .. } => walk(body, reads, calls),
+                _ => {}
+            }
+        }
+    }
+
+    let mut callees: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut positional: HashSet<String> = HashSet::new();
+    for m in &program.methods {
+        let mut reads = false;
+        let mut calls = HashSet::new();
+        walk(&m.body, &mut reads, &mut calls);
+        if reads {
+            positional.insert(m.name.clone());
+        }
+        callees.insert(m.name.clone(), calls);
+    }
+    // Callers first, to a fixed point, then everything the set calls. A callee
+    // added in the second step does not make its other callers positional.
+    let mut grew = !positional.is_empty();
+    while grew {
+        grew = false;
+        for (name, calls) in &callees {
+            if !positional.contains(name) && calls.iter().any(|c| positional.contains(c)) {
+                positional.insert(name.clone());
+                grew = true;
+            }
+        }
+    }
+    let mut work: Vec<String> = positional.iter().cloned().collect();
+    while let Some(name) = work.pop() {
+        for c in callees.get(&name).into_iter().flatten() {
+            if positional.insert(c.clone()) {
+                work.push(c.clone());
+            }
+        }
+    }
+    positional
 }
 
 /// Eliminate dead (unreferenced, side-effect-free) bindings, iterating to fixed point.
@@ -294,7 +366,8 @@ pub fn collect_refs_from_value(value: &ANFValue, refs: &mut HashSet<String>) {
         }
         ANFValue::LoadProp { .. } | ANFValue::GetStateScript {} => {}
         // raw_script — opaque byte span, no SSA operand refs. Stack effect is
-        // declared via in_arity / out_arity.
+        // declared via in_arity / out_arity. A span that pops slots makes its
+        // whole method off limits to DCE instead (F-0253, `positional_methods`).
         ANFValue::RawScript { .. } => {}
         ANFValue::LoadConst { value } => {
             // Track @ref: aliases as references to prevent DCE

@@ -169,13 +169,9 @@ class MerkleProofIntegrationTest extends IntegrationBase {
         RunarContract contract = new RunarContract(a, List.of(t.root()));
         contract.deploy(provider, wallet.signer(), 5_000L);
 
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
+        NodeRejection.assertOnlyChangeRejected(provider, wrongLeaf, p[0], leaf ->
             contract.call(
-                "verify", List.of(wrongLeaf, p[1], BigInteger.ZERO), null, provider, wallet.signer()
-            ),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+                "verify", List.of(leaf, p[1], BigInteger.ZERO), null, provider, wallet.signer()
+            ));
     }
 }

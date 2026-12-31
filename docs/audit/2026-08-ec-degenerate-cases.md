@@ -295,6 +295,32 @@ it, byte-identical to Go. The shared `bn254G1AffineAdd` helper, and with it the
 Groth16 MSM path, is unchanged. Pinned by `TestBN254G1Add_OmegaCollisionAborts`
 and by the `@bsv/sdk` execution leg in `conformance/go-only-parity/`.
 
+**`O` as an operand (F-0084).** The builtin produces `O` for `P + (-P)`, and
+`bn254G1ScalarMul` produces it for `k = 0 mod r`, but `bn254G1Add` had no case
+for `O` as an input. For `O + Q` the unified slope gave `s = qx²/qy` and a point
+off the curve. The Go mock returned `Q`, so a contract could pass its native
+test and refuse the honest spend on chain. The coordinates of `O` are zero, so
+when an operand is `O` the integer sum `(px + qx, py + qy)` is the other
+operand. `bn254G1SaveIdentitySum` saves that sum before the affine addition, and
+`bn254G1AddIdentitySum` adds it to the masked result. Cost: **+40 bytes**
+(4,679 → 4,719 standalone). `bn254G1Add` still does not check that its operands
+are on the curve.
+
+**An off-curve base point (F-0063).** `bn254G1ScalarMul` computes
+`((k mod r) + 3r)·P`, which is `k·P` only when `ord(P)` divides `r`. This is the
+defect that R-157 closed on secp256k1 and the NIST curves. An off-curve `P` gave
+a point of another curve, and `P = (x, 0)` gave `O` for every `k`, so a check of
+the form `s·G == R + e·P` passed for any `e`. `bn254EmitPointGate` now aborts
+unless the base point is on the curve or is `O`. Cost: **+45 bytes** (134,321 →
+134,366 standalone).
+
+Both changes are byte-identical in the six tiers that compile the builtins and
+are in the builtin entry points only. The Groth16 witness-assisted verifiers use
+their own ladder with base points from the verifying key, and their bytes did
+not move. Pinned by `TestF0063_BN254G1ScalarMulBasePointGate`,
+`TestF0084_BN254G1AddIdentityOperand` and the `@bsv/sdk` execution legs in
+`conformance/go-only-parity/`.
+
 ## Found on the way in: five off-chain mocks disagreed with the script
 
 Adding `assert(!ecOnCurve(ecAdd(g, neg)))` to the `ec-unit` fixture made the

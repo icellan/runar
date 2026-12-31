@@ -10,6 +10,11 @@ import java.util.Arrays;
  * SHA-256 reference implementation. Supports all 6 SHA2 parameter sets
  * (128s/128f/192s/192f/256s/256f) for keygen, sign, and verify.
  *
+ * <p>FIPS 205 conformance applies to the 128s/128f sets only. The
+ * 192s/192f/256s/256f sets are a SHA-256-only variant, not FIPS 205: FIPS 205
+ * hashes those sets with SHA-512, which Bitcoin Script cannot express (no
+ * OP_SHA512, #137), so a standard SLH-DSA-SHA2-192/256 signature will not verify.
+ *
  * <p>Mirrors the Go reference at {@code packages/runar-go/slh_dsa.go};
  * cross-language signatures are byte-identical.
  */
