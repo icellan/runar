@@ -158,7 +158,7 @@ func TestCompile_AbandonsCompileThatOverrunsDeadline(t *testing.T) {
 func TestCompile_NormalRequestStillSucceeds(t *testing.T) {
 	src, err := os.ReadFile("../ts/PriceBet.runar.ts")
 	if err != nil {
-		t.Skipf("reference TypeScript source unavailable: %v", err)
+		t.Fatalf("reference TypeScript source unavailable: %v", err)
 	}
 	if int64(len(src)) >= maxCompileBodyBytes {
 		t.Fatalf("reference source (%d bytes) exceeds the request cap (%d)", len(src), maxCompileBodyBytes)
