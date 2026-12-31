@@ -17,6 +17,7 @@ describe('ScriptVM step mode', () => {
     expect(steps[0]!.opcode).toBe('OP_1');
     expect(steps[1]!.opcode).toBe('OP_2');
     expect(steps[2]!.opcode).toBe('OP_ADD');
+    expect(steps.map((s) => s.mainStack.map((v) => bytesToHex(v)))).toEqual([['01'], ['01', '02'], ['03']]);
 
     // Final stack should have [3]
     expect(vm.isSuccess).toBe(true);
@@ -94,7 +95,7 @@ describe('ScriptVM step mode', () => {
     // (OP_ELSE and OP_3 are in the non-executing branch)
     expect(vm.isSuccess).toBe(true);
     // Stack should have [2] (from the then branch)
-    expect(vm.currentStack.length).toBe(1);
+    expect(vm.currentStack.map((v) => bytesToHex(v))).toEqual(['02']);
   });
 
   it('step returns null after completion', () => {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { ALICE, BOB } from '../test-keys.js';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -127,18 +129,19 @@ describe('R-112 interpreter crypto honesty', () => {
     expect(String(result.error)).toMatch(/not supported|checkMultiSig/i);
   });
 
-  it('checkSig is REAL ECDSA — a bogus signature fails, and says nothing about mocks', () => {
-    const contract = TestContract.fromSource(p2pkhSource, {
-      pubKeyHash: 'ab'.repeat(20),
-    });
-    const result = contract.call('unlock', {
-      sig: '30' + '11'.repeat(35),
-      pubKey: '02' + 'aa'.repeat(32),
-    });
+  it('checkSig is REAL ECDSA — a signature by another key fails at the signature', () => {
+    // The key hashes to the committed value, so the hash160 assert passes and
+    // only the signature can reject.
+    const pubKeyHash = createHash('ripemd160')
+      .update(createHash('sha256').update(Buffer.from(ALICE.pubKey, 'hex')).digest())
+      .digest('hex');
+    const contract = TestContract.fromSource(p2pkhSource, { pubKeyHash });
+    const call = (sig: string) =>
+      contract.call('unlock', { sig, pubKey: ALICE.pubKey }, { interpreterOnly: 'the interpreter checkSig is under test' });
+    expect(call(ALICE.testSig).success).toBe(true);
+    const result = call(BOB.testSig);
     expect(result.success).toBe(false);
-    // If checkSig were "always true" (as the docs claimed), the failure would
-    // have to come from the hash160 assert — never from the signature.
-    expect(String(result.error)).not.toMatch(/checkMultiSig/);
+    expect(String(result.error)).toMatch(/checkSig/);
   });
 
   it('the docs that describe this no longer claim checkSig is mocked', () => {

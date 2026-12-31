@@ -78,6 +78,7 @@ describe('runStatefulSpend — real checkPreimage continuation', () => {
       signerKey: 'alice',
       tamperOutput: true,
     });
+    expect(r.reachedEngine, r.vmError).toBe(true);
     expect(r.vmAccepted).toBe(false);
   });
 });

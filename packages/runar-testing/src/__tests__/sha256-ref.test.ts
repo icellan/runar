@@ -105,46 +105,21 @@ describe('sha256 reference', () => {
     expect(result).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
 
-  it('prints W expansion and round values for debugging', () => {
-    const init = '6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19';
-    const block =
-      '6162638000000000000000000000000000000000000000000000000000000000' +
-      '0000000000000000000000000000000000000000000000000000000000000018';
+  // Intermediate values from the "abc" example of FIPS 180-2, appendix B.1.
+  it('message schedule and round 0 match the FIPS 180 "abc" example', () => {
+    const word = (x: number) => x.toString(16).padStart(8, '0');
+    const w0 = 0x61626380;
+    // W[16] = s1(W14) + W9 + s0(W1) + W0, with W1..W14 all zero.
+    expect(word(add32(add32(add32(smallSigma1(0), 0), smallSigma0(0)), w0))).toBe('61626380');
+    // W[17] = s1(W15 = 0x18) + W10 + s0(W2) + W1.
+    expect(word(smallSigma1(0x18))).toBe('000f0000');
 
-    // Parse
-    const H: number[] = [];
-    for (let i = 0; i < 8; i++) H.push(parseInt(init.substring(i * 8, i * 8 + 8), 16));
-    const W: number[] = [];
-    for (let i = 0; i < 16; i++) W.push(parseInt(block.substring(i * 8, i * 8 + 8), 16));
-
-    // W expansion
-    for (let t = 16; t < 64; t++) {
-      W.push(add32(add32(add32(smallSigma1(W[t-2]!), W[t-7]!), smallSigma0(W[t-15]!)), W[t-16]!));
-    }
-
-    console.log('First 20 W values:');
-    for (let i = 0; i < 20; i++) {
-      console.log(`  W[${i}] = 0x${W[i]!.toString(16).padStart(8, '0')}`);
-    }
-
-    // Check codegen round order. In the codegen, the round function uses:
-    // Stack: [W0..W63, a, b, c, d, e, f, g, h] (a=TOS)
-    // Registers: a=TOS, h=depth 7
-    // The codegen does register rotation like this:
-    //   new_a = T1 + T2
-    //   new_e = d + T1
-    //   drop old h
-    //   roll to reorder
-    // This matches the standard: h=g, g=f, f=e, e=d+T1, d=c, c=b, b=a, a=T1+T2
-
-    let [a, b, c, d, e, f, g, h] = H;
-    console.log('\nRound 0 input:');
-    console.log(`  a=0x${a!.toString(16).padStart(8, '0')} b=0x${b!.toString(16).padStart(8, '0')} c=0x${c!.toString(16).padStart(8, '0')} d=0x${d!.toString(16).padStart(8, '0')}`);
-    console.log(`  e=0x${e!.toString(16).padStart(8, '0')} f=0x${f!.toString(16).padStart(8, '0')} g=0x${g!.toString(16).padStart(8, '0')} h=0x${h!.toString(16).padStart(8, '0')}`);
-
-    const T1 = add32(add32(add32(add32(h!, bigSigma1(e!)), ch(e!, f!, g!)), K[0]!), W[0]!);
-    const T2 = add32(bigSigma0(a!), maj(a!, b!, c!));
-    console.log(`  T1=0x${T1.toString(16).padStart(8, '0')} T2=0x${T2.toString(16).padStart(8, '0')}`);
-    console.log(`  new_a=0x${add32(T1, T2).toString(16).padStart(8, '0')} new_e=0x${add32(d!, T1).toString(16).padStart(8, '0')}`);
+    const [a, b, c, d, e, f, g, h] = [
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ] as const;
+    const T1 = add32(add32(add32(add32(h, bigSigma1(e)), ch(e, f, g)), K[0]!), w0);
+    const T2 = add32(bigSigma0(a), maj(a, b, c));
+    expect(word(add32(T1, T2))).toBe('5d6aebcd');
+    expect(word(add32(d, T1))).toBe('fa2a4622');
   });
 });

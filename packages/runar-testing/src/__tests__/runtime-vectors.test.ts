@@ -256,7 +256,25 @@ describe('Runtime vectors — compiled Script hash opcodes', () => {
       });
     }
   }
+
+  // F-1541: the control. A script that accepted every witness would pass the
+  // rows above.
+  for (const builtin of ['sha256', 'ripemd160', 'hash160', 'hash256'] as const) {
+    it(`${builtin}: a wrong expected value is rejected`, () => {
+      const v = vectors[builtin][0]!;
+      const contract = ScriptExecutionContract.fromSource(
+        HASH_CONTRACT_SOURCE[builtin],
+        { expected: flipLastByte(v.expected) },
+        `${contractNameFor(builtin)}.runar.ts`,
+      );
+      expect(contract.execute('verify', [v.input]).success).toBe(false);
+    });
+  }
 });
+
+function flipLastByte(hex: string): string {
+  return hex.slice(0, -2) + (parseInt(hex.slice(-2), 16) ^ 0xff).toString(16).padStart(2, '0');
+}
 
 function contractNameFor(builtin: HashBuiltin): string {
   switch (builtin) {
@@ -287,6 +305,21 @@ describe('Runtime vectors — sha256Finalize (loaded from hashes.json)', () => {
       expect(result.success, result.error).toBe(true);
     });
   }
+
+  it('sha256Finalize: a wrong expected value is rejected', () => {
+    const v = vectors.sha256_finalize[0]!;
+    const contract = ScriptExecutionContract.fromSource(
+      SHA256_FINALIZE_SOURCE,
+      { expected: flipLastByte(v.expected) },
+      'Sha256FinalizeTest.runar.ts',
+    );
+    const result = contract.execute('verify', [
+      v.state,
+      v.remaining,
+      BigInt(v.msg_bit_len),
+    ]);
+    expect(result.success).toBe(false);
+  });
 });
 
 describe('Runtime vectors — blake3Compress (loaded from hashes.json)', () => {
@@ -301,6 +334,17 @@ describe('Runtime vectors — blake3Compress (loaded from hashes.json)', () => {
       expect(result.success, result.error).toBe(true);
     });
   }
+
+  it('blake3Compress: a wrong expected value is rejected', () => {
+    const v = vectors.blake3_compress[0]!;
+    const contract = ScriptExecutionContract.fromSource(
+      BLAKE3_COMPRESS_SOURCE,
+      { expected: flipLastByte(v.expected) },
+      'Blake3CompressTest.runar.ts',
+    );
+    const result = contract.execute('verify', [v.state, v.block]);
+    expect(result.success).toBe(false);
+  });
 });
 
 describe('Runtime vectors — blake3Hash (loaded from hashes.json)', () => {
@@ -320,6 +364,17 @@ describe('Runtime vectors — blake3Hash (loaded from hashes.json)', () => {
       expect(result.success, result.error).toBe(true);
     });
   }
+
+  it('blake3Hash: a wrong expected value is rejected', () => {
+    const v = vectors.blake3_hash[0]!;
+    const contract = ScriptExecutionContract.fromSource(
+      BLAKE3_HASH_SOURCE,
+      { expected: flipLastByte(v.expected) },
+      'Blake3HashTest.runar.ts',
+    );
+    const result = contract.execute('verify', [v.input]);
+    expect(result.success).toBe(false);
+  });
 });
 
 describe('Runtime vectors — constants', () => {
