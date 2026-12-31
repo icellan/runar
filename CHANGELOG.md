@@ -56,6 +56,8 @@ keeps the script it was created with. This list is not complete.
 - Changed: `buildContractUnlock` and `assembleMultiContractCall` in the TypeScript SDK. The first refuses an `all`
   input in a transaction at version 1 or lower. The second builds version 2 when an input needs it.
 - Fixed: the Go SDK could not call a method that stores `extractVersion` in its state. It panicked.
+- Fixed: `finalizeCall` in the Go, Rust, Python and Ruby SDKs reports that version too when the provider cannot return the
+  broadcast transaction. It always reported 1.
 - **BREAKING (Rust source):** the public structs `AbiMethod` (`binding_variant`), `CallTxOptions` (`version`) and
   `TxFields` (`version`) have a new field, so a struct literal that lists every field must add it.
 

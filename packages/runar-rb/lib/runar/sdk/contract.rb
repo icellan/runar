@@ -1182,7 +1182,7 @@ module Runar
         tx = begin
           provider.get_transaction(txid)
         rescue StandardError
-          TransactionData.new(txid: txid, version: 1, raw: final_tx)
+          TransactionData.new(txid: txid, version: SDK.call_tx_version(@artifact, prepared.method_name), raw: final_tx)
         end
 
         [txid, tx]

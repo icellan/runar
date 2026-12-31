@@ -2698,7 +2698,7 @@ func (c *RunarContract) finalizeCallOnce(
 	if err != nil {
 		tx = &TransactionData{
 			Txid:    txid,
-			Version: 1,
+			Version: int(callTxVersion(c.Artifact, prepared.methodName)),
 			Raw:     finalTxHex,
 		}
 	}

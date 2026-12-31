@@ -2178,7 +2178,8 @@ class RunarContract:
         try:
             tx = provider.get_transaction(txid)
         except Exception:
-            tx = TransactionData(txid=txid, version=1, raw=final_tx)
+            version = call_tx_version(self.artifact, prepared.method_name)
+            tx = TransactionData(txid=txid, version=version, raw=final_tx)
 
         return txid, tx
 

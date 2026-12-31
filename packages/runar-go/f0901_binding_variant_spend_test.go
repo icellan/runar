@@ -2,10 +2,19 @@ package runar
 
 import (
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
+	"strconv"
 	"testing"
 )
+
+// f0901NoLookup cannot return a broadcast tx, so the SDK describes it itself.
+type f0901NoLookup struct{ *f0204Provider }
+
+func (f0901NoLookup) GetTransaction(string) (*TransactionData, error) {
+	return nil, errors.New("no lookup")
+}
 
 // F-0901: the spend of an `@bindingVariant all` method is built with nVersion 2,
 // every other spend with nVersion 1.
@@ -92,8 +101,11 @@ func TestF0901_MatchesSharedVector(t *testing.T) {
 			for _, i := range prepared.SigIndices {
 				signatures[i] = want.Signature
 			}
-			_, _, finalErr := c.FinalizeCall(prepared, signatures, p)
+			_, tx, finalErr := c.FinalizeCall(prepared, signatures, f0901NoLookup{p})
 			broadcast("FinalizeCall", p, finalErr)
+			if version := want.BroadcastTxHex[1:2]; strconv.Itoa(tx.Version) != version {
+				t.Errorf("the returned tx has version %d, want %s", tx.Version, version)
+			}
 		})
 	}
 }

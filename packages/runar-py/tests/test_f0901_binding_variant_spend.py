@@ -64,5 +64,7 @@ def test_call_and_finalize_match_the_shared_vector(name):
     contract, provider, signer, options, sent = _setup(want)
     prepared = contract.prepare_call(want['method'], want['args'], provider, signer, options)
     assert prepared.tx_hex == want['preparedTxHex']
-    contract.finalize_call(prepared, {i: want['signature'] for i in prepared.sig_indices}, provider)
+    _, tx = contract.finalize_call(prepared, {i: want['signature'] for i in prepared.sig_indices}, provider)
     assert sent == [want['broadcastTxHex']]
+    # The provider does not know the tx, so the SDK describes it itself.
+    assert tx.version == int(want['broadcastTxHex'][:2])

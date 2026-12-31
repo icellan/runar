@@ -76,7 +76,9 @@ fn f0901_matches_the_shared_vector() {
             .unwrap_or_else(|e| panic!("{name}: prepare_call: {e}"));
         assert_eq!(prepared.tx_hex, text(&case["preparedTxHex"]), "{name}");
         let signatures = prepared.sig_indices.iter().map(|&i| (i, text(&case["signature"]))).collect();
-        c.finalize_call(&prepared, &signatures, &mut provider).unwrap();
+        let (_, tx) = c.finalize_call(&prepared, &signatures, &mut provider).unwrap();
         assert_eq!(provider.get_broadcasted_txs(), &broadcast, "{name}: finalize_call");
+        // The provider does not know the tx, so the SDK describes it itself.
+        assert_eq!(tx.version.to_string(), broadcast[0][1..2], "{name}: version of the returned tx");
     }
 }

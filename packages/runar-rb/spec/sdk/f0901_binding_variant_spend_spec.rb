@@ -59,8 +59,10 @@ RSpec.describe Runar::SDK::RunarContract do
       it 'prepare_call + finalize_call match the shared vector' do
         prepared = contract.prepare_call(want['method'], want['args'], nil, nil, options)
         expect(prepared.tx_hex).to eq(want.fetch('preparedTxHex'))
-        contract.finalize_call(prepared, prepared.sig_indices.to_h { |i| [i, want.fetch('signature')] })
+        _, tx = contract.finalize_call(prepared, prepared.sig_indices.to_h { |i| [i, want.fetch('signature')] })
         expect(sent).to eq([want.fetch('broadcastTxHex')])
+        # The provider does not know the tx, so the SDK describes it itself.
+        expect(tx.version).to eq(want.fetch('broadcastTxHex')[0, 2].to_i)
       end
     end
   end

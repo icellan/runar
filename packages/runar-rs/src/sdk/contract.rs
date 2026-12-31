@@ -2647,7 +2647,7 @@ impl RunarContract {
         let tx = provider.get_transaction(&txid).unwrap_or_else(|_| {
             TransactionData {
                 txid: txid.clone(),
-                version: 1,
+                version: call_tx_version(&self.artifact, &prepared.method_name),
                 inputs: vec![],
                 outputs: vec![],
                 locktime: 0,
