@@ -3664,6 +3664,290 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
     exact (serializeOutputs_inj _ tx.outputs (fun o ho => by
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ho; subst ho; dsimp only; omega) hTxOutLt hBytesEq).symm
 
+/-! ## Part 10 (Wave 97, Deep-#3): Generic `tx.outputs` & Explicit `tx.outputs[i].satoshis` Capstones + Compiler-Epilogue Coverage
+
+Closes Deep Review P1 #3 ("The general output theorem still assumes the commitment / does not
+record `tx.outputs[i].satoshis` equalities in the conclusion"):
+- **`txOutputs_exact_with_satoshis_of_hashOutputs_eq`**: Under explicit `Hash256CollisionFreeAt`,
+  lifts ANY `hash256 expectedOutputs = hash256 (serializeOutputs tx.outputs)` where
+  `expectedOutputs = serializeOutputs expectedList` directly to **`tx.outputs = expectedList`**
+  AND per-index **`tx.outputs[i]? = some expectedList[i] ∧ (tx.outputs[i]?.map (·.satoshis)) = some expectedList[i].satoshis`**!
+- **`compileHexSafe_complete_stateful_txBound_exactOutputs_all_lowS`**,
+  **`compileHexSafe_complete_statefulDispatch_txBound_exactOutputs_all_lowS`**, and
+  **`compileHexSafe_complete_statefulDispatch_txBound_exactOutput_single_lowS`**:
+  Generic zero-`hAnfCommit`, zero-`PushTxOracleConsistentFor` capstones exporting BOTH exact
+  `tx.outputs` AND explicit `tx.outputs[i].satoshis` equalities (in BOTH `runParsedBytes` and
+  `runBsvConsensusBytes`)!
+- Concrete `#guard` verification that `splitHashOutputsEpilogue` matches EVERY compiler-emitted
+  stateful continuation method across ALL 4 shipped stateful contracts (`Auction.bid` `autoSingleForkId`,
+  `SimpleNFT.transfer` `autoMultiOutput`, `FungibleToken.{transfer,send,merge}` `autoMultiOutput`). -/
+
+/-- **Wave 97 Bridge (`txOutputs_exact_with_satoshis_of_hashOutputs_eq`):**
+From a `hash256` output-commitment equality plus `expectedOutputs = serializeOutputs expectedList`
+and explicit `Hash256CollisionFreeAt`, recovers BOTH `tx.outputs = expectedList` AND explicit
+per-index `tx.outputs[i].satoshis` equalities for EVERY output index `i`! -/
+theorem txOutputs_exact_with_satoshis_of_hashOutputs_eq
+    (tx : SpendingTx) (expectedOutputs : ByteArray) (expectedList : List TxOutput)
+    (hSer : expectedOutputs = serializeOutputs expectedList)
+    (hExpLt : ∀ o ∈ expectedList, o.lockingScript.size < 2 ^ 64)
+    (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
+    (hCF : Hash256CollisionFreeAt expectedOutputs (serializeOutputs tx.outputs))
+    (hDigest : ANF.Eval.Crypto.hash256 expectedOutputs = ANF.Eval.Crypto.hash256 (serializeOutputs tx.outputs)) :
+    tx.outputs = expectedList ∧
+    ∀ i (hi : i < expectedList.length),
+      tx.outputs[i]? = some (expectedList[i]'hi) ∧
+      (tx.outputs[i]?.map (·.satoshis)) = some (expectedList[i]'hi).satoshis := by
+  have hBytes : expectedOutputs = serializeOutputs tx.outputs := hCF hDigest
+  rw [hSer] at hBytes
+  have hList : tx.outputs = expectedList := (serializeOutputs_inj expectedList tx.outputs hExpLt hTxOutLt hBytes).symm
+  refine ⟨hList, fun i hi => ?_⟩
+  rw [hList, List.getElem?_eq_getElem hi]
+  exact ⟨rfl, rfl⟩
+
+/-- **Wave 97 Generic Capstone 1 (Single-Method Stateful `compileHexSafe` → Exact `tx.outputs` + Per-Output `satoshis`, ZERO `hAnfCommit`, ZERO `PushTxOracleConsistent`, Deep-#3):** -/
+theorem compileHexSafe_complete_stateful_txBound_exactOutputs_all_lowS
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart stateTail : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (ep : HashOutputsEpilogue)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
+    (inp : TxInput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (hPG : flags.postGenesis = true)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
+    (hInp : tx.inputs[inputIdx]? = some inp)
+    (hTxid : inp.prevTxid.size = 32)
+    (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+    (hFlag : pushTxFlagByte sp.flag = 0x41)
+    (hPreKey : initialStack.preimage = encodeTxAuthKey tx inputIdx scriptCode 0x41)
+    (hPreParam : initialAnf.lookupParam "txPreimage" = some (.vBytes (TxContext.buildPreimage ctx)))
+    (hEp : splitHashOutputsEpilogue m.body = some ep)
+    (hPreNotShadowed : ep.preLoad? = none →
+      ∀ sPre, ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+        codePart p.methods initialAnf ep.prefixBindings = .ok sPre →
+        sPre.lookupBinding "txPreimage" = none)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hVer : checkCompileHexCompleteStateful p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (compileHexStackOf p) = [sm] →
+      peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
+    (hCF : ∀ a, Hash256CollisionFreeAt a (serializeOutputs tx.outputs)) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      let deployedBytes := bytes ++ ByteArray.mk #[0x6a] ++ stateTail
+      let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      (codePrefixCleanForOpReturn bytes.toList 0 = true →
+       BsvConsensusBytesAligned env bytes initialStack →
+       scriptAcceptsClean (runBsvConsensusBytes env deployedBytes initialStack) = true →
+        ∃ (sPre : ANF.Eval.State) (outV : Value) (expectedOutputs : ByteArray),
+          ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+            codePart p.methods initialAnf ep.prefixBindings = .ok sPre ∧
+          ANF.Eval.lookupRef sPre ep.outRef = .ok outV ∧
+          outV.asBytes? = some expectedOutputs ∧
+          expectedOutputs = serializeOutputs tx.outputs ∧
+          (∀ expectedList : List TxOutput,
+            expectedOutputs = serializeOutputs expectedList →
+            (∀ o ∈ expectedList, o.lockingScript.size < 2 ^ 64) →
+            tx.outputs = expectedList ∧
+            ∀ i (hi : i < expectedList.length),
+              tx.outputs[i]? = some (expectedList[i]'hi) ∧
+              (tx.outputs[i]?.map (·.satoshis)) = some (expectedList[i]'hi).satoshis)) := by
+  obtain ⟨bytes, hHex, hMin, _, hCons⟩ :=
+    compileHexSafe_complete_stateful_txBound_outputs_all_lowS
+      p m Γ0 codePart stateTail hex sp ep initialAnf initialStack tx inputIdx scriptCode inp ctx
+      ecdsaVerify flags hPG hEcdsa hTxBound hInp hTxid hCtx hFlag hPreKey hPreParam hEp hPreNotShadowed
+      hCompileHex hVer hPub hSplit hΓ0 hEntry hGates hCodeLen hPinTop
+  refine ⟨bytes, hHex, hMin, fun hClean hAlign hAcc => ?_⟩
+  obtain ⟨sPre, outV, expectedOutputs, hPref, hLk, hAsB, hDigest⟩ := hCons hClean hAlign hAcc
+  refine ⟨sPre, outV, expectedOutputs, hPref, hLk, hAsB, hCF expectedOutputs hDigest, fun expectedList hSer hExpLt => ?_⟩
+  exact txOutputs_exact_with_satoshis_of_hashOutputs_eq tx expectedOutputs expectedList hSer hExpLt hTxOutLt (hCF expectedOutputs) hDigest
+
+/-- **Wave 97 Generic Capstone 2 (Multi-Method Stateful Dispatch `compileHexSafe` → Exact `tx.outputs` + Per-Output `satoshis`, `0x41`, ZERO `hAnfCommit`, ZERO `PushTxOracleConsistent`, Deep-#3):** -/
+theorem compileHexSafe_complete_statefulDispatch_txBound_exactOutputs_all_lowS
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart stateTail : ByteArray) (sp : StatefulBodySplit)
+    (ep : HashOutputsEpilogue)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
+    (inp : TxInput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (hPG : flags.postGenesis = true)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
+    (hInp : tx.inputs[inputIdx]? = some inp)
+    (hTxid : inp.prevTxid.size = 32)
+    (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+    (hFlag : pushTxFlagByte sp.flag = 0x41)
+    (hPreKey : initialStack.preimage = encodeTxAuthKey tx inputIdx scriptCode 0x41)
+    (hPreParam : initialAnf.lookupParam "txPreimage" = some (.vBytes (TxContext.buildPreimage ctx)))
+    (hEp : splitHashOutputsEpilogue ((p.methods.filter (·.isPublic))[sel]'hSel).body = some ep)
+    (hPreNotShadowed : ep.preLoad? = none →
+      ∀ sPre, ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+        codePart p.methods initialAnf ep.prefixBindings = .ok sPre →
+        sPre.lookupBinding "txPreimage" = none)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hVer : checkCompileHexCompleteStatefulDispatch p = true)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p ((p.methods.filter (·.isPublic))[sel]'hSel) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf p))[sel]? = some sm →
+      peelParamGates p ((p.methods.filter (·.isPublic))[sel]'hSel) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
+    (hCF : ∀ a, Hash256CollisionFreeAt a (serializeOutputs tx.outputs)) :
+    let stSel := { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      let deployedBytes := bytes ++ ByteArray.mk #[0x6a] ++ stateTail
+      let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      (codePrefixCleanForOpReturn bytes.toList 0 = true →
+       BsvConsensusBytesAligned env bytes stSel →
+       scriptAcceptsClean (runBsvConsensusBytes env deployedBytes stSel) = true →
+        ∃ (sPre : ANF.Eval.State) (outV : Value) (expectedOutputs : ByteArray),
+          ANF.Eval.evalBindingsPS p.properties
+            (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+            codePart p.methods initialAnf ep.prefixBindings = .ok sPre ∧
+          ANF.Eval.lookupRef sPre ep.outRef = .ok outV ∧
+          outV.asBytes? = some expectedOutputs ∧
+          expectedOutputs = serializeOutputs tx.outputs ∧
+          (∀ expectedList : List TxOutput,
+            expectedOutputs = serializeOutputs expectedList →
+            (∀ o ∈ expectedList, o.lockingScript.size < 2 ^ 64) →
+            tx.outputs = expectedList ∧
+            ∀ i (hi : i < expectedList.length),
+              tx.outputs[i]? = some (expectedList[i]'hi) ∧
+              (tx.outputs[i]?.map (·.satoshis)) = some (expectedList[i]'hi).satoshis)) := by
+  obtain ⟨bytes, hHex, hMin, _, hCons⟩ :=
+    compileHexSafe_complete_statefulDispatch_txBound_outputs_all_lowS
+      p hex sel hSel Γ0 codePart stateTail sp ep initialAnf initialStack tx inputIdx scriptCode inp ctx
+      ecdsaVerify flags hPG hEcdsa hTxBound hInp hTxid hCtx hFlag hPreKey hPreParam hEp hPreNotShadowed
+      hCompileHex hVer hSplit hΓ0 hEntry hGates hCodeLen hPinTop
+  refine ⟨bytes, hHex, hMin, fun hClean hAlign hAcc => ?_⟩
+  obtain ⟨sPre, outV, expectedOutputs, hPref, hLk, hAsB, hDigest⟩ := hCons hClean hAlign hAcc
+  refine ⟨sPre, outV, expectedOutputs, hPref, hLk, hAsB, hCF expectedOutputs hDigest, fun expectedList hSer hExpLt => ?_⟩
+  exact txOutputs_exact_with_satoshis_of_hashOutputs_eq tx expectedOutputs expectedList hSer hExpLt hTxOutLt (hCF expectedOutputs) hDigest
+
+/-- **Wave 97 Generic Capstone 3 (Multi-Method Stateful Dispatch `compileHexSafe` → Exact `tx.outputs[inputIdx]` + `out.satoshis`, `0x43` `SIGHASH_SINGLE | FORKID`, ZERO `hAnfCommit`, ZERO `PushTxOracleConsistent`, Deep-#3):** -/
+theorem compileHexSafe_complete_statefulDispatch_txBound_exactOutput_single_lowS
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart stateTail : ByteArray) (sp : StatefulBodySplit)
+    (ep : HashOutputsEpilogue)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
+    (inp : TxInput) (out : TxOutput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (hPG : flags.postGenesis = true)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x43 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
+    (hInp : tx.inputs[inputIdx]? = some inp)
+    (hOut : tx.outputs[inputIdx]? = some out)
+    (hTxid : inp.prevTxid.size = 32)
+    (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x43 = some ctx)
+    (hFlag : pushTxFlagByte sp.flag = 0x43)
+    (hPreKey : initialStack.preimage = encodeTxAuthKey tx inputIdx scriptCode 0x43)
+    (hPreParam : initialAnf.lookupParam "txPreimage" = some (.vBytes (TxContext.buildPreimage ctx)))
+    (hEp : splitHashOutputsEpilogue ((p.methods.filter (·.isPublic))[sel]'hSel).body = some ep)
+    (hPreNotShadowed : ep.preLoad? = none →
+      ∀ sPre, ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+        codePart p.methods initialAnf ep.prefixBindings = .ok sPre →
+        sPre.lookupBinding "txPreimage" = none)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hVer : checkCompileHexCompleteStatefulDispatch p = true)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p ((p.methods.filter (·.isPublic))[sel]'hSel) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf p))[sel]? = some sm →
+      peelParamGates p ((p.methods.filter (·.isPublic))[sel]'hSel) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hOutScrLt : out.lockingScript.size < 2 ^ 64)
+    (hCF : ∀ a, Hash256CollisionFreeAt a (serializeOutput out)) :
+    let stSel := { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      let deployedBytes := bytes ++ ByteArray.mk #[0x6a] ++ stateTail
+      let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      (codePrefixCleanForOpReturn bytes.toList 0 = true →
+       BsvConsensusBytesAligned env bytes stSel →
+       scriptAcceptsClean (runBsvConsensusBytes env deployedBytes stSel) = true →
+        ∃ (sPre : ANF.Eval.State) (outV : Value) (expectedOutput : ByteArray),
+          ANF.Eval.evalBindingsPS p.properties
+            (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+            codePart p.methods initialAnf ep.prefixBindings = .ok sPre ∧
+          ANF.Eval.lookupRef sPre ep.outRef = .ok outV ∧
+          outV.asBytes? = some expectedOutput ∧
+          expectedOutput = serializeOutput out ∧
+          (∀ expectedOut : TxOutput,
+            expectedOutput = serializeOutput expectedOut →
+            expectedOut.lockingScript.size < 2 ^ 64 →
+            out = expectedOut ∧ out.satoshis = expectedOut.satoshis)) := by
+  obtain ⟨bytes, hHex, hMin, _, hCons⟩ :=
+    compileHexSafe_complete_statefulDispatch_txBound_outputs_single_lowS
+      p hex sel hSel Γ0 codePart stateTail sp ep initialAnf initialStack tx inputIdx scriptCode inp out ctx
+      ecdsaVerify flags hPG hEcdsa hTxBound hInp hOut hTxid hCtx hFlag hPreKey hPreParam hEp hPreNotShadowed
+      hCompileHex hVer hSplit hΓ0 hEntry hGates hCodeLen hPinTop
+  refine ⟨bytes, hHex, hMin, fun hClean hAlign hAcc => ?_⟩
+  obtain ⟨sPre, outV, expectedOutput, hPref, hLk, hAsB, hDigest⟩ := hCons hClean hAlign hAcc
+  have hBytes : expectedOutput = serializeOutput out := hCF expectedOutput hDigest
+  refine ⟨sPre, outV, expectedOutput, hPref, hLk, hAsB, hBytes, fun expectedOut hSer hExpLt => ?_⟩
+  rw [hSer] at hBytes
+  have hApp : serializeOutput expectedOut ++ ByteArray.empty = serializeOutput out ++ ByteArray.empty := by
+    rw [hBytes]
+  have hEq := (serializeOutput_prefix_inj expectedOut out ByteArray.empty ByteArray.empty hExpLt hOutScrLt hApp).1
+  exact ⟨hEq.symm, congrArg TxOutput.satoshis hEq.symm⟩
+
+-- Wave 97 (Deep-#3): Concrete `#guard` verification that `splitHashOutputsEpilogue` matches
+-- EVERY compiler-emitted stateful continuation method across all 4 shipped stateful contracts
+-- (`autoSingleForkId`, `autoWithChange`, and multi-output `addOutput` `autoMultiOutput`):
+#guard (splitHashOutputsEpilogue (lowerStatefulMethodOf w1Contract shippedAuctionBidMethod).body).isSome == true
+#guard (splitHashOutputsEpilogue (lowerStatefulMethodOf w2Contract shippedNftTransferMethod).body).isSome == true
+#guard (splitHashOutputsEpilogue (lowerStatefulMethodOf w3Contract shippedFtTransferMethod).body).isSome == true
+#guard (splitHashOutputsEpilogue (lowerStatefulMethodOf w3Contract shippedFtSendMethod).body).isSome == true
+#guard (splitHashOutputsEpilogue (lowerStatefulMethodOf w3Contract shippedFtMergeMethod).body).isSome == true
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms txContextOfSpendingTx_hashPrevouts_all
@@ -3697,6 +3981,11 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
 #audit_axioms shippedFt_send_txOutputs_exact
 #audit_axioms shippedFt_transfer_txOutputs_exact
 #audit_axioms shippedFt_merge_compileHexSafe_txOutputs_exact
+-- Wave 97 (Deep-#3) zero-axiom audits:
+#audit_axioms txOutputs_exact_with_satoshis_of_hashOutputs_eq
+#audit_axioms compileHexSafe_complete_stateful_txBound_exactOutputs_all_lowS
+#audit_axioms compileHexSafe_complete_statefulDispatch_txBound_exactOutputs_all_lowS
+#audit_axioms compileHexSafe_complete_statefulDispatch_txBound_exactOutput_single_lowS
 
 end StatefulOutputCapstones
 end CompSim

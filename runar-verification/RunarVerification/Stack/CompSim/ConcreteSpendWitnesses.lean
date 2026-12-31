@@ -1959,7 +1959,7 @@ private theorem runBsvConsensusSpannedOpsAux_leaf_nonCS
       | opcode c =>
           by_cases hc : c = "OP_CODESEPARATOR"
           · subst hc; exact absurd rfl hNotCS
-          · simp [hc]
+          · simp
       | _ => rfl
 
 /-- **Wave 96 (Audit F4) Transaction-Bound Deployed 25-Byte P2PKH Capstone (`p2pkh_deployed_25B_txBound_capstone`):**
