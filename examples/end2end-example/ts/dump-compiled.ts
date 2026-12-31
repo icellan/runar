@@ -218,17 +218,17 @@ Method dispatch:
   1. The top of the scriptSig stack has the method selector.
   2. OP_DUP + push(0) + OP_NUMEQUAL + OP_IF  → if selector == 0, run settle()
   3. OP_DROP removes the selector inside the matched branch.
-  4. OP_ELSE → fall through to cancel() (selector 1, the default).
+  4. OP_ELSE → OP_1 OP_NUMEQUALVERIFY: the selector must be 1 for cancel().
   5. OP_ENDIF closes the dispatch.
 
 Inside settle(price, rabinSig, padding, aliceSig, bobSig):
   1. Computes msg = num2bin(price, 8)
-  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_VERIFY
+  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_NUMEQUALVERIFY
   3. Asserts price > 0
   4. OP_IF/OP_ELSE branch: if price > strikePrice
-       → OP_CHECKSIGVERIFY with aliceSig + alicePubKey
+       → OP_CHECKSIG with aliceSig + alicePubKey
      else
-       → OP_CHECKSIGVERIFY with bobSig + bobPubKey
+       → OP_CHECKSIG with bobSig + bobPubKey
 
 Inside cancel(aliceSig, bobSig):
   1. OP_CHECKSIGVERIFY with aliceSig + alicePubKey
@@ -299,7 +299,7 @@ console.log(`
 │                                                                 │
 │  The locking script:                                            │
 │    1. Checks selector != 0 → enters cancel() branch            │
-│    2. OP_CHECKSIG(aliceSig, alicePubKey) → verifies Alice      │
+│    2. OP_CHECKSIGVERIFY(aliceSig, alicePubKey) → Alice        │
 │    3. OP_CHECKSIG(bobSig, bobPubKey)     → verifies Bob        │
 │    4. Both pass → TX is valid → funds returned                  │
 │                                                                 │

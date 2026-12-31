@@ -423,12 +423,12 @@ CONSTRUCTOR ARGS ARE BAKED IN:
 
 Inside settle(price, rabinSig, padding, aliceSig, bobSig):
   1. Computes msg = num2bin(price, 8)
-  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_VERIFY
+  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_NUMEQUALVERIFY
   3. Asserts price > 0
   4. OP_IF/OP_ELSE branch: if price > strikePrice
-       → OP_CHECKSIGVERIFY with aliceSig + alicePubKey
+       → OP_CHECKSIG with aliceSig + alicePubKey
      else
-       → OP_CHECKSIGVERIFY with bobSig + bobPubKey
+       → OP_CHECKSIG with bobSig + bobPubKey
 
 Inside cancel(aliceSig, bobSig):
   1. OP_CHECKSIGVERIFY with aliceSig + alicePubKey
