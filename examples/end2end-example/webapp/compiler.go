@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
@@ -10,7 +11,6 @@ import (
 
 	gocompiler "github.com/icellan/runar/compilers/go/compiler"
 	"github.com/icellan/runar/compilers/go/frontend"
-	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // sourceLang describes how to locate a PriceBet source variant and what
@@ -197,7 +197,7 @@ func readContractSource(spec sourceLang) ([]byte, error) {
 // the fixed-array expansion produced. Stack IR is deliberately not returned:
 // no tier serialises it (CLAUDE.md, invariant 2), so there is no canonical
 // form to hand out.
-func compileSource(source []byte, filename string) (scriptHex string, scriptAsm string, anf *ir.ANFProgram, diags []frontend.Diagnostic, err error) {
+func compileSource(source []byte, filename string) (scriptHex string, scriptAsm string, anf json.RawMessage, diags []frontend.Diagnostic, err error) {
 	result := gocompiler.CompileFromSourceStrWithResult(string(source), filename)
 	if !result.Success {
 		var msgs []string
@@ -211,5 +211,10 @@ func compileSource(source []byte, filename string) (scriptHex string, scriptAsm 
 		}
 		return "", "", nil, result.Diagnostics, fmt.Errorf("compile: %s", strings.Join(msgs, "; "))
 	}
-	return result.ScriptHex, result.ScriptAsm, result.ANF, result.Diagnostics, nil
+	if result.ANF != nil {
+		if anf, err = json.Marshal(result.ANF); err != nil {
+			return "", "", nil, result.Diagnostics, fmt.Errorf("compile: encode ANF IR: %w", err)
+		}
+	}
+	return result.ScriptHex, result.ScriptAsm, anf, result.Diagnostics, nil
 }

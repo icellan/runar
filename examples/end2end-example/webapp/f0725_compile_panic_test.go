@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/icellan/runar/compilers/go/frontend"
-	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // F-0725 (CL-BUG-427): handleCompile ran compileSourceFn on a bare goroutine.
@@ -29,7 +28,7 @@ import (
 func TestCompile_CompilerPanicIsAnErrorResponseNotACrash(t *testing.T) {
 	origFn := compileSourceFn
 	t.Cleanup(func() { compileSourceFn = origFn })
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, []frontend.Diagnostic, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
 		var m map[string]int
 		m["boom"] = 1 // runtime panic: assignment to entry in nil map
 		return "", "", nil, nil, nil

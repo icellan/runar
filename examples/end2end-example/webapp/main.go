@@ -5,6 +5,7 @@
 package main
 
 import (
+	"net"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/icellan/runar/compilers/go/frontend"
-	"github.com/icellan/runar/compilers/go/ir"
 )
 
 const contractSats = 20000
@@ -924,16 +924,19 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// maxConcurrentCompiles bounds the compiler goroutines alive at once. A compile
-// cannot be cancelled, so a slot is freed when the compile returns, not when its
-// request gives up (F-0865). This limits how many run, not what each one costs.
+// maxConcurrentCompiles bounds the compiles running at once, and each client
+// gets one of them (F-0865). A slot is freed when its compile ends, which
+// compileInChild guarantees by compileTimeout.
 const maxConcurrentCompiles = 2
 
 var compileSlots = make(chan struct{}, maxConcurrentCompiles)
 
+// compilingClients holds the addresses with a compile in flight.
+var compilingClients sync.Map
+
 // compileSourceFn is the compile entry point used by handleCompile. It is a
 // variable so tests can substitute a stub.
-var compileSourceFn = compileSource
+var compileSourceFn = compileInChild
 
 // handleCompile is the playground endpoint: it accepts arbitrary Rúnar
 // source for any supported input format and returns the compiled locking
@@ -982,30 +985,39 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		filename = spec.filename
 	}
 
-	// The compiler pipeline is synchronous and has no cancellation hook, so
-	// run it on its own goroutine and stop waiting once the deadline passes.
-	// The goroutine is left to finish on its own -- the buffered channel means
-	// it never blocks -- so a pathological compile still burns one worker, but
-	// it no longer holds the client connection or the handler goroutine.
+	// The handler stops waiting at the deadline; compileInChild kills the
+	// compile then too, which frees its slot.
 	ctx, cancel := context.WithTimeout(r.Context(), compileTimeout)
 	defer cancel()
 
 	type compileResult struct {
 		scriptHex string
 		scriptAsm string
-		anf       *ir.ANFProgram
+		anf       json.RawMessage
 		diags     []frontend.Diagnostic
 		err       error
+	}
+	client, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		client = r.RemoteAddr
+	}
+	if _, busy := compilingClients.LoadOrStore(client, struct{}{}); busy {
+		jsonError(w, "you already have a compile in progress", http.StatusTooManyRequests)
+		return
 	}
 	select {
 	case compileSlots <- struct{}{}:
 	default:
+		compilingClients.Delete(client)
 		jsonError(w, "too many compiles in progress, try again shortly", http.StatusServiceUnavailable)
 		return
 	}
 	resultCh := make(chan compileResult, 1)
 	go func() {
-		defer func() { <-compileSlots }()
+		defer func() {
+			compilingClients.Delete(client)
+			<-compileSlots
+		}()
 		// F-0725: net/http recovers a panic only on the handler goroutine, so
 		// one unrecovered here would end the process and with it every
 		// visitor's in-memory keys. Answer this request with an error instead.
@@ -1024,6 +1036,10 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 			http.StatusServiceUnavailable)
 		return
 	case res := <-resultCh:
+		if errors.Is(res.err, errCompileTimeout) {
+			jsonError(w, fmt.Sprintf("compile exceeded %s", compileTimeout), http.StatusServiceUnavailable)
+			return
+		}
 		if res.err != nil {
 			status := 400
 			var cp *compilerPanic

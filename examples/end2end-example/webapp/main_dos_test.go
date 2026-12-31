@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/icellan/runar/compilers/go/frontend"
-	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // R-048: /api/compile is a public playground endpoint that runs the full
@@ -54,7 +53,7 @@ func TestCompile_OversizeBodyRejectedWithoutFullRead(t *testing.T) {
 	maxCompileBodyBytes = 256
 
 	compiled := false
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, []frontend.Diagnostic, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
 		compiled = true
 		return "", "", nil, nil, nil
 	}
@@ -123,7 +122,7 @@ func TestCompile_AbandonsCompileThatOverrunsDeadline(t *testing.T) {
 	})
 
 	compileTimeout = 25 * time.Millisecond
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, []frontend.Diagnostic, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
 		defer close(stubDone)
 		<-release // stands in for a pathological compile that never returns
 		return "", "", nil, nil, nil
