@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/icellan/runar/compilers/go/frontend"
 	"github.com/icellan/runar/compilers/go/ir"
 )
 
@@ -961,6 +962,7 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		scriptHex string
 		scriptAsm string
 		anf       *ir.ANFProgram
+		diags     []frontend.Diagnostic
 		err       error
 	}
 	resultCh := make(chan compileResult, 1)
@@ -973,8 +975,8 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 				resultCh <- compileResult{err: &compilerPanic{r}}
 			}
 		}()
-		hex, asm, anf, err := compileSourceFn([]byte(req.Source), filename)
-		resultCh <- compileResult{hex, asm, anf, err}
+		hex, asm, anf, diags, err := compileSourceFn([]byte(req.Source), filename)
+		resultCh <- compileResult{hex, asm, anf, diags, err}
 	}()
 
 	select {
@@ -989,13 +991,24 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 			if errors.As(res.err, &cp) {
 				status = http.StatusInternalServerError
 			}
-			jsonError(w, res.err.Error(), status)
+			if len(res.diags) == 0 {
+				jsonError(w, res.err.Error(), status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(map[string]any{
+				"error":       res.err.Error(),
+				"diagnostics": diagnosticsJSON(res.diags),
+			})
 			return
 		}
 		payload := map[string]any{
 			"scriptHex": res.scriptHex,
 			"scriptAsm": res.scriptAsm,
 			"filename":  filename,
+			// F-1745: warnings (the DCE warning, for one) with their locations.
+			"diagnostics": diagnosticsJSON(res.diags),
 		}
 		// R-214: the ANF IR is what makes this a playground rather than a hex
 		// printer. Omitted entirely when the pipeline produced none, so a
@@ -1005,6 +1018,31 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, payload)
 	}
+}
+
+// diagnostic is one compiler message as the playground renders it. Line is
+// 1-based and column 0-based, as the compiler reports them; both are omitted
+// when the message has no location.
+type diagnostic struct {
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Line     int    `json:"line,omitempty"`
+	Column   int    `json:"column,omitempty"`
+}
+
+func diagnosticsJSON(diags []frontend.Diagnostic) []diagnostic {
+	out := make([]diagnostic, 0, len(diags))
+	for _, d := range diags {
+		item := diagnostic{Severity: "error", Message: d.Message}
+		if d.Severity == frontend.SeverityWarning {
+			item.Severity = "warning"
+		}
+		if d.Loc != nil {
+			item.Line, item.Column = d.Loc.Line, d.Loc.Column
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // compilerPanic is a panic recovered from the compile goroutine (F-0725),

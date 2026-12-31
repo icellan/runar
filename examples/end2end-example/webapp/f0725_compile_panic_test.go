@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/icellan/runar/compilers/go/frontend"
 	"github.com/icellan/runar/compilers/go/ir"
 )
 
@@ -28,10 +29,10 @@ import (
 func TestCompile_CompilerPanicIsAnErrorResponseNotACrash(t *testing.T) {
 	origFn := compileSourceFn
 	t.Cleanup(func() { compileSourceFn = origFn })
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, []frontend.Diagnostic, error) {
 		var m map[string]int
 		m["boom"] = 1 // runtime panic: assignment to entry in nil map
-		return "", "", nil, nil
+		return "", "", nil, nil, nil
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/compile",

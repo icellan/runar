@@ -197,7 +197,7 @@ func readContractSource(spec sourceLang) ([]byte, error) {
 // the fixed-array expansion produced. Stack IR is deliberately not returned:
 // no tier serialises it (CLAUDE.md, invariant 2), so there is no canonical
 // form to hand out.
-func compileSource(source []byte, filename string) (scriptHex string, scriptAsm string, anf *ir.ANFProgram, err error) {
+func compileSource(source []byte, filename string) (scriptHex string, scriptAsm string, anf *ir.ANFProgram, diags []frontend.Diagnostic, err error) {
 	result := gocompiler.CompileFromSourceStrWithResult(string(source), filename)
 	if !result.Success {
 		var msgs []string
@@ -209,7 +209,7 @@ func compileSource(source []byte, filename string) (scriptHex string, scriptAsm 
 		if len(msgs) == 0 {
 			msgs = append(msgs, "compilation failed with no error diagnostic")
 		}
-		return "", "", nil, fmt.Errorf("compile: %s", strings.Join(msgs, "; "))
+		return "", "", nil, result.Diagnostics, fmt.Errorf("compile: %s", strings.Join(msgs, "; "))
 	}
-	return result.ScriptHex, result.ScriptAsm, result.ANF, nil
+	return result.ScriptHex, result.ScriptAsm, result.ANF, result.Diagnostics, nil
 }

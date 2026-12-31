@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/icellan/runar/compilers/go/frontend"
 	"github.com/icellan/runar/compilers/go/ir"
 )
 
@@ -53,9 +54,9 @@ func TestCompile_OversizeBodyRejectedWithoutFullRead(t *testing.T) {
 	maxCompileBodyBytes = 256
 
 	compiled := false
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, []frontend.Diagnostic, error) {
 		compiled = true
-		return "", "", nil, nil
+		return "", "", nil, nil, nil
 	}
 
 	// A body two orders of magnitude over the cap. The real endpoint has no
@@ -122,10 +123,10 @@ func TestCompile_AbandonsCompileThatOverrunsDeadline(t *testing.T) {
 	})
 
 	compileTimeout = 25 * time.Millisecond
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, []frontend.Diagnostic, error) {
 		defer close(stubDone)
 		<-release // stands in for a pathological compile that never returns
-		return "", "", nil, nil
+		return "", "", nil, nil, nil
 	}
 
 	payload, _ := json.Marshal(map[string]string{"lang": "ts", "source": "class C {}"})

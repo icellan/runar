@@ -122,6 +122,7 @@ async function compileSource() {
     ok.className = 'pg-ok';
     ok.textContent = 'Compiled ' + data.filename;
     resultEl.appendChild(ok);
+    pgResultAppendDiagnostics(resultEl, data.diagnostics);
     pgResultAppendLabel(resultEl, 'Script hex (' + (data.scriptHex.length / 2) + ' bytes)');
     pgResultAppendPre(resultEl, data.scriptHex, 'pg-hex');
     pgResultAppendLabel(resultEl, 'Script asm');
@@ -133,6 +134,19 @@ async function compileSource() {
     err.className = 'pg-err';
     err.textContent = 'Compile failed: ' + e.message;
     resultEl.appendChild(err);
+    pgResultAppendDiagnostics(resultEl, e.diagnostics);
+  }
+}
+
+// F-1745: one line per compiler message, with its location when it has one.
+// Text only: a message quotes the visitor's source.
+function pgResultAppendDiagnostics(parent, diagnostics) {
+  for (const d of diagnostics || []) {
+    const line = document.createElement('div');
+    line.className = d.severity === 'warning' ? 'pg-status' : 'pg-err';
+    const where = d.line ? 'line ' + d.line + ':' + (d.column || 0) + ' ' : '';
+    line.textContent = d.severity + ': ' + where + d.message;
+    parent.appendChild(line);
   }
 }
 
@@ -222,7 +236,9 @@ async function api(method, path, body) {
   const resp = await fetch(path, opts);
   const data = await resp.json();
   if (!resp.ok) {
-    throw new Error(data.error || 'request failed');
+    const err = new Error(data.error || 'request failed');
+    err.diagnostics = data.diagnostics;
+    throw err;
   }
   return data;
 }

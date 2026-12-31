@@ -106,7 +106,7 @@ func TestTemplate_ServedSourceActuallyCompiles(t *testing.T) {
 			_, resp := getTemplate(t, lang)
 			source, _ := resp["source"].(string)
 			filename, _ := resp["filename"].(string)
-			if _, _, _, err := compileSource([]byte(source), filename); err != nil {
+			if _, _, _, _, err := compileSource([]byte(source), filename); err != nil {
 				t.Fatalf("template for %s does not compile: %v", lang, err)
 			}
 		})
