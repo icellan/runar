@@ -154,6 +154,16 @@ describe('PriceBet (Solidity)', () => {
     }
   });
 
+  // F-1138: each participant's signature is required on its own.
+  it.each([
+    ['Alice empty', '', BOB_SIG],
+    ['Bob empty', ALICE_SIG, ''],
+    ['Alice slot holds Bob signature', BOB_SIG, BOB_SIG],
+    ['Bob slot holds Alice signature', ALICE_SIG, ALICE_SIG],
+  ])('cancel is rejected: %s', (_name, aliceSig, bobSig) => {
+    expect(makeBet().call('cancel', { aliceSig, bobSig }).success).toBe(false);
+  });
+
   it('cancel succeeds with both signatures', () => {
     const bet = makeBet();
     const result = bet.call('cancel', {
