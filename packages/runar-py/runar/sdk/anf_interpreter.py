@@ -195,10 +195,27 @@ def _extract_from_preimage(func: str, preimage_val: Any) -> Any:
     return field.hex()
 
 
+def _state_section(script_code: bytes) -> Optional[bytes]:
+    """The bytes after the OP_RETURN that separates code from state, or
+    ``None``. ``script_code`` starts with its CompactSize length."""
+    from runar.sdk.state import find_last_op_return
+
+    first = script_code[0] if script_code else 0
+    size = {0xfd: 2, 0xfe: 4, 0xff: 8}.get(first, 0)
+    script = script_code[1 + size:]
+    length = int.from_bytes(script_code[1:1 + size], 'little') if size else first
+    if length != len(script):
+        return None
+    at = find_last_op_return(script.hex())
+    return None if at < 0 else script[at // 2 + 1:]
+
+
 def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
                           strict: '_StrictCtx', binding_name: str) -> None:
-    """Refuse unless the preimage's scriptCode ends with the serialization of
-    the mutable properties the interpreter is running with."""
+    """Refuse unless the state section of the preimage's scriptCode is the
+    serialization of the mutable properties the interpreter is running with.
+    The whole section is compared: with a variable-length field, another
+    state's bytes can end with the caller's."""
     from runar.sdk.state import serialize_state
     from runar.sdk.types import StateField
 
@@ -212,12 +229,12 @@ def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
         if not p.get('readonly', False)
     ]
     try:
-        tail = bytes.fromhex(serialize_state(fields, {f.name: env.get(f.name) for f in fields}))
+        state = bytes.fromhex(serialize_state(fields, {f.name: env.get(f.name) for f in fields}))
     except (ValueError, TypeError) as exc:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name, f'the current state cannot be serialized: {exc}',
         ) from exc
-    if not script_code.endswith(tail):
+    if _state_section(script_code) != state:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name,
             "the preimage's scriptCode does not carry the state the call runs with",

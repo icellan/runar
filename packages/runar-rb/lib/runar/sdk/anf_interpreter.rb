@@ -4,6 +4,8 @@ require 'digest'
 require 'set'
 require_relative '../ecdsa'
 require_relative '../builtins'
+require_relative 'types'
+require_relative 'state'
 
 # Lightweight ANF interpreter for auto-computing state transitions.
 #
@@ -42,6 +44,22 @@ module Runar
         @binding_name = binding_name
         super("assert failed in #{method_name}: binding '#{binding_name}' evaluated to false")
       end
+    end
+
+    # Raised by {ANFInterpreter.execute_on_chain_authoritative} when a check of
+    # the compiled script cannot be reproduced off chain, or the reproduction
+    # disagrees with the preimage. A refusal, like every
+    # {AssertionFailureError}.
+    class OnChainUnverifiableError < AssertionFailureError
+      def initialize(method_name, binding_name, reason)
+        super(method_name, binding_name)
+        @reason = reason
+      end
+
+      def message
+        "on-chain check refused in #{method_name} at binding '#{binding_name}': #{@reason}"
+      end
+      alias to_s message
     end
 
     # Required cryptographic context for
@@ -100,12 +118,13 @@ module Runar
       # F-024 (R14): a caller that knows the continuation's satoshis binds
       # +_newAmount+ (what +continuationAmount()+ reads), and one that knows the
       # spent UTXO's satoshis passes them as an INTEGER +txPreimage+ (a real
-      # preimage is hex), which +extractAmount+ then returns.
-      def self.caller_bound_continuation_arg?(pname, args)
+      # preimage is hex), which +extractAmount+ then returns. On-chain mode also
+      # takes the real preimage, as hex (F-0227).
+      def self.caller_bound_continuation_arg?(pname, args, on_chain)
         v = args.key?(pname) ? args[pname] : args[pname.to_sym]
         case pname
         when '_newAmount' then args.key?(pname) || args.key?(pname.to_sym)
-        when 'txPreimage' then v.is_a?(Integer)
+        when 'txPreimage' then v.is_a?(Integer) || (on_chain && v.is_a?(String))
         else false
         end
       end
@@ -283,6 +302,12 @@ module Runar
       # and strict modes still mock-return +true+ for these built-ins; only
       # this entry point performs real verification.
       #
+      # F-0227: pass the BIP-143 preimage as the hex +txPreimage+ argument.
+      # Every +extract*+ builtin reads it, and the state in its scriptCode must
+      # be +current_state+; anything else raises {OnChainUnverifiableError}. So
+      # does a method that creates a continuation: its output scripts cannot be
+      # rebuilt here, so the preimage's hashOutputs cannot be checked.
+      #
       # @param anf              [Hash]   the ANF IR (plain Hash from JSON)
       # @param method_name      [String] the public method to execute
       # @param current_state    [Hash]   current contract state
@@ -371,7 +396,7 @@ module Runar
         # Load method params, skipping implicit compiler-injected ones.
         Array(method['params']).each do |param|
           pname = param['name']
-          next if IMPLICIT_PARAMS.include?(pname) && !caller_bound_continuation_arg?(pname, args)
+          next if IMPLICIT_PARAMS.include?(pname) && !caller_bound_continuation_arg?(pname, args, !real_crypto_ctx.nil?)
 
           # N-360: a property-named public param the method reassigns is bound
           # in the ANF under its `<name>@local` slot; the caller's args (and
@@ -709,6 +734,14 @@ module Runar
             # enforced (the previous structural recognizer misfired on
             # them; see BUG-002).
             if value['isAutoInjectedStateCheck'] == true
+              # F-0227: on-chain mode must not skip a check it cannot make.
+              if Thread.current[:runar_real_crypto]
+                raise Runar::SDK::OnChainUnverifiableError.new(
+                  strict_method, binding_name,
+                  'the continuation outputs cannot be rebuilt off-chain, so their hash cannot be ' \
+                  'checked against the preimage hashOutputs'
+                )
+              end
               return nil
             end
             if Thread.current[:runar_witness_bytes] &&
@@ -823,7 +856,16 @@ module Runar
             true
           end
 
-        when 'deserialize_state', 'get_state_script'
+        when 'deserialize_state'
+          # F-0227: the script reads the state from the preimage, the
+          # interpreter from current_state; on-chain mode refuses unless they are
+          # the same.
+          if Thread.current[:runar_real_crypto]
+            check_preimage_state(env[value['preimage']], anf, env, Thread.current[:runar_strict_method], binding_name)
+          end
+          nil
+
+        when 'get_state_script'
           # On-chain-only operations — skip in simulation.
           nil
 
@@ -1031,6 +1073,8 @@ module Runar
       # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
       def eval_call(func, args)
         real_crypto = Thread.current[:runar_real_crypto]
+        # F-0227: on-chain mode reads every field from the preimage, never a mock.
+        return extract_from_preimage(func, args[0]) if real_crypto && PREIMAGE_FIELDS.key?(func)
 
         case func
         # Crypto built-ins:
@@ -1675,6 +1719,87 @@ module Runar
         success
       end
       # rubocop:enable Metrics/AbcSize, Metrics/MethodLength
+
+      # F-0227: where the compiled extractors split each field out of the BIP-143
+      # preimage, as [offset, length, kind]. A negative offset counts from the
+      # end; scriptCode (length nil) runs from byte 104 to 52 bytes before the
+      # end. +:unsigned+ is a zero-padded OP_BIN2NUM, +:signed+ a plain one.
+      PREIMAGE_FIELDS = {
+        'extractVersion' => [0, 4, :unsigned],
+        'extractHashPrevouts' => [4, 32, :bytes],
+        'extractHashSequence' => [36, 32, :bytes],
+        'extractOutpoint' => [68, 36, :bytes],
+        'extractInputIndex' => [100, 4, :signed],
+        'extractScriptCode' => [104, nil, :bytes],
+        'extractAmount' => [-52, 8, :signed],
+        'extractSequence' => [-44, 4, :unsigned],
+        'extractOutputHash' => [-40, 32, :bytes],
+        'extractOutputs' => [-40, 32, :bytes],
+        'extractLocktime' => [-8, 4, :unsigned],
+        'extractSigHashType' => [-4, 4, :unsigned]
+      }.freeze
+
+      # The bytes +func+ splits out of the preimage, as hex; raises where the
+      # script's OP_SPLIT aborts.
+      def preimage_field(func, preimage)
+        hex = to_hex_arg(preimage)
+        raise "#{func}: on-chain mode aborts: the preimage must be hex" if hex.nil?
+
+        size = hex.length / 2
+        offset, length, = PREIMAGE_FIELDS[func]
+        first = offset.negative? ? size + offset : offset
+        last = length ? first + length : size - 52
+        if first.negative? || last < first || last > size
+          raise "#{func}: preimage of #{size} bytes is too short; OP_SPLIT aborts"
+        end
+
+        hex[(first * 2)...(last * 2)]
+      end
+
+      def extract_from_preimage(func, preimage)
+        field = preimage_field(func, preimage)
+        case PREIMAGE_FIELDS[func][2]
+        when :unsigned then bin2num_int("#{field}00")
+        when :signed then bin2num_int(field)
+        else field
+        end
+      end
+
+      # The bytes after the OP_RETURN that separates code from state, as hex, or
+      # nil. +script_code+ (hex) starts with its CompactSize length.
+      def state_section(script_code)
+        first = script_code[0, 2].to_i(16)
+        size = { 0xfd => 2, 0xfe => 4, 0xff => 8 }.fetch(first, 0)
+        script = script_code[(2 + size * 2)..] || ''
+        length = size.zero? ? first : bin2num_int("#{script_code[2, size * 2]}00")
+        return nil if length * 2 != script.length
+
+        at = State.find_last_op_return(script)
+        at.negative? ? nil : script[(at + 2)..]
+      end
+
+      # Refuse unless the state section of the preimage's scriptCode is the
+      # serialization of the mutable properties the interpreter runs with. The
+      # whole section is compared: with a variable-length field, another state's
+      # bytes can end with the caller's.
+      def check_preimage_state(preimage, anf, env, method_name, binding_name)
+        section = state_section(preimage_field('extractScriptCode', preimage))
+        fields = Array(anf['properties']).reject { |p| p['readonly'] }.each_with_index.map do |p, i|
+          StateField.new(name: p['name'], type: p['type'], index: i)
+        end
+        begin
+          state = State.serialize_state(fields, env)
+        rescue StandardError => e
+          raise Runar::SDK::OnChainUnverifiableError.new(
+            method_name, binding_name, "the current state cannot be serialized: #{e.message}"
+          )
+        end
+        return if section && section.casecmp?(state)
+
+        raise Runar::SDK::OnChainUnverifiableError.new(
+          method_name, binding_name, "the preimage's scriptCode does not carry the state the call runs with"
+        )
+      end
 
       # Verify that +SHA256(SHA256(preimage)) == sighash+ — the on-chain
       # +OP_PUSH_TX+ semantic for +checkPreimage+.

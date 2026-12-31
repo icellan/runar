@@ -53,6 +53,7 @@ import { Hash, Utils, PublicKey, Signature, BigNumber, TransactionSignature } fr
 // the BIP-143 sighash directly with no extra hashing.
 import { verify as ecdsaVerifyRaw } from '@bsv/sdk/primitives/ECDSA';
 import { decodeScriptNumber } from './script-utils.js';
+import { findLastOpReturn, serializeState } from './state.js';
 import { isStrictDerSignature } from './der.js';
 
 // ---------------------------------------------------------------------------
@@ -232,6 +233,19 @@ export class AssertionFailureError extends Error {
 }
 
 /**
+ * Thrown by {@link executeOnChainAuthoritative} when a check of the compiled
+ * script cannot be reproduced off chain, or the reproduction disagrees with
+ * the preimage. A refusal, like every {@link AssertionFailureError}.
+ */
+export class OnChainUnverifiableError extends AssertionFailureError {
+  constructor(methodName: string, bindingName: string, reason: string) {
+    super(methodName, bindingName);
+    this.name = 'OnChainUnverifiableError';
+    this.message = `on-chain check refused in ${methodName} at binding '${bindingName}': ${reason}`;
+  }
+}
+
+/**
  * Strict-mode counterpart to {@link computeNewStateAndDataOutputs}: walks
  * the same ANF body but throws {@link AssertionFailureError} on the first
  * `assert(predicate)` whose predicate evaluates to a falsy value. Use this
@@ -291,6 +305,12 @@ export interface OnChainCryptoContext {
  * the supplied `sighash`. Throws {@link AssertionFailureError} when any
  * `assert(...)` (including the implicit one wrapping a failed crypto
  * built-in) fires.
+ *
+ * F-0227: pass the BIP-143 preimage as the `txPreimage` argument, as hex or
+ * bytes. Every `extract*` builtin reads it, and the state in its scriptCode
+ * must be `currentState`; anything else throws {@link OnChainUnverifiableError}.
+ * So does a method that creates a continuation: its output scripts cannot be
+ * rebuilt here, so the preimage's hashOutputs cannot be checked.
  *
  * The `ctx` parameter is mandatory and carries the sighash, so it is
  * impossible to call this entry point accidentally without supplying the
@@ -453,7 +473,11 @@ function runMethod(
     // F-024 (R14): `_newAmount` is what `continuationAmount()` reads and what
     // the injected `_newAmount >= extractAmount(txPreimage)` check compares,
     // so a caller that knows the continuation's satoshis binds it.
-    if (implicitParams.has(param.name) && !(param.name === '_newAmount' && param.name in args)) continue;
+    // F-0227: on-chain mode takes the real preimage, as hex or bytes.
+    const callerBound = param.name in args && (param.name === '_newAmount'
+      || (param.name === 'txPreimage' && strict?.realCrypto !== undefined
+        && (typeof args['txPreimage'] === 'string' || args['txPreimage'] instanceof Uint8Array)));
+    if (implicitParams.has(param.name) && !callerBound) continue;
     if (param.name in args) {
       env[param.name] = args[param.name];
     } else {
@@ -659,7 +683,7 @@ function evalValue(
       if (value.func === 'verifyRabinSig') {
         return verifyRabinSigFn(value.args.map((a) => rabinOperandBytes(env[a], scriptBytes[a])));
       }
-      if (value.func === 'extractSigHashType' && strict) {
+      if (value.func === 'extractSigHashType' && strict && !strict.realCrypto) {
         const preimage = env[value.args[0] ?? ''];
         if (!isMockPreimage(preimage) || preimage.sigHashType === undefined) {
           throw new Error(
@@ -757,6 +781,14 @@ function evalValue(
         // covenant asserts with the identical IR shape carry no
         // marker and ARE enforced (see BUG-002).
         if ((value as { isAutoInjectedStateCheck?: boolean }).isAutoInjectedStateCheck === true) {
+          // F-0227: on-chain mode must not skip a check it cannot make.
+          if (strict.realCrypto) {
+            throw new OnChainUnverifiableError(
+              strict.methodName, bindingName,
+              'the continuation outputs cannot be rebuilt off-chain, so their hash cannot be ' +
+                'checked against the preimage hashOutputs',
+            );
+          }
           return undefined;
         }
         // F-164 (round 2): the auto-injected prologue's checkPreimage assert
@@ -877,6 +909,12 @@ function evalValue(
     // On-chain-only operations — skip in simulation. These ANF kinds are
     // markers consumed by the codegen, not by the off-chain interpreter.
     case 'deserialize_state':
+      // F-0227: the script reads the state from the preimage, the interpreter
+      // from `currentState`; on-chain mode refuses unless they are the same.
+      if (strict?.realCrypto && anf) {
+        checkPreimageState(env[value.preimage], anf, env, strict.methodName, bindingName);
+      }
+      return undefined;
     case 'get_state_script':
       return undefined;
 
@@ -1244,6 +1282,8 @@ function evalCall(
   args: unknown[],
   realCrypto?: { sighash: number[] },
 ): unknown {
+  // F-0227: on-chain mode reads every field from the preimage, never a mock.
+  if (realCrypto && Object.hasOwn(PREIMAGE_FIELDS, func)) return extractFromPreimage(func, args[0]);
   switch (func) {
     // Crypto — mocked unless real-crypto context is present.
     case 'checkSig': {
@@ -2255,6 +2295,91 @@ function verifyPreimage(preimageVal: unknown, sighash: number[]): boolean {
     if (computed[i] !== sighash[i]) return false;
   }
   return true;
+}
+
+/**
+ * F-0227: where the compiled extractors (`lowerExtractor` in
+ * `05-stack-lower.ts`) split each field out of the BIP-143 preimage. A negative
+ * offset counts from the end. scriptCode has no fixed length: it runs from byte
+ * 104 to 52 bytes before the end. `u` is a zero-padded OP_BIN2NUM, `s` a plain
+ * one, `b` bytes.
+ */
+const PREIMAGE_FIELDS: Record<string, readonly [offset: number, length: number | null, kind: 'u' | 's' | 'b']> = {
+  extractVersion: [0, 4, 'u'],
+  extractHashPrevouts: [4, 32, 'b'],
+  extractHashSequence: [36, 32, 'b'],
+  extractOutpoint: [68, 36, 'b'],
+  extractInputIndex: [100, 4, 's'],
+  extractScriptCode: [104, null, 'b'],
+  extractAmount: [-52, 8, 's'],
+  extractSequence: [-44, 4, 'u'],
+  extractOutputHash: [-40, 32, 'b'],
+  extractOutputs: [-40, 32, 'b'],
+  extractLocktime: [-8, 4, 'u'],
+  extractSigHashType: [-4, 4, 'u'],
+};
+
+/** The bytes `func` splits out; throws where the script's OP_SPLIT aborts. */
+function preimageField(func: string, preimage: unknown): number[] {
+  const bytes = toByteArray(preimage);
+  if (!bytes) throw new Error(`${func}: on-chain mode aborts: the preimage must be hex or bytes`);
+  const [offset, length] = PREIMAGE_FIELDS[func]!;
+  const start = offset < 0 ? bytes.length + offset : offset;
+  const end = length === null ? bytes.length - 52 : start + length;
+  if (start < 0 || end < start || end > bytes.length) {
+    throw new Error(`${func}: preimage of ${bytes.length} bytes is too short; OP_SPLIT aborts`);
+  }
+  return bytes.slice(start, end);
+}
+
+function extractFromPreimage(func: string, preimage: unknown): unknown {
+  const field = preimageField(func, preimage);
+  switch (PREIMAGE_FIELDS[func]![2]) {
+    case 'u': return bin2numBigInt(Utils.toHex([...field, 0]));
+    case 's': return bin2numBigInt(Utils.toHex(field));
+    default: return Utils.toHex(field);
+  }
+}
+
+/**
+ * The bytes after the OP_RETURN that separates code from state, as hex, or
+ * null. `scriptCode` starts with its CompactSize length.
+ */
+function stateSection(scriptCode: number[]): string | null {
+  const first = scriptCode[0] ?? 0;
+  const size = first === 0xfd ? 2 : first === 0xfe ? 4 : first === 0xff ? 8 : 0;
+  const script = Utils.toHex(scriptCode.slice(1 + size));
+  const length = size === 0 ? first : Number(bin2numBigInt(Utils.toHex([...scriptCode.slice(1, 1 + size), 0])));
+  if (length * 2 !== script.length) return null;
+  const at = findLastOpReturn(script);
+  return at < 0 ? null : script.slice(at + 2);
+}
+
+/**
+ * Refuse unless the state section of the preimage's scriptCode is the
+ * serialization of the mutable properties the interpreter runs with. The whole
+ * section is compared: with a variable-length field, another state's bytes can
+ * end with the caller's.
+ */
+function checkPreimageState(
+  preimage: unknown, anf: ANFProgram, env: Record<string, unknown>, methodName: string, bindingName: string,
+): void {
+  const section = stateSection(preimageField('extractScriptCode', preimage));
+  let state: string;
+  try {
+    state = serializeState(
+      anf.properties.filter((p) => !p.readonly).map((p, index) => ({ name: p.name, type: p.type, index })), env,
+    );
+  } catch (e) {
+    throw new OnChainUnverifiableError(
+      methodName, bindingName, `the current state cannot be serialized: ${(e as Error).message}`,
+    );
+  }
+  if (section !== state.toLowerCase()) {
+    throw new OnChainUnverifiableError(
+      methodName, bindingName, "the preimage's scriptCode does not carry the state the call runs with",
+    );
+  }
 }
 
 function bin2numBigInt(hex: string): bigint {

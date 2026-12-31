@@ -1,0 +1,60 @@
+"""F-0227: the cross-SDK vectors for on-chain authoritative mode over compiled
+stateful methods (conformance/sdk-preimage/vectors.json).
+
+Proves: the right preimage of a real spend is accepted, with the state
+unchanged; a preimage that hashes to the given sighash but carries another
+state, sighash type or field is refused; a method with a continuation is
+refused. Does not prove: that the recorded transactions are valid (the
+TypeScript test runs Spend on them).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from runar.sdk.anf_interpreter import (
+    AssertionFailureError,
+    OnChainCryptoContext,
+    OnChainUnverifiableError,
+    execute_on_chain_authoritative,
+)
+
+VECTORS = json.loads(
+    (Path(__file__).resolve().parents[3] / 'conformance' / 'sdk-preimage' / 'vectors.json').read_text()
+)
+
+
+def _revive(v):
+    if isinstance(v, dict):
+        return {k: _revive(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_revive(x) for x in v]
+    return int(v[:-1]) if isinstance(v, str) and re.fullmatch(r'-?\d+n', v) else v
+
+
+@pytest.mark.parametrize('case', VECTORS['cases'], ids=lambda c: f"{c['method']}: {c['name']}")
+def test_vector(case):
+    state = _revive(case['state'])
+
+    def run():
+        return execute_on_chain_authoritative(
+            VECTORS['anf'], case['method'], state, _revive(case['args']),
+            _revive(VECTORS['constructorArgs']), OnChainCryptoContext(case['sighash']),
+        )
+
+    refused = case['refused']
+    if refused is None:
+        assert run() == (state, [], [])
+        return
+    expected = {
+        'assert': (AssertionFailureError, 'assert failed'),
+        'abort': (ValueError, 'abort'),
+        'state': (OnChainUnverifiableError, 'does not carry the state'),
+        'continuation': (OnChainUnverifiableError, 'cannot be rebuilt off-chain'),
+    }[refused]
+    with pytest.raises(expected[0], match=expected[1]):
+        run()

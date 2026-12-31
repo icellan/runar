@@ -737,6 +737,13 @@ pub fn execute_strict(
 /// `sighash`. Returns `Err(AssertionFailureError)` when any `assert(...)`
 /// (including the implicit one wrapping a failed crypto built-in) fires.
 ///
+/// F-0227: pass the BIP-143 preimage as `args["txPreimage"]`, a hex
+/// `SdkValue::Bytes`. Every `extract*` builtin reads it, and the state in its
+/// scriptCode must be `current_state`; anything else is refused, with the
+/// reason in the error's `binding_name`. So is a method that creates a
+/// continuation: its output scripts cannot be rebuilt here, so the preimage's
+/// hashOutputs cannot be checked.
+///
 /// The `ctx` parameter is mandatory and carries the sighash, so it is
 /// impossible to call this entry point accidentally without supplying the
 /// cryptographic inputs the verification needs.
@@ -994,7 +1001,12 @@ fn run_method(
         // (a real preimage is bytes), which `extractAmount` then returns.
         let caller_bound = match param.name.as_str() {
             "_newAmount" => args.contains_key("_newAmount"),
-            "txPreimage" => matches!(args.get("txPreimage"), Some(SdkValue::Int(_))),
+            "txPreimage" => match args.get("txPreimage") {
+                Some(SdkValue::Int(_)) => true,
+                // F-0227: on-chain mode takes the real preimage, as hex.
+                Some(SdkValue::Bytes(_)) => strict.is_some_and(|c| c.real_crypto.is_some()),
+                _ => false,
+            },
             _ => false,
         };
         if implicit.contains(&param.name.as_str()) && !caller_bound {
@@ -1431,6 +1443,19 @@ fn eval_value(
                     binding_name: binding_name.to_string(),
                 });
             }
+            // F-0227: on-chain mode reads every field from the preimage, never
+            // a mock.
+            if strict.is_some_and(|c| c.real_crypto.is_some()) {
+                if let Some(field) = preimage_field_spec(&func) {
+                    let bytes = split_preimage(&func, args.first()).map_err(|r| on_chain_refusal(strict, binding_name, r))?;
+                    let hex = bytes_to_hex(&bytes);
+                    return Ok(match field.2 {
+                        'u' => Val::Int(bin2num_i64(&(hex + "00"))),
+                        's' => Val::Int(bin2num_i64(&hex)),
+                        _ => Val::Bytes(hex),
+                    });
+                }
+            }
             // F-0161 (TS A-3 / F-145): FAIL CLOSED on a builtin `eval_call`
             // does not model. It used to evaluate to `Undefined`, so a state
             // field or data output derived from it (EC, NIST P-256/P-384,
@@ -1664,6 +1689,16 @@ fn eval_value(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
                 {
+                    // F-0227: on-chain mode must not skip a check it cannot make.
+                    if ctx.real_crypto.is_some() {
+                        return Err(on_chain_refusal(
+                            strict,
+                            binding_name,
+                            "the continuation outputs cannot be rebuilt off-chain, so their hash cannot be \
+                             checked against the preimage hashOutputs"
+                                .to_string(),
+                        ));
+                    }
                     return Ok(Val::Undefined);
                 }
                 // F-164 (round 2): the auto-injected prologue's
@@ -1787,7 +1822,16 @@ fn eval_value(
                 None => Val::Bool(true),
             }
         }
-        "deserialize_state" | "get_state_script" => Val::Undefined,
+        // F-0227: the script reads the state from the preimage, the interpreter
+        // from `current_state`; on-chain mode refuses unless they are the same.
+        "deserialize_state" => {
+            if strict.is_some_and(|c| c.real_crypto.is_some()) {
+                check_preimage_state(env.get(&str_field(value, "preimage")), anf, env)
+                    .map_err(|r| on_chain_refusal(strict, binding_name, r))?;
+            }
+            Val::Undefined
+        }
+        "get_state_script" => Val::Undefined,
 
         // N-259: the element values, in order. Its only consumer is
         // `checkMultiSig`, which lenient mode mocks to true and on-chain mode
@@ -1843,6 +1887,107 @@ fn not_modelled(strict: Option<&StrictCtx>, binding_name: &str, what: String) ->
         method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
         binding_name: format!("{} (ANF interpreter does not model {})", binding_name, what),
     }
+}
+
+/// F-0227: a check of the compiled script that on-chain mode cannot reproduce,
+/// or whose reproduction disagrees with the preimage. Same channel as
+/// `not_modelled`.
+fn on_chain_refusal(strict: Option<&StrictCtx>, binding_name: &str, reason: String) -> AssertionFailureError {
+    AssertionFailureError {
+        method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+        binding_name: format!("{} (on-chain check refused: {})", binding_name, reason),
+    }
+}
+
+/// F-0227: where the compiled extractors split each field out of the BIP-143
+/// preimage, as `(offset, length, kind)`. A negative offset counts from the
+/// end; length 0 is scriptCode, which runs from byte 104 to 52 bytes before the
+/// end. Kind `u` is a zero-padded OP_BIN2NUM, `s` a plain one, `b` bytes.
+fn preimage_field_spec(func: &str) -> Option<(isize, usize, char)> {
+    Some(match func {
+        "extractVersion" => (0, 4, 'u'),
+        "extractHashPrevouts" => (4, 32, 'b'),
+        "extractHashSequence" => (36, 32, 'b'),
+        "extractOutpoint" => (68, 36, 'b'),
+        "extractInputIndex" => (100, 4, 's'),
+        "extractScriptCode" => (104, 0, 'b'),
+        "extractAmount" => (-52, 8, 's'),
+        "extractSequence" => (-44, 4, 'u'),
+        "extractOutputHash" | "extractOutputs" => (-40, 32, 'b'),
+        "extractLocktime" => (-8, 4, 'u'),
+        "extractSigHashType" => (-4, 4, 'u'),
+        _ => return None,
+    })
+}
+
+/// The bytes `func` splits out of the preimage; `Err` where the script's
+/// OP_SPLIT aborts.
+fn split_preimage(func: &str, preimage: Option<&Val>) -> Result<Vec<u8>, String> {
+    let bytes = preimage
+        .and_then(val_to_bytes)
+        .ok_or_else(|| format!("{func}: on-chain mode aborts: the preimage must be hex"))?;
+    let (offset, length, _) = preimage_field_spec(func).ok_or_else(|| format!("{func}: not a preimage field"))?;
+    let n = bytes.len() as isize;
+    let start = if offset < 0 { n + offset } else { offset };
+    let end = if length == 0 { n - 52 } else { start + length as isize };
+    if start < 0 || end < start || end > n {
+        return Err(format!("{func}: preimage of {n} bytes is too short; OP_SPLIT aborts"));
+    }
+    Ok(bytes[start as usize..end as usize].to_vec())
+}
+
+/// The bytes after the OP_RETURN that separates code from state, as hex.
+/// `script_code` starts with its CompactSize length.
+fn state_section(script_code: &[u8]) -> Option<String> {
+    let first = *script_code.first()?;
+    let size = match first {
+        0xfd => 2,
+        0xfe => 4,
+        0xff => 8,
+        _ => 0,
+    };
+    let script = script_code.get(1 + size..)?;
+    let length = if size == 0 {
+        u64::from(first)
+    } else {
+        script_code[1..1 + size].iter().rev().fold(0u64, |n, b| (n << 8) | u64::from(*b))
+    };
+    if length != script.len() as u64 {
+        return None;
+    }
+    let hex = bytes_to_hex(script);
+    super::state::find_last_op_return(&hex).map(|at| hex[at + 2..].to_string())
+}
+
+/// Refuse unless the state section of the preimage's scriptCode is the
+/// serialization of the mutable properties the interpreter runs with. The whole
+/// section is compared: with a variable-length field, another state's bytes can
+/// end with the caller's.
+fn check_preimage_state(preimage: Option<&Val>, anf: &ANFProgram, env: &HashMap<String, Val>) -> Result<(), String> {
+    let section = state_section(&split_preimage("extractScriptCode", preimage)?);
+    let mut fields = Vec::new();
+    let mut values = HashMap::new();
+    for (index, p) in anf.properties.iter().filter(|p| !p.readonly).enumerate() {
+        fields.push(super::types::StateField {
+            name: p.name.clone(),
+            field_type: p.prop_type.clone(),
+            index,
+            ctor_param_index: None,
+            initial_value: None,
+            fixed_array: None,
+        });
+        match env.get(&p.name) {
+            Some(v) if !matches!(v, Val::Undefined | Val::Array(_)) => values.insert(p.name.clone(), v.to_sdk()),
+            _ => return Err(format!("the current state cannot be serialized: no value for '{}'", p.name)),
+        };
+    }
+    // serialize_state panics on a value it cannot encode.
+    let state = std::panic::catch_unwind(|| super::state::serialize_state(&fields, &values))
+        .map_err(|_| "the current state cannot be serialized".to_string())?;
+    if !section.is_some_and(|s| s.eq_ignore_ascii_case(&state)) {
+        return Err("the preimage's scriptCode does not carry the state the call runs with".to_string());
+    }
+    Ok(())
 }
 
 /// F-0161: `Some(reason)` when `eval_bin_op` has no arm for `op` on these
@@ -2915,7 +3060,7 @@ fn val_to_bytes(v: &Val) -> Option<Vec<u8>> {
 /// for the crypto built-ins; we want a parse failure to surface as `false`
 /// from the verify (which then trips the enclosing `assert`), not as a
 /// silent truncation like the lenient `hex_to_bytes` below does.
-fn hex_to_bytes_strict(hex: &str) -> Option<Vec<u8>> {
+pub(crate) fn hex_to_bytes_strict(hex: &str) -> Option<Vec<u8>> {
     if hex.len() % 2 != 0 {
         return None;
     }
@@ -2965,7 +3110,7 @@ const SECP256K1_HALF_N: [u8; 32] = [
 /// Strict DER (BIP66) for a bare ECDSA signature: the SEQUENCE length covers
 /// exactly r and s, both INTEGERs are non-empty, non-negative and minimally
 /// encoded, and nothing follows s.
-fn is_strict_der_signature(der: &[u8]) -> bool {
+pub(crate) fn is_strict_der_signature(der: &[u8]) -> bool {
     let n = der.len();
     if !(8..=72).contains(&n) || der[0] != 0x30 || der[1] as usize != n - 2 {
         return false;

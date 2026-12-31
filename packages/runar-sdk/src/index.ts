@@ -148,6 +148,7 @@ export {
   executeStrict,
   executeOnChainAuthoritative,
   AssertionFailureError,
+  OnChainUnverifiableError,
 } from './anf-interpreter.js';
 export type { DataOutputEntry, RawOutputEntry, ExecutionResult, OnChainCryptoContext } from './anf-interpreter.js';
 

@@ -167,6 +167,11 @@ non-zero with a stderr message.
     `../checkmultisig-onchain.test.ts` over `../checkmultisig-onchain/vectors.json`.
   - `checkPreimage(preimage)` → `hash256(preimage) == sighash`
     byte-equal.
+  - A hex `txPreimage` arg is bound, every `extract*` builtin reads it,
+    `deserialize_state` refuses unless it carries `currentState`, and the
+    auto-injected continuation check is refused (F-0227). Not in the Zig SDK
+    yet. Each SDK's own tests replay `../../sdk-preimage/vectors.json`; the
+    drivers do not.
 
   Required input field: `sighash` (32-byte hex string). Drivers exit
   non-zero with stderr if it's missing or malformed.
