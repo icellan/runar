@@ -661,6 +661,8 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING (Zig compiler): a loop variable whose type is not an integer is refused,** as in the six other compilers:
   `for (bool i = 0; ...)` in `.runar.sol`, and the same in `.runar.ts`, `.runar.java`, `.runar.zig` and `.runar.move`.
   The Zig compiler ignored the type. It also ignored `int` and `long` in `.runar.java`; write `Bigint`.
+- The Zig compiler accepts `i8`, `i16`, `i32`, `i128`, `isize`, `comptime_int`, `Bigint` and `BigintBig` in `.runar.zig`,
+  as the six other compilers do. It knew only `i64`.
 - **BREAKING (`.runar.go`): a line cannot start with an operator, `(`, `[` or `.` that continues the line above.** Go
   ends the statement at the line break. For `b := a` with `- 1` below it, TypeScript, Rust, Ruby and Zig compiled `a - 1`
   and Go, Python and Java compiled `a`. `~a` is refused (Go spells it `^a`).

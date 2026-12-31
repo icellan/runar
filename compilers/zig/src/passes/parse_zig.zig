@@ -890,7 +890,9 @@ const Parser = struct {
                 _ = self.bump();
                 return .{ .primitive_type = .bigint };
             }
-            if (std.mem.eql(u8, self.current.text, "i64")) { _ = self.bump(); return .{ .primitive_type = .bigint }; }
+            for ([_][]const u8{ "i8", "i16", "i32", "i64", "i128", "isize", "comptime_int", "Bigint", "BigintBig" }) |t| {
+                if (std.mem.eql(u8, self.current.text, t)) { _ = self.bump(); return .{ .primitive_type = .bigint }; }
+            }
             if (std.mem.eql(u8, self.current.text, "bool")) { _ = self.bump(); return .{ .primitive_type = .boolean }; }
             if (std.mem.eql(u8, self.current.text, "runar")) {
                 _ = self.bump();

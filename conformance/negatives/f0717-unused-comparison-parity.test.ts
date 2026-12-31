@@ -183,12 +183,12 @@ const REFUSED_HELPER: Array<[want: string, name: string, src: string]> = [
 ];
 
 /** A loop variable whose declared type cannot hold its integer start. */
-const LOOPS: Array<[ext: string, loop: string, bad: string, good: string]> = [
-  ['ts', 'for (let i: TYPE = 0n; i < 2n; i++) { assert(a > 1n); }', 'boolean', 'bigint'],
-  ['sol', 'for (TYPE i = 0; i < 2; i++) { require(a > 1); }', 'bool', 'int'],
-  ['java', 'for (TYPE i = Bigint.of(0); i < 2; i++) { assertThat(a.gt(Bigint.of(1))); }', 'boolean', 'Bigint'],
-  ['zig', 'var i: TYPE = 0; while (i < 2) : (i += 1) { runar.assert(a > 1); }', 'bool', 'i64'],
-  ['move', 'let mut i: TYPE = 0; while (i < 2) { assert!(a > 1, 0); i = i + 1; }', 'bool', 'u64'],
+const LOOPS: Array<[ext: string, loop: string, bad: string, good: string[]]> = [
+  ['ts', 'for (let i: TYPE = 0n; i < 2n; i++) { assert(a > 1n); }', 'boolean', ['bigint']],
+  ['sol', 'for (TYPE i = 0; i < 2; i++) { require(a > 1); }', 'bool', ['int']],
+  ['java', 'for (TYPE i = Bigint.of(0); i < 2; i++) { assertThat(a.gt(Bigint.of(1))); }', 'boolean', ['Bigint']],
+  ['zig', 'var i: TYPE = 0; while (i < 2) : (i += 1) { runar.assert(a > 1); }', 'bool', ['i64', 'i8', 'i16', 'i32', 'i128', 'isize', 'comptime_int', 'Bigint', 'runar.Bigint']],
+  ['move', 'let mut i: TYPE = 0; while (i < 2) { assert!(a > 1, 0); i = i + 1; }', 'bool', ['u64']],
 ];
 
 /** A last expression is a return value; a call and `_ = name;` are statements. */
@@ -211,6 +211,8 @@ const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
   ['zig discard of a bare name', 'zig', CONTRACT.zig!('_ = a;'), '00a0'],
   ['go discard of a bare name', 'go', CONTRACT.go!('_ = a'), '767c00a077'],
   ['rs discard of a bare name', 'rs', CONTRACT.rs!('let _ = a;'), '767c00a077'],
+  ['zig signed types other than i64', 'zig', CONTRACT.zig!('const b: i32 = a; runar.assert(self.same(b) == self.k);')
+    .replace('k: i64,', 'k: runar.Readonly(i32),').replace(/\};\n$/, '    fn same(self: *const C, x: Bigint) isize { _ = self; return x; }\n};\n'), '76009d00a0'],
   ['ts local named _', 'ts', CONTRACT.ts!('const _ = a === this.k; assert(_);'), '76009d00a0'],
   ['ts call of a helper that returns a number', 'ts', withHelper('ts', 'this.same(a);',
     '  private same(x: bigint): bigint { assert(x > 1n); return x; }\n'), '767651a0697c00a077'],
@@ -272,8 +274,8 @@ describe('F-0717: an expression statement without an effect is refused', () => {
         return j.diag.includes("'bigint' is not assignable to type 'boolean'") ? 'refused' : `wrong diagnostic: ${j.diag.slice(0, 400)}`;
       })).toEqual(each(() => 'refused'));
     }, 900_000);
-    it(`.runar.${ext}: a loop variable of type ${good} compiles`, () => {
-      const path = write(ext, CONTRACT[ext]!(loop.replace('TYPE', good)));
+    for (const type of good) it(`.runar.${ext}: a loop variable of type ${type} compiles`, () => {
+      const path = write(ext, CONTRACT[ext]!(loop.replace('TYPE', type)));
       const hex = each((t) => compileHex(t, path));
       expect(hex).toEqual(each(() => hex.ts!));
       expect(hex.ts).toMatch(/^[0-9a-f]+$/);
