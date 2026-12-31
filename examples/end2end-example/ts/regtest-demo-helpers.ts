@@ -203,3 +203,18 @@ export function fundingOutputs(
   }
   return outputs;
 }
+
+/** Refuse to report success unless the node's outputs are exactly the planned ones. */
+export function requireOutputs(
+  what: string,
+  planned: readonly PlannedOutput[],
+  vout: ReadonlyArray<{ value: number; n: number; scriptPubKey: { hex: string } }>,
+): void {
+  const actual = [...vout]
+    .sort((a, b) => a.n - b.n)
+    .map((v) => `${Math.round(v.value * 1e8)}:${v.scriptPubKey.hex}`);
+  const want = planned.map((o) => `${o.satoshis}:${o.script}`);
+  if (actual.join() !== want.join()) {
+    throw new Error(`${what} outputs differ from the plan: planned [${want.join(', ')}], on chain [${actual.join(', ')}]`);
+  }
+}

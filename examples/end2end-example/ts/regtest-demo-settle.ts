@@ -42,6 +42,7 @@ import {
   mineBlocks,
   readPrice,
   requireConfirmed,
+  requireOutputs,
   signExactPrice,
 } from './regtest-demo-helpers.js';
 
@@ -908,6 +909,8 @@ async function main(): Promise<void> {
   const verifyTx = await rpc('getrawtransaction', [spendTxid, true]) as {
     vout: Array<{ value: number; n: number; scriptPubKey: { hex: string } }>;
   };
+
+  requireOutputs(isCancelPath ? 'Cancel TX' : 'Settle TX', spendOutputs, verifyTx.vout);
 
   for (const v of verifyTx.vout) {
     const who = v.scriptPubKey.hex === aliceP2PKH ? 'Alice' : v.scriptPubKey.hex === bobP2PKH ? 'Bob' : 'Unknown';

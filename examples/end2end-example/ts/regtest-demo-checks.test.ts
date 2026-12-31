@@ -31,3 +31,32 @@ describe('F-0574: funding outputs come from the looked-up UTXO values', () => {
     expect(read(demo)).toMatch(/fundingOutputs\(aliceUtxo\.satoshis, bobUtxo\.satoshis/);
   });
 });
+
+describe('F-1382: the spend on chain must match the planned outputs', () => {
+  const planned = [
+    { satoshis: 100, script: 'aa' },
+    { satoshis: 100, script: 'bb' },
+  ];
+  const vout = (n: number, value: number, hex: string) => ({ n, value, scriptPubKey: { hex } });
+  const good = [vout(0, 0.000001, 'aa'), vout(1, 0.000001, 'bb')];
+
+  it('accepts the planned outputs', () => {
+    expect(() => h.requireOutputs('Cancel TX', planned, good)).not.toThrow();
+  });
+
+  it.each([
+    ['a missing output', [good[0]!]],
+    ['an extra output', [...good, vout(2, 0.000001, 'aa')]],
+    ['a different amount', [good[0]!, vout(1, 0.000002, 'bb')]],
+    ['a different recipient', [good[0]!, vout(1, 0.000001, 'dd')]],
+  ])('rejects %s', (_name, actual) => {
+    expect(() => h.requireOutputs('Cancel TX', planned, actual)).toThrow(/Cancel TX outputs/);
+  });
+
+  it.each(DEMOS)('%s compares before reporting success', (demo) => {
+    const src = read(demo);
+    const at = src.indexOf('requireOutputs(');
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(src.indexOf('Demo complete!'));
+  });
+});
