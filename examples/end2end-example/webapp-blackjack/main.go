@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"context"
 	"embed"
 	"encoding/json"
@@ -117,6 +118,9 @@ type GameState struct {
 
 	Log       []LogEntry  `json:"log"`
 	LastAudit *AuditData  `json:"-"`
+	// AuditStatus says whether the round's audit reached the chain: empty
+	// before settlement, then "published" or "failed" (F-0512).
+	AuditStatus string `json:"auditStatus"`
 }
 
 // maxBodyBytes caps every request body: they carry a few short fields.
@@ -222,6 +226,7 @@ func stateResponse(game *GameState) map[string]any {
 	}
 
 	return map[string]any{
+		"auditStatus":    game.AuditStatus,
 		"phase":          game.Phase,
 		"numPlayers":     game.NumPlayers,
 		"round":          game.Round,
@@ -234,6 +239,57 @@ func stateResponse(game *GameState) map[string]any {
 		"deckCommitHash": commitHash(game),
 		"deckCommitTxid": game.CommitTxid,
 		"log":            game.Log,
+	}
+}
+
+// publishAudit records the round's audit and broadcasts it as an OP_RETURN. The
+// outcome is put in the game state and, on failure, in the log: the round stays
+// settled either way (F-0512).
+func publishAudit(game *GameState) {
+	game.LastAudit = buildAuditData(game)
+	game.AuditStatus = "failed"
+
+	err := errors.New("the house has no spendable output")
+	var auditTxid, auditTxHex string
+	var auditInput *UTXO
+	if len(game.HouseUTXOs) > 0 {
+		auditJSON, _ := json.Marshal(game.LastAudit)
+		auditInput, _ = takeFundingUTXO(game.HouseUTXOs, 0)
+		auditTxHex, err = buildOpReturnTx(game.House, auditInput, auditJSON)
+		if err == nil {
+			auditTxid, err = broadcastTx(auditTxHex)
+		}
+	}
+	if err != nil {
+		game.Log = append(game.Log, LogEntry{
+			Message: fmt.Sprintf("Round %d: audit data was NOT published on-chain: %v", game.Round, err),
+			Type:    "error",
+		})
+		return
+	}
+
+	game.AuditStatus = "published"
+	game.LastAudit.AuditTxid = auditTxid
+	game.Log = append(game.Log, LogEntry{
+		Message: fmt.Sprintf("Round %d: Audit data published", game.Round),
+		Txid:    auditTxid,
+		Type:    "commit",
+	})
+
+	// F-0220: the audit tx spends only auditInput; every other house output
+	// (settle payouts, extra funding) stays tracked. The change is read from
+	// the tx built above, so a failed lookup cannot drop the spent bankroll
+	// without replacing it.
+	changeUTXOs, _ := outputsPaying(auditTxHex, game.House.P2PKH)
+	game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, auditInput, changeUTXOs...)
+	game.House.Balance = sumUTXOs(game.HouseUTXOs)
+	game.HouseBal = game.House.Balance
+
+	if err := mine(1); err != nil {
+		game.Log = append(game.Log, LogEntry{
+			Message: fmt.Sprintf("Mine error: %v", err),
+			Type:    "error",
+		})
 	}
 }
 
@@ -314,6 +370,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 	game.Round = 0
 	game.Log = nil
 	game.LastAudit = nil
+	game.AuditStatus = ""
 
 	house, err := newWallet()
 	if err != nil {
@@ -916,40 +973,7 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	game.LastAudit = buildAuditData(game)
-
-	if len(game.HouseUTXOs) > 0 {
-		auditJSON, _ := json.Marshal(game.LastAudit)
-		auditInput, _ := takeFundingUTXO(game.HouseUTXOs, 0)
-		auditTxHex, err := buildOpReturnTx(game.House, auditInput, auditJSON)
-		if err == nil {
-			auditTxid, err := broadcastTx(auditTxHex)
-			if err == nil {
-				game.LastAudit.AuditTxid = auditTxid
-				game.Log = append(game.Log, LogEntry{
-					Message: fmt.Sprintf("Round %d: Audit data published", game.Round),
-					Txid:    auditTxid,
-					Type:    "commit",
-				})
-
-				// F-0220: the audit tx spends only auditInput; every other
-				// house output (settle payouts, extra funding) stays tracked.
-				// The change is read from the tx built above, so a failed
-				// lookup cannot drop the spent bankroll without replacing it.
-				changeUTXOs, _ := outputsPaying(auditTxHex, game.House.P2PKH)
-				game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, auditInput, changeUTXOs...)
-				game.House.Balance = sumUTXOs(game.HouseUTXOs)
-				game.HouseBal = game.House.Balance
-			}
-		}
-
-		if err := mine(1); err != nil {
-			game.Log = append(game.Log, LogEntry{
-				Message: fmt.Sprintf("Mine error: %v", err),
-				Type:    "error",
-			})
-		}
-	}
+	publishAudit(game)
 
 	game.Phase = "settlement"
 
