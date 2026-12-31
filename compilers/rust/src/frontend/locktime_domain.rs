@@ -637,16 +637,17 @@ fn expr_level(e: &Expression, names: &HashMap<String, u8>, hr: Option<&SourceRet
         // `h(...)` naming a private method is that helper too (F-0175), as the
         // ANF lowerer resolves it.
         Expression::CallExpr { callee, args, .. } => {
+            // The argument levels are computed once for both readings: computing
+            // them again for the builtin doubled the work per nesting level (#326).
+            let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, hr)).collect();
             if let (Some(name), Some(hr)) = (helper_call_name(callee, args), hr) {
-                let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, Some(hr))).collect();
                 if let Some(lv) = hr.ret(name, &levels) {
                     return lv;
                 }
             }
             // A builtin (identifier callee) derives from its arguments.
-            if matches!(callee.as_ref(), Expression::Identifier { .. }) {
-                let xs: Vec<&Expression> = args.iter().collect();
-                return any(&xs);
+            if matches!(callee.as_ref(), Expression::Identifier { .. }) && levels.iter().any(|l| *l != NONE) {
+                return DERIVED;
             }
             NONE
         }

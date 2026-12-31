@@ -685,18 +685,24 @@ func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int
 		// caller (inlined, `this.height()` IS its returned expression). A
 		// bare `h(...)` naming a private method is that helper too (F-0175),
 		// as the ANF lowerer resolves it.
+		// The argument levels are computed once for both readings: computing
+		// them again for the builtin doubled the work per nesting level (#326).
+		levels := make([]int, len(x.Args))
+		for i, a := range x.Args {
+			levels[i] = ltExprLevel(a, names, hr)
+		}
 		if name := ltHelperCallName(x); name != "" && hr != nil {
-			levels := make([]int, len(x.Args))
-			for i, a := range x.Args {
-				levels[i] = ltExprLevel(a, names, hr)
-			}
 			if lv, ok := hr(name, levels); ok {
 				return lv
 			}
 		}
 		// A builtin (identifier callee) derives from its arguments.
 		if _, ok := x.Callee.(Identifier); ok {
-			return anyOf(x.Args...)
+			for _, lv := range levels {
+				if lv != ltNone {
+					return ltDerived
+				}
+			}
 		}
 	}
 	return ltNone
