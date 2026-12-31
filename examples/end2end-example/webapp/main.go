@@ -899,6 +899,13 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maxConcurrentCompiles bounds the compiler goroutines alive at once. A compile
+// cannot be cancelled, so a slot is freed when the compile returns, not when its
+// request gives up (F-0865). This limits how many run, not what each one costs.
+const maxConcurrentCompiles = 2
+
+var compileSlots = make(chan struct{}, maxConcurrentCompiles)
+
 // compileSourceFn is the compile entry point used by handleCompile. It is a
 // variable so tests can substitute a stub.
 var compileSourceFn = compileSource
@@ -965,8 +972,15 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		diags     []frontend.Diagnostic
 		err       error
 	}
+	select {
+	case compileSlots <- struct{}{}:
+	default:
+		jsonError(w, "too many compiles in progress, try again shortly", http.StatusServiceUnavailable)
+		return
+	}
 	resultCh := make(chan compileResult, 1)
 	go func() {
+		defer func() { <-compileSlots }()
 		// F-0725: net/http recovers a panic only on the handler goroutine, so
 		// one unrecovered here would end the process and with it every
 		// visitor's in-memory keys. Answer this request with an error instead.
