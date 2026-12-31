@@ -135,6 +135,15 @@ const REFUSED_VALUE: Array<[ext: string, stmt: string]> = [
   ['java', 'a;'], ['java', '!within(a, Bigint.of(1), Bigint.of(5));'], ['java', 'a.plus(this.k);'],
 ];
 
+/** A loop variable whose declared type cannot hold its integer start. */
+const LOOPS: Array<[ext: string, loop: string, bad: string, good: string]> = [
+  ['ts', 'for (let i: TYPE = 0n; i < 2n; i++) { assert(a > 1n); }', 'boolean', 'bigint'],
+  ['sol', 'for (TYPE i = 0; i < 2; i++) { require(a > 1); }', 'bool', 'int'],
+  ['java', 'for (TYPE i = Bigint.of(0); i < 2; i++) { assertThat(a.gt(Bigint.of(1))); }', 'boolean', 'Bigint'],
+  ['zig', 'var i: TYPE = 0; while (i < 2) : (i += 1) { runar.assert(a > 1); }', 'bool', 'i64'],
+  ['move', 'let mut i: TYPE = 0; while (i < 2) { assert!(a > 1, 0); i = i + 1; }', 'bool', 'u64'],
+];
+
 /** A last expression is a return value; a call and `_ = name;` are statements. */
 const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
   ['rs helper ending in a comparison', 'rs', CONTRACT.rs!('assert!(self.same(a));')
@@ -189,6 +198,23 @@ describe('F-0717: an expression statement without an effect is refused', () => {
     it(`control: the .runar.${ext} contract compiles without the statement`, () => {
       const path = write(ext, CONTRACT[ext]!(''));
       expect(each((t) => compileHex(t, path))).toEqual(each(() => '00a0'));
+    }, 900_000);
+  }
+
+  for (const [ext, loop, bad, good] of LOOPS) {
+    it(`.runar.${ext}: a loop variable of type ${bad}`, () => {
+      const path = write(ext, CONTRACT[ext]!(loop.replace('TYPE', bad)));
+      expect(each((t) => {
+        const j = judge(t, path);
+        if (j.verdict !== 'rejected') return `ACCEPTED: ${compileHex(t, path)}`;
+        return j.diag.includes("'bigint' is not assignable to type 'boolean'") ? 'refused' : `wrong diagnostic: ${j.diag.slice(0, 400)}`;
+      })).toEqual(each(() => 'refused'));
+    }, 900_000);
+    it(`.runar.${ext}: a loop variable of type ${good} compiles`, () => {
+      const path = write(ext, CONTRACT[ext]!(loop.replace('TYPE', good)));
+      const hex = each((t) => compileHex(t, path));
+      expect(hex).toEqual(each(() => hex.ts!));
+      expect(hex.ts).toMatch(/^[0-9a-f]+$/);
     }, 900_000);
   }
 

@@ -1468,9 +1468,11 @@ const Parser = struct {
                     const last = &stmts.items[stmts.items.len - 1];
                     var decl_name: ?[]const u8 = null;
                     var decl_value: ?Expression = null;
+                    var decl_type: ?types.RunarType = null;
+                    var decl_type_name: []const u8 = "";
                     switch (last.*) {
-                        .let_decl => |ld| { decl_name = ld.name; decl_value = ld.value; },
-                        .const_decl => |cd| { decl_name = cd.name; decl_value = cd.value; },
+                        .let_decl => |ld| { decl_name = ld.name; decl_value = ld.value; decl_type = ld.type_info; decl_type_name = ld.type_name; },
+                        .const_decl => |cd| { decl_name = cd.name; decl_value = cd.value; decl_type = cd.type_info; decl_type_name = cd.type_name; },
                         else => {},
                     }
                     if (decl_name) |dn| {
@@ -1490,6 +1492,8 @@ const Parser = struct {
                             var merged = s.for_stmt;
                             merged.init_value = init_val;
                             merged.init_is_const = init_const;
+                            merged.var_type = decl_type;
+                            merged.var_type_name = decl_type_name;
                             stmts.append(self.allocator, .{ .for_stmt = merged }) catch {};
                             folded = true;
                         }

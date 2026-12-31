@@ -1616,6 +1616,8 @@ const Parser = struct {
         // For now, parse C-style for loops: for (Type i = 0; i < N; i++)
         // Extract: var_name, init_value, bound
         var var_name: []const u8 = "_i";
+        var var_type: ?RunarType = null;
+        var var_type_name: []const u8 = "";
         var init_value: i64 = 0;
         // N-137: a start that is not a compile-time literal cannot be unrolled.
         var init_is_const: bool = true;
@@ -1640,7 +1642,8 @@ const Parser = struct {
         // Initializer: Type varname = expr
         if (self.current.kind == .ident and self.isTypeStart()) {
             // Solidity style: int i = 0
-            _ = self.bump(); // skip type
+            var_type_name = self.bump().text;
+            var_type = resolveSolType(var_type_name);
             if (self.current.kind == .ident) {
                 const decl_loc = self.currentSourceLoc();
                 var_name = self.bump().text;
@@ -1728,7 +1731,7 @@ const Parser = struct {
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
+        return .{ .for_stmt = .{ .var_name = var_name, .var_type = var_type, .var_type_name = var_type_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {

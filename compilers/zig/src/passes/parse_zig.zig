@@ -1192,6 +1192,8 @@ const Parser = struct {
                         // test it.
                         if (!std.mem.eql(u8, merged.var_name, ld.name)) merged.cond_tests_iter = false;
                         merged.var_name = ld.name;
+                        merged.var_type = ld.type_info;
+                        merged.var_type_name = ld.type_name;
                         stmts.append(self.allocator, .{ .for_stmt = merged }) catch {};
                         continue;
                     }

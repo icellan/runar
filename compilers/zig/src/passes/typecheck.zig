@@ -2034,6 +2034,14 @@ const TypeChecker = struct {
                     freeAliasMap(self.allocator, &aliases_before_loop);
                     return;
                 };
+                // F-0717: `for (bool i = 0; ...)`; the parsers used to drop the type.
+                if (for_s.var_type) |declared| {
+                    if (declared == .unknown) {
+                        self.addUnknownAnnotationError(.bigint, for_s.var_type_name);
+                    } else if (!isSubtype(.bigint, declared)) {
+                        self.addUnknownAnnotationError(.bigint, types.runarTypeToString(declared));
+                    }
+                }
                 env.define(for_s.var_name, .bigint);
                 // N-061 / R-065: the update clause used to be skipped entirely
                 // here (and discarded outright by the parsers), so

@@ -1980,6 +1980,8 @@ const Parser = struct {
         // For now, parse C-style for loops: for (let i = 0; i < N; i++)
         // Extract: var_name, init_value, bound
         var var_name: []const u8 = "_i";
+        var var_type: ?RunarType = null;
+        var var_type_name: []const u8 = "";
         var init_value: i64 = 0;
         // N-137: the START's counterpart to `bound_is_const` below.
         var init_is_const: bool = true;
@@ -2014,7 +2016,9 @@ const Parser = struct {
                 var_name = self.bump().text;
                 if (self.current.kind == .colon) {
                     _ = self.bump();
-                    _ = self.parseTypeAnnotation();
+                    const tn = self.parseTypeAnnotation();
+                    var_type = typeNodeToRunarType(tn);
+                    var_type_name = types.typeNodeName(tn);
                 }
                 // F-0260: a for-initializer without `= start` is refused with
                 // the TS reference's text; it used to unroll from 0 silently.
@@ -2149,7 +2153,7 @@ const Parser = struct {
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op, .var_declared_const = init_is_const_decl } };
+        return .{ .for_stmt = .{ .var_name = var_name, .var_type = var_type, .var_type_name = var_type_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op, .var_declared_const = init_is_const_decl } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
