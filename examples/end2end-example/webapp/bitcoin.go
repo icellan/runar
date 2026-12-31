@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"sync/atomic"
+	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	crypto "github.com/bsv-blockchain/go-sdk/primitives/hash"
@@ -67,6 +69,11 @@ type rpcError struct {
 // reply, where the request's effect is unknown (F-0100).
 func (e *rpcError) Error() string { return fmt.Sprintf("%s (code %d)", e.Message, e.Code) }
 
+// rpcTimeout bounds one node call, body read included (F-1383). The handlers
+// call the node while holding the game lock. A call that times out is one whose
+// effect is unknown, which the broadcast paths already handle (F-0100).
+var rpcTimeout = 30 * time.Second
+
 func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 	if params == nil {
 		params = []interface{}{}
@@ -93,7 +100,10 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 		return nil, fmt.Errorf("RPC %s: encode request: %w", method, err)
 	}
 
-	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("RPC %s: invalid RPC_URL %q: %w", method, endpoint, err)
 	}
