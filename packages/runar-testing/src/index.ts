@@ -30,6 +30,8 @@ export {
   arbGeneratedContract,
   arbGeneratedStatefulContract,
   renderTypeScript,
+  renderSolidity,
+  renderMove,
   renderGo,
   renderRust,
   renderPython,

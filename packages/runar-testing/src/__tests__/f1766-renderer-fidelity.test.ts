@@ -111,15 +111,15 @@ describe.each([
   });
 });
 
-// The Go, Rust and Zig surface syntaxes have no conditional expression their
+// The Go, Rust, Zig and Move surface syntaxes have no conditional expression their
 // Rúnar frontends accept, so those renderers must refuse instead of emitting
 // source that cannot parse.
 describe('F-1766 renderer fidelity: ternary', () => {
-  it.each(['py', 'rb', 'java'] as const)('%s compiles to the TypeScript script', (format) => {
+  it.each(['py', 'rb', 'java', 'sol'] as const)('%s compiles to the TypeScript script', (format) => {
     expect(build(ternaries, format)).toEqual(build(ternaries, 'ts'));
   });
 
-  it.each(['go', 'rs', 'zig'] as const)('%s refuses', (format) => {
+  it.each(['go', 'rs', 'zig', 'move'] as const)('%s refuses', (format) => {
     expect(() => RENDERERS[format](ternaries)).toThrow(/ternary/);
   });
 });

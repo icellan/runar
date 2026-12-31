@@ -1295,13 +1295,172 @@ export function renderJava(contract: GeneratedContract): string {
 }
 
 // ---------------------------------------------------------------------------
+// Solidity-like (.runar.sol) and Move-style (.runar.move) renderers
+// ---------------------------------------------------------------------------
+//
+// Neither declares a constructor: both frontends synthesise one over the
+// uninitialized properties in declaration order, which is what the other
+// renderers spell out. The two share their operator and literal syntax.
+
+function braceExpr(expr: Expr, self: string, format: '.runar.sol' | '.runar.move'): string {
+  const e = (x: Expr): string => braceExpr(x, self, format);
+  switch (expr.kind) {
+    case 'bigint_literal': return String(expr.value);
+    case 'bool_literal': return String(expr.value);
+    case 'bytestring_literal': return `0x${expr.hex}`;
+    case 'var_ref': return expr.name;
+    case 'property_ref': return `${self}.${expr.name}`;
+    case 'binary': {
+      const op = expr.op === '===' ? '==' : expr.op === '!==' ? '!=' : expr.op;
+      return `(${e(expr.left)} ${op} ${e(expr.right)})`;
+    }
+    case 'unary': return `${expr.op}(${e(expr.operand)})`;
+    case 'call': return `${expr.fn}(${expr.args.map(e).join(', ')})`;
+    case 'ternary':
+      if (format === '.runar.move') return noTernary(format);
+      return `(${e(expr.condition)} ? ${e(expr.consequent)} : ${e(expr.alternate)})`;
+  }
+}
+
+function solType(t: RuinarType): string {
+  switch (t) {
+    case 'bigint': return 'int';
+    case 'boolean': return 'bool';
+    default: return t;
+  }
+}
+
+function solStmt(stmt: Stmt, indent: string): string {
+  const e = (x: Expr): string => braceExpr(x, 'this', '.runar.sol');
+  const block = (body: Stmt[]): string[] => body.map((s) => solStmt(s, indent + '    '));
+  switch (stmt.kind) {
+    case 'var_decl': return `${indent}${solType(stmt.type)} ${stmt.name} = ${e(stmt.value)};`;
+    case 'assert': return `${indent}require(${e(stmt.condition)});`;
+    case 'assign':
+      return `${indent}${stmt.isProperty ? 'this.' : ''}${stmt.target} = ${e(stmt.value)};`;
+    case 'if': {
+      const lines = [`${indent}if (${e(stmt.condition)}) {`, ...block(stmt.then)];
+      if (stmt.else_ && stmt.else_.length > 0) lines.push(`${indent}} else {`, ...block(stmt.else_));
+      lines.push(`${indent}}`);
+      return lines.join('\n');
+    }
+    case 'for': {
+      requireNativeLoopForm(stmt);
+      const i = stmt.iterVar;
+      return [`${indent}for (int ${i} = ${stmt.start}; ${i} < ${stmt.bound}; ${i}++) {`, ...block(stmt.body), `${indent}}`].join('\n');
+    }
+    case 'add_output':
+      return `${indent}this.addOutput(${[String(stmt.satoshis), ...stmt.values.map(e)].join(', ')});`;
+    case 'add_raw_output': return `${indent}this.addRawOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'add_data_output': return `${indent}this.addDataOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'method_call': return `${indent}this.${stmt.name}(${stmt.args.map(e).join(', ')});`;
+    case 'raw_script': return `${indent}asm(0x${stmt.body}, ${stmt.inArity}, ${stmt.outArity});`;
+    case 'expr': return `${indent}${e(stmt.expr)};`;
+  }
+}
+
+export function renderSolidity(contract: GeneratedContract): string {
+  const lines: string[] = ['pragma runar ^0.1.0;', ''];
+  lines.push(`contract ${contract.name} is ${contract.parentClass} {`);
+  for (const prop of contract.properties) {
+    const ro = prop.readonly ? 'immutable ' : '';
+    const init = prop.initializer ? ` = ${braceExpr(prop.initializer, 'this', '.runar.sol')}` : '';
+    lines.push(`    ${solType(prop.type)} ${ro}${prop.name}${init};`);
+  }
+  for (const method of contract.methods) {
+    lines.push('');
+    const params = method.params.map((p) => `${solType(p.type)} ${p.name}`).join(', ');
+    lines.push(`    function ${method.name}(${params}) ${method.visibility} {`);
+    for (const stmt of method.body) lines.push(solStmt(stmt, '        '));
+    lines.push('    }');
+  }
+  lines.push('}');
+  return lines.join('\n');
+}
+
+function moveType(t: RuinarType): string {
+  switch (t) {
+    case 'bigint': return 'Int';
+    case 'boolean': return 'Bool';
+    default: return t;
+  }
+}
+
+function moveStmt(stmt: Stmt, indent: string): string {
+  const e = (x: Expr): string => braceExpr(x, 'contract', '.runar.move');
+  const block = (body: Stmt[]): string[] => body.map((s) => moveStmt(s, indent + '    '));
+  switch (stmt.kind) {
+    case 'var_decl': {
+      const mut = stmt.mutable ? 'mut ' : '';
+      return `${indent}let ${mut}${stmt.name}: ${moveType(stmt.type)} = ${e(stmt.value)};`;
+    }
+    case 'assert': return `${indent}assert!(${e(stmt.condition)}, 0);`;
+    case 'assign':
+      return `${indent}${stmt.isProperty ? 'contract.' : ''}${stmt.target} = ${e(stmt.value)};`;
+    case 'if': {
+      const lines = [`${indent}if (${e(stmt.condition)}) {`, ...block(stmt.then)];
+      if (stmt.else_ && stmt.else_.length > 0) lines.push(`${indent}} else {`, ...block(stmt.else_));
+      lines.push(`${indent}};`);
+      return lines.join('\n');
+    }
+    case 'for': {
+      // The frontend folds an adjacent `let` + `while` pair into one bounded loop.
+      requireNativeLoopForm(stmt);
+      const i = stmt.iterVar;
+      return [
+        `${indent}let mut ${i}: Int = ${stmt.start};`,
+        `${indent}while (${i} < ${stmt.bound}) {`,
+        ...block(stmt.body),
+        `${indent}    ${i} = ${i} + 1;`,
+        `${indent}};`,
+      ].join('\n');
+    }
+    case 'add_output':
+      return `${indent}contract.addOutput(${[String(stmt.satoshis), ...stmt.values.map(e)].join(', ')});`;
+    case 'add_raw_output': return `${indent}contract.addRawOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'add_data_output': return `${indent}contract.addDataOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'method_call': return `${indent}${stmt.name}(${['contract', ...stmt.args.map(e)].join(', ')});`;
+    case 'raw_script': return `${indent}asm(0x${stmt.body}, ${stmt.inArity}, ${stmt.outArity});`;
+    case 'expr': return `${indent}${e(stmt.expr)};`;
+  }
+}
+
+export function renderMove(contract: GeneratedContract): string {
+  const stateful = contract.parentClass === 'StatefulSmartContract';
+  const unsafe = contract.parentClass === 'UnsafeSmartContract' ? 'unsafe ' : '';
+  const lines: string[] = [`${unsafe}module ${contract.name} {`];
+  // `resource struct` is what makes a Move module stateful; a stateless
+  // contract must be a plain `struct`.
+  lines.push(`    ${stateful ? 'resource ' : ''}struct ${contract.name} {`);
+  for (const prop of contract.properties) {
+    const ref = prop.readonly ? '' : '&mut ';
+    const init = prop.initializer ? ` = ${braceExpr(prop.initializer, 'contract', '.runar.move')}` : '';
+    lines.push(`        ${prop.name}: ${ref}${moveType(prop.type)}${init},`);
+  }
+  lines.push('    }');
+  for (const method of contract.methods) {
+    lines.push('');
+    const receiver = `contract: &${stateful && method.mutatesState ? 'mut ' : ''}${contract.name}`;
+    const params = [receiver, ...method.params.map((p) => `${p.name}: ${moveType(p.type)}`)].join(', ');
+    const pub = method.visibility === 'public' ? 'public ' : '';
+    lines.push(`    ${pub}fun ${method.name}(${params}) {`);
+    for (const stmt of method.body) lines.push(moveStmt(stmt, '        '));
+    lines.push('    }');
+  }
+  lines.push('}');
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // Format registry
 // ---------------------------------------------------------------------------
 
-export type RenderFormat = 'ts' | 'go' | 'rs' | 'py' | 'zig' | 'rb' | 'java';
+export type RenderFormat = 'ts' | 'sol' | 'move' | 'go' | 'rs' | 'py' | 'zig' | 'rb' | 'java';
 
 export const RENDERERS: Record<RenderFormat, (contract: GeneratedContract) => string> = {
   ts: renderTypeScript,
+  sol: renderSolidity,
+  move: renderMove,
   go: renderGo,
   rs: renderRust,
   py: renderPython,
@@ -1312,6 +1471,8 @@ export const RENDERERS: Record<RenderFormat, (contract: GeneratedContract) => st
 
 export const FORMAT_EXTENSIONS: Record<RenderFormat, string> = {
   ts: '.runar.ts',
+  sol: '.runar.sol',
+  move: '.runar.move',
   go: '.runar.go',
   rs: '.runar.rs',
   py: '.runar.py',
