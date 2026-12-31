@@ -1674,6 +1674,9 @@ class _ZigParser:
                         f"{self._file}:{tok.line}:{tok.col}: "
                         "the divisor of @mod must not contain a call or another @mod: assign it to a const first"
                     )
+                    # The divisor is not repeated: refused @mods nested in it
+                    # would grow the tree exponentially.
+                    return BinaryExpr(op="%", left=left, right=right)
                 self._call_count += 1
                 inner = BinaryExpr(op="%", left=left, right=copy.deepcopy(right))
                 total = BinaryExpr(op="+", left=inner, right=copy.deepcopy(right))

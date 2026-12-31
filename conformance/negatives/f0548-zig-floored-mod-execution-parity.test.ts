@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,8 +16,8 @@ import { buildSourceTiers, compileHex, type Tier } from './tier-harness.js';
  * and off; and on @bsv/sdk Spend that script accepts exactly the result Zig
  * 0.16.0 prints for `@mod(a, b)` with i64 operands (`ROWS`), refuses the
  * truncated one where the two differ, and fails for `b = 0`.
- * Does not prove: a divisor that contains a call or another `@mod`, which is
- * refused (parser-refusal-cases.json).
+ * Also proves: nested `@mod`s do not blow up the compiler, in the divisor
+ * (refused) or in the dividend.
  */
 
 /** [a, b, @mod(a, b)], printed by a Zig 0.16.0 program with runtime operands. */
@@ -112,4 +113,25 @@ describe('F-0548: .runar.zig @mod is floored', () => {
       }, 900_000);
     }
   }
+
+  // A copied divisor triples the tree per level, so a refused one must not be
+  // copied: 3^60 nodes would hang the compiler or exhaust its memory.
+  it('refuses 60 @mods nested in the divisor within 10 seconds per tier', () => {
+    const nested = (depth: number): string => (depth === 0 ? 'b' : `@mod(a, ${nested(depth - 1)})`);
+    const path = join(dir, 'Divisor.runar.zig');
+    writeFileSync(path, source(nested(60)));
+    for (const tier of TIERS) {
+      const p = spawnSync(tier.cmd!, [...tier.prefix, ...tier.argsFor(path)], { cwd: tier.cwd, encoding: 'utf8', timeout: 10_000 });
+      expect(p.error, tier.id).toBeUndefined();
+      expect(p.status, tier.id).not.toBe(0);
+      expect(p.stdout + p.stderr, tier.id).toContain('the divisor of @mod must not contain a call or another @mod');
+    }
+  }, 900_000);
+
+  it('grows by the same number of bytes for each @mod nested in the dividend', () => {
+    const nested = (depth: number): string => (depth === 0 ? 'a' : `@mod(${nested(depth - 1)}, b)`);
+    const size = (depth: number): number => script(TIERS, source(nested(depth))).length;
+    const [at10, at20, at30] = [size(10), size(20), size(30)];
+    expect(at30 - at20).toBe(at20 - at10);
+  }, 900_000);
 });

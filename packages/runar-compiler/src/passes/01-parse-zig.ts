@@ -1290,6 +1290,8 @@ class ZigParser extends ParserCore<ZigToken> {
         // dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
         if (this.callCount++ !== callsBefore) {
           this.errors.push(makeDiagnostic(ZIG_MOD_DIVISOR, 'error', { file: this.file, line: token.line, column: token.column }));
+          // The divisor is not repeated: refused @mods nested in it would grow the tree exponentially.
+          return { kind: 'binary_expr', op: '%', left, right };
         }
         const rem = (l: Expression): Expression => ({ kind: 'binary_expr', op: '%', left: l, right: structuredClone(right) });
         return rem({ kind: 'binary_expr', op: '+', left: rem(left), right });

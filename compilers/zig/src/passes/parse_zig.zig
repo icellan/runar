@@ -1933,7 +1933,12 @@ const Parser = struct {
                     // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD
                     // that of the dividend. ((a % b) + b) % b is @mod(a, b)
                     // for either sign of b.
-                    if (self.call_count != calls_before) self.addError("the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                    if (self.call_count != calls_before) {
+                        self.addError("the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                        // The divisor is not repeated: refused @mods nested in
+                        // it would grow the tree exponentially.
+                        break :blk self.makeBinOp(.mod, left, right);
+                    }
                     self.call_count += 1;
                     const inner = self.makeBinOp(.mod, left, right) orelse break :blk null;
                     const sum = self.makeBinOp(.add, inner, right) orelse break :blk null;

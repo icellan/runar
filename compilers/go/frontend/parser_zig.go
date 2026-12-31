@@ -1892,6 +1892,9 @@ func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression
 		// dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
 		if p.callCount != callsBefore {
 			p.addError(fmt.Sprintf("line %d: the divisor of @mod must not contain a call or another @mod: assign it to a const first", tokLine))
+			// The divisor is not repeated: refused @mods nested in it would
+			// grow the tree exponentially.
+			return BinaryExpr{Op: "%", Left: left, Right: right}
 		}
 		p.callCount++
 		sum := BinaryExpr{Op: "+", Left: BinaryExpr{Op: "%", Left: left, Right: right}, Right: right}

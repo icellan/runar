@@ -1606,6 +1606,9 @@ public final class ZigParser {
                     if (callCount != callsBefore) {
                         errors.add(file + ":" + tok.line + ":" + tok.col
                             + ": the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                        // The divisor is not repeated: refused @mods nested in it would
+                        // grow the tree exponentially.
+                        return new BinaryExpr(Expression.BinaryOp.MOD, left, right);
                     }
                     callCount++;
                     Expression sum = new BinaryExpr(Expression.BinaryOp.ADD,

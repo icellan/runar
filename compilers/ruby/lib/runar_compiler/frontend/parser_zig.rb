@@ -1662,7 +1662,12 @@ module RunarCompiler
 
             # F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of
             # the dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
-            add_error("the divisor of @mod must not contain a call or another @mod: assign it to a const first") if @call_count != calls_before
+            if @call_count != calls_before
+              add_error("the divisor of @mod must not contain a call or another @mod: assign it to a const first")
+              # The divisor is not repeated: refused @mods nested in it would
+              # grow the tree exponentially.
+              return BinaryExpr.new(op: "%", left: left, right: right)
+            end
             @call_count += 1
             copy = -> { Marshal.load(Marshal.dump(right)) }
             inner = BinaryExpr.new(op: "%", left: left, right: copy.call)

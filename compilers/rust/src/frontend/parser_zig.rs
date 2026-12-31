@@ -2333,6 +2333,9 @@ impl<'a> ZigParser<'a> {
                 // sign of b.
                 if self.call_count != calls_before {
                     self.errors.push("the divisor of @mod must not contain a call or another @mod: assign it to a const first".to_string());
+                    // The divisor is not repeated: refused @mods nested in it
+                    // would grow the tree exponentially.
+                    return binary(BinaryOp::Mod, left, right);
                 }
                 self.call_count += 1;
                 let sum = binary(BinaryOp::Add, binary(BinaryOp::Mod, left, right.clone()), right.clone());
