@@ -73,6 +73,15 @@ fn test_settle_forged_oracle_sig_rejected() {
     new_price_bet().settle(60000, &forged_sig, &pad, &alice_sig, &bob_sig);
 }
 
+/// F-1286: a genuine attestation of another price must not settle this one.
+#[test]
+#[should_panic(expected = "verify_rabin_sig")]
+fn test_settle_genuine_attestation_of_another_price_rejected() {
+    let (rabin_sig, pad) = sign_price(70000);
+    let alice_sig = ALICE.sign_test_message();
+    new_price_bet().settle(60000, &rabin_sig, &pad, &alice_sig, &alice_sig);
+}
+
 #[test]
 fn test_cancel() {
     let alice_sig = ALICE.sign_test_message();
