@@ -72,6 +72,13 @@ keeps the script it was created with. This list is not complete.
   Python: the P-256 and P-384 verifiers are false for a public key with x >= p.
   Java: `new Point(0, 0)` and `ecMakePoint(0, 0)` are the point at infinity, as the
   script's 64 zero bytes are.
+- **F-1197 (Python): every builtin the compiler accepts has a native definition.**
+  New in `runar`: `p256_*` and `p384_*` `add`, `mul`, `mul_gen`, `negate`,
+  `on_curve` and `encode_compressed`; `split`, `left`, `right`, `to_byte_string`,
+  `build_change_output` and `exit`; `extract_hash_sequence`,
+  `extract_input_index`, `extract_outputs` and `extract_sig_hash_type`. A contract
+  that used one of them failed at import under pytest. The `bn254G1*` builtins stay
+  Go only.
 
 ### Examples and preimage-binding suite (F-0851, F-0950)
 

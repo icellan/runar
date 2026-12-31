@@ -11,6 +11,8 @@ Coordinates are 48 bytes each (384 bits).
 import hashlib
 import secrets
 
+from runar._nist_point import PointOps
+
 # P-384 curve parameters (NIST FIPS 186-4)
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF
 _N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973
@@ -141,3 +143,13 @@ def p384_sign(msg: bytes, sk: int) -> bytes:
             continue
         sig = r.to_bytes(48, 'big') + s.to_bytes(48, 'big')
         return sig
+
+
+# The point builtins (p384Add, p384Mul, ...) a contract calls.
+_OPS = PointOps("p384", 48, _P, _B, (_GX, _GY), _point_add, _point_mul)
+p384_add = _OPS.add
+p384_mul = _OPS.mul
+p384_mul_gen = _OPS.mul_gen
+p384_negate = _OPS.negate
+p384_on_curve = _OPS.on_curve
+p384_encode_compressed = _OPS.encode_compressed

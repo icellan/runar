@@ -25,6 +25,12 @@ def assert_(condition: bool) -> None:
         raise AssertionError("runar: assertion failed")
 
 
+def exit(condition: bool) -> None:
+    """The ``exit`` builtin, another spelling of :func:`assert_`. It shadows
+    Python's own ``exit`` in a contract that imports it."""
+    assert_(condition)
+
+
 # -- Real ECDSA Verification ------------------------------------------------
 
 def check_sig(sig, pk) -> bool:
@@ -650,6 +656,25 @@ def extract_script_code(preimage: bytes) -> bytes:
         return preimage[104:-52]
     return b''
 
+def extract_hash_sequence(preimage: bytes) -> bytes:
+    """hashSequence, or hash256 of one 0xfffffffe nSequence (the value
+    :func:`extract_sequence` returns) for a short preimage."""
+    if len(preimage) >= 68:
+        return preimage[36:68]
+    return hash256(b'\xfe\xff\xff\xff')
+
+def extract_input_index(preimage: bytes) -> int:
+    """The prevout output index: the last 4 bytes of :func:`extract_outpoint`."""
+    return int.from_bytes(extract_outpoint(preimage)[32:], 'little')
+
+def extract_outputs(preimage) -> bytes:
+    """Alias for :func:`extract_output_hash`."""
+    return extract_output_hash(preimage)
+
+def extract_sig_hash_type(preimage: bytes) -> int:
+    """Returns 0x41 (ALL|FORKID) in test mode."""
+    return 0x41
+
 
 # -- Intent sub-covenant intrinsics (BSVM Phase 13) --------------------------
 # Test-mode stubs for the cross-covenant witness-bridge intrinsics. The
@@ -902,6 +927,38 @@ def substr(data, start: int, length: int) -> bytes:
             f'substr: start {start}, length {length} is outside a {len(b)}-byte value'
         )
     return b[start:start + length]
+
+def _split_position(data, position: int, name: str) -> tuple[bytes, int]:
+    """The operands of OP_SPLIT, which aborts on a position outside the value.
+    A Python slice clamps instead."""
+    b = _as_bytes(data)
+    if not 0 <= position <= len(b):
+        raise ValueError(f'{name}: position {position} is outside a {len(b)}-byte value')
+    return b, position
+
+def split(data, index: int) -> bytes:
+    """The bytes of ``data`` from ``index`` on. The language has no tuples, so
+    ``split`` returns the right half only (OP_SPLIT OP_NIP)."""
+    b, n = _split_position(data, index, 'split')
+    return b[n:]
+
+def left(data, length: int) -> bytes:
+    """The first ``length`` bytes of ``data``."""
+    b, n = _split_position(data, length, 'left')
+    return b[:n]
+
+def right(data, length: int) -> bytes:
+    """The last ``length`` bytes of ``data``."""
+    b, n = _split_position(data, length, 'right')
+    return b[len(b) - n:]
+
+def to_byte_string(data) -> bytes:
+    """Identity: a ByteString is ``bytes`` in Python."""
+    return _as_bytes(data)
+
+def build_change_output(pubkey_hash, amount: int) -> bytes:
+    """A serialized P2PKH output: amount (8 bytes), script length, script."""
+    return num2bin(amount, 8) + b'\x19\x76\xa9\x14' + _as_bytes(pubkey_hash) + b'\x88\xac'
 
 def reverse_bytes(data) -> bytes:
     b = _as_bytes(data)

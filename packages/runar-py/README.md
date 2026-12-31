@@ -1060,6 +1060,10 @@ NUM2BIN / BIN2NUM equivalents — fixed-width LE sign-magnitude bytes.
 
 The minimal script-number encoding of `v` (`0` is `b''`), and its inverse (same as `bin2num`).
 
+#### `p256_add(a, b)` / `p256_mul(p, k)` / `p256_mul_gen(k)` / `p256_negate(p)` / `p256_on_curve(p)` / `p256_encode_compressed(p)`, and the same for `p384_`
+
+The NIST point builtins, over `x || y` points (64 bytes for P-256, 96 for P-384). They raise `ValueError` where the compiled script aborts; `*_on_curve` returns `False` instead.
+
 #### `p256_keygen() -> P256KeyPair` / `p256_sign(msg: bytes, sk: int) -> bytes`
 
 Real NIST P-256 key generation and signing: pass the message and the key pair's secret scalar (`p256_sign(msg, key_pair.sk)`). The message is hashed with SHA-256 and the signature is `r[32] || s[32]`.
@@ -1115,6 +1119,10 @@ Integer square root.
 #### `StatefulSmartContract`
 
 Base class for stateful contracts. Provides `add_output(satoshis, *values)`, `add_raw_output(satoshis, script_bytes)`, `add_data_output(satoshis, script_bytes)`, and `reset_outputs()`. Source: [runar/base.py](runar/base.py).
+
+#### `split(data, index)` / `left(data, length)` / `right(data, length)`
+
+The bytes from `index` on, the first `length` bytes, the last `length` bytes. They raise `ValueError` for a position outside the value, where `OP_SPLIT` aborts.
 
 #### `substr(data: bytes, start: int, length: int) -> bytes`
 
