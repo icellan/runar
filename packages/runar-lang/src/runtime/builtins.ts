@@ -802,6 +802,10 @@ export function kbFieldInv(a: bigint): bigint {
 
 // ---------------------------------------------------------------------------
 // Merkle proof verification
+//
+// These throw where the compiler or the compiled script refuses: a depth outside
+// 1..64, an index outside [0, 2^depth), or a proof that is not 32 * depth bytes
+// (F-0896). The script does not check the leaf length, so neither do these.
 // ---------------------------------------------------------------------------
 
 export function merkleRootSha256(
@@ -810,7 +814,7 @@ export function merkleRootSha256(
   index: bigint,
   depth: bigint,
 ): ByteString {
-  return merkleRootImpl(leaf, proof, index, Number(depth), (data) =>
+  return merkleRootImpl('merkleRootSha256', leaf, proof, index, depth, (data) =>
     Hash.sha256(hexToUint8Array(data as string)),
   );
 }
@@ -821,7 +825,7 @@ export function merkleRootHash256(
   index: bigint,
   depth: bigint,
 ): ByteString {
-  return merkleRootImpl(leaf, proof, index, Number(depth), (data) =>
+  return merkleRootImpl('merkleRootHash256', leaf, proof, index, depth, (data) =>
     Hash.sha256(Hash.sha256(hexToUint8Array(data as string))),
   );
 }
@@ -835,14 +839,26 @@ function hexToUint8Array(hex: string): number[] {
 }
 
 function merkleRootImpl(
+  name: string,
   leaf: ByteString,
   proof: ByteString,
   index: bigint,
-  depth: number,
+  depth: bigint,
   hashFn: (data: ByteString) => number[],
 ): ByteString {
   let current = leaf as string;
   const proofStr = proof as string;
+  if (depth < 1n || depth > 64n) {
+    throw new RangeError(`${name}: depth must be between 1 and 64, got ${depth}`);
+  }
+  if (index >> depth !== 0n) {
+    throw new RangeError(`${name}: index ${index} is outside [0, 2^${depth})`);
+  }
+  if (BigInt(proofStr.length) !== 64n * depth) {
+    throw new RangeError(
+      `${name}: proof is ${proofStr.length / 2} bytes, expected exactly ${32n * depth} (32 * depth)`,
+    );
+  }
 
   for (let i = 0; i < depth; i++) {
     const sibling = proofStr.slice(i * 64, (i + 1) * 64);

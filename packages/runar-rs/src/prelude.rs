@@ -1302,22 +1302,38 @@ pub fn bb_ext4_inv3(a0: i64, a1: i64, a2: i64, a3: i64) -> i64 {
 ///
 /// `leaf` is a 32-byte hash, `proof` is `depth * 32` concatenated sibling
 /// hashes, `index` determines left/right at each level.
+/// Panics where the compiler or the compiled script refuses: a depth outside
+/// 1..64, an index outside `[0, 2^depth)`, or a proof that is not `depth * 32`
+/// bytes (F-0896). The script does not check the leaf length, so neither does this.
 pub fn merkle_root_sha256(leaf: &[u8], proof: &[u8], index: i64, depth: i64) -> ByteString {
-    merkle_root_impl(leaf, proof, index, depth, sha256)
+    merkle_root_impl("merkleRootSha256", leaf, proof, index, depth, sha256)
 }
 
 /// Compute a Merkle root using Hash256 (double SHA-256) as the hash function.
 pub fn merkle_root_hash256(leaf: &[u8], proof: &[u8], index: i64, depth: i64) -> ByteString {
-    merkle_root_impl(leaf, proof, index, depth, hash256)
+    merkle_root_impl("merkleRootHash256", leaf, proof, index, depth, hash256)
 }
 
 fn merkle_root_impl(
+    name: &str,
     leaf: &[u8],
     proof: &[u8],
     index: i64,
     depth: i64,
     hash_fn: fn(&[u8]) -> ByteString,
 ) -> ByteString {
+    assert!((1..=64).contains(&depth), "{name}: depth must be between 1 and 64, got {depth}");
+    // A non-negative i64 is always below 2^63, so depth 63 and 64 need no upper check.
+    assert!(
+        index >= 0 && (depth >= 63 || index >> depth == 0),
+        "{name}: index {index} is outside [0, 2^{depth})"
+    );
+    assert!(
+        proof.len() == depth as usize * 32,
+        "{name}: proof is {} bytes, expected exactly {} (32 * depth)",
+        proof.len(),
+        depth * 32
+    );
     let mut current = leaf.to_vec();
     for i in 0..depth {
         let start = (i as usize) * 32;

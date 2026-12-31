@@ -1169,16 +1169,30 @@ def bn254_field_neg(a: int) -> int:
 # -- Merkle proof verification -----------------------------------------------
 
 def merkle_root_sha256(leaf: bytes, proof: bytes, index: int, depth: int) -> bytes:
-    """Compute a Merkle root using SHA-256 as the hash function."""
-    return _merkle_root_impl(leaf, proof, index, depth, sha256)
+    """Compute a Merkle root using SHA-256 as the hash function.
+
+    Raises ``ValueError`` where the compiler or the compiled script refuses: a
+    depth outside 1..64, an index outside ``[0, 2**depth)``, or a proof that is
+    not ``32 * depth`` bytes (F-0896). The script does not check the leaf length,
+    so neither does this.
+    """
+    return _merkle_root_impl("merkleRootSha256", leaf, proof, index, depth, sha256)
 
 def merkle_root_hash256(leaf: bytes, proof: bytes, index: int, depth: int) -> bytes:
     """Compute a Merkle root using Hash256 (double SHA-256)."""
-    return _merkle_root_impl(leaf, proof, index, depth, hash256)
+    return _merkle_root_impl("merkleRootHash256", leaf, proof, index, depth, hash256)
 
-def _merkle_root_impl(leaf: bytes, proof: bytes, index: int, depth: int, hash_fn) -> bytes:
+def _merkle_root_impl(name: str, leaf: bytes, proof: bytes, index: int, depth: int, hash_fn) -> bytes:
     current = _as_bytes(leaf)
     proof_bytes = _as_bytes(proof)
+    if not 1 <= depth <= 64:
+        raise ValueError(f"{name}: depth must be between 1 and 64, got {depth}")
+    if index >> depth != 0:
+        raise ValueError(f"{name}: index {index} is outside [0, 2^{depth})")
+    if len(proof_bytes) != 32 * depth:
+        raise ValueError(
+            f"{name}: proof is {len(proof_bytes)} bytes, expected exactly {32 * depth} (32 * depth)"
+        )
     for i in range(depth):
         sibling = proof_bytes[i * 32:(i + 1) * 32]
         bit = (index >> i) & 1

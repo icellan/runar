@@ -57,6 +57,13 @@ keeps the script it was created with. This list is not complete.
   through the compiler's own passes. Stack lowering still does not run, so the
   few refusals there (a stack deeper than the limit, for example) show only in a
   full compile. In Zig, `CompileCheckStage` has a new member, `lower`.
+- **F-0896 (Rust, Python, Ruby, Zig, Java, runar-lang): the Merkle root builtins
+  refuse what the script refuses.** `merkleRootSha256` / `merkleRootHash256` took
+  any depth, index and proof length: a proof for leaf 2 of a depth-2 tree was also
+  a proof for index 6, and surplus proof bytes were ignored. They now refuse a
+  depth outside 1 to 64, an index outside `[0, 2^depth)`, and a proof that is not
+  `32 * depth` bytes, as the Go runtime already did. The Java builtin also hashes
+  a leaf that is not 32 bytes whole, as the script does.
 
 ### Examples and preimage-binding suite (F-0851, F-0950)
 

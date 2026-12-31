@@ -21,6 +21,8 @@
 //                             ecEncodeCompressed, p256EncodeCompressed and
 //                             p384EncodeCompressed
 //   ecModReduce-zero          (D12 SECP-F1: modulus 0 aborts)
+//   merkle-depth, merkle-index, merkle-negative-index, merkle-proof
+//                             (F-0896: outside the domain the script accepts)
 //   num2bin-size              (F-0199: OP_NUM2BIN fails on size -1)
 //   safediv-min, divmod-min, muldiv-min   (F-0199: minInt(i64) / -1)
 //   ok                        (control: valid-length call, exits 0)
@@ -79,6 +81,14 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, case, "ecModReduce-zero")) {
         // D12 SECP-F1: OP_MOD by zero aborts the script; the mock returned 0.
         _ = builtins.ecModReduce(5, 0);
+    } else if (std.mem.eql(u8, case, "merkle-depth")) {
+        _ = builtins.merkleRootSha256(&state32, "", 0, 65);
+    } else if (std.mem.eql(u8, case, "merkle-index")) {
+        _ = builtins.merkleRootSha256(&state32, &block64, 4, 2);
+    } else if (std.mem.eql(u8, case, "merkle-negative-index")) {
+        _ = builtins.merkleRootHash256(&state32, &block64, -1, 2);
+    } else if (std.mem.eql(u8, case, "merkle-proof")) {
+        _ = builtins.merkleRootHash256(&state32, &([_]u8{0} ** 65), 0, 2);
     } else if (std.mem.eql(u8, case, "num2bin-size")) {
         _ = builtins.num2bin(@as(i64, 5), -1);
     } else if (std.mem.eql(u8, case, "safediv-min")) {
@@ -90,6 +100,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, case, "ok")) {
         // Control: valid-length operands must not panic.
         _ = builtins.sha256Compress(&state32, &block64);
+        _ = builtins.merkleRootSha256(&state32, &block64, 3, 2);
         std.process.exit(0);
     } else {
         try writeStderr(io, "unknown case\n");

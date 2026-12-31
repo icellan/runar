@@ -1143,30 +1143,44 @@ public final class MockCrypto {
 
     // =======================================================================
     // Merkle proof verification — real (SHA-256 based)
+    //
+    // These throw where the compiler or the compiled script refuses: a depth
+    // outside 1..64, an index outside [0, 2^depth), or a proof that is not
+    // 32 * depth bytes (F-0896). The script does not check the leaf length, so
+    // neither do these.
     // =======================================================================
 
     public static ByteString merkleRootSha256(ByteString leaf, ByteString proof, BigInteger index, BigInteger depth) {
-        return merkleRootImpl(leaf, proof, index, depth.intValueExact(), false);
+        return merkleRootImpl("merkleRootSha256", leaf, proof, index, depth, false);
     }
 
     public static ByteString merkleRootHash256(ByteString leaf, ByteString proof, BigInteger index, BigInteger depth) {
-        return merkleRootImpl(leaf, proof, index, depth.intValueExact(), true);
+        return merkleRootImpl("merkleRootHash256", leaf, proof, index, depth, true);
     }
 
-    private static ByteString merkleRootImpl(ByteString leaf, ByteString proof, BigInteger index, int depth, boolean doubleSha) {
+    private static ByteString merkleRootImpl(
+        String name, ByteString leaf, ByteString proof, BigInteger index, BigInteger depthArg, boolean doubleSha
+    ) {
         byte[] current = leaf.toByteArray();
         byte[] proofBytes = proof.toByteArray();
+        if (depthArg.signum() <= 0 || depthArg.compareTo(BigInteger.valueOf(64)) > 0) {
+            throw new IllegalArgumentException(name + ": depth must be between 1 and 64, got " + depthArg);
+        }
+        int depth = depthArg.intValue();
+        if (index.shiftRight(depth).signum() != 0) {
+            throw new IllegalArgumentException(name + ": index " + index + " is outside [0, 2^" + depth + ")");
+        }
+        if (proofBytes.length != 32 * depth) {
+            throw new IllegalArgumentException(name + ": proof is " + proofBytes.length
+                + " bytes, expected exactly " + 32 * depth + " (32 * depth)");
+        }
         for (int i = 0; i < depth; i++) {
             byte[] sibling = Arrays.copyOfRange(proofBytes, i * 32, (i + 1) * 32);
             boolean right = index.testBit(i);
-            byte[] combined = new byte[64];
-            if (right) {
-                System.arraycopy(sibling, 0, combined, 0, 32);
-                System.arraycopy(current, 0, combined, 32, 32);
-            } else {
-                System.arraycopy(current, 0, combined, 0, 32);
-                System.arraycopy(sibling, 0, combined, 32, 32);
-            }
+            byte[] first = right ? sibling : current;
+            byte[] second = right ? current : sibling;
+            byte[] combined = Arrays.copyOf(first, first.length + second.length);
+            System.arraycopy(second, 0, combined, first.length, second.length);
             current = doubleSha ? hash256(combined) : sha256(combined);
         }
         return new ByteString(current);

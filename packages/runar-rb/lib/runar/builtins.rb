@@ -444,16 +444,27 @@ module Runar
     # Compute Merkle root using SHA-256. All values are hex-encoded strings.
     # proof is concatenated 32-byte siblings (depth * 64 hex chars).
     # index determines left/right at each level (bit i = direction at level i).
+    # Raises where the compiler or the compiled script refuses: a depth outside
+    # 1..64, an index outside [0, 2^depth), or a proof that is not 32 * depth
+    # bytes (F-0896). The script does not check the leaf length, so neither does this.
     def merkle_root_sha256(leaf, proof, index, depth)
-      merkle_root_impl(leaf, proof, index, depth, method(:sha256))
+      merkle_root_impl('merkleRootSha256', leaf, proof, index, depth, method(:sha256))
     end
 
     # Compute Merkle root using Hash256 (double SHA-256).
     def merkle_root_hash256(leaf, proof, index, depth)
-      merkle_root_impl(leaf, proof, index, depth, method(:hash256))
+      merkle_root_impl('merkleRootHash256', leaf, proof, index, depth, method(:hash256))
     end
 
-    def merkle_root_impl(leaf, proof, index, depth, hash_fn)
+    def merkle_root_impl(name, leaf, proof, index, depth, hash_fn)
+      raise ArgumentError, "#{name}: depth must be between 1 and 64, got #{depth}" unless depth.between?(1, 64)
+      raise ArgumentError, "#{name}: index #{index} is outside [0, 2^#{depth})" unless (index >> depth).zero?
+
+      if proof.length != 64 * depth
+        raise ArgumentError,
+              "#{name}: proof is #{proof.length / 2} bytes, expected exactly #{32 * depth} (32 * depth)"
+      end
+
       current = leaf
       depth.times do |i|
         sibling = proof[i * 64, 64]

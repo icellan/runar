@@ -147,8 +147,8 @@ describe.each(VARIANTS)('R-120 index domain + proof length — $name', (V) => {
  * three-places rule `pow` (R-169) established. Without this, the source-vs-
  * script differential oracle disagrees on every out-of-domain witness and
  * `TestContract` keeps telling an author a spend works that the chain rejects.
- * (There is no third place here: the constant folder does not fold these
- * builtins, so guard + interpreter is the whole set.)
+ * The constant folder does not fold these builtins. The native runtime of each
+ * tier has its own copy of the bound (F-0896).
  */
 describe('R-120 the interpreter refuses what the script refuses', () => {
   const SRC = `
