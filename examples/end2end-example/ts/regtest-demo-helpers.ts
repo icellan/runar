@@ -218,3 +218,10 @@ export function requireOutputs(
     throw new Error(`${what} outputs differ from the plan: planned [${want.join(', ')}], on chain [${actual.join(', ')}]`);
   }
 }
+
+/** Stop before building the spend when the oracle's own signature does not check. */
+export function requireAttestation(computed: bigint, expected: bigint): void {
+  if (computed !== expected) {
+    throw new Error('Offline Rabin check failed: (sig^2 + padding) mod n does not match SHA256(msg)');
+  }
+}

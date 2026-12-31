@@ -60,3 +60,14 @@ describe('F-1382: the spend on chain must match the planned outputs', () => {
     expect(at).toBeLessThan(src.indexOf('Demo complete!'));
   });
 });
+
+describe('F-1845: a local oracle mismatch stops the settle demo', () => {
+  it('throws on a mismatch and not on a match', () => {
+    expect(() => h.requireAttestation(5n, 5n)).not.toThrow();
+    expect(() => h.requireAttestation(5n, 6n)).toThrow(/Rabin/);
+  });
+
+  it('is called by the settle demo', () => {
+    expect(read('regtest-demo-settle.ts')).toMatch(/requireAttestation\(computed, hashInt\)/);
+  });
+});

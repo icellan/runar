@@ -41,6 +41,7 @@ import {
   fundingOutputs,
   mineBlocks,
   readPrice,
+  requireAttestation,
   requireConfirmed,
   requireOutputs,
   signExactPrice,
@@ -725,7 +726,8 @@ async function main(): Promise<void> {
     const computed      = (oracleRabinSig.sig * oracleRabinSig.sig + oracleRabinSig.padding) % oracleKeys.n;
     label('num2bin(price, 8)', bytesToHex(priceMsgBytes));
     label('SHA256(msg)', bytesToHex(priceHash));
-    label('(sig² + pad) mod n', computed === hashInt ? `${C.green}matches hash${C.reset}` : `${C.red}MISMATCH${C.reset}`);
+    requireAttestation(computed, hashInt);
+    label('(sig² + pad) mod n', `${C.green}matches hash${C.reset}`);
   } else {
     ok('Cancel path selected — no oracle signature needed');
   }
