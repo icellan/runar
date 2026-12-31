@@ -362,16 +362,18 @@ public final class LocktimeDomain {
             // caller (inlined, this.height() IS its returned expression). A
             // bare h(...) naming a private method is that helper too (F-0175),
             // as the ANF lowerer resolves it.
+            // The argument levels are computed once for both readings: computing
+            // them again for the builtin doubled the work per nesting level (#326).
+            int[] levels = new int[c.args().size()];
+            for (int i = 0; i < levels.length; i++) levels[i] = exprLevel(c.args().get(i), names, hr);
             String name = helperCallName(c);
             if (name != null && hr != null) {
-                int[] levels = new int[c.args().size()];
-                for (int i = 0; i < levels.length; i++) levels[i] = exprLevel(c.args().get(i), names, hr);
                 Integer lv = hr.level(name, levels);
                 if (lv != null) return lv;
             }
             // A builtin (identifier callee) derives from its arguments.
             if (c.callee() instanceof Identifier) {
-                for (Expression a : c.args()) if (exprLevel(a, names, hr) != NONE) return DERIVED;
+                for (int lv : levels) if (lv != NONE) return DERIVED;
             }
             return NONE;
         }

@@ -512,6 +512,13 @@
       "src": "from runar import (\n    StatefulSmartContract, PubKey, Sig, Bigint, Readonly,\n    public, assert_, check_sig, extract_locktime, extract_sequence,\n)\n\n\nclass PropShadowP(StatefulSmartContract):\n    auctioneer: Readonly[PubKey]\n    deadline: Readonly[Bigint]\n\n    def __init__(self, auctioneer: PubKey, deadline: Bigint):\n        super().__init__(auctioneer, deadline)\n        self.auctioneer = auctioneer\n        self.deadline = deadline\n\n    @public\n    def close(self, sig: Sig, y: Bigint):\n        assert_(check_sig(sig, self.auctioneer))\n        assert_(deadline < 500000000)\n        if y > 0:\n            deadline = extract_locktime(self.tx_preimage)\n            assert_(deadline >= 800000)\n        assert_(extract_sequence(self.tx_preimage) != 4294967295)\n",
       "file": "PropShadowP.runar.py",
       "error": "method 'close' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "derived-gate-builtin-nested-60",
+      "method": "unlock",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, checkSig, extractLocktime, extractSequence, max } from 'runar-lang';\nimport type { PubKey, Sig, SigHashPreimage } from 'runar-lang';\n\nclass LtX extends SmartContract {\n  readonly h: bigint;\n\n  constructor(h: bigint) {\n    super(h);\n    this.h = h;\n  }\n\n  public unlock(p: SigHashPreimage, f: bigint) {\n    assert(checkPreimage(p));\n    assert(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(extractLocktime(p), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n) >= this.h);\n    assert(extractSequence(p) !== 0xffffffffn);\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'unlock' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
     }
   ],
   "accept": [
@@ -708,6 +715,11 @@
     {
       "name": "shadow-property-pin-same-block",
       "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    if (c > 0n) {\n      const h = extractLocktime(this.txPreimage);\n      assert(h < 500000000n);\n      assert(h >= 800000n);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts"
+    },
+    {
+      "name": "builtin-nested-60-untainted-pinned",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, checkSig, extractLocktime, extractSequence, max } from 'runar-lang';\nimport type { PubKey, Sig, SigHashPreimage } from 'runar-lang';\n\nclass LtX extends SmartContract {\n  readonly h: bigint;\n\n  constructor(h: bigint) {\n    super(h);\n    this.h = h;\n  }\n\n  public unlock(p: SigHashPreimage, f: bigint) {\n    assert(checkPreimage(p));\n    assert(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(f, 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n), 0n) >= 0n);\n    assert(extractLocktime(p) < 500000000n);\n    assert(extractLocktime(p) >= this.h);\n    assert(extractSequence(p) !== 0xffffffffn);\n  }\n}\n",
       "file": "Lt.runar.ts"
     }
   ]

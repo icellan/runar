@@ -307,14 +307,17 @@ def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
         # (inlined, ``this.height()`` IS its returned expression). A bare
         # ``h(...)`` naming a private method is that helper too (F-0175), as
         # the ANF lowerer resolves it.
+        # The argument levels are computed once for both readings: computing
+        # them again for the builtin doubled the work per nesting level (#326).
+        levels = [_expr_level(a, names, helper_return) for a in e.args]
         name = _helper_call_name(e)
         if name is not None and helper_return is not None:
-            lv = helper_return(name, [_expr_level(a, names, helper_return) for a in e.args])
+            lv = helper_return(name, levels)
             if lv is not None:
                 return lv
         # A builtin (identifier callee) derives from its arguments.
         if isinstance(e.callee, Identifier):
-            return any_(*e.args)
+            return DERIVED if any(lv != NONE for lv in levels) else NONE
         return NONE
     return NONE
 
