@@ -9,6 +9,7 @@
  * hashing.
  */
 
+import { hexToBytes } from './vm/utils.js';
 import type {
   RunarArtifact,
   StateField,
@@ -101,14 +102,6 @@ const opPushTxPrivKey = PrivateKey.fromHex(
 // ---------------------------------------------------------------------------
 // Hex / byte utilities
 // ---------------------------------------------------------------------------
-
-function hexToBytes(hex: string): Uint8Array {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < hex.length; i += 2) {
-    bytes[i / 2] = parseInt(hex.slice(i, i + 2), 16);
-  }
-  return bytes;
-}
 
 function bytesToHex(bytes: Uint8Array | number[]): string {
   return Array.from(bytes)

@@ -175,6 +175,8 @@ keeps the script it was created with. This list is not complete.
 - The differential, tri-modal and fold oracles no longer count a case that a leg could not run as agreement. The
   result carries `inconclusive` and `agrees: false`, `runFoldEquivalence` reports it as a divergence and refuses an
   empty witness list, and `TestContract.call` results carry `notModelled` (F-0995).
+- `TestContract` and the Rabin, ECDSA and mock-preimage helpers refuse invalid hex. They used to read a bad pair as
+  `0x00` and drop an odd nibble (F-0656).
 
 ### End-to-end examples: PriceBet and Blackjack apps and demos
 

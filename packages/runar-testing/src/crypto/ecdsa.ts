@@ -13,6 +13,7 @@
  *   ee5e6c74a298854942a9eadd789f2812b38936691230134ad50b884cc1f119fa
  */
 
+import { hexToBytes } from '../vm/utils.js';
 import { PrivateKey, PublicKey, Signature, TransactionSignature } from '@bsv/sdk';
 import { isStrictDerSignature } from 'runar-sdk';
 import { TEST_KEYS } from '../test-keys.js';
@@ -167,14 +168,6 @@ export function verifyTestMessageSigHex(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-function hexToBytes(hex: string): Uint8Array {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < hex.length; i += 2) {
-    bytes[i / 2] = parseInt(hex.slice(i, i + 2), 16);
-  }
-  return bytes;
-}
 
 function ecPublicKeyFromBytes(bytes: Uint8Array): InstanceType<typeof PublicKey> {
   // @bsv/sdk PublicKey.fromDER takes number[]
