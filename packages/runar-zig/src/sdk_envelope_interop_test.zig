@@ -191,8 +191,8 @@ test "interop: allowlist vectors (empty denies, null skips)" {
 // SHA-256 (sdk_envelope_sign.signDigestLowSDer) MUST yield the byte-identical
 // low-S DER signature the TS reference committed. This is the Zig fix: the
 // envelope signing path no longer routes through bsvz's SHA-256d-nonce
-// signDigest256 (which diverges), but through Zig stdlib's plain-SHA-256-nonce
-// EcdsaSecp256k1Sha256.
+// signDigest256 (which diverges), but through the module's own RFC 6979 nonce;
+// Zig stdlib's EcdsaSecp256k1Sha256 diverges too (it mixes in a noise block).
 test "interop: signing vectors reproduce the reference DER byte-for-byte" {
     const allocator = std.testing.allocator;
     const bytes = try loadFixtureBytes(allocator);

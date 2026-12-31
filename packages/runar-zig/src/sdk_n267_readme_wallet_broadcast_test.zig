@@ -14,23 +14,12 @@
 //!   2. The README states the actual post-N-260 refusal, citing
 //!      `sdk_wallet.zig`'s exact message.
 //!
-//! It does NOT prove that `WalletProvider.broadcast` actually refuses on
-//! this branch — N-260 is not landed here (rem/N-267 branches off a point
-//! before it), so `sdk_wallet.zig` still has the old fail-open
-//! `broadcastImpl` that calls `wallet.createAction` and returns its txid.
-//! The behavioural assertion for that is N-260's own test
-//! (`sdk_r062_wallet_deploy_gate_test.zig`). This test only pins the
-//! README's prose to the behaviour N-260 introduces; the refusal message
-//! literal below is copied byte-exact from N-260's diff
-//! (`WalletProvider.RAW_BROADCAST_UNSUPPORTED_MSG` in `sdk_wallet.zig`)
-//! rather than imported, since that constant does not exist yet on this
-//! branch.
+//! It does NOT prove that `WalletProvider.broadcast` refuses; that is N-260's
+//! own test (`sdk_r062_wallet_deploy_gate_test.zig`).
 
 const std = @import("std");
 
-/// Byte-exact copy of `WalletProvider.RAW_BROADCAST_UNSUPPORTED_MSG`
-/// (introduced by N-260, not yet landed on this branch — see module doc).
-const RAW_BROADCAST_UNSUPPORTED_MSG = "raw broadcast unsupported by BRC-100; use an ARC/WhatsOnChain provider";
+const RAW_BROADCAST_UNSUPPORTED_MSG = @import("sdk_wallet.zig").WalletProvider.RAW_BROADCAST_UNSUPPORTED_MSG;
 
 /// The stale pattern: assigning `deployWithWallet`'s result to a variable
 /// named as if it were a usable txid. Specific to the actual call-site text

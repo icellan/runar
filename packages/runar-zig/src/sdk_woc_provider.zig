@@ -124,7 +124,7 @@ pub const WhatsOnChainProvider = struct {
 
     pub fn buildTxPath(self: *WhatsOnChainProvider, allocator: std.mem.Allocator, txid: []const u8) provider_mod.ProviderError![]u8 {
         _ = self;
-        return std.fmt.allocPrint(allocator, "/tx/hash/{s}", .{txid}) catch return provider_mod.ProviderError.OutOfMemory;
+        return std.fmt.allocPrint(allocator, "/tx/{s}/hex", .{txid}) catch return provider_mod.ProviderError.OutOfMemory;
     }
 
     pub fn buildUtxosPath(self: *WhatsOnChainProvider, allocator: std.mem.Allocator, address: []const u8) provider_mod.ProviderError![]u8 {
@@ -407,7 +407,7 @@ pub const WhatsOnChainProvider = struct {
     fn getRawTransactionImpl(ctx: *anyopaque, allocator: std.mem.Allocator, txid: []const u8) provider_mod.ProviderError![]u8 {
         const self: *WhatsOnChainProvider = @ptrCast(@alignCast(ctx));
 
-        const path = std.fmt.allocPrint(self.allocator, "/tx/{s}/hex", .{txid}) catch return provider_mod.ProviderError.OutOfMemory;
+        const path = try self.buildTxPath(self.allocator, txid);
         defer self.allocator.free(path);
 
         const body = try self.httpGet(allocator, path);
@@ -514,7 +514,7 @@ test "WhatsOnChainProvider buildTxPath and buildUtxosPath shape" {
 
     const p1 = try woc.buildTxPath(allocator, "deadbeef");
     defer allocator.free(p1);
-    try std.testing.expectEqualStrings("/tx/hash/deadbeef", p1);
+    try std.testing.expectEqualStrings("/tx/deadbeef/hex", p1);
 
     const p2 = try woc.buildUtxosPath(allocator, "1abc");
     defer allocator.free(p2);

@@ -1,12 +1,11 @@
 //! GAP-064: canonical RFC 6979 deterministic ECDSA over secp256k1 (nonce HMAC
 //! uses PLAIN SHA-256) — the wire-protocol signing path for the signed-envelope
-//! cross-tier interop matrix.
+//! cross-tier interop matrix. `sdk_signer.LocalSigner` and the OP_PUSH_TX
+//! signature (`sdk_oppushtx`) use it too.
 //!
-//! Why this exists separately from `sdk_signer.zig`, and why it does NOT use
-//! Zig's stdlib ECDSA signer:
+//! Why it uses neither bsvz's nor Zig's stdlib ECDSA signer:
 //!
-//!   * `sdk_signer.LocalSigner` signs BIP-143 sighashes via
-//!     `bsvz.crypto.PrivateKey.signDigest256`, which routes through bsvz's
+//!   * `bsvz.crypto.PrivateKey.signDigest256` routes through bsvz's
 //!     `EcdsaSha256d` (double-SHA256). Its RFC 6979 nonce hashes the message
 //!     with SHA-256d, so for an arbitrary 32-byte digest it derives a DIFFERENT
 //!     deterministic `k` than the other six Rúnar tiers (all plain-SHA-256

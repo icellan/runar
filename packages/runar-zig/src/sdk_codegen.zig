@@ -18,11 +18,11 @@ const types = @import("sdk_types.zig");
 //       init(allocator, artifact, args) / init(allocator, artifact)
 //       fromUtxo(allocator, artifact, utxo)
 //       fromTxId(allocator, artifact, txid, output_index, provider)
-//       deinit(allocator)
+//       deinit()
 //       connect(provider, signer)
 //       attachInscription(insc)
 //       getLockingScript()
-//       deploy(satoshis) — delegates to RunarContract.deploy
+//       deploy(options) — delegates to RunarContract.deploy
 //       one method per public ABI entry point
 //       prepare<Method> / finalize<Method> for any Sig-bearing method
 //       typed state accessors per state field
@@ -66,7 +66,7 @@ fn toStateValueExpr(allocator: std.mem.Allocator, name: []const u8, abi_type: []
 const ParamRole = enum {
     /// Visible to the user, passed through to the SDK args list.
     user_visible,
-    /// Hidden from the user; the SDK auto-fills (Sig / PubKey / SigHashPreimage on stateless).
+    /// Hidden from the user; the SDK auto-fills (Sig, and SigHashPreimage on stateless).
     hidden_in_args,
     /// Fully internal; never appears in user signature or SDK args list.
     internal,
@@ -413,7 +413,7 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
 
 /// Emit the body of a method (or its prepareX peer). Builds a `[_]sdk.StateValue`
 /// list of *all* args the SDK call layer expects (with `.{ .int = 0 }` placeholders
-/// for Sig and PubKey, which the SDK auto-resolves), then dispatches to either
+/// for the params the SDK auto-resolves; a PubKey is user-visible), then dispatches to either
 /// `inner.call` or `inner.prepareCall`.
 fn emitMethodBody(
     allocator: std.mem.Allocator,
@@ -426,8 +426,8 @@ fn emitMethodBody(
 ) !void {
     _ = name;
     // Collect the SDK-args list — same set as the user signature, plus
-    // `.{ .int = 0 }` placeholders for Sig (auto-signed) and PubKey
-    // (auto-filled from signer).
+    // `.{ .int = 0 }` placeholders for Sig (auto-signed) and, on a stateless
+    // contract, SigHashPreimage.
     try appendFmt(out, allocator, "        var sdk_args = [_]sdk.StateValue{{\n", .{});
     for (m.params) |p| {
         const role = classifyParam(p, is_stateful);

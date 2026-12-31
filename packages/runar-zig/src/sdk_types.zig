@@ -1159,11 +1159,9 @@ pub const EMPTY_SIG: StateValue = .empty_sig;
 // Mirrors Go `PreparedCall`, Rust `PreparedCall`, Java `PreparedCall`,
 // Python `PreparedCall`, Ruby `PreparedCall`. The opaque fields (after
 // the public coordination surface) are an intentionally-narrow subset of
-// what the corresponding Ruby/Go structs carry — Zig's prepareCall
-// initially supports stateless contracts only, where the only opaque
-// state needed at finalize time is the resolved-args list, the contract
-// utxo, and the prepared tx hex. Stateful prepareCall lands in a
-// follow-up alongside its OP_PUSH_TX preimage convergence.
+// what the corresponding Ruby/Go structs carry. They serve both stateless and
+// stateful calls; the stateful ones (preimage, state before and after, and so
+// on) stay empty for a stateless contract.
 
 pub const PreparedCall = struct {
     /// Tx hex with 72-byte zero-filled placeholders at every Sig slot.
