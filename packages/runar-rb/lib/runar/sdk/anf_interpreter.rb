@@ -419,7 +419,7 @@ module Runar
           key = pname.delete_suffix('@local') if !(args.key?(pname) || args.key?(pname.to_sym)) && pname.end_with?('@local')
           next unless args.key?(key) || args.key?(key.to_sym)
 
-          env[pname] = args.key?(key) ? args[key] : args[key.to_sym]
+          env[param_slot(anf, pname)] = args.key?(key) ? args[key] : args[key.to_sym]
         end
 
         state_delta = {}
@@ -513,9 +513,10 @@ module Runar
           # item, so its raw bytes (seeded under the param name by
           # eval_method_call) follow the load. A public method's params have no
           # entry: this clears.
-          alias_script_bytes(name, binding_name) if binding_name
-          if env.key?(name)
-            env[name]
+          slot = param_slot(anf, name)
+          alias_script_bytes(slot, binding_name) if binding_name
+          if env.key?(slot)
+            env[slot]
           else
             witness = Thread.current[:runar_witness_bytes]
             if witness && (name == '_serialisedOutputs' || name.start_with?('_prevOutScript_'))
@@ -1418,6 +1419,13 @@ module Runar
       # Private method calls
       # ---------------------------------------------------------------------------
 
+      # The +env+ / side-map key of parameter +name+. A property and a parameter of
+      # one name are two values on chain, so the parameter gets a key of its own:
+      # +load_param+ and +load_prop+ must not read each other's value.
+      def param_slot(anf, name)
+        Array(anf && anf['properties']).any? { |p| p['name'] == name } ? "#{name}@param" : name
+      end
+
       # Evaluate a call to a private method defined in the ANF IR.
       #
       # Creates a new child environment with property values from the caller,
@@ -1466,7 +1474,7 @@ module Runar
         # Map positional args to the method's declared params.
         params = Array(private_method['params'])
         params.each_with_index do |param, i|
-          new_env[param['name']] = args[i] if i < args.length
+          new_env[param_slot(anf, param['name'])] = args[i] if i < args.length
         end
 
         body = Array(private_method['body'])
@@ -1490,10 +1498,11 @@ module Runar
         end
         params.each_with_index do |param, i|
           raw = saved_script_bytes[arg_names[i]]
+          slot = param_slot(anf, param['name'])
           if raw
-            method_script_bytes[param['name']] = raw
+            method_script_bytes[slot] = raw
           else
-            method_script_bytes.delete(param['name'])
+            method_script_bytes.delete(slot)
           end
         end
         Thread.current[:runar_script_bytes] = method_script_bytes
@@ -1798,13 +1807,14 @@ module Runar
         bound = nil
         Array(method['params']).each do |param|
           name = param['name']
-          next unless param['type'] == 'SigHashPreimage' && verify_preimage_real(env[name], ctx.sighash)
+          slot = param_slot(anf, name)
+          next unless param['type'] == 'SigHashPreimage' && verify_preimage_real(env[slot], ctx.sighash)
 
-          script = script_code_script(preimage_field('extractScriptCode', env[name]))
+          script = script_code_script(preimage_field('extractScriptCode', env[slot]))
           tail = stateful ? "6a#{check_preimage_state(script, anf, env, method['name'], name)}" : ''
           check_preimage_script(script, tail, constructor_args, ctx, method['name'], name)
-          bound = to_hex_arg(env[name])
-          Thread.current[:runar_script_bytes][name] = [bound].pack('H*').bytes
+          bound = to_hex_arg(env[slot])
+          Thread.current[:runar_script_bytes][slot] = [bound].pack('H*').bytes
         end
         bound
       end

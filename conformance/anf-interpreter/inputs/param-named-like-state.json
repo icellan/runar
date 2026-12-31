@@ -1,0 +1,22 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/param-named-like-state.anf.json",
+  "methodName": "add",
+  "currentState": {
+    "count": "10n"
+  },
+  "args": {
+    "count": "3n"
+  },
+  "constructorArgs": [
+    "10n"
+  ],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/ParamNamedLikeState.runar.ts",
+    "constructorArgs": [
+      "10n"
+    ],
+    "methodArgs": [
+      "3n"
+    ]
+  }
+}

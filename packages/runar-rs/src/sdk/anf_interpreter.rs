@@ -1043,7 +1043,7 @@ fn run_method(
             .get(&param.name)
             .or_else(|| param.name.strip_suffix("@local").and_then(|source| args.get(source)));
         if let Some(sv) = bound {
-            env.insert(param.name.clone(), Val::from_sdk(sv));
+            env.insert(param_slot(anf, &param.name), Val::from_sdk(sv));
         }
     }
 
@@ -1150,6 +1150,17 @@ fn eval_bindings(
     Ok(())
 }
 
+/// The `env` / `script_bytes` key of parameter `name`. A property and a parameter
+/// of one name are two values on chain, so the parameter gets a key of its own:
+/// `load_param` and `load_prop` must not read each other's value.
+fn param_slot(anf: &ANFProgram, name: &str) -> String {
+    if anf.properties.iter().any(|p| p.name == name) {
+        format!("{name}@param")
+    } else {
+        name.to_string()
+    }
+}
+
 fn eval_value(
     value: &serde_json::Value,
     env: &mut HashMap<String, Val>,
@@ -1172,7 +1183,7 @@ fn eval_value(
 
     let result = match kind {
         "load_param" => {
-            let name = str_field(value, "name");
+            let name = param_slot(anf, &str_field(value, "name"));
             // F-0202: a private helper's parameter slot holds the caller's
             // stack item, so its raw bytes (seeded under the param name by the
             // `method_call` arm) follow the load. A public method's params have
@@ -1589,15 +1600,16 @@ fn eval_value(
                 let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
                 copy_property_script_bytes(anf, script_bytes, &mut child_script_bytes);
                 for (i, param) in method.params.iter().enumerate() {
+                    let slot = param_slot(anf, &param.name);
                     if let Some(arg_val) = call_args.get(i) {
-                        child_env.insert(param.name.clone(), arg_val.clone());
+                        child_env.insert(slot.clone(), arg_val.clone());
                     }
                     match arg_names.get(i).and_then(|n| script_bytes.get(n)) {
                         Some(raw) => {
-                            child_script_bytes.insert(param.name.clone(), raw.clone());
+                            child_script_bytes.insert(slot, raw.clone());
                         }
                         None => {
-                            child_script_bytes.remove(&param.name);
+                            child_script_bytes.remove(&slot);
                         }
                     }
                 }
@@ -2002,7 +2014,8 @@ fn bind_preimage(
     let Some(rc) = strict.real_crypto.as_ref() else { return Ok(None) };
     let mut bound = None;
     for param in method.params.iter().filter(|p| p.param_type == "SigHashPreimage") {
-        let Some(preimage) = env.get(&param.name).filter(|v| verify_preimage_real(v, &rc.sighash)) else { continue };
+        let slot = param_slot(anf, &param.name);
+        let Some(preimage) = env.get(&slot).filter(|v| verify_preimage_real(v, &rc.sighash)) else { continue };
         let check = || -> Result<(), String> {
             let script = script_code_script(&split_preimage("extractScriptCode", Some(preimage))?);
             let tail = if anf.properties.iter().any(|p| !p.readonly) {
@@ -2014,7 +2027,7 @@ fn bind_preimage(
         };
         check().map_err(|r| on_chain_refusal(Some(strict), &param.name, r))?;
         bound = val_to_bytes(preimage);
-        script_bytes.extend(bound.clone().map(|bytes| (param.name.clone(), bytes)));
+        script_bytes.extend(bound.clone().map(|bytes| (slot, bytes)));
     }
     Ok(bound)
 }

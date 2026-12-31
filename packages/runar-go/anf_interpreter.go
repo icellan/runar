@@ -688,7 +688,7 @@ func runMethod(
 			continue
 		}
 		if v, ok := args[param.Name]; ok {
-			env[param.Name] = v
+			env[anfParamSlot(anf, param.Name)] = v
 		} else if source, renamed := renamedParamSource(param.Name); renamed {
 			// N-360: a property-named public param the method reassigns is
 			// bound in the ANF under its `<name>@local` slot; the caller's args
@@ -815,6 +815,20 @@ func anfEvalBindings(
 	}
 }
 
+// anfParamSlot is the env / scriptBytes key of parameter name. A property and a
+// parameter of one name are two values on chain, so the parameter gets a key of
+// its own: load_param and load_prop must not read each other's value.
+func anfParamSlot(anf *ANFProgram, name string) string {
+	if anf != nil {
+		for i := range anf.Properties {
+			if anf.Properties[i].Name == name {
+				return name + "@param"
+			}
+		}
+	}
+	return name
+}
+
 func anfEvalValue(
 	anf *ANFProgram,
 	value map[string]interface{},
@@ -839,8 +853,9 @@ func anfEvalValue(
 		// item, so its raw bytes (seeded under the param name by the
 		// "method_call" arm) follow the load. A public method's params have no
 		// entry: this clears.
-		anfAliasScriptBytes(scriptBytes, name, bindingName)
-		return env[name]
+		slot := anfParamSlot(anf, name)
+		anfAliasScriptBytes(scriptBytes, slot, bindingName)
+		return env[slot]
 
 	case "load_prop":
 		name, _ := value["name"].(string)
@@ -1027,11 +1042,12 @@ func anfEvalValue(
 					anfCopyPropertyScriptBytes(anf, scriptBytes, callScriptBytes)
 					for j, param := range m.Params {
 						if j < len(argVals) {
-							callEnv[param.Name] = argVals[j]
+							slot := anfParamSlot(anf, param.Name)
+							callEnv[slot] = argVals[j]
 							if b, ok := scriptBytes[argNames[j]]; ok {
-								callScriptBytes[param.Name] = b
+								callScriptBytes[slot] = b
 							} else {
-								delete(callScriptBytes, param.Name)
+								delete(callScriptBytes, slot)
 							}
 						}
 					}
@@ -2263,7 +2279,8 @@ func anfScriptCodeScript(scriptCode []byte) (string, bool) {
 // value through aliases, branches and helpers; no other ByteString has one.
 func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env map[string]interface{}, constructorArgs []interface{}, scriptBytes map[string][]byte) {
 	for _, param := range method.Params {
-		preimage := env[param.Name]
+		slot := anfParamSlot(anf, param.Name)
+		preimage := env[slot]
 		if param.Type != "SigHashPreimage" || !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
 			continue
 		}
@@ -2277,7 +2294,7 @@ func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env 
 		}
 		anfCheckPreimageScript(script, tail, constructorArgs, strict, param.Name)
 		strict.preimage = anfToHexBytes(preimage)
-		scriptBytes[param.Name] = strict.preimage
+		scriptBytes[slot] = strict.preimage
 	}
 }
 

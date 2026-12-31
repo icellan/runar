@@ -737,7 +737,7 @@ fn runMethod(
             false;
         if (isImplicitParam(param.name) and !caller_bound) continue;
         if (args.get(param.name)) |val| {
-            try env.put(param.name, val);
+            try env.put(try paramSlot(arena_alloc, anf, param.name), val);
         } else if (std.mem.endsWith(u8, param.name, "@local")) {
             // N-360: a property-named public param the method reassigns is
             // bound in the ANF under its `<name>@local` slot; the caller's args
@@ -928,6 +928,16 @@ fn evalBindings(
     }
 }
 
+/// The env / side-map key of parameter `name`. A property and a parameter of one
+/// name are two values on chain, so the parameter gets a key of its own:
+/// load_param and load_prop must not read each other's value.
+fn paramSlot(allocator: std.mem.Allocator, anf: *const ANFProgram, name: []const u8) error{OutOfMemory}![]const u8 {
+    for (anf.properties) |p| {
+        if (std.mem.eql(u8, p.name, name)) return std.fmt.allocPrint(allocator, "{s}@param", .{name});
+    }
+    return name;
+}
+
 fn evalNode(
     allocator: std.mem.Allocator,
     node: ANFNode,
@@ -971,8 +981,9 @@ fn evalNode(
             // item, so its raw bytes (seeded under the param name by
             // evalMethodCall) follow the load. A public method's params have no
             // entry: this clears.
-            try aliasScriptBytes(eval_ctx.script_bytes, lp.name, binding_name);
-            return env.get(lp.name) orelse anf_none;
+            const slot = try paramSlot(allocator, anf, lp.name);
+            try aliasScriptBytes(eval_ctx.script_bytes, slot, binding_name);
+            return env.get(slot) orelse anf_none;
         },
         .load_prop => |lp| {
             // F-0488: the property slot keeps the exact bytes update_prop left
@@ -2408,11 +2419,12 @@ fn evalMethodCall(
             for (m.params, 0..) |param, i| {
                 if (i < arg_names.len) {
                     const val = env.get(arg_names[i]) orelse anf_none;
-                    try method_env.put(param.name, val);
+                    const slot = try paramSlot(allocator, anf, param.name);
+                    try method_env.put(slot, val);
                     if (eval_ctx.script_bytes.get(arg_names[i])) |raw| {
-                        try method_script_bytes.put(param.name, raw);
+                        try method_script_bytes.put(slot, raw);
                     } else {
-                        _ = method_script_bytes.remove(param.name);
+                        _ = method_script_bytes.remove(slot);
                     }
                 }
             }
@@ -2878,7 +2890,8 @@ fn bindPreimage(
 ) error{ OutOfMemory, ScriptNumberError, AssertionFailure }!void {
     for (method.params) |param| {
         if (!std.mem.eql(u8, param.type_name, "SigHashPreimage")) continue;
-        const preimage = env.get(param.name) orelse continue;
+        const slot = try paramSlot(allocator, anf, param.name);
+        const preimage = env.get(slot) orelse continue;
         if (!verifyPreimageReal(allocator, preimage, rc.sighash)) continue;
         ctx.last_binding_name = param.name;
         const script_code = (try splitPreimage(allocator, preimageField("extractScriptCode").?, preimage)) orelse return error.ScriptNumberError;
@@ -2904,7 +2917,7 @@ fn bindPreimage(
         ctx.preimage = preimage.bytes;
         const raw = try allocator.alloc(u8, preimage.bytes.len / 2);
         for (raw, 0..) |*byte, i| byte.* = hexByteDecode(preimage.bytes[i * 2], preimage.bytes[i * 2 + 1]);
-        try script_bytes.put(param.name, raw);
+        try script_bytes.put(slot, raw);
     }
 }
 

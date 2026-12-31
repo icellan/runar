@@ -289,6 +289,15 @@ class _BoundPreimage(bytes):
     has checked. It is a ByteString, never a script number."""
 
 
+def _param_slot(anf: Optional[dict], name: str) -> str:
+    """The ``env`` / ``script_bytes`` key of parameter ``name``. A property and a
+    parameter of one name are two values on chain, so the parameter gets a key of
+    its own: ``load_param`` and ``load_prop`` must not read each other's value."""
+    if any(p['name'] == name for p in (anf or {}).get('properties', [])):
+        return f'{name}@param'
+    return name
+
+
 def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str, Any],
                    constructor_args: list, script_bytes: Dict[str, bytes]) -> None:
     """Refuse unless the scriptCode of every SigHashPreimage argument whose
@@ -298,13 +307,14 @@ def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str,
     value through aliases, branches and helpers."""
     for param in method.get('params', []):
         name = param['name']
-        if param.get('type') != 'SigHashPreimage' or not _verify_preimage(env.get(name), strict.real_crypto.sighash):
+        slot = _param_slot(anf, name)
+        if param.get('type') != 'SigHashPreimage' or not _verify_preimage(env.get(slot), strict.real_crypto.sighash):
             continue
         has_state = any(not p.get('readonly', False) for p in anf.get('properties', []))
-        state = _check_preimage_state(env[name], anf, env, strict, name) if has_state else None
-        _check_preimage_script(env[name], state, constructor_args, strict, name)
-        strict.preimage = _to_byte_array(env[name])
-        script_bytes[name] = _BoundPreimage(strict.preimage)
+        state = _check_preimage_state(env[slot], anf, env, strict, name) if has_state else None
+        _check_preimage_script(env[slot], state, constructor_args, strict, name)
+        strict.preimage = _to_byte_array(env[slot])
+        script_bytes[slot] = _BoundPreimage(strict.preimage)
 
 
 def _check_signature_types(func: str, sigs: Any, preimage: Optional[bytes]) -> None:
@@ -925,7 +935,7 @@ def _run_method(
         if pname in implicit_params and not caller_bound:
             continue
         if pname in args:
-            env[pname] = args[pname]
+            env[_param_slot(anf, pname)] = args[pname]
         elif pname.endswith('@local') and pname[: -len('@local')] in args:
             # N-360: a property-named public param the method reassigns is
             # bound in the ANF under its ``<name>@local`` slot; the caller's
@@ -1128,8 +1138,9 @@ def _eval_value(
         # item, so its raw bytes (seeded under the param name by
         # ``_eval_method_call``) follow the load. A public method's params have
         # no entry: this clears.
-        _alias_script_bytes(script_bytes, pname, binding_name)
-        return env.get(pname)
+        slot = _param_slot(anf, pname)
+        _alias_script_bytes(script_bytes, slot, binding_name)
+        return env.get(slot)
 
     if kind == 'load_prop':
         # F-0488: the property slot keeps the exact bytes update_prop left there.
@@ -2041,12 +2052,13 @@ def _eval_method_call(
                         method_script_bytes[prop['name']] = caller_script_bytes[prop['name']]
                 params = m.get('params', [])
                 for i, param in enumerate(params):
+                    slot = _param_slot(anf, param['name'])
                     if i < len(args):
-                        new_env[param['name']] = args[i]
+                        new_env[slot] = args[i]
                     if i < len(arg_names) and arg_names[i] in caller_script_bytes:
-                        method_script_bytes[param['name']] = caller_script_bytes[arg_names[i]]
+                        method_script_bytes[slot] = caller_script_bytes[arg_names[i]]
                     else:
-                        method_script_bytes.pop(param['name'], None)
+                        method_script_bytes.pop(slot, None)
                 # Evaluate method body (strict mode propagates into the callee)
                 body = m.get('body', [])
                 child_delta: Dict[str, Any] = {}

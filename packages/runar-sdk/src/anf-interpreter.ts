@@ -503,7 +503,7 @@ function runMethod(
         && (typeof args['txPreimage'] === 'string' || args['txPreimage'] instanceof Uint8Array)));
     if (implicitParams.has(param.name) && !callerBound) continue;
     if (param.name in args) {
-      env[param.name] = args[param.name];
+      env[paramSlot(anf, param.name)] = args[param.name];
     } else {
       // N-360: a property-named public param the method reassigns is bound in
       // the ANF under its `<name>@local` slot; the caller's args (and the ABI)
@@ -568,6 +568,15 @@ function runMethod(
 // Binding evaluation
 // ---------------------------------------------------------------------------
 
+/**
+ * The `env` / `scriptBytes` key of parameter `name`. A property and a parameter
+ * of one name are two values on chain, so the parameter gets a key of its own:
+ * `load_param` and `load_prop` must not read each other's value.
+ */
+function paramSlot(anf: ANFProgram | undefined, name: string): string {
+  return anf?.properties.some((p) => p.name === name) ? `${name}@param` : name;
+}
+
 function evalBindings(
   bindings: ANFBinding[],
   env: Record<string, unknown>,
@@ -609,8 +618,8 @@ function evalValue(
       // F-0004: a private helper's parameter slot holds the caller's stack
       // item, so its raw bytes (seeded under the param name by evalMethodCall)
       // follow the load. A public method's params have no entry: this clears.
-      aliasScriptBytes(scriptBytes, value.name, bindingName);
-      return env[value.name];
+      aliasScriptBytes(scriptBytes, paramSlot(anf, value.name), bindingName);
+      return env[paramSlot(anf, value.name)];
 
     case 'load_prop':
       // F-0488: the property slot keeps the exact bytes `update_prop` left there.
@@ -1732,7 +1741,7 @@ function evalMethodCall(
 
       // Map method params to passed args
       for (let i = 0; i < method.params.length && i < args.length; i++) {
-        methodEnv[method.params[i]!.name] = args[i];
+        methodEnv[paramSlot(anf, method.params[i]!.name)] = args[i];
       }
 
       // F-0004: the helper has its own binding-name scope (`t0`, `t1`, ...),
@@ -1743,8 +1752,9 @@ function evalMethodCall(
       copyPropertyScriptBytes(anf, callerScriptBytes, methodScriptBytes);
       for (let i = 0; i < method.params.length && i < argNames.length; i++) {
         const bytes = callerScriptBytes[argNames[i]!];
-        if (bytes !== undefined) methodScriptBytes[method.params[i]!.name] = bytes;
-        else delete methodScriptBytes[method.params[i]!.name];
+        const slot = paramSlot(anf, method.params[i]!.name);
+        if (bytes !== undefined) methodScriptBytes[slot] = bytes;
+        else delete methodScriptBytes[slot];
       }
 
       // Execute the method body — pass real stateDelta so update_prop
@@ -2375,13 +2385,14 @@ function bindPreimage(
 ): RealCrypto {
   let preimage: number[] | undefined;
   for (const param of method.params) {
-    if (param.type !== 'SigHashPreimage' || !verifyPreimage(env[param.name], realCrypto.sighash)) continue;
+    const slot = paramSlot(anf, param.name);
+    if (param.type !== 'SigHashPreimage' || !verifyPreimage(env[slot], realCrypto.sighash)) continue;
     const state = anf.properties.some((p) => !p.readonly)
-      ? checkPreimageState(env[param.name], anf, env, method.name, param.name)
+      ? checkPreimageState(env[slot], anf, env, method.name, param.name)
       : null;
-    checkPreimageScript(env[param.name], state, realCrypto.artifact, constructorArgs, method.name, param.name);
-    preimage = toByteArray(env[param.name])!;
-    scriptBytes[param.name] = preimage;
+    checkPreimageScript(env[slot], state, realCrypto.artifact, constructorArgs, method.name, param.name);
+    preimage = toByteArray(env[slot])!;
+    scriptBytes[slot] = preimage;
   }
   return { ...realCrypto, preimage };
 }

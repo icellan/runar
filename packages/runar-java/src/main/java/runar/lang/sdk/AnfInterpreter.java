@@ -634,7 +634,7 @@ public final class AnfInterpreter {
                 continue;
             }
             if (args.containsKey(pname)) {
-                env.put(pname, args.get(pname));
+                env.put(paramSlot(anf, pname), args.get(pname));
             } else if (pname != null && pname.endsWith("@local")) {
                 // N-360: a property-named public param the method reassigns is
                 // bound in the ANF under its `<name>@local` slot; the caller's
@@ -924,9 +924,9 @@ public final class AnfInterpreter {
                 // stack item, so its raw bytes (seeded under the param name by
                 // evalMethodCall) follow the load. A public method's params
                 // have no entry: this clears.
-                String pname = (String) value.get("name");
-                aliasScriptBytes(scriptBytes, pname, bindingName);
-                return env.get(pname);
+                String slot = paramSlot(anf, (String) value.get("name"));
+                aliasScriptBytes(scriptBytes, slot, bindingName);
+                return env.get(slot);
             }
             case "load_prop": {
                 // F-0488: the property slot keeps the exact bytes update_prop
@@ -1269,6 +1269,18 @@ public final class AnfInterpreter {
         }
     }
 
+    /**
+     * The {@code env} / {@code scriptBytes} key of parameter {@code name}. A
+     * property and a parameter of one name are two values on chain, so the
+     * parameter gets a key of its own: {@code load_param} and {@code load_prop}
+     * must not read each other's value.
+     */
+    private static String paramSlot(Map<String, Object> anf, String name) {
+        boolean shadowed = anf != null && listOfObjects(anf.get("properties")).stream()
+            .anyMatch(p -> name.equals(p.get("name")));
+        return shadowed ? name + "@param" : name;
+    }
+
     private static Object evalMethodCall(
         Map<String, Object> anf,
         String methodName,
@@ -1314,11 +1326,11 @@ public final class AnfInterpreter {
                 }
                 List<Map<String, Object>> params = listOfObjects(m.get("params"));
                 for (int i = 0; i < params.size() && i < argVals.size(); i++) {
-                    String pname = (String) params.get(i).get("name");
-                    callEnv.put(pname, argVals.get(i));
+                    String slot = paramSlot(anf, (String) params.get(i).get("name"));
+                    callEnv.put(slot, argVals.get(i));
                     byte[] raw = callerScriptBytes.get(argNames.get(i));
-                    if (raw != null) callScriptBytes.put(pname, raw);
-                    else callScriptBytes.remove(pname);
+                    if (raw != null) callScriptBytes.put(slot, raw);
+                    else callScriptBytes.remove(slot);
                 }
                 List<Map<String, Object>> body = listOfObjects(m.get("body"));
                 Map<String, Object> childDelta = new LinkedHashMap<>();
@@ -2434,7 +2446,8 @@ public final class AnfInterpreter {
         byte[] bound = null;
         for (Map<String, Object> param : params) {
             String name = (String) param.get("name");
-            Object preimage = env.get(name);
+            String slot = paramSlot(anf, name);
+            Object preimage = env.get(slot);
             if (!"SigHashPreimage".equals(param.get("type")) || !verifyPreimageReal(preimage, ctx.sighash())) continue;
             String script = scriptCodeScript(preimageField("extractScriptCode", preimage));
             boolean stateful = listOfObjects(anf.get("properties")).stream()
@@ -2442,7 +2455,7 @@ public final class AnfInterpreter {
             String tail = stateful ? "6a" + checkPreimageState(script, anf, env, methodName, name) : "";
             checkPreimageScript(script, tail, constructorArgs, ctx.artifact(), methodName, name);
             bound = toBytes(preimage);
-            scriptBytes.put(name, bound);
+            scriptBytes.put(slot, bound);
         }
         return bound;
     }

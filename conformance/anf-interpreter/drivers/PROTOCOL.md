@@ -52,6 +52,9 @@ output on error — print full output on stdout only after a successful run.
   (an exact `args["<name>@local"]` entry, if present, wins). Positional
   binding is not used because the ANF and ABI param lists do not align
   1:1 — a FixedArray param is one ABI entry but several ANF params.
+  A property-named param that the method does NOT reassign keeps its name in
+  the ANF. It and the property are still two values: `load_param` reads the
+  argument, `load_prop` the property (`param-named-like-state`).
   Two compiler-implicit params may be supplied (F-024): `_newAmount` (the
   continuation's satoshis, what `continuationAmount()` reads) and an
   INTEGER `txPreimage`, meaning the satoshis of the UTXO being spent — what

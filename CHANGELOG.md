@@ -59,6 +59,13 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING (Rust source):** the public structs `AbiMethod` (`binding_variant`), `CallTxOptions` (`version`) and
   `TxFields` (`version`) have a new field, so a struct literal that lists every field must add it.
 
+### All SDKs: a parameter with the name of a property
+
+- Fixed: when a public method did not reassign a parameter that has the name of a property, the interpreter in every SDK
+  kept one value for the two. `add(count)` with `this.count = this.count + count`, state 10 and argument 3 gave 6, not
+  13. A call then built a continuation that the script refuses. `executeOnChainAuthoritative` refused the honest call
+  and could accept another one. The parameter and the property are now two values, as in the script.
+
 ### All compilers: source map positions after a raw byte span (F-0197)
 
 - Fixed: `opcodeIndex` in the source map counted a raw byte span as one opcode. The span can be the `checkPreimage`
