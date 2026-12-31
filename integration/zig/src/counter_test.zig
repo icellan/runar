@@ -81,9 +81,11 @@ test "Counter_Deploy_InitialState" {
     try std.testing.expect(utxo != null);
     try std.testing.expectEqual(@as(i64, 5000), utxo.?.satoshis);
 
-    // Verify the contract is stateful with count=0
-    try std.testing.expectEqual(@as(usize, 1), contract.state.len);
+    // Verify the contract is stateful with count=0, then the hidden
+    // `_spentOutpointHash` (spec/abi.md section 7.4), zero at deploy.
+    try std.testing.expectEqual(@as(usize, 2), contract.state.len);
     try std.testing.expectEqual(@as(i64, 0), contract.state[0].int);
+    try std.testing.expectEqualStrings("00" ** 32, contract.state[1].bytes);
 }
 
 test "Counter_Deploy_WithInitialValue" {
@@ -141,9 +143,15 @@ test "Counter_StateField_Metadata" {
     var artifact = try compile.compileContract(allocator, "examples/zig/stateful-counter/Counter.runar.zig");
     defer artifact.deinit();
 
-    // Counter should have exactly one state field: count
-    try std.testing.expectEqual(@as(usize, 1), artifact.state_fields.len);
+    // Counter has exactly one declared state field, count. Its methods continue
+    // under SIGHASH_SINGLE, so the compiler adds the hidden `_spentOutpointHash`
+    // as the last field (spec/abi.md section 7.4). It is not a constructor
+    // parameter: the initial value is 32 zero bytes.
+    try std.testing.expectEqual(@as(usize, 2), artifact.state_fields.len);
     try std.testing.expectEqualStrings("count", artifact.state_fields[0].name);
+    try std.testing.expectEqualStrings("_spentOutpointHash", artifact.state_fields[1].name);
+    try std.testing.expectEqualStrings("00" ** 32, artifact.state_fields[1].initial_value.?);
+    try std.testing.expectEqual(@as(usize, 1), artifact.abi.constructor.params.len);
 
     // Counter should have at least one public method
     var public_count: usize = 0;
