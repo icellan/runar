@@ -431,6 +431,19 @@ fn checkFixedWidthArgs(params: []const types.ABIParam, args: []const types.State
     }
 }
 
+/// F-0991: `prepareCall` does not resolve the `.int = 0` marker of an
+/// `allPrevouts` param, as `call` does; it left the arg OP_0, which the
+/// covenant rejects. The caller passes the outpoints itself or uses `call`.
+fn refuseAutoPrevouts(params: []const types.ABIParam, args: []const types.StateValue) ContractError!void {
+    for (params, args) |p, a| {
+        if (a == .int and a.int == 0 and std.mem.eql(u8, p.name, AUTO_PREVOUTS_PARAM_NAME) and
+            (std.mem.eql(u8, p.type_name, "ByteString") or std.mem.eql(u8, p.type_name, "Ripemd160")))
+        {
+            return ContractError.InvalidMethodArg;
+        }
+    }
+}
+
 /// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
 const NUMERIC_ARG_TYPES = [_][]const u8{ "bigint", "int", "RabinSig", "RabinPubKey" };
 const BOOLEAN_ARG_TYPES = [_][]const u8{ "boolean", "bool" };
@@ -2545,6 +2558,7 @@ pub const RunarContract = struct {
         try checkFixedWidthArgs(stateless_user_params, args);
         // F-0162: numeric / boolean args take native values.
         if (!typedArgsOk(stateless_user_params, args)) return ContractError.InvalidMethodArg;
+        try refuseAutoPrevouts(stateless_user_params, args);
 
         // ---- Resolve user args ------------------------------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2762,8 +2776,9 @@ pub const RunarContract = struct {
     /// The post-call state: an explicit `options.new_state` wins; otherwise,
     /// as in `call()` and every other SDK's prepareCall, it is derived from the
     /// artifact's ANF (`anfJson`). Without either the state is left as it is,
-    /// as the other SDKs do. A method whose ANF emits data or raw outputs is
-    /// refused (PrepareCallExtraOutputsUnsupported): prepare cannot carry them.
+    /// as the other SDKs do. A method whose ANF emits data or raw outputs, and
+    /// `options.outputs` / `options.data_outputs`, are refused
+    /// (PrepareCallExtraOutputsUnsupported): prepare cannot carry them.
     fn prepareCallStateful(
         self: *RunarContract,
         method_name: []const u8,
@@ -2836,6 +2851,7 @@ pub const RunarContract = struct {
         try checkFixedWidthArgs(user_params, args);
         // F-0162: numeric / boolean args take native values.
         if (!typedArgsOk(user_params, args)) return ContractError.InvalidMethodArg;
+        try refuseAutoPrevouts(user_params, args);
 
         // ---- Resolve args (Sig → 72-byte placeholder) --------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2876,6 +2892,15 @@ pub const RunarContract = struct {
         // supplies `terminal_outputs`, the prepared tx has no continuation
         // and no change; funding inputs come from `funding_utxos`.
         const is_terminal_call = if (options) |o| o.terminal_outputs != null else false;
+        // F-0991: the prepared tx cannot carry these outputs. They used to be
+        // left out with no error.
+        if (is_stateful and !is_terminal_call) {
+            if (options) |o| {
+                const has_outputs = if (o.outputs) |v| v.len > 0 else false;
+                const has_data_outputs = if (o.data_outputs) |v| v.len > 0 else false;
+                if (has_outputs or has_data_outputs) return ContractError.PrepareCallExtraOutputsUnsupported;
+            }
+        }
         // N-271: see the identical guard in `call()` -- this builder also
         // lays out exactly one contract input for a terminal call.
         if (is_terminal_call) {
@@ -2965,21 +2990,15 @@ pub const RunarContract = struct {
             state_before = null;
         }
         var new_satoshis: i64 = contract_utxo.satoshis;
-        if (options) |o| {
-            if (o.satoshis > 0) new_satoshis = o.satoshis;
-            if (if (is_stateful) o.new_state else null) |ns| {
-                // D25: see `boundState`.
-                const vals = try self.boundState(ns, contract_utxo);
-                for (self.state) |*s| s.deinit(self.allocator);
-                if (self.state.len > 0) self.allocator.free(self.state);
-                self.state = vals;
-            }
-        }
+        const explicit_satoshis = if (options) |o| o.satoshis > 0 else false;
+        if (explicit_satoshis) new_satoshis = options.?.satoshis;
+        const explicit_state = if (options) |o| (if (is_stateful) o.new_state else null) else null;
         // No explicit state: derive it from the ANF, as call() and every other
         // SDK's prepareCall do. Errors from the interpreter propagate (fail
         // closed); the errdefer above restores the starting state.
-        const has_explicit_state = if (options) |o| o.new_state != null else false;
-        if (is_stateful and !has_explicit_state and !is_terminal_call and abi_method.hasContinuation() and self.artifact.anf_json != null) {
+        // F-0991: with an explicit state the ANF still runs, as in call(), for
+        // the outputs the method emits.
+        if (is_stateful and !is_terminal_call and abi_method.hasContinuation() and self.artifact.anf_json != null) {
             var ordered: std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry) = .empty;
             defer {
                 for (ordered.items) |out| {
@@ -2987,12 +3006,15 @@ pub const RunarContract = struct {
                 }
                 ordered.deinit(self.allocator);
             }
-            const data_outs = try self.autoComputeState(method_name, user_params, resolved_args, &ordered, .{
-                .input_amount = contract_utxo.satoshis,
-                .new_amount = new_satoshis,
-                .locktime = if (options) |o| (o.locktime orelse 0) else 0,
-                .sequence = if (options) |o| o.sequence else null,
-            });
+            const data_outs = if (explicit_state != null)
+                try self.autoComputeDataOutputs(method_name, user_params, resolved_args, &ordered)
+            else
+                try self.autoComputeState(method_name, user_params, resolved_args, &ordered, .{
+                    .input_amount = contract_utxo.satoshis,
+                    .new_amount = new_satoshis,
+                    .locktime = if (options) |o| (o.locktime orelse 0) else 0,
+                    .sequence = if (options) |o| o.sequence else null,
+                });
             defer {
                 for (data_outs) |d| self.allocator.free(d.script);
                 if (data_outs.len > 0) self.allocator.free(data_outs);
@@ -3003,6 +3025,15 @@ pub const RunarContract = struct {
             }
             // F-0456: nor can it carry a second state continuation.
             if (data_outs.len > 0 or has_raw or ordered.items.len >= 2) return ContractError.PrepareCallExtraOutputsUnsupported;
+            // F-0991: the covenant commits to the amount of `addOutput(N, ...)`.
+            if (!explicit_satoshis and ordered.items.len == 1) new_satoshis = ordered.items[0].satoshis;
+        }
+        if (explicit_state) |ns| {
+            // D25: see `boundState`.
+            const vals = try self.boundState(ns, contract_utxo);
+            for (self.state) |*s| s.deinit(self.allocator);
+            if (self.state.len > 0) self.allocator.free(self.state);
+            self.state = vals;
         }
 
         // Continuation locking script — empty for terminal calls.

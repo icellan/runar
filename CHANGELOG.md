@@ -230,6 +230,15 @@ keeps the script it was created with. This list is not complete.
   and `toHex` could give an odd number of digits that `fromHex` refused. For the same big-endian hex, use
   `new RabinPubKey(new BigInteger(hex, 16))` and `value().toString(16)` (F-0564).
 
+### Zig SDK (F-0991 and others)
+
+- Fixed: `prepareCall` builds the continuation at the amount of `this.addOutput(N, ...)`, as `call` does. It used the
+  spent output's value, so the node rejected the transaction (F-0991).
+- Changed: `prepareCall` refuses what it cannot build. It returns `error.PrepareCallExtraOutputsUnsupported` for
+  `options.outputs`, for `options.data_outputs`, and, also with `options.new_state`, for a method that emits data
+  outputs, raw outputs or a second continuation. It returns `error.InvalidMethodArg` for the `.{ .int = 0 }` marker of
+  an `allPrevouts` argument. Each of these gave a transaction that the node rejects. Use `call` for them (F-0991).
+
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
 - **BREAKING:** `RunarContract.fromUtxo` and `fromTxId` refuse a locking script that the artifact did not produce, in all

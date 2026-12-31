@@ -791,6 +791,13 @@ the input scripts out of the sighash, so a real DER signature that is a byte or
 two shorter than the placeholder does not invalidate the signature; the
 transaction pays a marginally higher effective fee.
 
+The prepared transaction carries one state continuation and the change.
+`prepareCall` returns `error.PrepareCallExtraOutputsUnsupported` for a method
+that emits data outputs, raw outputs or a second continuation, and for
+`options.outputs` or `options.data_outputs`; use `call()` for those. It does not
+fill `allPrevouts`: `.{ .int = 0 }` for that argument returns
+`error.InvalidMethodArg`, so pass the outpoint bytes yourself or use `call()`.
+
 `finalizeCallWithLateArgs` additionally fills byte-string arguments whose value
 is only known after signing (a WOTS+ signature over the sha256 of the ECDSA
 signature, for example). Each was passed to `prepareCall` as a hex placeholder
