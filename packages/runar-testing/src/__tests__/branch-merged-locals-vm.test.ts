@@ -64,6 +64,7 @@ async function deployAndCall(
   ctorArgs: unknown[],
   method: string,
   args: unknown[],
+  ...next: unknown[][]
 ): Promise<Record<string, unknown>> {
   const artifact = compileOrThrow(source, fileName);
   const signer = new LocalSigner(PRIV.toString());
@@ -78,7 +79,10 @@ async function deployAndCall(
   const contract = new RunarContract(artifact, ctorArgs);
   contract.connect(provider, signer);
   await contract.deploy({ satoshis: 1000 });
-  await contract.call(method, args, { satoshis: 60_000 });
+  for (const callArgs of [args, ...next]) {
+    // No `satoshis` option: the SDK takes the amount from `addOutput`.
+    await contract.call(method, callArgs);
+  }
   return contract.state as Record<string, unknown>;
 }
 
@@ -316,5 +320,36 @@ describe('branch-merged locals — real Script VM + correct value', () => {
     const state = await deployAndCall(S9_NESTED, 'S9.runar.ts', [0n], 'bid', [60_000n]);
     expect(state.a).toBe(60_000n);
     expect(state.b).toBe(1n);
+  });
+});
+
+// F-1543: a first call always takes the then-arm, because the state starts at
+// zero. The second call is the one that reaches the other arm (or skips the
+// `if`). Expected values are read off the source, with first bid 60000 and
+// second bid 70000.
+describe('branch-merged locals — the other arm, on the second spend', () => {
+  const rows: [string, string, unknown[], unknown[], Record<string, unknown>][] = [
+    ['S1', S1_ONE_LOCAL_BOTH_ARMS, [60_000n], [70_000n], { a: 70_001n, b: 0n }],
+    ['S2', S2_ONE_LOCAL_NO_ELSE, [60_000n], [70_000n], { a: 60_000n, b: 0n }],
+    ['S3', S3_TWO_LOCALS_SAME_SET, [60_000n], [70_000n], { a: 1n, b: 70_000n }],
+    ['S4', S4_TWO_LOCALS_ASYMMETRIC, [60_000n], [70_000n], { a: 60_000n, b: 70_000n }],
+    ['S5', S5_TWO_LOCALS_NO_ELSE, [60_000n], [70_000n], { a: 60_000n, b: 7n }],
+    ['S6', S6_THREE_LOCALS_SAME_SET, [60_000n], [70_000n], { a: 4n, b: 5n, c: 70_000n }],
+    ['S7', S7_MIXED_TYPES_SAME_SET, [KEY, 60_000n], [OTHER_KEY, 70_000n], { k: OTHER_KEY, amt: 70_001n }],
+    [
+      'S8', S8_FILED_REPRO, [OTHER_KEY, 60_000n], [KEY, 70_000n],
+      { seat1Key: OTHER_KEY, seat1Amount: 60_000n, seat2Key: KEY, seat2Amount: 70_000n },
+    ],
+    ['S9', S9_NESTED, [60_000n], [70_000n], { a: 9n, b: 9n }],
+  ];
+
+  it.each(rows)('%s', async (name, source, first, second, want) => {
+    const state = await deployAndCall(source, `${name}.runar.ts`, [0n], 'bid', first, second);
+    expect(state).toMatchObject(want);
+  });
+
+  it('S9: the inner else-arm', async () => {
+    const state = await deployAndCall(S9_NESTED, 'S9.runar.ts', [0n], 'bid', [50n]);
+    expect(state).toMatchObject({ a: 1n, b: 50n });
   });
 });
