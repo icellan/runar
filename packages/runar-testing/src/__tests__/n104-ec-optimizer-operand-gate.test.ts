@@ -79,44 +79,49 @@ const RULES: Record<string, { expr: string; expect: Record<string, Outcome> }> =
   },
 };
 
-function source(expr: string): string {
+function source(expr: string, op: '===' | '!==' = '==='): string {
   return `import { SmartContract, assert, ecAdd, ecMul, ecMulGen } from 'runar-lang';
 import type { Point } from 'runar-lang';
 class Probe extends SmartContract {
   constructor() { super(); }
   public check(q: Point, e: Point) {
     const r = ${expr};
-    assert(r === e);
+    assert(r ${op} e);
   }
 }`;
 }
 
-/** What the script returns for q: 'q' (q itself, q != O), 'O', or 'abort'. */
-function outcome(c: ScriptExecutionContract, q: string): Outcome {
+/**
+ * What the script returns for q: 'q' (q itself, q != O), 'O', 'abort', or
+ * 'other' (some third value). F-1547: an abort needs `assert(r === O)` and
+ * `assert(r !== O)` both to fail.
+ */
+function outcome(c: ScriptExecutionContract, ne: ScriptExecutionContract, q: string): Outcome | 'other' {
   const accepts = (e: string) => c.execute('check', [q, e]).success;
   // A real `assert(r === e)` must also REJECT a wrong `e`, or "accepted" means
   // nothing; G vs O are always distinct, and one of them is never the answer.
   if (accepts(q) && q !== O) { expect(accepts(q === G ? O : G)).toBe(false); return 'q'; }
   if (accepts(O)) { expect(accepts(G)).toBe(false); return 'O'; }
-  return 'abort';
+  return ne.execute('check', [q, O]).success ? 'other' : 'abort';
 }
 
 describe('N-104 EC optimizer identity rewrites keep the replaced builtin\'s operand gate', () => {
   for (const [rule, { expr, expect: table }] of Object.entries(RULES)) {
     describe(rule, () => {
-      const modes = {
-        optimized: ScriptExecutionContract.fromSource(source(expr), {}, 'Probe.runar.ts'),
-        unoptimized: ScriptExecutionContract.fromSource(source(expr), {}, 'Probe.runar.ts', { disableEcOptimizer: true }),
-      };
+      const build = (opts?: { disableEcOptimizer: boolean }) => ({
+        eq: ScriptExecutionContract.fromSource(source(expr), {}, 'Probe.runar.ts', opts),
+        ne: ScriptExecutionContract.fromSource(source(expr, '!=='), {}, 'Probe.runar.ts', opts),
+      });
+      const modes = { optimized: build(), unoptimized: build({ disableEcOptimizer: true }) };
       for (const [mode, c] of Object.entries(modes)) {
         it(`${mode}: every input class gets the pinned answer`, () => {
           const got: Record<string, Outcome> = {};
-          for (const [name, q] of Object.entries(INPUTS)) got[name] = outcome(c, q);
+          for (const [name, q] of Object.entries(INPUTS)) got[name] = outcome(c.eq, c.ne, q);
           expect(got).toEqual(table);
         });
       }
       it('the rewrite still fires: the optimized script is a small fraction of the builtin', () => {
-        expect(modes.optimized.scriptHex.length * 20).toBeLessThan(modes.unoptimized.scriptHex.length);
+        expect(modes.optimized.eq.scriptHex.length * 20).toBeLessThan(modes.unoptimized.eq.scriptHex.length);
       });
     });
   }

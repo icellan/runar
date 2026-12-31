@@ -76,7 +76,7 @@ function b(name: string, value: ANFValue): ANFBinding {
 }
 
 /** `r = ecAdd(q, ecNegate(q))` (or reversed) over ONE binding of q; `assert(r === e)`. */
-function probe(order: 'forward' | 'reversed'): ANFProgram {
+function probe(order: 'forward' | 'reversed', op: '===' | '!==' = '==='): ANFProgram {
   const addArgs = order === 'forward' ? ['t0', 't2'] : ['t2', 't0'];
   return {
     contractName: 'NegCancelY0',
@@ -96,7 +96,7 @@ function probe(order: 'forward' | 'reversed'): ANFProgram {
           b('t1', { kind: 'load_param', name: 'e' }),
           b('t2', { kind: 'call', func: 'ecNegate', args: ['t0'] }),
           b('t3', { kind: 'call', func: 'ecAdd', args: addArgs }),
-          b('t4', { kind: 'bin_op', op: '===', left: 't3', right: 't1', result_type: 'bytes' }),
+          b('t4', { kind: 'bin_op', op, left: 't3', right: 't1', result_type: 'bytes' }),
           b('t5', { kind: 'assert', value: 't4' }),
         ],
         isPublic: true,
@@ -127,18 +127,22 @@ function accepts(scriptHex: string, q: string, e: string): boolean {
   }
 }
 
-/** What the script returns for q: 'O', or 'abort' (it never returns anything else here). */
-function outcome(scriptHex: string, q: string): Outcome {
-  if (accepts(scriptHex, q, O)) {
+/**
+ * What the script returns for q: 'O', 'abort', or 'other' (some third value).
+ * F-1547: `assert(r === O)` failing does not show an abort. `assert(r !== O)`
+ * over the same r must fail too, which only a script that never reaches the
+ * comparison does.
+ */
+function outcome(scripts: Scripts, q: string): Outcome | 'other' {
+  if (accepts(scripts.eq, q, O)) {
     // A real `assert(r === e)` must also reject a wrong e, or "accepted" means nothing.
-    expect(accepts(scriptHex, q, G)).toBe(false);
+    expect(accepts(scripts.eq, q, G)).toBe(false);
     return 'O';
   }
-  // Not O: it must not be returning some other value either.
-  expect(accepts(scriptHex, q, G)).toBe(false);
-  expect(accepts(scriptHex, q, q)).toBe(false);
-  return 'abort';
+  return accepts(scripts.ne, q, O) ? 'other' : 'abort';
 }
+
+interface Scripts { eq: string; ne: string }
 
 function compileHex(anf: ANFProgram, opts: { disableEcOptimizer?: boolean; disableConstantFolding?: boolean }): string {
   return compileFromANF(anf, opts).scriptHex as string;
@@ -147,21 +151,38 @@ function compileHex(anf: ANFProgram, opts: { disableEcOptimizer?: boolean; disab
 describe('N-251 negate-cancel rewrite agrees with the adder on (x, 0)', () => {
   for (const order of ['forward', 'reversed'] as const) {
     describe(order, () => {
+      const build = (opts: Parameters<typeof compileHex>[1]): Scripts => ({
+        eq: compileHex(probe(order), opts),
+        ne: compileHex(probe(order, '!=='), opts),
+      });
       const modes = {
-        optimized: compileHex(probe(order), { disableConstantFolding: true }),
-        unoptimized: compileHex(probe(order), { disableConstantFolding: true, disableEcOptimizer: true }),
-        'optimized, fold ON': compileHex(probe(order), {}),
+        optimized: build({ disableConstantFolding: true }),
+        unoptimized: build({ disableConstantFolding: true, disableEcOptimizer: true }),
+        'optimized, fold ON': build({}),
       };
-      for (const [mode, hex] of Object.entries(modes)) {
+      for (const [mode, scripts] of Object.entries(modes)) {
         it(`${mode}: every input class gets the pinned answer`, () => {
           const got: Record<string, Outcome> = {};
-          for (const [name, q] of Object.entries(INPUTS)) got[name] = outcome(hex, q);
+          for (const [name, q] of Object.entries(INPUTS)) got[name] = outcome(scripts, q);
           expect(got).toEqual(EXPECTED);
         });
       }
       it('the rewrite still fires: the optimized script is a small fraction of the adder', () => {
-        expect(modes.optimized.length * 3).toBeLessThan(modes.unoptimized.length);
+        expect(modes.optimized.eq.length * 3).toBeLessThan(modes.unoptimized.eq.length);
       });
     });
   }
 }, 600_000);
+
+// F-1547: the control for `outcome`. A lock that returns a third value (here q
+// itself, the R-117 / R-157 class) must not be scored as an abort.
+it('outcome() tells a third value from an abort', () => {
+  const identity = (op: '===' | '!=='): string => {
+    const p = probe('forward', op);
+    const body = p.methods[1]!.body;
+    // Drop the negate and the add: the lock compares q with e.
+    body.splice(2, 3, b('t4', { kind: 'bin_op', op, left: 't0', right: 't1', result_type: 'bytes' }));
+    return compileHex(p, { disableConstantFolding: true, disableEcOptimizer: true });
+  };
+  expect(outcome({ eq: identity('==='), ne: identity('!==') }, INPUTS.twoTorsion!)).toBe('other');
+});
