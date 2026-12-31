@@ -410,5 +410,7 @@ test {
     _ = @import("sdk_f0392_change_pkh_test.zig");
     _ = @import("sdk_f0991_prepare_call_parity_test.zig");
     _ = @import("sdk_f1743_method_arg_hex_test.zig");
+    _ = @import("sdk_f0227_onchain_preimage_test.zig");
+    _ = @import("sdk_finalize_call_strict_der_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }

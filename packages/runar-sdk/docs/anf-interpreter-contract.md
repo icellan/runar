@@ -152,8 +152,8 @@ locking script, only the on-chain VM catches it.
   The last two throw `OnChainUnverifiableError`, a subclass of
   `AssertionFailureError` (`OnChainUnverifiableException` in Java; an
   `AssertionFailureError` with a `Reason` in Go, and with the reason in
-  `binding_name` in Rust). The Zig SDK does not have this behaviour yet: it
-  refuses every compiled stateful method. Shared vectors:
+  `binding_name` in Rust; `error.AssertionFailure` with
+  `AssertionFailureInfo.reason` in Zig). Shared vectors:
   `conformance/sdk-preimage/`.
 
 ---
@@ -181,7 +181,7 @@ each implementation.
 | `add_data_output` | records to `dataOutputs[]` (`anf-interpreter.ts:243-252`) | records | records (`AnfInterpreter.java:361-369`) |
 | `add_raw_output` | **recorded** — pushed to `rawOutputs[]` and to the ordered state-class `outputs[]` (`anf-interpreter.ts:577+`) | **recorded** (`sdk_anf_interpreter.zig:1012+`) | **recorded** — pushed to `rawOutputs` and `outputs` (`AnfInterpreter.java:961+`) |
 | `check_preimage` | answers `true`; in on-chain mode compares hash256(preimage) with the sighash | the same | the same |
-| `deserialize_state` | **skipped**; in on-chain mode refuses unless the preimage carries the current state (F-0227) | **skipped** | as TS |
+| `deserialize_state` | **skipped**; in on-chain mode refuses unless the preimage carries the current state (F-0227) | as TS | as TS |
 | `get_state_script` | **skipped** (`anf-interpreter.ts:257`) | **skipped** | **skipped** (`AnfInterpreter.java:57`) |
 | `array_literal` | **handled** — the env-resolved `elements` values, in order (`anf-interpreter.ts`, `case 'array_literal'`, N-259); enables real-crypto `checkMultiSig` | **handled** — collects the env-resolved values for each `elements` ref into an `ANFValue.array` (`sdk_anf_interpreter.zig:550+`); enables real-crypto `checkMultiSig` | **handled** — a `List` of the env-resolved `elements` values (`AnfInterpreter.java`, `case "array_literal"`, N-259) |
 

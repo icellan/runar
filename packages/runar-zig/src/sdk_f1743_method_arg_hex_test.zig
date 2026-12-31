@@ -6,7 +6,8 @@
 //! Proves: call, both prepareCall paths and a merge's per-input args refuse such
 //! an argument, and finalizeCall refuses such a signature, before anything is
 //! broadcast; the PreparedCall then still takes a good signature.
-//! Does NOT prove: that a signature is valid DER. No SDK checks that here.
+//! Does NOT prove: that a signature is strict DER; see
+//! sdk_finalize_call_strict_der_test.zig.
 
 const std = @import("std");
 const types = @import("sdk_types.zig");
@@ -75,7 +76,7 @@ fn check(artifact_json: []const u8, ctor: []const types.StateValue) !void {
         try std.testing.expectError(ContractError.SignatureNotHex, contract.finalizeCall(&prepared, &.{text}, prov.provider()));
     }
     try std.testing.expectEqual(@as(usize, 1), prov.getBroadcastedTxs().len);
-    a.free(try contract.finalizeCall(&prepared, &.{"30" ** 71}, prov.provider()));
+    a.free(try contract.finalizeCall(&prepared, &.{"3045022100" ++ "ff" ** 32 ++ "0220" ++ "22" ** 32 ++ "41"}, prov.provider()));
     try std.testing.expectEqual(@as(usize, 2), prov.getBroadcastedTxs().len);
 }
 

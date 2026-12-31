@@ -8,6 +8,7 @@ const deploy_mod = @import("sdk_deploy.zig");
 const call_mod = @import("sdk_call.zig");
 const oppushtx_mod = @import("sdk_oppushtx.zig");
 const anf_interp = @import("sdk_anf_interpreter.zig");
+const der_mod = @import("sdk_der.zig");
 const ordinals = @import("sdk_ordinals.zig");
 const errors_mod = @import("sdk_errors.zig");
 const script_utils = @import("sdk_script_utils.zig");
@@ -300,6 +301,9 @@ pub const ContractError = error{
     TerminalFeeTooHigh,
     /// F-1743: a `finalizeCall` signature is not an even-length hex string.
     SignatureNotHex,
+    /// A `finalizeCall` signature is neither empty nor strict DER (BIP66)
+    /// followed by one sighash-type byte. OP_CHECKSIG aborts on it.
+    SignatureNotStrictDer,
     /// finalizeCallWithLateArgs: the index names no user-visible argument.
     LateArgIndexOutOfRange,
     /// finalizeCallWithLateArgs: the index names a Sig or SigHashPreimage
@@ -3542,6 +3546,11 @@ pub const RunarContract = struct {
         // mutated, so a mistake can be corrected and finalize retried.
         for (signatures) |sig_hex| {
             if (!script_utils.isHexBytes(sig_hex)) return ContractError.SignatureNotHex;
+            if (sig_hex.len == 0) continue; // what OP_CHECKSIG needs to push false under NULLFAIL
+            var sig: [73]u8 = undefined; // the longest strict DER, plus the sighash byte
+            if (sig_hex.len > 2 * sig.len) return ContractError.SignatureNotStrictDer;
+            const bytes = std.fmt.hexToBytes(&sig, sig_hex) catch return ContractError.SignatureNotHex;
+            if (!der_mod.isStrictDerSignature(bytes[0 .. bytes.len - 1])) return ContractError.SignatureNotStrictDer;
         }
         try self.checkLateArgs(prepared, late_args);
 
