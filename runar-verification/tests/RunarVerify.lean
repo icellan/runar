@@ -354,6 +354,11 @@ structure HardeningInfo where
   cleanStackTheorem : Option String
   fullWrapperTheorem : Option String
   methodTheorems : List (String × CompSim.VerifierSoundness.MethodArmKind × String) := []
+  /-- Wave 94 (F2): `true` iff `pEff` has unbound readonly constructor slots in its emitted template. -/
+  hasUnboundCtorSlots : Bool := false
+  /-- Wave 94 (F2): `"program"` when full-wrapper/cleanStack matched `pEff` directly, or
+  `"canonical-ctor-example"` when hardening ran on `bindCanonicalCtorProps pEff`. -/
+  hardeningTarget : String := "program"
   deriving Repr
 
 private def checkMinimalDataBytesFast (bs : ByteArray) : Bool := Id.run do
@@ -462,6 +467,8 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
     match cert? with
     | some c => c.deploymentMode == "canonical-ctor" || c.deploymentMode == "parametric-ctor"
     | none => false
+  let hasUnboundSlots :=
+    !((CompSim.ParametricCtor.unboundCtorProps pEff.properties).filter (·.readonly)).isEmpty
   let pTarget := if isCanonCtor then CompSim.bindCanonicalCtorProps pEff else pEff
   if nBytes > 50000 then
     -- Large crypto contract (P-256 / P-384 / SLH-DSA / secp256k1, 50KB–2MB):
@@ -473,15 +480,15 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       | some bs => checkMinimalDataBytesFast bs
       | none => false
     let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-    let (fwKind?, matchedProg) :=
-      match matchFullWrapperKind pTarget with
-      | some k => (some k, pTarget)
+    let (fwKind?, matchedProg, hardTarget) :=
+      match matchFullWrapperKind pEff with
+      | some k => (some k, pEff, "program")
       | none =>
           if isCanonCtor then
-            match matchFullWrapperKind pEff with
-            | some k => (some k, pEff)
-            | none => (none, pTarget)
-          else (none, pTarget)
+            match matchFullWrapperKind pTarget with
+            | some k => (some k, pTarget, "canonical-ctor-example")
+            | none => (none, pTarget, "canonical-ctor-example")
+          else (none, pEff, "program")
     let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
     let methodThms :=
       match fwKind? with
@@ -499,7 +506,9 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
             if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
             else none
       fullWrapperTheorem := fwThm?
-      methodTheorems := methodThms }
+      methodTheorems := methodThms
+      hasUnboundCtorSlots := hasUnboundSlots
+      hardeningTarget := hardTarget }
   else
     let stackEff := CompSim.CompileHexSafeWrappers.compileHexStackOf pEff
     let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
@@ -510,15 +519,15 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         match ANF.parseHex? compiledHex with
         | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
         | none => false
-    let (fwKind?, matchedProg) :=
-      match matchFullWrapperKind pTarget with
-      | some k => (some k, pTarget)
+    let (fwKind?, matchedProg, hardTarget) :=
+      match matchFullWrapperKind pEff with
+      | some k => (some k, pEff, "program")
       | none =>
           if isCanonCtor then
-            match matchFullWrapperKind pEff with
-            | some k => (some k, pEff)
-            | none => (none, pTarget)
-          else (none, pTarget)
+            match matchFullWrapperKind pTarget with
+            | some k => (some k, pTarget, "canonical-ctor-example")
+            | none => (none, pTarget, "canonical-ctor-example")
+          else (none, pEff, "program")
     let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
     let methodThms :=
       match fwKind? with
@@ -528,11 +537,11 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       match fwThm? with
       | some thm => some thm
       | none =>
-          let pubs := pTarget.methods.filter (·.isPublic)
+          let pubs := matchedProg.methods.filter (·.isPublic)
           let hasStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
-          if hasStateful && checkStatefulProgramCleanStackRV pTarget then
+          if hasStateful && checkStatefulProgramCleanStackRV matchedProg then
             some "RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape"
-          else if !hasStateful && checkStatelessProgramCleanStackRV pTarget then
+          else if !hasStateful && checkStatelessProgramCleanStackRV matchedProg then
             some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
           else
             match pEff.methods.filter (·.isPublic) with
@@ -550,7 +559,9 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       activePinAligned := pinAligned
       cleanStackTheorem := cleanThm?
       fullWrapperTheorem := fwThm?
-      methodTheorems := methodThms }
+      methodTheorems := methodThms
+      hasUnboundCtorSlots := hasUnboundSlots
+      hardeningTarget := hardTarget }
 
 /-- Normalize a hex string (lowercase, strip ASCII whitespace) without allocating a `List Char`
 so multi-MB crypto scripts (up to 3.9M hex chars) compare in milliseconds. -/
@@ -841,21 +852,22 @@ def VerifyResult.toJson (r : VerifyResult) : String :=
     | some false => "false"
     | none => "null"
   let errJson := optStrJson r.error
-  let (csJson, mdJson, fwJson, pinJson, csThmJson, fwThmJson, methThmsJson) :=
+  let (csJson, mdJson, fwJson, pinJson, csThmJson, fwThmJson, methThmsJson, unboundJson, hardTargetJson) :=
     match r.hardening with
     | some h =>
         let mItems := h.methodTheorems.map fun (mn, ak, thm) =>
           s!"\{\"method\":\"{jsonEscape mn}\",\"armKind\":\"{CompSim.VerifierSoundness.MethodArmKind.asString ak}\",\"theorem\":\"{jsonEscape thm}\"}"
         (s!"{h.cleanStack}", s!"{h.minimalData}", s!"{h.fullWrapper}", s!"{h.activePinAligned}",
          optStrJson h.cleanStackTheorem, optStrJson h.fullWrapperTheorem,
-         s!"[{String.intercalate "," mItems}]")
-    | none => ("false", "false", "false", "false", "null", "null", "[]")
+         s!"[{String.intercalate "," mItems}]",
+         s!"{h.hasUnboundCtorSlots}", s!"\"{jsonEscape h.hardeningTarget}\"")
+    | none => ("false", "false", "false", "false", "null", "null", "[]", "false", "\"none\"")
   let profJson :=
     match r.profile with
     | some pr =>
         s!"\{\"genesisProfile\":\"bsv-post-genesis\",\"scriptBytes\":{pr.scriptBytes},\"opCount\":{pr.opCount},\"pushCount\":{pr.pushCount},\"sigOpCount\":{pr.sigOpCount},\"maxIfNesting\":{pr.maxIfNesting},\"maxStackEstimate\":{pr.maxStackEstimate},\"standardMaxScriptBytes\":10000000,\"withinGenesisScriptLimit\":{pr.withinGenesisScriptLimit},\"estimatedFeeSatAt1SatPerKB\":{pr.estimatedFeeSatAt1SatPerKB},\"estimatedSpendTxBytes\":{pr.estimatedSpendTxBytes},\"estimatedSpendFeeSatAt1SatPerKB\":{pr.estimatedSpendFeeSatAt1SatPerKB}}"
     | none => "null"
-  s!"\{\"schemaVersion\":2,\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"methodTheorems\":{methThmsJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
+  s!"\{\"schemaVersion\":2,\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"hasUnboundCtorSlots\":{unboundJson},\"hardeningTarget\":{hardTargetJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"methodTheorems\":{methThmsJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
 
 /-- Core validator operating on an already-parsed `ANFProgram` (shared by `verifyOne` and
 Wave 73A's fast `--self-test` loop so fixtures aren't parsed twice). -/
@@ -1164,14 +1176,248 @@ private def parseDerivedStateOpt (j : Lean.Json) : Except String (Option ByteArr
       | none => throw "sdkSerializeState failed (out-of-range bigint, missing FixedArray element, or invalid fixed-width state field)"
   | _, _ => return none
 
+/-- Wave 94 (F1): Parse `stateFields` schema metadata alone (used to cross-check against IR
+mutable properties even when `stateValues` is omitted). -/
+private def parseStateFieldsMetaOpt (j : Lean.Json) :
+    Except String (Option (List CompSim.DeployedLockingScriptCapstone.SdkStateField)) := do
+  match getOptJsonField j "stateFields" with
+  | none => return none
+  | some sfJ =>
+      let sfArr ← sfJ.getArr?
+      let mut fields : List CompSim.DeployedLockingScriptCapstone.SdkStateField := []
+      for item in sfArr do
+        let nm ← (← item.getObjVal? "name").getStr?
+        let ty ← (← item.getObjVal? "type").getStr?
+        let idx ← parseNatField item "index"
+        let (synthNames, leafTy?) ← match getOptJsonField item "fixedArray" with
+          | none => pure ([], none)
+          | some faJ => do
+              let snArr ← (← faJ.getObjVal? "syntheticNames").getArr?
+              let mut sns : List String := []
+              for snItem in snArr do
+                sns := sns ++ [← snItem.getStr?]
+              let unwrapped := unwrapFixedArrayLeaf ty
+              let elemTy ← match getOptJsonField faJ "elementType" with
+                | some etJ => etJ.getStr?
+                | none => pure unwrapped
+              let leaf := if ty.trimAscii.toString.startsWith "FixedArray<" then unwrapped else elemTy
+              pure (sns, some leaf)
+        fields := fields ++ [{
+          name := nm, type := ty, index := idx,
+          fixedArraySyntheticNames := synthNames,
+          fixedArrayLeafType := leafTy?
+        }]
+      return some fields
+
+/-- Wave 94 (F1 + F2): Validate that a single encoded constructor push `enc` is a minimal
+single-instruction push matching the declared `ANFType` (including exact fixed byte widths for
+`Addr`/`Ripemd160` = 20B, `Sha256` = 32B, `PubKey` = 33B, `Point`/`P256Point` = 64B, `P384Point` = 96B). -/
+private def validateEncodedCtorArgForType (enc : ByteArray) (ty : ANFType) (slotIdx : Nat) :
+    Except String Unit := do
+  if !checkMinimalDataBytesFast enc then
+    throw s!"encodedConstructorArgs[{slotIdx}] failed BIP-62 MINIMALDATA encoding check"
+  match Script.Parse.parsePushVal? enc.toList with
+  | some (.ok (pv, [])) =>
+      let payload? : Option ByteArray :=
+        match pv with
+        | .bytes bs => some bs
+        | .bigint 0 => some ByteArray.empty
+        | .bigint (-1) => some (ByteArray.mk #[0x81])
+        | .bigint k =>
+            if 1 ≤ k && k ≤ 16 then some (ByteArray.mk #[UInt8.ofNat k.toNat])
+            else none
+        | .bool true => some (ByteArray.mk #[0x01])
+        | .bool false => some ByteArray.empty
+      match ty with
+      | .bigint =>
+          match pv with
+          | .bigint _ => pure ()
+          | .bytes bs =>
+              if Script.Emit.encodeScriptNumber (Stack.decodeMinimalLE bs) == bs then pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] is not a minimal Script integer for bigint"
+          | .bool _ => throw s!"encodedConstructorArgs[{slotIdx}] cannot be bool for bigint"
+      | .bool =>
+          if enc == ByteArray.mk #[0x00] || enc == ByteArray.mk #[0x51] then pure ()
+          else throw s!"encodedConstructorArgs[{slotIdx}] must be OP_0 (00) or OP_1 (51) for bool"
+      | .addr | .ripemd160 | .sha256 | .pubKey | .point | .p256Point | .p384Point =>
+          let wantW := (Pipeline.fixedWidthBytes? ty).getD 0
+          match payload? with
+          | some bs =>
+              if bs.size == wantW then pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] byte width mismatch for {repr ty}: got {bs.size}B, expected {wantW}B"
+          | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid byte push for {repr ty}"
+      | .sig | .rabinPubKey | .rabinSig =>
+          match payload? with
+          | some bs =>
+              if bs.size ≥ 2 then pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] too short ({bs.size}B) for {repr ty}"
+          | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid byte push for {repr ty}"
+      | .byteString | .sigHashPreimage =>
+          match payload? with
+          | some _ => pure ()
+          | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid push for {repr ty}"
+      | .array _ => pure ()
+  | _ => throw s!"encodedConstructorArgs[{slotIdx}] is not a single Bitcoin Script push instruction"
+
+/-- Wave 94 (F1): Match declared ANF property type against SDK `stateFields[].type`. -/
+private def anfTypeMatchesSdkStateType (ty : ANFType) (sdkTy : String) : Bool :=
+  let s := sdkTy.trimAscii.toString
+  match ty with
+  | .bigint => s == "bigint"
+  | .bool => s == "boolean" || s == "bool"
+  | .addr => s == "Addr"
+  | .ripemd160 => s == "Ripemd160"
+  | .sha256 => s == "Sha256"
+  | .pubKey => s == "PubKey"
+  | .point => s == "Point"
+  | .p256Point => s == "P256Point"
+  | .p384Point => s == "P384Point"
+  | .byteString => s == "ByteString"
+  | .sig => s == "Sig"
+  | .sigHashPreimage => s == "SigHashPreimage"
+  | .rabinPubKey => s == "RabinPubKey"
+  | .rabinSig => s == "RabinSig"
+  | .array _ => false
+
+/-- Wave 94 (F1): Validate raw `OP_RETURN` state bytes against the IR's mutable properties
+(`bigint`=8B, `bool`=1B, fixed-width byte types, pushdata-framed `ByteString`). -/
+private def validateRawStateBytesForProps (mutProps : List ANFProperty) (bs : ByteArray) :
+    Except String Unit := Id.run do
+  let mut off : Nat := 0
+  for pr in mutProps do
+    match pr.type with
+    | .bigint =>
+        if off + 8 > bs.size then
+          return .error s!"stateHex too short for mutable bigint '{pr.name}' (need 8B at offset {off}, size={bs.size})"
+        off := off + 8
+    | .bool =>
+        if off + 1 > bs.size then
+          return .error s!"stateHex too short for mutable bool '{pr.name}' (need 1B at offset {off}, size={bs.size})"
+        let b := bs.get! off
+        if b != 0 && b != 1 then
+          return .error s!"stateHex non-canonical bool byte 0x{ANF.toHex (ByteArray.mk #[b])} for '{pr.name}'"
+        off := off + 1
+    | .addr | .ripemd160 | .sha256 | .pubKey | .point | .p256Point | .p384Point =>
+        let w := (Pipeline.fixedWidthBytes? pr.type).getD 0
+        if off + w > bs.size then
+          return .error s!"stateHex too short for mutable {repr pr.type} '{pr.name}' (need {w}B at offset {off}, size={bs.size})"
+        off := off + w
+    | .byteString | .sig | .sigHashPreimage | .rabinPubKey | .rabinSig =>
+        if off ≥ bs.size then
+          return .error s!"stateHex truncated before varlen pushdata for '{pr.name}'"
+        let b := (bs.get! off).toNat
+        off := off + 1
+        if b == 0 then pure ()
+        else if 1 ≤ b && b ≤ 75 then
+          if off + b > bs.size then
+            return .error s!"stateHex truncated inside {b}B pushdata for '{pr.name}'"
+          off := off + b
+        else if b == 0x4c then
+          if off ≥ bs.size then return .error s!"stateHex truncated at OP_PUSHDATA1 len for '{pr.name}'"
+          let sz := (bs.get! off).toNat; off := off + 1
+          if off + sz > bs.size then return .error s!"stateHex truncated inside OP_PUSHDATA1 for '{pr.name}'"
+          off := off + sz
+        else if b == 0x4d then
+          if off + 2 > bs.size then return .error s!"stateHex truncated at OP_PUSHDATA2 len for '{pr.name}'"
+          let sz := (bs.get! off).toNat + 256 * (bs.get! (off + 1)).toNat; off := off + 2
+          if off + sz > bs.size then return .error s!"stateHex truncated inside OP_PUSHDATA2 for '{pr.name}'"
+          off := off + sz
+        else if b == 0x4e then
+          if off + 4 > bs.size then return .error s!"stateHex truncated at OP_PUSHDATA4 len for '{pr.name}'"
+          let sz := (bs.get! off).toNat + 256 * (bs.get! (off + 1)).toNat +
+                    65536 * (bs.get! (off + 2)).toNat + 16777216 * (bs.get! (off + 3)).toNat
+          off := off + 4
+          if off + sz > bs.size then return .error s!"stateHex truncated inside OP_PUSHDATA4 for '{pr.name}'"
+          off := off + sz
+        else
+          return .error s!"stateHex invalid pushdata prefix 0x{ANF.toHex (ByteArray.mk #[UInt8.ofNat b])} for '{pr.name}'"
+    | .array _ =>
+        return .error s!"unexpanded array mutable property '{pr.name}' in IR"
+  if off != bs.size then
+    return .error s!"stateHex length mismatch vs IR mutable schema (expected {off}B, got {bs.size}B)"
+  return .ok ()
+
+/-- Wave 94 (F1): Validate IR-derived constructor slots, codeSepIndexSlots, codePartLenSlots,
+encoded constructor argument widths/types, and mutable state schema against the deployed spec. -/
+private def validateDeployedMetadataAgainstIr
+    (pEff : ANFProgram)
+    (ctorSlots : List CompSim.DeployedLockingScriptCapstone.SdkConstructorSlot)
+    (csSlots : List CompSim.DeployedLockingScriptCapstone.SdkCodeSepIndexSlot)
+    (lenSlots : List CompSim.DeployedLockingScriptCapstone.SdkCodePartLenSlot)
+    (encArgs : Array ByteArray)
+    (stateFieldsMeta? : Option (List CompSim.DeployedLockingScriptCapstone.SdkStateField))
+    (state? : Option ByteArray) : Except String Unit := do
+  -- 1. Derive exact expected slot maps from the compiled full-wrapper IR.
+  let slotsRes ← match compileHexSafeWithSlots pEff with
+    | .ok r => pure r
+    | .error e => throw s!"compileHexSafeWithSlots failed on IR: {repr e}"
+  let sortCtor (xs : List (Nat × Nat)) : List (Nat × Nat) :=
+    (xs.toArray.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))).toList
+  let expCtor := sortCtor (slotsRes.constructorSlots.map fun s => (s.offset, s.paramIndex))
+  let gotCtor := sortCtor (ctorSlots.map fun s => (s.byteOffset, s.paramIndex))
+  if expCtor != gotCtor then
+    throw s!"constructorSlots mismatch vs compiled IR (expected {expCtor.length} slot(s) {repr expCtor}, got {gotCtor.length} slot(s) {repr gotCtor})"
+  let sortCs (xs : List (Nat × Nat)) : List (Nat × Nat) :=
+    (xs.toArray.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))).toList
+  let expCs := sortCs (slotsRes.codeSepIndexSlots.map fun s => (s.offset, s.codeSeparatorOffset))
+  let gotCs := sortCs (csSlots.map fun s => (s.byteOffset, s.codeSepIndex))
+  if expCs != gotCs then
+    throw s!"codeSepIndexSlots mismatch vs compiled IR (expected {repr expCs}, got {repr gotCs})"
+  let sortNat (xs : List Nat) : List Nat := (xs.toArray.qsort (· < ·)).toList
+  let expLen := sortNat slotsRes.codePartLenSlots
+  let gotLen := sortNat (lenSlots.map (·.byteOffset))
+  if expLen != gotLen then
+    throw s!"codePartLenSlots mismatch vs compiled IR (expected {repr expLen}, got {repr gotLen})"
+  -- 2. Validate each referenced encodedConstructorArgs[idx] against declared ANFType (exact width!).
+  let unbound := CompSim.ParametricCtor.unboundCtorProps pEff.properties
+  for s in slotsRes.constructorSlots do
+    match unbound[s.paramIndex]? with
+    | none => throw s!"IR constructorSlot paramIndex {s.paramIndex} out of bounds of unboundCtorProps ({unbound.length})"
+    | some pr =>
+        if s.paramIndex ≥ encArgs.size then
+          throw s!"missing encodedConstructorArgs[{s.paramIndex}] for '{pr.name}'"
+        validateEncodedCtorArgForType (encArgs[s.paramIndex]!) pr.type s.paramIndex
+  -- 3. Derive and validate mutable state schema from `pEff.properties`.
+  let mutProps := pEff.properties.filter fun pr => !pr.readonly
+  if mutProps.isEmpty then
+    if state?.isSome then
+      throw "stateless contract IR must not carry an OP_RETURN state tail"
+    if let some sfs := stateFieldsMeta? then
+      if !sfs.isEmpty then
+        throw s!"stateless contract IR cannot declare {sfs.length} stateFields"
+  else
+    match state? with
+    | none =>
+        throw s!"stateful contract IR declares {mutProps.length} mutable property/properties, but deployed spec omitted initial state"
+    | some stateBs =>
+        if let some sfs := stateFieldsMeta? then
+          let sortedFields := (sfs.toArray.qsort (fun a b => a.index < b.index)).toList
+          let expanded : List (String × String) := sortedFields.flatMap fun f =>
+            if f.fixedArraySyntheticNames.isEmpty then [(f.name, f.type)]
+            else
+              let leaf := f.fixedArrayLeafType.getD (unwrapFixedArrayLeaf f.type)
+              f.fixedArraySyntheticNames.map fun sn => (sn, leaf)
+          if expanded.length != mutProps.length then
+            throw s!"stateFields arity mismatch vs IR mutable properties (expected {mutProps.length}, got {expanded.length})"
+          for (pr, (fnm, fty)) in mutProps.zip expanded do
+            if pr.name != fnm then
+              throw s!"stateFields name mismatch vs IR: expected '{pr.name}', got '{fnm}'"
+            if !anfTypeMatchesSdkStateType pr.type fty then
+              throw s!"stateFields type mismatch for '{pr.name}': IR declares {repr pr.type}, spec supplied '{fty}'"
+        validateRawStateBytesForProps mutProps stateBs
+
 /-- Translation-validate a concrete deployed locking script specification JSON against Lean's
 verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ template IR certification).
-Wave 77B strictness:
+Waves 77B & 94 (F1/F2/F7) strictness:
 - Rejects missing `ir` unless `allowAssemblyOnly = true` (assembly-only checks NEVER print
   `DEPLOYED VERIFIED` or claim a spendability/execution capstone).
+- When `ir` is provided, derives expected `constructorSlots`, `codeSepIndexSlots`,
+  `codePartLenSlots`, encoded constructor arg widths/types, and mutable `stateFields`/state
+  byte layout directly from compiling the IR (closing audit P0 findings F1 & F2!).
 - Rejects out-of-range `constructorSlots[i].paramIndex ≥ encodedConstructorArgs.size` instead of
   silently defaulting to `0x00`.
-- Sets `templateVerified` from `vr.certified && vr.ok` (never `vr.ok` alone under `--allow-uncertified`).
+- Sets `templateVerified` ONLY when strict certification AND full hardening pass without
+  `allowUncertified` (closing audit finding F7's relaxed-flag leak!).
 - Emits `theoremName` ONLY for the exact theorem whose checked premises hold on this input! -/
 def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Bool)
     (requireDirect : Bool) (ecOpt : Bool) (allowAssemblyOnly : Bool := false) : DeployedVerifyResult :=
@@ -1214,6 +1460,7 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
               else match ANF.parseHex? norm with
                 | some sb => pure (some sb)
                 | none => throw "invalid hex in stateHex"
+        let stateFieldsMeta? ← parseStateFieldsMetaOpt j
         let derivedState? ← parseDerivedStateOpt j
         let state? ← match derivedState?, stateRaw? with
           | some ds, some rs =>
@@ -1221,23 +1468,42 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
               else throw s!"stateHex mismatch against derived initial state from stateFields (derived={ANF.toHex ds}, stateHex={ANF.toHex rs})"
           | some ds, none => pure (some ds)
           | none, rs? => pure rs?
-        pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?)) with
+        pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?)) with
       | .error e => fail nm e
-      | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?) =>
-          let (tplCert?, tplThm?, tplErr?) : Option Bool × Option String × Option String :=
+      | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?) =>
+          let (tplCert?, tplThm?, tplErr?, metaErr?) : Option Bool × Option String × Option String × Option String :=
             match getOptJsonField j "ir" with
-            | none => (none, none, none)
+            | none => (none, none, none, none)
             | some irJ =>
-                let vr := verifyOne nm fold allowUncertified (Lean.Json.compress irJ) (some tplHex) requireDirect ecOpt
-                let isCert := vr.ok && vr.certified
-                let tName? := vr.cert.map (·.theoremName)
+                let irStr := Lean.Json.compress irJ
+                let vr := verifyOne nm fold allowUncertified irStr (some tplHex) requireDirect ecOpt
+                let strictHardOk := match vr.hardening with
+                  | some h => h.minimalData && h.cleanStack && h.fullWrapper && h.activePinAligned
+                  | none => false
+                let isCert := vr.ok && vr.certified && strictHardOk && !allowUncertified
+                let tName? := if isCert then vr.cert.map (·.theoremName) else none
                 let tErr? :=
                   if isCert then none
-                  else if vr.ok && !vr.certified then
-                    some "template IR was not zero-axiom certified (--allow-uncertified cannot certify deployed scripts)"
+                  else if allowUncertified then
+                    some "relaxed --allow-uncertified mode cannot certify deployed scripts (strict certification + full hardening required)"
+                  else if vr.ok && (!vr.certified || !strictHardOk) then
+                    some "template IR failed strict zero-axiom certification or hardening"
                   else
                     some s!"template IR verification failed: {vr.error.getD "unknown"}"
-                (some isCert, tName?, tErr?)
+                let mErr? :=
+                  match ANFProgram.fromString irStr with
+                  | .error perr => some s!"IR parse failed during slot/state schema check: {perr}"
+                  | .ok p =>
+                      let pFold := if fold then foldConstantsAndPrune p else p
+                      let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
+                      let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
+                      match validateDeployedMetadataAgainstIr pEff ctorSlots csSlots lenSlots encArgs stateFieldsMeta? state? with
+                      | .ok () => none
+                      | .error me => some me
+                (some isCert, tName?, tErr?, mErr?)
+          if let some me := metaErr? then
+            fail nm me
+          else
           let artifact : CompSim.DeployedLockingScriptCapstone.SdkArtifact :=
             { templateBytes := tplBytes
               constructorSlots := ctorSlots
@@ -1537,6 +1803,138 @@ private def runVerifyDeployedSelfChecks : Array String := Id.run do
     errs := errs.push "[verify-deployed] tampered FixedArray stateValues was unexpectedly accepted"
   return errs
 
+/-- Wave 94 (Audit F1, F2, F7): End-to-end `--verify-deployed` IR-bound regression checks
+against real conformance fixtures (`basic-p2pkh`, `arithmetic`, `pack-unpack`, `stateful-counter`).
+Verifies both positive controls AND all audit negative attacks:
+1. `basic-p2pkh`: valid 20-byte `Addr` passes; omitted slot (5B) fails; 2-byte `Addr` (`021122`) fails.
+2. `arithmetic`: valid slot passes; omitted slot fails even with `requireDirect = true`.
+3. `pack-unpack`: valid slot passes; omitted slot fails.
+4. `stateful-counter`: valid 8-byte `bigint` state passes; omitted state fails; wrong-type boolean
+   `6a01` state fails even with `requireDirect = true`.
+5. `--allow-uncertified` never produces `templateVerified = some true` or `verificationScope = "template-and-assembly"`
+   when strict certification fails. -/
+private def runVerifyDeployedIrSelfChecks : IO (Array String) := do
+  let mut errs : Array String := #[]
+  let readFix (name : String) : IO (String × String) := do
+    let ir ← IO.FS.readFile s!"../conformance/tests/{name}/expected-ir.json"
+    let hex ← IO.FS.readFile s!"../conformance/tests/{name}/expected-script.hex"
+    pure (ir.trimAscii.toString, hex.trimAscii.toString)
+  let (p2pkhIr, p2pkhHex) ← readFix "basic-p2pkh"
+  let (arithIr, arithHex) ← readFix "arithmetic"
+  let (packIr, packHex) ← readFix "pack-unpack"
+  let (ctrIr, ctrHex) ← readFix "stateful-counter"
+  let addr20 := "1111111111111111111111111111111111111111"
+  -- 1a. basic-p2pkh positive control (25B deployed with 20B Addr)
+  let p2pkhValid :=
+    "{\"name\":\"f1-p2pkh-valid\",\"ir\":" ++ p2pkhIr ++
+    ",\"templateHex\":\"" ++ p2pkhHex ++
+    "\",\"deployedHex\":\"76a914" ++ addr20 ++ "88ac\"" ++
+    ",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":2}]" ++
+    ",\"encodedConstructorArgs\":[\"14" ++ addr20 ++ "\"]}"
+  let rP2Valid := verifyDeployedJson p2pkhValid false false false false false
+  if !rP2Valid.ok || rP2Valid.templateVerified != some true then
+    errs := errs.push s!"[verify-deployed-f1] basic-p2pkh valid control rejected: {rP2Valid.error.getD "unknown"}"
+  -- 1b. basic-p2pkh omitted slot attack (raw 5B template as deployedHex)
+  let p2pkhOmit :=
+    "{\"name\":\"f1-p2pkh-omit-slot\",\"ir\":" ++ p2pkhIr ++
+    ",\"templateHex\":\"" ++ p2pkhHex ++
+    "\",\"deployedHex\":\"" ++ p2pkhHex ++ "\"}"
+  let rP2Omit := verifyDeployedJson p2pkhOmit false false false false false
+  if rP2Omit.ok then
+    errs := errs.push "[verify-deployed-f1] basic-p2pkh omitted constructorSlots was unexpectedly accepted"
+  -- 1c. basic-p2pkh 2-byte Addr attack (`021122` instead of 20-byte Addr) (Audit F2 / Appendix C)
+  let p2pkhShort :=
+    "{\"name\":\"f2-p2pkh-short-addr\",\"ir\":" ++ p2pkhIr ++
+    ",\"templateHex\":\"" ++ p2pkhHex ++
+    "\",\"deployedHex\":\"76a902112288ac\"" ++
+    ",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":2}]" ++
+    ",\"encodedConstructorArgs\":[\"021122\"]}"
+  let rP2Short := verifyDeployedJson p2pkhShort false false false false false
+  if rP2Short.ok then
+    errs := errs.push "[verify-deployed-f2] basic-p2pkh 2-byte Addr (021122) was unexpectedly accepted"
+  -- 2a. arithmetic positive control (target = 4 encoded as OP_4 `54` at offset 26)
+  let arithDep := (arithHex.take 52).toString ++ "549c"
+  let arithValid :=
+    "{\"name\":\"f1-arith-valid\",\"ir\":" ++ arithIr ++
+    ",\"templateHex\":\"" ++ arithHex ++
+    "\",\"deployedHex\":\"" ++ arithDep ++
+    "\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":26}]" ++
+    ",\"encodedConstructorArgs\":[\"54\"]}"
+  let rArValid := verifyDeployedJson arithValid false false false false false
+  if !rArValid.ok || rArValid.templateVerified != some true then
+    errs := errs.push s!"[verify-deployed-f1] arithmetic valid control rejected: {rArValid.error.getD "unknown"}"
+  -- 2b. arithmetic omitted slot attack (even with requireDirect=true)
+  let arithOmit :=
+    "{\"name\":\"f1-arith-omit-slot\",\"ir\":" ++ arithIr ++
+    ",\"templateHex\":\"" ++ arithHex ++
+    "\",\"deployedHex\":\"" ++ arithHex ++ "\"}"
+  let rArOmit := verifyDeployedJson arithOmit false false true false false
+  if rArOmit.ok then
+    errs := errs.push "[verify-deployed-f1] arithmetic omitted constructorSlots was unexpectedly accepted (requireDirect=true)"
+  -- 3a. pack-unpack positive control (suffix = 0xaa encoded as `01aa` at offset 9)
+  let packDep := (packHex.take 18).toString ++ "01aa" ++ (packHex.drop 20).toString
+  let packValid :=
+    "{\"name\":\"f1-pack-valid\",\"ir\":" ++ packIr ++
+    ",\"templateHex\":\"" ++ packHex ++
+    "\",\"deployedHex\":\"" ++ packDep ++
+    "\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":9}]" ++
+    ",\"encodedConstructorArgs\":[\"01aa\"]}"
+  let rPkValid := verifyDeployedJson packValid false false false false false
+  if !rPkValid.ok || rPkValid.templateVerified != some true then
+    errs := errs.push s!"[verify-deployed-f1] pack-unpack valid control rejected: {rPkValid.error.getD "unknown"}"
+  -- 3b. pack-unpack omitted slot attack
+  let packOmit :=
+    "{\"name\":\"f1-pack-omit-slot\",\"ir\":" ++ packIr ++
+    ",\"templateHex\":\"" ++ packHex ++
+    "\",\"deployedHex\":\"" ++ packHex ++ "\"}"
+  let rPkOmit := verifyDeployedJson packOmit false false false false false
+  if rPkOmit.ok then
+    errs := errs.push "[verify-deployed-f1] pack-unpack omitted constructorSlots was unexpectedly accepted"
+  -- 4a. stateful-counter positive control (count = 0 as 8-byte LE `0000000000000000`)
+  let ctrValid :=
+    "{\"name\":\"f1-counter-valid\",\"ir\":" ++ ctrIr ++
+    ",\"templateHex\":\"" ++ ctrHex ++
+    "\",\"deployedHex\":\"" ++ ctrHex ++ "6a0000000000000000\"" ++
+    ",\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0}]" ++
+    ",\"stateValues\":{\"count\":\"0\"}" ++
+    ",\"stateHex\":\"0000000000000000\"}"
+  let rCtrValid := verifyDeployedJson ctrValid false false false false false
+  if !rCtrValid.ok || rCtrValid.templateVerified != some true then
+    errs := errs.push s!"[verify-deployed-f1] stateful-counter valid control rejected: {rCtrValid.error.getD "unknown"}"
+  -- 4b. stateful-counter omitted state attack (stateless raw codePart)
+  let ctrNoState :=
+    "{\"name\":\"f1-counter-omit-state\",\"ir\":" ++ ctrIr ++
+    ",\"templateHex\":\"" ++ ctrHex ++
+    "\",\"deployedHex\":\"" ++ ctrHex ++ "\"}"
+  let rCtrNoState := verifyDeployedJson ctrNoState false false false false false
+  if rCtrNoState.ok then
+    errs := errs.push "[verify-deployed-f1] stateful-counter omitted state was unexpectedly accepted"
+  -- 4c. stateful-counter wrong-type 1-byte bool state (`6a01`) even with requireDirect=true
+  let ctrBoolState :=
+    "{\"name\":\"f1-counter-bool-state\",\"ir\":" ++ ctrIr ++
+    ",\"templateHex\":\"" ++ ctrHex ++
+    "\",\"deployedHex\":\"" ++ ctrHex ++ "6a01\"" ++
+    ",\"stateFields\":[{\"name\":\"count\",\"type\":\"bool\",\"index\":0}]" ++
+    ",\"stateValues\":{\"count\":true}" ++
+    ",\"stateHex\":\"01\"}"
+  let rCtrBool := verifyDeployedJson ctrBoolState false false true false false
+  if rCtrBool.ok then
+    errs := errs.push "[verify-deployed-f1] stateful-counter wrong-type bool state (6a01) was unexpectedly accepted"
+  -- 4d. stateful-counter raw 1-byte stateHex without stateFields MUST also fail
+  let ctrRaw1B :=
+    "{\"name\":\"f1-counter-raw-1b-state\",\"ir\":" ++ ctrIr ++
+    ",\"templateHex\":\"" ++ ctrHex ++
+    "\",\"deployedHex\":\"" ++ ctrHex ++ "6a01\"" ++
+    ",\"stateHex\":\"01\"}"
+  let rCtrRaw1B := verifyDeployedJson ctrRaw1B false false false false false
+  if rCtrRaw1B.ok then
+    errs := errs.push "[verify-deployed-f1] stateful-counter 1-byte raw stateHex (6a01) was unexpectedly accepted"
+  -- 5. Audit F7: `--allow-uncertified` MUST NOT claim `templateVerified = some true`
+  let rUncert := verifyDeployedJson p2pkhValid false true false false false
+  if rUncert.templateVerified == some true || rUncert.verificationScope == "template-and-assembly" then
+    errs := errs.push "[verify-deployed-f7] --allow-uncertified leaked templateVerified=true / template-and-assembly"
+  return errs
+
 private def constValueEq : ConstValue → ConstValue → Bool
   | .int a, .int b => a == b
   | .bool a, .bool b => a == b
@@ -1769,9 +2167,11 @@ def runSelfTest : IO UInt32 := do
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
         failures := failures.push s!"[concrete-witness] {wr.contractName}: {wr.detail}"
-  -- Wave 72B, 85, 89, 91 & 93: `--verify-deployed` + `--verify-spend` self-checks
+  -- Wave 72B, 85, 89, 91, 93 & 94: `--verify-deployed` (synthetic + IR-bound F1/F2/F7) + `--verify-spend` self-checks
   for dErr in runVerifyDeployedSelfChecks do
     failures := failures.push dErr
+  for irErr in (← runVerifyDeployedIrSelfChecks) do
+    failures := failures.push irErr
   for sErr in runVerifySpendSelfChecks do
     failures := failures.push sErr
 

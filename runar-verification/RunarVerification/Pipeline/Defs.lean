@@ -776,6 +776,64 @@ def compileHexSafe (p : ANFProgram) : Except CompileError String := do
   let bytes := Emit.appendBA (r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
   .ok (Emit.bytesToHex (patchCodePartLenPins bytes delta exact))
 
+/-- Wave 94 (F1): Collect all `verify_code_part_len` 4-byte length field offsets (`i + 2`)
+matching `patchPinMatchAt` in `bs` (when `exact = false`, these are the exact deploy-time
+`codePartLenSlots` that every SDK patches). -/
+def findCodePartLenPinOffsets (bs : ByteArray) : List Nat := Id.run do
+  let mut out : List Nat := []
+  let mut i : Nat := 0
+  while i < bs.size do
+    if patchPinMatchAt bs i then
+      out := out ++ [i + 2]
+      i := i + 9
+    else
+      i := i + 1
+  return out
+
+/-- Wave 94 (F1): Slot-aware full-wrapper compiler matching `compileHexSafe` byte-for-byte
+(including param gates, hoisted `OP_CODESEPARATOR`, R-010 prologue, and `pinCodePartLength`),
+returning the exact emitted template bytes plus the IR-derived `constructorSlots`,
+`codeSepIndexSlots`, and deploy-time `codePartLenSlots` offsets. -/
+structure CompileHexSafeSlotsResult where
+  bytes : ByteArray
+  constructorSlots : List Emit.ConstructorSlot
+  codeSepIndexSlots : List Emit.CodeSepIndexSlot
+  codePartLenSlots : List Nat
+  deriving BEq, DecidableEq, Inhabited
+
+def compileHexSafeWithSlots (p : ANFProgram) : Except CompileError CompileHexSafeSlotsResult := do
+  let lowered := Lower.lower p
+  let stackUnstripped := peepholeProgram lowered
+  validateStackProgram stackUnstripped
+  let hasGates := p.methods.any fun m => !(paramGatesForMethod p m).isEmpty
+  let hasHoist := lowered.methods.any (·.needsCodeSeparator)
+  let stack :=
+    if !hasGates && !hasHoist then
+      stackUnstripped
+    else
+      let gated := applyParamGates p lowered
+      peepholeProgram
+        { gated with methods := Lower.applyHoistedCodeSeparator gated.methods }
+  let er ← match Emit.emitWithCodeSepPatches stack with
+    | .ok r => .ok r
+    | .error e => .error (.codeSepPatchError e)
+  let prologue := r010CodeSeparatorPrologue stack
+  let pLen := prologue.size
+  let (exact, delta) := pinCodePartLength stack p.properties
+  let rawBytes := Emit.appendBA prologue er.bytes
+  let pinSlots := if exact then [] else findCodePartLenPinOffsets rawBytes
+  let finalBytes := patchCodePartLenPins rawBytes delta exact
+  let ctorSlots := er.constructorSlots.map fun s =>
+    { s with offset := s.offset + pLen }
+  let csSlots := er.codeSepIndexSlots.map fun s =>
+    { s with offset := s.offset + pLen, codeSeparatorOffset := s.codeSeparatorOffset + pLen }
+  .ok {
+    bytes := finalBytes
+    constructorSlots := ctorSlots
+    codeSepIndexSlots := csSlots
+    codePartLenSlots := pinSlots
+  }
+
 def compileHexSafeWithCodeSepPatches (p : ANFProgram) :
     Except CompileError String :=
   match compileSafeWithCodeSepPatches p with
