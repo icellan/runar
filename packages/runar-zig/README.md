@@ -801,9 +801,10 @@ interpreted.
 The prepared transaction carries one state continuation and the change.
 `prepareCall` returns `error.PrepareCallExtraOutputsUnsupported` for a method
 that emits data outputs, raw outputs or a second continuation, and for
-`options.outputs` or `options.data_outputs`; use `call()` for those. It does not
-fill `allPrevouts`: `.{ .int = 0 }` for that argument returns
-`error.InvalidMethodArg`, so pass the outpoint bytes yourself or use `call()`.
+`options.outputs` or `options.data_outputs`; use `call()` for those.
+As in `call()`, `.{ .int = 0 }` for a `ByteString` argument named `allPrevouts`
+is replaced by the outpoints of every input. On a stateless method it returns
+`error.InvalidMethodArg`.
 
 `finalizeCallWithLateArgs` additionally fills byte-string arguments whose value
 is only known after signing (a WOTS+ signature over the sha256 of the ECDSA

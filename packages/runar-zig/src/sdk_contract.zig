@@ -434,17 +434,10 @@ fn checkFixedWidthArgs(params: []const types.ABIParam, args: []const types.State
     }
 }
 
-/// F-0991: `prepareCall` does not resolve the `.int = 0` marker of an
-/// `allPrevouts` param, as `call` does; it left the arg OP_0, which the
-/// covenant rejects. The caller passes the outpoints itself or uses `call`.
-fn refuseAutoPrevouts(params: []const types.ABIParam, args: []const types.StateValue) ContractError!void {
-    for (params, args) |p, a| {
-        if (a == .int and a.int == 0 and std.mem.eql(u8, p.name, AUTO_PREVOUTS_PARAM_NAME) and
-            (std.mem.eql(u8, p.type_name, "ByteString") or std.mem.eql(u8, p.type_name, "Ripemd160")))
-        {
-            return ContractError.InvalidMethodArg;
-        }
-    }
+/// Is `a` the `.int = 0` marker that asks for the outpoints of every input?
+fn isAutoPrevouts(p: types.ABIParam, a: types.StateValue) bool {
+    return a == .int and a.int == 0 and std.mem.eql(u8, p.name, AUTO_PREVOUTS_PARAM_NAME) and
+        (std.mem.eql(u8, p.type_name, "ByteString") or std.mem.eql(u8, p.type_name, "Ripemd160"));
 }
 
 /// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
@@ -2569,7 +2562,10 @@ pub const RunarContract = struct {
         try checkFixedWidthArgs(stateless_user_params, args);
         // F-0162: numeric / boolean args take native values.
         if (!typedArgsOk(stateless_user_params, args)) return ContractError.InvalidMethodArg;
-        try refuseAutoPrevouts(stateless_user_params, args);
+        // F-0991: as in call() (F-0642), a stateless method gets no outpoints.
+        for (stateless_user_params, args) |p, a| {
+            if (isAutoPrevouts(p, a)) return ContractError.InvalidMethodArg;
+        }
 
         // ---- Resolve user args ------------------------------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2862,7 +2858,6 @@ pub const RunarContract = struct {
         try checkFixedWidthArgs(user_params, args);
         // F-0162: numeric / boolean args take native values.
         if (!typedArgsOk(user_params, args)) return ContractError.InvalidMethodArg;
-        try refuseAutoPrevouts(user_params, args);
 
         // ---- Resolve args (Sig → 72-byte placeholder) --------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2876,6 +2871,10 @@ pub const RunarContract = struct {
         var sig_idx_list: std.ArrayListUnmanaged(usize) = .empty;
         defer sig_idx_list.deinit(self.allocator);
 
+        // F-0991: until the inputs are chosen, `allPrevouts` holds zeros for
+        // this input, every additional contract input and one funding input.
+        const n_extra_inputs = if (options) |o| (if (o.additional_contract_inputs) |aci| aci.len else 0) else 0;
+
         for (args, 0..) |arg, i| {
             const param_type = user_params[i].type_name;
             if (std.mem.eql(u8, param_type, "Sig") and arg == .int and arg.int == 0) {
@@ -2883,6 +2882,10 @@ pub const RunarContract = struct {
                 resolved_args[i] = .{ .bytes = try self.allocator.dupe(u8, "00" ** 72) };
             } else if (std.mem.eql(u8, param_type, "PubKey") and arg == .int and arg.int == 0) {
                 resolved_args[i] = .{ .bytes = try sign.getPublicKey(self.allocator) };
+            } else if (isAutoPrevouts(user_params[i], arg)) {
+                const zeros = try self.allocator.alloc(u8, 36 * 2 * (1 + n_extra_inputs + 1));
+                @memset(zeros, '0');
+                resolved_args[i] = .{ .bytes = zeros };
             } else {
                 resolved_args[i] = try arg.clone(self.allocator);
             }
@@ -3180,6 +3183,17 @@ pub const RunarContract = struct {
 
         var signed_tx = try self.allocator.dupe(u8, call_result.tx_hex);
         errdefer self.allocator.free(signed_tx);
+
+        // F-0991: the inputs are final now, so put the real outpoints in place.
+        // The rebuild below then pays for their real length, the additional
+        // contract inputs copy them, and finalizeCall gets them in
+        // `PreparedCall.resolved_args`.
+        for (user_params, args, resolved_args) |p, arg, *resolved| {
+            if (!isAutoPrevouts(p, arg)) continue;
+            const outpoints = try extractAllPrevoutsHex(self.allocator, signed_tx);
+            resolved.deinit(self.allocator);
+            resolved.* = .{ .bytes = outpoints };
+        }
 
         try signFundingInputs(self, &signed_tx, funding_sign, additional_utxos.items, 1 + extra_contract_utxos.len, call_result.input_count);
 

@@ -241,8 +241,11 @@ keeps the script it was created with. This list is not complete.
   arithmetic leaves the `i64` range returns `error.ScriptNumberError`; before, `prepareCall` did not look (F-0991).
 - Changed: `prepareCall` refuses what it cannot build. It returns `error.PrepareCallExtraOutputsUnsupported` for
   `options.outputs`, for `options.data_outputs`, and, also with `options.new_state`, for a method that emits data
-  outputs, raw outputs or a second continuation. It returns `error.InvalidMethodArg` for the `.{ .int = 0 }` marker of
-  an `allPrevouts` argument. Each of these gave a transaction that the node rejects. Use `call` for them (F-0991).
+  outputs, raw outputs or a second continuation. Each of these gave a transaction that the node rejects. Use `call` for
+  them (F-0991).
+- Fixed: `prepareCall` fills an `allPrevouts` argument given as `.{ .int = 0 }` with the outpoints of every input, as
+  `call` does and as the TypeScript, Go, Rust and Python SDKs do. It pushed an empty value, which the script rejects. A
+  stateless method refuses the marker with `error.InvalidMethodArg` (F-0991).
 - Changed: `call` and `prepareCall` refuse a `.bytes` argument that is not even-length hex (`error.InvalidMethodArg`), and
   `finalizeCall` such a signature (`error.SignatureNotHex`). Before, only the broadcast failed (F-1743).
 - Fixed: `StatefulSmartContract.setTxPreimage` leaked the earlier preimage. The README now says that the native

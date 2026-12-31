@@ -10,9 +10,10 @@
 //! from the interpreter, in `call` too: `addOutput(extractAmount(..), ..)` was
 //! built at 10000 sat.
 //!
-//! Proves: the first three are refused and leave the contract unchanged; for
+//! Proves: extra outputs are refused and leave the contract unchanged; the
+//! marker is filled on a stateful method and refused on a stateless one; for
 //! `addOutput(1000, ...)` prepareCall and call build the same continuation; and
-//! for amounts computed from the preimage both broadcast the transaction the
+//! for amounts computed from the preimage and for `allPrevouts` both broadcast the transaction the
 //! TypeScript SDK broadcasts, which its MockProvider validated by running every
 //! input script.
 //! Does NOT prove: that a node accepts the prepared transaction (Zig has no
@@ -142,16 +143,32 @@ test "F-0991: prepareCall refuses outputs and data_outputs, which it cannot carr
     prepared.deinit(std.testing.allocator);
 }
 
-test "F-0991: prepareCall refuses to auto-resolve allPrevouts" {
-    for ([_][]const u8{ PREVOUTS_STATEFUL, PREVOUTS_STATELESS }, [_][]const types.StateValue{ &zero, &.{} }) |json, ctor| {
+test "F-0991: prepareCall fills allPrevouts on a stateful method and refuses it on a stateless one" {
+    const a = std.testing.allocator;
+    var stateless: Fixture = undefined;
+    try stateless.init(PREVOUTS_STATELESS, &.{});
+    defer stateless.deinit();
+    // As call() does: no preimage, so nothing checks the outpoints on chain.
+    try stateless.expectRefused(ContractError.InvalidMethodArg, "m", &zero, null);
+    var given = try stateless.prepare("m", &.{.{ .bytes = "cc" ** 72 }}, null);
+    defer given.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, given.tx_hex, "cc" ** 72) != null);
+
+    for ([_]types.StateValue{ .{ .int = 0 }, .{ .bytes = "cc" ** 72 } }) |arg| {
         var fx: Fixture = undefined;
-        try fx.init(json, ctor);
+        try fx.init(PREVOUTS_STATEFUL, &zero);
         defer fx.deinit();
-        try fx.expectRefused(ContractError.InvalidMethodArg, "m", &zero, null);
-        // Control: the caller's own bytes are used as given.
-        var prepared = try fx.prepare("m", &.{.{ .bytes = "cc" ** 72 }}, null);
-        defer prepared.deinit(std.testing.allocator);
-        try std.testing.expect(std.mem.indexOf(u8, prepared.tx_hex, "cc" ** 72) != null);
+        var prepared = try fx.prepare("m", &.{arg}, null);
+        defer prepared.deinit(a);
+        a.free(try fx.contract.finalizeCall(&prepared, &.{}, fx.prov.provider()));
+        const tx_hex = fx.prov.getBroadcastedTxs()[1];
+        const outpoints = try contract_mod.extractAllPrevoutsHex(a, tx_hex);
+        defer a.free(outpoints);
+        // The caller's own bytes are used as given.
+        const want = if (arg == .bytes) arg.bytes else outpoints;
+        const push = try std.mem.concat(a, u8, &.{ "48", want });
+        defer a.free(push);
+        try std.testing.expect(std.mem.indexOf(u8, tx_hex, push) != null);
     }
 }
 
@@ -216,7 +233,22 @@ const AMOUNT_SRC =
     \\}
 ;
 
-/// The same contract with the continuation worth nLockTime + nSequence.
+const PREVOUTS_SRC =
+    \\import { StatefulSmartContract, assert, checkSig, hash256, extractHashPrevouts, extractAmount } from 'runar-lang';
+    \\import type { PubKey, Sig, ByteString } from 'runar-lang';
+    \\class PrevoutCounter extends StatefulSmartContract {
+    \\  count: bigint;
+    \\  readonly owner: PubKey;
+    \\  constructor(count: bigint, owner: PubKey) { super(count, owner); this.count = count; this.owner = owner; }
+    \\  public bump(sig: Sig, allPrevouts: ByteString) {
+    \\    assert(checkSig(sig, this.owner));
+    \\    assert(hash256(allPrevouts) === extractHashPrevouts(this.txPreimage));
+    \\    this.addOutput(extractAmount(this.txPreimage), this.count + 1n);
+    \\  }
+    \\}
+;
+
+/// `AMOUNT_SRC` with the continuation worth nLockTime + nSequence.
 const LOCKTIME_SRC =
     \\import { StatefulSmartContract, assert, checkSig, extractLocktime, extractSequence } from 'runar-lang';
     \\import type { PubKey, Sig } from 'runar-lang';
@@ -314,6 +346,25 @@ test "F-0991: with new_state, a computed addOutput amount matches the TypeScript
                 defer a.free(txid);
                 try std.testing.expectEqualStrings(case.ts_txid, txid);
             }
+        }
+    }
+}
+
+test "F-0991: allPrevouts filled by prepareCall gives the transaction of the TypeScript SDK" {
+    const a = std.testing.allocator;
+    // The txids of the TypeScript SDK's call(), which is its prepareCall plus
+    // finalizeCall. The arguments are the auto-signed Sig and `allPrevouts`.
+    const cases = [_]struct { funding: []const i64, merge: bool, ts_txid: []const u8 }{
+        .{ .funding = &.{50_000}, .merge = false, .ts_txid = "2b04580464b03826561ec776699619f269b67cf313bb62f789f72df8d3c61c22" },
+        // Two funding inputs: the outpoints are 36 bytes longer than the first estimate.
+        .{ .funding = &.{ 700, 600 }, .merge = false, .ts_txid = "5731389ca3dc1b89cf84ec544c5372c273dbaefa8fc983740634295319959929" },
+        .{ .funding = &.{50_000}, .merge = true, .ts_txid = "f9f87c372b662c21f026281e152b5fa81aae70c8be24b33fa375ee1ef3f6f959" },
+    };
+    for (cases) |case| {
+        for ([_]bool{ false, true }) |two_phase| {
+            const txid = try txidOf(PREVOUTS_SRC, "bump", 2, case.funding, case.merge, .{}, two_phase);
+            defer a.free(txid);
+            try std.testing.expectEqualStrings(case.ts_txid, txid);
         }
     }
 }
