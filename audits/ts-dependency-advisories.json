@@ -10,39 +10,6 @@
   },
   "advisories": [
     {
-      "module": "js-yaml",
-      "advisory": "GHSA-2883-xcg3-v3hh",
-      "severity": "high",
-      "title": "js-yaml: maxTotalMergeKeys does not limit CPU use for empty merge sources",
-      "pulled_in_by": [
-        "@changesets/cli@2.30.0"
-      ],
-      "surface": "release-tooling",
-      "why_deferred": "Pulled in by @changesets/cli. Runs only during a release, on repo-authored changeset files."
-    },
-    {
-      "module": "js-yaml",
-      "advisory": "GHSA-52cp-r559-cp3m",
-      "severity": "high",
-      "title": "js-yaml: YAML merge-key chains can force quadratic CPU consumption",
-      "pulled_in_by": [
-        "@changesets/cli@2.30.0"
-      ],
-      "surface": "release-tooling",
-      "why_deferred": "Pulled in by @changesets/cli. Runs only during a release, on repo-authored changeset files."
-    },
-    {
-      "module": "js-yaml",
-      "advisory": "GHSA-5p4m-2wfm-xmqj",
-      "severity": "high",
-      "title": "JS-YAML: Quadratic CPU consumption in !!omap resolution (3.x and 4.x) — CVE-2026-59870 fix not backported",
-      "pulled_in_by": [
-        "@changesets/cli@2.30.0"
-      ],
-      "surface": "release-tooling",
-      "why_deferred": "Pulled in by @changesets/cli. Runs only during a release, on repo-authored changeset files."
-    },
-    {
       "module": "picomatch",
       "advisory": "GHSA-c2c7-rcm5-vvqj",
       "severity": "high",
