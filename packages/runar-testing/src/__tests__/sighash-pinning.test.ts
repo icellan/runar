@@ -87,20 +87,36 @@ class SigGuard extends SmartContract {
 
   // The auto-injection itself: every stateful method must carry the
   // sighash-type pin, regardless of whether it declares outputs.
-  it('auto-injects the sighash-type pin into stateful methods', () => {
+  // F-1548: the pinned VALUE, from docs/language-reference.md ("One
+  // continuation per input"): mutate-only methods commit to SINGLE|FORKID,
+  // a method that declares its own output to ALL|FORKID.
+  it.each([
+    ['a mutate-only method', 'this.count++;', 0x43n],
+    ['a method with addOutput', 'this.addOutput(1000n, this.count + 1n);', 0x41n],
+  ])('auto-injects the sighash-type pin into %s', (_label, body, pinned) => {
     const counter = `
-import { StatefulSmartContract, assert } from 'runar-lang';
+import { StatefulSmartContract } from 'runar-lang';
 
 class Counter extends StatefulSmartContract {
   count: bigint;
   constructor(count: bigint) { super(count); this.count = count; }
-  public increment() { this.count++; }
+  public increment() { ${body} }
 }
 `;
     const r = compile(counter, { fileName: 'Counter.runar.ts', disableConstantFolding: true });
     expect(r.success).toBe(true);
-    // The ANF for the public method must contain a call to extractSigHashType.
-    const blob = JSON.stringify(r.anf, (_k, v) => (typeof v === 'bigint' ? `${v}` : v));
-    expect(blob).toContain('extractSigHashType');
+    const bindings = r.anf!.methods.find((m) => m.name === 'increment')!.body;
+    const value = (name: string) => bindings.find((b) => b.name === name)!.value;
+    const pins = bindings.flatMap((b) => {
+      const v = b.value;
+      if (v.kind !== 'bin_op' || v.op !== '===') return [];
+      const left = value(v.left);
+      if (left.kind !== 'call' || left.func !== 'extractSigHashType') return [];
+      const right = value(v.right);
+      // The comparison has to be asserted, or it pins nothing.
+      expect(bindings.some((a) => a.value.kind === 'assert' && a.value.value === b.name)).toBe(true);
+      return right.kind === 'load_const' ? [right.value] : [];
+    });
+    expect(pins).toEqual([pinned]);
   });
 });
